@@ -1,6 +1,10 @@
 #include "cairn.hpp"
 
+#include <cstddef>
 #include <cstdio>
+
+static_assert(alignof(decltype(cairn::Expr::constant)) >= 16,
+              "compiler constant storage must retain the alignment of its 128-bit value");
 
 namespace {
 using cairn::Type;
@@ -19,6 +23,24 @@ Type parameter(const std::string& spelling) {
 }
 
 void run() {
+    struct PaddedConstant {
+        char prefix = 0;
+        cairn::WideConstant constant;
+    };
+    static_assert(offsetof(PaddedConstant, constant) % 16 == 0);
+    static_assert(sizeof(PaddedConstant) % 16 == 0);
+    std::vector<PaddedConstant> constants(32);
+    const auto large = cairn::Wide{1} << 100;
+    for (size_t i = 0; i < constants.size(); ++i) {
+        constants[i].constant = i % 2 ? large : -large;
+    }
+    for (size_t i = 0; i < constants.size(); ++i) {
+        require(static_cast<bool>(constants[i].constant) &&
+                    *constants[i].constant == (i % 2 ? large : -large),
+                "wide constants must survive aligned aggregate/array storage");
+        constants[i].constant.reset();
+        require(!constants[i].constant, "wide constant reset must clear presence");
+    }
     auto resource = Type{"Resource"};
     resource.traits = std::make_shared<cairn::TypeTraits>();
     resource.traits->copyable = false;
@@ -75,7 +97,7 @@ void run() {
 int main() {
     try {
         run();
-        std::puts("Type grouping tests passed.");
+        std::puts("Type and compiler-storage tests passed.");
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "Type grouping test failed: %s\n", error.what());

@@ -51,6 +51,14 @@ Type resolve_type(Program& program, Unit& unit, const Type& type, Span span) {
         member = member.substr(dot + 1);
     }
     auto found = program.structures->find(target->name + "." + member);
+    auto enumeration = program.enumerations->find(target->name + "." + member);
+    if (enumeration != program.enumerations->end()) {
+        if (target != &unit.module && !enumeration->second->public_symbol) {
+            unit.source->fail(
+                "E0111", "type '" + type.name + "' is private to module " + target->name, span);
+        }
+        return enumeration->second->type;
+    }
     if (found == program.structures->end()) {
         if (member == "String" || member == "StringView") {
             unit.source->fail("E0901", "standard string and view types are not implemented", span);
@@ -68,7 +76,7 @@ struct Binding {
     Type type;
     int id;
     bool mut;
-    std::optional<Wide> constant;
+    WideConstant constant;
     std::optional<double> floating_constant = {};
     std::string link_name;
 };
@@ -81,6 +89,142 @@ class Checker {
     std::vector<std::map<std::string, Binding>> scopes{1};
     int next_id = 0, loops = 0;
     Type result;
+    Enumeration* enum_named(const std::string& name, Span span) {
+        Module* target = &module;
+        auto member = name;
+        auto dot = name.find('.');
+        if (dot != std::string::npos) {
+            auto imported = unit.imports.find(name.substr(0, dot));
+            if (imported == unit.imports.end()) {
+                return nullptr;
+            }
+            target = &program.units[imported->second]->module;
+            member = name.substr(dot + 1);
+        }
+        auto found = program.enumerations->find(target->name + '.' + member);
+        if (found == program.enumerations->end()) {
+            return nullptr;
+        }
+        if (target != &module && !found->second->public_symbol) {
+            s.fail("E0111", "enum '" + name + "' is private to module " + target->name, span);
+        }
+        return found->second;
+    }
+    std::optional<std::pair<Enumeration*, size_t>>
+    variant_named(const std::string& name, Span span, std::optional<Type> expected = {}) {
+        auto dot = name.find_last_of('.');
+        if (dot == std::string::npos) {
+            return {};
+        }
+        Enumeration* enumeration = nullptr;
+        if (dot == 0) {
+            if (expected && expected->traits && expected->traits->enumeration) {
+                enumeration = program.enumerations->at(expected->name);
+            }
+            if (!enumeration) {
+                s.fail("E0102", "a contextual enum variant requires an expected enum type", span);
+            }
+        } else {
+            enumeration = enum_named(name.substr(0, dot), span);
+        }
+        if (!enumeration) {
+            return {};
+        }
+        auto tag = name.substr(dot + 1);
+        for (size_t i = 0; i < enumeration->variants.size(); ++i) {
+            if (enumeration->variants[i].name == tag) {
+                return std::pair{enumeration, i};
+            }
+        }
+        s.fail("E0100", "unknown enum variant '" + tag + "'", span);
+    }
+    std::pair<const Field*, size_t> variant_field(const Enumeration& enumeration, size_t variant,
+                                                  const std::string& name, Span span) {
+        const auto& fields = enumeration.variants[variant].fields;
+        for (size_t i = 0; i < fields.size(); ++i) {
+            if (fields[i].name == name) {
+                if (!fields[i].public_symbol && enumeration.module_name != module.name) {
+                    s.fail("E0111", "enum payload field '" + name + "' is private", span);
+                }
+                return {&fields[i], i};
+            }
+        }
+        s.fail("E0100", "unknown enum payload field '" + name + "'", span);
+    }
+    void check_match(Expr& e, std::optional<Type> expected, bool statement_context) {
+        e.statement_match = statement_context;
+        expression(e.args[0]);
+        const auto& type = e.args[0]->type;
+        if (type.reference()) {
+            s.fail("E0902",
+                   "borrowed enum matching requires variant loan projections; use a by-value "
+                   "scrutinee",
+                   e.span);
+        }
+        if (!type.traits || !type.traits->enumeration) {
+            s.fail("E0102", "match requires a tagged enum scrutinee", e.span);
+        }
+        const auto& enumeration = *program.enumerations->at(type.name);
+        std::set<size_t> covered;
+        bool wildcard = false;
+        bool all_return = true;
+        std::optional<Type> common = std::move(expected);
+        for (auto& arm : e.arms) {
+            if (wildcard) {
+                s.fail("E0311", "a match arm after the catch-all is unreachable", arm->span);
+            }
+            scopes.emplace_back();
+            if (arm->wildcard) {
+                wildcard = true;
+            } else {
+                auto variant = variant_named(arm->variant, arm->span, type);
+                arm->variant_index = variant->second;
+                if (!covered.insert(arm->variant_index).second) {
+                    s.fail("E0311", "duplicate enum match arm", arm->span);
+                }
+                std::set<size_t> fields;
+                for (size_t i = 0; i < arm->fields.size(); ++i) {
+                    auto [field, index] =
+                        variant_field(enumeration, arm->variant_index, arm->fields[i], arm->span);
+                    if (!fields.insert(index).second) {
+                        s.fail("E0101", "duplicate payload field in match pattern", arm->span);
+                    }
+                    arm->field_indices.push_back(index);
+                    arm->types.push_back(field->type);
+                    arm->symbols.push_back(
+                        arm->bindings[i] == "_"
+                            ? -1
+                            : bind(arm->bindings[i], field->type, false, arm->span));
+                }
+            }
+            Type arm_type;
+            if (arm->body) {
+                if (!statement_context) {
+                    s.fail("E0901",
+                           "block arms in value-producing match expressions are not implemented",
+                           arm->span);
+                }
+                arm->terminates = statement(*arm->body, false);
+            } else {
+                expression(arm->expr, common);
+                arm_type = arm->expr->type;
+            }
+            if (!arm->terminates) {
+                if (!common) {
+                    common = arm_type;
+                } else if (*common != arm_type) {
+                    s.fail("E0102", "match arms must have a common result type", arm->span);
+                }
+            }
+            all_return = all_return && arm->terminates;
+            scopes.pop_back();
+        }
+        if (!wildcard && covered.size() != enumeration.variants.size()) {
+            s.fail("E0310", "enum match must cover every variant or include a catch-all", e.span);
+        }
+        e.type = common.value_or(Type{"void"});
+        e.terminates = all_return;
+    }
     bool local_root(const std::string& name) const {
         auto root = name.substr(0, name.find('.'));
         for (auto scope = scopes.rbegin(); scope != scopes.rend(); ++scope) {
@@ -315,7 +459,7 @@ class Checker {
         s.fail("E0100", "unknown binding '" + name + "'", span);
     }
     int bind(const std::string& name, const Type& type, bool mut, Span span,
-             std::optional<Wide> constant = {}, std::optional<double> floating_constant = {}) {
+             WideConstant constant = {}, std::optional<double> floating_constant = {}) {
         if (type.name == "void") {
             s.fail("E0102", "void cannot be used as a value type", span);
         }
@@ -522,6 +666,12 @@ class Checker {
         return value;
     }
     std::optional<Type> hint(const E& e) {
+        if ((e->kind == Expr::Name || e->kind == Expr::Initializer || e->kind == Expr::Variant) &&
+            !e->text.starts_with('.')) {
+            if (auto variant = variant_named(e->text, e->span)) {
+                return variant->first->type;
+            }
+        }
         if (e->kind == Expr::New) {
             auto value = resolve_type(program, unit, Type{e->args[0]->text}, e->span);
             return Type::compose(Type::Owner, std::move(value));
@@ -673,9 +823,15 @@ class Checker {
     }
     void expression(E& e, std::optional<Type> expected = {}) {
         expand_name(e);
+        if (e->kind == Expr::Name || e->kind == Expr::Initializer) {
+            if (variant_named(e->text, e->span, expected)) {
+                e->kind = Expr::Variant;
+            }
+        }
         // Presence is contextual: a fresh/copyable payload can initialize its optional type.
         // Existing optionals retain their identity rather than being silently unwrapped or widened.
-        if (expected && expected->form == Type::Optional && e->kind != Expr::Null) {
+        if (expected && expected->form == Type::Optional && e->kind != Expr::Null &&
+            e->kind != Expr::Match) {
             auto natural = hint(e);
             if (!natural || natural->form != Type::Optional || *natural == *expected->element) {
                 expression(e, *expected->element);
@@ -689,6 +845,31 @@ class Checker {
             }
         }
         switch (e->kind) {
+        case Expr::Match:
+            check_match(*e, expected, false);
+            break;
+        case Expr::Variant: {
+            auto variant = variant_named(e->text, e->span, expected);
+            if (!variant) {
+                s.fail("E0102", "unknown enum constructor", e->span);
+            }
+            e->type = variant->first->type;
+            e->symbol = static_cast<int>(variant->second);
+            std::set<size_t> seen;
+            for (size_t i = 0; i < e->args.size(); ++i) {
+                auto [field, index] = variant_field(*variant->first, variant->second,
+                                                    e->field_names[i], e->args[i]->span);
+                if (!seen.insert(index).second) {
+                    s.fail("E0101", "duplicate enum initializer field", e->args[i]->span);
+                }
+                e->field_indices.push_back(index);
+                expression(e->args[i], field->type);
+            }
+            if (seen.size() != variant->first->variants[variant->second].fields.size()) {
+                s.fail("E0103", "missing required enum payload field", e->span);
+            }
+            break;
+        }
         case Expr::New: {
             auto type = resolve_type(program, unit, Type{e->args[0]->text}, e->span);
             expression(e->args[0], type);
@@ -770,6 +951,11 @@ class Checker {
             e->constant = e->text == "true";
             break;
         case Expr::Name: {
+            if (variant_named(e->text, e->span, expected)) {
+                e->kind = Expr::Variant;
+                expression(e, expected);
+                return;
+            }
             const auto& b = lookup(e->text, e->span);
             e->type = b.type;
             e->symbol = b.id;
@@ -781,6 +967,11 @@ class Checker {
             break;
         }
         case Expr::Initializer: {
+            if (variant_named(e->text, e->span, expected)) {
+                e->kind = Expr::Variant;
+                expression(e, expected);
+                return;
+            }
             if (!e->text.empty()) {
                 e->type = resolve_type(program, unit, Type{e->text}, e->span);
             } else if (expected) {
@@ -1083,6 +1274,9 @@ class Checker {
         case Stmt::Expression:
             expression(st.expr);
             break;
+        case Stmt::Match:
+            check_match(*st.expr, {}, true);
+            return st.expr->terminates;
         case Stmt::Defer:
             expression(st.expr);
             if (st.expr->kind != Expr::Call) {
@@ -1225,6 +1419,7 @@ class Checker {
 void check(Program& program, bool executable) {
     // Allocate semantic lookup state after loading. Moving a Program remains allocation-free.
     program.structures = std::make_unique<std::map<std::string, Structure*>>();
+    program.enumerations = std::make_unique<std::map<std::string, Enumeration*>>();
     for (auto& unit : program.units) {
         auto& source = *unit->source;
         std::set<std::string> names;
@@ -1242,6 +1437,13 @@ void check(Program& program, bool executable) {
                 structure.type = Type{unit->module.name + "." + structure.name};
                 structure.type.traits = std::make_shared<TypeTraits>();
                 (*program.structures)[structure.type.name] = &structure;
+            }
+            for (auto& enumeration : unit->module.enumerations) {
+                declare(enumeration.name, enumeration.span);
+                enumeration.type = Type{unit->module.name + '.' + enumeration.name};
+                enumeration.type.traits = std::make_shared<TypeTraits>();
+                enumeration.type.traits->enumeration = true;
+                (*program.enumerations)[enumeration.type.name] = &enumeration;
             }
             for (const auto& constant : unit->module.constants) {
                 declare(constant.name, constant.span);
@@ -1283,6 +1485,44 @@ void check(Program& program, bool executable) {
                     if (field.type.name == "void") {
                         unit->source->fail("E0102", "struct fields cannot have type void",
                                            field.span);
+                    }
+                }
+            }
+            for (auto& enumeration : unit->module.enumerations) {
+                if (enumeration.variants.empty()) {
+                    unit->source->fail("E0102", "an enum requires at least one variant",
+                                       enumeration.span);
+                }
+                size_t members = enumeration.variants.size();
+                for (const auto& variant : enumeration.variants) {
+                    members += variant.fields.size();
+                }
+                if (members > 4096) {
+                    unit->source->fail(
+                        "E0002", "prototype enum limit is 4096 total variants and payload fields",
+                        enumeration.span);
+                }
+                std::set<std::string> names;
+                for (auto& variant : enumeration.variants) {
+                    if (!names.insert(variant.name).second) {
+                        unit->source->fail("E0101", "duplicate enum variant '" + variant.name + "'",
+                                           variant.span);
+                    }
+                    std::set<std::string> fields;
+                    for (auto& field : variant.fields) {
+                        if (!fields.insert(field.name).second) {
+                            unit->source->fail("E0101", "duplicate enum payload field", field.span);
+                        }
+                        field.type = resolve_type(program, *unit, field.type, field.span);
+                        if (field.type.contains_borrow()) {
+                            unit->source->fail(
+                                "E0204", "borrowed references cannot be stored in enum payloads",
+                                field.span);
+                        }
+                        if (field.type.name == "void") {
+                            unit->source->fail("E0102", "enum payload fields cannot have type void",
+                                               field.span);
+                        }
                     }
                 }
             }
@@ -1395,9 +1635,21 @@ void check(Program& program, bool executable) {
         }
         active.insert(type.name);
         size_t bytes = 0, depth = 1;
-        const auto& structure = *program.structures->at(type.name);
-        for (const auto& field : structure.fields) {
-            auto [field_bytes, field_depth] = layout(field.type, source, span);
+        std::vector<const Field*> fields;
+        if (type.traits && type.traits->enumeration) {
+            bytes = 8;
+            for (const auto& variant : program.enumerations->at(type.name)->variants) {
+                for (const auto& field : variant.fields) {
+                    fields.push_back(&field);
+                }
+            }
+        } else {
+            for (const auto& field : program.structures->at(type.name)->fields) {
+                fields.push_back(&field);
+            }
+        }
+        for (const auto* field : fields) {
+            auto [field_bytes, field_depth] = layout(field->type, source, span);
             bytes += field_bytes;
             depth = std::max(depth, field_depth + 1);
             if (bytes > size_t{1024} * 1024 || depth > 64) {
@@ -1414,6 +1666,9 @@ void check(Program& program, bool executable) {
         try {
             for (const auto& structure : unit.module.structures) {
                 layout(structure.type, *unit.source, structure.span);
+            }
+            for (const auto& enumeration : unit.module.enumerations) {
+                layout(enumeration.type, *unit.source, enumeration.span);
             }
         } catch (const Stop&) {
             if (index != 0) {
@@ -1441,6 +1696,19 @@ void check(Program& program, bool executable) {
                 traits.copyable = copyable;
                 traits.cleanup = cleanup;
             }
+            for (auto& enumeration : unit->module.enumerations) {
+                bool copyable = true, cleanup = false;
+                for (const auto& variant : enumeration.variants) {
+                    for (const auto& field : variant.fields) {
+                        copyable = copyable && field.type.copyable();
+                        cleanup = cleanup || field.type.needs_cleanup();
+                    }
+                }
+                auto& traits = *enumeration.type.traits;
+                changed = changed || traits.copyable != copyable || traits.cleanup != cleanup;
+                traits.copyable = copyable;
+                traits.cleanup = cleanup;
+            }
         }
     } while (changed);
     for (size_t index : program.order) {
@@ -1460,6 +1728,20 @@ void check(Program& program, bool executable) {
 std::string interface_text(const Module& module) {
     std::ostringstream out;
     out << module.name << '\n';
+    for (const auto& enumeration : module.enumerations) {
+        out << "enum " << enumeration.name << " public=" << enumeration.public_symbol
+            << " copyable=" << enumeration.type.copyable()
+            << " cleanup=" << enumeration.type.needs_cleanup() << " {";
+        for (const auto& variant : enumeration.variants) {
+            out << variant.name << '{';
+            for (const auto& field : variant.fields) {
+                out << field.name << ':' << field.type.name << " public=" << field.public_symbol
+                    << ';';
+            }
+            out << '}';
+        }
+        out << "}\n";
+    }
     for (const auto& structure : module.structures) {
         // Private layout dependencies also affect the representation of public aggregates.
         out << "struct " << structure.name << " public=" << structure.public_symbol

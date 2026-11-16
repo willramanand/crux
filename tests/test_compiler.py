@@ -43,6 +43,9 @@ class CompilerTests(unittest.TestCase):
                               capture_output=True, text=True, encoding="utf-8", timeout=20)
 
     def envelope(self, result):
+        self.assertTrue(0 <= result.returncode < 0x80000000,
+                        f"compiler host crashed with exit code {result.returncode}: {result.stderr}")
+        self.assertTrue(result.stdout.strip(), f"compiler produced no diagnostic envelope: {result.stderr}")
         data = json.loads(result.stdout)
         validate(data, SCHEMA)
         self.assertEqual(result.returncode == 0, data["status"] == "success", result.stderr)
@@ -369,6 +372,129 @@ class CompilerTests(unittest.TestCase):
         self.reject("module bounded_defer; fn done(){} fn main(){"+"defer done();"*4097+"}","E0002")
         chain="".join(f"fn h{i}(v:&mut D){{h{i+1}(v);}}" for i in range(299))
         self.reject("module bounded_effects; struct D{n:i32;} "+chain+"fn h299(v:&mut D){*v=D{n:0};} drop fn D(self:&mut D){h0(self);} fn main(){}","E0210")
+
+    def test_enum_values_and_expression_matching(self):
+        programs=[
+            "enum Mode{off,on,} fn main():i32{let m:Mode=.on;return match m{.off=>0,.on=>42,};}",
+            "enum Event{quit,resize{width:i32,height:i32},} fn main():i32{let e=Event.resize{height:22,width:20};let copy=e;return match copy{.quit=>0,.resize{width,height}=>width+height,};}",
+            "enum Event{a,b{number:i32},c,} fn make(flag:bool):Event{if(flag){return .b{number:42};}return Event.a;} fn main():i32{return match make(true){.b{number:result}=>result,_=>0,};}",
+            "enum Choice{a,b,} fn main():i32{let value:Choice?=Choice.a;if let c=value{return match c{.a=>42,.b=>0,};}return 1;}",
+            "enum Choice{a,b,} fn main():i32{let c=Choice.a;let value:i32?=match c{.a=>42,.b=>null,};return value??0;}",
+            "enum Number{value{n:i32},} fn get(n:Number):i32{return match n{.value{n}=>n,};} fn main():i32{return get(.value{n:42});}",
+            "enum Empty{a,} struct Box{v:Empty;} fn main():i32{var b:Box={v:Empty.a};b.v=.a;return match b.v{.a=>42,};}",
+            "enum Choice{a,b,} fn main():i32{var c=Choice.a;c=Choice.b;return match c{.a=>0,.b=>42,};}",
+        ]
+        for mode in ("debug","release"):
+            for body in programs:
+                with self.subTest(body=body,mode=mode):self.native("module enum_values; "+body,42,mode=mode)
+
+    def test_enum_owned_matching_cleanup(self):
+        programs=[
+            ("struct Item{n:i32;} enum Event{none,items{first:own Item,second:own Item},} fn main():i32{let e=Event.items{first:new Item{n:20},second:new Item{n:22}};return match move e{.none=>0,.items{first,second}=>first.n+second.n,};}",[2,1],[]),
+            ("struct Item{n:i32;} enum Event{none,items{first:own Item,second:own Item},} fn main():i32{let e=Event.items{first:new Item{n:42},second:new Item{n:0}};return match move e{.none=>0,.items{first}=>first.n,};}",[2,1],[]),
+            ("struct Item{n:i32;} enum Event{none,item{value:own Item},} fn main():i32{let e=Event.item{value:new Item{n:42}};match move e{_=>{}}return 42;}",[1],["Event"]),
+            ("struct Item{n:i32;} enum Event{none,item{value:own Item},} fn main():i32{let e=Event.item{value:new Item{n:42}};let x=match move e{.none=>new Item{n:1},.item{value}=>move value,};return x.n;}",[1],[]),
+            ("struct Item{n:i32;} enum Event{none,item{value:own Item},} fn main():i32{var e=Event.item{value:new Item{n:1}};e=Event.none;return 42;}",[1],["Event","Event"]),
+            ("struct Item{n:i32;} enum Event{none,item{value:own Item},} fn main():i32{let e:Event?=Event.item{value:new Item{n:42}};if let value=move e{return match move value{.none=>0,.item{value}=>value.n,};}return 0;}",[1],[]),
+            ("struct D{n:i32;} struct Marker{} drop fn D(self:&mut D){new Marker{};} enum Event{d{value:D},} fn main():i32{let e=Event.d{value:D{n:42}};return match move e{.d{value}=>value.n,};}",[1],["D"]),
+            ("struct Item{n:i32;} struct Marker{} enum Event{items{first:own Item,second:own Item},} fn main():i32{let e=Event.items{second:new Item{n:22},first:new Item{n:20}};match move e{.items{second}=>{new Marker{};}}return 42;}",[3,1,2],[]),
+            ("struct Item{n:i32;} fn take(x:own Item){} enum E{one{item:own Item},} fn main():i32{let e=E.one{item:new Item{n:42}};match move e{.one{item}=>{defer take(move item);return 42;}}}",[1],[]),
+        ]
+        for mode in ("debug","release"):
+            for body,frees,drops in programs:
+                with self.subTest(body=body,mode=mode):self.resources(body,frees=frees,drops=drops,mode=mode)
+
+    def test_enum_statement_control_flow(self):
+        programs=[
+            "enum Choice{a,b,} fn read(c:Choice):i32{match c{.a=>{return 42;}.b=>{return 0;}}}fn main():i32{return read(Choice.a);}",
+            "enum Choice{a,b,} fn add(x:&mut i32,n:i32){*x+=n;} fn main():i32{var x=0;let c=Choice.a;match c{.a=>{defer add(&mut x,42);}.b=>{x=1;}}return x;}",
+            "enum Step{skip,stop,add,} fn choose(i:i32):Step{if(i==1){return .skip;}if(i==3){return .stop;}return .add;} fn main():i32{var total=40;for(var i=0;i<4;i+=1){match choose(i){.skip=>{continue;}.stop=>{break;}.add=>{total+=i;}}}return total;}",
+            "enum E{a,} fn main():i32{let e=E.a;match e{.a=>41,}+1;return 42;}",
+        ]
+        for mode in ("debug","release"):
+            for body in programs:
+                with self.subTest(body=body,mode=mode):self.native("module enum_flow; "+body,42,mode=mode)
+
+    def test_enum_nested_and_reference_results(self):
+        programs=[
+            "enum Choice{a,b,} fn use(a:&i32,b:&i32):i32{return *a+*b;} fn main():i32{var x=20;var y=22;let c=Choice.a;return use(&x,match c{.a=>&y,.b=>&x,});}",
+            "enum Choice{a,b,} fn main():i32{let x=42;let y=1;let c=Choice.a;let r=match c{.a=>&x,.b=>&y,};return *r;}",
+            "enum Choice{a,b,} fn main():i32{let c=Choice.a;return match c{.a=>match c{.a=>42,.b=>1,},.b=>0,};}",
+            "enum Tree{leaf{n:i32},branch{child:own Box},} struct Box{value:Tree;} fn main():i32{let t=Tree.branch{child:new Box{value:Tree.leaf{n:42}}};return 42;}",
+        ]
+        for mode in ("debug","release"):
+            for body in programs:
+                with self.subTest(body=body,mode=mode):self.native("module enum_nested; "+body,42,mode=mode)
+
+    def test_v8_enum_statement_temporary_lifetime(self):
+        for mode in ("debug","release"):
+            self.resources("enum E{a,b,} struct Holder{value:E;} struct Marker{} fn make():own Holder{return new Holder{value:E.a};} fn main():i32{match make().value{.a=>{new Marker{};new Marker{};}.b=>{}}return 42;}",frees=[2,3,1],mode=mode)
+            self.resources("enum E{a,b,} struct Holder{value:E;} struct Marker{} fn make():own Holder{return new Holder{value:E.a};} fn main():i32{match make().value{.a=>{new Marker{};new Marker{};return 42;}.b=>{return 0;}}}",frees=[2,3,1],mode=mode)
+            self.resources("enum E{a,b,} struct Holder{value:E;} struct Marker{} fn make():own Holder{return new Holder{value:E.a};} fn main():i32{for(var i=0;i<2;i+=1){match make().value{.a=>{new Marker{};if(i==0){continue;}break;}.b=>{}}}return 42;}",frees=[2,1,4,3],mode=mode)
+
+    def test_enum_modules_and_interface(self):
+        source=self.module_fixture({
+            "main.crn":"module app; import data as d; fn main():i32{let e=d.make();return match e{.number{value}=>value,_=>0,};}",
+            "data.crn":"module data; public enum Event{none,number{public value:i32},} public fn make():Event{return .number{value:42};}",
+        })
+        executable=source.parent/("enum.exe" if os.name=="nt" else "enum")
+        def build():
+            result=self.invoke("build",source,"-o",executable,"--format","json")
+            self.assertEqual(result.returncode,0,self.envelope(result))
+            self.assertEqual(subprocess.run([str(executable)]).returncode,42)
+            for path in (WORK/".cairn/cache").glob("*/metadata.json"):
+                data=json.loads(path.read_text())
+                if data["output"]==str(executable):
+                    return next(m["public_interface_fingerprint"] for m in data["modules"] if m["name"]=="data")
+            self.fail("missing enum interface")
+        original=build()
+        dependency=source.parent/"data.crn"
+        dependency.write_text(dependency.read_text().replace("value:42","value:6*7"))
+        self.assertEqual(build(),original)
+        dependency.write_text(dependency.read_text().replace("none,number","number").replace("public value:i32},","public value:i32},none,"))
+        reordered=build();self.assertNotEqual(original,reordered)
+        dependency.write_text(dependency.read_text().replace("public value:i32","value:i32"))
+        result=self.invoke("check",source,"--format","json")
+        self.assertEqual(self.envelope(result)["diagnostics"][0]["code"],"E0111")
+        source.write_text("module app; import data as d; fn main():i32{let e:d.Event=d.Event.none;return match e{.none=>42,_=>0,};}")
+        self.assertEqual(self.invoke("check",source,"--format","json").returncode,0)
+        dependency.write_text(dependency.read_text().replace("public enum Event","enum Event"))
+        result=self.invoke("check",source,"--format","json")
+        self.assertEqual(self.envelope(result)["diagnostics"][0]["code"],"E0111")
+
+    def test_enum_analysis_bounds_and_branch_moves(self):
+        source=self.fixture("module enum_recovery; const broken:i32=; enum E{one{n i32},} fn main(){let = 1;}")
+        result=self.invoke("check",source,"--format","json")
+        data=self.envelope(result)
+        self.assertGreaterEqual(sum(d["code"]=="E0003" for d in data["diagnostics"]),3)
+        self.assertEqual(data["checks"]["types"],"not_run")
+        variants=",".join(f"v{i}" for i in range(4097))
+        self.reject("module enum_bounds; enum Large{"+variants+"} fn main(){}","E0002")
+        self.reject("module enum_join; enum E{a,b,} struct Item{n:i32;} fn take(x:own Item){} fn run(e:E){let x=new Item{n:1};match e{.a=>{take(move x);}.b=>{}}let n=x.n;} fn main(){}","E0203")
+
+    def test_enum_rejections(self):
+        cases=[
+            ("enum E{} fn main(){}","E0102","error"),
+            ("enum E{a,a,} fn main(){}","E0101","error"),
+            ("enum E{a{x:i32,x:i32},} fn main(){}","E0101","error"),
+            ("enum E{a{x:&i32},} fn main(){}","E0204","error"),
+            ("enum E{a{x:E},} fn main(){}","E0102","error"),
+            ("enum E{a{x:i32},} fn main(){let v=E.a{};}","E0103","error"),
+            ("enum E{a{x:i32},} fn main(){let v=E.a{x:1,x:2};}","E0101","error"),
+            ("enum E{a,b,} fn main(){let c=E.a;let n=match c{.a=>1,};}","E0310","error"),
+            ("enum E{a,b,} fn main(){let c=E.a;let n=match c{.a=>1,.a=>2,.b=>3,};}","E0311","error"),
+            ("enum E{a,b,} fn main(){let c=E.a;let n=match c{_=>1,.a=>2,};}","E0311","error"),
+            ("enum E{a,} fn main(){let c=E.a;let n=match c{.unknown=>1,};}","E0100","error"),
+            ("enum E{a,} fn main(){let c=E.a;let n=match c{.a=>true,};let x:i32=n;}","E0102","error"),
+            ("enum E{a,b,} fn main(){let c=E.a;let n=match c{.a=>1,.b=>true,};}","E0102","error"),
+            ("enum E{a,} fn main(){let c=E.a;let n=match c{.a=>{return;}};}","E0901","unsupported"),
+            ("struct Item{n:i32;} enum E{a{item:own Item},} fn main(){let e=E.a{item:new Item{n:1}};let n=match e{.a{item}=>item.n,};}","E0205","error"),
+            ("struct Item{n:i32;} enum E{a{item:own Item},} fn main(){let e=E.a{item:new Item{n:1}};let n=match move e{.a{item}=>item.n,};let copy=move e;}","E0201","error"),
+            ("struct Item{n:i32;} enum E{a{item:own Item},} fn main(){let e=E.a{item:new Item{n:1}};let r=match move e{.a{item}=>&item.n,};let n=*r;}","E0204","error"),
+            ("enum E{a,} fn main(){let e=E.a;let n=match &e{.a=>1,};}","E0902","unsupported"),
+        ]
+        for body,code,status in cases:
+            with self.subTest(body=body):self.reject("module enum_bad; "+body,code,status)
 
     def test_supplied_seed_cases(self):
         capabilities = json.loads(self.invoke("capabilities", "--format", "json").stdout)
@@ -1190,4 +1316,4 @@ class CompilerTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    unittest.main(verbosity=2, failfast=True)

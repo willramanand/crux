@@ -77,7 +77,7 @@ std::vector<Token> lex(Source& s) {
         } else {
             static const std::vector<std::string> pairs = {
                 "<<=", ">>=", "==", "!=", "<=", ">=", "&&", "||", "<<", ">>",
-                "+=",  "-=",  "*=", "/=", "%=", "&=", "|=", "^=", "??"};
+                "+=",  "-=",  "*=", "/=", "%=", "&=", "|=", "^=", "??", "=>"};
             bool found = false;
             for (const auto& op : pairs) {
                 if (s.text.compare(i, op.size(), op) == 0) {
@@ -151,10 +151,11 @@ class Parser {
         }
         int braces = 0;
         static const std::set<std::string> statement_starts = {
-            "let", "var", "if", "while", "for", "return", "break", "continue"};
+            "let", "var", "if", "while", "for", "return", "break", "continue", "match", "defer"};
         while (peek().kind != Token::End) {
             if (braces == 0) {
-                if (declaration && (at("fn") || at("public") || at("const") || at("struct"))) {
+                if (declaration && (at("fn") || at("public") || at("const") || at("struct") ||
+                                    at("enum") || at("drop"))) {
                     return;
                 }
                 if (!declaration && (at("}") || statement_starts.contains(peek().text))) {
@@ -278,6 +279,11 @@ class Parser {
         for (const auto& arg : e.args) {
             e.tree_depth = std::max(e.tree_depth, arg->tree_depth + 1);
         }
+        for (const auto& arm : e.arms) {
+            if (arm->expr) {
+                e.tree_depth = std::max(e.tree_depth, arm->expr->tree_depth + 1);
+            }
+        }
         if (e.tree_depth > 256) {
             s.fail("E0002", "prototype expression tree limit is 256", e.span);
         }
@@ -298,7 +304,51 @@ class Parser {
         Guard guard(*this);
         E left;
         auto t = take();
-        if (t.text == "new") {
+        if (t.text == "match") {
+            left = std::make_unique<Expr>();
+            left->kind = Expr::Match;
+            left->args.push_back(expr(1, false));
+            need("{");
+            while (!at("}") && peek().kind != Token::End) {
+                auto arm = std::make_unique<MatchArm>();
+                arm->span.start = peek().span.start;
+                if (eat("_")) {
+                    arm->wildcard = true;
+                } else {
+                    need(".");
+                    arm->variant = '.' + identifier().text;
+                    if (eat("{")) {
+                        if (!at("}")) {
+                            do {
+                                auto name = identifier().text;
+                                arm->fields.push_back(name);
+                                arm->bindings.push_back(eat(":") ? identifier().text : name);
+                            } while (eat(",") && !at("}"));
+                        }
+                        need("}");
+                    }
+                }
+                need("=>");
+                if (at("{")) {
+                    arm->body = block();
+                    eat(",");
+                } else {
+                    arm->expr = expr();
+                    need(",");
+                }
+                arm->span.end = ts[pos - 1].span.end;
+                left->arms.push_back(std::move(arm));
+            }
+            need("}");
+        } else if (t.text == ".") {
+            left = std::make_unique<Expr>();
+            left->kind = Expr::Variant;
+            left->text = '.' + identifier().text;
+            if (named_initializer && eat("{")) {
+                initializer(*left);
+                left->kind = Expr::Variant;
+            }
+        } else if (t.text == "new") {
             left = std::make_unique<Expr>();
             left->kind = Expr::New;
             auto value = std::make_unique<Expr>();
@@ -489,7 +539,16 @@ class Parser {
         }
         auto st = std::make_unique<Stmt>();
         st->span.start = peek().span.start;
-        if (eat("if")) {
+        if (at("match")) {
+            st->expr = expr();
+            if (st->expr->kind == Expr::Match) {
+                st->kind = Stmt::Match;
+                eat(";");
+            } else {
+                st->kind = Stmt::Expression;
+                need(";");
+            }
+        } else if (eat("if")) {
             st->kind = Stmt::If;
             if (eat("let")) {
                 st->kind = Stmt::IfLet;
@@ -597,6 +656,38 @@ class Parser {
                                            std::move(value),
                                            {f.span.start, end.span.end},
                                            f.public_symbol});
+                    continue;
+                }
+                if (eat("enum")) {
+                    Enumeration enumeration;
+                    enumeration.span.start = f.span.start;
+                    enumeration.name = identifier().text;
+                    enumeration.module_name = m.name;
+                    enumeration.public_symbol = f.public_symbol;
+                    need("{");
+                    while (!at("}") && peek().kind != Token::End) {
+                        auto name = identifier();
+                        Variant variant{name.text, name.span, {}};
+                        if (eat("{")) {
+                            if (!at("}")) {
+                                do {
+                                    bool visible = eat("public");
+                                    auto field = identifier();
+                                    need(":");
+                                    auto field_type = type();
+                                    variant.fields.push_back(
+                                        {field.text, field_type, field.span, visible});
+                                } while (eat(",") && !at("}"));
+                            }
+                            variant.span.end = need("}").span.end;
+                        }
+                        enumeration.variants.push_back(std::move(variant));
+                        if (!eat(",")) {
+                            break;
+                        }
+                    }
+                    enumeration.span.end = need("}").span.end;
+                    m.enumerations.push_back(std::move(enumeration));
                     continue;
                 }
                 if (eat("struct")) {

@@ -80,6 +80,11 @@ class Backend {
     };
     std::vector<std::vector<CleanupAction>> scopes;
     std::map<const Stmt*, DeferredSlot> deferred_calls;
+    struct MatchSlot {
+        std::string pointer, flag;
+        std::vector<std::vector<std::string>> fields;
+    };
+    std::map<const Expr*, MatchSlot> matches;
     std::vector<size_t> loop_scopes;
     std::map<const Expr*, ResourceSlot> owned_temporaries;
     std::vector<ResourceSlot> pending_temporaries;
@@ -411,6 +416,32 @@ class Backend {
             return floating_bits(*e.floating_constant);
         }
         switch (e.kind) {
+        case Expr::Match:
+            return matching(e);
+        case Expr::Variant: {
+            auto value = instruction("insertvalue " + ty(e.type) + " zeroinitializer, i32 " +
+                                     std::to_string(e.symbol) + ", 0");
+            for (size_t i = 0; i < e.args.size(); ++i) {
+                auto field = expression(*e.args[i]);
+                std::string operation = "insertvalue ";
+                operation += ty(e.type);
+                operation += ' ';
+                operation += value;
+                operation += ", ";
+                operation += ty(e.args[i]->type);
+                operation += ' ';
+                operation += field;
+                operation += ", ";
+                operation += std::to_string(e.symbol + 1);
+                operation += ", ";
+                operation += std::to_string(e.field_indices[i]);
+                value = instruction(operation);
+            }
+            for (const auto& field : e.args) {
+                consume(*field);
+            }
+            return value;
+        }
         case Expr::New: {
             auto value = expression(*e.args[0]);
             const auto& payload = *e.type.element;
@@ -568,7 +599,165 @@ class Backend {
             throw std::runtime_error("internal error: unchecked literal reached LLVM lowering");
         }
     }
+    std::string matching(const Expr& e) {
+        const auto& storage = matches.at(&e);
+        const auto& enumeration = *program.enumerations->at(e.args[0]->type.name);
+        auto scrutinee = expression(*e.args[0]);
+        line("store " + ty(enumeration.type) + " " + scrutinee + ", ptr " + storage.pointer);
+        consume(*e.args[0]);
+        auto tag = instruction("extractvalue " + ty(enumeration.type) + " " + scrutinee + ", 0");
+        auto end = label(), invalid = label();
+        std::vector<std::string> arms;
+        auto fallback = invalid;
+        for (const auto& arm : e.arms) {
+            arms.push_back(label());
+            if (arm->wildcard) {
+                fallback = arms.back();
+            }
+        }
+        std::string dispatch = "switch i32 " + tag + ", label %" + fallback + " [";
+        for (size_t i = 0; i < e.arms.size(); ++i) {
+            if (!e.arms[i]->wildcard) {
+                dispatch +=
+                    " i32 " + std::to_string(e.arms[i]->variant_index) + ", label %" + arms[i];
+            }
+        }
+        dispatch += " ]";
+        line(dispatch);
+        begin(invalid);
+        line("unreachable");
+        auto outer_temporaries = pending_temporaries;
+        if (e.statement_match) {
+            scopes.emplace_back();
+            for (const auto& resource : pending_temporaries) {
+                scopes.back().push_back(resource);
+            }
+            pending_temporaries.clear();
+            outer_temporaries.clear();
+        }
+        std::vector<std::pair<std::string, std::string>> incoming;
+        bool normal = false;
+        for (size_t arm_index = 0; arm_index < e.arms.size(); ++arm_index) {
+            const auto& arm = *e.arms[arm_index];
+            begin(arms[arm_index]);
+            pending_temporaries = outer_temporaries;
+            scopes.emplace_back();
+            if (arm.wildcard) {
+                if (enumeration.type.needs_cleanup()) {
+                    line("store i1 true, ptr " + storage.flag);
+                    scopes.back().push_back(
+                        ResourceSlot{storage.pointer, storage.flag, enumeration.type});
+                }
+            } else {
+                const auto& fields = enumeration.variants[arm.variant_index].fields;
+                for (size_t i = 0; i < fields.size(); ++i) {
+                    auto found = std::find(arm.field_indices.begin(), arm.field_indices.end(), i);
+                    auto binding = static_cast<size_t>(found - arm.field_indices.begin());
+                    if (found != arm.field_indices.end() && arm.symbols[binding] >= 0) {
+                        auto value = instruction(
+                            "extractvalue " + ty(enumeration.type) + " " + scrutinee + ", " +
+                            std::to_string(arm.variant_index + 1) + ", " + std::to_string(i));
+                        auto symbol = arm.symbols[binding];
+                        line("store " + ty(fields[i].type) + " " + value + ", ptr " + slot(symbol));
+                        if (fields[i].type.needs_cleanup()) {
+                            line("store i1 true, ptr " + live(symbol));
+                            scopes.back().push_back(local_resource(symbol, fields[i].type));
+                        }
+                    } else if (fields[i].type.needs_cleanup()) {
+                        auto pointer = instruction("getelementptr " + ty(enumeration.type) +
+                                                   ", ptr " + storage.pointer + ", i32 0, i32 " +
+                                                   std::to_string(arm.variant_index + 1) +
+                                                   ", i32 " + std::to_string(i));
+                        const auto& flag = storage.fields[arm.variant_index][i];
+                        line("store i1 true, ptr " + flag);
+                        scopes.back().push_back(ResourceSlot{pointer, flag, fields[i].type});
+                    }
+                }
+            }
+            std::string result;
+            if (arm.body) {
+                statement(*arm.body);
+            } else {
+                result = expression(*arm.expr);
+                consume(*arm.expr);
+            }
+            if (!ended) {
+                while (pending_temporaries.size() > outer_temporaries.size()) {
+                    guarded_drop(pending_temporaries.back());
+                    pending_temporaries.pop_back();
+                }
+                cleanup_from(scopes.size() - 1);
+                incoming.emplace_back(result, current);
+                normal = true;
+                jump(end);
+            }
+            scopes.pop_back();
+        }
+        pending_temporaries = std::move(outer_temporaries);
+        if (!normal) {
+            if (e.statement_match) {
+                scopes.pop_back();
+            }
+            ended = true;
+            return {};
+        }
+        begin(end);
+        std::string result;
+        if (e.type.name != "void") {
+            std::string phi = "phi " + ty(e.type);
+            for (size_t i = 0; i < incoming.size(); ++i) {
+                phi += i ? ", [ " : " [ ";
+                phi += incoming[i].first;
+                phi += ", %";
+                phi += incoming[i].second;
+                phi += " ]";
+            }
+            result = instruction(phi);
+        }
+        if (e.statement_match) {
+            cleanup_from(scopes.size() - 1);
+            scopes.pop_back();
+        }
+        return result;
+    }
     void expression_allocas(const Expr& e) {
+        if (e.kind == Expr::Match) {
+            const auto& enumeration = *program.enumerations->at(e.args[0]->type.name);
+            auto name = "%match" + std::to_string(matches.size());
+            MatchSlot storage{name, name + ".live", {}};
+            line(name + " = alloca " + ty(enumeration.type));
+            line(storage.flag + " = alloca i1");
+            line("store i1 false, ptr " + storage.flag);
+            for (size_t v = 0; v < enumeration.variants.size(); ++v) {
+                std::vector<std::string> flags;
+                for (size_t f = 0; f < enumeration.variants[v].fields.size(); ++f) {
+                    auto flag = name + ".field" + std::to_string(v) + "." + std::to_string(f);
+                    flags.push_back(flag);
+                    if (enumeration.variants[v].fields[f].type.needs_cleanup()) {
+                        line(flag + " = alloca i1");
+                        line("store i1 false, ptr " + flag);
+                    }
+                }
+                storage.fields.push_back(std::move(flags));
+            }
+            matches.emplace(&e, std::move(storage));
+            for (const auto& arm : e.arms) {
+                for (size_t i = 0; i < arm->symbols.size(); ++i) {
+                    if (arm->symbols[i] >= 0) {
+                        line(slot(arm->symbols[i]) + " = alloca " + ty(arm->types[i]));
+                        if (arm->types[i].needs_cleanup()) {
+                            line(live(arm->symbols[i]) + " = alloca i1");
+                            line("store i1 false, ptr " + live(arm->symbols[i]));
+                        }
+                    }
+                }
+                if (arm->expr) {
+                    expression_allocas(*arm->expr);
+                } else {
+                    allocas(*arm->body);
+                }
+            }
+        }
         if (e.kind == Expr::Temporary) {
             line(slot(e.symbol) + " = alloca " + ty(e.type));
             if (e.type.needs_cleanup()) {
@@ -673,6 +862,12 @@ class Backend {
         case Stmt::Expression:
             expression(*st.expr);
             flush_temporaries();
+            break;
+        case Stmt::Match:
+            expression(*st.expr);
+            if (!ended) {
+                flush_temporaries();
+            }
             break;
         case Stmt::Defer: {
             const auto& deferred = deferred_calls.at(&st);
@@ -780,10 +975,12 @@ class Backend {
             break;
         }
         case Stmt::Break:
+            flush_temporaries();
             cleanup_from(loop_scopes.back());
             jump(loops.back().first);
             break;
         case Stmt::Continue:
+            flush_temporaries();
             cleanup_from(loop_scopes.back());
             jump(loops.back().second);
             break;
@@ -795,6 +992,17 @@ class Backend {
         : program(program), trace_resources(trace_resources) {}
     std::string run() {
         for (const auto& unit : program.units) {
+            for (const auto& enumeration : unit->module.enumerations) {
+                declarations << ty(enumeration.type) << " = type { i32";
+                for (const auto& variant : enumeration.variants) {
+                    declarations << ", {";
+                    for (size_t i = 0; i < variant.fields.size(); ++i) {
+                        declarations << (i ? ", " : "") << ty(variant.fields[i].type);
+                    }
+                    declarations << '}';
+                }
+                declarations << " }\n";
+            }
             for (const auto& structure : unit->module.structures) {
                 declarations << ty(structure.type) << " = type {";
                 for (size_t i = 0; i < structure.fields.size(); ++i) {
@@ -821,6 +1029,7 @@ class Backend {
                 owned_temporary_id = 0;
                 owned_temporaries.clear();
                 deferred_calls.clear();
+                matches.clear();
                 pending_temporaries.clear();
                 scopes = {{}};
                 code << "define internal " << ty(f.result) << " @" << f.link_name << '(';
@@ -893,6 +1102,43 @@ class Backend {
                     instruction("getelementptr " + ty(type) + ", ptr %object, i32 0, i32 1");
                 drop_at(*type.element, payload);
                 jump(end);
+                begin(end);
+            } else if (type.traits && type.traits->enumeration) {
+                if (trace_resources) {
+                    line("call void @cairn_note_drop(ptr " + type_label(type) + ")");
+                }
+                const auto& enumeration = *program.enumerations->at(type.name);
+                auto tag_pointer =
+                    instruction("getelementptr " + ty(type) + ", ptr %object, i32 0, i32 0");
+                auto tag = instruction("load i32, ptr " + tag_pointer);
+                auto end = label(), invalid = label();
+                std::vector<std::string> variants;
+                std::string dispatch = "switch i32 ";
+                dispatch += tag;
+                dispatch += ", label %";
+                dispatch += invalid;
+                dispatch += " [";
+                for (size_t v = 0; v < enumeration.variants.size(); ++v) {
+                    variants.push_back(label());
+                    dispatch += " i32 " + std::to_string(v) + ", label %" + variants.back();
+                }
+                dispatch += " ]";
+                line(dispatch);
+                begin(invalid);
+                line("unreachable");
+                for (size_t v = 0; v < enumeration.variants.size(); ++v) {
+                    begin(variants[v]);
+                    const auto& fields = enumeration.variants[v].fields;
+                    for (size_t f = fields.size(); f > 0; --f) {
+                        if (fields[f - 1].type.needs_cleanup()) {
+                            auto pointer = instruction(
+                                "getelementptr " + ty(type) + ", ptr %object, i32 0, i32 " +
+                                std::to_string(v + 1) + ", i32 " + std::to_string(f - 1));
+                            drop_at(fields[f - 1].type, pointer);
+                        }
+                    }
+                    jump(end);
+                }
                 begin(end);
             } else {
                 if (trace_resources) {

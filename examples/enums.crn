@@ -1,0 +1,14 @@
+module demo.enums;
+
+enum Event {
+    quit,
+    resize { width: i32, height: i32 },
+}
+
+fn main(): i32 {
+    let event = Event.resize { width: 20, height: 22 };
+    return match event {
+        .quit => 0,
+        .resize { width, height } => width + height,
+    };
+}

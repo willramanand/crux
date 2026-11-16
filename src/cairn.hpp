@@ -59,6 +59,7 @@ std::vector<Token> lex(Source& source);
 struct TypeTraits {
     bool copyable = true, cleanup = false;
     bool destructor = false;
+    bool enumeration = false;
 };
 struct Type {
     enum Form { Named, Optional, SharedReference, MutableReference, Owner } form = Named;
@@ -113,12 +114,37 @@ struct Type {
     }
 };
 using Wide = __int128;
+// MSVC record layout gives optional<__int128> only eight-byte alignment, while
+// optimized Clang stores may require sixteen. Keep host constants explicitly aligned.
+class alignas(16) WideConstant {
+    Wide value = 0;
+    bool present = false;
+
+  public:
+    WideConstant() = default;
+    WideConstant(Wide value) : value(value), present(true) {}
+    WideConstant& operator=(Wide next) noexcept {
+        value = next;
+        present = true;
+        return *this;
+    }
+    explicit operator bool() const noexcept {
+        return present;
+    }
+    Wide operator*() const noexcept {
+        return value;
+    }
+    void reset() noexcept {
+        present = false;
+    }
+};
 Wide minimum(const Type& type);
 Wide maximum(const Type& type);
 double round_floating(double value, const Type& type);
 double integer_to_floating(Wide value, const Type& type);
 bool floating_in_integer_range(double value, const Type& integer_type);
 std::string floating_bits(double value);
+struct MatchArm;
 struct Expr {
     enum Kind {
         Integer,
@@ -140,19 +166,24 @@ struct Expr {
         MethodCall,
         Temporary,
         PlaceValue,
-        New
+        New,
+        Variant,
+        Match
     } kind;
     Span span;
     std::string text;
     std::vector<std::unique_ptr<Expr>> args;
+    std::vector<std::unique_ptr<MatchArm>> arms;
     Type type, cast_type;
-    std::optional<Wide> constant;
+    WideConstant constant;
     std::optional<double> floating_constant;
     int symbol = -1;
     int tree_depth = 1;
     bool parenthesized = false;
     std::string link_name;
     bool is_place = false, mutable_place = false;
+    bool terminates = false;
+    bool statement_match = false;
     std::vector<int> live_after;
     std::vector<std::string> field_names;
     std::vector<size_t> field_indices;
@@ -171,7 +202,8 @@ struct Stmt {
         Return,
         Break,
         Continue,
-        Defer
+        Defer,
+        Match
     } kind;
     Span span;
     std::string name, op;
@@ -185,6 +217,18 @@ struct Stmt {
     std::unique_ptr<Stmt> body, otherwise, init, increment;
 };
 using S = std::unique_ptr<Stmt>;
+struct MatchArm {
+    Span span;
+    std::string variant;
+    std::vector<std::string> fields, bindings;
+    std::vector<size_t> field_indices;
+    std::vector<int> symbols;
+    std::vector<Type> types;
+    size_t variant_index = 0;
+    bool wildcard = false, terminates = false;
+    E expr;
+    S body;
+};
 struct Parameter {
     std::string name;
     Type type;
@@ -251,12 +295,25 @@ struct Structure {
     Function* destructor = nullptr;
     std::vector<Field> fields;
 };
+struct Variant {
+    std::string name;
+    Span span;
+    std::vector<Field> fields;
+};
+struct Enumeration {
+    std::string name, module_name;
+    Type type;
+    Span span;
+    bool public_symbol = false;
+    std::vector<Variant> variants;
+};
 struct Module {
     std::string name;
     std::vector<Function> functions;
     std::vector<Constant> constants;
     std::vector<Import> imports;
     std::vector<Structure> structures;
+    std::vector<Enumeration> enumerations;
 };
 struct Unit {
     Source* source;
@@ -268,6 +325,7 @@ struct Program {
     std::vector<std::unique_ptr<Unit>> units;
     std::vector<size_t> order;
     std::unique_ptr<std::map<std::string, Structure*>> structures;
+    std::unique_ptr<std::map<std::string, Enumeration*>> enumerations;
 };
 Module parse(Source& source, const std::vector<Token>& tokens);
 Program load_program(Source& entry, Module module, const std::filesystem::path& root);

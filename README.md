@@ -4,7 +4,7 @@ A C++20 compiler prototype for the [Cairn language design](docs/Cairn_Language_S
 
 The effective design contract is the original specification plus the normative [C interoperability addendum, draft 0.2](docs/Cairn_C_Interop_Addendum.md) and [syntax addendum, draft 0.3](docs/Cairn_Syntax_Addendum.md). The [C agent update](docs/Cairn_C_Interop_Agent_Update.md) and syntax addendum section 6 supplement the original implementation prompt. The expanded C and interface surfaces are planned, not yet implemented.
 
-The current executable slice supports local module imports and aliases, module privacy, integer, boolean and floating-point functions, pointer-width integers, value structs with checked initialization, unique owning allocations, custom destructors and deferred calls, tagged optional values with `??` and `if let`, checked reference loans and native methods, local bindings, scalar constants, branches, loops, checked integer arithmetic, and checked numeric casts. It implements `check`, `build`, `run`, and `capabilities`, including schema-valid JSON diagnostics. This is a partial M0/M1/M2 implementation, not a complete safe-language implementation.
+The current executable slice supports local module imports and aliases, module privacy, integer, boolean and floating-point functions, pointer-width integers, value structs with checked initialization, unique owning allocations, custom destructors and deferred calls, tagged optional values with `??` and `if let`, checked reference loans and native methods, tagged enums with exhaustive matching, local bindings, scalar constants, branches, loops, checked integer arithmetic, and checked numeric casts. It implements `check`, `build`, `run`, and `capabilities`, including schema-valid JSON diagnostics. This is a partial M0/M1/M2 implementation, not a complete safe-language implementation.
 
 ## Build on Windows x64
 
@@ -71,6 +71,7 @@ $LASTEXITCODE  # 30
 .\build\cairn.exe run examples\references.crn  # returns 42
 .\build\cairn.exe run examples\ownership.crn --trace-resources  # returns 42
 .\build\cairn.exe run examples\cleanup.crn --trace-resources  # returns 42
+.\build\cairn.exe run examples\enums.crn  # returns 42
 .\build\cairn.exe run examples\overflow.crn --release
 ```
 
@@ -111,3 +112,9 @@ The owning-allocation checkpoint has passed Windows Debug/Release verification. 
 `defer call(...);` evaluates its receiver and arguments at registration and invokes the call on block exit, return, break or continue. Owned captures transfer explicitly; borrowed captures keep their loans until execution. Locals and deferred calls share one reverse-registration sequence. Assignment rearms a local's original declaration cleanup slot. Deferred nonvoid return values are destroyed immediately after the deferred call. Retaining a loan into an owning temporary still requires an explicit binding.
 
 The custom-destructor/defer checkpoint passes all 63 Windows compiler test groups in Debug and Release, plus the native type test and C++ quality checks. Linux verification is still pending WSL recovery. See [the cleanup validation record](docs/validation/native-cleanup.json).
+
+Enums support fieldless variants and named payloads: `enum Event { quit, resize { width: i32, height: i32 }, }`. Construct with `Event.resize { width: 20, height: 22 }` or a contextually typed `.resize { ... }`. `match event { .quit => 0, .resize { width, height } => width + height, }` is exhaustive and evaluates the scrutinee once. Payload bindings are immutable values; consuming a noncopyable enum requires `move event`. Ignored owned fields are still cleaned up. Statement matches also support block arms with return, break, continue, and defer.
+
+Enum payload fields follow module privacy and can be marked `public`. Enum layout is an internal tagged representation, independent of C layout. Borrowed enum matching, enum methods/destructors, block arms in value-producing matches, optional matching and typed results remain unfinished. This enum checkpoint is progress toward M2, not complete M2 conformance.
+
+The enum/match checkpoint passes all 71 Windows test groups in Debug and Release, plus the native type/storage test and C++ quality checks. It also fixes a host-wide-constant alignment crash exposed by the optimized compiler. Linux verification remains pending. See [the enum validation record](docs/validation/native-enums.json).

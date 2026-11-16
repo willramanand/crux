@@ -32,6 +32,9 @@ class Loader {
         for (const auto& f : unit.module.functions) {
             declarations.insert(f.name);
         }
+        for (const auto& enumeration : unit.module.enumerations) {
+            declarations.insert(enumeration.name);
+        }
         for (const auto& c : unit.module.constants) {
             declarations.insert(c.name);
         }

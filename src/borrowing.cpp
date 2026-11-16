@@ -53,6 +53,17 @@ template <class T> class Facts {
 
 Live expression_liveness(Source& source, Expr& e, Live live, bool address = false) {
     e.live_after.assign(live.begin(), live.end());
+    if (e.kind == Expr::Match) {
+        Live branches;
+        for (auto& arm : e.arms) {
+            auto branch = expression_liveness(source, *arm->expr, live);
+            for (int symbol : arm->symbols) {
+                branch.erase(symbol);
+            }
+            branches.insert(branch.begin(), branch.end());
+        }
+        return expression_liveness(source, *e.args[0], std::move(branches));
+    }
     for (auto it = e.args.rbegin(); it != e.args.rend(); ++it) {
         bool child_address = (address && e.kind == Expr::Member) || e.kind == Expr::Borrow;
         live = expression_liveness(source, **it, std::move(live), child_address);
@@ -95,6 +106,19 @@ Live liveness(Source& source, Stmt& st, Live after, const Live& breaks = {},
     case Stmt::Defer:
         add(st.expr);
         break;
+    case Stmt::Match: {
+        Live branches;
+        for (auto& arm : st.expr->arms) {
+            auto branch = arm->body ? liveness(source, *arm->body, after, breaks, continues)
+                                    : expression_liveness(source, *arm->expr, after);
+            for (int symbol : arm->symbols) {
+                branch.erase(symbol);
+            }
+            branches.insert(branch.begin(), branch.end());
+        }
+        after = expression_liveness(source, *st.expr->args[0], std::move(branches));
+        break;
+    }
     case Stmt::Return:
         after.clear();
         add(st.expr);
@@ -577,6 +601,38 @@ class BorrowChecker {
     }
     Value evaluate(const Expr& e, State& state, bool inspect) {
         switch (e.kind) {
+        case Expr::Match: {
+            expression(*e.args[0], state);
+            auto held = state.held;
+            std::optional<State> joined;
+            std::optional<Value> value;
+            for (const auto& arm : e.arms) {
+                auto branch = state;
+                ++scope;
+                for (size_t i = 0; i < arm->symbols.size(); ++i) {
+                    if (arm->symbols[i] >= 0) {
+                        store(branch, arm->symbols[i], arm->types[i], unknown(arm->types[i]), scope,
+                              arm->span);
+                    }
+                }
+                auto result = expression(*arm->expr, branch);
+                for (const auto& reference : result.references) {
+                    auto origin =
+                        root_scopes.find(loans.at(static_cast<size_t>(reference.loan)).path.root);
+                    if (origin != root_scopes.end() && origin->second >= scope) {
+                        source.fail("E0204", "a match result cannot borrow an arm-local payload",
+                                    arm->span);
+                    }
+                }
+                close(branch, scope);
+                --scope;
+                branch.held = held;
+                joined = joined ? unite(std::move(*joined), branch) : std::move(branch);
+                value = value ? unite(std::move(*value), result) : std::move(result);
+            }
+            state = std::move(*joined);
+            return std::move(*value);
+        }
         case Expr::Name: {
             for (const auto& place : places(e, state)) {
                 access(place, false, state, e.span);
@@ -858,6 +914,41 @@ class BorrowChecker {
         case Stmt::Expression:
             expression(*st.expr, state);
             break;
+        case Stmt::Match: {
+            const auto& e = *st.expr;
+            expression(*e.args[0], state);
+            state.held.clear();
+            Flow joined;
+            for (const auto& arm : e.arms) {
+                auto branch = state;
+                ++scope;
+                for (size_t i = 0; i < arm->symbols.size(); ++i) {
+                    if (arm->symbols[i] >= 0) {
+                        store(branch, arm->symbols[i], arm->types[i], unknown(arm->types[i]), scope,
+                              arm->span);
+                    }
+                }
+                Flow flow;
+                if (arm->body) {
+                    flow = block(*arm->body, std::move(branch), false);
+                } else {
+                    expression(*arm->expr, branch);
+                    flow.normal = std::move(branch);
+                }
+                close(flow, scope);
+                --scope;
+                if (flow.normal) {
+                    joined.normal = joined.normal ? unite(std::move(*joined.normal), *flow.normal)
+                                                  : std::move(flow.normal);
+                }
+                append(joined.breaks, std::move(flow.breaks));
+                append(joined.continues, std::move(flow.continues));
+            }
+            if (joined.normal) {
+                prune(*joined.normal, st.live_after);
+            }
+            return joined;
+        }
         case Stmt::Defer:
             registering_defer = &st;
             expression(*st.expr, state);
