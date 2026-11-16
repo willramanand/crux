@@ -1,0 +1,278 @@
+{
+  "schema_version": "1.0",
+  "design_addendum_version": "0.3-draft",
+  "base_language_version": "0.2-draft",
+  "status": "designed_not_executed",
+  "decisions": {
+    "interface_declaration": "struct Type: Interface",
+    "interface_methods": "fn Type.method",
+    "explicit_move": "retained",
+    "implicit_move": "not_adopted",
+    "inline": "optional_optimizer_hint_not_header_linkage"
+  },
+  "instructions": [
+    "Supplement the existing 26 core and 35 C interoperability cases; do not replace them.",
+    "Run only implemented capabilities at the declared stage. Unsupported does not mean passing.",
+    "Compile-error cases require the specified primary diagnostic once the relevant capability is advertised.",
+    "Runtime cases require native process execution. No claim of execution is made by this file.",
+    "For inline cases compare observable results/safety across development and release; never require exact assembly expansion."
+  ],
+  "diagnostic_codes": {
+    "E0201": "Use of moved value",
+    "E0205": "Explicit move required for an existing noncopyable value",
+    "E0701": "Legacy implementation-block syntax not accepted",
+    "E0702": "Declared interface requirement has no implementation",
+    "E0703": "Incompatible implementing method signature or effects",
+    "E0704": "Required nominal conformance not declared",
+    "E0705": "Conformance implementation outside defining module",
+    "E0706": "Incompatible same-named interface requirements",
+    "E0707": "Insufficient method visibility for public conformance",
+    "E0708": "Duplicate interface in conformance list",
+    "P0001": "Runtime integer overflow"
+  },
+  "cases": [
+    {
+      "id": "declared_interface_static_dispatch",
+      "minimum_stage": "M4",
+      "files": {
+        "main.crn": "module tests.declared_interface;\ninterface Scored { fn score(self: &Self): u32; }\nstruct Player: Scored { points: u32; }\nfn Player.score(self: &Player): u32 { return self.points; }\nfn read_score<T: Scored>(value: &T): u32 { return value.score(); }\nfn main(): i32 {\n    let player: Player = { points: 7 };\n    return read_score(&player) as i32;\n}\n"
+      },
+      "expected": {
+        "status": "run_success",
+        "exit_code": 7
+      }
+    },
+    {
+      "id": "declared_interface_dynamic_borrow",
+      "minimum_stage": "M4",
+      "files": {
+        "main.crn": "module tests.dynamic_interface;\ninterface Scored { fn score(self: &Self): u32; }\nstruct Player: Scored { points: u32; }\nfn Player.score(self: &Player): u32 { return self.points; }\nfn read_score(value: &Scored): u32 { return value.score(); }\nfn main(): i32 {\n    let player: Player = { points: 7 };\n    return read_score(&player) as i32;\n}\n"
+      },
+      "expected": {
+        "status": "run_success",
+        "exit_code": 7
+      },
+      "notes": "The interface-reference conversion retains the original loan; it must not allocate or copy the referent."
+    },
+    {
+      "id": "mutable_interface_receiver",
+      "minimum_stage": "M4",
+      "files": {
+        "main.crn": "module tests.mutable_interface;\ninterface Resettable { fn reset(self: &mut Self); }\nstruct Counter: Resettable { value: u32; }\nfn Counter.reset(self: &mut Counter) { self.value = 0; }\nfn reset_any<T: Resettable>(value: &mut T) { value.reset(); }\nfn main(): i32 {\n    var counter: Counter = { value: 9 };\n    reset_any(&mut counter);\n    return counter.value as i32;\n}\n"
+      },
+      "expected": {
+        "status": "run_success",
+        "exit_code": 0
+      }
+    },
+    {
+      "id": "multiple_compatible_interfaces",
+      "minimum_stage": "M4",
+      "files": {
+        "main.crn": "module tests.multiple_interfaces;\ninterface Scored { fn score(self: &Self): u32; }\ninterface Rated { fn score(self: &Self): u32; }\nstruct Player: Scored, Rated { points: u32; }\nfn Player.score(self: &Player): u32 { return self.points; }\nfn read_score<T: Scored>(value: &T): u32 { return value.score(); }\nfn main(): i32 {\n    let player: Player = { points: 8 };\n    return read_score(&player) as i32;\n}\n"
+      },
+      "expected": {
+        "status": "run_success",
+        "exit_code": 8
+      }
+    },
+    {
+      "id": "matching_methods_do_not_imply_conformance",
+      "minimum_stage": "M4",
+      "files": {
+        "main.crn": "module tests.nominal_conformance;\ninterface Scored { fn score(self: &Self): u32; }\nstruct Player { points: u32; }\nfn Player.score(self: &Player): u32 { return self.points; }\nfn read_score<T: Scored>(value: &T): u32 { return value.score(); }\nfn main() {\n    let player: Player = { points: 7 };\n    let score = read_score(&player);\n}\n"
+      },
+      "expected": {
+        "status": "compile_error",
+        "diagnostic_code": "E0704"
+      }
+    },
+    {
+      "id": "missing_interface_method",
+      "minimum_stage": "M4",
+      "files": {
+        "main.crn": "module tests.missing_method;\ninterface Scored { fn score(self: &Self): u32; }\nstruct Player: Scored { points: u32; }\nfn main() { }\n"
+      },
+      "expected": {
+        "status": "compile_error",
+        "diagnostic_code": "E0702"
+      }
+    },
+    {
+      "id": "incompatible_receiver_capability",
+      "minimum_stage": "M4",
+      "files": {
+        "main.crn": "module tests.receiver_mismatch;\ninterface Scored { fn score(self: &Self): u32; }\nstruct Player: Scored { points: u32; }\nfn Player.score(self: &mut Player): u32 { return self.points; }\nfn main() { }\n"
+      },
+      "expected": {
+        "status": "compile_error",
+        "diagnostic_code": "E0703"
+      }
+    },
+    {
+      "id": "incompatible_shared_method_name",
+      "minimum_stage": "M4",
+      "files": {
+        "main.crn": "module tests.conflicting_requirements;\ninterface Scored { fn value(self: &Self): u32; }\ninterface Enabled { fn value(self: &Self): bool; }\nstruct Player: Scored, Enabled { points: u32; }\nfn Player.value(self: &Player): u32 { return self.points; }\nfn main() { }\n"
+      },
+      "expected": {
+        "status": "compile_error",
+        "diagnostic_code": "E0706"
+      }
+    },
+    {
+      "id": "public_interface_method_visibility",
+      "minimum_stage": "M4",
+      "files": {
+        "main.crn": "module tests.public_visibility;\npublic interface Scored { fn score(self: &Self): u32; }\npublic struct Player: Scored { points: u32; }\nfn Player.score(self: &Player): u32 { return self.points; }\nfn main() { }\n"
+      },
+      "expected": {
+        "status": "compile_error",
+        "diagnostic_code": "E0707"
+      }
+    },
+    {
+      "id": "duplicate_conformance",
+      "minimum_stage": "M4",
+      "files": {
+        "main.crn": "module tests.duplicate_conformance;\ninterface Scored { fn score(self: &Self): u32; }\nstruct Player: Scored, Scored { points: u32; }\nfn Player.score(self: &Player): u32 { return self.points; }\nfn main() { }\n"
+      },
+      "expected": {
+        "status": "compile_error",
+        "diagnostic_code": "E0708"
+      }
+    },
+    {
+      "id": "legacy_implementation_block_rejected",
+      "minimum_stage": "M4",
+      "files": {
+        "main.crn": "module tests.legacy_impl;\ninterface Scored { fn score(self: &Self): u32; }\nstruct Player { points: u32; }\nimpl Scored for Player {\n    fn score(self: &Player): u32 { return self.points; }\n}\nfn main() { }\n"
+      },
+      "expected": {
+        "status": "compile_error",
+        "diagnostic_code": "E0701"
+      }
+    },
+    {
+      "id": "explicit_owner_transfer",
+      "minimum_stage": "M2",
+      "files": {
+        "main.crn": "module tests.explicit_owner_transfer;\nstruct Item { value: u32; }\nfn consume(item: own Item) { }\nfn main() {\n    let item = new Item { value: 1 };\n    consume(move item);\n}\n"
+      },
+      "expected": {
+        "status": "run_success",
+        "exit_code": 0
+      }
+    },
+    {
+      "id": "named_assignment_requires_move",
+      "minimum_stage": "M2",
+      "files": {
+        "main.crn": "module tests.named_assignment;\nstruct Item { value: u32; }\nfn main() {\n    let item = new Item { value: 1 };\n    let destination = item;\n}\n"
+      },
+      "expected": {
+        "status": "compile_error",
+        "diagnostic_code": "E0205"
+      }
+    },
+    {
+      "id": "named_argument_requires_move",
+      "minimum_stage": "M2",
+      "files": {
+        "main.crn": "module tests.named_argument;\nstruct Item { value: u32; }\nfn consume(item: own Item) { }\nfn main() {\n    let item = new Item { value: 1 };\n    consume(item);\n}\n"
+      },
+      "expected": {
+        "status": "compile_error",
+        "diagnostic_code": "E0205"
+      }
+    },
+    {
+      "id": "named_return_requires_move",
+      "minimum_stage": "M2",
+      "files": {
+        "main.crn": "module tests.named_return;\nstruct Item { value: u32; }\nfn create(): own Item {\n    let item = new Item { value: 1 };\n    return item;\n}\nfn main() { }\n"
+      },
+      "expected": {
+        "status": "compile_error",
+        "diagnostic_code": "E0205"
+      }
+    },
+    {
+      "id": "fresh_temporary_needs_no_move",
+      "minimum_stage": "M2",
+      "files": {
+        "main.crn": "module tests.fresh_temporary;\nstruct Item { value: u32; }\nfn create(): own Item { return new Item { value: 1 }; }\nfn consume(item: own Item) { }\nfn main() { consume(create()); }\n"
+      },
+      "expected": {
+        "status": "run_success",
+        "exit_code": 0
+      }
+    },
+    {
+      "id": "use_after_explicit_move_rejected",
+      "minimum_stage": "M2",
+      "files": {
+        "main.crn": "module tests.move_then_use;\nstruct Item { value: u32; }\nfn consume(item: own Item) { }\nfn main() {\n    let item = new Item { value: 1 };\n    consume(move item);\n    let value = item.value;\n}\n"
+      },
+      "expected": {
+        "status": "compile_error",
+        "diagnostic_code": "E0201"
+      }
+    },
+    {
+      "id": "interface_call_preserves_explicit_transfer",
+      "minimum_stage": "M4",
+      "files": {
+        "main.crn": "module tests.interface_owned_argument;\nstruct Item { value: u32; }\ninterface Sink { fn accept(self: &mut Self, item: own Item); }\nstruct Counter: Sink { value: u32; }\nfn Counter.accept(self: &mut Counter, item: own Item) { self.value += item.value; }\nfn main() {\n    var counter: Counter = { value: 0 };\n    let item = new Item { value: 1 };\n    counter.accept(item);\n}\n"
+      },
+      "expected": {
+        "status": "compile_error",
+        "diagnostic_code": "E0205"
+      }
+    },
+    {
+      "id": "inline_hint_preserves_results",
+      "minimum_stage": "M1",
+      "files": {
+        "main.crn": "module tests.inline_result;\ninline fn square(value: u32): u32 { return value * value; }\nfn main(): i32 { return square(3) as i32; }\n"
+      },
+      "expected": {
+        "status": "run_success",
+        "exit_code": 9
+      },
+      "notes": "Run development and release. Do not assert mandatory call-site expansion."
+    },
+    {
+      "id": "ordinary_function_also_valid_without_inline",
+      "minimum_stage": "M1",
+      "files": {
+        "main.crn": "module tests.no_inline_annotation;\nfn square(value: u32): u32 { return value * value; }\nfn main(): i32 { return square(3) as i32; }\n"
+      },
+      "expected": {
+        "status": "run_success",
+        "exit_code": 9
+      },
+      "notes": "The optimizer may inline this function; no annotation is required."
+    },
+    {
+      "id": "inline_hint_preserves_overflow_checks",
+      "minimum_stage": "M1",
+      "files": {
+        "main.crn": "module tests.inline_checked;\ninline fn increment(value: u8): u8 { return value + 1; }\nfn main() { let value = increment(255); }\n"
+      },
+      "expected": {
+        "status": "runtime_trap",
+        "diagnostic_code": "P0001"
+      },
+      "notes": "Run development and release. Require overflow panic/non-success, not a fixed platform exit code. Optimizing a known failure may emit an unconditional trap but must not accept wraparound."
+    }
+  ],
+  "additional_integration_gates": [
+    "Conformance methods outside the nominal type defining module, including through a transparent alias, are rejected.",
+    "Interface borrowing cannot bypass no-escape rules or conflicting-loan rejection.",
+    "C-layout struct conformance adds no instance fields and preserves target C layout.",
+    "Cross-module inlined-body changes invalidate only actual dependent compilation artifacts; non-inlined callers retain interface-based caching.",
+    "Public C exports keep required symbols even when internal calls are inlined.",
+    "Formatter and API/capability queries use the accepted declaration form and do not advertise implicit moves."
+  ]
+}

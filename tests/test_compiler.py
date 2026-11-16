@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = json.loads((ROOT / "docs/diagnostics.schema.json").read_text())
 SEEDS = json.loads((ROOT / "docs/conformance_cases.json").read_text())
 C_INTEROP = json.loads((ROOT / "docs/c_interop_cases.json").read_text())
+SYNTAX = json.loads((ROOT / "docs/syntax_adjustment_cases.json").read_text())
 WORK.mkdir(parents=True, exist_ok=True)
 RUN = Path(tempfile.mkdtemp(prefix="run-",dir=WORK))
 sys.argv[1:] = sys.argv[3:]
@@ -227,7 +228,7 @@ class CompilerTests(unittest.TestCase):
             raw=(ROOT/"docs"/entry["name"]).read_bytes()
             self.assertEqual(len(raw),entry["bytes"])
             self.assertEqual(hashlib.sha256(raw).hexdigest(),entry["sha256"])
-        supplement=json.loads((ROOT/"docs/c_interop_manifest.json").read_text())
+        supplement=json.loads((ROOT/"docs/design_extensions_manifest.json").read_text())
         for entry in supplement["files"]:
             raw=(ROOT/"docs"/entry["name"]).read_bytes()
             self.assertEqual(len(raw),entry["bytes"])
@@ -494,7 +495,7 @@ class CompilerTests(unittest.TestCase):
                 results.append({"id":case["id"],"minimum_checkpoint":case["minimum_checkpoint"],"status":"unsupported","reason":"entire C extension absent; intended ABI/importer assertions not executed"})
         (WORK/"c-interop-seed-results.json").write_text(json.dumps({"schema_version":"0.1","cases":results},indent=2))
         missing=self.envelope(self.invoke("check",WORK/"missing-again.crn","--format","json"))
-        self.assertEqual(missing["diagnostics"][0]["code"],"E0700")
+        self.assertEqual(missing["diagnostics"][0]["code"],"E9000")
 
     def test_parser_recovery_never_generates_code(self):
         source=self.fixture("module recovery; fn main(){let first=; let second=; return;}")
@@ -516,6 +517,33 @@ class CompilerTests(unittest.TestCase):
         data=self.envelope(self.invoke("check",imported,"--format","json"))
         self.assertEqual(len(data["diagnostics"]),2)
         self.assertTrue(all(Path(d["primary_span"]["file"]).name=="dep.crn" for d in data["diagnostics"]))
+
+    def test_syntax_addendum_seeds(self):
+        capabilities=json.loads(self.invoke("capabilities","--format","json").stdout)
+        self.assertEqual(capabilities["syntax_addendum_version"],"0.3-draft")
+        supported=set(capabilities["supported_syntax_seed_cases"])
+        results=[]
+        for case in SYNTAX["cases"]:
+            text=case["files"]["main.crn"]
+            with self.subTest(case=case["id"]):
+                if case["id"] not in supported:
+                    self.reject(text,"E0901","unsupported")
+                    results.append({"id":case["id"],"status":"unsupported","reason":"ownership or interfaces not implemented"})
+                else:
+                    expected=case["expected"]
+                    for mode in ("debug","release"):
+                        self.native(text,expected.get("exit_code"),expected.get("diagnostic_code"),mode)
+                    results.append({"id":case["id"],"status":"passed"})
+        self.assertEqual(supported,{case["id"] for case in SYNTAX["cases"] if case["minimum_stage"]=="M1"})
+        (WORK/"syntax-seed-results.json").write_text(json.dumps({"schema_version":"0.1","cases":results},indent=2))
+
+    def test_inline_hints_are_checked_functions(self):
+        for mode in ("debug","release"):
+            self.native("module hints; noinline fn twice(x:i32):i32{return x*2;} fn main():i32{return twice(21);}",42,mode=mode)
+            self.native("module hints; inline fn sum(a:u8,b:u8):u8{return a+b;} fn first(x:u8):u8{return x+1;} fn second(x:u8):u8{return 1/x;} fn main(){let x=sum(first(255),second(0));}",panic="P0001",mode=mode)
+        self.reject("module hints; inline fn invalid():i32{return true;} fn main(){let x=invalid();}","E0102")
+        self.reject("module hints; inline noinline fn invalid(){} fn main(){}","E0003")
+        self.reject("module hints; inline const x:i32=1; fn main(){}","E0003")
 
 
 if __name__ == "__main__":

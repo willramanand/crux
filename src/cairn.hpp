@@ -15,18 +15,33 @@
 #include <vector>
 
 namespace cairn {
-struct Span { size_t start = 0, end = 0; };
-struct Location { std::string file; Span bytes; std::pair<size_t,size_t> start, end; };
-struct Diagnostic { std::string code, message; Span span; std::optional<Location> location; };
-struct Stop {};
+struct Span {
+    size_t start = 0, end = 0;
+};
+struct Location {
+    std::string file;
+    Span bytes;
+    std::pair<size_t, size_t> start, end;
+};
+struct Diagnostic {
+    std::string code, message;
+    Span span;
+    std::optional<Location> location;
+};
+struct Stop final : std::exception {
+    const char* what() const noexcept override {
+        return "compilation stopped";
+    }
+};
 struct Source {
     std::string path, text;
     std::vector<Diagnostic> diagnostics;
     [[noreturn]] void fail(std::string code, std::string message, Span span);
-    std::pair<size_t,size_t> position(size_t byte) const;
+    std::pair<size_t, size_t> position(size_t byte) const;
     Location locate(Span span) const;
     void validate();
-    void report(bool json, const std::map<std::string,std::string>& checks, const std::string& command, const std::string& target) const;
+    void report(bool json, const std::map<std::string, std::string>& checks,
+                const std::string& command, const std::string& target) const;
 };
 std::string json_string(const std::string& value);
 std::string read_file(const std::filesystem::path& path);
@@ -35,23 +50,35 @@ int process(const std::vector<std::string>& arguments);
 std::string fingerprint(const std::string& text);
 std::filesystem::path executable_path();
 
-struct Token { std::string text; Span span; enum Kind { Word, Number, FloatNumber, Symbol, End } kind; };
+struct Token {
+    std::string text;
+    Span span;
+    enum Kind { Word, Number, FloatNumber, Symbol, End } kind;
+};
 std::vector<Token> lex(Source& source);
 struct Type {
     std::string name = "void";
     int bits() const;
-    bool floating() const { return name=="f32"||name=="f64"; }
-    bool integer() const { return bits() != 0 && name != "bool" && !floating(); }
-    bool numeric() const { return integer()||floating(); }
-    bool signed_int() const { return integer() && name[0] == 'i'; }
+    bool floating() const {
+        return name == "f32" || name == "f64";
+    }
+    bool integer() const {
+        return bits() != 0 && name != "bool" && !floating();
+    }
+    bool numeric() const {
+        return integer() || floating();
+    }
+    bool signed_int() const {
+        return integer() && name[0] == 'i';
+    }
     bool operator==(const Type&) const = default;
 };
 using Wide = __int128;
-Wide minimum(Type type);
-Wide maximum(Type type);
-double round_floating(double value,Type type);
-double integer_to_floating(Wide value,Type type);
-bool floating_in_integer_range(double value,Type integer_type);
+Wide minimum(const Type& type);
+Wide maximum(const Type& type);
+double round_floating(double value, const Type& type);
+double integer_to_floating(Wide value, const Type& type);
+bool floating_in_integer_range(double value, const Type& integer_type);
 std::string floating_bits(double value);
 struct Expr {
     enum Kind { Integer, Float, Boolean, Name, Call, Unary, Binary, Cast } kind;
@@ -80,30 +107,55 @@ struct Stmt {
     std::unique_ptr<Stmt> body, otherwise, init, increment;
 };
 using S = std::unique_ptr<Stmt>;
-struct Parameter { std::string name; Type type; Span span; bool mutable_binding; int symbol = -1; };
+struct Parameter {
+    std::string name;
+    Type type;
+    Span span;
+    bool mutable_binding;
+    int symbol = -1;
+};
 struct Function {
     std::string name;
     std::string link_name;
+    std::string inline_hint;
     Span span;
     bool public_symbol = false;
     Type result;
     std::vector<Parameter> parameters;
     S body;
 };
-struct Constant { std::string name; Type type; E expr; Span span; bool public_symbol; int symbol = -1; };
-struct Import { std::string path, alias; Span span; };
-struct Module { std::string name; std::vector<Function> functions; std::vector<Constant> constants; std::vector<Import> imports; };
+struct Constant {
+    std::string name;
+    Type type;
+    E expr;
+    Span span;
+    bool public_symbol;
+    int symbol = -1;
+};
+struct Import {
+    std::string path, alias;
+    Span span;
+};
+struct Module {
+    std::string name;
+    std::vector<Function> functions;
+    std::vector<Constant> constants;
+    std::vector<Import> imports;
+};
 struct Unit {
     Source* source;
     std::unique_ptr<Source> storage;
     Module module;
-    std::map<std::string,size_t> imports;
+    std::map<std::string, size_t> imports;
 };
-struct Program { std::vector<std::unique_ptr<Unit>> units; std::vector<size_t> order; };
+struct Program {
+    std::vector<std::unique_ptr<Unit>> units;
+    std::vector<size_t> order;
+};
 Module parse(Source& source, const std::vector<Token>& tokens);
 Program load_program(Source& entry, Module module, const std::filesystem::path& root);
 void check(Program& program, bool executable);
 std::string program_inputs(const Program& program);
 std::string llvm_ir(const Program& program);
 std::string interface_text(const Module& module);
-}
+} // namespace cairn

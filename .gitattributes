@@ -10,3 +10,5 @@ docs/README.md -text
 docs/Cairn_C_Interop_Addendum.md -text
 docs/Cairn_C_Interop_Agent_Update.md -text
 docs/c_interop_cases.json -text
+docs/Cairn_Syntax_Addendum.md -text
+docs/syntax_adjustment_cases.json -text

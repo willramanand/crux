@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+root=$(git rev-parse --show-toplevel)
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*)
+    exec powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$root/scripts/check-cpp.ps1")" -RequireCommitted
+    ;;
+  *)
+    exec python3 "$root/scripts/check_cpp.py" --build-dir "$root/build-linux" --require-committed
+    ;;
+esac

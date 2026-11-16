@@ -1,15 +1,22 @@
 {
   "schema_version": "1.0",
-  "language_version": "0.2-draft",
+  "base_language_version": "0.2-draft",
+  "syntax_addendum_version": "0.3-draft",
   "normative_order": [
     "Cairn_Language_Spec_v0.md",
-    "Cairn_C_Interop_Addendum.md"
+    "Cairn_C_Interop_Addendum.md",
+    "Cairn_Syntax_Addendum.md"
   ],
   "agent_instructions": [
     "Cairn_Code_Agent_Prompt.md",
-    "Cairn_C_Interop_Agent_Update.md"
+    "Cairn_C_Interop_Agent_Update.md",
+    "Cairn_Syntax_Addendum.md section 6"
   ],
-  "case_count": 35,
+  "case_counts": {
+    "core": 26,
+    "c_interop": 35,
+    "syntax_adjustments": 21
+  },
   "files": [
     {
       "name": "Cairn_C_Interop_Addendum.md",
@@ -25,6 +32,16 @@
       "name": "c_interop_cases.json",
       "bytes": 24409,
       "sha256": "b9ae776e5ed3bc6d4ff6f748978f92b43ff0433d1c3adfa1979eb2ad48402908"
+    },
+    {
+      "name": "Cairn_Syntax_Addendum.md",
+      "bytes": 14639,
+      "sha256": "bd418111ade147d3b804c85130f65704e67f27e2704c9e3e657b7e3917cd8086"
+    },
+    {
+      "name": "syntax_adjustment_cases.json",
+      "bytes": 12596,
+      "sha256": "6c2e3509852d1e69c57dbb177492501766d0a97ad71080b39bb3ee429be8f357"
     }
   ]
 }

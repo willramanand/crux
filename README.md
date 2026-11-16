@@ -2,7 +2,7 @@
 
 A C++20 compiler prototype for the [Cairn language design](docs/Cairn_Language_Spec_v0.md), using LLVM/Clang 23 for native object generation and linking. Tested host pins: Windows 23.1.1; Ubuntu 23.1.6.
 
-The effective design contract is the original specification plus the normative [C interoperability addendum, draft 0.2](docs/Cairn_C_Interop_Addendum.md). The [agent update](docs/Cairn_C_Interop_Agent_Update.md) supplements the original implementation prompt. The expanded C surface is planned, not yet implemented.
+The effective design contract is the original specification plus the normative [C interoperability addendum, draft 0.2](docs/Cairn_C_Interop_Addendum.md) and [syntax addendum, draft 0.3](docs/Cairn_Syntax_Addendum.md). The [C agent update](docs/Cairn_C_Interop_Agent_Update.md) and syntax addendum section 6 supplement the original implementation prompt. The expanded C and interface surfaces are planned, not yet implemented.
 
 The current executable slice supports local module imports and aliases, module privacy, integer, boolean and floating-point functions, pointer-width integers, local bindings, scalar constants, branches, loops, checked integer arithmetic, and checked numeric casts. It implements `check`, `build`, `run`, and `capabilities`, including schema-valid JSON diagnostics. This is a partial M0/M1 implementation, not a complete safe-language implementation.
 
@@ -39,6 +39,22 @@ bash scripts/build-linux.sh Release
 
 The script uses exact configured version checking. `CAIRN_LLVM_VERSION`, `CAIRN_CLANG`, and `CAIRN_CXX` may select another explicitly tested installation. Windows and Linux are separate native-host tests; cross compilation remains unsupported. The compiler currently invokes installed Clang, so a full LLVM source build is optional.
 
+## C++ quality checks
+
+The project uses LLVM-based formatting with four-space indentation, 100-column lines, attached braces, explicit control-flow braces, and sorted includes. `.clang-tidy` enables compiler diagnostics, static analysis, practical bug checks, performance checks, and a small set of modernization/readability checks. Selected low-signal checks and a confirmed MSVC bitmask-enum false positive are excluded; enabled findings fail the gate.
+
+After configuring the compiler:
+
+```powershell
+.\scripts\check-cpp.ps1 -FixFormat
+cmake --build build --target quality
+git config --local core.hooksPath .githooks
+```
+
+On Ubuntu, `bash scripts/setup-linux-quality.sh` downloads/extracts tools matching the installed Clang 23 package into ignored `build-linux-tools/` without changing global packages. Then run `python3 scripts/check_cpp.py --build-dir build-linux`. CMake also exposes separate `format-check` and `tidy` targets. Tool paths can be overridden with `--clang-format` and `--clang-tidy`.
+
+The installed pre-push hook runs checks without changing files and requires the checked source/configuration to match the commit. Configure `core.hooksPath` in each new clone to enable it there. Generated build headers and attached design documents are excluded from source formatting.
+
 ## Try Cairn
 
 ```powershell
@@ -65,8 +81,8 @@ Build artifacts, LLVM IR, cache inputs, and metadata are under `.cairn/`. Add `-
 
 The seven supplied design-package files are preserved byte-for-byte in [docs](docs/README.md), including the authoritative spec, prompt, unchanged conformance cases, diagnostic schema, and original package manifest. The original manifest describes the design handoff, not implementation status.
 
-The three C interoperability additions are also preserved byte-for-byte, with their own [integrity manifest](docs/c_interop_manifest.json). The 35 [C interoperability cases](docs/c_interop_cases.json) supplement the original 26 cases. Until C support is advertised, the harness checks explicit E0901 rejection and reports the intended ABI/importer cases as unsupported; that does not validate their C behavior.
+The C and syntax additions are also preserved byte-for-byte in a combined [integrity/precedence manifest](docs/design_extensions_manifest.json). The 35 [C interoperability cases](docs/c_interop_cases.json) and 21 [syntax adjustment cases](docs/syntax_adjustment_cases.json) supplement the original 26 cases. Three M1 syntax cases now run natively; ownership/interface cases and the full C extension remain explicitly unsupported. Rejection checks do not validate their intended ABI, ownership, or dispatch behavior.
 
 See [implementation status and decisions](docs/IMPLEMENTATION.md) for supported grammar, limitations, trusted runtime code, validation results, and the next task. The tests execute supported seeds and report later-stage seeds as unsupported, never as passed. The diagnostic validator checks every constraint used by the supplied schema without requiring Python packages.
 
-Windows x64 and Ubuntu Linux x64 have native compilation and execution tests in Debug and Release compiler configurations. macOS and cross compilation are unsupported. Floats, pointer-width integers, ownership, borrowing, structs, errors, collections, C interoperability, concurrency, and the standard library are not yet implemented.
+Windows x64 and Ubuntu Linux x64 have native compilation and execution tests in Debug and Release compiler configurations. Floating-point and pointer-width scalars and optional `inline`/`noinline` hints are implemented. macOS, cross compilation, ownership, borrowing, structs, interfaces, errors, collections, C interoperability, concurrency, and the standard library remain unsupported.

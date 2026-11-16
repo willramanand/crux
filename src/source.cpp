@@ -1,9 +1,10 @@
 #include "cairn.hpp"
 #include "config.hpp"
-#include <iomanip>
-#include <cstdlib>
+
 #include <bit>
 #include <cmath>
+#include <cstdlib>
+#include <iomanip>
 #include <limits>
 #ifdef _WIN32
 #include <process.h>
@@ -17,154 +18,285 @@ namespace cairn {
     diagnostics.push_back({std::move(code), std::move(message), span, locate(span)});
     throw Stop{};
 }
-std::pair<size_t,size_t> Source::position(size_t byte) const {
+std::pair<size_t, size_t> Source::position(size_t byte) const {
     size_t line = 1, column = 1;
     for (size_t i = 0; i < std::min(byte, text.size()); ++i) {
         auto c = static_cast<unsigned char>(text[i]);
-        if (c == '\n') { ++line; column = 1; }
-        else if ((c & 0xc0) != 0x80) ++column;
+        if (c == '\n') {
+            ++line;
+            column = 1;
+        } else if ((c & 0xc0) != 0x80) {
+            ++column;
+        }
     }
     return {line, column};
 }
-Location Source::locate(Span span) const { return {path,span,position(span.start),position(span.end)}; }
+Location Source::locate(Span span) const {
+    return {path, span, position(span.start), position(span.end)};
+}
 void Source::validate() {
-    if (text.size() > 4 * 1024 * 1024) fail("E0002", "prototype source limit is 4 MiB", {0,0});
+    if (text.size() > size_t{4} * 1024 * 1024) {
+        fail("E0002", "prototype source limit is 4 MiB", {0, 0});
+    }
     for (size_t i = 0; i < text.size();) {
         auto c = static_cast<unsigned char>(text[i]);
-        if (c < 0x80) { ++i; continue; }
-        size_t n = c >= 0xc2 && c <= 0xdf ? 2 : c >= 0xe0 && c <= 0xef ? 3 : c >= 0xf0 && c <= 0xf4 ? 4 : 0;
-        uint32_t cp = n ? c & ((1u << (7-n)) - 1) : 0;
-        if (!n || i + n > text.size()) fail("E0001", "source is not valid UTF-8", {i,i+1});
-        for (size_t j=1; j<n; ++j) {
-            auto d = static_cast<unsigned char>(text[i+j]);
-            if ((d & 0xc0) != 0x80) fail("E0001", "source is not valid UTF-8", {i,i+j+1});
+        if (c < 0x80) {
+            ++i;
+            continue;
+        }
+        size_t n = c >= 0xc2 && c <= 0xdf   ? 2
+                   : c >= 0xe0 && c <= 0xef ? 3
+                   : c >= 0xf0 && c <= 0xf4 ? 4
+                                            : 0;
+        uint32_t cp = n ? c & ((1u << (7 - n)) - 1) : 0;
+        if (!n || i + n > text.size()) {
+            fail("E0001", "source is not valid UTF-8", {i, i + 1});
+        }
+        for (size_t j = 1; j < n; ++j) {
+            auto d = static_cast<unsigned char>(text[i + j]);
+            if ((d & 0xc0) != 0x80) {
+                fail("E0001", "source is not valid UTF-8", {i, i + j + 1});
+            }
             cp = (cp << 6) | (d & 63);
         }
-        if ((n==3 && cp<0x800) || (n==4 && cp<0x10000) || cp>0x10ffff || (cp>=0xd800 && cp<=0xdfff))
-            fail("E0001", "source is not valid UTF-8", {i,i+n});
+        if ((n == 3 && cp < 0x800) || (n == 4 && cp < 0x10000) || cp > 0x10ffff ||
+            (cp >= 0xd800 && cp <= 0xdfff)) {
+            fail("E0001", "source is not valid UTF-8", {i, i + n});
+        }
         i += n;
     }
 }
 std::string json_string(const std::string& value) {
-    std::ostringstream out; out << '"';
+    std::ostringstream out;
+    out << '"';
     for (char raw : value) {
-        auto c=static_cast<unsigned char>(raw);
-        switch(c) {
-            case '"': out << "\\\""; break;
-            case '\\': out << "\\\\"; break;
-            case '\n': out << "\\n"; break;
-            case '\r': out << "\\r"; break;
-            case '\t': out << "\\t"; break;
-            default: if (c<32) out << "\\u00" << std::hex << std::setw(2) << std::setfill('0') << static_cast<int>(c) << std::dec;
-                     else out << static_cast<char>(c);
+        auto c = static_cast<unsigned char>(raw);
+        switch (c) {
+        case '"':
+            out << "\\\"";
+            break;
+        case '\\':
+            out << "\\\\";
+            break;
+        case '\n':
+            out << "\\n";
+            break;
+        case '\r':
+            out << "\\r";
+            break;
+        case '\t':
+            out << "\\t";
+            break;
+        default:
+            if (c < 32) {
+                out << "\\u00" << std::hex << std::setw(2) << std::setfill('0')
+                    << static_cast<int>(c) << std::dec;
+            } else {
+                out << static_cast<char>(c);
+            }
         }
     }
     return out.str() + '"';
 }
-void Source::report(bool json, const std::map<std::string,std::string>& checks, const std::string& command, const std::string& target) const {
+void Source::report(bool json, const std::map<std::string, std::string>& checks,
+                    const std::string& command, const std::string& target) const {
     if (!json) {
-        for (const auto& d : diagnostics) { auto location=d.location.value_or(locate(d.span)); auto [line,col]=location.start;
-            std::cerr << location.file << ':' << line << ':' << col << ": error " << d.code << ": " << d.message << '\n'; }
+        for (const auto& d : diagnostics) {
+            auto location = d.location.value_or(locate(d.span));
+            auto [line, col] = location.start;
+            std::cerr << location.file << ':' << line << ':' << col << ": error " << d.code << ": "
+                      << d.message << '\n';
+        }
         return;
     }
-    bool unsupported=std::any_of(diagnostics.begin(),diagnostics.end(),[](const auto& d){ return d.code=="E0901"; });
-    std::cout << "{\"schema_version\":\"1.0\",\"language_version\":\"" CAIRN_LANGUAGE_VERSION "\",\"compiler_version\":\"" CAIRN_COMPILER_VERSION "\",\"command\":"
-      << json_string(command) << ",\"status\":" << json_string(diagnostics.empty()?"success":unsupported?"unsupported":"error")
-      << ",\"target\":" << json_string(target) << ",\"checks\":{";
-    size_t count=0; for(const auto& [name,status]:checks) std::cout << (count++?",":"") << json_string(name) << ':' << json_string(status);
+    bool unsupported = std::any_of(diagnostics.begin(), diagnostics.end(),
+                                   [](const auto& d) { return d.code == "E0901"; });
+    std::cout << "{\"schema_version\":\"1.0\",\"language_version\":\"" CAIRN_LANGUAGE_VERSION
+                 "\",\"compiler_version\":\"" CAIRN_COMPILER_VERSION "\",\"command\":"
+              << json_string(command) << ",\"status\":"
+              << json_string(diagnostics.empty() ? "success"
+                             : unsupported       ? "unsupported"
+                                                 : "error")
+              << ",\"target\":" << json_string(target) << ",\"checks\":{";
+    size_t count = 0;
+    for (const auto& [name, status] : checks) {
+        std::cout << (count++ ? "," : "") << json_string(name) << ':' << json_string(status);
+    }
     std::cout << "},\"diagnostics\":[";
-    for (size_t i=0;i<diagnostics.size();++i) {
-        const auto& d=diagnostics[i]; auto location=d.location.value_or(locate(d.span)); auto [line,col]=location.start; auto [endline,endcol]=location.end;
-        std::cout << (i?",":"") << "{\"code\":" << json_string(d.code) << ",\"severity\":\"error\",\"message\":" << json_string(d.message)
-          << ",\"primary_span\":{\"file\":" << json_string(location.file) << ",\"start_byte\":" << d.span.start << ",\"end_byte\":" << d.span.end
-          << ",\"start_line\":" << line << ",\"start_column\":" << col << ",\"end_line\":" << endline << ",\"end_column\":" << endcol
-          << "},\"related\":[],\"notes\":[],\"fixes\":[]}";
+    for (size_t i = 0; i < diagnostics.size(); ++i) {
+        const auto& d = diagnostics[i];
+        auto location = d.location.value_or(locate(d.span));
+        auto [line, col] = location.start;
+        auto [endline, endcol] = location.end;
+        std::cout << (i ? "," : "") << "{\"code\":" << json_string(d.code)
+                  << ",\"severity\":\"error\",\"message\":" << json_string(d.message)
+                  << ",\"primary_span\":{\"file\":" << json_string(location.file)
+                  << ",\"start_byte\":" << d.span.start << ",\"end_byte\":" << d.span.end
+                  << ",\"start_line\":" << line << ",\"start_column\":" << col
+                  << ",\"end_line\":" << endline << ",\"end_column\":" << endcol
+                  << "},\"related\":[],\"notes\":[],\"fixes\":[]}";
     }
     std::cout << "]}\n";
 }
 std::string read_file(const std::filesystem::path& path) {
     std::ifstream in(path, std::ios::binary);
-    if (!in) throw std::runtime_error("cannot read " + path.string());
+    if (!in) {
+        throw std::runtime_error("cannot read " + path.string());
+    }
     return {std::istreambuf_iterator<char>(in), {}};
 }
 void write_file(const std::filesystem::path& path, const std::string& text) {
-    if (!path.parent_path().empty()) std::filesystem::create_directories(path.parent_path());
-    std::ofstream out(path, std::ios::binary); out << text;
-    if (!out) throw std::runtime_error("cannot write " + path.string());
+    if (!path.parent_path().empty()) {
+        std::filesystem::create_directories(path.parent_path());
+    }
+    std::ofstream out(path, std::ios::binary);
+    out << text;
+    if (!out) {
+        throw std::runtime_error("cannot write " + path.string());
+    }
 }
 int process(const std::vector<std::string>& arguments) {
     // Direct argv invocation: source paths are never interpreted by a shell.
     std::vector<const char*> argv;
-    for (const auto& a:arguments) argv.push_back(a.c_str());
+    argv.reserve(arguments.size() + 1);
+    for (const auto& a : arguments) {
+        argv.push_back(a.c_str());
+    }
     argv.push_back(nullptr);
 #ifdef _WIN32
     // MS CRT spawn joins argv without quoting: protect whitespace and quotes.
     std::vector<std::string> quoted;
-    for (const auto& a:arguments) {
-        std::string q="\""; size_t slashes=0;
-        for (char c:a) {
-            if(c=='\\') { ++slashes; continue; }
-            q.append(slashes*(c=='"'?2:1),'\\'); slashes=0;
-            if(c=='"') q+='\\'; q+=c;
+    quoted.reserve(arguments.size());
+    for (const auto& a : arguments) {
+        std::string q = "\"";
+        size_t slashes = 0;
+        for (char c : a) {
+            if (c == '\\') {
+                ++slashes;
+                continue;
+            }
+            q.append(slashes * (c == '"' ? 2 : 1), '\\');
+            slashes = 0;
+            if (c == '"') {
+                q += '\\';
+            }
+            q += c;
         }
-        q.append(slashes*2,'\\'); q+='"'; quoted.push_back(q);
+        q.append(slashes * 2, '\\');
+        q += '"';
+        quoted.push_back(q);
     }
-    argv.clear(); for(const auto& a:quoted) argv.push_back(a.c_str()); argv.push_back(nullptr);
+    argv.clear();
+    for (const auto& a : quoted) {
+        argv.push_back(a.c_str());
+    }
+    argv.push_back(nullptr);
     auto status = _spawnv(_P_WAIT, arguments[0].c_str(), argv.data());
-    if(status == -1) throw std::runtime_error("cannot launch " + arguments[0]);
+    if (status == -1) {
+        throw std::runtime_error("cannot launch " + arguments[0]);
+    }
     return static_cast<int>(status);
 #else
-    auto pid=fork();
-    if(pid<0) throw std::runtime_error("fork failed");
-    if(pid==0) { execv(argv[0],const_cast<char* const*>(argv.data())); _exit(127); }
-    int status=0; if(waitpid(pid,&status,0)<0) throw std::runtime_error("waitpid failed");
-    return WIFEXITED(status)? WEXITSTATUS(status):128+WTERMSIG(status);
+    auto pid = fork();
+    if (pid < 0) {
+        throw std::runtime_error("fork failed");
+    }
+    if (pid == 0) {
+        execv(argv[0], const_cast<char* const*>(argv.data()));
+        _exit(127);
+    }
+    int status = 0;
+    if (waitpid(pid, &status, 0) < 0) {
+        throw std::runtime_error("waitpid failed");
+    }
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
 #endif
 }
 std::string fingerprint(const std::string& text) {
     // Deterministic non-cryptographic cache fingerprint, not a fix-edit content hash.
-    uint64_t a=14695981039346656037ull,b=7809847782465536322ull;
-    for(char raw:text) { auto c=static_cast<unsigned char>(raw); a=(a^c)*1099511628211ull; b=(b^c)*14029467366897019727ull; }
-    std::ostringstream s; s<<std::hex<<a<<b; return s.str();
+    uint64_t a = 14695981039346656037ull, b = 7809847782465536322ull;
+    for (char raw : text) {
+        auto c = static_cast<unsigned char>(raw);
+        a = (a ^ c) * 1099511628211ull;
+        b = (b ^ c) * 14029467366897019727ull;
+    }
+    std::ostringstream s;
+    s << std::hex << a << b;
+    return s.str();
 }
 std::filesystem::path executable_path() {
 #ifdef _WIN32
-    char* path=nullptr;
-    if(_get_pgmptr(&path)||!path) throw std::runtime_error("cannot locate compiler executable");
+    char* path = nullptr;
+    if (_get_pgmptr(&path) || !path) {
+        throw std::runtime_error("cannot locate compiler executable");
+    }
     return std::filesystem::absolute(path);
 #else
     return std::filesystem::read_symlink("/proc/self/exe");
 #endif
 }
 int Type::bits() const {
-    if(name=="bool") return 1;
-    if(name=="i8" || name=="u8") return 8;
-    if(name=="i16" || name=="u16") return 16;
-    if(name=="i32" || name=="u32" || name=="f32") return 32;
-    if(name=="i64" || name=="u64" || name=="f64" || name=="isize" || name=="usize") return 64;
+    if (name == "bool") {
+        return 1;
+    }
+    if (name == "i8" || name == "u8") {
+        return 8;
+    }
+    if (name == "i16" || name == "u16") {
+        return 16;
+    }
+    if (name == "i32" || name == "u32" || name == "f32") {
+        return 32;
+    }
+    if (name == "i64" || name == "u64" || name == "f64" || name == "isize" || name == "usize") {
+        return 64;
+    }
     return 0;
 }
-Wide minimum(Type t) { return t.signed_int()? -(Wide{1}<<(t.bits()-1)):0; }
-Wide maximum(Type t) { return (Wide{1}<<(t.bits()-(t.signed_int()?1:0)))-1; }
-double round_floating(double value,Type type) {
-    if(type.name!="f32") return value;
-    if(std::isfinite(value)&&std::abs(value)>std::numeric_limits<float>::max()) {
-        double threshold=std::ldexp(1.0,128)-std::ldexp(1.0,103);
-        double rounded=std::abs(value)>=threshold?std::numeric_limits<double>::infinity():std::numeric_limits<float>::max();
-        return std::copysign(rounded,value);
+Wide minimum(const Type& t) {
+    int bits = t.bits();
+    if (bits < 1 || bits > 64 || (!t.integer() && t.name != "bool")) {
+        throw std::logic_error("integer range queried for a non-integer type");
+    }
+    return t.signed_int() ? -(Wide{1} << (bits - 1)) : 0;
+}
+Wide maximum(const Type& t) {
+    int bits = t.bits();
+    if (bits < 1 || bits > 64 || (!t.integer() && t.name != "bool")) {
+        throw std::logic_error("integer range queried for a non-integer type");
+    }
+    return (Wide{1} << (bits - (t.signed_int() ? 1 : 0))) - 1;
+}
+double round_floating(double value, const Type& type) {
+    if (type.name != "f32") {
+        return value;
+    }
+    if (std::isfinite(value) && std::abs(value) > std::numeric_limits<float>::max()) {
+        double threshold = std::ldexp(1.0, 128) - std::ldexp(1.0, 103);
+        double rounded = std::abs(value) >= threshold ? std::numeric_limits<double>::infinity()
+                                                      : std::numeric_limits<float>::max();
+        return std::copysign(rounded, value);
     }
     return static_cast<double>(static_cast<float>(value));
 }
-double integer_to_floating(Wide value,Type type) {
-    return type.name=="f32"?static_cast<double>(static_cast<float>(value)):static_cast<double>(value);
+double integer_to_floating(Wide value, const Type& type) {
+    return type.name == "f32" ? static_cast<double>(static_cast<float>(value))
+                              : static_cast<double>(value);
 }
-bool floating_in_integer_range(double value,Type type) {
-    if(!std::isfinite(value)||value<static_cast<double>(minimum(type))) return false;
-    int value_bits=type.bits()-(type.signed_int()?1:0);
-    if(value_bits<=53) return value<=static_cast<double>(maximum(type));
-    return value<std::ldexp(1.0,value_bits);
+bool floating_in_integer_range(double value, const Type& type) {
+    if (!std::isfinite(value) || value < static_cast<double>(minimum(type))) {
+        return false;
+    }
+    int value_bits = type.bits() - (type.signed_int() ? 1 : 0);
+    if (value_bits <= 53) {
+        return value <= static_cast<double>(maximum(type));
+    }
+    return value < std::ldexp(1.0, value_bits);
 }
 std::string floating_bits(double value) {
-    std::ostringstream out; out<<"0x"<<std::hex<<std::uppercase<<std::setw(16)<<std::setfill('0')<<std::bit_cast<uint64_t>(value); return out.str();
+    std::ostringstream out;
+    out << "0x" << std::hex << std::uppercase << std::setw(16) << std::setfill('0')
+        << std::bit_cast<uint64_t>(value);
+    return out.str();
 }
-}
+} // namespace cairn
