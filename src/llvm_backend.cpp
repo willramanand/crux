@@ -26,6 +26,12 @@ std::string number(Wide n) {
     return out;
 }
 std::string ty(const Type& t) {
+    if (t.form == Type::Optional) {
+        return "{ i1, " + ty(*t.element) + " }";
+    }
+    if (t.form != Type::Named) {
+        throw std::logic_error("internal error: unsupported type reached LLVM lowering");
+    }
     return t.name == "void"  ? "void"
            : t.name == "f32" ? "float"
            : t.name == "f64" ? "double"
@@ -250,6 +256,20 @@ class Backend {
             return floating_bits(*e.floating_constant);
         }
         switch (e.kind) {
+        case Expr::Null:
+            return "zeroinitializer";
+        case Expr::Present: {
+            auto value = expression(*e.args[0]);
+            auto present =
+                instruction("insertvalue " + ty(e.type) + " zeroinitializer, i1 true, 0");
+            return instruction("insertvalue " + ty(e.type) + " " + present + ", " +
+                               ty(e.args[0]->type) + " " + value + ", 1");
+        }
+        case Expr::OptionalTest: {
+            auto value = expression(*e.args[0]);
+            auto present = instruction("extractvalue " + ty(e.args[0]->type) + " " + value + ", 0");
+            return e.text == "!=" ? present : instruction("xor i1 " + present + ", true");
+        }
         case Expr::Name:
             return instruction("load " + ty(e.type) + ", ptr " + place(e.symbol, e.projection));
         case Expr::Initializer: {
@@ -318,6 +338,22 @@ class Backend {
         }
         case Expr::Binary: {
             auto a = expression(*e.args[0]);
+            if (e.text == "??") {
+                auto present = instruction("extractvalue " + ty(e.args[0]->type) + " " + a + ", 0");
+                auto yes = label(), no = label(), end = label();
+                line("br i1 " + present + ", label %" + yes + ", label %" + no);
+                begin(yes);
+                auto payload = instruction("extractvalue " + ty(e.args[0]->type) + " " + a + ", 1");
+                auto yes_origin = current;
+                jump(end);
+                begin(no);
+                auto fallback = expression(*e.args[1]);
+                auto no_origin = current;
+                jump(end);
+                begin(end);
+                return instruction("phi " + ty(e.type) + " [ " + payload + ", %" + yes_origin +
+                                   " ], [ " + fallback + ", %" + no_origin + " ]");
+            }
             if (e.text == "&&" || e.text == "||") {
                 auto origin = current, rhs = label(), end = label();
                 bool conjunction = e.text == "&&";
@@ -339,7 +375,7 @@ class Backend {
         }
     }
     void allocas(const Stmt& st) {
-        if (st.kind == Stmt::Binding) {
+        if (st.kind == Stmt::Binding || st.kind == Stmt::IfLet) {
             line(slot(st.symbol) + " = alloca " + ty(st.type));
         }
         for (const auto& child : st.statements) {
@@ -381,10 +417,21 @@ class Backend {
             ended = true;
             break;
         }
-        case Stmt::If: {
-            auto cond = expression(*st.condition), yes = label(), no = label(), end = label();
+        case Stmt::If:
+        case Stmt::IfLet: {
+            auto value = expression(*st.condition);
+            auto cond =
+                st.kind == Stmt::IfLet
+                    ? instruction("extractvalue " + ty(st.condition->type) + " " + value + ", 0")
+                    : value;
+            auto yes = label(), no = label(), end = label();
             line("br i1 " + cond + ", label %" + yes + ", label %" + no);
             begin(yes);
+            if (st.kind == Stmt::IfLet) {
+                auto payload =
+                    instruction("extractvalue " + ty(st.condition->type) + " " + value + ", 1");
+                line("store " + ty(st.type) + " " + payload + ", ptr " + slot(st.symbol));
+            }
             statement(*st.body);
             bool a = ended;
             jump(end);

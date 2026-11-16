@@ -204,47 +204,72 @@ class Parser {
         }
         return name;
     }
-    Type type() {
-        if (at("&") || at("own") || at("(") || at("extern")) {
-            s.fail("E0901", "reference, owner and function types are not implemented", peek().span);
+    Type type_head() {
+        Guard guard(*this);
+        if (eat("&")) {
+            auto form = eat("mut") ? Type::MutableReference : Type::SharedReference;
+            return Type::compose(form, type_head());
         }
-        Type result{path()};
-        if (at("?") || at("??") || at("*") || at("[") || at("<")) {
-            s.fail("E0901", "optional, pointer, array and generic types are not implemented",
-                   peek().span);
+        if (eat("own")) {
+            return Type::compose(Type::Owner, type_head());
+        }
+        if (eat("(")) {
+            auto result = type();
+            need(")");
+            return result;
+        }
+        if (at("extern")) {
+            s.fail("E0901", "function types are not implemented", peek().span);
+        }
+        return Type{path()};
+    }
+    Type type() {
+        Guard guard(*this);
+        auto result = type_head();
+        if (eat("?")) {
+            result = Type::compose(Type::Optional, std::move(result));
+        }
+        if (at("?") || at("??")) {
+            s.fail("E0003", "repeated optional suffixes are forbidden", peek().span);
+        }
+        if (at("*") || at("[") || at("<")) {
+            s.fail("E0901", "pointer, array and generic types are not implemented", peek().span);
         }
         return result;
     }
     static int precedence(const std::string& op) {
-        if (op == "||") {
+        if (op == "??") {
             return 1;
         }
-        if (op == "&&") {
+        if (op == "||") {
             return 2;
         }
-        if (op == "|") {
+        if (op == "&&") {
             return 3;
         }
-        if (op == "^") {
+        if (op == "|") {
             return 4;
         }
-        if (op == "&") {
+        if (op == "^") {
             return 5;
         }
-        if (op == "==" || op == "!=") {
+        if (op == "&") {
             return 6;
         }
-        if (op == "<" || op == "<=" || op == ">" || op == ">=") {
+        if (op == "==" || op == "!=") {
             return 7;
         }
-        if (op == "<<" || op == ">>") {
+        if (op == "<" || op == "<=" || op == ">" || op == ">=") {
             return 8;
         }
-        if (op == "+" || op == "-") {
+        if (op == "<<" || op == ">>") {
             return 9;
         }
-        if (op == "*" || op == "/" || op == "%") {
+        if (op == "+" || op == "-") {
             return 10;
+        }
+        if (op == "*" || op == "/" || op == "%") {
+            return 11;
         }
         return 0;
     }
@@ -269,7 +294,7 @@ class Parser {
         e.span.end = need("}").span.end;
         tree_limit(e);
     }
-    E expr(int lowest = 1) {
+    E expr(int lowest = 1, bool named_initializer = true) {
         Guard guard(*this);
         E left;
         auto t = take();
@@ -277,7 +302,7 @@ class Parser {
             left = std::make_unique<Expr>();
             left->kind = Expr::Unary;
             left->text = t.text;
-            left->args.push_back(expr(11));
+            left->args.push_back(expr(12, named_initializer));
         } else if (t.text == "(") {
             left = expr();
             need(")");
@@ -294,7 +319,9 @@ class Parser {
                 left->kind = Expr::Float;
             } else if (t.text == "true" || t.text == "false") {
                 left->kind = Expr::Boolean;
-            } else if (t.text == "null" || t.text == "move" || t.text == "try" || t.text == "new" ||
+            } else if (t.text == "null") {
+                left->kind = Expr::Null;
+            } else if (t.text == "move" || t.text == "try" || t.text == "new" ||
                        t.text == "await" || t.text == "spawn" || t.text == "&" || t.text == "*") {
                 s.fail("E0901", "expression feature '" + t.text + "' is not implemented", t.span);
             } else if (t.kind == Token::Word) {
@@ -309,12 +336,12 @@ class Parser {
         left->span = {t.span.start, ts[pos - 1].span.end};
         tree_limit(*left);
         while (true) {
-            if (at("{") && left->kind == Expr::Name && lowest <= 12) {
+            if (named_initializer && at("{") && left->kind == Expr::Name && lowest <= 13) {
                 take();
                 initializer(*left);
                 continue;
             }
-            if (at("(") && lowest <= 12) {
+            if (at("(") && lowest <= 13) {
                 if (left->kind != Expr::Name) {
                     s.fail("E0901", "indirect function calls are not implemented", left->span);
                 }
@@ -329,7 +356,7 @@ class Parser {
                 tree_limit(*left);
                 continue;
             }
-            if (at("as") && lowest <= 11) {
+            if (at("as") && lowest <= 12) {
                 take();
                 auto cast = std::make_unique<Expr>();
                 cast->kind = Expr::Cast;
@@ -347,7 +374,7 @@ class Parser {
                 left->span.end = ts[pos - 1].span.end;
                 continue;
             }
-            if (at(".") && lowest <= 12) {
+            if (at(".") && lowest <= 13) {
                 take();
                 auto member = std::make_unique<Expr>();
                 member->kind = Expr::Member;
@@ -358,18 +385,18 @@ class Parser {
                 left = std::move(member);
                 continue;
             }
-            if (at("??") || at("[")) {
-                s.fail("E0901", "optional and index expressions are not implemented", peek().span);
+            if (at("[")) {
+                s.fail("E0901", "index expressions are not implemented", peek().span);
             }
             int p = precedence(peek().text);
             if (p < lowest || p == 0) {
                 break;
             }
             auto op = take();
-            auto right = expr(p + 1);
-            bool comparison = p == 6 || p == 7;
+            auto right = expr(op.text == "??" ? p : p + 1, named_initializer);
+            bool comparison = p == 7 || p == 8;
             if (comparison && !left->parenthesized && left->kind == Expr::Binary &&
-                (precedence(left->text) == 6 || precedence(left->text) == 7)) {
+                (precedence(left->text) == 7 || precedence(left->text) == 8)) {
                 s.fail("E0004", "chained comparisons require explicit boolean operations", op.span);
             }
             auto binary = std::make_unique<Expr>();
@@ -445,12 +472,16 @@ class Parser {
         st->span.start = peek().span.start;
         if (eat("if")) {
             st->kind = Stmt::If;
-            if (at("let")) {
-                s.fail("E0901", "optional matching is not implemented", peek().span);
+            if (eat("let")) {
+                st->kind = Stmt::IfLet;
+                st->name = identifier().text;
+                need("=");
+                st->condition = expr(1, false);
+            } else {
+                need("(");
+                st->condition = expr();
+                need(")");
             }
-            need("(");
-            st->condition = expr();
-            need(")");
             st->body = block();
             if (eat("else")) {
                 st->otherwise = at("if") ? stmt() : block();

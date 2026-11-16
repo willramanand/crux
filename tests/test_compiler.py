@@ -20,7 +20,10 @@ SEEDS = json.loads((ROOT / "docs/conformance_cases.json").read_text())
 C_INTEROP = json.loads((ROOT / "docs/c_interop_cases.json").read_text())
 SYNTAX = json.loads((ROOT / "docs/syntax_adjustment_cases.json").read_text())
 WORK.mkdir(parents=True, exist_ok=True)
+REPORT_WORK = WORK
 RUN = Path(tempfile.mkdtemp(prefix="run-",dir=WORK))
+# Keep cache inspection local to this suite; previous runs must not affect its cost or observations.
+WORK = RUN
 sys.argv[1:] = sys.argv[3:]
 
 
@@ -96,7 +99,7 @@ class CompilerTests(unittest.TestCase):
                     for mode in ("debug", "release"):
                         self.native(text, expected.get("exit_code"), expected.get("diagnostic_code"), mode)
                 passed.append({"id": case["id"], "status": "passed"})
-        (WORK / "seed-results.json").write_text(json.dumps({"cases": passed + unsupported}, indent=2))
+        (REPORT_WORK / "seed-results.json").write_text(json.dumps({"cases": passed + unsupported}, indent=2))
 
     def test_scalar_programs(self):
         programs = [
@@ -228,6 +231,89 @@ class CompilerTests(unittest.TestCase):
         dependency.write_text(dependency.read_text().replace("public value:i32; padding:u64;","padding:u64; public value:i32;"))
         hit,reordered=build(); self.assertFalse(hit); self.assertNotEqual(reordered,resized)
 
+    def test_optional_values(self):
+        programs = [
+            ("fn main():i32{let v:i32?=null;return v??42;}",42),
+            ("fn main():i32{let v:i32?=42;return v??99;}",42),
+            ("fn main():i32{var v:i32?=null;let absent=v;v=42;if(absent==null && null!=v){return v??0;}return 1;}",42),
+            ("fn main():i32{let v:u8?=0;if let n=v{return n as i32+42;}else{return 1;}}",42),
+            ("fn choose(flag:bool):i32?{if(flag){return 42;}return null;} fn main():i32{if let n=choose(false){return 1;}else if let m=choose(true){return m;}else{return 2;}}",42),
+            ("fn choose(v:((i32)?)):i32{return v??42;} fn main():i32{return choose(null);}",42),
+            ("fn choose(v:f32?):i32{if let n=v{return n as i32;}return 0;} fn main():i32{return choose(42.5);}",42),
+            ("struct Point{x:i32;y:i32;} fn make():Point?{return {x:20,y:22};} fn main():i32{let p=make();if let n=p{return n.x+n.y;}return 0;}",42),
+            ("struct Box{value:i32?;} fn main():i32{var box=Box{value:null};box.value=42;return box.value??0;}",42),
+            ("struct Point{x:i32;} fn keep(value:Point?):Point?{return value;} fn main():i32{let original:Point?=Point{x:42};let copy=keep(original);if let p=copy{return p.x;}return 0;}",42),
+            ("fn main():i32{let a:i32?=null;let b:i32?=42;return a??b??99;}",42),
+            ("fn main():i32{let a:bool?=false;if let value=a{if(!value){return 42;}}return 0;}",42),
+            ("fn main():i32{let a:bool?=null;if(a??false||true){return 42;}return 0;}",42),
+            ("struct Empty{} fn main():i32{let a:Empty?={};let b=a??Empty{};let c:Empty?=null;if let d=a{return 42;}return 1;}",42),
+            ("fn main():i32{let value=null??42;return value;}",42),
+            ("struct P{x:i32;} fn main():i32{let a:P?=null;return (a??P{x:42}).x;}",42),
+            ("struct P{x:i32;} fn main():i32{var a:P?={x:42};if let p=a{a=null;return p.x;}return 0;}",42),
+            ("fn main():i32{let a:bool?=false;if(a??true){return 1;}return 42;}",42),
+            ("fn main():i32{let a:f64?=0.0/0.0;if(a==null){return 1;}if let n=a{if(n!=n){return 42;}}return 0;}",42),
+            ("fn main():i32{let a:u64?=18446744073709551615;return ((a??0)>>63) as i32+41;}",42),
+            ("struct P{x:i32;} fn maybe(p:P):P?{return p;} fn main():i32{if let value=maybe(P{x:42}){return value.x;}return 1;}",42),
+            ("fn main():i32{let outer:(i32?)?=null;if let inner=outer{return 1;}return 42;}",42),
+            ("fn main():i32{let inner:i32?=null;let outer:(i32?)?=inner;if let value=outer{if(value==null){return 42;}}return 1;}",42),
+            ("fn main():i32{let outer:(i32?)?=42;if let inner=outer{if let value=inner{return value;}}return 1;}",42),
+            ("fn main():i32{let outer:(i32?)?=null;let inner:i32?=42;return (outer??inner)??0;}",42),
+            ("fn main():i32{let inner:i32?=42;let value=null??inner;return value??0;}",42),
+        ]
+        for body,expected in programs:
+            for mode in ("debug","release"):
+                with self.subTest(body=body,mode=mode): self.native("module tests.optionals; "+body,expected,mode=mode)
+
+    def test_optional_short_circuit_and_safety(self):
+        prefix="module optional_checks; fn bad(x:i32):i32{return 1/x;} fn overflow(x:u8):u8{return x+1;} "
+        for mode in ("debug","release"):
+            self.native(prefix+"fn main():i32{let v:i32?=42;return v??bad(0);}",42,mode=mode)
+            self.native(prefix+"fn main(){let v:i32?=null;let n=v??bad(0);}",panic="P0002",mode=mode)
+            self.native(prefix+"fn main(){let v:u8?=null;let n=v??overflow(255);}",panic="P0001",mode=mode)
+            self.native(prefix+"fn make(x:i32):i32?{return bad(x);} fn main(){let n=make(0)??overflow(255) as i32;}",panic="P0002",mode=mode)
+            self.native(prefix+"fn main():i32{let v:i32?=null;if let n=v{let bad=bad(0);}return 42;}",42,mode=mode)
+
+    def test_optional_rejections(self):
+        cases=[
+            ("fn main(){let v=null;}","E0102"),
+            ("fn main(){let v:i32=null;}","E0102"),
+            ("fn main(){let v:void?=null;}","E0102"),
+            ("fn main(){let v:i32??=null;}","E0003"),
+            ("fn main(){let v:(i32?)??=null;}","E0003"),
+            ("fn main(){let v:i32?=1;let n:i32=v;}","E0102"),
+            ("fn main(){let v:i32?=1;let n=v+1;}","E0102"),
+            ("fn main(){let v:i32?=1;if(v){}}","E0102"),
+            ("fn main(){let v:i32?=1;let n=v as i32;}","E0102"),
+            ("fn main(){let v:i32?=1;v=null;}","E0104"),
+            ("fn main(){let v:i32?=1;if let n=v{n=2;}}","E0104"),
+            ("fn main(){let v:i32?=1;if let n=v{let n=2;}}","E0101"),
+            ("fn main(){let v:i32?=1;if let n=v{}let x=n;}","E0100"),
+            ("fn main(){let v:i32?=1;if let n=v{}else{let x=n;}}","E0100"),
+            ("fn main(){if let n=1{}}","E0102"),
+            ("fn main(){if let n=null{}}","E0102"),
+            ("fn main(){let n=1??2;}","E0102"),
+            ("fn main(){let v:u8?=1;let n=v??256;}","E0501"),
+            ("fn main(){let v:i32?=1;let n=v??true;}","E0102"),
+            ("struct A{x:i32;} fn main(){let v:A?=null;let n=v.x;}","E0102"),
+            ("struct A{x:i32;} fn main(){let v:A?={};}","E0103"),
+            ("fn main(){let v:u8?=1;let w:u16?=v;}","E0102"),
+            ("struct A{x:i32;} struct B{x:i32;} fn main(){let v:A?=null;let w:B?=v;}","E0102"),
+            ("fn f():i32{let v:i32?=1;if let n=v{return n;}} fn main(){}","E0108"),
+            ("struct A{next:A?;} fn main(){}","E0102"),
+            ("fn main(){let n=1==null;}","E0102"),
+            ("fn main(){let v:i32?=1;let n=v==v;}","E0102"),
+        ]
+        for body,code in cases:
+            with self.subTest(body=body): self.reject("module tests.bad_optional; "+body,code)
+
+    def test_optional_modules(self):
+        source=self.module_fixture({"main.crn":"module app; import data; fn main():i32{let value:data.Value?=data.make(true);if let v=value{return v.n;}return 1;}","data.crn":"module data;public struct Value{public n:i32;} public fn make(flag:bool):Value?{if(flag){return {n:42};}return null;}"})
+        for mode in ([],["--release"]):
+            executable=source.parent/("optional.exe" if os.name=="nt" else "optional")
+            result=self.invoke("build",source,"-o",executable,"--format","json",*mode)
+            self.envelope(result);self.assertEqual(result.returncode,0,result.stderr)
+            self.assertEqual(subprocess.run([str(executable)]).returncode,42)
+
     def test_runtime_checks(self):
         bodies = [
             ("fn f(x:i8):i8{return x+1;} fn main(){let x=f(127);}", "P0001"),
@@ -281,7 +367,7 @@ class CompilerTests(unittest.TestCase):
                 self.reject("module tests.bad;\n"+body, code)
 
     def test_unsupported_and_cli(self):
-        for body in ["struct X:Interface{}", "fn f(x:&u32){}", "fn main(){let x:u32?=null;}", "async fn main(){}", "fn main(){let x=\"hello\";}"]:
+        for body in ["struct X:Interface{}", "fn f(x:&u32){}", "fn main(){let x:u32[2]=[1,2];}", "async fn main(){}", "fn main(){let x=\"hello\";}"]:
             self.reject("module tests.future;\n"+body, "E0901", "unsupported")
         self.envelope(self.invoke("build", "--format", "json"))
         self.envelope(self.invoke("check", WORK/"nonexistent.crn", "--format", "json"))
@@ -307,6 +393,8 @@ class CompilerTests(unittest.TestCase):
         self.assertEqual(self.envelope(a)["checks"]["syntax"],"passed")
 
     def test_nesting_and_malformed_smoke(self):
+        self.reject("module types; fn f(x:"+"("*300+"i32"+")"*300+"){}", "E0002")
+        self.reject("module types; fn f(x:"+"& "*300+"i32){}", "E0002")
         self.reject("module x; fn main(){let x="+"+".join(["1"]*1000)+";}","E0002")
         self.reject("module x; fn main(){let x="+"("*300+"1"+")"*300+";}","E0002")
         self.reject("module x; fn main(){"+"{"*300+"}"*300+"}","E0002")
@@ -316,7 +404,7 @@ class CompilerTests(unittest.TestCase):
         for i in range(80):
             source=self.fixture("module fuzz; "+"".join(rng.choices(alphabet,k=120)))
             self.envelope(self.invoke("check",source,"--format","json"))
-        (WORK/"parser-smoke.json").write_text(json.dumps({"cases":80,"seconds":time.monotonic()-started,"seed":20261116}))
+        (REPORT_WORK/"parser-smoke.json").write_text(json.dumps({"cases":80,"seconds":time.monotonic()-started,"seed":20261116}))
 
     def test_schema_validator(self):
         example=json.loads((ROOT/"docs/diagnostic_example.json").read_text())
@@ -596,7 +684,7 @@ class CompilerTests(unittest.TestCase):
                             data=self.envelope(self.invoke("check",folder/name,"--format","json"))
                             self.assertEqual(data["status"],"unsupported"); self.assertEqual(data["diagnostics"][0]["code"],"E0901")
                 results.append({"id":case["id"],"minimum_checkpoint":case["minimum_checkpoint"],"status":"unsupported","reason":"entire C extension absent; intended ABI/importer assertions not executed"})
-        (WORK/"c-interop-seed-results.json").write_text(json.dumps({"schema_version":"0.1","cases":results},indent=2))
+        (REPORT_WORK/"c-interop-seed-results.json").write_text(json.dumps({"schema_version":"0.1","cases":results},indent=2))
         missing=self.envelope(self.invoke("check",WORK/"missing-again.crn","--format","json"))
         self.assertEqual(missing["diagnostics"][0]["code"],"E9000")
 
@@ -638,7 +726,7 @@ class CompilerTests(unittest.TestCase):
                         self.native(text,expected.get("exit_code"),expected.get("diagnostic_code"),mode)
                     results.append({"id":case["id"],"status":"passed"})
         self.assertEqual(supported,{case["id"] for case in SYNTAX["cases"] if case["minimum_stage"]=="M1"})
-        (WORK/"syntax-seed-results.json").write_text(json.dumps({"schema_version":"0.1","cases":results},indent=2))
+        (REPORT_WORK/"syntax-seed-results.json").write_text(json.dumps({"schema_version":"0.1","cases":results},indent=2))
 
     def test_inline_hints_are_checked_functions(self):
         for mode in ("debug","release"):

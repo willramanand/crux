@@ -235,6 +235,20 @@ std::filesystem::path executable_path() {
     return std::filesystem::read_symlink("/proc/self/exe");
 #endif
 }
+Type Type::compose(Form form, Type element) {
+    Type result;
+    result.form = form;
+    if (form == Optional) {
+        result.name = element.form == Optional ? '(' + element.name + ")?" : element.name + '?';
+    } else {
+        result.name = std::string(form == SharedReference    ? "&("
+                                  : form == MutableReference ? "&mut ("
+                                                             : "own (") +
+                      element.name + ')';
+    }
+    result.element = std::make_shared<const Type>(std::move(element));
+    return result;
+}
 int Type::bits() const {
     if (name == "bool") {
         return 1;

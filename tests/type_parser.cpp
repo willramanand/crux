@@ -1,0 +1,76 @@
+#include "cairn.hpp"
+
+#include <cstdio>
+
+namespace {
+using cairn::Type;
+
+void require(bool value, const char* message) {
+    if (!value) {
+        throw std::runtime_error(message);
+    }
+}
+
+Type parameter(const std::string& spelling) {
+    cairn::Source source{"type-test.crn", "module types; fn f(value:" + spelling + "){}", {}};
+    auto module = cairn::parse(source, cairn::lex(source));
+    require(source.diagnostics.empty(), "unexpected type parse error");
+    return module.functions.at(0).parameters.at(0).type;
+}
+
+void run() {
+    auto optional_reference = parameter("&Enemy?");
+    require(optional_reference.form == Type::Optional &&
+                optional_reference.element->form == Type::SharedReference &&
+                optional_reference.element->element->name == "Enemy",
+            "&T? must be an optional reference");
+    require(optional_reference == parameter("(&Enemy)?"), "parenthesized reference identity");
+    auto reference_to_optional = parameter("&(Enemy?)");
+    require(reference_to_optional.form == Type::SharedReference &&
+                reference_to_optional.element->form == Type::Optional,
+            "&(T?) must borrow optional storage");
+    require(reference_to_optional != optional_reference,
+            "reference/optional grouping is nominally distinct");
+    auto mutable_reference = parameter("&mut Enemy?");
+    require(mutable_reference.form == Type::Optional &&
+                mutable_reference.element->form == Type::MutableReference,
+            "&mut T? must be an optional exclusive reference");
+    auto mutable_optional = parameter("&mut (Enemy?)");
+    require(mutable_optional.form == Type::MutableReference &&
+                mutable_optional.element->form == Type::Optional,
+            "&mut (T?) must borrow optional storage exclusively");
+    auto optional_owner = parameter("own Image?");
+    require(optional_owner.form == Type::Optional && optional_owner.element->form == Type::Owner,
+            "own T? must be an optional owner");
+    require(optional_owner == parameter("(own Image)?"), "optional owner identity");
+    auto owner_of_optional = parameter("own (Image?)");
+    require(owner_of_optional.form == Type::Owner &&
+                owner_of_optional.element->form == Type::Optional,
+            "own (T?) must own optional storage");
+    require(owner_of_optional != optional_owner, "owner/optional grouping differs");
+    require(parameter("(((i32)))") == Type{"i32"}, "grouping must preserve scalar identity");
+    require(parameter("(game.Value)?") == parameter("game.Value?"), "qualified optional identity");
+    auto nested = parameter("(i32?)?");
+    require(nested.form == Type::Optional && nested.element->form == Type::Optional,
+            "explicit grouping preserves nested optional layers");
+    require(parameter(nested.name) == nested, "rendered nested type must preserve grouping");
+    for (const auto& spelling : {"i32??", "i32? ?", "(i32?)??"}) {
+        cairn::Source source{
+            "type-test.crn", "module types; fn f(value:" + std::string(spelling) + "){}", {}};
+        auto module = cairn::parse(source, cairn::lex(source));
+        require(!source.diagnostics.empty() && source.diagnostics[0].code == "E0003",
+                "repeated optional suffixes must be diagnosed");
+    }
+}
+} // namespace
+
+int main() {
+    try {
+        run();
+        std::puts("Type grouping tests passed.");
+        return 0;
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "Type grouping test failed: %s\n", error.what());
+        return 1;
+    }
+}

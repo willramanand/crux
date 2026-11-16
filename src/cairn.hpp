@@ -57,7 +57,12 @@ struct Token {
 };
 std::vector<Token> lex(Source& source);
 struct Type {
+    enum Form { Named, Optional, SharedReference, MutableReference, Owner } form = Named;
     std::string name = "void";
+    std::shared_ptr<const Type> element;
+    Type() = default;
+    explicit Type(std::string name) : name(std::move(name)) {}
+    static Type compose(Form form, Type element);
     int bits() const;
     bool floating() const {
         return name == "f32" || name == "f64";
@@ -71,7 +76,10 @@ struct Type {
     bool signed_int() const {
         return integer() && name[0] == 'i';
     }
-    bool operator==(const Type&) const = default;
+    bool operator==(const Type& other) const {
+        return form == other.form &&
+               (form == Named ? name == other.name : *element == *other.element);
+    }
 };
 using Wide = __int128;
 Wide minimum(const Type& type);
@@ -91,7 +99,10 @@ struct Expr {
         Binary,
         Cast,
         Initializer,
-        Member
+        Member,
+        Null,
+        Present,
+        OptionalTest
     } kind;
     Span span;
     std::string text;
@@ -109,7 +120,19 @@ struct Expr {
 };
 using E = std::unique_ptr<Expr>;
 struct Stmt {
-    enum Kind { Block, Binding, Expression, Assign, If, While, For, Return, Break, Continue } kind;
+    enum Kind {
+        Block,
+        Binding,
+        Expression,
+        Assign,
+        If,
+        IfLet,
+        While,
+        For,
+        Return,
+        Break,
+        Continue
+    } kind;
     Span span;
     std::string name, op;
     bool mutable_binding = false;

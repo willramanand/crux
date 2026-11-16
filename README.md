@@ -4,7 +4,7 @@ A C++20 compiler prototype for the [Cairn language design](docs/Cairn_Language_S
 
 The effective design contract is the original specification plus the normative [C interoperability addendum, draft 0.2](docs/Cairn_C_Interop_Addendum.md) and [syntax addendum, draft 0.3](docs/Cairn_Syntax_Addendum.md). The [C agent update](docs/Cairn_C_Interop_Agent_Update.md) and syntax addendum section 6 supplement the original implementation prompt. The expanded C and interface surfaces are planned, not yet implemented.
 
-The current executable slice supports local module imports and aliases, module privacy, integer, boolean and floating-point functions, pointer-width integers, copyable value structs with checked initialization, local bindings, scalar constants, branches, loops, checked integer arithmetic, and checked numeric casts. It implements `check`, `build`, `run`, and `capabilities`, including schema-valid JSON diagnostics. This is a partial M0/M1/M2 implementation, not a complete safe-language implementation.
+The current executable slice supports local module imports and aliases, module privacy, integer, boolean and floating-point functions, pointer-width integers, copyable value structs with checked initialization, tagged optional values with `??` and `if let`, local bindings, scalar constants, branches, loops, checked integer arithmetic, and checked numeric casts. It implements `check`, `build`, `run`, and `capabilities`, including schema-valid JSON diagnostics. This is a partial M0/M1/M2 implementation, not a complete safe-language implementation.
 
 ## Build on Windows x64
 
@@ -67,6 +67,7 @@ $LASTEXITCODE  # 30
 .\build\cairn.exe run examples\modules\main.crn  # returns 42
 .\build\cairn.exe run examples\scalars.crn  # returns 42
 .\build\cairn.exe run examples\structs.crn  # returns 42
+.\build\cairn.exe run examples\optionals.crn  # returns 42
 .\build\cairn.exe run examples\overflow.crn --release
 ```
 
@@ -89,3 +90,5 @@ See [implementation status and decisions](docs/IMPLEMENTATION.md) for supported 
 Windows x64 and Ubuntu Linux x64 have native compilation and execution tests in Debug and Release compiler configurations. Value structs, floating-point and pointer-width scalars, and optional `inline`/`noinline` hints are implemented. macOS, cross compilation, methods, ownership, borrowing, interfaces, errors, collections, C interoperability, concurrency, and the standard library remain unsupported.
 
 Value structs may contain scalars or other copyable value structs. Both `Player { health: 100 }` and contextually typed `{ health: 100 }` initializers check every field exactly once, in written evaluation order. Fields are private to their defining module unless marked `public`; mutable field access requires a `var` binding or parameter. Functions can pass and return these values, and copies are independent. Native struct layout remains an implementation detail; C layout and ownership are later features.
+
+Optional scalars and copyable structs use `T?`. A contextual payload initializes a present value (`let score: i32? = 42;`); `null` requires an expected optional type. `value ?? fallback` evaluates the fallback only when absent, and `if let payload = value { ... }` binds an immutable copy only in its successful branch. `== null`/`!= null` test presence. Explicit `(T?)?` grouping preserves nested presence; repeated unparenthesized `T??` suffixes are rejected. There is no implicit unwrap or integer truthiness. Optional-to-optional widening, optional constants, general optional equality and `match` remain unsupported. Source type grouping is parsed and tested, including the distinct meanings of `&T?` and `&(T?)`; reference/owner semantics still report unsupported.

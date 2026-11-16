@@ -63,14 +63,14 @@ def main():
     if args.require_committed and args.fix_format:
         parser.error("--fix-format cannot be combined with --require-committed")
     if args.require_committed:
-        checked_paths=["src",".clang-format",".clang-tidy","CMakeLists.txt","scripts/check_cpp.py","scripts/check-cpp.ps1",".githooks/pre-push"]
+        checked_paths=["src","tests",".clang-format",".clang-tidy","CMakeLists.txt","scripts/check_cpp.py","scripts/check-cpp.ps1",".githooks/pre-push"]
         result=subprocess.run(["git","diff","--quiet","HEAD","--",*checked_paths],cwd=ROOT)
         if result.returncode:
             raise RuntimeError("commit or stash C++/quality configuration changes before pushing; the gate must check the committed source")
-        untracked=subprocess.check_output(["git","ls-files","--others","--exclude-standard","--","src"],cwd=ROOT,text=True)
+        untracked=subprocess.check_output(["git","ls-files","--others","--exclude-standard","--","src","tests"],cwd=ROOT,text=True)
         if untracked.strip(): raise RuntimeError("untracked source files must be committed before pushing")
     build=args.build_dir.resolve(); cache=cmake_cache(build)
-    project_files=sorted(path for path in (ROOT/"src").rglob("*") if path.is_file())
+    project_files=sorted(path for directory in (ROOT/"src",ROOT/"tests") for path in directory.rglob("*") if path.is_file())
     sources=[path for path in project_files if path.suffix.lower() in {".cpp",".cc",".cxx"}]
     headers=[path for path in project_files if path.suffix.lower() in {".h",".hpp",".hh",".hxx"} or path.name.endswith((".h.in",".hpp.in"))]
     if not args.tidy_only:

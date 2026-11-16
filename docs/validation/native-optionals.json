@@ -1,0 +1,91 @@
+{
+  "schema_version": "0.1",
+  "checkpoint": "structured-types-and-copyable-optionals",
+  "date": "2026-11-16",
+  "compiler_version": "0.2.3-prototype",
+  "language_version": "0.2-draft",
+  "syntax_addendum_version": "0.3-draft",
+  "configurations": [
+    {
+      "compiler_sha256": "455020d401e064d215a03daca78159b0864178654647c48c3e55402b688f5f8d",
+      "compiler_build": "Debug",
+      "host": "windows-x64",
+      "ctest_tests": 2,
+      "seconds": 71.923,
+      "status": "passed",
+      "type_parser": "passed",
+      "llvm_version": "23.1.1",
+      "skipped_count": 2,
+      "test_groups": 38,
+      "test_log_sha256": "d7f9a6ee66757adf063df5bc58d30dbf70cdcce8fb274d575d83e0206e392ae0"
+    },
+    {
+      "compiler_sha256": "729b343bed79170e77d9b1d4990754855d25452d23817c70952a42eea53b4479",
+      "compiler_build": "Release",
+      "host": "windows-x64",
+      "ctest_tests": 2,
+      "seconds": 58.29,
+      "status": "passed",
+      "type_parser": "passed",
+      "llvm_version": "23.1.1",
+      "skipped_count": 2,
+      "test_groups": 38,
+      "test_log_sha256": "10740c77f97d633f5c31d113b190ad4a8cd6d5580d0fecd1f075bf8a97dfe348"
+    },
+    {
+      "compiler_sha256": "e6c2ff4d8e93001d62eaf34953c1b1455755c404f50f2e165ebaac4d4f868d3f",
+      "compiler_build": "Debug",
+      "host": "linux-x64-wsl-ubuntu-24.04",
+      "ctest_tests": 2,
+      "seconds": 140.039,
+      "status": "passed",
+      "type_parser": "passed",
+      "llvm_version": "23.1.6",
+      "skipped_count": 1,
+      "test_groups": 38,
+      "test_log_sha256": "bd61134c46f44c2fa9302e4ecfd2297ffbaea2fdfc25e73f857d78ef5e6b32cc"
+    },
+    {
+      "compiler_sha256": "a404e246a4562d15b0263c21edad87e6f9cb26647dfe6a49f3a8b80a0df7b403",
+      "compiler_build": "Release",
+      "host": "linux-x64-wsl-ubuntu-24.04",
+      "ctest_tests": 2,
+      "seconds": 99.959,
+      "status": "passed",
+      "type_parser": "passed",
+      "llvm_version": "23.1.6",
+      "skipped_count": 1,
+      "test_groups": 38,
+      "test_log_sha256": "458956ab043eb7a8aeac1f0a71fccec8a0e02f46c2c661aab280ac8decdf00ba"
+    }
+  ],
+  "seed_counts": {
+    "c_interop": {
+      "unsupported": 35
+    },
+    "core": {
+      "unsupported": 19,
+      "passed": 7
+    },
+    "syntax_adjustments": {
+      "unsupported": 18,
+      "passed": 3
+    }
+  },
+  "quality": {
+    "windows": {
+      "status": "passed",
+      "clang_format": "23.1.1",
+      "clang_tidy": "23.1.1"
+    },
+    "linux": {
+      "status": "passed",
+      "clang_format": "23.1.6",
+      "clang_tidy": "23.1.6"
+    }
+  },
+  "ownership_analysis": "unsupported",
+  "reference_grouping": "parser_only_semantics_unsupported",
+  "optional_match": "unsupported",
+  "c_aggregate_abi": "unsupported"
+}

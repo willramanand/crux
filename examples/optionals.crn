@@ -1,0 +1,21 @@
+module examples.optionals;
+
+struct Score {
+    points: i32;
+}
+
+fn find_score(found: bool): Score? {
+    if (found) {
+        return { points: 42 };
+    }
+    return null;
+}
+
+fn main(): i32 {
+    let missing: i32? = null;
+    let default_points = missing ?? 0;
+    if let score = find_score(true) {
+        return score.points + default_points;
+    }
+    return 1;
+}

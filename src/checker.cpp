@@ -7,6 +7,16 @@
 namespace cairn {
 namespace {
 Type resolve_type(Program& program, Unit& unit, const Type& type, Span span) {
+    if (type.form == Type::Optional) {
+        auto element = resolve_type(program, unit, *type.element, span);
+        if (element.name == "void") {
+            unit.source->fail("E0102", "optional payload must be a value type", span);
+        }
+        return Type::compose(Type::Optional, std::move(element));
+    }
+    if (type.form != Type::Named) {
+        unit.source->fail("E0901", "ownership and reference types are not implemented", span);
+    }
     if (type.bits() || type.name == "void") {
         return type;
     }
@@ -380,6 +390,11 @@ class Checker {
         }
         if (e->kind == Expr::Binary) {
             auto op = e->text;
+            if (op == "??") {
+                auto left = hint(e->args[0]);
+                return left && left->form == Type::Optional ? std::optional<Type>{*left->element}
+                                                            : hint(e->args[1]);
+            }
             if (op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=" ||
                 op == "&&" || op == "||") {
                 return Type{"bool"};
@@ -455,7 +470,31 @@ class Checker {
         return v;
     }
     void expression(E& e, std::optional<Type> expected = {}) {
+        // Presence is contextual: a fresh/copyable payload can initialize its optional type.
+        // Existing optionals retain their identity rather than being silently unwrapped or widened.
+        if (expected && expected->form == Type::Optional && e->kind != Expr::Null) {
+            auto natural = hint(e);
+            if (!natural || natural->form != Type::Optional || *natural == *expected->element) {
+                expression(e, *expected->element);
+                auto present = std::make_unique<Expr>();
+                present->kind = Expr::Present;
+                present->span = e->span;
+                present->type = *expected;
+                present->args.push_back(std::move(e));
+                e = std::move(present);
+                return;
+            }
+        }
         switch (e->kind) {
+        case Expr::Null:
+            if (!expected || expected->form != Type::Optional) {
+                s.fail("E0102", "null requires an expected optional type", e->span);
+            }
+            e->type = *expected;
+            break;
+        case Expr::Present:
+        case Expr::OptionalTest:
+            throw std::logic_error("internal error: expression checked twice");
         case Expr::Integer:
             if (expected && expected->floating()) {
                 e->type = *expected;
@@ -470,7 +509,7 @@ class Checker {
             e->floating_constant = floating(*e, e->type);
             break;
         case Expr::Boolean:
-            e->type = {"bool"};
+            e->type = Type{"bool"};
             e->constant = e->text == "true";
             break;
         case Expr::Name: {
@@ -620,6 +659,45 @@ class Checker {
         }
         case Expr::Binary: {
             const auto& op = e->text;
+            if (op == "??") {
+                bool fallback_checked = false;
+                if (e->args[0]->kind == Expr::Null) {
+                    auto payload = expected;
+                    if (!payload) {
+                        expression(e->args[1]);
+                        fallback_checked = true;
+                        payload = e->args[1]->type;
+                    }
+                    if (payload->name == "void") {
+                        s.fail("E0102", "null-default requires a payload value", e->span);
+                    }
+                    expression(e->args[0], Type::compose(Type::Optional, *payload));
+                } else {
+                    expression(e->args[0]);
+                }
+                if (e->args[0]->type.form != Type::Optional) {
+                    s.fail("E0102", "null-default left operand must be optional", e->args[0]->span);
+                }
+                e->type = *e->args[0]->type.element;
+                if (!fallback_checked) {
+                    expression(e->args[1], e->type);
+                }
+                break;
+            }
+            if ((op == "==" || op == "!=") &&
+                (e->args[0]->kind == Expr::Null || e->args[1]->kind == Expr::Null)) {
+                size_t value_index = e->args[0]->kind == Expr::Null ? 1 : 0;
+                expression(e->args[value_index]);
+                if (e->args[value_index]->type.form != Type::Optional) {
+                    s.fail("E0102", "null comparison requires an optional value", e->span);
+                }
+                auto value = std::move(e->args[value_index]);
+                e->args.clear();
+                e->args.push_back(std::move(value));
+                e->kind = Expr::OptionalTest;
+                e->type = Type{"bool"};
+                break;
+            }
             bool logical = op == "&&" || op == "||";
             bool compare =
                 op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=";
@@ -747,6 +825,19 @@ class Checker {
         case Stmt::If: {
             expression(st.condition, Type{"bool"});
             bool a = statement(*st.body), b = st.otherwise ? statement(*st.otherwise) : false;
+            return a && b;
+        }
+        case Stmt::IfLet: {
+            expression(st.condition);
+            if (st.condition->type.form != Type::Optional) {
+                s.fail("E0102", "if let requires an optional scrutinee", st.condition->span);
+            }
+            scopes.emplace_back();
+            st.type = *st.condition->type.element;
+            st.symbol = bind(st.name, st.type, false, st.span);
+            bool a = statement(*st.body, false);
+            scopes.pop_back();
+            bool b = st.otherwise ? statement(*st.otherwise) : false;
             return a && b;
         }
         case Stmt::While:
@@ -887,7 +978,6 @@ void check(Program& program, bool executable) {
                 constant.type = resolve_type(program, *unit, constant.type, constant.span);
             }
             for (auto& f : unit->module.functions) {
-                f.result = resolve_type(program, *unit, f.result, f.span);
                 for (auto& parameter : f.parameters) {
                     parameter.type = resolve_type(program, *unit, parameter.type, parameter.span);
                     if (parameter.type.name == "void") {
@@ -895,6 +985,7 @@ void check(Program& program, bool executable) {
                                            parameter.span);
                     }
                 }
+                f.result = resolve_type(program, *unit, f.result, f.span);
             }
         } catch (const Stop&) {
             if (unit.get() != program.units[0].get()) {
@@ -911,6 +1002,13 @@ void check(Program& program, bool executable) {
     std::map<std::string, std::pair<size_t, size_t>> layouts;
     std::function<std::pair<size_t, size_t>(const Type&, Source&, Span)> layout;
     layout = [&](const Type& type, Source& source, Span span) -> std::pair<size_t, size_t> {
+        if (type.form == Type::Optional) {
+            auto [bytes, depth] = layout(*type.element, source, span);
+            if (bytes > size_t{1024} * 1024 - 8 || depth >= 64) {
+                source.fail("E0002", "prototype aggregate layout exceeds 1 MiB or 64 levels", span);
+            }
+            return {bytes + 8, depth + 1};
+        }
         if (type.bits()) {
             return {8, 0};
         }
