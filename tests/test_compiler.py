@@ -606,6 +606,146 @@ class CompilerTests(unittest.TestCase):
                     self.native("module nested_borrowed_match; " + body, 42, mode=mode)
         self.reject("module borrowed_results;enum Error{bad,}enum E{data{r:Result<i32,Error>},}fn read(e:&E){match e{.data{r}=>{}}}fn main(){}", "E0902", "unsupported")
 
+    def test_result_borrow_values(self):
+        programs = [
+            "enum E{bad,}fn find(x:&i32):&i32 fails E{return ok(x);}fn main():i32{let x=42;return match find(&x){ok(n)=>*n,err(_)=>0,};}",
+            "enum E{bad,}fn find(x:&mut i32):&mut i32 fails E{return ok(&mut *x);}fn main():i32{var x=40;let parent=&mut x;let result=find(parent);match move result{ok(n)=>{*n+=1;}err(_)=>{}}*parent+=1;return x;}",
+            "enum E{bad,}fn find(x:&i32):Result<&i32?,E>{return ok(x);}fn main():i32{let x=42;return match find(&x){ok(value)=>match_value(value),err(_)=>0,};}fn match_value(value:&i32?):i32{if let n=value{return *n;}return 0;}",
+            "enum E{bad,}fn find(x:&i32):Result<&i32,E>?{return ok(x);}fn main():i32{let x=42;if let result=find(&x){return match result{ok(n)=>*n,err(_)=>0,};}return 0;}",
+            "enum E{bad,}fn find(x:&i32):Result<Result<&i32,E>,E>{return ok(ok(x));}fn main():i32{let x=42;return match find(&x){ok(inner)=>match inner{ok(n)=>*n,err(_)=>0,},err(_)=>0,};}",
+            "enum E{bad,}fn get(r:Result<&i32,E>):&i32?{return match r{ok(n)=>n,err(_)=>null,};}fn main():i32{let x=42;let r:Result<&i32,E>=ok(&x);if let n=get(r){return *n;}return 0;}",
+            "enum E{bad,}fn forward(r:Result<&mut i32,E>):Result<&mut i32,E>{return move r;}fn main():i32{var x=40;let r:Result<&mut i32,E>=ok(&mut x);match forward(move r){ok(n)=>{*n+=2;}err(_)=>{}}return x;}",
+        ]
+        for body in programs:
+            for mode in ("debug", "release"):
+                with self.subTest(body=body, mode=mode):
+                    self.native("module result_borrow; " + body, 42, mode=mode)
+
+    def test_result_borrow_try_and_errors(self):
+        programs = [
+            "enum E{bad,}fn find(x:&i32):&i32 fails E{return ok(x);}fn work(x:&i32):i32 fails E{let n=try find(x);return ok(*n);}fn main():i32{let x=42;return match work(&x){ok(n)=>n,err(_)=>0,};}",
+            "enum E{bad,}fn find(x:&i32):&i32 fails E{return ok(x);}fn work(x:&i32):&i32 fails E{return ok(try find(x));}fn main():i32{let x=42;return match work(&x){ok(n)=>*n,err(_)=>0,};}",
+            "fn fail(x:&i32):i32 fails &i32{return err(x);}fn work(x:&i32):i32 fails &i32{let n=try fail(x);return ok(n);}fn main():i32{let x=42;return match work(&x){ok(n)=>n,err(n)=>*n,};}",
+            "fn fail(x:&mut i32):i32 fails &mut i32{return err(&mut *x);}fn work(x:&mut i32):i32 fails &mut i32{let n=try fail(x);return ok(n);}fn main():i32{var x=40;match work(&mut x){ok(n)=>{}err(n)=>{*n+=2;}}return x;}",
+            "fn choose(x:&mut i32,ok_path:bool):Result<&mut i32,&i32>{if(ok_path){return ok(&mut *x);}return err(&*x);}fn main():i32{var x=40;match choose(&mut x,true){ok(n)=>{*n+=2;}err(n)=>{let old=*n;}}return x;}",
+            "fn choose(x:&mut i32,ok_path:bool):Result<&mut i32,&i32>{if(ok_path){return ok(&mut *x);}return err(&*x);}fn main():i32{var x=42;return match choose(&mut x,false){ok(n)=>*n,err(n)=>*n,};}",
+            "enum E{bad,}fn find(x:&i32):Result<Result<&i32,E>,E>{return ok(ok(x));}fn work(x:&i32):&i32 fails E{return ok(try try find(x));}fn main():i32{let x=42;return match work(&x){ok(n)=>*n,err(_)=>0,};}",
+        ]
+        for body in programs:
+            for mode in ("debug", "release"):
+                with self.subTest(body=body, mode=mode):
+                    self.native("module result_borrow_try; " + body, 42, mode=mode)
+
+    def test_result_borrow_known_variants(self):
+        programs = [
+            "enum E{bad,}fn main():i32{let r:Result<&i32,E>=err(.bad);return match r{ok(n)=>*n,err(_)=>42,};}",
+            "enum E{bad,}fn work():i32 fails E{let r:Result<&i32,E>=err(.bad);let n=try r;return ok(*n);}fn main():i32{return match work(){ok(n)=>n,err(_)=>42,};}",
+            "enum E{bad,}fn work():i32 fails E{let pending:Result<i32,E>=ok(1);let r:Result<&i32,E>=err(.bad);discard pending;let n=try r;return ok(*n);}fn main():i32{return match work(){ok(n)=>n,err(_)=>42,};}",
+            "enum E{bad,}fn work(x:&i32):i32 fails E{let pending:Result<i32,E>=ok(1);let r:Result<&i32,E>=ok(x);let n=try r;discard pending;return ok(*n);}fn main():i32{let x=42;return match work(&x){ok(n)=>n,err(_)=>0,};}",
+            "enum E{bad,}fn optional(x:&i32?):&i32?{return x;}fn main():i32{let r=optional(null);if let n=r{return *n;}return 42;}",
+            "enum E{bad,}fn get(x:&i32?):Result<&i32,E>{if let n=x{return ok(n);}return err(.bad);}fn main():i32{return match get(null){ok(n)=>*n,err(_)=>42,};}",
+            "fn get(r:Result<&mut i32,&i32>):Result<&mut i32,i32>{return match move r{ok(n)=>ok(move n),err(n)=>err(*n),};}fn main():i32{let x=42;let r:Result<&mut i32,&i32>=err(&x);return match get(move r){ok(n)=>*n,err(n)=>n,};}",
+        ]
+        for body in programs:
+            for mode in ("debug", "release"):
+                with self.subTest(body=body, mode=mode):
+                    self.native("module result_borrow_known; " + body, 42, mode=mode)
+
+    def test_result_borrow_origin_rejections(self):
+        cases = [
+            "enum E{bad,}fn f(x:&i32):&i32 fails E{let local=1;return ok(&local);}",
+            "enum E{bad,}fn f(a:&i32,b:&i32):&i32 fails E from a{return ok(b);}",
+            "fn other(x:&i32):i32 fails &i32{return err(x);}fn f(a:&i32,b:&i32):i32 fails &i32 from a{let n=try other(b);return ok(n);}",
+            "fn other(x:&i32):i32 fails &i32{return err(x);}fn f(a:&i32):i32 fails &i32{let local=1;let n=try other(&local);return ok(n);}",
+            "enum E{bad,}fn f(x:&i32):Result<i32,Result<&i32,E>>{let local=1;return err(ok(&local));}",
+            "enum E{bad,}fn f(a:&i32,b:&i32):Result<&i32,E>{return ok(a);}",
+            "enum E{bad,}fn f(x:&i32):Result<&mut i32,E>{return err(.bad);}",
+            "enum E{bad,}struct View{value:Result<&i32,E>;}",
+            "enum E{bad,}fn get(x:&i32):&i32 fails E{return ok(x);}fn main(){let outer=1;var r:Result<&i32,E>=ok(&outer);discard r;{let inner=2;r=get(&inner);}discard r;}",
+        ]
+        for body in cases:
+            with self.subTest(body=body):
+                complete = body if "fn main" in body else body + "fn main(){}"
+                self.reject("module result_borrow_bad; " + complete, "E0204")
+        self.reject("module result_borrow_effect;struct D{n:i32;}enum E{bad,}fn replace(r:Result<&mut D,E>){match move r{ok(d)=>{*d=D{n:1};}err(_)=>{}}}drop fn D(self:&mut D){replace(ok(&mut *self));}fn main(){}", "E0210")
+
+    def test_result_borrow_conflicts(self):
+        cases = [
+            ("enum E{bad,}fn main(){var x=1;let r:Result<&i32,E>=ok(&x);x=2;discard r;}", "E0202"),
+            ("enum E{bad,}fn get(x:&i32):&i32 fails E{return ok(x);}fn main(){var x=1;let r=get(&x);x=2;discard r;}", "E0902"),
+            ("enum E{bad,}fn main(){var x=1;let r:Result<&i32,E>=ok(&x);let alias=r;discard r;x=2;discard alias;}", "E0202"),
+            ("enum E{bad,}fn main(){var x=1;let r:Result<&mut i32,E>=ok(&mut x);let copy=r;discard move copy;}", "E0205"),
+            ("enum E{bad,}fn main(){var x=1;let r:Result<&mut i32,E>=ok(&mut x);let next=move r;discard move r;discard move next;}", "E0201"),
+            ("enum E{bad,}fn get(x:&mut i32):&mut i32 fails E{return ok(&mut *x);}fn main(){var x=1;let parent=&mut x;let r=get(parent);*parent=2;discard move r;}", "E0902"),
+            ("enum E{bad,}fn inspect(r:Result<&i32,E>){match r{ok(n)=>{let value=*n;}err(_)=>{}}}fn main(){var x=1;{let r:Result<&i32,E>=ok(&x);defer inspect(r);x=2;}}", "E0202"),
+            ("enum E{bad,}fn main(){var x=1;let r:Result<&mut i32,E>=ok(&mut x);let other=&mut x;*other=2;discard move r;}", "E0202"),
+        ]
+        for body, code in cases:
+            with self.subTest(body=body):
+                self.reject("module result_borrow_conflicts; " + body, code,
+                            "unsupported" if code == "E0902" else "error")
+
+    def test_result_borrow_cleanup_and_effects(self):
+        programs = [
+            "struct Item{n:i32;}enum E{bad,}fn get(x:&Item):&Item fails E{return ok(x);}fn main():i32{let x=new Item{n:42};return match get(&x){ok(n)=>n.n,err(_)=>0,};}",
+            "struct Item{n:i32;}enum E{bad,}fn get(x:&mut Item):&mut i32 fails E{return ok(&mut x.n);}fn main():i32{var x=new Item{n:40};match get(&mut x){ok(n)=>{*n+=2;}err(_)=>{}}return x.n;}",
+            "struct Item{n:i32;}fn get(x:&Item):i32 fails &Item{return err(x);}fn main():i32{let x=new Item{n:42};return match get(&x){ok(n)=>n,err(n)=>n.n,};}",
+            "struct Item{n:i32;}struct Problem{code:i32;}fn get(x:&Item):&Item fails own Problem{return err(new Problem{code:42});}fn main():i32{let x=new Item{n:1};return match get(&x){ok(n)=>n.n,err(e)=>e.code,};}",
+            "struct Item{n:i32;}enum E{bad,}fn work():i32 fails E{let x=new Item{n:1};let r:Result<&i32,E>=err(.bad);let n=try r;return ok(*n);}fn main():i32{return match work(){ok(n)=>n,err(_)=>42,};}",
+            "struct D{n:i32;}fn inspect(r:Result<&mut D,&D>){match move r{ok(d)=>{*d=D{n:1};}err(d)=>{let n=d.n;}}}drop fn D(self:&mut D){inspect(err(&*self));}fn main():i32{let d=D{n:42};return d.n;}",
+            "struct Item{n:i32;}enum E{bad,}fn inspect(r:Result<&Item,E>){match r{ok(n)=>{let value=n.n;}err(_)=>{}}}fn main():i32{let x=new Item{n:42};{defer inspect(ok(&*x));}return x.n;}",
+        ]
+        for body in programs:
+            for mode in ("debug", "release"):
+                with self.subTest(body=body, mode=mode):
+                    self.resources(body, mode=mode)
+
+    def test_v22_result_borrow_terminated_paths(self):
+        programs = [
+            "enum E{bad,}fn work():i32 fails E{for(var i=0;i<1;i=try err(.bad)){}return ok(0);}fn main():i32{return match work(){ok(n)=>n,err(_)=>42,};}",
+            "enum E{bad,}fn work():i32 fails E{while(try err(.bad)){}return ok(0);}fn main():i32{return match work(){ok(n)=>n,err(_)=>42,};}",
+            "enum E{bad,}fn work():i32 fails E{var x=1;let r=&x;x=try err(.bad);return ok(*r);}fn main():i32{return match work(){ok(n)=>n,err(_)=>42,};}",
+            "enum E{bad,}fn both(a:&mut i32,b:i32){}fn work():i32 fails E{var x=1;both(&mut x,try err(.bad));return ok(0);}fn main():i32{return match work(){ok(n)=>n,err(_)=>42,};}",
+            "enum E{bad,}fn work(flag:bool):bool fails E{return ok(flag && try err(.bad));}fn main():i32{let first=match work(false){ok(value)=>!value,err(_)=>false,};let second=match work(true){ok(_)=>false,err(_)=>true,};if(first&&second){return 42;}return 0;}",
+        ]
+        for body in programs:
+            for mode in ("debug", "release"):
+                with self.subTest(body=body, mode=mode):
+                    self.native("module terminated_result_paths; " + body, 42, mode=mode)
+        self.reject("module pending_error;enum E{bad,}fn work():i32 fails E{let pending:Result<i32,E>=ok(1);let r:Result<&i32,E>=err(.bad);let n=try r;discard pending;return ok(*n);}fn main(){}", "E0301")
+
+    def test_result_borrow_modules_and_contracts(self):
+        source = self.module_fixture({
+            "main.coval": "module main;import api;fn main():i32{let a=40;var b=1;let r=api::choose(&a,&b);b=2;return match r{ok(n)=>*n+b,err(_)=>0,};}",
+            "api.coval": "module api;pub enum Error{bad,}pub fn choose(a:&i32,b:&i32):&i32 fails Error from a{return ok(a);}",
+        })
+        output = source.parent / ("borrowed-result.exe" if os.name == "nt" else "borrowed-result")
+        def build():
+            result = self.invoke("build", source, "-o", output, "--format", "json")
+            self.assertEqual(result.returncode, 0, self.envelope(result))
+            self.assertEqual(subprocess.run([str(output)]).returncode, 42)
+            for path in (WORK / ".coval/compiler/cache").glob("*/metadata.json"):
+                data = json.loads(path.read_text())
+                if data["output"] == str(output):
+                    return next(m["public_interface_fingerprint"] for m in data["modules"] if m["name"] == "api")
+            self.fail("missing result contract interface")
+        original = build()
+        dependency = source.parent / "api.coval"
+        dependency.write_text("module api;pub enum Error{bad,}pub fn choose(renamed:&i32,b:&i32):&i32 fails Error from renamed{return ok(renamed);}")
+        self.assertEqual(build(), original)
+        source.write_text("module main;import api;fn main():i32{let a=1;let b=42;return match api::choose(&a,&b){ok(n)=>*n,err(_)=>0,};}")
+        dependency.write_text("module api;pub enum Error{bad,}pub fn choose(a:&i32,b:&i32):&i32 fails Error from b{return ok(b);}")
+        self.assertNotEqual(build(), original)
+        dependency.write_text("module api;fn fail(x:&i32):i32 fails &i32{return err(x);}pub fn choose(a:&i32,b:&i32):i32 fails &i32 from a{let n=try fail(b);return ok(n);}")
+        source.write_text("module main;import api;fn main():i32{let a=1;let b=42;return match api::choose(&a,&b){ok(n)=>n,err(n)=>*n,};}")
+        failure = self.envelope(self.invoke("check", source, "--format", "json"))
+        self.assertEqual(failure["diagnostics"][0]["code"], "E0204")
+        self.assertEqual(Path(failure["diagnostics"][0]["primary_span"]["file"]), dependency)
+        capabilities = json.loads(self.invoke("capabilities", "--format", "json").stdout)
+        self.assertIn("borrowed_result_payloads", capabilities["features"])
+        self.assertNotIn("borrowed_result_payloads", capabilities["unsupported"])
+        self.assertIn("&Result", capabilities["unsupported_details"]["borrowed_result_handling"])
+
     def test_result_values_and_try(self):
         programs=[
             "enum E{bad,} fn read():i32 fails E{return ok(42);} fn main():i32{return match read(){ok(n)=>n,err(e)=>0,};}",
@@ -702,7 +842,7 @@ class CompilerTests(unittest.TestCase):
             ("enum E{bad,} fn f() fails E{return ok(1);} fn main(){}","E0102","error"),
             ("enum E{bad,} fn f():i32 fails E{} fn main(){}","E0108","error"),
             ("enum E{bad,} fn f():i32 fails E{return ok(1);} fn main(){defer f();}","E0303","error"),
-            ("enum E{bad,} fn f():Result<&i32,E>{} fn main(){}","E0902","unsupported"),
+            ("enum E{bad,} fn f():Result<&i32,E>{} fn main(){}","E0204","error"),
             ("fn f():Result<i32,void>{} fn main(){}","E0102","error"),
             ("enum E{bad,} fn f(r:&Result<i32,E>){} fn main(){}","E0902","unsupported"),
             ("enum E{bad,} fn main(){let r:Result<i32,E>=.ok{payload:1};discard r;}","E0102","error"),
@@ -808,7 +948,7 @@ class CompilerTests(unittest.TestCase):
         nested="i32"
         for _ in range(64):nested="Result<"+nested+",E>"
         self.reject("module result_depth; enum E{bad,} fn f(r:"+nested+"){discard r;} fn main(){}","E0002")
-        self.reject("module result_borrow; enum E{bad,} fn f():Result<i32,Result<&i32,E>>{} fn main(){}","E0902","unsupported")
+        self.reject("module result_borrow; enum E{bad,} fn f():Result<i32,Result<&i32,E>>{} fn main(){}","E0204")
 
     def test_nested_result_partial_arguments(self):
         body="module absent_argument; enum E{bad,} fn read():i32 fails E{return err(.bad);} fn take(r:Result<i32,E>?,n:i32){discard r;} fn work() fails E{take(null,try read());return ok();} fn main():i32{return match work(){ok()=>0,err(_)=>42,};}"

@@ -1,0 +1,36 @@
+module borrowed_results;
+
+struct Item {
+    id: u32;
+    value: i32;
+}
+
+struct Inventory {
+    item: Item;
+}
+
+enum LookupError { missing, }
+
+fn Inventory.selected(self: &Inventory, id: u32): &Item fails LookupError {
+    if (self.item.id == id) {
+        return ok(&self.item);
+    }
+    return err(.missing);
+}
+
+fn Inventory.value(self: &Inventory, id: u32): i32 fails LookupError {
+    let item = try self.selected(id);
+    return ok(item.value);
+}
+
+fn main(): i32 {
+    let inventory = Inventory { item: Item { id: 7, value: 42 } };
+    match inventory.value(0) {
+        ok(_) => { return 1; }
+        err(_) => {}
+    }
+    return match inventory.value(7) {
+        ok(value) => value,
+        err(_) => 0,
+    };
+}

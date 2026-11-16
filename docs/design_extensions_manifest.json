@@ -7,7 +7,8 @@
     "Cairn_C_Interop_Addendum.md",
     "Cairn_Syntax_Addendum.md",
     "Coval_Module_Syntax_Agent_Update.md",
-    "Coval_Ownership_Refinements.md"
+    "Coval_Ownership_Refinements.md",
+    "Coval_Editor_Tooling_Requirements.md"
   ],
   "agent_instructions": [
     "Cairn_Code_Agent_Prompt.md",
@@ -74,9 +75,9 @@
     {
       "name": "Coval_Language_Spec_v0.md",
       "original_path": "original/Cairn_Language_Spec_v0.md",
-      "bytes": 73125,
-      "sha256": "a41ba1157028f0c7f015b24eb9d9e0dc017602dfeba236063673c244d647e231",
-      "authority": "User ownership refinements, 2026-11-16",
+      "bytes": 76277,
+      "sha256": "58b38a3ea71270885d98742c995d911b18905abd64f8d2928191a7a355f88b48",
+      "authority": "User early editor-tooling milestone, 2026-11-16",
       "sections": [
         "design goals",
         "1",
@@ -92,7 +93,10 @@
         "13: future namespaced annotation design",
         "13: future anonymous functions and closures",
         "6: returned-borrow contracts",
-        "7: borrowed pattern binding types"
+        "7: borrowed pattern binding types",
+        "2: early editor milestone",
+        "18: shared formatter",
+        "19: incremental editor services"
       ],
       "original_name": "Cairn_Language_Spec_v0.md",
       "prior_authorities": [
@@ -100,7 +104,8 @@
         "Coval_Rename_and_Toolchain_Update.md",
         "Coval_Package_Management_Agent_Update.md",
         "User instruction, 2026-11-16: private by default; expose with pub, not public",
-        "Coval_Module_Syntax_Agent_Update.md"
+        "Coval_Module_Syntax_Agent_Update.md",
+        "User ownership refinements, 2026-11-16"
       ],
       "user_amendments": [
         {
@@ -117,6 +122,13 @@
           "record": "Coval_Ownership_Refinements.md",
           "bytes": 3840,
           "sha256": "8fd9bbcfeae55130f7137e1a2ab9c19f63f78ec8482b23a81806fcea791904bb"
+        },
+        {
+          "date": "2026-11-16",
+          "scope": "Early Zed/VS Code support, shared C++ formatter/frontend-backed LSP, staged editor acceptance and eventual Coval migration backlog",
+          "record": "Coval_Editor_Tooling_Requirements.md",
+          "bytes": 6166,
+          "sha256": "26a5faf9509e74baa60f6251751ba73917095e0b675c9a475597a810248bbaf4"
         }
       ]
     }

@@ -104,6 +104,10 @@ struct Type {
         return reference() || (element && element->contains_borrow()) ||
                (error && error->contains_borrow());
     }
+    bool contains_mutable_borrow() const {
+        return form == MutableReference || (element && element->contains_mutable_borrow()) ||
+               (error && error->contains_mutable_borrow());
+    }
     bool copyable() const {
         if (form == Result) {
             return element->copyable() && error->copyable();

@@ -1,0 +1,337 @@
+{
+  "schema_version": "0.1",
+  "checkpoint": "result-carried-borrows",
+  "compiler_version": "0.3.3-prototype",
+  "date": "2026-11-16",
+  "configurations": [
+    {
+      "host": "windows-x64",
+      "compiler_build": "Debug",
+      "status": "passed",
+      "llvm_version": "23.1.1",
+      "ctest_tests": 4,
+      "compiler_groups": 125,
+      "project_groups": 16,
+      "compiler_platform_skips": 2,
+      "project_skips": 1,
+      "seconds": {
+        "type_parser": 0.01,
+        "runtime_cache": 0.03,
+        "conformance": 321.65,
+        "project_tool": 6.45
+      },
+      "compiler_sha256": "b8b2002ebe166a7b12612ef61941c80c6882f3758a72819f92bd23ed1af345aa",
+      "project_tool_sha256": "c5ee82f76e876fc2c38d6d8212bff29fc9e6a03e71bbd818b685a8f3b46b3ac5",
+      "test_log_sha256": "25eaac4b673badc1af30845ca2184d487f1c9dd40cd8ccf28b5357652216482c"
+    },
+    {
+      "host": "windows-x64",
+      "compiler_build": "Release",
+      "status": "passed",
+      "llvm_version": "23.1.1",
+      "ctest_tests": 4,
+      "compiler_groups": 125,
+      "project_groups": 16,
+      "compiler_platform_skips": 2,
+      "project_skips": 1,
+      "seconds": {
+        "type_parser": 0.01,
+        "runtime_cache": 0.03,
+        "conformance": 217.0,
+        "project_tool": 4.55
+      },
+      "compiler_sha256": "e881ac7ed17e10823e823bca297e6cb75063923730327df35a0da1923278eefb",
+      "project_tool_sha256": "d72532dbdbc18d9de87cc76327d70635e125416121f4b13576649cbff4c10fe4",
+      "test_log_sha256": "2b65b8441d4e3a7833000a31895314a22f958273a8f82b06d8a93900c61d1e12"
+    },
+    {
+      "host": "linux-x64",
+      "compiler_build": "Debug",
+      "status": "passed",
+      "llvm_version": "23.1.6",
+      "ctest_tests": 4,
+      "compiler_groups": 125,
+      "project_groups": 16,
+      "compiler_platform_skips": 1,
+      "project_skips": 1,
+      "seconds": {
+        "type_parser": 0.02,
+        "runtime_cache": 0.13,
+        "conformance": 573.13,
+        "project_tool": 10.47
+      },
+      "compiler_sha256": "eec53e8896d80183992918778ef97b2efcf2cbc26a9be92b1b9f019e5167dad5",
+      "project_tool_sha256": "9e5da2167f03636ef10323ed8d449114febaf1065755af35bba2c7c5bf2f3657",
+      "test_log_sha256": "94e4984e3a54e9149c0b4241332544e1de27aa57b1b3d78927dbe933c659246e"
+    },
+    {
+      "host": "linux-x64",
+      "compiler_build": "Release",
+      "status": "passed",
+      "llvm_version": "23.1.6",
+      "ctest_tests": 4,
+      "compiler_groups": 125,
+      "project_groups": 16,
+      "compiler_platform_skips": 1,
+      "project_skips": 1,
+      "seconds": {
+        "type_parser": 0.01,
+        "runtime_cache": 0.13,
+        "conformance": 405.79,
+        "project_tool": 19.64
+      },
+      "compiler_sha256": "0c46e79c8be0116ce66eab75bfcf413e3d6debe7a86889d7b8bc84444fe6b97d",
+      "project_tool_sha256": "4caaf4860964a5c356d00187b07278ebc74c39a24db4a112ed34efa61fcbc4d3",
+      "test_log_sha256": "f2ec190524f883d7763bfa07c30cd7c38ff66e45a3d3d56c4cce39c1da0e39fe"
+    }
+  ],
+  "quality": {
+    "windows": {
+      "status": "passed",
+      "log_sha256": "98172888a529a85ea7f10f1ad3d31c7cb766f9f10e674fab7c23784bc00cd76b"
+    },
+    "linux": {
+      "status": "passed",
+      "log_sha256": "3d8975afe7b5c56ae057531efa94e4b835c869962b34f7f8058be67b7cd0fc1e"
+    }
+  },
+  "post_amendment_integrity": {
+    "windows": {
+      "status": "passed",
+      "groups": 1,
+      "log_sha256": "b19588ed4e295e61309cfb113bdcc04a636abfe68a11689f1424eada9c4d8070",
+      "note": "Package integrity rerun after recording the editor amendment; compiler sources unchanged."
+    },
+    "linux": {
+      "status": "passed",
+      "groups": 1,
+      "log_sha256": "1c9c92cba841b7ecc4af39fd11a05f2fb32a99f8b1d58d7a148e0d1fea72e5c5",
+      "note": "Package integrity rerun after recording the editor amendment; compiler sources unchanged."
+    }
+  },
+  "example_validation": {
+    "windows": {
+      "source_sha256": "d665e6e99581496db5204db4765cee26898741889e6de937050a08fec25c3e46",
+      "records": [
+        {
+          "build": "build",
+          "language_mode": "O0",
+          "exit_code": 42,
+          "compiler_sha256": "b8b2002ebe166a7b12612ef61941c80c6882f3758a72819f92bd23ed1af345aa",
+          "argv": [
+            "C:\\repos\\cairn\\build\\covalc.exe",
+            "build",
+            "C:\\repos\\cairn\\examples\\borrowed-results.coval",
+            "-o",
+            "C:\\repos\\cairn\\build\\result-borrow-example-O0.exe",
+            "--format",
+            "json"
+          ]
+        },
+        {
+          "build": "build",
+          "language_mode": "O2",
+          "exit_code": 42,
+          "compiler_sha256": "b8b2002ebe166a7b12612ef61941c80c6882f3758a72819f92bd23ed1af345aa",
+          "argv": [
+            "C:\\repos\\cairn\\build\\covalc.exe",
+            "build",
+            "C:\\repos\\cairn\\examples\\borrowed-results.coval",
+            "-o",
+            "C:\\repos\\cairn\\build\\result-borrow-example-O2.exe",
+            "--format",
+            "json",
+            "--release"
+          ]
+        },
+        {
+          "build": "build-release",
+          "language_mode": "O0",
+          "exit_code": 42,
+          "compiler_sha256": "e881ac7ed17e10823e823bca297e6cb75063923730327df35a0da1923278eefb",
+          "argv": [
+            "C:\\repos\\cairn\\build-release\\covalc.exe",
+            "build",
+            "C:\\repos\\cairn\\examples\\borrowed-results.coval",
+            "-o",
+            "C:\\repos\\cairn\\build-release\\result-borrow-example-O0.exe",
+            "--format",
+            "json"
+          ]
+        },
+        {
+          "build": "build-release",
+          "language_mode": "O2",
+          "exit_code": 42,
+          "compiler_sha256": "e881ac7ed17e10823e823bca297e6cb75063923730327df35a0da1923278eefb",
+          "argv": [
+            "C:\\repos\\cairn\\build-release\\covalc.exe",
+            "build",
+            "C:\\repos\\cairn\\examples\\borrowed-results.coval",
+            "-o",
+            "C:\\repos\\cairn\\build-release\\result-borrow-example-O2.exe",
+            "--format",
+            "json",
+            "--release"
+          ]
+        }
+      ]
+    },
+    "linux": {
+      "source_sha256": "d665e6e99581496db5204db4765cee26898741889e6de937050a08fec25c3e46",
+      "records": [
+        {
+          "build": "build-linux",
+          "language_mode": "O0",
+          "exit_code": 42,
+          "compiler_sha256": "eec53e8896d80183992918778ef97b2efcf2cbc26a9be92b1b9f019e5167dad5",
+          "argv": [
+            "/mnt/c/repos/cairn/build-linux/covalc",
+            "build",
+            "/mnt/c/repos/cairn/examples/borrowed-results.coval",
+            "-o",
+            "/mnt/c/repos/cairn/build-linux/result-borrow-example-O0",
+            "--format",
+            "json"
+          ]
+        },
+        {
+          "build": "build-linux",
+          "language_mode": "O2",
+          "exit_code": 42,
+          "compiler_sha256": "eec53e8896d80183992918778ef97b2efcf2cbc26a9be92b1b9f019e5167dad5",
+          "argv": [
+            "/mnt/c/repos/cairn/build-linux/covalc",
+            "build",
+            "/mnt/c/repos/cairn/examples/borrowed-results.coval",
+            "-o",
+            "/mnt/c/repos/cairn/build-linux/result-borrow-example-O2",
+            "--format",
+            "json",
+            "--release"
+          ]
+        },
+        {
+          "build": "build-linux-release",
+          "language_mode": "O0",
+          "exit_code": 42,
+          "compiler_sha256": "0c46e79c8be0116ce66eab75bfcf413e3d6debe7a86889d7b8bc84444fe6b97d",
+          "argv": [
+            "/mnt/c/repos/cairn/build-linux-release/covalc",
+            "build",
+            "/mnt/c/repos/cairn/examples/borrowed-results.coval",
+            "-o",
+            "/mnt/c/repos/cairn/build-linux-release/result-borrow-example-O0",
+            "--format",
+            "json"
+          ]
+        },
+        {
+          "build": "build-linux-release",
+          "language_mode": "O2",
+          "exit_code": 42,
+          "compiler_sha256": "0c46e79c8be0116ce66eab75bfcf413e3d6debe7a86889d7b8bc84444fe6b97d",
+          "argv": [
+            "/mnt/c/repos/cairn/build-linux-release/covalc",
+            "build",
+            "/mnt/c/repos/cairn/examples/borrowed-results.coval",
+            "-o",
+            "/mnt/c/repos/cairn/build-linux-release/result-borrow-example-O2",
+            "--format",
+            "json",
+            "--release"
+          ]
+        }
+      ]
+    }
+  },
+  "quality_configuration_sha256": {
+    ".clang-format": "91899a12067cc55b3367a45b4eb2de8ced9c65254627893736cfe0aea33e73d0",
+    ".clang-tidy": "a92b865bb82d406df11821f4e9f863bfa097f66791170e94fbcb037571e3d052"
+  },
+  "source_hash_encoding": "Repository text bytes with CRLF normalized to LF",
+  "source_sha256": {
+    "scripts/benchmark.py": "fd22c2dd9915e649c969742daf5773a7cf988e9a360c13327185b838dbd3ed5f",
+    "scripts/benchmark_project.py": "32fc01b2e148451c8b340cf82e7fe21d816ed479dc271ee23f1f783f0a958cb0",
+    "scripts/benchmark_runtime.py": "78753706959a94a952dd9ffa3a058c7bc6ee6a8f56b1bea3067b2c89703ca469",
+    "scripts/build-linux.sh": "774c428881c311b025fcf533c002b669b56ab2ef8a0ee47d69d5dc0448f8a097",
+    "scripts/build.ps1": "0abaf81cc27da297c24ad7ce3773f22b6e1edba26fab49120626970b7e5279c3",
+    "scripts/check-cpp.ps1": "b797394a5ae4593e28aa8bb11179a31c5c853d613d737494de5feea22add5347",
+    "scripts/check_cpp.py": "6c140b3c8adab02b776e473381324a143808959fac3db98c18bce3097beda324",
+    "scripts/setup-linux-quality.sh": "2a10cc04120a3d679e8f60892f02f65eda42de3e7df6c593324f5a68caeeea2c",
+    "src/borrowing.cpp": "1152b5717f22b02bb73b55b13a3b1996e69a926751bb2e16d445e1f09d509d6b",
+    "src/checker.cpp": "77c9afdab3497ca3a43d4b51713425aa5cd2fa00c5d209a15ed6fd492e64c5ed",
+    "src/config.hpp.in": "6c49eece1b5ff621b56fbb3fd4bfd19ae36635b0f7d777c31d4e8e3341faaa7b",
+    "src/coval.hpp": "519a75b00cbff3e9ef4dce14b1d482c9fc8a1a63d3df76a344f02497db4459ea",
+    "src/llvm_backend.cpp": "eea20558a04f32e916d9062414d8c26212881fbf320bcc407292910547478820",
+    "src/main.cpp": "2e19ea6d388f44858b9784940839dff034465f8c3f8d4ccb3dd1b2707dc17f7c",
+    "src/modules.cpp": "ce846b71ce4114337c032f7eaaad047e15d6aa1cbf2bd2bbd27c5ec47bd3f7fb",
+    "src/parser.cpp": "a24d231a609d02c20a19627739da436d5b676f1b102f495f12361e57a33f1e91",
+    "src/process_capture.cpp": "200e74bcdcd08f8120f0fe1c08f36cc63f294a12e817f69e8b4fa841465e6dd0",
+    "src/project.cpp": "64a7d5d2942520200c5d98495d1dd698613566df40e46c85f232442f3a16bea7",
+    "src/project.hpp": "03f8fb0aaac2d19c41f565f8d9dfc18012e509fa0d415419a32c9387b10a7352",
+    "src/project_main.cpp": "f230e68d114a44c6aaea0eb7dd3aea001bb913efd65a60361ea4af3e8d08d963",
+    "src/runtime_cache.cpp": "5919035b023b37f24e0eb43a4d618fa4e3825e3e1fa24f68a0b8b15c539f134d",
+    "src/source.cpp": "2a7a34aa7455f60b44f8d2a2ca032573dde08aae236de43c7cf85fea49121198",
+    "src/source_plan.cpp": "a1ed61dbd4d4e2f01c83972cb57b78807f665ffc672c266dab54169b73ab1ca5",
+    "tests/legacy_syntax.py": "4e924d0e3004726d8dd986113d479820047399c20631c94dda7d41cedf63e05b",
+    "tests/runtime_cache.cpp": "ea990d119c56d98f1e634a3a247faeb4e7b637f726a30735ec8a1d731ff0a87a",
+    "tests/schema_check.py": "dd5237acaf74648bc844fa42a78f328595aa1b1f0a4f2a00885f4170bcfe3708",
+    "tests/test_compiler.py": "044222e4f9d03e1c45129147397b4658c29e793ee0b85ff1adb196d155b06f08",
+    "tests/test_project.py": "ccf5eb49d0f7665413d4a3a91f6e1b3970fd878a50caae7ce399deaf54b6356b",
+    "tests/type_parser.cpp": "3726e0b166118d7a5c69491706d4c96043ad06908a2d9f3130491b3117d91048"
+  },
+  "source_provenance": {
+    "Coval_Language_Spec_v0.md": "58b38a3ea71270885d98742c995d911b18905abd64f8d2928191a7a355f88b48",
+    "Coval_Ownership_Refinements.md": "8fd9bbcfeae55130f7137e1a2ab9c19f63f78ec8482b23a81806fcea791904bb",
+    "Coval_Editor_Tooling_Requirements.md": "26a5faf9509e74baa60f6251751ba73917095e0b675c9a475597a810248bbaf4",
+    "design_extensions_manifest.json": "8d9b1369146fe2fabaf0cb56e36709883bc7174e42239fa5911e6146d21d849d"
+  },
+  "coverage": [
+    "Shared/exclusive references in by-value success/error payloads, nested and optional Result values.",
+    "Result-carried references in parameters, receiver/input defaults and explicit from contracts.",
+    "Pointer positions in carrier values are distinct from physical referent paths.",
+    "Explicit returns and implicit try error returns enforce selected input origins; local/wrong-input escapes are rejected.",
+    "Last dependent use, alias/reborrow conflicts, deferred calls and scope retention.",
+    "Mutable capability propagation, explicit moves, destructor replacement effects through Result parameters.",
+    "Constructor/availability tag facts restrict inactive payloads without inventing borrowed origins.",
+    "Known-error try paths terminate ownership continuations including for increments; pending result obligations are still checked.",
+    "Nested projections, optional unwrap/default operations, result reassignment and all-path handling.",
+    "Module privacy, selected-source interface fingerprints and cross-module calls.",
+    "Block-arm statement matches end at their closing brace before a subsequent dereference statement.",
+    "Resource cleanup traces and previous compiler/project regressions in both Coval optimization modes."
+  ],
+  "supplied_seeds": {
+    "core": {
+      "passed": 22,
+      "unsupported": 4
+    },
+    "syntax": {
+      "passed": 9,
+      "unsupported": 12
+    },
+    "c_interop": {
+      "passed": 0,
+      "unsupported": 35
+    }
+  },
+  "commands": {
+    "windows_debug": "scripts/build.ps1 -SkipTests; ctest --test-dir build --output-on-failure",
+    "windows_release": "scripts/build.ps1 -Configuration Release -SkipTests; ctest --test-dir build-release --output-on-failure",
+    "linux_debug": "bash scripts/build-linux.sh Debug",
+    "linux_release": "bash scripts/build-linux.sh Release",
+    "windows_quality": "scripts/check-cpp.ps1",
+    "linux_quality": "python3 scripts/check_cpp.py --build-dir build-linux",
+    "post_amendment_integrity": "python tests/test_compiler.py <compiler> <work> CompilerTests.test_package_integrity -v"
+  },
+  "limitations": [
+    "Full M2 and complete borrowing conformance remain unfinished; no soundness proof is claimed.",
+    "Borrowing Result storage itself (&Result), owning Result storage and indirect handling obligations remain unsupported.",
+    "General optional matching, partial moves and retained loans into owning temporaries remain unfinished.",
+    "Merged/cyclic loan and conditional-presence analysis may conservatively report E0902.",
+    "User-defined borrowed aggregates, annotations and closures remain deferred.",
+    "C ABI/native dependencies, collections/text, generics, concurrency, macOS and sanitizers remain unfinished.",
+    "Formatter/LSP/editor requirements were recorded; no implemented editor capabilities or editor acceptance is claimed.",
+    "No new controlled performance acceptance is claimed; suite durations include concurrent host workloads."
+  ]
+}

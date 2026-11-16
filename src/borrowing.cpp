@@ -208,17 +208,22 @@ bool overlaps(const Path& a, const Path& b) {
     return true;
 }
 
+using Projection = std::vector<size_t>;
+constexpr size_t optional_payload = static_cast<size_t>(-2);
+
 struct Reference {
     int loan;
     Facts<int> permits;
+    // Position of the pointer inside the carried value, independent of its referent path.
+    Projection at = {};
     bool operator==(const Reference&) const = default;
     bool operator<(const Reference& other) const {
-        return loan != other.loan ? loan < other.loan : permits < other.permits;
+        if (loan != other.loan) {
+            return loan < other.loan;
+        }
+        return at != other.at ? at < other.at : permits < other.permits;
     }
 };
-
-using Projection = std::vector<size_t>;
-constexpr size_t optional_payload = static_cast<size_t>(-2);
 
 bool within(const Projection& path, const Projection& prefix) {
     return path.size() >= prefix.size() && std::equal(prefix.begin(), prefix.end(), path.begin());
@@ -256,12 +261,75 @@ struct Value {
     Facts<int> absences;
     Facts<int> moves;
     Facts<Projection> results;
+    std::vector<std::pair<Projection, Facts<size_t>>> tags;
     bool terminal = true;
     bool operator==(const Value&) const = default;
     bool present() const {
         return terminal || (!absences.empty() && *absences.rbegin() > 0);
     }
 };
+
+const Facts<size_t>* tags_at(const Value& value, const Projection& prefix) {
+    for (const auto& [path, tags] : value.tags) {
+        if (path == prefix) {
+            return &tags;
+        }
+    }
+    return nullptr;
+}
+bool may_tag(const Value& value, const Projection& prefix, size_t tag) {
+    auto tags = tags_at(value, prefix);
+    return !tags || tags->contains(tag);
+}
+void set_tags(Value& value, const Projection& prefix, Facts<size_t> tags) {
+    for (auto& [path, current] : value.tags) {
+        if (path == prefix) {
+            current = std::move(tags);
+            return;
+        }
+    }
+    value.tags.emplace_back(prefix, std::move(tags));
+    std::sort(value.tags.begin(), value.tags.end(),
+              [](const auto& a, const auto& b) { return a.first < b.first; });
+}
+void refresh_presence(Value& value, const Type& type) {
+    value.absences.clear();
+    value.terminal = true;
+    const Type* current = &type;
+    Projection prefix;
+    for (int depth = 0; current->form == Type::Optional; ++depth) {
+        if (may_tag(value, prefix, 0)) {
+            value.absences.insert(depth);
+        }
+        if (!may_tag(value, prefix, 1)) {
+            value.terminal = false;
+            break;
+        }
+        prefix.push_back(optional_payload);
+        current = current->element.get();
+    }
+}
+bool certain_reference(const Value& value, const Reference& reference) {
+    if (!value.terminal || !value.absences.empty() || value.references.size() != 1) {
+        return false;
+    }
+    Projection prefix;
+    for (size_t i = 0; i < reference.at.size();) {
+        auto tags = tags_at(value, prefix);
+        size_t tag = reference.at[i] == optional_payload ? 1 : reference.at[i];
+        if (!tags || tags->size() != 1 || !tags->contains(tag)) {
+            return false;
+        }
+        prefix.push_back(reference.at[i++]);
+        if (prefix.back() != optional_payload) {
+            if (i == reference.at.size()) {
+                throw std::logic_error("internal error: incomplete carried-reference projection");
+            }
+            prefix.push_back(reference.at[i++]);
+        }
+    }
+    return true;
+}
 
 Value basic_value(const Type& type) {
     Value value;
@@ -280,6 +348,14 @@ Value unite(Value a, const Value& b) {
     a.moves.insert(b.moves.begin(), b.moves.end());
     a.results.insert(b.results.begin(), b.results.end());
     a.terminal = a.terminal || b.terminal;
+    std::vector<std::pair<Projection, Facts<size_t>>> common;
+    for (auto& [path, tags] : a.tags) {
+        if (auto other = tags_at(b, path)) {
+            tags.insert(other->begin(), other->end());
+            common.emplace_back(std::move(path), std::move(tags));
+        }
+    }
+    a.tags = std::move(common);
     return a;
 }
 
@@ -309,10 +385,11 @@ struct State {
     std::vector<Held> held;
     std::vector<Deferred> deferred;
     size_t held_results = 0;
+    bool reachable = true;
     State() = default;
     State(const State& other)
         : storage(std::make_unique<Locals>(*other.storage)), held(other.held),
-          deferred(other.deferred), held_results(other.held_results) {}
+          deferred(other.deferred), held_results(other.held_results), reachable(other.reachable) {}
     State(State&&) noexcept = default;
     State& operator=(const State& other) {
         State replacement(other);
@@ -328,11 +405,17 @@ struct State {
     }
     bool operator==(const State& other) const {
         return *storage == *other.storage && held == other.held && deferred == other.deferred &&
-               held_results == other.held_results;
+               held_results == other.held_results && reachable == other.reachable;
     }
 };
 
 State unite(State a, const State& b) {
+    if (!a.reachable) {
+        return b;
+    }
+    if (!b.reachable) {
+        return a;
+    }
     a.held_results = std::max(a.held_results, b.held_results);
     for (auto& action : a.deferred) {
         auto found = std::find_if(b.deferred.begin(), b.deferred.end(),
@@ -407,7 +490,7 @@ class BorrowChecker {
     Function& function;
     Program& program;
     std::vector<Loan> loans;
-    std::map<const Expr*, std::map<Path, int>> identities;
+    std::map<const Expr*, std::map<std::pair<Path, bool>, int>> identities;
     std::map<const Expr*, size_t> returned_origins;
     std::map<std::string, int> root_scopes;
     std::set<std::string> temporary_resources;
@@ -470,7 +553,173 @@ class BorrowChecker {
         auto result = unknown(type);
         result.results = project(value.results, prefix);
         result.moves = value.moves;
+        for (auto reference : value.references) {
+            if (within(reference.at, prefix)) {
+                reference.at.erase(reference.at.begin(),
+                                   reference.at.begin() +
+                                       static_cast<std::ptrdiff_t>(prefix.size()));
+                result.references.insert(reference);
+            }
+        }
+        for (const auto& [path, tags] : value.tags) {
+            if (within(path, prefix)) {
+                set_tags(result,
+                         Projection(path.begin() + static_cast<std::ptrdiff_t>(prefix.size()),
+                                    path.end()),
+                         tags);
+            }
+        }
+        refresh_presence(result, type);
         return result;
+    }
+    void borrow_paths(const Type& type, Projection prefix,
+                      std::vector<std::pair<Projection, Type::Form>>& paths) const {
+        if (!type.contains_borrow()) {
+            return;
+        }
+        if (prefix.size() > 128 || paths.size() >= 4096) {
+            source.fail("E0002", "prototype limit is 4096 borrowed projections and 128 components",
+                        function.span);
+        }
+        if (type.reference()) {
+            paths.emplace_back(std::move(prefix), type.form);
+        } else if (type.form == Type::Optional) {
+            prefix.push_back(optional_payload);
+            borrow_paths(*type.element, std::move(prefix), paths);
+        } else if (type.form == Type::Result) {
+            auto success = prefix;
+            success.insert(success.end(), {0, 0});
+            borrow_paths(*type.element, std::move(success), paths);
+            prefix.insert(prefix.end(), {1, 0});
+            borrow_paths(*type.error, std::move(prefix), paths);
+        } else {
+            throw std::logic_error(
+                "internal error: unsupported borrowed aggregate reached analysis");
+        }
+    }
+    const Type& reference_type(const Type& type, const Projection& path) const {
+        const Type* current = &type;
+        for (size_t i = 0; i < path.size();) {
+            if (current->form == Type::Optional && path[i] == optional_payload) {
+                current = current->element.get();
+                ++i;
+            } else if (current->form == Type::Result && i + 1 < path.size() && path[i + 1] == 0) {
+                current = path[i] == 0 ? current->element.get() : current->error.get();
+                i += 2;
+            } else {
+                throw std::logic_error("internal error: invalid carried-reference type projection");
+            }
+        }
+        if (!current->reference()) {
+            throw std::logic_error(
+                "internal error: carried-reference projection is not a reference");
+        }
+        return *current;
+    }
+    void embed(Value& into, const Projection& prefix, const Value& payload) const {
+        replace(into.results, prefix, payload.results);
+        for (auto reference : payload.references) {
+            reference.at.insert(reference.at.begin(), prefix.begin(), prefix.end());
+            into.references.insert(reference);
+        }
+        std::erase_if(into.tags, [&](const auto& fact) { return within(fact.first, prefix); });
+        for (const auto& [path, tags] : payload.tags) {
+            auto combined = prefix;
+            combined.insert(combined.end(), path.begin(), path.end());
+            set_tags(into, combined, tags);
+        }
+        if (into.tags.size() > 4096) {
+            source.fail("E0002", "prototype tag-fact limit is 4096 per value", function.span);
+        }
+    }
+    bool available(const Type& type, Value& value, Projection prefix = {}) const {
+        if (!type.contains_borrow()) {
+            return true;
+        }
+        if (prefix.size() > 128 || value.tags.size() > 4096) {
+            source.fail("E0002", "prototype borrowed-value fact limit exceeded", function.span);
+        }
+        if (type.reference()) {
+            return std::any_of(value.references.begin(), value.references.end(),
+                               [&](const Reference& reference) { return reference.at == prefix; });
+        }
+        if (type.form == Type::Optional) {
+            Facts<size_t> possible;
+            if (may_tag(value, prefix, 0)) {
+                possible.insert(0);
+            }
+            auto payload = prefix;
+            payload.push_back(optional_payload);
+            if (may_tag(value, prefix, 1) && available(*type.element, value, std::move(payload))) {
+                possible.insert(1);
+            }
+            const bool exists = !possible.empty();
+            set_tags(value, prefix, std::move(possible));
+            return exists;
+        }
+        if (type.form == Type::Result) {
+            Facts<size_t> possible;
+            for (size_t variant = 0; variant < 2; ++variant) {
+                auto payload = prefix;
+                payload.insert(payload.end(), {variant, 0});
+                if (may_tag(value, prefix, variant) &&
+                    available(variant == 0 ? *type.element : *type.error, value,
+                              std::move(payload))) {
+                    possible.insert(variant);
+                }
+            }
+            const bool exists = !possible.empty();
+            set_tags(value, prefix, std::move(possible));
+            return exists;
+        }
+        throw std::logic_error("internal error: unsupported borrowed-value availability");
+    }
+    void filter_results(Value& value) const {
+        Facts<Projection> kept;
+        for (const auto& path : value.results) {
+            bool active = true;
+            for (const auto& [prefix, tags] : value.tags) {
+                if (within(path, prefix) && path.size() > prefix.size()) {
+                    auto tag = path[prefix.size()] == optional_payload ? 1 : path[prefix.size()];
+                    if (!tags.contains(tag)) {
+                        active = false;
+                        break;
+                    }
+                }
+            }
+            if (active) {
+                kept.insert(path);
+            }
+        }
+        value.results = std::move(kept);
+    }
+    void verify_return(const Value& value, Span span) const {
+        if (!function.borrow_source) {
+            return;
+        }
+        const auto& parameter = function.parameters[*function.borrow_source];
+        const auto origin = "parameter:" + std::to_string(parameter.symbol);
+        for (const auto& reference : value.references) {
+            if (loans.at(static_cast<size_t>(reference.loan)).path.root != origin) {
+                source.fail("E0204",
+                            "returned reference must borrow from input '" + parameter.name + "'",
+                            span);
+            }
+        }
+    }
+    bool match_arm_possible(const Expr& e, const MatchArm& arm, const Value& value) const {
+        auto tags = tags_at(value, {});
+        if (!tags) {
+            return true;
+        }
+        if (!arm.wildcard) {
+            return tags->contains(arm.variant_index);
+        }
+        return std::any_of(tags->begin(), tags->end(), [&](size_t variant) {
+            return std::none_of(e.arms.begin(), e.arms.end(), [&](const auto& candidate) {
+                return !candidate->wildcard && candidate->variant_index == variant;
+            });
+        });
     }
     static Local* local_at(State& state, const Path& path) {
         if (!path.root.starts_with("local:")) {
@@ -500,10 +749,17 @@ class BorrowChecker {
             while (input->form == Type::Optional) {
                 input = input->element.get();
             }
-            if (!input->reference() || *input->element != type) {
-                return {};
+            if (input->reference()) {
+                return *input->element == type ? std::optional<size_t>{found->second}
+                                               : std::optional<size_t>{};
             }
-            return found->second;
+            std::vector<std::pair<Projection, Type::Form>> paths;
+            borrow_paths(*input, {}, paths);
+            for (const auto& [at, kind] : paths) {
+                if (kind == Type::MutableReference && *reference_type(*input, at).element == type) {
+                    return found->second;
+                }
+            }
         }
         return {};
     }
@@ -517,15 +773,17 @@ class BorrowChecker {
             source.fail(local.status == Local::Moved ? "E0201" : "E0203",
                         "noncopyable value was moved on an incoming control-flow path", span);
         }
-        if (local.type.contains_borrow() && local.value.terminal &&
-            local.value.references.empty()) {
+        const Type* type = &local.type;
+        while (type->form == Type::Optional) {
+            type = type->element.get();
+        }
+        if (type->reference() && local.value.terminal && local.value.references.empty()) {
             source.fail("E0902", "reference liveness could not be established", span);
         }
     }
     void retain(State& state, const Value& value) {
-        bool certain = value.terminal && value.absences.empty() && value.references.size() == 1;
         for (const auto& reference : value.references) {
-            state.held.push_back({reference, certain});
+            state.held.push_back({reference, certain_reference(value, reference)});
         }
     }
     std::map<int, bool> active(const State& state, int ignore_local = -1,
@@ -540,18 +798,15 @@ class BorrowChecker {
             if (id == ignore_local || local.status == Local::Moved) {
                 continue;
             }
-            bool certain = local.status == Local::Ready && local.value.terminal &&
-                           local.value.absences.empty() && local.value.references.size() == 1;
             for (const auto& reference : local.value.references) {
-                add(reference, certain);
+                add(reference,
+                    local.status == Local::Ready && certain_reference(local.value, reference));
             }
         }
         for (const auto& action : state.deferred) {
             for (const auto& value : action.arguments) {
-                bool certain = action.certain && value.terminal && value.absences.empty() &&
-                               value.references.size() == 1;
                 for (const auto& reference : value.references) {
-                    add(reference, certain);
+                    add(reference, action.certain && certain_reference(value, reference));
                 }
             }
         }
@@ -563,6 +818,9 @@ class BorrowChecker {
         return result;
     }
     void access(const Access& place, bool write, const State& state, Span span) {
+        if (!state.reachable) {
+            return;
+        }
         for (const auto& [id, certain] : active(state, place.ignore_local, place.held_limit)) {
             const auto& loan = loans.at(static_cast<size_t>(id));
             if (place.permits.contains(id) || !overlaps(place.path, loan.path) ||
@@ -592,7 +850,8 @@ class BorrowChecker {
                         point.span);
         }
         auto& by_path = identities[&point];
-        auto found = by_path.find(place.path);
+        auto key = std::pair{place.path, mut};
+        auto found = by_path.find(key);
         int id = found == by_path.end() ? static_cast<int>(loans.size()) : found->second;
         if (place.permits.contains(id)) {
             source.fail("E0902", "loop-carried reborrow identity requires a more precise analysis",
@@ -603,7 +862,7 @@ class BorrowChecker {
             if (loans.size() >= 16384) {
                 source.fail("E0002", "prototype loan limit is 16384 per function", point.span);
             }
-            by_path[place.path] = id;
+            by_path[std::move(key)] = id;
             loans.push_back({place.path, mut, point.span, place.handle_read});
         }
         Reference result{id, place.permits};
@@ -618,6 +877,9 @@ class BorrowChecker {
         }
     }
     void close(State& state, int level) {
+        if (!state.reachable) {
+            return;
+        }
         std::erase_if(state.deferred,
                       [&](const Deferred& action) { return action.scope >= level; });
         for (auto it = state.locals().begin(); it != state.locals().end();) {
@@ -655,6 +917,9 @@ class BorrowChecker {
         }
     }
     void store(State& state, int id, Type type, Value value, int level, Span span) {
+        if (!state.reachable) {
+            return;
+        }
         for (const auto& reference : value.references) {
             const auto& path = loans.at(static_cast<size_t>(reference.loan)).path;
             if (temporary_resources.contains(path.root)) {
@@ -777,10 +1042,18 @@ class BorrowChecker {
         return result;
     }
     Value expression(const Expr& e, State& state, bool inspect = false) {
+        if (!state.reachable) {
+            return unknown(e.type);
+        }
         budget(e.span);
         size_t held = state.held.size();
         size_t held_results = state.held_results;
         auto value = evaluate(e, state, inspect);
+        if (!state.reachable) {
+            state.held.clear();
+            state.held_results = 0;
+            return value;
+        }
         if (state.held.size() < held) {
             throw std::logic_error("internal error: borrowing temporary stack imbalance");
         }
@@ -796,9 +1069,20 @@ class BorrowChecker {
         switch (e.kind) {
         case Expr::Try: {
             auto value = expression(*e.args[0], state);
+            if (!state.reachable) {
+                return unknown(e.type);
+            }
             if (!value.results.empty()) {
                 --state.held_results;
-                check_results(state, e.span);
+                if (may_tag(value, {}, 1)) {
+                    auto error = projection(value, {1, 0}, *e.args[0]->type.error);
+                    verify_return(error, e.span);
+                    check_results(state, e.span);
+                }
+            }
+            if (!may_tag(value, {}, 0)) {
+                state.reachable = false;
+                return unknown(e.type);
             }
             auto payload = projection(value, {0, 0}, e.type);
             payload.moves = std::move(value.moves);
@@ -807,6 +1091,9 @@ class BorrowChecker {
         case Expr::Match: {
             const size_t outer_held = state.held.size();
             auto scrutinee = match_scrutinee(e, state);
+            if (!state.reachable) {
+                return unknown(e.type);
+            }
             if (!scrutinee.results.empty()) {
                 --state.held_results;
             }
@@ -816,6 +1103,9 @@ class BorrowChecker {
             std::optional<State> joined;
             std::optional<Value> value;
             for (const auto& arm : e.arms) {
+                if (!match_arm_possible(e, *arm, scrutinee)) {
+                    continue;
+                }
                 auto branch = state;
                 ++scope;
                 for (size_t i = 0; i < arm->symbols.size(); ++i) {
@@ -828,6 +1118,9 @@ class BorrowChecker {
                 prune(branch, arm->live_before);
                 auto result = expression(*arm->expr, branch);
                 for (const auto& reference : result.references) {
+                    if (!branch.reachable) {
+                        break;
+                    }
                     auto origin =
                         root_scopes.find(loans.at(static_cast<size_t>(reference.loan)).path.root);
                     if (origin != root_scopes.end() && origin->second >= scope) {
@@ -839,10 +1132,19 @@ class BorrowChecker {
                 --scope;
                 branch.held = held;
                 branch.held_results = held_results;
+                if (branch.reachable) {
+                    value = value ? unite(std::move(*value), result) : std::move(result);
+                }
                 joined = joined ? unite(std::move(*joined), branch) : std::move(branch);
-                value = value ? unite(std::move(*value), result) : std::move(result);
+            }
+            if (!joined) {
+                state.reachable = false;
+                return unknown(e.type);
             }
             state = std::move(*joined);
+            if (!value) {
+                return unknown(e.type);
+            }
             value->moves.insert(scrutinee.moves.begin(), scrutinee.moves.end());
             return std::move(*value);
         }
@@ -948,19 +1250,18 @@ class BorrowChecker {
             Value value;
             value.terminal = false;
             value.absences.insert(0);
+            set_tags(value, {}, {0});
             return value;
         }
         case Expr::Present: {
-            auto value = expression(*e.args[0], state);
-            Facts<Projection> wrapped;
-            replace(wrapped, {optional_payload}, value.results);
-            value.results = std::move(wrapped);
-            Facts<int> shifted;
-            for (int depth : value.absences) {
-                shifted.insert(depth + 1);
-            }
-            value.absences = std::move(shifted);
-            return value;
+            auto payload = expression(*e.args[0], state);
+            auto result = unknown(e.type);
+            result.results.clear();
+            embed(result, {optional_payload}, payload);
+            result.moves = std::move(payload.moves);
+            set_tags(result, {}, {1});
+            refresh_presence(result, e.type);
+            return result;
         }
         case Expr::OptionalTest:
             expression(*e.args[0], state, true);
@@ -992,22 +1293,25 @@ class BorrowChecker {
                 } else {
                     argument = expression(*arg, state);
                 }
+                if (!state.reachable) {
+                    return result;
+                }
                 // Callees may exercise the entire declared capability. A moved parent
                 // reference cannot bypass a still-live reborrow in the caller.
                 for (const auto& reference : argument.references) {
                     const auto& loan = loans.at(static_cast<size_t>(reference.loan));
-                    const Type* argument_type = &arg->type;
-                    while (argument_type->form == Type::Optional) {
-                        argument_type = argument_type->element.get();
-                    }
-                    if (auto parameter = whole_parameter(loan.path, *argument_type->element)) {
-                        ReplacementCall edge{e.link_name, argument_index, *parameter, arg->span};
-                        if (replacement_edges.insert(edge).second) {
-                            function.replacement_calls.push_back(std::move(edge));
+                    const auto& argument_type = reference_type(arg->type, reference.at);
+                    if (argument_type.form == Type::MutableReference) {
+                        if (auto parameter = whole_parameter(loan.path, *argument_type.element)) {
+                            ReplacementCall edge{e.link_name, argument_index, *parameter,
+                                                 arg->span};
+                            if (replacement_edges.insert(edge).second) {
+                                function.replacement_calls.push_back(std::move(edge));
+                            }
                         }
                     }
                     Access place{loan.path, reference.permits, loan.mut,
-                                 argument.references.size() == 1 && argument.absences.empty()};
+                                 certain_reference(argument, reference)};
                     // Alternatives of this one argument are mutually exclusive, not
                     // simultaneous loans. Earlier arguments and all other holders remain active.
                     place.ignore_local = source_local;
@@ -1051,10 +1355,8 @@ class BorrowChecker {
                 auto [origin, inserted] = returned_origins.try_emplace(&e, returned_origins.size());
                 (void)inserted;
                 const size_t projection = returned_projection - origin->second;
-                const Type* returned_type = &e.type;
-                while (returned_type->form == Type::Optional) {
-                    returned_type = returned_type->element.get();
-                }
+                std::vector<std::pair<Projection, Type::Form>> paths;
+                borrow_paths(e.type, {}, paths);
                 for (const auto& reference : returned_input.references) {
                     // Copy the loan before borrow() can grow and reallocate the loan table.
                     const auto loan = loans.at(static_cast<size_t>(reference.loan));
@@ -1069,9 +1371,18 @@ class BorrowChecker {
                             e.span);
                     }
                     place.path.fields.push_back(projection);
-                    result.references.insert(
-                        borrow(e, place, returned_type->form == Type::MutableReference, state));
+                    for (const auto& [at, kind] : paths) {
+                        if (kind == Type::MutableReference && !loan.mut) {
+                            continue;
+                        }
+                        auto output = borrow(e, place, kind == Type::MutableReference, state);
+                        output.at = at;
+                        result.references.insert(output);
+                    }
                 }
+                state.reachable = available(e.type, result);
+                refresh_presence(result, e.type);
+                filter_results(result);
             }
             return result;
         }
@@ -1087,7 +1398,10 @@ class BorrowChecker {
                     prefix.push_back(static_cast<size_t>(e.symbol));
                 }
                 prefix.push_back(e.field_indices[i]);
-                replace(result.results, prefix, value.results);
+                embed(result, prefix, value);
+            }
+            if (e.kind == Expr::Variant) {
+                set_tags(result, {}, {static_cast<size_t>(e.symbol)});
             }
             if (e.type.form == Type::Result) {
                 result.results.insert(Projection{});
@@ -1099,14 +1413,11 @@ class BorrowChecker {
                 size_t held = state.held.size();
                 size_t held_results = state.held_results;
                 auto left = expression(*e.args[0], state);
+                if (!state.reachable) {
+                    return unknown(e.type);
+                }
                 if (e.text == "??" && !left.absences.contains(0)) {
-                    Value payload = left;
-                    payload.results = project(left.results, {optional_payload});
-                    payload.absences.clear();
-                    for (int depth : left.absences) {
-                        payload.absences.insert(depth - 1);
-                    }
-                    return payload;
+                    return projection(left, {optional_payload}, e.type);
                 }
                 if (e.text != "??" && e.args[0]->constant &&
                     ((e.text == "&&" && !*e.args[0]->constant) ||
@@ -1124,14 +1435,7 @@ class BorrowChecker {
                 auto right = expression(*e.args[1], right_state);
                 right.moves.insert(left.moves.begin(), left.moves.end());
                 if (e.text == "??") {
-                    Value payload = left;
-                    payload.results = project(left.results, {optional_payload});
-                    payload.absences.clear();
-                    for (int depth : left.absences) {
-                        if (depth > 0) {
-                            payload.absences.insert(depth - 1);
-                        }
-                    }
+                    auto payload = projection(left, {optional_payload}, e.type);
                     if (!left.present()) {
                         state = std::move(right_state);
                         return right;
@@ -1139,8 +1443,19 @@ class BorrowChecker {
                     if (!left.absences.contains(0)) {
                         return payload;
                     }
+                    if (!right_state.reachable) {
+                        return payload;
+                    }
                     state = unite(std::move(state), right_state);
                     return unite(std::move(payload), right);
+                }
+                if (!right_state.reachable) {
+                    if (e.args[0]->constant) {
+                        state = std::move(right_state);
+                    }
+                    auto result = unknown(e.type);
+                    result.moves = std::move(left.moves);
+                    return result;
                 }
                 state = unite(std::move(state), right_state);
                 auto result = unknown(e.type);
@@ -1179,6 +1494,9 @@ class BorrowChecker {
         return flow;
     }
     Flow statement(const Stmt& st, State state) {
+        if (!state.reachable) {
+            return {};
+        }
         budget(st.span);
         prune(state, st.live_before);
         Flow result;
@@ -1187,6 +1505,9 @@ class BorrowChecker {
             return block(st, std::move(state));
         case Stmt::Binding: {
             auto value = expression(*st.expr, state);
+            if (!state.reachable) {
+                return result;
+            }
             store(state, st.symbol, st.type, std::move(value), scope, st.span);
             break;
         }
@@ -1214,6 +1535,9 @@ class BorrowChecker {
                 }
             }
             auto value = expression(st.op == "=" ? *st.expr : *st.expr->args[1], state);
+            if (!state.reachable) {
+                return result;
+            }
             for (const auto& place : targets) {
                 for (int id : value.moves) {
                     if (place.path.root == local_root(id)) {
@@ -1252,7 +1576,7 @@ class BorrowChecker {
                                     "discarded",
                                     st.span);
                     }
-                    replace(local->value.results, target.path.fields, value.results);
+                    embed(local->value, target.path.fields, value);
                     replace(local->pending_results, target.path.fields, value.results);
                 }
             }
@@ -1265,12 +1589,18 @@ class BorrowChecker {
         case Stmt::Match: {
             const auto& e = *st.expr;
             auto scrutinee = match_scrutinee(e, state);
+            if (!state.reachable) {
+                return result;
+            }
             if (!scrutinee.results.empty()) {
                 --state.held_results;
             }
             state.held.clear();
             Flow joined;
             for (const auto& arm : e.arms) {
+                if (!match_arm_possible(e, *arm, scrutinee)) {
+                    continue;
+                }
                 auto branch = state;
                 ++scope;
                 for (size_t i = 0; i < arm->symbols.size(); ++i) {
@@ -1286,7 +1616,9 @@ class BorrowChecker {
                     flow = block(*arm->body, std::move(branch), false);
                 } else {
                     expression(*arm->expr, branch);
-                    flow.normal = std::move(branch);
+                    if (branch.reachable) {
+                        flow.normal = std::move(branch);
+                    }
                 }
                 close(flow, scope);
                 --scope;
@@ -1310,18 +1642,10 @@ class BorrowChecker {
         case Stmt::Return:
             if (st.expr) {
                 auto value = expression(*st.expr, state);
-                if (function.borrow_source) {
-                    const auto& parameter = function.parameters[*function.borrow_source];
-                    const auto origin = "parameter:" + std::to_string(parameter.symbol);
-                    for (const auto& reference : value.references) {
-                        if (loans.at(static_cast<size_t>(reference.loan)).path.root != origin) {
-                            source.fail("E0204",
-                                        "returned reference must borrow from input '" +
-                                            parameter.name + "'",
-                                        st.span);
-                        }
-                    }
+                if (!state.reachable) {
+                    return result;
                 }
+                verify_return(value, st.span);
             }
             state.held_results = 0;
             check_results(state, st.span);
@@ -1337,19 +1661,15 @@ class BorrowChecker {
         case Stmt::If:
         case Stmt::IfLet: {
             auto value = expression(*st.condition, state);
+            if (!state.reachable) {
+                return result;
+            }
             state.held.clear();
             state.held_results = 0;
             Flow yes, no;
             if (st.kind == Stmt::IfLet) {
                 if (value.present()) {
-                    auto present = value;
-                    present.results = project(value.results, {optional_payload});
-                    present.absences.clear();
-                    for (int depth : value.absences) {
-                        if (depth > 0) {
-                            present.absences.insert(depth - 1);
-                        }
-                    }
+                    auto present = projection(value, {optional_payload}, st.type);
                     auto branch = state;
                     ++scope;
                     store(branch, st.symbol, st.type, std::move(present), scope, st.span);
@@ -1400,6 +1720,9 @@ class BorrowChecker {
                 if (st.condition) {
                     expression(*st.condition, condition);
                 }
+                if (!condition.reachable) {
+                    break;
+                }
                 condition.held.clear();
                 auto body = statement(*st.body, condition);
                 std::vector<State> back = std::move(body.continues);
@@ -1411,8 +1734,7 @@ class BorrowChecker {
                     if (st.increment) {
                         auto step = statement(*st.increment, std::move(edge));
                         if (!step.normal) {
-                            throw std::logic_error(
-                                "internal error: for increment cannot terminate");
+                            continue;
                         }
                         edge = std::move(*step.normal);
                     }
@@ -1438,6 +1760,9 @@ class BorrowChecker {
             }
             return result;
         }
+        }
+        if (!state.reachable) {
+            return result;
         }
         state.held.clear();
         state.held_results = 0;
@@ -1475,19 +1800,19 @@ class BorrowChecker {
             parameter_roots["parameter:" + std::to_string(parameter.symbol)] = index;
             auto value = unknown(parameter.type);
             if (parameter.type.contains_borrow()) {
-                if (loans.size() >= 16384) {
-                    source.fail("E0002", "prototype loan limit is 16384 per function",
-                                parameter.span);
+                std::vector<std::pair<Projection, Type::Form>> paths;
+                borrow_paths(parameter.type, {}, paths);
+                for (auto& [at, kind] : paths) {
+                    if (loans.size() >= 16384) {
+                        source.fail("E0002", "prototype loan limit is 16384 per function",
+                                    parameter.span);
+                    }
+                    Path path{"parameter:" + std::to_string(parameter.symbol), {}};
+                    int id = static_cast<int>(loans.size());
+                    loans.push_back(
+                        {std::move(path), kind == Type::MutableReference, parameter.span});
+                    value.references.insert({id, {id}, std::move(at)});
                 }
-                const Type* leaf = &parameter.type;
-                while (leaf->form == Type::Optional) {
-                    leaf = leaf->element.get();
-                }
-                Path path{"parameter:" + std::to_string(parameter.symbol), {}};
-                int id = static_cast<int>(loans.size());
-                loans.push_back(
-                    {std::move(path), leaf->form == Type::MutableReference, parameter.span});
-                value.references.insert({id, {id}});
             }
             store(state, parameter.symbol, parameter.type, std::move(value), scope, parameter.span);
         }

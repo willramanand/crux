@@ -38,6 +38,8 @@ The words MUST, MUST NOT, SHOULD, and MAY express requirements on a conforming i
 
 Tagged errors and simple enums needed by M2 are implemented there; richer union/generic operations mature in M4. Basic cache design starts at M0; M4 denotes its complete package-facing contract. Windows x64 and Linux x64 are developed together rather than porting a Windows-only or Linux-only compiler later. macOS must pass before the first stable release. Stage order does not authorize deleting later requirements.
 
+First-class Zed and VS Code support is an early parallel milestone alongside compiler and standard-library development, beginning once the shared frontend supports representative editing. E0 establishes shared source/trivia preservation, overlays and formatting; E1 adds syntax integration and compiler-backed diagnostics, symbols, hover and navigation. Its first acceptance gate is comfortably editing a representative standard-library module in both editors with highlighting, formatting, diagnostics, hover and navigation working together. Completion and richer LSP features follow incrementally; full LSP coverage does not block compiler progress. `Coval_Editor_Tooling_Requirements.md` records the detailed approved requirements.
+
 ## 3. Source and lexical conventions
 
 - Source extension: `.coval`. Source encoding: UTF-8. Canonical line endings: LF.
@@ -598,6 +600,8 @@ Manifest requirements and locked selections are distinct. The versioned lock rec
 
 Check/format/query dispatch preserves these rules. `fmt --check` does not mutate source; `fmt` writes source formatting. The canonical formatter remains idempotent and must not reorder side-effecting declarations or initializer expressions. Public interfaces/capabilities can be queried without executing dependencies.
 
+One formatting engine serves `coval fmt` and editor formatting requests. Implement it initially in the compiler's existing implementation language using shared frontend syntax/source infrastructure, preserving comments, literal spelling/content and source information. Document defaults and project configuration for indentation width, tabs/spaces, preferred line width, brace placement and bounded wrapping/trailing-comma preferences. Provide file and standard-input operation, a CI check mode and consistent configuration discovery, including a logical file context for standard input. Formatting requires no type checking, dependency acquisition or native builds. It is deterministic, idempotent and separate from semantic refactoring and import reordering. Invalid, incomplete or unsupported syntax must be handled safely: refuse unsafe edits and preserve the original input rather than silently changing its meaning.
+
 ### Native dependencies and providers
 
 Straightforward C libraries use declarative recipes recording sources, headers/include directories, definitions, language standard, target constraints, link inputs and public requirements. The project driver invokes an explicitly selected C toolchain/linker and checks SDK/runtime prerequisites before expensive work. LLVM embedding alone does not provide a complete C compiler, SDK or universal cross-compilation environment.
@@ -650,7 +654,11 @@ Edits include applicability (`machine_applicable` or `requires_review`) and the 
 
 Ship small positive and negative conformance examples with expected diagnostic codes. `coval test` supports explicit test selection, machine-readable outcomes, and real execution status. A capability or test result cannot say passed when the target toolchain, runtime, or feature was unavailable; use unsupported/skipped with a reason.
 
-Build a language server on the shared parser/checker rather than a second language implementation. Prioritize go-to-definition, hover signatures, safe rename, diagnostics, and code actions. Token-preserving parse recovery supports incomplete edits, but recovered syntax never becomes executable output until errors are fixed.
+Implement the formatter and language server in the compiler's existing implementation language, reusing shared parsing, name resolution, type information and diagnostics. Inspect and extend working tooling before replacing it. Keep editor extensions thin, using each editor's required integration technology. Preserve eventual migration to Coval as a backlog item, formatter first and language server later, while retaining shared compiler infrastructure.
+
+Deliver incrementally: (1) Zed Tree-sitter support and a VS Code syntax grammar with file associations, comments, indentation and bracket handling; (2) compiler-backed diagnostics, document symbols, hover and go-to-definition; (3) scope-aware completion, member and `module::` completion, signature help and documentation; (4) references, symbol-aware rename, semantic highlighting and selected code actions. The first usable milestone combines syntax integration, shared formatting and stage-two semantic features in both editors on a representative standard-library module. Report working capabilities, installation, limitations and executed validation; protocol tests alone do not prove editor acceptance.
+
+Support unsaved documents and incomplete text through shared source overlays and parse recovery; recovered syntax never becomes executable output until errors are fixed. Handle cancellation and document versions so stale diagnostics cannot overwrite newer analysis, and reuse analysis where possible. Normal editor requests must not invoke LLVM code generation, a full project rebuild, dependency downloads or native recipes. Translate compiler UTF-8 spans explicitly to the negotiated LSP position encoding. Add formatter fixtures and language-server integration tests covering comments, Unicode positions, incomplete syntax and cross-module symbols.
 
 Normal checking must be quiet and deterministic. Avoid timestamps, terminal animations, and unsolicited prose in machine-readable streams. Log progress to stderr; emit the selected output schema to stdout. Never report tests as run solely because a source file was generated.
 

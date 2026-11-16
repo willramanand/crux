@@ -37,9 +37,6 @@ Type resolve_type(Program& program, Unit& unit, const Type& type, Span span) {
     if (type.form == Type::Result) {
         auto value = resolve_type(program, unit, *type.element, span);
         auto error = resolve_type(program, unit, *type.error, span);
-        if (value.contains_borrow() || error.contains_borrow()) {
-            unit.source->fail("E0902", "borrowed references in results are not implemented", span);
-        }
         if (error.name == "void") {
             unit.source->fail("E0102", "a result requires a non-void error type", span);
         }
@@ -1871,15 +1868,8 @@ void check(Program& program, bool executable) {
                                            f.span);
                     }
                 }
-                auto leaf = [](const Type& type) -> const Type& {
-                    const Type* value = &type;
-                    while (value->form == Type::Optional) {
-                        value = value->element.get();
-                    }
-                    return *value;
-                };
-                if (leaf(f.result).form == Type::MutableReference &&
-                    leaf(f.parameters[*f.borrow_source].type).form != Type::MutableReference) {
+                if (f.result.contains_mutable_borrow() &&
+                    !f.parameters[*f.borrow_source].type.contains_mutable_borrow()) {
                     unit->source->fail(
                         "E0204", "a mutable returned borrow requires an exclusive input", f.span);
                 }

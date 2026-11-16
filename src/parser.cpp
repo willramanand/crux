@@ -337,7 +337,7 @@ class Parser {
         e.span.end = need("}").span.end;
         tree_limit(e);
     }
-    E expr(int lowest = 1, bool named_initializer = true) {
+    E expr(int lowest = 1, bool named_initializer = true, bool statement_match = false) {
         Guard guard(*this);
         E left;
         auto t = take();
@@ -461,6 +461,11 @@ class Parser {
         }
         left->span = {t.span.start, ts[pos - 1].span.end};
         tree_limit(*left);
+        if (statement_match && left->kind == Expr::Match &&
+            std::any_of(left->arms.begin(), left->arms.end(),
+                        [](const auto& arm) { return static_cast<bool>(arm->body); })) {
+            return left;
+        }
         while (true) {
             if (at("::")) {
                 s.fail("E0003", "'::' qualifies modules; use '.' for type/value members",
@@ -602,7 +607,7 @@ class Parser {
         auto st = std::make_unique<Stmt>();
         st->span.start = peek().span.start;
         if (at("match")) {
-            st->expr = expr();
+            st->expr = expr(1, true, true);
             if (st->expr->kind == Expr::Match) {
                 st->kind = Stmt::Match;
                 eat(";");

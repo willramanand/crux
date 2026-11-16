@@ -5,11 +5,13 @@ Coval is a C++20 language compiler prototype using LLVM/Clang 23 for native code
 - **covalc** compiles explicit sources and checks types, ownership and result obligations.
 - **coval** manages projects, local dependencies, locks, build orchestration and requested execution.
 
-Both reuse the existing frontend. The checkout and private GitHub repository retain their existing `cairn` paths.
+Both reuse the existing frontend. The private repository is [willramanand/coval](https://github.com/willramanand/coval); existing checkouts may retain their local `cairn` folder names.
 
 The active [Coval specification](docs/Coval_Language_Spec_v0.md) incorporates the naming, toolchain, package and performance amendments. Original [C interoperability](docs/Cairn_C_Interop_Addendum.md) and [syntax](docs/Cairn_Syntax_Addendum.md) addenda remain normative. Supplied artifacts and historical measurements retain their original identities and bytes; [the extension manifest](docs/design_extensions_manifest.json) records precedence and hashes.
 
 This is partial M0/M1/M2 implementation: checked scalars, modules/privacy, structs, references/loans, input-dependent returned references, unique ownership, cleanup, methods, destructors/defer, optionals, enums, and results including fields in by-value aggregates. Full ownership conformance, collections/text, interfaces, C interoperability, concurrency and the standard library remain unfinished. See [implementation status](docs/IMPLEMENTATION.md) and [toolchain contracts](docs/TOOLCHAIN.md).
+
+First-class Zed and VS Code support is an [early parallel milestone](docs/Coval_Editor_Tooling_Requirements.md), starting with a shared formatter and compiler-backed editor services. These integrations are planned; they are not implemented yet.
 
 Declarations and fields are private to their module by default. Use `pub fn`, `pub struct`, `pub const` or `pub field: Type` to expose them; an exposed type does not automatically expose its fields or methods. Legacy `public` declarations require explicit migration to `pub`.
 
@@ -56,7 +58,7 @@ The arithmetic example returns 30; module and aggregate-result examples return 4
 
 `import demo::math as numbers;` loads `demo/math.coval` under the entry directory or explicit `--module-root`. Visibility, aliases, ownership and result obligations are checked. Cyclic source imports remain unsupported.
 
-Borrowed results default to the sole borrowed input or borrowed receiver. Use `fn choose(a: &i32, b: &i32): &i32 from b { return b; }` to select an explicit source. The compiler verifies the function body and retains the selected input loan until the result's last dependent use. Direct and optional references are supported; references inside `Result` payloads and user-defined borrowed aggregates remain unsupported. See [the runnable example](examples/returned-borrows.coval) and [ownership amendment](docs/Coval_Ownership_Refinements.md).
+Borrowed results default to the sole borrowed input or borrowed receiver. Use `fn choose(a: &i32, b: &i32): &i32 from b { return b; }` to select an explicit source. The compiler verifies the function body and retains the selected input loan until the result's last dependent use. References can be carried by value inside optional/nested `Result` payloads, including borrowed errors propagated by `try`. Borrowing result storage itself (`&Result`) and user-defined borrowed aggregates remain unsupported. See the [direct](examples/returned-borrows.coval) and [fallible](examples/borrowed-results.coval) examples and [ownership amendment](docs/Coval_Ownership_Refinements.md).
 
 Borrowed enum matches use `match &event` or `match &mut event`. Payload names bind `&T` or `&mut T`, so scalar reads use `*value`. Matching preserves ownership of the enum and its fields. See [the borrowed enum example](examples/borrowed-enums.coval).
 
