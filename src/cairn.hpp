@@ -45,6 +45,9 @@ struct Source {
 };
 std::string json_string(const std::string& value);
 std::string read_file(const std::filesystem::path& path);
+std::optional<std::string> runtime_record(const std::filesystem::path& dependencies,
+                                          const std::filesystem::path& object,
+                                          const std::string& context);
 void write_file(const std::filesystem::path& path, const std::string& text);
 int process(const std::vector<std::string>& arguments);
 std::string fingerprint(const std::string& text);

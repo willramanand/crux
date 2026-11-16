@@ -4,6 +4,8 @@ Design draft 0.1 — 16 November 2026
 
 Cairn is a general-purpose native language intended for systems, graphics, games, native applications, and everyday tools. Its priorities are readable syntax, memory and data-race safety in safe code, predictable runtime costs, fast incremental compilation, first-class cross-platform development, and bidirectional C interoperability.
 
+**Optimized Cairn programs are intended to match or surpass equivalent optimized C, C++, and Rust implementations across representative systems, graphics, game, and native-application workloads. Native runtime performance is a primary language, compiler, and standard-library design requirement.** This is a measured engineering target, not a universal performance claim. Material gaps require investigation and a concrete unresolved cause. Fast, predictable development edit–build–run cycles are an independent first-class requirement; release optimization must not weaken safety or floating-point semantics.
+
 This is an implementation-oriented design specification, not a claim that a compiler or safety proof already exists. The synchronous core is the first implementation contract. Sections marked **later milestone** preserve agreed design requirements but must not be reported as implemented until their acceptance tests pass. A narrow supported subset must be advertised honestly.
 
 ## 1. Governing rules
@@ -19,6 +21,7 @@ The words MUST, MUST NOT, SHOULD, and MAY express requirements on a conforming i
 7. Ordinary values MUST NOT acquire automatic reference counting. Shared ownership is explicit.
 8. Platform support includes compiler hosts, runtime/library support, linking, and executable tests, not merely object-code generation.
 9. A readable implementation with an explicit limitation is preferable to a complex feature presented as complete.
+10. The native-runtime and compilation-performance requirements above are acceptance requirements. Neither permits hidden costs, unproved optimizer attributes, removed safety checks, altered arithmetic, or a substantially slower implementation accepted without investigation.
 
 ## 2. Implementation stages and conformance
 
@@ -599,6 +602,10 @@ Prefix type parsing consumes the reference/owner expression before an unparenthe
 The accompanying `conformance_cases.json` records seed programs and expected results; these are designed tests, not evidence of an existing compiler run. Extend it into real compiler tests without editing expected results just to hide a failure.
 
 Required safety cases include move-after-use, duplicate ownership, branch-dependent initialization, conflicting loans, collection invalidation, escaping views/references, stale handles and generation exhaustion, partial construction failure, early-return cleanup, defer capture lifetime, unsafe pointer use, unhandled results, and failing numeric checks in both build modes.
+
+Performance acceptance requires reproducible workload comparisons with optimized C/C++/Rust where available, matching algorithms, inputs, layouts, precision, allocation strategy, target CPU/ISA and optimization/LTO settings. Publish ordinary baselines and separately labeled safety-semantics-matched variants. Validate results before timing and verify that dead-code elimination or precomputation did not remove measured work. Record exact toolchains, flags, hardware, repeated raw trials, warmup, throughput/latency statistics, noise, per-workload ratios, binary size and meaningful allocation/memory measurements. Derive regression tolerances from measured variation; unavailable compilers/targets are not passes. Cover application patterns as capabilities arrive; kernel wins alone do not establish broad parity. Investigate redundant copies/allocations/checks, ABI lowering, vectorization and indirection without weakening semantics.
+
+Measure compiler performance independently in development and release modes: cold artifact-cache misses, no-op builds, private-body edits, public-interface edits, supported specialization and link-only work. Break down frontend, ownership, LLVM/code generation, runtime compilation and linking. Track actual body dependencies for cross-module optimization while preserving unrelated modules. Unsupported workloads and unresolved gaps remain explicit in one short performance status record.
 
 Later gates include generic substitution through borrowed types, interface dispatch safety, shared interior mutability, thread transfer, mutex guard suspension, task cancellation while borrowed buffers remain live, early scope exit with unfinished children, stable async frames, and foreign callbacks outliving owners.
 

@@ -1206,11 +1206,17 @@ class CompilerTests(unittest.TestCase):
 
     def test_package_integrity(self):
         manifest=json.loads((ROOT/"docs/design_manifest.json").read_text())
+        supplement=json.loads((ROOT/"docs/design_extensions_manifest.json").read_text())
+        amendments={entry["name"]:entry for entry in supplement.get("approved_amendments",[])}
         for entry in manifest["files"]:
+            amendment=amendments.get(entry["name"])
+            raw=(ROOT/"docs"/(amendment["original_path"] if amendment else entry["name"])).read_bytes()
+            self.assertEqual(len(raw),entry["bytes"])
+            self.assertEqual(hashlib.sha256(raw).hexdigest(),entry["sha256"])
+        for entry in amendments.values():
             raw=(ROOT/"docs"/entry["name"]).read_bytes()
             self.assertEqual(len(raw),entry["bytes"])
             self.assertEqual(hashlib.sha256(raw).hexdigest(),entry["sha256"])
-        supplement=json.loads((ROOT/"docs/design_extensions_manifest.json").read_text())
         for entry in supplement["files"]:
             raw=(ROOT/"docs"/entry["name"]).read_bytes()
             self.assertEqual(len(raw),entry["bytes"])
@@ -1237,6 +1243,33 @@ class CompilerTests(unittest.TestCase):
         self.envelope(self.invoke("check",source,"--format","json"))
         after={p:p.stat().st_mtime_ns for p in (WORK/".cairn").rglob("*") if p.is_file()}
         self.assertEqual(before,after)
+
+    def test_runtime_object_cache(self):
+        source=self.fixture("module runtime_cache; fn main():i32{return 42;}","runtime cache $ with spaces")
+        output=source.parent/("program.exe" if os.name=="nt" else "program")
+        timing=source.parent/"timings.json"
+        def build(env=None):
+            result=subprocess.run([str(COMPILER),"build",str(source),"-o",str(output),"--timings",str(timing),"--format","json"],cwd=WORK,env=env,capture_output=True,text=True,timeout=30)
+            self.assertEqual(result.returncode,0,self.envelope(result))
+            self.assertEqual(subprocess.run([str(output)]).returncode,42)
+            return json.loads(timing.read_text())
+        cold=build();self.assertFalse(cold["runtime_cache_hit"])
+        source.write_text(source.read_text().replace("return 42;","return 6*7;"))
+        edited=build();self.assertFalse(edited["cache_hit"]);self.assertTrue(edited["runtime_cache_hit"])
+        self.assertNotIn("runtime_compilation",edited["milliseconds"])
+        self.assertTrue(build()["cache_hit"])
+        metadata=next(path for path in (WORK/".cairn/cache").glob("*/metadata.json") if json.loads(path.read_text())["output"]==str(output))
+        cache=metadata.parent
+        (cache/"panic.o").write_bytes(b"damaged runtime")
+        damaged=build();self.assertFalse(damaged["cache_hit"]);self.assertFalse(damaged["runtime_cache_hit"])
+        (cache/"panic.d").write_text("malformed dependency output")
+        self.assertFalse(build()["runtime_cache_hit"])
+        # Include-search overrides are deliberately uncached, including directory additions.
+        env=dict(os.environ);env["CPATH"]=str(source.parent)
+        self.assertFalse(build(env)["runtime_cache_hit"])
+        self.assertFalse(build(env)["runtime_cache_hit"])
+        self.assertFalse(build()["runtime_cache_hit"])
+        self.assertTrue(build()["runtime_cache_hit"])
 
     def test_public_interface_metadata(self):
         source=self.fixture("module api; public const answer:i32=1+1; fn hidden():i32{return 0;} fn main():i32{return answer;}")

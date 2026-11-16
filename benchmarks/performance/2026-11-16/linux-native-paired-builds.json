@@ -1,0 +1,1979 @@
+{
+  "method": "7 randomized native-filesystem pairs; prior eac8941 driver control versus cache + matching LLD + unused-section removal; shared frontend/configuration; outputs validated",
+  "native_directory": "/tmp/cairn-performance-final-zudj52hd",
+  "raw": {
+    "control": [
+      {
+        "schema_version": "0.1",
+        "host": "Linux-5.15.167.4-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+        "processor": "x86_64",
+        "logical_cpus": 32,
+        "compiler": "/tmp/cairn-performance-final-zudj52hd/control/cairn",
+        "compiler_build": "Release",
+        "language_optimization": "-O0",
+        "llvm_version": "23.1.6",
+        "target": "x86_64-unknown-linux-gnu",
+        "workload": "3 local modules: main, public API and 32 chained integer helpers; edits change an imported private body or public return type",
+        "measurements": {
+          "cold": {
+            "samples_ms": [
+              160.13471900078002
+            ],
+            "median_ms": 160.13471900078002,
+            "p95_nearest_rank_ms": 160.13471900078002
+          },
+          "no_op": {
+            "samples_ms": [
+              3.501007999147987
+            ],
+            "median_ms": 3.501007999147987,
+            "p95_nearest_rank_ms": 3.501007999147987
+          },
+          "private_body_edit": {
+            "samples_ms": [
+              159.38226400066924
+            ],
+            "median_ms": 159.38226400066924,
+            "p95_nearest_rank_ms": 159.38226400066924
+          },
+          "public_signature_edit": {
+            "samples_ms": [
+              143.3345539990114
+            ],
+            "median_ms": 143.3345539990114,
+            "p95_nearest_rank_ms": 143.3345539990114
+          },
+          "link_only": {
+            "samples_ms": [
+              113.92943600003491
+            ],
+            "median_ms": 113.92943600003491,
+            "p95_nearest_rank_ms": 113.92943600003491
+          }
+        },
+        "stage_samples": {
+          "cold": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": false,
+              "milliseconds": {
+                "lex": 0.009444,
+                "link": 130.65,
+                "llvm_ir": 0.153574,
+                "load_modules": 0.124522,
+                "object_generation": 11.0141,
+                "parse": 0.017335,
+                "read": 0.018467,
+                "reference_loans": 0.024469,
+                "resolve_and_typecheck": 0.04871,
+                "runtime_compilation": 14.4676
+              }
+            }
+          ],
+          "no_op": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": true,
+              "milliseconds": {
+                "lex": 0.006537,
+                "load_modules": 0.126229,
+                "parse": 0.018002,
+                "read": 0.018874,
+                "reference_loans": 0.062929,
+                "resolve_and_typecheck": 0.050153
+              }
+            }
+          ],
+          "private_body_edit": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": false,
+              "milliseconds": {
+                "lex": 0.005676,
+                "link": 128.393,
+                "llvm_ir": 0.170179,
+                "load_modules": 0.124313,
+                "object_generation": 12.4575,
+                "parse": 0.014137,
+                "read": 0.012918,
+                "reference_loans": 0.017688,
+                "resolve_and_typecheck": 0.042372,
+                "runtime_compilation": 14.6976
+              }
+            }
+          ],
+          "public_signature_edit": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": false,
+              "milliseconds": {
+                "lex": 0.006832,
+                "link": 112.398,
+                "llvm_ir": 0.187411,
+                "load_modules": 0.128189,
+                "object_generation": 11.6024,
+                "parse": 0.017868,
+                "read": 0.016268,
+                "reference_loans": 0.022977,
+                "resolve_and_typecheck": 0.054113,
+                "runtime_compilation": 15.289
+              }
+            }
+          ],
+          "link_only": []
+        },
+        "unsupported": {
+          "generic_addition": "generics unsupported",
+          "selective_dependency_rebuild": "all loaded modules currently share one object"
+        },
+        "notes": "Cold means compiler artifact cache miss, not cold OS filesystem cache. Small sample count; p95 is a rough observed tail. No C/Rust comparison.",
+        "compiler_version": "0.2.10-prototype",
+        "harness_sha256": "4d5c867e31f5828988a719f65776977bd3ea9a4e6ceab2aaf30b7d049abec85c",
+        "selected_lld": "system default",
+        "compiler_sha256": "584c06a6be5120c98f80c7fcaf626a624a01834852210413177dbf578104fbed",
+        "toolchain_environment": {
+          "INCLUDE": null,
+          "LIB": null
+        },
+        "output_validation": "every timed build executed and checked after the timing interval",
+        "link_only_flags": []
+      },
+      {
+        "schema_version": "0.1",
+        "host": "Linux-5.15.167.4-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+        "processor": "x86_64",
+        "logical_cpus": 32,
+        "compiler": "/tmp/cairn-performance-final-zudj52hd/control/cairn",
+        "compiler_build": "Release",
+        "language_optimization": "-O0",
+        "llvm_version": "23.1.6",
+        "target": "x86_64-unknown-linux-gnu",
+        "workload": "3 local modules: main, public API and 32 chained integer helpers; edits change an imported private body or public return type",
+        "measurements": {
+          "cold": {
+            "samples_ms": [
+              159.5589700009441
+            ],
+            "median_ms": 159.5589700009441,
+            "p95_nearest_rank_ms": 159.5589700009441
+          },
+          "no_op": {
+            "samples_ms": [
+              3.6973620008211583
+            ],
+            "median_ms": 3.6973620008211583,
+            "p95_nearest_rank_ms": 3.6973620008211583
+          },
+          "private_body_edit": {
+            "samples_ms": [
+              163.62471600041317
+            ],
+            "median_ms": 163.62471600041317,
+            "p95_nearest_rank_ms": 163.62471600041317
+          },
+          "public_signature_edit": {
+            "samples_ms": [
+              171.95233900019957
+            ],
+            "median_ms": 171.95233900019957,
+            "p95_nearest_rank_ms": 171.95233900019957
+          },
+          "link_only": {
+            "samples_ms": [
+              130.08232399988628
+            ],
+            "median_ms": 130.08232399988628,
+            "p95_nearest_rank_ms": 130.08232399988628
+          }
+        },
+        "stage_samples": {
+          "cold": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": false,
+              "milliseconds": {
+                "lex": 0.009917,
+                "link": 128.523,
+                "llvm_ir": 0.161234,
+                "load_modules": 0.125626,
+                "object_generation": 11.3324,
+                "parse": 0.019044,
+                "read": 0.017937,
+                "reference_loans": 0.028565,
+                "resolve_and_typecheck": 0.049771,
+                "runtime_compilation": 15.6272
+              }
+            }
+          ],
+          "no_op": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": true,
+              "milliseconds": {
+                "lex": 0.008213,
+                "load_modules": 0.131159,
+                "parse": 0.020046,
+                "read": 0.017731,
+                "reference_loans": 0.024862,
+                "resolve_and_typecheck": 0.048333
+              }
+            }
+          ],
+          "private_body_edit": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": false,
+              "milliseconds": {
+                "lex": 0.005603,
+                "link": 132.792,
+                "llvm_ir": 0.191127,
+                "load_modules": 0.125376,
+                "object_generation": 11.1925,
+                "parse": 0.014618,
+                "read": 0.015297,
+                "reference_loans": 0.019631,
+                "resolve_and_typecheck": 0.042905,
+                "runtime_compilation": 15.6645
+              }
+            }
+          ],
+          "public_signature_edit": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": false,
+              "milliseconds": {
+                "lex": 0.006957,
+                "link": 140.259,
+                "llvm_ir": 0.188327,
+                "load_modules": 0.131217,
+                "object_generation": 11.979,
+                "parse": 0.018227,
+                "read": 0.014661,
+                "reference_loans": 0.025441,
+                "resolve_and_typecheck": 0.050442,
+                "runtime_compilation": 15.7559
+              }
+            }
+          ],
+          "link_only": []
+        },
+        "unsupported": {
+          "generic_addition": "generics unsupported",
+          "selective_dependency_rebuild": "all loaded modules currently share one object"
+        },
+        "notes": "Cold means compiler artifact cache miss, not cold OS filesystem cache. Small sample count; p95 is a rough observed tail. No C/Rust comparison.",
+        "compiler_version": "0.2.10-prototype",
+        "harness_sha256": "4d5c867e31f5828988a719f65776977bd3ea9a4e6ceab2aaf30b7d049abec85c",
+        "selected_lld": "system default",
+        "compiler_sha256": "584c06a6be5120c98f80c7fcaf626a624a01834852210413177dbf578104fbed",
+        "toolchain_environment": {
+          "INCLUDE": null,
+          "LIB": null
+        },
+        "output_validation": "every timed build executed and checked after the timing interval",
+        "link_only_flags": []
+      },
+      {
+        "schema_version": "0.1",
+        "host": "Linux-5.15.167.4-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+        "processor": "x86_64",
+        "logical_cpus": 32,
+        "compiler": "/tmp/cairn-performance-final-zudj52hd/control/cairn",
+        "compiler_build": "Release",
+        "language_optimization": "-O0",
+        "llvm_version": "23.1.6",
+        "target": "x86_64-unknown-linux-gnu",
+        "workload": "3 local modules: main, public API and 32 chained integer helpers; edits change an imported private body or public return type",
+        "measurements": {
+          "cold": {
+            "samples_ms": [
+              167.5976679998712
+            ],
+            "median_ms": 167.5976679998712,
+            "p95_nearest_rank_ms": 167.5976679998712
+          },
+          "no_op": {
+            "samples_ms": [
+              3.739415000381996
+            ],
+            "median_ms": 3.739415000381996,
+            "p95_nearest_rank_ms": 3.739415000381996
+          },
+          "private_body_edit": {
+            "samples_ms": [
+              169.65869500018016
+            ],
+            "median_ms": 169.65869500018016,
+            "p95_nearest_rank_ms": 169.65869500018016
+          },
+          "public_signature_edit": {
+            "samples_ms": [
+              148.87029499914206
+            ],
+            "median_ms": 148.87029499914206,
+            "p95_nearest_rank_ms": 148.87029499914206
+          },
+          "link_only": {
+            "samples_ms": [
+              131.16318299944396
+            ],
+            "median_ms": 131.16318299944396,
+            "p95_nearest_rank_ms": 131.16318299944396
+          }
+        },
+        "stage_samples": {
+          "cold": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": false,
+              "milliseconds": {
+                "lex": 0.010114,
+                "link": 136.569,
+                "llvm_ir": 0.168277,
+                "load_modules": 0.128346,
+                "object_generation": 11.359,
+                "parse": 0.02014,
+                "read": 0.02151,
+                "reference_loans": 0.026277,
+                "resolve_and_typecheck": 0.04936,
+                "runtime_compilation": 15.2545
+              }
+            }
+          ],
+          "no_op": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": true,
+              "milliseconds": {
+                "lex": 0.009017,
+                "load_modules": 0.12458,
+                "parse": 0.018157,
+                "read": 0.021653,
+                "reference_loans": 0.025583,
+                "resolve_and_typecheck": 0.048819
+              }
+            }
+          ],
+          "private_body_edit": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": false,
+              "milliseconds": {
+                "lex": 0.008054,
+                "link": 138.2,
+                "llvm_ir": 0.261208,
+                "load_modules": 0.130597,
+                "object_generation": 11.6134,
+                "parse": 0.016931,
+                "read": 0.016675,
+                "reference_loans": 0.025753,
+                "resolve_and_typecheck": 0.050691,
+                "runtime_compilation": 15.7174
+              }
+            }
+          ],
+          "public_signature_edit": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": false,
+              "milliseconds": {
+                "lex": 0.007888,
+                "link": 118.531,
+                "llvm_ir": 0.194271,
+                "load_modules": 0.1282,
+                "object_generation": 11.1972,
+                "parse": 0.017299,
+                "read": 0.017064,
+                "reference_loans": 0.024392,
+                "resolve_and_typecheck": 0.051142,
+                "runtime_compilation": 15.1095
+              }
+            }
+          ],
+          "link_only": []
+        },
+        "unsupported": {
+          "generic_addition": "generics unsupported",
+          "selective_dependency_rebuild": "all loaded modules currently share one object"
+        },
+        "notes": "Cold means compiler artifact cache miss, not cold OS filesystem cache. Small sample count; p95 is a rough observed tail. No C/Rust comparison.",
+        "compiler_version": "0.2.10-prototype",
+        "harness_sha256": "4d5c867e31f5828988a719f65776977bd3ea9a4e6ceab2aaf30b7d049abec85c",
+        "selected_lld": "system default",
+        "compiler_sha256": "584c06a6be5120c98f80c7fcaf626a624a01834852210413177dbf578104fbed",
+        "toolchain_environment": {
+          "INCLUDE": null,
+          "LIB": null
+        },
+        "output_validation": "every timed build executed and checked after the timing interval",
+        "link_only_flags": []
+      },
+      {
+        "schema_version": "0.1",
+        "host": "Linux-5.15.167.4-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+        "processor": "x86_64",
+        "logical_cpus": 32,
+        "compiler": "/tmp/cairn-performance-final-zudj52hd/control/cairn",
+        "compiler_build": "Release",
+        "language_optimization": "-O0",
+        "llvm_version": "23.1.6",
+        "target": "x86_64-unknown-linux-gnu",
+        "workload": "3 local modules: main, public API and 32 chained integer helpers; edits change an imported private body or public return type",
+        "measurements": {
+          "cold": {
+            "samples_ms": [
+              163.27905900106998
+            ],
+            "median_ms": 163.27905900106998,
+            "p95_nearest_rank_ms": 163.27905900106998
+          },
+          "no_op": {
+            "samples_ms": [
+              3.5298009988764534
+            ],
+            "median_ms": 3.5298009988764534,
+            "p95_nearest_rank_ms": 3.5298009988764534
+          },
+          "private_body_edit": {
+            "samples_ms": [
+              177.4353329983569
+            ],
+            "median_ms": 177.4353329983569,
+            "p95_nearest_rank_ms": 177.4353329983569
+          },
+          "public_signature_edit": {
+            "samples_ms": [
+              170.06679400037683
+            ],
+            "median_ms": 170.06679400037683,
+            "p95_nearest_rank_ms": 170.06679400037683
+          },
+          "link_only": {
+            "samples_ms": [
+              151.1035619987524
+            ],
+            "median_ms": 151.1035619987524,
+            "p95_nearest_rank_ms": 151.1035619987524
+          }
+        },
+        "stage_samples": {
+          "cold": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": false,
+              "milliseconds": {
+                "lex": 0.014408,
+                "link": 132.794,
+                "llvm_ir": 0.157983,
+                "load_modules": 0.127131,
+                "object_generation": 11.1501,
+                "parse": 0.01785,
+                "read": 0.015906,
+                "reference_loans": 0.02488,
+                "resolve_and_typecheck": 0.049657,
+                "runtime_compilation": 15.2268
+              }
+            }
+          ],
+          "no_op": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": true,
+              "milliseconds": {
+                "lex": 0.008539,
+                "load_modules": 0.129552,
+                "parse": 0.018321,
+                "read": 0.019233,
+                "reference_loans": 0.0244,
+                "resolve_and_typecheck": 0.050001
+              }
+            }
+          ],
+          "private_body_edit": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": false,
+              "milliseconds": {
+                "lex": 0.006577,
+                "link": 147.78,
+                "llvm_ir": 0.205544,
+                "load_modules": 0.127503,
+                "object_generation": 11.1119,
+                "parse": 0.014471,
+                "read": 0.01621,
+                "reference_loans": 0.022869,
+                "resolve_and_typecheck": 0.045168,
+                "runtime_compilation": 14.5419
+              }
+            }
+          ],
+          "public_signature_edit": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": false,
+              "milliseconds": {
+                "lex": 0.008298,
+                "link": 138.938,
+                "llvm_ir": 0.190409,
+                "load_modules": 0.133551,
+                "object_generation": 11.49,
+                "parse": 0.017757,
+                "read": 0.016052,
+                "reference_loans": 0.026409,
+                "resolve_and_typecheck": 0.051108,
+                "runtime_compilation": 15.6834
+              }
+            }
+          ],
+          "link_only": []
+        },
+        "unsupported": {
+          "generic_addition": "generics unsupported",
+          "selective_dependency_rebuild": "all loaded modules currently share one object"
+        },
+        "notes": "Cold means compiler artifact cache miss, not cold OS filesystem cache. Small sample count; p95 is a rough observed tail. No C/Rust comparison.",
+        "compiler_version": "0.2.10-prototype",
+        "harness_sha256": "4d5c867e31f5828988a719f65776977bd3ea9a4e6ceab2aaf30b7d049abec85c",
+        "selected_lld": "system default",
+        "compiler_sha256": "584c06a6be5120c98f80c7fcaf626a624a01834852210413177dbf578104fbed",
+        "toolchain_environment": {
+          "INCLUDE": null,
+          "LIB": null
+        },
+        "output_validation": "every timed build executed and checked after the timing interval",
+        "link_only_flags": []
+      },
+      {
+        "schema_version": "0.1",
+        "host": "Linux-5.15.167.4-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+        "processor": "x86_64",
+        "logical_cpus": 32,
+        "compiler": "/tmp/cairn-performance-final-zudj52hd/control/cairn",
+        "compiler_build": "Release",
+        "language_optimization": "-O0",
+        "llvm_version": "23.1.6",
+        "target": "x86_64-unknown-linux-gnu",
+        "workload": "3 local modules: main, public API and 32 chained integer helpers; edits change an imported private body or public return type",
+        "measurements": {
+          "cold": {
+            "samples_ms": [
+              174.65926700060663
+            ],
+            "median_ms": 174.65926700060663,
+            "p95_nearest_rank_ms": 174.65926700060663
+          },
+          "no_op": {
+            "samples_ms": [
+              3.8011409997125156
+            ],
+            "median_ms": 3.8011409997125156,
+            "p95_nearest_rank_ms": 3.8011409997125156
+          },
+          "private_body_edit": {
+            "samples_ms": [
+              157.19100499882188
+            ],
+            "median_ms": 157.19100499882188,
+            "p95_nearest_rank_ms": 157.19100499882188
+          },
+          "public_signature_edit": {
+            "samples_ms": [
+              169.94191400044656
+            ],
+            "median_ms": 169.94191400044656,
+            "p95_nearest_rank_ms": 169.94191400044656
+          },
+          "link_only": {
+            "samples_ms": [
+              140.5792260011367
+            ],
+            "median_ms": 140.5792260011367,
+            "p95_nearest_rank_ms": 140.5792260011367
+          }
+        },
+        "stage_samples": {
+          "cold": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": false,
+              "milliseconds": {
+                "lex": 0.008572,
+                "link": 136.457,
+                "llvm_ir": 0.197393,
+                "load_modules": 0.14818,
+                "object_generation": 12.9088,
+                "parse": 0.020594,
+                "read": 0.022747,
+                "reference_loans": 0.025715,
+                "resolve_and_typecheck": 0.056613,
+                "runtime_compilation": 20.6927
+              }
+            }
+          ],
+          "no_op": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": true,
+              "milliseconds": {
+                "lex": 0.007197,
+                "load_modules": 0.134752,
+                "parse": 0.018384,
+                "read": 0.024617,
+                "reference_loans": 0.024153,
+                "resolve_and_typecheck": 0.053727
+              }
+            }
+          ],
+          "private_body_edit": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": false,
+              "milliseconds": {
+                "lex": 0.006226,
+                "link": 125.995,
+                "llvm_ir": 0.216981,
+                "load_modules": 0.130021,
+                "object_generation": 11.6743,
+                "parse": 0.016445,
+                "read": 0.017311,
+                "reference_loans": 0.024963,
+                "resolve_and_typecheck": 0.049996,
+                "runtime_compilation": 15.2571
+              }
+            }
+          ],
+          "public_signature_edit": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": false,
+              "milliseconds": {
+                "lex": 0.006391,
+                "link": 136.176,
+                "llvm_ir": 0.220729,
+                "load_modules": 0.133146,
+                "object_generation": 13.9646,
+                "parse": 0.018749,
+                "read": 0.017945,
+                "reference_loans": 0.0252,
+                "resolve_and_typecheck": 0.052594,
+                "runtime_compilation": 15.7001
+              }
+            }
+          ],
+          "link_only": []
+        },
+        "unsupported": {
+          "generic_addition": "generics unsupported",
+          "selective_dependency_rebuild": "all loaded modules currently share one object"
+        },
+        "notes": "Cold means compiler artifact cache miss, not cold OS filesystem cache. Small sample count; p95 is a rough observed tail. No C/Rust comparison.",
+        "compiler_version": "0.2.10-prototype",
+        "harness_sha256": "4d5c867e31f5828988a719f65776977bd3ea9a4e6ceab2aaf30b7d049abec85c",
+        "selected_lld": "system default",
+        "compiler_sha256": "584c06a6be5120c98f80c7fcaf626a624a01834852210413177dbf578104fbed",
+        "toolchain_environment": {
+          "INCLUDE": null,
+          "LIB": null
+        },
+        "output_validation": "every timed build executed and checked after the timing interval",
+        "link_only_flags": []
+      },
+      {
+        "schema_version": "0.1",
+        "host": "Linux-5.15.167.4-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+        "processor": "x86_64",
+        "logical_cpus": 32,
+        "compiler": "/tmp/cairn-performance-final-zudj52hd/control/cairn",
+        "compiler_build": "Release",
+        "language_optimization": "-O0",
+        "llvm_version": "23.1.6",
+        "target": "x86_64-unknown-linux-gnu",
+        "workload": "3 local modules: main, public API and 32 chained integer helpers; edits change an imported private body or public return type",
+        "measurements": {
+          "cold": {
+            "samples_ms": [
+              178.47184099991864
+            ],
+            "median_ms": 178.47184099991864,
+            "p95_nearest_rank_ms": 178.47184099991864
+          },
+          "no_op": {
+            "samples_ms": [
+              3.6384929990163073
+            ],
+            "median_ms": 3.6384929990163073,
+            "p95_nearest_rank_ms": 3.6384929990163073
+          },
+          "private_body_edit": {
+            "samples_ms": [
+              171.792187000392
+            ],
+            "median_ms": 171.792187000392,
+            "p95_nearest_rank_ms": 171.792187000392
+          },
+          "public_signature_edit": {
+            "samples_ms": [
+              154.31290599917702
+            ],
+            "median_ms": 154.31290599917702,
+            "p95_nearest_rank_ms": 154.31290599917702
+          },
+          "link_only": {
+            "samples_ms": [
+              155.09328000007372
+            ],
+            "median_ms": 155.09328000007372,
+            "p95_nearest_rank_ms": 155.09328000007372
+          }
+        },
+        "stage_samples": {
+          "cold": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": false,
+              "milliseconds": {
+                "lex": 0.008747,
+                "link": 146.07,
+                "llvm_ir": 0.158468,
+                "load_modules": 0.122006,
+                "object_generation": 11.9654,
+                "parse": 0.017379,
+                "read": 0.016242,
+                "reference_loans": 0.026161,
+                "resolve_and_typecheck": 0.047433,
+                "runtime_compilation": 16.5183
+              }
+            }
+          ],
+          "no_op": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": true,
+              "milliseconds": {
+                "lex": 0.007008,
+                "load_modules": 0.128496,
+                "parse": 0.017172,
+                "read": 0.022379,
+                "reference_loans": 0.023795,
+                "resolve_and_typecheck": 0.049834
+              }
+            }
+          ],
+          "private_body_edit": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": false,
+              "milliseconds": {
+                "lex": 0.006745,
+                "link": 140.557,
+                "llvm_ir": 0.176029,
+                "load_modules": 0.121295,
+                "object_generation": 11.1891,
+                "parse": 0.015152,
+                "read": 0.015288,
+                "reference_loans": 0.021043,
+                "resolve_and_typecheck": 0.047227,
+                "runtime_compilation": 16.2203
+              }
+            }
+          ],
+          "public_signature_edit": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": false,
+              "milliseconds": {
+                "lex": 0.007824,
+                "link": 123.984,
+                "llvm_ir": 0.196712,
+                "load_modules": 0.12766,
+                "object_generation": 11.3216,
+                "parse": 0.018188,
+                "read": 0.015024,
+                "reference_loans": 0.02513,
+                "resolve_and_typecheck": 0.048562,
+                "runtime_compilation": 14.8465
+              }
+            }
+          ],
+          "link_only": []
+        },
+        "unsupported": {
+          "generic_addition": "generics unsupported",
+          "selective_dependency_rebuild": "all loaded modules currently share one object"
+        },
+        "notes": "Cold means compiler artifact cache miss, not cold OS filesystem cache. Small sample count; p95 is a rough observed tail. No C/Rust comparison.",
+        "compiler_version": "0.2.10-prototype",
+        "harness_sha256": "4d5c867e31f5828988a719f65776977bd3ea9a4e6ceab2aaf30b7d049abec85c",
+        "selected_lld": "system default",
+        "compiler_sha256": "584c06a6be5120c98f80c7fcaf626a624a01834852210413177dbf578104fbed",
+        "toolchain_environment": {
+          "INCLUDE": null,
+          "LIB": null
+        },
+        "output_validation": "every timed build executed and checked after the timing interval",
+        "link_only_flags": []
+      },
+      {
+        "schema_version": "0.1",
+        "host": "Linux-5.15.167.4-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+        "processor": "x86_64",
+        "logical_cpus": 32,
+        "compiler": "/tmp/cairn-performance-final-zudj52hd/control/cairn",
+        "compiler_build": "Release",
+        "language_optimization": "-O0",
+        "llvm_version": "23.1.6",
+        "target": "x86_64-unknown-linux-gnu",
+        "workload": "3 local modules: main, public API and 32 chained integer helpers; edits change an imported private body or public return type",
+        "measurements": {
+          "cold": {
+            "samples_ms": [
+              155.2445239994995
+            ],
+            "median_ms": 155.2445239994995,
+            "p95_nearest_rank_ms": 155.2445239994995
+          },
+          "no_op": {
+            "samples_ms": [
+              3.6267140003474196
+            ],
+            "median_ms": 3.6267140003474196,
+            "p95_nearest_rank_ms": 3.6267140003474196
+          },
+          "private_body_edit": {
+            "samples_ms": [
+              180.7323600005475
+            ],
+            "median_ms": 180.7323600005475,
+            "p95_nearest_rank_ms": 180.7323600005475
+          },
+          "public_signature_edit": {
+            "samples_ms": [
+              174.13148199921125
+            ],
+            "median_ms": 174.13148199921125,
+            "p95_nearest_rank_ms": 174.13148199921125
+          },
+          "link_only": {
+            "samples_ms": [
+              146.1309030000848
+            ],
+            "median_ms": 146.1309030000848,
+            "p95_nearest_rank_ms": 146.1309030000848
+          }
+        },
+        "stage_samples": {
+          "cold": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": false,
+              "milliseconds": {
+                "lex": 0.007194,
+                "link": 125.887,
+                "llvm_ir": 0.149809,
+                "load_modules": 0.125697,
+                "object_generation": 10.978,
+                "parse": 0.017464,
+                "read": 0.017397,
+                "reference_loans": 0.023569,
+                "resolve_and_typecheck": 0.049781,
+                "runtime_compilation": 14.3429
+              }
+            }
+          ],
+          "no_op": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": true,
+              "milliseconds": {
+                "lex": 0.008056,
+                "load_modules": 0.123486,
+                "parse": 0.018211,
+                "read": 0.01777,
+                "reference_loans": 0.024259,
+                "resolve_and_typecheck": 0.049173
+              }
+            }
+          ],
+          "private_body_edit": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": false,
+              "milliseconds": {
+                "lex": 0.006667,
+                "link": 150.724,
+                "llvm_ir": 0.17782,
+                "load_modules": 0.122968,
+                "object_generation": 11.2455,
+                "parse": 0.014314,
+                "read": 0.013822,
+                "reference_loans": 0.019009,
+                "resolve_and_typecheck": 0.040114,
+                "runtime_compilation": 14.8777
+              }
+            }
+          ],
+          "public_signature_edit": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": false,
+              "milliseconds": {
+                "lex": 0.007999,
+                "link": 143.914,
+                "llvm_ir": 0.19241,
+                "load_modules": 0.125157,
+                "object_generation": 11.3892,
+                "parse": 0.016468,
+                "read": 0.014895,
+                "reference_loans": 0.024904,
+                "resolve_and_typecheck": 0.049518,
+                "runtime_compilation": 14.7863
+              }
+            }
+          ],
+          "link_only": []
+        },
+        "unsupported": {
+          "generic_addition": "generics unsupported",
+          "selective_dependency_rebuild": "all loaded modules currently share one object"
+        },
+        "notes": "Cold means compiler artifact cache miss, not cold OS filesystem cache. Small sample count; p95 is a rough observed tail. No C/Rust comparison.",
+        "compiler_version": "0.2.10-prototype",
+        "harness_sha256": "4d5c867e31f5828988a719f65776977bd3ea9a4e6ceab2aaf30b7d049abec85c",
+        "selected_lld": "system default",
+        "compiler_sha256": "584c06a6be5120c98f80c7fcaf626a624a01834852210413177dbf578104fbed",
+        "toolchain_environment": {
+          "INCLUDE": null,
+          "LIB": null
+        },
+        "output_validation": "every timed build executed and checked after the timing interval",
+        "link_only_flags": []
+      }
+    ],
+    "candidate": [
+      {
+        "schema_version": "0.1",
+        "host": "Linux-5.15.167.4-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+        "processor": "x86_64",
+        "logical_cpus": 32,
+        "compiler": "/tmp/cairn-performance-final-zudj52hd/candidate/cairn",
+        "compiler_build": "Release",
+        "language_optimization": "-O0",
+        "llvm_version": "23.1.6",
+        "target": "x86_64-unknown-linux-gnu",
+        "workload": "3 local modules: main, public API and 32 chained integer helpers; edits change an imported private body or public return type",
+        "measurements": {
+          "cold": {
+            "samples_ms": [
+              49.796704999607755
+            ],
+            "median_ms": 49.796704999607755,
+            "p95_nearest_rank_ms": 49.796704999607755
+          },
+          "no_op": {
+            "samples_ms": [
+              4.501661000176682
+            ],
+            "median_ms": 4.501661000176682,
+            "p95_nearest_rank_ms": 4.501661000176682
+          },
+          "private_body_edit": {
+            "samples_ms": [
+              33.50006199980271
+            ],
+            "median_ms": 33.50006199980271,
+            "p95_nearest_rank_ms": 33.50006199980271
+          },
+          "public_signature_edit": {
+            "samples_ms": [
+              33.20222399997874
+            ],
+            "median_ms": 33.20222399997874,
+            "p95_nearest_rank_ms": 33.20222399997874
+          },
+          "link_only": {
+            "samples_ms": [
+              17.86806699965382
+            ],
+            "median_ms": 17.86806699965382,
+            "p95_nearest_rank_ms": 17.86806699965382
+          }
+        },
+        "stage_samples": {
+          "cold": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": false,
+              "runtime_cache_hit": false,
+              "milliseconds": {
+                "lex": 0.009414,
+                "link": 18.0364,
+                "llvm_ir": 0.174344,
+                "load_modules": 0.129018,
+                "object_generation": 11.4072,
+                "parse": 0.017491,
+                "read": 0.026277,
+                "reference_loans": 0.026723,
+                "resolve_and_typecheck": 0.051594,
+                "runtime_cache_validation": 0.001178,
+                "runtime_compilation": 15.0396
+              }
+            }
+          ],
+          "no_op": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": true,
+              "runtime_cache_hit": true,
+              "milliseconds": {
+                "lex": 0.006833,
+                "load_modules": 0.122305,
+                "parse": 0.017287,
+                "read": 0.016521,
+                "reference_loans": 0.024634,
+                "resolve_and_typecheck": 0.049553,
+                "runtime_cache_validation": 0.734838
+              }
+            }
+          ],
+          "private_body_edit": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": false,
+              "runtime_cache_hit": true,
+              "milliseconds": {
+                "lex": 0.005752,
+                "link": 17.376,
+                "llvm_ir": 0.248178,
+                "load_modules": 0.127335,
+                "object_generation": 11.2498,
+                "parse": 0.013151,
+                "read": 0.01514,
+                "reference_loans": 0.02036,
+                "resolve_and_typecheck": 0.043699,
+                "runtime_cache_validation": 0.714406
+              }
+            }
+          ],
+          "public_signature_edit": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": false,
+              "runtime_cache_hit": true,
+              "milliseconds": {
+                "lex": 0.006621,
+                "link": 17.257,
+                "llvm_ir": 0.17924,
+                "load_modules": 0.121676,
+                "object_generation": 11.1039,
+                "parse": 0.01716,
+                "read": 0.015689,
+                "reference_loans": 0.02414,
+                "resolve_and_typecheck": 0.049446,
+                "runtime_cache_validation": 0.734377
+              }
+            }
+          ],
+          "link_only": []
+        },
+        "unsupported": {
+          "generic_addition": "generics unsupported",
+          "selective_dependency_rebuild": "all loaded modules currently share one object"
+        },
+        "notes": "Cold means compiler artifact cache miss, not cold OS filesystem cache. Small sample count; p95 is a rough observed tail. No C/Rust comparison.",
+        "compiler_version": "0.2.10-prototype",
+        "harness_sha256": "4d5c867e31f5828988a719f65776977bd3ea9a4e6ceab2aaf30b7d049abec85c",
+        "selected_lld": "/usr/bin/ld.lld-23",
+        "compiler_sha256": "94dba6afbf20f7ddebea142df7c870bac0a3473a1e4a6a6abf6844f5ee4bf49b",
+        "toolchain_environment": {
+          "INCLUDE": null,
+          "LIB": null
+        },
+        "output_validation": "every timed build executed and checked after the timing interval",
+        "link_only_flags": [
+          "-Wl,--gc-sections",
+          "--ld-path=/usr/bin/ld.lld-23"
+        ]
+      },
+      {
+        "schema_version": "0.1",
+        "host": "Linux-5.15.167.4-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+        "processor": "x86_64",
+        "logical_cpus": 32,
+        "compiler": "/tmp/cairn-performance-final-zudj52hd/candidate/cairn",
+        "compiler_build": "Release",
+        "language_optimization": "-O0",
+        "llvm_version": "23.1.6",
+        "target": "x86_64-unknown-linux-gnu",
+        "workload": "3 local modules: main, public API and 32 chained integer helpers; edits change an imported private body or public return type",
+        "measurements": {
+          "cold": {
+            "samples_ms": [
+              52.17549799999688
+            ],
+            "median_ms": 52.17549799999688,
+            "p95_nearest_rank_ms": 52.17549799999688
+          },
+          "no_op": {
+            "samples_ms": [
+              4.872572000749642
+            ],
+            "median_ms": 4.872572000749642,
+            "p95_nearest_rank_ms": 4.872572000749642
+          },
+          "private_body_edit": {
+            "samples_ms": [
+              37.30949400051031
+            ],
+            "median_ms": 37.30949400051031,
+            "p95_nearest_rank_ms": 37.30949400051031
+          },
+          "public_signature_edit": {
+            "samples_ms": [
+              37.13361900008749
+            ],
+            "median_ms": 37.13361900008749,
+            "p95_nearest_rank_ms": 37.13361900008749
+          },
+          "link_only": {
+            "samples_ms": [
+              19.835113000226556
+            ],
+            "median_ms": 19.835113000226556,
+            "p95_nearest_rank_ms": 19.835113000226556
+          }
+        },
+        "stage_samples": {
+          "cold": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": false,
+              "runtime_cache_hit": false,
+              "milliseconds": {
+                "lex": 0.007907,
+                "link": 19.7513,
+                "llvm_ir": 0.172152,
+                "load_modules": 0.12806,
+                "object_generation": 11.5095,
+                "parse": 0.018481,
+                "read": 0.019146,
+                "reference_loans": 0.026971,
+                "resolve_and_typecheck": 0.048972,
+                "runtime_cache_validation": 0.001061,
+                "runtime_compilation": 15.6378
+              }
+            }
+          ],
+          "no_op": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": true,
+              "runtime_cache_hit": true,
+              "milliseconds": {
+                "lex": 0.006769,
+                "load_modules": 0.13157,
+                "parse": 0.018207,
+                "read": 0.020994,
+                "reference_loans": 0.025109,
+                "resolve_and_typecheck": 0.05026,
+                "runtime_cache_validation": 0.752897
+              }
+            }
+          ],
+          "private_body_edit": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": false,
+              "runtime_cache_hit": true,
+              "milliseconds": {
+                "lex": 0.006552,
+                "link": 19.5795,
+                "llvm_ir": 0.316337,
+                "load_modules": 0.129546,
+                "object_generation": 12.368,
+                "parse": 0.018754,
+                "read": 0.015673,
+                "reference_loans": 0.023883,
+                "resolve_and_typecheck": 0.048576,
+                "runtime_cache_validation": 0.84114
+              }
+            }
+          ],
+          "public_signature_edit": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": false,
+              "runtime_cache_hit": true,
+              "milliseconds": {
+                "lex": 0.00708,
+                "link": 19.9802,
+                "llvm_ir": 0.210237,
+                "load_modules": 0.130833,
+                "object_generation": 12.0517,
+                "parse": 0.017623,
+                "read": 0.016329,
+                "reference_loans": 0.025389,
+                "resolve_and_typecheck": 0.05084,
+                "runtime_cache_validation": 0.750678
+              }
+            }
+          ],
+          "link_only": []
+        },
+        "unsupported": {
+          "generic_addition": "generics unsupported",
+          "selective_dependency_rebuild": "all loaded modules currently share one object"
+        },
+        "notes": "Cold means compiler artifact cache miss, not cold OS filesystem cache. Small sample count; p95 is a rough observed tail. No C/Rust comparison.",
+        "compiler_version": "0.2.10-prototype",
+        "harness_sha256": "4d5c867e31f5828988a719f65776977bd3ea9a4e6ceab2aaf30b7d049abec85c",
+        "selected_lld": "/usr/bin/ld.lld-23",
+        "compiler_sha256": "94dba6afbf20f7ddebea142df7c870bac0a3473a1e4a6a6abf6844f5ee4bf49b",
+        "toolchain_environment": {
+          "INCLUDE": null,
+          "LIB": null
+        },
+        "output_validation": "every timed build executed and checked after the timing interval",
+        "link_only_flags": [
+          "-Wl,--gc-sections",
+          "--ld-path=/usr/bin/ld.lld-23"
+        ]
+      },
+      {
+        "schema_version": "0.1",
+        "host": "Linux-5.15.167.4-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+        "processor": "x86_64",
+        "logical_cpus": 32,
+        "compiler": "/tmp/cairn-performance-final-zudj52hd/candidate/cairn",
+        "compiler_build": "Release",
+        "language_optimization": "-O0",
+        "llvm_version": "23.1.6",
+        "target": "x86_64-unknown-linux-gnu",
+        "workload": "3 local modules: main, public API and 32 chained integer helpers; edits change an imported private body or public return type",
+        "measurements": {
+          "cold": {
+            "samples_ms": [
+              52.77455400027975
+            ],
+            "median_ms": 52.77455400027975,
+            "p95_nearest_rank_ms": 52.77455400027975
+          },
+          "no_op": {
+            "samples_ms": [
+              4.752562001158367
+            ],
+            "median_ms": 4.752562001158367,
+            "p95_nearest_rank_ms": 4.752562001158367
+          },
+          "private_body_edit": {
+            "samples_ms": [
+              35.77488300106779
+            ],
+            "median_ms": 35.77488300106779,
+            "p95_nearest_rank_ms": 35.77488300106779
+          },
+          "public_signature_edit": {
+            "samples_ms": [
+              36.04061899932276
+            ],
+            "median_ms": 36.04061899932276,
+            "p95_nearest_rank_ms": 36.04061899932276
+          },
+          "link_only": {
+            "samples_ms": [
+              21.082534000015585
+            ],
+            "median_ms": 21.082534000015585,
+            "p95_nearest_rank_ms": 21.082534000015585
+          }
+        },
+        "stage_samples": {
+          "cold": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": false,
+              "runtime_cache_hit": false,
+              "milliseconds": {
+                "lex": 0.005166,
+                "link": 19.7674,
+                "llvm_ir": 0.18409,
+                "load_modules": 0.123065,
+                "object_generation": 12.3887,
+                "parse": 0.018695,
+                "read": 0.022679,
+                "reference_loans": 0.026978,
+                "resolve_and_typecheck": 0.050015,
+                "runtime_cache_validation": 0.001149,
+                "runtime_compilation": 15.2472
+              }
+            }
+          ],
+          "no_op": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": true,
+              "runtime_cache_hit": true,
+              "milliseconds": {
+                "lex": 0.007026,
+                "load_modules": 0.129276,
+                "parse": 0.018904,
+                "read": 0.016202,
+                "reference_loans": 0.02779,
+                "resolve_and_typecheck": 0.050259,
+                "runtime_cache_validation": 0.773271
+              }
+            }
+          ],
+          "private_body_edit": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": false,
+              "runtime_cache_hit": true,
+              "milliseconds": {
+                "lex": 0.006387,
+                "link": 18.6859,
+                "llvm_ir": 0.200009,
+                "load_modules": 0.131003,
+                "object_generation": 11.9138,
+                "parse": 0.01818,
+                "read": 0.015192,
+                "reference_loans": 0.025169,
+                "resolve_and_typecheck": 0.050705,
+                "runtime_cache_validation": 0.740793
+              }
+            }
+          ],
+          "public_signature_edit": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": false,
+              "runtime_cache_hit": true,
+              "milliseconds": {
+                "lex": 0.005272,
+                "link": 18.6968,
+                "llvm_ir": 0.186419,
+                "load_modules": 0.121883,
+                "object_generation": 12.3378,
+                "parse": 0.01721,
+                "read": 0.015167,
+                "reference_loans": 0.024287,
+                "resolve_and_typecheck": 0.048722,
+                "runtime_cache_validation": 0.76256
+              }
+            }
+          ],
+          "link_only": []
+        },
+        "unsupported": {
+          "generic_addition": "generics unsupported",
+          "selective_dependency_rebuild": "all loaded modules currently share one object"
+        },
+        "notes": "Cold means compiler artifact cache miss, not cold OS filesystem cache. Small sample count; p95 is a rough observed tail. No C/Rust comparison.",
+        "compiler_version": "0.2.10-prototype",
+        "harness_sha256": "4d5c867e31f5828988a719f65776977bd3ea9a4e6ceab2aaf30b7d049abec85c",
+        "selected_lld": "/usr/bin/ld.lld-23",
+        "compiler_sha256": "94dba6afbf20f7ddebea142df7c870bac0a3473a1e4a6a6abf6844f5ee4bf49b",
+        "toolchain_environment": {
+          "INCLUDE": null,
+          "LIB": null
+        },
+        "output_validation": "every timed build executed and checked after the timing interval",
+        "link_only_flags": [
+          "-Wl,--gc-sections",
+          "--ld-path=/usr/bin/ld.lld-23"
+        ]
+      },
+      {
+        "schema_version": "0.1",
+        "host": "Linux-5.15.167.4-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+        "processor": "x86_64",
+        "logical_cpus": 32,
+        "compiler": "/tmp/cairn-performance-final-zudj52hd/candidate/cairn",
+        "compiler_build": "Release",
+        "language_optimization": "-O0",
+        "llvm_version": "23.1.6",
+        "target": "x86_64-unknown-linux-gnu",
+        "workload": "3 local modules: main, public API and 32 chained integer helpers; edits change an imported private body or public return type",
+        "measurements": {
+          "cold": {
+            "samples_ms": [
+              50.836116999562364
+            ],
+            "median_ms": 50.836116999562364,
+            "p95_nearest_rank_ms": 50.836116999562364
+          },
+          "no_op": {
+            "samples_ms": [
+              5.07019799988484
+            ],
+            "median_ms": 5.07019799988484,
+            "p95_nearest_rank_ms": 5.07019799988484
+          },
+          "private_body_edit": {
+            "samples_ms": [
+              34.51553199920454
+            ],
+            "median_ms": 34.51553199920454,
+            "p95_nearest_rank_ms": 34.51553199920454
+          },
+          "public_signature_edit": {
+            "samples_ms": [
+              34.31696499865211
+            ],
+            "median_ms": 34.31696499865211,
+            "p95_nearest_rank_ms": 34.31696499865211
+          },
+          "link_only": {
+            "samples_ms": [
+              18.082964001223445
+            ],
+            "median_ms": 18.082964001223445,
+            "p95_nearest_rank_ms": 18.082964001223445
+          }
+        },
+        "stage_samples": {
+          "cold": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": false,
+              "runtime_cache_hit": false,
+              "milliseconds": {
+                "lex": 0.0052,
+                "link": 18.5612,
+                "llvm_ir": 0.159933,
+                "load_modules": 0.127001,
+                "object_generation": 11.6568,
+                "parse": 0.018694,
+                "read": 0.017254,
+                "reference_loans": 0.0276,
+                "resolve_and_typecheck": 0.049393,
+                "runtime_cache_validation": 0.001634,
+                "runtime_compilation": 15.4825
+              }
+            }
+          ],
+          "no_op": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": true,
+              "runtime_cache_hit": true,
+              "milliseconds": {
+                "lex": 0.005381,
+                "load_modules": 0.129808,
+                "parse": 0.017294,
+                "read": 0.023162,
+                "reference_loans": 0.025745,
+                "resolve_and_typecheck": 0.050079,
+                "runtime_cache_validation": 0.784205
+              }
+            }
+          ],
+          "private_body_edit": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": false,
+              "runtime_cache_hit": true,
+              "milliseconds": {
+                "lex": 0.006693,
+                "link": 18.172,
+                "llvm_ir": 0.205062,
+                "load_modules": 0.129456,
+                "object_generation": 11.3705,
+                "parse": 0.017115,
+                "read": 0.014584,
+                "reference_loans": 0.022798,
+                "resolve_and_typecheck": 0.048598,
+                "runtime_cache_validation": 0.764405
+              }
+            }
+          ],
+          "public_signature_edit": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": false,
+              "runtime_cache_hit": true,
+              "milliseconds": {
+                "lex": 0.006099,
+                "link": 17.6192,
+                "llvm_ir": 0.185384,
+                "load_modules": 0.122328,
+                "object_generation": 11.7855,
+                "parse": 0.015994,
+                "read": 0.015634,
+                "reference_loans": 0.026399,
+                "resolve_and_typecheck": 0.047493,
+                "runtime_cache_validation": 0.745308
+              }
+            }
+          ],
+          "link_only": []
+        },
+        "unsupported": {
+          "generic_addition": "generics unsupported",
+          "selective_dependency_rebuild": "all loaded modules currently share one object"
+        },
+        "notes": "Cold means compiler artifact cache miss, not cold OS filesystem cache. Small sample count; p95 is a rough observed tail. No C/Rust comparison.",
+        "compiler_version": "0.2.10-prototype",
+        "harness_sha256": "4d5c867e31f5828988a719f65776977bd3ea9a4e6ceab2aaf30b7d049abec85c",
+        "selected_lld": "/usr/bin/ld.lld-23",
+        "compiler_sha256": "94dba6afbf20f7ddebea142df7c870bac0a3473a1e4a6a6abf6844f5ee4bf49b",
+        "toolchain_environment": {
+          "INCLUDE": null,
+          "LIB": null
+        },
+        "output_validation": "every timed build executed and checked after the timing interval",
+        "link_only_flags": [
+          "-Wl,--gc-sections",
+          "--ld-path=/usr/bin/ld.lld-23"
+        ]
+      },
+      {
+        "schema_version": "0.1",
+        "host": "Linux-5.15.167.4-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+        "processor": "x86_64",
+        "logical_cpus": 32,
+        "compiler": "/tmp/cairn-performance-final-zudj52hd/candidate/cairn",
+        "compiler_build": "Release",
+        "language_optimization": "-O0",
+        "llvm_version": "23.1.6",
+        "target": "x86_64-unknown-linux-gnu",
+        "workload": "3 local modules: main, public API and 32 chained integer helpers; edits change an imported private body or public return type",
+        "measurements": {
+          "cold": {
+            "samples_ms": [
+              55.10547099947871
+            ],
+            "median_ms": 55.10547099947871,
+            "p95_nearest_rank_ms": 55.10547099947871
+          },
+          "no_op": {
+            "samples_ms": [
+              4.906635998850106
+            ],
+            "median_ms": 4.906635998850106,
+            "p95_nearest_rank_ms": 4.906635998850106
+          },
+          "private_body_edit": {
+            "samples_ms": [
+              35.55176299960294
+            ],
+            "median_ms": 35.55176299960294,
+            "p95_nearest_rank_ms": 35.55176299960294
+          },
+          "public_signature_edit": {
+            "samples_ms": [
+              37.874253999689245
+            ],
+            "median_ms": 37.874253999689245,
+            "p95_nearest_rank_ms": 37.874253999689245
+          },
+          "link_only": {
+            "samples_ms": [
+              19.010340000022552
+            ],
+            "median_ms": 19.010340000022552,
+            "p95_nearest_rank_ms": 19.010340000022552
+          }
+        },
+        "stage_samples": {
+          "cold": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": false,
+              "runtime_cache_hit": false,
+              "milliseconds": {
+                "lex": 0.008124,
+                "link": 22.9038,
+                "llvm_ir": 0.161029,
+                "load_modules": 0.128403,
+                "object_generation": 11.5351,
+                "parse": 0.017137,
+                "read": 0.01824,
+                "reference_loans": 0.028427,
+                "resolve_and_typecheck": 0.053756,
+                "runtime_cache_validation": 0.00109,
+                "runtime_compilation": 15.3812
+              }
+            }
+          ],
+          "no_op": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": true,
+              "runtime_cache_hit": true,
+              "milliseconds": {
+                "lex": 0.005852,
+                "load_modules": 0.136065,
+                "parse": 0.020618,
+                "read": 0.022607,
+                "reference_loans": 0.026133,
+                "resolve_and_typecheck": 0.051141,
+                "runtime_cache_validation": 0.763641
+              }
+            }
+          ],
+          "private_body_edit": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": false,
+              "runtime_cache_hit": true,
+              "milliseconds": {
+                "lex": 0.005007,
+                "link": 18.8593,
+                "llvm_ir": 0.189364,
+                "load_modules": 0.123081,
+                "object_generation": 11.7923,
+                "parse": 0.016357,
+                "read": 0.016645,
+                "reference_loans": 0.02279,
+                "resolve_and_typecheck": 0.065903,
+                "runtime_cache_validation": 0.740407
+              }
+            }
+          ],
+          "public_signature_edit": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": false,
+              "runtime_cache_hit": true,
+              "milliseconds": {
+                "lex": 0.006846,
+                "link": 20.537,
+                "llvm_ir": 0.212949,
+                "load_modules": 0.127501,
+                "object_generation": 11.5599,
+                "parse": 0.017298,
+                "read": 0.014367,
+                "reference_loans": 0.026736,
+                "resolve_and_typecheck": 0.048078,
+                "runtime_cache_validation": 0.871223
+              }
+            }
+          ],
+          "link_only": []
+        },
+        "unsupported": {
+          "generic_addition": "generics unsupported",
+          "selective_dependency_rebuild": "all loaded modules currently share one object"
+        },
+        "notes": "Cold means compiler artifact cache miss, not cold OS filesystem cache. Small sample count; p95 is a rough observed tail. No C/Rust comparison.",
+        "compiler_version": "0.2.10-prototype",
+        "harness_sha256": "4d5c867e31f5828988a719f65776977bd3ea9a4e6ceab2aaf30b7d049abec85c",
+        "selected_lld": "/usr/bin/ld.lld-23",
+        "compiler_sha256": "94dba6afbf20f7ddebea142df7c870bac0a3473a1e4a6a6abf6844f5ee4bf49b",
+        "toolchain_environment": {
+          "INCLUDE": null,
+          "LIB": null
+        },
+        "output_validation": "every timed build executed and checked after the timing interval",
+        "link_only_flags": [
+          "-Wl,--gc-sections",
+          "--ld-path=/usr/bin/ld.lld-23"
+        ]
+      },
+      {
+        "schema_version": "0.1",
+        "host": "Linux-5.15.167.4-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+        "processor": "x86_64",
+        "logical_cpus": 32,
+        "compiler": "/tmp/cairn-performance-final-zudj52hd/candidate/cairn",
+        "compiler_build": "Release",
+        "language_optimization": "-O0",
+        "llvm_version": "23.1.6",
+        "target": "x86_64-unknown-linux-gnu",
+        "workload": "3 local modules: main, public API and 32 chained integer helpers; edits change an imported private body or public return type",
+        "measurements": {
+          "cold": {
+            "samples_ms": [
+              52.55895700065594
+            ],
+            "median_ms": 52.55895700065594,
+            "p95_nearest_rank_ms": 52.55895700065594
+          },
+          "no_op": {
+            "samples_ms": [
+              4.625632998795481
+            ],
+            "median_ms": 4.625632998795481,
+            "p95_nearest_rank_ms": 4.625632998795481
+          },
+          "private_body_edit": {
+            "samples_ms": [
+              34.16806700079178
+            ],
+            "median_ms": 34.16806700079178,
+            "p95_nearest_rank_ms": 34.16806700079178
+          },
+          "public_signature_edit": {
+            "samples_ms": [
+              36.57264600042254
+            ],
+            "median_ms": 36.57264600042254,
+            "p95_nearest_rank_ms": 36.57264600042254
+          },
+          "link_only": {
+            "samples_ms": [
+              20.304783000028692
+            ],
+            "median_ms": 20.304783000028692,
+            "p95_nearest_rank_ms": 20.304783000028692
+          }
+        },
+        "stage_samples": {
+          "cold": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": false,
+              "runtime_cache_hit": false,
+              "milliseconds": {
+                "lex": 0.008064,
+                "link": 18.6001,
+                "llvm_ir": 0.179705,
+                "load_modules": 0.126387,
+                "object_generation": 12.3774,
+                "parse": 0.018484,
+                "read": 0.020371,
+                "reference_loans": 0.027617,
+                "resolve_and_typecheck": 0.047364,
+                "runtime_cache_validation": 0.001245,
+                "runtime_compilation": 16.1347
+              }
+            }
+          ],
+          "no_op": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": true,
+              "runtime_cache_hit": true,
+              "milliseconds": {
+                "lex": 0.006466,
+                "load_modules": 0.128732,
+                "parse": 0.018446,
+                "read": 0.018007,
+                "reference_loans": 0.02912,
+                "resolve_and_typecheck": 0.052346,
+                "runtime_cache_validation": 0.736705
+              }
+            }
+          ],
+          "private_body_edit": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": false,
+              "runtime_cache_hit": true,
+              "milliseconds": {
+                "lex": 0.004779,
+                "link": 18.0896,
+                "llvm_ir": 0.197195,
+                "load_modules": 0.125391,
+                "object_generation": 11.1521,
+                "parse": 0.015051,
+                "read": 0.014876,
+                "reference_loans": 0.020715,
+                "resolve_and_typecheck": 0.042571,
+                "runtime_cache_validation": 0.764226
+              }
+            }
+          ],
+          "public_signature_edit": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": false,
+              "runtime_cache_hit": true,
+              "milliseconds": {
+                "lex": 0.005203,
+                "link": 19.8417,
+                "llvm_ir": 0.194247,
+                "load_modules": 0.127538,
+                "object_generation": 11.7682,
+                "parse": 0.018773,
+                "read": 0.015337,
+                "reference_loans": 0.025648,
+                "resolve_and_typecheck": 0.048339,
+                "runtime_cache_validation": 0.741105
+              }
+            }
+          ],
+          "link_only": []
+        },
+        "unsupported": {
+          "generic_addition": "generics unsupported",
+          "selective_dependency_rebuild": "all loaded modules currently share one object"
+        },
+        "notes": "Cold means compiler artifact cache miss, not cold OS filesystem cache. Small sample count; p95 is a rough observed tail. No C/Rust comparison.",
+        "compiler_version": "0.2.10-prototype",
+        "harness_sha256": "4d5c867e31f5828988a719f65776977bd3ea9a4e6ceab2aaf30b7d049abec85c",
+        "selected_lld": "/usr/bin/ld.lld-23",
+        "compiler_sha256": "94dba6afbf20f7ddebea142df7c870bac0a3473a1e4a6a6abf6844f5ee4bf49b",
+        "toolchain_environment": {
+          "INCLUDE": null,
+          "LIB": null
+        },
+        "output_validation": "every timed build executed and checked after the timing interval",
+        "link_only_flags": [
+          "-Wl,--gc-sections",
+          "--ld-path=/usr/bin/ld.lld-23"
+        ]
+      },
+      {
+        "schema_version": "0.1",
+        "host": "Linux-5.15.167.4-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+        "processor": "x86_64",
+        "logical_cpus": 32,
+        "compiler": "/tmp/cairn-performance-final-zudj52hd/candidate/cairn",
+        "compiler_build": "Release",
+        "language_optimization": "-O0",
+        "llvm_version": "23.1.6",
+        "target": "x86_64-unknown-linux-gnu",
+        "workload": "3 local modules: main, public API and 32 chained integer helpers; edits change an imported private body or public return type",
+        "measurements": {
+          "cold": {
+            "samples_ms": [
+              50.03039899929718
+            ],
+            "median_ms": 50.03039899929718,
+            "p95_nearest_rank_ms": 50.03039899929718
+          },
+          "no_op": {
+            "samples_ms": [
+              4.627252999853226
+            ],
+            "median_ms": 4.627252999853226,
+            "p95_nearest_rank_ms": 4.627252999853226
+          },
+          "private_body_edit": {
+            "samples_ms": [
+              34.23515100075747
+            ],
+            "median_ms": 34.23515100075747,
+            "p95_nearest_rank_ms": 34.23515100075747
+          },
+          "public_signature_edit": {
+            "samples_ms": [
+              35.09768200092367
+            ],
+            "median_ms": 35.09768200092367,
+            "p95_nearest_rank_ms": 35.09768200092367
+          },
+          "link_only": {
+            "samples_ms": [
+              18.738527000095928
+            ],
+            "median_ms": 18.738527000095928,
+            "p95_nearest_rank_ms": 18.738527000095928
+          }
+        },
+        "stage_samples": {
+          "cold": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": false,
+              "runtime_cache_hit": false,
+              "milliseconds": {
+                "lex": 0.007255,
+                "link": 18.8737,
+                "llvm_ir": 0.179179,
+                "load_modules": 0.127621,
+                "object_generation": 11.1381,
+                "parse": 0.019952,
+                "read": 0.01627,
+                "reference_loans": 0.025368,
+                "resolve_and_typecheck": 0.047574,
+                "runtime_cache_validation": 0.001282,
+                "runtime_compilation": 14.7906
+              }
+            }
+          ],
+          "no_op": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": true,
+              "runtime_cache_hit": true,
+              "milliseconds": {
+                "lex": 0.0076,
+                "load_modules": 0.127722,
+                "parse": 0.018881,
+                "read": 0.01954,
+                "reference_loans": 0.026773,
+                "resolve_and_typecheck": 0.048812,
+                "runtime_cache_validation": 0.770393
+              }
+            }
+          ],
+          "private_body_edit": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": false,
+              "runtime_cache_hit": true,
+              "milliseconds": {
+                "lex": 0.006366,
+                "link": 17.8708,
+                "llvm_ir": 0.181333,
+                "load_modules": 0.122233,
+                "object_generation": 11.3578,
+                "parse": 0.017519,
+                "read": 0.015148,
+                "reference_loans": 0.021736,
+                "resolve_and_typecheck": 0.045223,
+                "runtime_cache_validation": 0.752566
+              }
+            }
+          ],
+          "public_signature_edit": [
+            {
+              "schema_version": "0.1",
+              "cache_hit": false,
+              "runtime_cache_hit": true,
+              "milliseconds": {
+                "lex": 0.006521,
+                "link": 18.4089,
+                "llvm_ir": 0.186562,
+                "load_modules": 0.12482,
+                "object_generation": 11.823,
+                "parse": 0.017083,
+                "read": 0.015087,
+                "reference_loans": 0.02506,
+                "resolve_and_typecheck": 0.047566,
+                "runtime_cache_validation": 0.734016
+              }
+            }
+          ],
+          "link_only": []
+        },
+        "unsupported": {
+          "generic_addition": "generics unsupported",
+          "selective_dependency_rebuild": "all loaded modules currently share one object"
+        },
+        "notes": "Cold means compiler artifact cache miss, not cold OS filesystem cache. Small sample count; p95 is a rough observed tail. No C/Rust comparison.",
+        "compiler_version": "0.2.10-prototype",
+        "harness_sha256": "4d5c867e31f5828988a719f65776977bd3ea9a4e6ceab2aaf30b7d049abec85c",
+        "selected_lld": "/usr/bin/ld.lld-23",
+        "compiler_sha256": "94dba6afbf20f7ddebea142df7c870bac0a3473a1e4a6a6abf6844f5ee4bf49b",
+        "toolchain_environment": {
+          "INCLUDE": null,
+          "LIB": null
+        },
+        "output_validation": "every timed build executed and checked after the timing interval",
+        "link_only_flags": [
+          "-Wl,--gc-sections",
+          "--ld-path=/usr/bin/ld.lld-23"
+        ]
+      }
+    ]
+  },
+  "summary": {
+    "control": {
+      "cold": 163.27905900106998,
+      "no_op": 3.6384929990163073,
+      "private_body_edit": 169.65869500018016,
+      "public_signature_edit": 169.94191400044656,
+      "link_only": 140.5792260011367
+    },
+    "candidate": {
+      "cold": 52.17549799999688,
+      "no_op": 4.752562001158367,
+      "private_body_edit": 34.51553199920454,
+      "public_signature_edit": 36.04061899932276,
+      "link_only": 19.010340000022552
+    }
+  }
+}

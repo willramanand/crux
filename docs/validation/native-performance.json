@@ -1,0 +1,187 @@
+{
+  "schema_version": "0.1",
+  "checkpoint": "measured-performance-and-runtime-reuse",
+  "date": "2026-11-16",
+  "compiler_version": "0.2.10-prototype",
+  "language_version": "0.2-draft",
+  "syntax_addendum_version": "0.3-draft",
+  "configurations": [
+    {
+      "host": "windows-x64",
+      "compiler_build": "Debug",
+      "status": "passed",
+      "ctest_tests": 3,
+      "test_groups": 87,
+      "skipped_count": 2,
+      "llvm_version": "23.1.1",
+      "conformance_seconds": 236.44,
+      "compiler_sha256": "7f8309eac945310fefe0e0c56ff1bde67ef02fb83870dc9a3ea42103b2b896bd",
+      "test_log_sha256": "0af97c159a1c11efaf7dfe3f6344e1a0468bbe04d37b0f023856589a3dc0fcbc"
+    },
+    {
+      "host": "windows-x64",
+      "compiler_build": "Release",
+      "status": "passed",
+      "ctest_tests": 3,
+      "test_groups": 87,
+      "skipped_count": 2,
+      "llvm_version": "23.1.1",
+      "conformance_seconds": 162.97,
+      "compiler_sha256": "3ba2adcfbe184516ec72aed705e6d9a05155945e95829fbcbd0365b46f224104",
+      "test_log_sha256": "93b1dd090d18fd747c0dffa0d166a87074f1270d75d445d9482150ff9c032d9f"
+    },
+    {
+      "host": "linux-x64",
+      "compiler_build": "Debug",
+      "status": "passed",
+      "ctest_tests": 3,
+      "test_groups": 87,
+      "skipped_count": 1,
+      "llvm_version": "23.1.6",
+      "conformance_seconds": 461.14,
+      "compiler_sha256": "ea145fa4f5d3efbb54936c49d84ae0854a3d2f88ef7ee7eb460b94813518c53b",
+      "test_log_sha256": "87ce8a0b6912452a7becbd1bfd4456b3fa1db4f3dab740ee00e66f45090b3cad"
+    },
+    {
+      "host": "linux-x64",
+      "compiler_build": "Release",
+      "status": "passed",
+      "ctest_tests": 3,
+      "test_groups": 87,
+      "skipped_count": 1,
+      "llvm_version": "23.1.6",
+      "conformance_seconds": 214.2,
+      "compiler_sha256": "94dba6afbf20f7ddebea142df7c870bac0a3473a1e4a6a6abf6844f5ee4bf49b",
+      "test_log_sha256": "b306f599beafa5d10312a326e84a850735673bee76571466157e6b657899edb7"
+    }
+  ],
+  "language_optimization_modes": [
+    "O0",
+    "O2"
+  ],
+  "quality": {
+    "windows": {
+      "status": "passed",
+      "clang_format": "23.1.1",
+      "clang_tidy": "23.1.1"
+    },
+    "linux": {
+      "status": "passed",
+      "clang_format": "23.1.6",
+      "clang_tidy": "23.1.6"
+    }
+  },
+  "runtime_cache_coverage": [
+    "escaped_make_paths",
+    "transitive_header_content",
+    "object_content",
+    "context_changes",
+    "missing_and_malformed_dependencies",
+    "graph_edit_reuse",
+    "damaged_runtime_artifact",
+    "ambient_include_override_bypass_and_recovery"
+  ],
+  "not_run_or_unavailable": [
+    "sanitizers",
+    "macOS",
+    "ARM64",
+    "cross-compilation",
+    "C_ABI_performance",
+    "generics",
+    "arrays_text_collections",
+    "concurrency",
+    "representative_applications",
+    "instrumented_process_allocation_counts",
+    "Linux_native_filesystem_O2_control_pairing"
+  ],
+  "performance_records": [
+    {
+      "path": "benchmarks/performance/2026-11-16/linux-build-mounted-dev-before.json",
+      "sha256": "d50a2dd93915306ec63b3b48a7ae3d4bc29b0881550f0a39eae7a0cbf80cb3c2",
+      "bytes": 14330
+    },
+    {
+      "path": "benchmarks/performance/2026-11-16/linux-build-mounted-dev.json",
+      "sha256": "a672e6ead2d00c6263c7fc092dfcf2d93757a4c64c888349efa7dc8085cf6777",
+      "bytes": 16495
+    },
+    {
+      "path": "benchmarks/performance/2026-11-16/linux-build-mounted-release-before.json",
+      "sha256": "120bf1c15941038f3f08893e655be54a931119fca7c3da59278205d50e3784af",
+      "bytes": 14313
+    },
+    {
+      "path": "benchmarks/performance/2026-11-16/linux-build-mounted-release.json",
+      "sha256": "155e4f29c6733e83b970fda1a35053783e1d89feb8875badd4ceb56db081fb5c",
+      "bytes": 16512
+    },
+    {
+      "path": "benchmarks/performance/2026-11-16/linux-instrumentation-smoke.json",
+      "sha256": "699e741a8696859f47ef8439a14d4cff9682b99e25e7a488d70528947fc06cfb",
+      "bytes": 35025
+    },
+    {
+      "path": "benchmarks/performance/2026-11-16/linux-mounted-cache-only-diagnostic.json",
+      "sha256": "aed830b607df72bfe22f73030a19f15edee5e3ae62521d7574465f7b9f512adf",
+      "bytes": 67026
+    },
+    {
+      "path": "benchmarks/performance/2026-11-16/linux-native-cache-only-diagnostic.json",
+      "sha256": "05c85beee4331357ee440b8d2d7acba07cbecd30b1dd510f4eeef2226e509b00",
+      "bytes": 67387
+    },
+    {
+      "path": "benchmarks/performance/2026-11-16/linux-native-paired-builds.json",
+      "sha256": "613a498184471368da4123656273a3cbb5a9262f594a6426f0aac26d369871ca",
+      "bytes": 70377
+    },
+    {
+      "path": "benchmarks/performance/2026-11-16/linux-runtime.json",
+      "sha256": "92327a22a529aaa8b0e5e5745d4528074970124238069547a77fef14dba065bf",
+      "bytes": 71029
+    },
+    {
+      "path": "benchmarks/performance/2026-11-16/windows-build-dev-before.json",
+      "sha256": "5e112026360a0e845002c014f797835eb770af067f8dcdebfc2c23faa3e137f8",
+      "bytes": 14076
+    },
+    {
+      "path": "benchmarks/performance/2026-11-16/windows-build-dev.json",
+      "sha256": "b12243d64301ac1fdc1f0341c6da13c0feb02507301e26e935c4c1b357a46361",
+      "bytes": 17328
+    },
+    {
+      "path": "benchmarks/performance/2026-11-16/windows-build-release-before.json",
+      "sha256": "135408a571a27d3e64e6f3d3f480066fbb1ce6086369dfd96213e336bca89194",
+      "bytes": 14078
+    },
+    {
+      "path": "benchmarks/performance/2026-11-16/windows-build-release.json",
+      "sha256": "e0dec49e73b7ea241679597aeffe2937b454d4c53a61fd6ba939c9fd9b7731ba",
+      "bytes": 17329
+    },
+    {
+      "path": "benchmarks/performance/2026-11-16/windows-hash-repeat.json",
+      "sha256": "710918b61846bd53962ed13fc465cce2c1818e7f99934d693ff10fc1febd693b",
+      "bytes": 70660
+    },
+    {
+      "path": "benchmarks/performance/2026-11-16/windows-runtime.json",
+      "sha256": "9d05ec72b8bab6932817e490f7b13d2a1cd4664e06a7d794dda4ac1a20b2345f",
+      "bytes": 91567
+    }
+  ],
+  "seed_counts": {
+    "core": {
+      "passed": 22,
+      "unsupported": 4
+    },
+    "syntax_adjustments": {
+      "unsupported": 12,
+      "passed": 9
+    },
+    "c_interop": {
+      "unsupported": 35
+    }
+  }
+}

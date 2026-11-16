@@ -1,0 +1,1891 @@
+{
+  "schema_version": "0.1",
+  "compiler": {
+    "schema_version": "0.1",
+    "compiler_version": "0.2.10-prototype",
+    "language_version": "0.2-draft",
+    "stage": "M0/M1/M2 partial",
+    "llvm_version": "23.1.1",
+    "host": "windows-x64",
+    "commands": [
+      "check",
+      "build",
+      "run",
+      "capabilities"
+    ],
+    "features": [
+      "local_modules",
+      "import_aliases",
+      "module_privacy",
+      "scalar_functions",
+      "integer_types",
+      "floating_types",
+      "pointer_width_integers",
+      "inline_hints",
+      "bool",
+      "locals",
+      "scalar_constants",
+      "if",
+      "while",
+      "for",
+      "break_continue",
+      "checked_arithmetic",
+      "checked_numeric_casts",
+      "json_diagnostics",
+      "object_generation",
+      "native_linking",
+      "whole_source_cache",
+      "value_structs",
+      "contextual_initializers",
+      "field_privacy",
+      "copyable_aggregates",
+      "optional_values",
+      "optional_default",
+      "optional_if_let",
+      "optional_null_comparison",
+      "type_grouping",
+      "shared_references",
+      "exclusive_references",
+      "reference_loans",
+      "reference_moves",
+      "native_methods",
+      "receiver_borrows",
+      "non_escaping_reference_parameters",
+      "owning_allocations",
+      "resource_moves",
+      "automatic_cleanup",
+      "owned_fields",
+      "owned_optionals",
+      "resource_tracing",
+      "custom_destructors",
+      "deferred_calls",
+      "destructor_replacement_effects",
+      "tagged_enums",
+      "enum_payloads",
+      "exhaustive_enum_matching",
+      "typed_results",
+      "fails_sugar",
+      "try_propagation",
+      "result_obligations",
+      "partial_construction_cleanup",
+      "nested_results",
+      "optional_results"
+    ],
+    "supported_seed_cases": [
+      "scalar_arithmetic",
+      "constant_overflow",
+      "runtime_overflow",
+      "contextual_struct_literal",
+      "missing_field",
+      "null_requires_optional",
+      "optional_default",
+      "exclusive_borrow",
+      "conflicting_borrows",
+      "borrowed_return_forbidden",
+      "borrowed_field_forbidden",
+      "optional_reference_grouping",
+      "reference_to_optional_grouping",
+      "use_after_move",
+      "duplicate_ownership_argument",
+      "explicit_ownership_transfer",
+      "branch_dependent_move",
+      "deferred_call",
+      "defer_retains_borrow",
+      "fallible_propagation",
+      "unhandled_result",
+      "error_type_mismatch"
+    ],
+    "supported_c_interop_seed_cases": [],
+    "c_interop_checkpoints": {
+      "M3a": "unsupported",
+      "M3b": "unsupported",
+      "M3c": "unsupported"
+    },
+    "syntax_addendum_version": "0.3-draft",
+    "supported_syntax_seed_cases": [
+      "inline_hint_preserves_overflow_checks",
+      "ordinary_function_also_valid_without_inline",
+      "inline_hint_preserves_results",
+      "named_assignment_requires_move",
+      "named_argument_requires_move",
+      "named_return_requires_move",
+      "explicit_owner_transfer",
+      "fresh_temporary_needs_no_move",
+      "use_after_explicit_move_rejected"
+    ],
+    "unsupported": [
+      "cyclic_imports",
+      "interfaces",
+      "partial_moves",
+      "nested_reference_storage",
+      "loop_carried_reborrow_cycles",
+      "optional_match",
+      "result_aggregate_storage",
+      "borrowed_result_handling",
+      "borrowed_enum_matching",
+      "value_match_block_arms",
+      "enum_methods",
+      "strings_arrays",
+      "c_abi",
+      "generics",
+      "threads_async",
+      "packages",
+      "formatter",
+      "queries",
+      "cross_compilation"
+    ],
+    "targets": [
+      {
+        "name": "windows-x64",
+        "triple": "x86_64-pc-windows-msvc",
+        "code_generation": "host_only",
+        "native_execution": "available_requires_host_C_toolchain",
+        "standard_library": "none"
+      }
+    ],
+    "ownership_analysis": "intraprocedural_loans_resource_moves_and_cleanup",
+    "conservative_analysis_diagnostic": "E0902",
+    "parser_recovery": "statements_and_declarations",
+    "cache_scope": "whole_local_module_graph"
+  },
+  "started_utc": "2026-11-16T15:24:46.370843+00:00",
+  "compiler_sha256": "3ba2adcfbe184516ec72aed705e6d9a05155945e95829fbcbd0365b46f224104",
+  "host": "Windows-11-10.0.26300-SP0",
+  "processor": "Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",
+  "logical_cpus": 32,
+  "tools": {
+    "clang": "clang version 23.1.1 (https://github.com/llvm/llvm-project 6dfe1677ab8dffbc6ec13d53a1e0215d75147689)\nTarget: x86_64-pc-windows-msvc\nThread model: posix\nInstalledDir: C:\\Program Files\\LLVM\\bin\nBuild config: +alloc:rpmalloc\n",
+    "rust": "rustc 1.99.1 (58cf8f9c3 2026-10-13)\nbinary: rustc\ncommit-hash: 58cf8f9c35b355199727627d07ae34a4e2846d67\ncommit-date: 2026-10-13\nhost: x86_64-pc-windows-msvc\nrelease: 1.99.1\nLLVM version: 23.1.1\n",
+    "linker": "LLD 23.1.1 (https://github.com/llvm/llvm-project 6dfe1677ab8dffbc6ec13d53a1e0215d75147689)\n"
+  },
+  "cpu_isa": "generic x86-64/SSE2",
+  "optimization": "O2; LTO off; no fast-math/FMA contraction",
+  "toolchain_environment": {
+    "INCLUDE": "C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\VC\\Tools\\MSVC\\14.51.36231\\include;C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\VC\\Tools\\MSVC\\14.51.36231\\ATLMFC\\include;C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\VC\\Auxiliary\\VS\\include;C:\\Program Files (x86)\\Windows Kits\\10\\include\\10.0.26100.0\\ucrt;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\um;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\shared;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\winrt;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\cppwinrt;C:\\Program Files (x86)\\Windows Kits\\NETFXSDK\\4.8.1\\include\\um",
+    "LIB": "C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\VC\\Tools\\MSVC\\14.51.36231\\ATLMFC\\lib\\x64;C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\VC\\Tools\\MSVC\\14.51.36231\\lib\\x64;C:\\Program Files (x86)\\Windows Kits\\NETFXSDK\\4.8.1\\lib\\um\\x64;C:\\Program Files (x86)\\Windows Kits\\10\\lib\\10.0.26100.0\\ucrt\\x64;C:\\Program Files (x86)\\Windows Kits\\10\\\\lib\\10.0.26100.0\\\\um\\x64"
+  },
+  "method": "fixed inputs, full output oracle, object disassembly must retain kernel backedge; process-inclusive wall time; randomized paired order",
+  "memory_method": "5ms sampling of process peak working set (Windows) / VmHWM (Linux); sampled lower bound",
+  "explicit_workload_allocations": 0,
+  "allocator": "no explicit heap operations; compiler/CRT startup costs remain",
+  "samples": 7,
+  "warmup": 2,
+  "schedule_seed": 1729,
+  "unavailable": [],
+  "workloads": {
+    "hash": {
+      "iterations": 200000000,
+      "expected": 1701636030,
+      "variants": {
+        "cairn_checked": {
+          "commands": [
+            [
+              "C:\\repos\\cairn\\build-release\\cairn.exe",
+              "build",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\hash\\cairn_checked\\main.crn",
+              "-o",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\hash\\cairn_checked\\program.exe",
+              "--release",
+              "--format",
+              "json"
+            ]
+          ],
+          "build_stdout": [
+            "{\"schema_version\":\"1.0\",\"language_version\":\"0.2-draft\",\"compiler_version\":\"0.2.10-prototype\",\"command\":\"build\",\"status\":\"success\",\"target\":\"windows-x64\",\"checks\":{\"code_generation\":\"passed\",\"link\":\"passed\",\"ownership\":\"passed\",\"syntax\":\"passed\",\"types\":\"passed\"},\"diagnostics\":[]}\n"
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "static",
+          "binary": "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\hash\\cairn_checked\\program.exe",
+          "binary_bytes": 114688,
+          "object_bytes": 557,
+          "binary_sha256": "fcc11ef95c047d1123268c562c90cb1452b4c42b6fe8cba30ddfc69800a63011",
+          "source_sha256": "e78931ab52cbf2ae66aaa35a2e0397936cad3696f16a1c1b5eaee40323330d50",
+          "work_evidence": {
+            "kernel_backedges": [
+              "3d:      \tjne\t0x10"
+            ],
+            "kernel_assembly": [
+              "crn_runtime_bench.kernel>:\n       0:      \tmovl\t$0x12345678, %eax       # imm = 0x12345678\n       5:      \tmovl\t$0xbebc200, %ecx        # imm = 0xBEBC200\n       a:      \tnopw\t(%rax,%rax)\n      10:      \tmovl\t%eax, %edx\n      12:      \tshll\t$0xd, %edx\n      15:      \txorl\t%eax, %edx\n      17:      \tmovl\t%edx, %eax\n      19:      \tshrl\t$0x11, %eax\n      1c:      \txorl\t%edx, %eax\n      1e:      \tmovl\t%eax, %edx\n      20:      \tshll\t$0x5, %edx\n      23:      \txorl\t%eax, %edx\n      25:      \tmovl\t%edx, %eax\n      27:      \tshll\t$0xd, %eax\n      2a:      \txorl\t%edx, %eax\n      2c:      \tmovl\t%eax, %edx\n      2e:      \tshrl\t$0x11, %edx\n      31:      \txorl\t%eax, %edx\n      33:      \tmovl\t%edx, %eax\n      35:      \tshll\t$0x5, %eax\n      38:      \txorl\t%edx, %eax\n      3a:      \taddl\t$-0x2, %ecx\n      3d:      \tjne\t0x10 <crn_runtime_bench.kernel+0x10>\n      3f:      \tretq\n"
+            ],
+            "object_text_bytes": 90,
+            "assembly_sha256": "6f2452ebb6f854402da36631547273c46450cc2cc031e5214ddb6b3c887730da"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 251.5479,
+              "sampled_peak_rss_bytes": 4001792
+            },
+            {
+              "wall_ms": 251.6538,
+              "sampled_peak_rss_bytes": 3563520
+            },
+            {
+              "wall_ms": 260.1014,
+              "sampled_peak_rss_bytes": 3567616
+            },
+            {
+              "wall_ms": 258.6186,
+              "sampled_peak_rss_bytes": 4005888
+            },
+            {
+              "wall_ms": 262.8837,
+              "sampled_peak_rss_bytes": 4005888
+            },
+            {
+              "wall_ms": 250.7872,
+              "sampled_peak_rss_bytes": 4005888
+            },
+            {
+              "wall_ms": 258.3422,
+              "sampled_peak_rss_bytes": 4005888
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll"
+          ],
+          "summary": {
+            "median_ms": 258.3422,
+            "min_ms": 250.7872,
+            "max_ms": 262.8837,
+            "regression_review_threshold_ms": 262.8837,
+            "p95_nearest_rank_ms": 262.8837,
+            "mad_ms": 4.541499999999985,
+            "stdev_ms": 4.863108203950771,
+            "iterations_per_second": 774166976.9785967
+          }
+        },
+        "c_ordinary": {
+          "commands": [
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-c",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\hash\\c_ordinary\\main.c",
+              "-o",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\hash\\c_ordinary\\kernel.o"
+            ],
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\hash\\c_ordinary\\kernel.o",
+              "-o",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\hash\\c_ordinary\\program.exe",
+              "-fuse-ld=lld",
+              "-Wl,/OPT:REF"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "ordinary optimized baseline on valid inputs",
+          "crt": "static",
+          "binary": "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\hash\\c_ordinary\\program.exe",
+          "binary_bytes": 114688,
+          "object_bytes": 1114,
+          "binary_sha256": "14945cec2a99978bb4f47fcd5c3a0604da30fc170aa2989bdf1820aca7da98b2",
+          "source_sha256": "afb2aacc5a588c036330ee1eee26564772732c93cb01bca65f5874a26a4ad5a6",
+          "work_evidence": {
+            "kernel_backedges": [
+              "3d:      \tjne\t0x10"
+            ],
+            "kernel_assembly": [
+              "kernel>:\n       0:      \tmovl\t$0x12345678, %eax       # imm = 0x12345678\n       5:      \tmovl\t$0xbebc200, %ecx        # imm = 0xBEBC200\n       a:      \tnopw\t(%rax,%rax)\n      10:      \tmovl\t%eax, %edx\n      12:      \tshll\t$0xd, %edx\n      15:      \txorl\t%eax, %edx\n      17:      \tmovl\t%edx, %eax\n      19:      \tshrl\t$0x11, %eax\n      1c:      \txorl\t%edx, %eax\n      1e:      \tmovl\t%eax, %edx\n      20:      \tshll\t$0x5, %edx\n      23:      \txorl\t%eax, %edx\n      25:      \tmovl\t%edx, %eax\n      27:      \tshll\t$0xd, %eax\n      2a:      \txorl\t%edx, %eax\n      2c:      \tmovl\t%eax, %edx\n      2e:      \tshrl\t$0x11, %edx\n      31:      \txorl\t%eax, %edx\n      33:      \tmovl\t%edx, %eax\n      35:      \tshll\t$0x5, %eax\n      38:      \txorl\t%edx, %eax\n      3a:      \taddl\t$-0x2, %ecx\n      3d:      \tjne\t0x10 <kernel+0x10>\n      3f:      \tretq\n"
+            ],
+            "object_text_bytes": 90,
+            "assembly_sha256": "48306dbbb79f196ee68adf73c84e4616eca601995fc909b9c66cfdff7f208063"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 260.0745,
+              "sampled_peak_rss_bytes": 4005888
+            },
+            {
+              "wall_ms": 257.8233,
+              "sampled_peak_rss_bytes": 4005888
+            },
+            {
+              "wall_ms": 256.9861,
+              "sampled_peak_rss_bytes": 4009984
+            },
+            {
+              "wall_ms": 250.8929,
+              "sampled_peak_rss_bytes": 4005888
+            },
+            {
+              "wall_ms": 247.6504,
+              "sampled_peak_rss_bytes": 4009984
+            },
+            {
+              "wall_ms": 258.4289,
+              "sampled_peak_rss_bytes": 4009984
+            },
+            {
+              "wall_ms": 255.9339,
+              "sampled_peak_rss_bytes": 3563520
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll"
+          ],
+          "summary": {
+            "median_ms": 256.9861,
+            "min_ms": 247.6504,
+            "max_ms": 260.0745,
+            "regression_review_threshold_ms": 260.0745,
+            "p95_nearest_rank_ms": 260.0745,
+            "mad_ms": 1.442799999999977,
+            "stdev_ms": 4.473413444158834,
+            "iterations_per_second": 778252208.9716135
+          }
+        },
+        "c_checked": {
+          "commands": [
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-DCHECKED",
+              "-c",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\hash\\c_checked\\main.c",
+              "-o",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\hash\\c_checked\\kernel.o"
+            ],
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\hash\\c_checked\\kernel.o",
+              "-o",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\hash\\c_checked\\program.exe",
+              "-fuse-ld=lld",
+              "-Wl,/OPT:REF"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "static",
+          "binary": "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\hash\\c_checked\\program.exe",
+          "binary_bytes": 114688,
+          "object_bytes": 1114,
+          "binary_sha256": "14945cec2a99978bb4f47fcd5c3a0604da30fc170aa2989bdf1820aca7da98b2",
+          "source_sha256": "afb2aacc5a588c036330ee1eee26564772732c93cb01bca65f5874a26a4ad5a6",
+          "work_evidence": {
+            "kernel_backedges": [
+              "3d:      \tjne\t0x10"
+            ],
+            "kernel_assembly": [
+              "kernel>:\n       0:      \tmovl\t$0x12345678, %eax       # imm = 0x12345678\n       5:      \tmovl\t$0xbebc200, %ecx        # imm = 0xBEBC200\n       a:      \tnopw\t(%rax,%rax)\n      10:      \tmovl\t%eax, %edx\n      12:      \tshll\t$0xd, %edx\n      15:      \txorl\t%eax, %edx\n      17:      \tmovl\t%edx, %eax\n      19:      \tshrl\t$0x11, %eax\n      1c:      \txorl\t%edx, %eax\n      1e:      \tmovl\t%eax, %edx\n      20:      \tshll\t$0x5, %edx\n      23:      \txorl\t%eax, %edx\n      25:      \tmovl\t%edx, %eax\n      27:      \tshll\t$0xd, %eax\n      2a:      \txorl\t%edx, %eax\n      2c:      \tmovl\t%eax, %edx\n      2e:      \tshrl\t$0x11, %edx\n      31:      \txorl\t%eax, %edx\n      33:      \tmovl\t%edx, %eax\n      35:      \tshll\t$0x5, %eax\n      38:      \txorl\t%edx, %eax\n      3a:      \taddl\t$-0x2, %ecx\n      3d:      \tjne\t0x10 <kernel+0x10>\n      3f:      \tretq\n"
+            ],
+            "object_text_bytes": 90,
+            "assembly_sha256": "6a92f9add20a0c6b90955254e5bb206095604792b9187156ded24832e53fc260"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 260.0169,
+              "sampled_peak_rss_bytes": 3563520
+            },
+            {
+              "wall_ms": 245.2839,
+              "sampled_peak_rss_bytes": 4009984
+            },
+            {
+              "wall_ms": 255.995,
+              "sampled_peak_rss_bytes": 4009984
+            },
+            {
+              "wall_ms": 250.7271,
+              "sampled_peak_rss_bytes": 4009984
+            },
+            {
+              "wall_ms": 260.9574,
+              "sampled_peak_rss_bytes": 4005888
+            },
+            {
+              "wall_ms": 264.0907,
+              "sampled_peak_rss_bytes": 3563520
+            },
+            {
+              "wall_ms": 258.7349,
+              "sampled_peak_rss_bytes": 4009984
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll"
+          ],
+          "summary": {
+            "median_ms": 258.7349,
+            "min_ms": 245.2839,
+            "max_ms": 264.0907,
+            "regression_review_threshold_ms": 264.0907,
+            "p95_nearest_rank_ms": 264.0907,
+            "mad_ms": 2.7398999999999774,
+            "stdev_ms": 6.5092169992506355,
+            "iterations_per_second": 772991969.772922
+          }
+        },
+        "cpp_ordinary": {
+          "commands": [
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang++.exe",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-c",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\hash\\cpp_ordinary\\main.cpp",
+              "-o",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\hash\\cpp_ordinary\\kernel.o"
+            ],
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang++.exe",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\hash\\cpp_ordinary\\kernel.o",
+              "-o",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\hash\\cpp_ordinary\\program.exe",
+              "-fuse-ld=lld",
+              "-Wl,/OPT:REF"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "ordinary optimized baseline on valid inputs",
+          "crt": "static",
+          "binary": "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\hash\\cpp_ordinary\\program.exe",
+          "binary_bytes": 114688,
+          "object_bytes": 1130,
+          "binary_sha256": "e406dc88ed6c24d53c166b1f8837d3e68b3c8c97d36e6f45b0e5297dc5d4d4b9",
+          "source_sha256": "afb2aacc5a588c036330ee1eee26564772732c93cb01bca65f5874a26a4ad5a6",
+          "work_evidence": {
+            "kernel_backedges": [
+              "3d:      \tjne\t0x10"
+            ],
+            "kernel_assembly": [
+              "unsigned int __cdecl kernel(unsigned int)>:\n       0:      \tmovl\t$0x12345678, %eax       # imm = 0x12345678\n       5:      \tmovl\t$0xbebc200, %ecx        # imm = 0xBEBC200\n       a:      \tnopw\t(%rax,%rax)\n      10:      \tmovl\t%eax, %edx\n      12:      \tshll\t$0xd, %edx\n      15:      \txorl\t%eax, %edx\n      17:      \tmovl\t%edx, %eax\n      19:      \tshrl\t$0x11, %eax\n      1c:      \txorl\t%edx, %eax\n      1e:      \tmovl\t%eax, %edx\n      20:      \tshll\t$0x5, %edx\n      23:      \txorl\t%eax, %edx\n      25:      \tmovl\t%edx, %eax\n      27:      \tshll\t$0xd, %eax\n      2a:      \txorl\t%edx, %eax\n      2c:      \tmovl\t%eax, %edx\n      2e:      \tshrl\t$0x11, %edx\n      31:      \txorl\t%eax, %edx\n      33:      \tmovl\t%edx, %eax\n      35:      \tshll\t$0x5, %eax\n      38:      \txorl\t%edx, %eax\n      3a:      \taddl\t$-0x2, %ecx\n      3d:      \tjne\t0x10 <unsigned int __cdecl kernel(unsigned int)+0x10>\n      3f:      \tretq\n"
+            ],
+            "object_text_bytes": 90,
+            "assembly_sha256": "491163a22dcf7a1fdbab4a9aeddba2eb646ad79d104d8607ef7fc3ab64be62ab"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 266.0686,
+              "sampled_peak_rss_bytes": 4009984
+            },
+            {
+              "wall_ms": 247.3028,
+              "sampled_peak_rss_bytes": 4009984
+            },
+            {
+              "wall_ms": 260.1596,
+              "sampled_peak_rss_bytes": 4009984
+            },
+            {
+              "wall_ms": 256.3528,
+              "sampled_peak_rss_bytes": 4005888
+            },
+            {
+              "wall_ms": 245.8936,
+              "sampled_peak_rss_bytes": 4009984
+            },
+            {
+              "wall_ms": 266.4702,
+              "sampled_peak_rss_bytes": 3563520
+            },
+            {
+              "wall_ms": 249.4542,
+              "sampled_peak_rss_bytes": 4005888
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll"
+          ],
+          "summary": {
+            "median_ms": 256.3528,
+            "min_ms": 245.8936,
+            "max_ms": 266.4702,
+            "regression_review_threshold_ms": 266.4702,
+            "p95_nearest_rank_ms": 266.4702,
+            "mad_ms": 9.050000000000011,
+            "stdev_ms": 8.651049426899993,
+            "iterations_per_second": 780174821.5740184
+          }
+        },
+        "cpp_checked": {
+          "commands": [
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang++.exe",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-DCHECKED",
+              "-c",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\hash\\cpp_checked\\main.cpp",
+              "-o",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\hash\\cpp_checked\\kernel.o"
+            ],
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang++.exe",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\hash\\cpp_checked\\kernel.o",
+              "-o",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\hash\\cpp_checked\\program.exe",
+              "-fuse-ld=lld",
+              "-Wl,/OPT:REF"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "static",
+          "binary": "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\hash\\cpp_checked\\program.exe",
+          "binary_bytes": 114688,
+          "object_bytes": 1130,
+          "binary_sha256": "e406dc88ed6c24d53c166b1f8837d3e68b3c8c97d36e6f45b0e5297dc5d4d4b9",
+          "source_sha256": "afb2aacc5a588c036330ee1eee26564772732c93cb01bca65f5874a26a4ad5a6",
+          "work_evidence": {
+            "kernel_backedges": [
+              "3d:      \tjne\t0x10"
+            ],
+            "kernel_assembly": [
+              "unsigned int __cdecl kernel(unsigned int)>:\n       0:      \tmovl\t$0x12345678, %eax       # imm = 0x12345678\n       5:      \tmovl\t$0xbebc200, %ecx        # imm = 0xBEBC200\n       a:      \tnopw\t(%rax,%rax)\n      10:      \tmovl\t%eax, %edx\n      12:      \tshll\t$0xd, %edx\n      15:      \txorl\t%eax, %edx\n      17:      \tmovl\t%edx, %eax\n      19:      \tshrl\t$0x11, %eax\n      1c:      \txorl\t%edx, %eax\n      1e:      \tmovl\t%eax, %edx\n      20:      \tshll\t$0x5, %edx\n      23:      \txorl\t%eax, %edx\n      25:      \tmovl\t%edx, %eax\n      27:      \tshll\t$0xd, %eax\n      2a:      \txorl\t%edx, %eax\n      2c:      \tmovl\t%eax, %edx\n      2e:      \tshrl\t$0x11, %edx\n      31:      \txorl\t%eax, %edx\n      33:      \tmovl\t%edx, %eax\n      35:      \tshll\t$0x5, %eax\n      38:      \txorl\t%edx, %eax\n      3a:      \taddl\t$-0x2, %ecx\n      3d:      \tjne\t0x10 <unsigned int __cdecl kernel(unsigned int)+0x10>\n      3f:      \tretq\n"
+            ],
+            "object_text_bytes": 90,
+            "assembly_sha256": "8d8cfefba05b844b08a3e095dd414b51664364034b485b9ba75bfc4ee25c8f34"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 269.6278,
+              "sampled_peak_rss_bytes": 4001792
+            },
+            {
+              "wall_ms": 253.6513,
+              "sampled_peak_rss_bytes": 4005888
+            },
+            {
+              "wall_ms": 259.6033,
+              "sampled_peak_rss_bytes": 3559424
+            },
+            {
+              "wall_ms": 260.084,
+              "sampled_peak_rss_bytes": 4009984
+            },
+            {
+              "wall_ms": 253.1597,
+              "sampled_peak_rss_bytes": 4005888
+            },
+            {
+              "wall_ms": 245.1619,
+              "sampled_peak_rss_bytes": 4005888
+            },
+            {
+              "wall_ms": 257.8756,
+              "sampled_peak_rss_bytes": 4005888
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll"
+          ],
+          "summary": {
+            "median_ms": 257.8756,
+            "min_ms": 245.1619,
+            "max_ms": 269.6278,
+            "regression_review_threshold_ms": 269.6278,
+            "p95_nearest_rank_ms": 269.6278,
+            "mad_ms": 4.224300000000028,
+            "stdev_ms": 7.55661651484187,
+            "iterations_per_second": 775567754.3745898
+          }
+        },
+        "rust_ordinary": {
+          "commands": [
+            [
+              "C:\\Users\\willr\\.cargo\\bin\\rustc.EXE",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\hash\\rust_ordinary\\main.rs",
+              "--crate-name",
+              "runtime_bench",
+              "--edition",
+              "2024",
+              "--emit",
+              "obj=C:\\repos\\cairn\\build\\performance-final-windows-runtime\\hash\\rust_ordinary\\kernel.o,link=C:\\repos\\cairn\\build\\performance-final-windows-runtime\\hash\\rust_ordinary\\program.exe",
+              "-C",
+              "opt-level=2",
+              "-C",
+              "target-cpu=x86-64",
+              "-C",
+              "codegen-units=1",
+              "-C",
+              "lto=off",
+              "-C",
+              "panic=abort",
+              "-C",
+              "overflow-checks=off",
+              "-C",
+              "linker=C:\\Program Files\\LLVM\\bin\\lld-link.exe"
+            ]
+          ],
+          "build_stdout": [
+            ""
+          ],
+          "safety_semantics": "ordinary optimized baseline on valid inputs",
+          "crt": "platform/compiler default",
+          "binary": "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\hash\\rust_ordinary\\program.exe",
+          "binary_bytes": 122368,
+          "object_bytes": 3125,
+          "binary_sha256": "0effb7c06836521231f4b43f1a07ec13aefd98bf6417bb24fceadb0692bd5caa",
+          "source_sha256": "2500c12e48a683263d011305a687da9ef7ffedcb3ccd2ca2a1b826366a2082ae",
+          "work_evidence": {
+            "kernel_backedges": [
+              "3d:      \tjne\t0x10"
+            ],
+            "kernel_assembly": [
+              "runtime_bench::kernel>:\n       0:      \tmovl\t$0x12345678, %eax       # imm = 0x12345678\n       5:      \tmovl\t$0xbebc200, %ecx        # imm = 0xBEBC200\n       a:      \tnopw\t(%rax,%rax)\n      10:      \tmovl\t%eax, %edx\n      12:      \tshll\t$0xd, %edx\n      15:      \txorl\t%eax, %edx\n      17:      \tmovl\t%edx, %eax\n      19:      \tshrl\t$0x11, %eax\n      1c:      \txorl\t%edx, %eax\n      1e:      \tmovl\t%eax, %edx\n      20:      \tshll\t$0x5, %edx\n      23:      \txorl\t%eax, %edx\n      25:      \tmovl\t%edx, %eax\n      27:      \tshll\t$0xd, %eax\n      2a:      \txorl\t%edx, %eax\n      2c:      \tmovl\t%eax, %edx\n      2e:      \tshrl\t$0x11, %edx\n      31:      \txorl\t%eax, %edx\n      33:      \tmovl\t%edx, %eax\n      35:      \tshll\t$0x5, %eax\n      38:      \txorl\t%edx, %eax\n      3a:      \taddl\t$-0x2, %ecx\n      3d:      \tjne\t0x10 <runtime_bench::kernel+0x10>\n      3f:      \tretq\n\nDisassembly of section .text:\n"
+            ],
+            "object_text_bytes": 235,
+            "assembly_sha256": "a4c7ea717580f98d66b691b4cb4e8109806e29da46bb58c671cd7cf4ba0c00ab"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 262.0177,
+              "sampled_peak_rss_bytes": 3891200
+            },
+            {
+              "wall_ms": 249.0925,
+              "sampled_peak_rss_bytes": 3977216
+            },
+            {
+              "wall_ms": 263.266,
+              "sampled_peak_rss_bytes": 3973120
+            },
+            {
+              "wall_ms": 256.3712,
+              "sampled_peak_rss_bytes": 3973120
+            },
+            {
+              "wall_ms": 266.3306,
+              "sampled_peak_rss_bytes": 3973120
+            },
+            {
+              "wall_ms": 259.1211,
+              "sampled_peak_rss_bytes": 3977216
+            },
+            {
+              "wall_ms": 254.7252,
+              "sampled_peak_rss_bytes": 3973120
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll",
+            "api-ms-win-core-synch-l1-2-0.dll",
+            "ntdll.dll",
+            "VCRUNTIME140.dll",
+            "api-ms-win-crt-runtime-l1-1-0.dll",
+            "api-ms-win-crt-stdio-l1-1-0.dll",
+            "api-ms-win-crt-math-l1-1-0.dll",
+            "api-ms-win-crt-locale-l1-1-0.dll",
+            "api-ms-win-crt-heap-l1-1-0.dll",
+            "api-ms-win-crt-string-l1-1-0.dll"
+          ],
+          "summary": {
+            "median_ms": 259.1211,
+            "min_ms": 249.0925,
+            "max_ms": 266.3306,
+            "regression_review_threshold_ms": 266.3306,
+            "p95_nearest_rank_ms": 266.3306,
+            "mad_ms": 4.144900000000007,
+            "stdev_ms": 5.827881079121381,
+            "iterations_per_second": 771839884.9032363
+          }
+        },
+        "rust_checked": {
+          "commands": [
+            [
+              "C:\\Users\\willr\\.cargo\\bin\\rustc.EXE",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\hash\\rust_checked\\main.rs",
+              "--crate-name",
+              "runtime_bench",
+              "--edition",
+              "2024",
+              "--emit",
+              "obj=C:\\repos\\cairn\\build\\performance-final-windows-runtime\\hash\\rust_checked\\kernel.o,link=C:\\repos\\cairn\\build\\performance-final-windows-runtime\\hash\\rust_checked\\program.exe",
+              "-C",
+              "opt-level=2",
+              "-C",
+              "target-cpu=x86-64",
+              "-C",
+              "codegen-units=1",
+              "-C",
+              "lto=off",
+              "-C",
+              "panic=abort",
+              "-C",
+              "overflow-checks=on",
+              "--cfg",
+              "checked",
+              "-C",
+              "linker=C:\\Program Files\\LLVM\\bin\\lld-link.exe"
+            ]
+          ],
+          "build_stdout": [
+            ""
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "platform/compiler default",
+          "binary": "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\hash\\rust_checked\\program.exe",
+          "binary_bytes": 122368,
+          "object_bytes": 3125,
+          "binary_sha256": "af9fe3c4695068bd0d8b0f647acc67df6cedb767a05aba4bf6f47f00cb1bc622",
+          "source_sha256": "2500c12e48a683263d011305a687da9ef7ffedcb3ccd2ca2a1b826366a2082ae",
+          "work_evidence": {
+            "kernel_backedges": [
+              "3d:      \tjne\t0x10"
+            ],
+            "kernel_assembly": [
+              "runtime_bench::kernel>:\n       0:      \tmovl\t$0x12345678, %eax       # imm = 0x12345678\n       5:      \tmovl\t$0xbebc200, %ecx        # imm = 0xBEBC200\n       a:      \tnopw\t(%rax,%rax)\n      10:      \tmovl\t%eax, %edx\n      12:      \tshll\t$0xd, %edx\n      15:      \txorl\t%eax, %edx\n      17:      \tmovl\t%edx, %eax\n      19:      \tshrl\t$0x11, %eax\n      1c:      \txorl\t%edx, %eax\n      1e:      \tmovl\t%eax, %edx\n      20:      \tshll\t$0x5, %edx\n      23:      \txorl\t%eax, %edx\n      25:      \tmovl\t%edx, %eax\n      27:      \tshll\t$0xd, %eax\n      2a:      \txorl\t%edx, %eax\n      2c:      \tmovl\t%eax, %edx\n      2e:      \tshrl\t$0x11, %edx\n      31:      \txorl\t%eax, %edx\n      33:      \tmovl\t%edx, %eax\n      35:      \tshll\t$0x5, %eax\n      38:      \txorl\t%edx, %eax\n      3a:      \taddl\t$-0x2, %ecx\n      3d:      \tjne\t0x10 <runtime_bench::kernel+0x10>\n      3f:      \tretq\n\nDisassembly of section .text:\n"
+            ],
+            "object_text_bytes": 235,
+            "assembly_sha256": "7e460434c45392649fb1906ecbbaaf7914d6012f475177110005d242edb18f4b"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 243.2876,
+              "sampled_peak_rss_bytes": 3973120
+            },
+            {
+              "wall_ms": 246.4398,
+              "sampled_peak_rss_bytes": 3973120
+            },
+            {
+              "wall_ms": 245.4936,
+              "sampled_peak_rss_bytes": 3973120
+            },
+            {
+              "wall_ms": 257.6858,
+              "sampled_peak_rss_bytes": 3891200
+            },
+            {
+              "wall_ms": 245.7775,
+              "sampled_peak_rss_bytes": 3977216
+            },
+            {
+              "wall_ms": 250.4483,
+              "sampled_peak_rss_bytes": 3973120
+            },
+            {
+              "wall_ms": 248.1558,
+              "sampled_peak_rss_bytes": 3969024
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll",
+            "api-ms-win-core-synch-l1-2-0.dll",
+            "ntdll.dll",
+            "VCRUNTIME140.dll",
+            "api-ms-win-crt-runtime-l1-1-0.dll",
+            "api-ms-win-crt-stdio-l1-1-0.dll",
+            "api-ms-win-crt-math-l1-1-0.dll",
+            "api-ms-win-crt-locale-l1-1-0.dll",
+            "api-ms-win-crt-heap-l1-1-0.dll",
+            "api-ms-win-crt-string-l1-1-0.dll"
+          ],
+          "summary": {
+            "median_ms": 246.4398,
+            "min_ms": 243.2876,
+            "max_ms": 257.6858,
+            "regression_review_threshold_ms": 257.6858,
+            "p95_nearest_rank_ms": 257.6858,
+            "mad_ms": 1.7160000000000082,
+            "stdev_ms": 4.751464931245633,
+            "iterations_per_second": 811557224.1172084
+          }
+        },
+        "rust_ordinary_static_crt": {
+          "commands": [
+            [
+              "C:\\Users\\willr\\.cargo\\bin\\rustc.EXE",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\hash\\rust_ordinary_static_crt\\main.rs",
+              "--crate-name",
+              "runtime_bench",
+              "--edition",
+              "2024",
+              "--emit",
+              "obj=C:\\repos\\cairn\\build\\performance-final-windows-runtime\\hash\\rust_ordinary_static_crt\\kernel.o,link=C:\\repos\\cairn\\build\\performance-final-windows-runtime\\hash\\rust_ordinary_static_crt\\program.exe",
+              "-C",
+              "opt-level=2",
+              "-C",
+              "target-cpu=x86-64",
+              "-C",
+              "codegen-units=1",
+              "-C",
+              "lto=off",
+              "-C",
+              "panic=abort",
+              "-C",
+              "overflow-checks=off",
+              "-C",
+              "target-feature=+crt-static",
+              "-C",
+              "linker=C:\\Program Files\\LLVM\\bin\\lld-link.exe"
+            ]
+          ],
+          "build_stdout": [
+            ""
+          ],
+          "safety_semantics": "ordinary optimized baseline on valid inputs",
+          "crt": "static",
+          "binary": "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\hash\\rust_ordinary_static_crt\\program.exe",
+          "binary_bytes": 226816,
+          "object_bytes": 3125,
+          "binary_sha256": "30b35c746a20d06ab5de2cc217326ddc5ff41ef46d4948d63348516b5f1ce41a",
+          "source_sha256": "2500c12e48a683263d011305a687da9ef7ffedcb3ccd2ca2a1b826366a2082ae",
+          "work_evidence": {
+            "kernel_backedges": [
+              "3d:      \tjne\t0x10"
+            ],
+            "kernel_assembly": [
+              "runtime_bench::kernel>:\n       0:      \tmovl\t$0x12345678, %eax       # imm = 0x12345678\n       5:      \tmovl\t$0xbebc200, %ecx        # imm = 0xBEBC200\n       a:      \tnopw\t(%rax,%rax)\n      10:      \tmovl\t%eax, %edx\n      12:      \tshll\t$0xd, %edx\n      15:      \txorl\t%eax, %edx\n      17:      \tmovl\t%edx, %eax\n      19:      \tshrl\t$0x11, %eax\n      1c:      \txorl\t%edx, %eax\n      1e:      \tmovl\t%eax, %edx\n      20:      \tshll\t$0x5, %edx\n      23:      \txorl\t%eax, %edx\n      25:      \tmovl\t%edx, %eax\n      27:      \tshll\t$0xd, %eax\n      2a:      \txorl\t%edx, %eax\n      2c:      \tmovl\t%eax, %edx\n      2e:      \tshrl\t$0x11, %edx\n      31:      \txorl\t%eax, %edx\n      33:      \tmovl\t%edx, %eax\n      35:      \tshll\t$0x5, %eax\n      38:      \txorl\t%edx, %eax\n      3a:      \taddl\t$-0x2, %ecx\n      3d:      \tjne\t0x10 <runtime_bench::kernel+0x10>\n      3f:      \tretq\n\nDisassembly of section .text:\n"
+            ],
+            "object_text_bytes": 235,
+            "assembly_sha256": "ad1aecb0c739baa1c4a9737c1098fd4d252f2d412201d27b3201ed63b048e2cc"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 248.3556,
+              "sampled_peak_rss_bytes": 3604480
+            },
+            {
+              "wall_ms": 257.4732,
+              "sampled_peak_rss_bytes": 3604480
+            },
+            {
+              "wall_ms": 262.1364,
+              "sampled_peak_rss_bytes": 3604480
+            },
+            {
+              "wall_ms": 251.7642,
+              "sampled_peak_rss_bytes": 3608576
+            },
+            {
+              "wall_ms": 247.7427,
+              "sampled_peak_rss_bytes": 3604480
+            },
+            {
+              "wall_ms": 251.8932,
+              "sampled_peak_rss_bytes": 3608576
+            },
+            {
+              "wall_ms": 281.1882,
+              "sampled_peak_rss_bytes": 3608576
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll",
+            "api-ms-win-core-synch-l1-2-0.dll",
+            "ntdll.dll"
+          ],
+          "summary": {
+            "median_ms": 251.8932,
+            "min_ms": 247.7427,
+            "max_ms": 281.1882,
+            "regression_review_threshold_ms": 281.1882,
+            "p95_nearest_rank_ms": 281.1882,
+            "mad_ms": 4.150499999999994,
+            "stdev_ms": 11.72779489740992,
+            "iterations_per_second": 793987293.0273623
+          }
+        },
+        "rust_checked_static_crt": {
+          "commands": [
+            [
+              "C:\\Users\\willr\\.cargo\\bin\\rustc.EXE",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\hash\\rust_checked_static_crt\\main.rs",
+              "--crate-name",
+              "runtime_bench",
+              "--edition",
+              "2024",
+              "--emit",
+              "obj=C:\\repos\\cairn\\build\\performance-final-windows-runtime\\hash\\rust_checked_static_crt\\kernel.o,link=C:\\repos\\cairn\\build\\performance-final-windows-runtime\\hash\\rust_checked_static_crt\\program.exe",
+              "-C",
+              "opt-level=2",
+              "-C",
+              "target-cpu=x86-64",
+              "-C",
+              "codegen-units=1",
+              "-C",
+              "lto=off",
+              "-C",
+              "panic=abort",
+              "-C",
+              "overflow-checks=on",
+              "--cfg",
+              "checked",
+              "-C",
+              "target-feature=+crt-static",
+              "-C",
+              "linker=C:\\Program Files\\LLVM\\bin\\lld-link.exe"
+            ]
+          ],
+          "build_stdout": [
+            ""
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "static",
+          "binary": "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\hash\\rust_checked_static_crt\\program.exe",
+          "binary_bytes": 226816,
+          "object_bytes": 3125,
+          "binary_sha256": "f04c09f929b3e287e3f6501fb7d83b2ff8365f5a2712de298377442333aacb52",
+          "source_sha256": "2500c12e48a683263d011305a687da9ef7ffedcb3ccd2ca2a1b826366a2082ae",
+          "work_evidence": {
+            "kernel_backedges": [
+              "3d:      \tjne\t0x10"
+            ],
+            "kernel_assembly": [
+              "runtime_bench::kernel>:\n       0:      \tmovl\t$0x12345678, %eax       # imm = 0x12345678\n       5:      \tmovl\t$0xbebc200, %ecx        # imm = 0xBEBC200\n       a:      \tnopw\t(%rax,%rax)\n      10:      \tmovl\t%eax, %edx\n      12:      \tshll\t$0xd, %edx\n      15:      \txorl\t%eax, %edx\n      17:      \tmovl\t%edx, %eax\n      19:      \tshrl\t$0x11, %eax\n      1c:      \txorl\t%edx, %eax\n      1e:      \tmovl\t%eax, %edx\n      20:      \tshll\t$0x5, %edx\n      23:      \txorl\t%eax, %edx\n      25:      \tmovl\t%edx, %eax\n      27:      \tshll\t$0xd, %eax\n      2a:      \txorl\t%edx, %eax\n      2c:      \tmovl\t%eax, %edx\n      2e:      \tshrl\t$0x11, %edx\n      31:      \txorl\t%eax, %edx\n      33:      \tmovl\t%edx, %eax\n      35:      \tshll\t$0x5, %eax\n      38:      \txorl\t%edx, %eax\n      3a:      \taddl\t$-0x2, %ecx\n      3d:      \tjne\t0x10 <runtime_bench::kernel+0x10>\n      3f:      \tretq\n\nDisassembly of section .text:\n"
+            ],
+            "object_text_bytes": 235,
+            "assembly_sha256": "872dfcb11ea75c3b5b9392d9ba123668885cae954fa902f7a3a492ba260dfa0f"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 257.7647,
+              "sampled_peak_rss_bytes": 3608576
+            },
+            {
+              "wall_ms": 250.085,
+              "sampled_peak_rss_bytes": 3604480
+            },
+            {
+              "wall_ms": 257.0432,
+              "sampled_peak_rss_bytes": 3674112
+            },
+            {
+              "wall_ms": 242.163,
+              "sampled_peak_rss_bytes": 3674112
+            },
+            {
+              "wall_ms": 260.141,
+              "sampled_peak_rss_bytes": 3608576
+            },
+            {
+              "wall_ms": 267.1375,
+              "sampled_peak_rss_bytes": 3674112
+            },
+            {
+              "wall_ms": 253.3895,
+              "sampled_peak_rss_bytes": 3608576
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll",
+            "api-ms-win-core-synch-l1-2-0.dll",
+            "ntdll.dll"
+          ],
+          "summary": {
+            "median_ms": 257.0432,
+            "min_ms": 242.163,
+            "max_ms": 267.1375,
+            "regression_review_threshold_ms": 267.1375,
+            "p95_nearest_rank_ms": 267.1375,
+            "mad_ms": 3.653700000000015,
+            "stdev_ms": 7.91671834910448,
+            "iterations_per_second": 778079326.7435201
+          }
+        }
+      },
+      "cairn_over_baseline_median_ratios": {
+        "c_ordinary": 1.005276939102932,
+        "c_checked": 0.998482230267351,
+        "cpp_ordinary": 1.0077603989501966,
+        "cpp_checked": 1.0018093995709558,
+        "rust_ordinary": 0.9969940695682442,
+        "rust_checked": 1.0482973935216633,
+        "rust_ordinary_static_crt": 1.0256021202636671,
+        "rust_checked_static_crt": 1.005053625227199
+      }
+    },
+    "particle": {
+      "iterations": 150000000,
+      "expected": -4904748.780934587,
+      "variants": {
+        "cairn_checked": {
+          "commands": [
+            [
+              "C:\\repos\\cairn\\build-release\\cairn.exe",
+              "build",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\particle\\cairn_checked\\main.crn",
+              "-o",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\particle\\cairn_checked\\program.exe",
+              "--release",
+              "--format",
+              "json"
+            ]
+          ],
+          "build_stdout": [
+            "{\"schema_version\":\"1.0\",\"language_version\":\"0.2-draft\",\"compiler_version\":\"0.2.10-prototype\",\"command\":\"build\",\"status\":\"success\",\"target\":\"windows-x64\",\"checks\":{\"code_generation\":\"passed\",\"link\":\"passed\",\"ownership\":\"passed\",\"syntax\":\"passed\",\"types\":\"passed\"},\"diagnostics\":[]}\n"
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "static",
+          "binary": "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\particle\\cairn_checked\\program.exe",
+          "binary_bytes": 114688,
+          "object_bytes": 1448,
+          "binary_sha256": "892a74c454f69cd9c5743e98e6faaf1ee13e64a4cb8d0a134d826051d5e1afa3",
+          "source_sha256": "67238f6832a5c656f25c4ab61ca86dc475770f257c78e8f61c4a0d0a4497af47",
+          "work_evidence": {
+            "kernel_backedges": [
+              "7b:      \tjne\t0x30"
+            ],
+            "kernel_assembly": [
+              "crn_runtime_bench.kernel>:\n       0:      \tmovapd\t(%rip), %xmm0           # 0x8 <crn_runtime_bench.kernel+0x8>\n       8:      \tmovapd\t(%rip), %xmm1           # 0x10 <crn_runtime_bench.kernel+0x10>\n      10:      \tmovl\t$0x8f0d180, %eax        # imm = 0x8F0D180\n      15:      \tmovapd\t(%rip), %xmm2           # 0x1d <crn_runtime_bench.kernel+0x1d>\n      1d:      \tmovapd\t(%rip), %xmm3           # 0x25 <crn_runtime_bench.kernel+0x25>\n      25:      \tnopw\t%cs:(%rax,%rax)\n      30:      \taddpd\t%xmm2, %xmm0\n      34:      \tmulpd\t%xmm3, %xmm0\n      38:      \taddpd\t%xmm0, %xmm1\n      3c:      \taddpd\t%xmm2, %xmm0\n      40:      \tmulpd\t%xmm3, %xmm0\n      44:      \taddpd\t%xmm0, %xmm1\n      48:      \taddpd\t%xmm2, %xmm0\n      4c:      \tmulpd\t%xmm3, %xmm0\n      50:      \taddpd\t%xmm0, %xmm1\n      54:      \taddpd\t%xmm2, %xmm0\n      58:      \tmulpd\t%xmm3, %xmm0\n      5c:      \taddpd\t%xmm0, %xmm1\n      60:      \taddpd\t%xmm2, %xmm0\n      64:      \tmulpd\t%xmm3, %xmm0\n      68:      \taddpd\t%xmm0, %xmm1\n      6c:      \taddpd\t%xmm2, %xmm0\n      70:      \tmulpd\t%xmm3, %xmm0\n      74:      \taddpd\t%xmm0, %xmm1\n      78:      \taddl\t$-0x6, %eax\n      7b:      \tjne\t0x30 <crn_runtime_bench.kernel+0x30>\n      7d:      \tmovapd\t%xmm1, %xmm2\n      81:      \tunpckhpd\t%xmm1, %xmm2            # xmm2 = xmm2[1],xmm1[1]\n      85:      \taddsd\t%xmm1, %xmm2\n      89:      \taddsd\t%xmm0, %xmm2\n      8d:      \tunpckhpd\t%xmm0, %xmm0            # xmm0 = xmm0[1,1]\n      91:      \taddsd\t%xmm2, %xmm0\n      95:      \tretq\n      96:      \tnopw\t%cs:(%rax,%rax)\n"
+            ],
+            "object_text_bytes": 191,
+            "assembly_sha256": "0b0091c2144e99a2c23d7253b8b6dfafe45a1aa2bbfd7024f9512ff2999c6c6c"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 220.0303,
+              "sampled_peak_rss_bytes": 3559424
+            },
+            {
+              "wall_ms": 236.9191,
+              "sampled_peak_rss_bytes": 3563520
+            },
+            {
+              "wall_ms": 228.5241,
+              "sampled_peak_rss_bytes": 3559424
+            },
+            {
+              "wall_ms": 221.9847,
+              "sampled_peak_rss_bytes": 3563520
+            },
+            {
+              "wall_ms": 227.7348,
+              "sampled_peak_rss_bytes": 3563520
+            },
+            {
+              "wall_ms": 223.0656,
+              "sampled_peak_rss_bytes": 3563520
+            },
+            {
+              "wall_ms": 238.0827,
+              "sampled_peak_rss_bytes": 3559424
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll"
+          ],
+          "summary": {
+            "median_ms": 227.7348,
+            "min_ms": 220.0303,
+            "max_ms": 238.0827,
+            "regression_review_threshold_ms": 238.0827,
+            "p95_nearest_rank_ms": 238.0827,
+            "mad_ms": 5.750100000000003,
+            "stdev_ms": 7.1366169702124065,
+            "iterations_per_second": 658660863.4253526
+          }
+        },
+        "c_ordinary": {
+          "commands": [
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-c",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\particle\\c_ordinary\\main.c",
+              "-o",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\particle\\c_ordinary\\kernel.o"
+            ],
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\particle\\c_ordinary\\kernel.o",
+              "-o",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\particle\\c_ordinary\\program.exe",
+              "-fuse-ld=lld",
+              "-Wl,/OPT:REF"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "ordinary optimized baseline on valid inputs",
+          "crt": "static",
+          "binary": "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\particle\\c_ordinary\\program.exe",
+          "binary_bytes": 114688,
+          "object_bytes": 1995,
+          "binary_sha256": "0031c406a7a2d91a6174134122af107de1c614afce2209687e2a40cdaad55b0f",
+          "source_sha256": "fa6c58140e4ed795516d1dc694eb6c531d7d792cb7eb7b84651d12f286e7f017",
+          "work_evidence": {
+            "kernel_backedges": [
+              "7b:      \tjne\t0x30"
+            ],
+            "kernel_assembly": [
+              "kernel>:\n       0:      \tmovapd\t(%rip), %xmm0           # 0x8 <kernel+0x8>\n       8:      \tmovapd\t(%rip), %xmm1           # 0x10 <kernel+0x10>\n      10:      \tmovl\t$0x8f0d180, %eax        # imm = 0x8F0D180\n      15:      \tmovapd\t(%rip), %xmm2           # 0x1d <kernel+0x1d>\n      1d:      \tmovapd\t(%rip), %xmm3           # 0x25 <kernel+0x25>\n      25:      \tnopw\t%cs:(%rax,%rax)\n      30:      \taddpd\t%xmm2, %xmm0\n      34:      \tmulpd\t%xmm3, %xmm0\n      38:      \taddpd\t%xmm0, %xmm1\n      3c:      \taddpd\t%xmm2, %xmm0\n      40:      \tmulpd\t%xmm3, %xmm0\n      44:      \taddpd\t%xmm0, %xmm1\n      48:      \taddpd\t%xmm2, %xmm0\n      4c:      \tmulpd\t%xmm3, %xmm0\n      50:      \taddpd\t%xmm0, %xmm1\n      54:      \taddpd\t%xmm2, %xmm0\n      58:      \tmulpd\t%xmm3, %xmm0\n      5c:      \taddpd\t%xmm0, %xmm1\n      60:      \taddpd\t%xmm2, %xmm0\n      64:      \tmulpd\t%xmm3, %xmm0\n      68:      \taddpd\t%xmm0, %xmm1\n      6c:      \taddpd\t%xmm2, %xmm0\n      70:      \tmulpd\t%xmm3, %xmm0\n      74:      \taddpd\t%xmm0, %xmm1\n      78:      \taddl\t$-0x6, %eax\n      7b:      \tjne\t0x30 <kernel+0x30>\n      7d:      \tmovapd\t%xmm1, %xmm2\n      81:      \tunpckhpd\t%xmm1, %xmm2            # xmm2 = xmm2[1],xmm1[1]\n      85:      \taddsd\t%xmm1, %xmm2\n      89:      \taddsd\t%xmm0, %xmm2\n      8d:      \tunpckhpd\t%xmm0, %xmm0            # xmm0 = xmm0[1,1]\n      91:      \taddsd\t%xmm2, %xmm0\n      95:      \tretq\n"
+            ],
+            "object_text_bytes": 181,
+            "assembly_sha256": "a4a507bc384af714023c4fcf2af96d1fbea6313d54f27138b076d9f4d471d3f8"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 235.4224,
+              "sampled_peak_rss_bytes": 3559424
+            },
+            {
+              "wall_ms": 222.8538,
+              "sampled_peak_rss_bytes": 3559424
+            },
+            {
+              "wall_ms": 236.374,
+              "sampled_peak_rss_bytes": 3563520
+            },
+            {
+              "wall_ms": 222.7612,
+              "sampled_peak_rss_bytes": 3788800
+            },
+            {
+              "wall_ms": 223.9431,
+              "sampled_peak_rss_bytes": 3563520
+            },
+            {
+              "wall_ms": 224.6372,
+              "sampled_peak_rss_bytes": 3670016
+            },
+            {
+              "wall_ms": 225.0147,
+              "sampled_peak_rss_bytes": 3559424
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll"
+          ],
+          "summary": {
+            "median_ms": 224.6372,
+            "min_ms": 222.7612,
+            "max_ms": 236.374,
+            "regression_review_threshold_ms": 236.374,
+            "p95_nearest_rank_ms": 236.374,
+            "mad_ms": 1.7834000000000003,
+            "stdev_ms": 5.94784111554052,
+            "iterations_per_second": 667743365.7470802
+          }
+        },
+        "c_checked": {
+          "commands": [
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-DCHECKED",
+              "-c",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\particle\\c_checked\\main.c",
+              "-o",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\particle\\c_checked\\kernel.o"
+            ],
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\particle\\c_checked\\kernel.o",
+              "-o",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\particle\\c_checked\\program.exe",
+              "-fuse-ld=lld",
+              "-Wl,/OPT:REF"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "static",
+          "binary": "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\particle\\c_checked\\program.exe",
+          "binary_bytes": 114688,
+          "object_bytes": 1995,
+          "binary_sha256": "0031c406a7a2d91a6174134122af107de1c614afce2209687e2a40cdaad55b0f",
+          "source_sha256": "fa6c58140e4ed795516d1dc694eb6c531d7d792cb7eb7b84651d12f286e7f017",
+          "work_evidence": {
+            "kernel_backedges": [
+              "7b:      \tjne\t0x30"
+            ],
+            "kernel_assembly": [
+              "kernel>:\n       0:      \tmovapd\t(%rip), %xmm0           # 0x8 <kernel+0x8>\n       8:      \tmovapd\t(%rip), %xmm1           # 0x10 <kernel+0x10>\n      10:      \tmovl\t$0x8f0d180, %eax        # imm = 0x8F0D180\n      15:      \tmovapd\t(%rip), %xmm2           # 0x1d <kernel+0x1d>\n      1d:      \tmovapd\t(%rip), %xmm3           # 0x25 <kernel+0x25>\n      25:      \tnopw\t%cs:(%rax,%rax)\n      30:      \taddpd\t%xmm2, %xmm0\n      34:      \tmulpd\t%xmm3, %xmm0\n      38:      \taddpd\t%xmm0, %xmm1\n      3c:      \taddpd\t%xmm2, %xmm0\n      40:      \tmulpd\t%xmm3, %xmm0\n      44:      \taddpd\t%xmm0, %xmm1\n      48:      \taddpd\t%xmm2, %xmm0\n      4c:      \tmulpd\t%xmm3, %xmm0\n      50:      \taddpd\t%xmm0, %xmm1\n      54:      \taddpd\t%xmm2, %xmm0\n      58:      \tmulpd\t%xmm3, %xmm0\n      5c:      \taddpd\t%xmm0, %xmm1\n      60:      \taddpd\t%xmm2, %xmm0\n      64:      \tmulpd\t%xmm3, %xmm0\n      68:      \taddpd\t%xmm0, %xmm1\n      6c:      \taddpd\t%xmm2, %xmm0\n      70:      \tmulpd\t%xmm3, %xmm0\n      74:      \taddpd\t%xmm0, %xmm1\n      78:      \taddl\t$-0x6, %eax\n      7b:      \tjne\t0x30 <kernel+0x30>\n      7d:      \tmovapd\t%xmm1, %xmm2\n      81:      \tunpckhpd\t%xmm1, %xmm2            # xmm2 = xmm2[1],xmm1[1]\n      85:      \taddsd\t%xmm1, %xmm2\n      89:      \taddsd\t%xmm0, %xmm2\n      8d:      \tunpckhpd\t%xmm0, %xmm0            # xmm0 = xmm0[1,1]\n      91:      \taddsd\t%xmm2, %xmm0\n      95:      \tretq\n"
+            ],
+            "object_text_bytes": 181,
+            "assembly_sha256": "45ffe56f8f455ae3b4117dda236024b8c4b8fda4516eee6cc51a32de38579889"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 222.2406,
+              "sampled_peak_rss_bytes": 3563520
+            },
+            {
+              "wall_ms": 229.6627,
+              "sampled_peak_rss_bytes": 3563520
+            },
+            {
+              "wall_ms": 225.8752,
+              "sampled_peak_rss_bytes": 3559424
+            },
+            {
+              "wall_ms": 224.1283,
+              "sampled_peak_rss_bytes": 3559424
+            },
+            {
+              "wall_ms": 234.7623,
+              "sampled_peak_rss_bytes": 3563520
+            },
+            {
+              "wall_ms": 221.8182,
+              "sampled_peak_rss_bytes": 3559424
+            },
+            {
+              "wall_ms": 226.3867,
+              "sampled_peak_rss_bytes": 3563520
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll"
+          ],
+          "summary": {
+            "median_ms": 225.8752,
+            "min_ms": 221.8182,
+            "max_ms": 234.7623,
+            "regression_review_threshold_ms": 234.7623,
+            "p95_nearest_rank_ms": 234.7623,
+            "mad_ms": 3.634600000000006,
+            "stdev_ms": 4.551596839101013,
+            "iterations_per_second": 664083529.3117615
+          }
+        },
+        "cpp_ordinary": {
+          "commands": [
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang++.exe",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-c",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\particle\\cpp_ordinary\\main.cpp",
+              "-o",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\particle\\cpp_ordinary\\kernel.o"
+            ],
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang++.exe",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\particle\\cpp_ordinary\\kernel.o",
+              "-o",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\particle\\cpp_ordinary\\program.exe",
+              "-fuse-ld=lld",
+              "-Wl,/OPT:REF"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "ordinary optimized baseline on valid inputs",
+          "crt": "static",
+          "binary": "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\particle\\cpp_ordinary\\program.exe",
+          "binary_bytes": 114688,
+          "object_bytes": 2011,
+          "binary_sha256": "1f23b5a34e1f131ac37f75c87df297fdf557d805436e340abdf3f02ed6c5f7d1",
+          "source_sha256": "fa6c58140e4ed795516d1dc694eb6c531d7d792cb7eb7b84651d12f286e7f017",
+          "work_evidence": {
+            "kernel_backedges": [
+              "7b:      \tjne\t0x30"
+            ],
+            "kernel_assembly": [
+              "double __cdecl kernel(unsigned int)>:\n       0:      \tmovapd\t(%rip), %xmm0           # 0x8 <double __cdecl kernel(unsigned int)+0x8>\n       8:      \tmovapd\t(%rip), %xmm1           # 0x10 <double __cdecl kernel(unsigned int)+0x10>\n      10:      \tmovl\t$0x8f0d180, %eax        # imm = 0x8F0D180\n      15:      \tmovapd\t(%rip), %xmm2           # 0x1d <double __cdecl kernel(unsigned int)+0x1d>\n      1d:      \tmovapd\t(%rip), %xmm3           # 0x25 <double __cdecl kernel(unsigned int)+0x25>\n      25:      \tnopw\t%cs:(%rax,%rax)\n      30:      \taddpd\t%xmm2, %xmm0\n      34:      \tmulpd\t%xmm3, %xmm0\n      38:      \taddpd\t%xmm0, %xmm1\n      3c:      \taddpd\t%xmm2, %xmm0\n      40:      \tmulpd\t%xmm3, %xmm0\n      44:      \taddpd\t%xmm0, %xmm1\n      48:      \taddpd\t%xmm2, %xmm0\n      4c:      \tmulpd\t%xmm3, %xmm0\n      50:      \taddpd\t%xmm0, %xmm1\n      54:      \taddpd\t%xmm2, %xmm0\n      58:      \tmulpd\t%xmm3, %xmm0\n      5c:      \taddpd\t%xmm0, %xmm1\n      60:      \taddpd\t%xmm2, %xmm0\n      64:      \tmulpd\t%xmm3, %xmm0\n      68:      \taddpd\t%xmm0, %xmm1\n      6c:      \taddpd\t%xmm2, %xmm0\n      70:      \tmulpd\t%xmm3, %xmm0\n      74:      \taddpd\t%xmm0, %xmm1\n      78:      \taddl\t$-0x6, %eax\n      7b:      \tjne\t0x30 <double __cdecl kernel(unsigned int)+0x30>\n      7d:      \tmovapd\t%xmm1, %xmm2\n      81:      \tunpckhpd\t%xmm1, %xmm2            # xmm2 = xmm2[1],xmm1[1]\n      85:      \taddsd\t%xmm1, %xmm2\n      89:      \taddsd\t%xmm0, %xmm2\n      8d:      \tunpckhpd\t%xmm0, %xmm0            # xmm0 = xmm0[1,1]\n      91:      \taddsd\t%xmm2, %xmm0\n      95:      \tretq\n"
+            ],
+            "object_text_bytes": 181,
+            "assembly_sha256": "08bd10b85619216ee44a907bf34970c6bb2bf97869a8fff7f9aed3e0e8406da6"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 224.9454,
+              "sampled_peak_rss_bytes": 3559424
+            },
+            {
+              "wall_ms": 226.7111,
+              "sampled_peak_rss_bytes": 3555328
+            },
+            {
+              "wall_ms": 223.3924,
+              "sampled_peak_rss_bytes": 3559424
+            },
+            {
+              "wall_ms": 221.7808,
+              "sampled_peak_rss_bytes": 4005888
+            },
+            {
+              "wall_ms": 226.859,
+              "sampled_peak_rss_bytes": 3563520
+            },
+            {
+              "wall_ms": 222.4496,
+              "sampled_peak_rss_bytes": 3563520
+            },
+            {
+              "wall_ms": 224.049,
+              "sampled_peak_rss_bytes": 3563520
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll"
+          ],
+          "summary": {
+            "median_ms": 224.049,
+            "min_ms": 221.7808,
+            "max_ms": 226.859,
+            "regression_review_threshold_ms": 226.859,
+            "p95_nearest_rank_ms": 226.859,
+            "mad_ms": 1.5994000000000028,
+            "stdev_ms": 1.976293845150803,
+            "iterations_per_second": 669496404.8043061
+          }
+        },
+        "cpp_checked": {
+          "commands": [
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang++.exe",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-DCHECKED",
+              "-c",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\particle\\cpp_checked\\main.cpp",
+              "-o",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\particle\\cpp_checked\\kernel.o"
+            ],
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang++.exe",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\particle\\cpp_checked\\kernel.o",
+              "-o",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\particle\\cpp_checked\\program.exe",
+              "-fuse-ld=lld",
+              "-Wl,/OPT:REF"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "static",
+          "binary": "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\particle\\cpp_checked\\program.exe",
+          "binary_bytes": 114688,
+          "object_bytes": 2011,
+          "binary_sha256": "1f23b5a34e1f131ac37f75c87df297fdf557d805436e340abdf3f02ed6c5f7d1",
+          "source_sha256": "fa6c58140e4ed795516d1dc694eb6c531d7d792cb7eb7b84651d12f286e7f017",
+          "work_evidence": {
+            "kernel_backedges": [
+              "7b:      \tjne\t0x30"
+            ],
+            "kernel_assembly": [
+              "double __cdecl kernel(unsigned int)>:\n       0:      \tmovapd\t(%rip), %xmm0           # 0x8 <double __cdecl kernel(unsigned int)+0x8>\n       8:      \tmovapd\t(%rip), %xmm1           # 0x10 <double __cdecl kernel(unsigned int)+0x10>\n      10:      \tmovl\t$0x8f0d180, %eax        # imm = 0x8F0D180\n      15:      \tmovapd\t(%rip), %xmm2           # 0x1d <double __cdecl kernel(unsigned int)+0x1d>\n      1d:      \tmovapd\t(%rip), %xmm3           # 0x25 <double __cdecl kernel(unsigned int)+0x25>\n      25:      \tnopw\t%cs:(%rax,%rax)\n      30:      \taddpd\t%xmm2, %xmm0\n      34:      \tmulpd\t%xmm3, %xmm0\n      38:      \taddpd\t%xmm0, %xmm1\n      3c:      \taddpd\t%xmm2, %xmm0\n      40:      \tmulpd\t%xmm3, %xmm0\n      44:      \taddpd\t%xmm0, %xmm1\n      48:      \taddpd\t%xmm2, %xmm0\n      4c:      \tmulpd\t%xmm3, %xmm0\n      50:      \taddpd\t%xmm0, %xmm1\n      54:      \taddpd\t%xmm2, %xmm0\n      58:      \tmulpd\t%xmm3, %xmm0\n      5c:      \taddpd\t%xmm0, %xmm1\n      60:      \taddpd\t%xmm2, %xmm0\n      64:      \tmulpd\t%xmm3, %xmm0\n      68:      \taddpd\t%xmm0, %xmm1\n      6c:      \taddpd\t%xmm2, %xmm0\n      70:      \tmulpd\t%xmm3, %xmm0\n      74:      \taddpd\t%xmm0, %xmm1\n      78:      \taddl\t$-0x6, %eax\n      7b:      \tjne\t0x30 <double __cdecl kernel(unsigned int)+0x30>\n      7d:      \tmovapd\t%xmm1, %xmm2\n      81:      \tunpckhpd\t%xmm1, %xmm2            # xmm2 = xmm2[1],xmm1[1]\n      85:      \taddsd\t%xmm1, %xmm2\n      89:      \taddsd\t%xmm0, %xmm2\n      8d:      \tunpckhpd\t%xmm0, %xmm0            # xmm0 = xmm0[1,1]\n      91:      \taddsd\t%xmm2, %xmm0\n      95:      \tretq\n"
+            ],
+            "object_text_bytes": 181,
+            "assembly_sha256": "06a836fafb2a9949d3d2210f23d68c61d7f6f490be68fb6e10423dc176e610fb"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 228.1921,
+              "sampled_peak_rss_bytes": 3559424
+            },
+            {
+              "wall_ms": 221.6832,
+              "sampled_peak_rss_bytes": 3559424
+            },
+            {
+              "wall_ms": 228.4488,
+              "sampled_peak_rss_bytes": 3563520
+            },
+            {
+              "wall_ms": 216.1717,
+              "sampled_peak_rss_bytes": 3563520
+            },
+            {
+              "wall_ms": 252.5931,
+              "sampled_peak_rss_bytes": 4005888
+            },
+            {
+              "wall_ms": 222.4708,
+              "sampled_peak_rss_bytes": 3559424
+            },
+            {
+              "wall_ms": 223.0631,
+              "sampled_peak_rss_bytes": 3559424
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll"
+          ],
+          "summary": {
+            "median_ms": 223.0631,
+            "min_ms": 216.1717,
+            "max_ms": 252.5931,
+            "regression_review_threshold_ms": 252.5931,
+            "p95_nearest_rank_ms": 252.5931,
+            "mad_ms": 5.129000000000019,
+            "stdev_ms": 11.81937120843817,
+            "iterations_per_second": 672455462.1539825
+          }
+        },
+        "rust_ordinary": {
+          "commands": [
+            [
+              "C:\\Users\\willr\\.cargo\\bin\\rustc.EXE",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\particle\\rust_ordinary\\main.rs",
+              "--crate-name",
+              "runtime_bench",
+              "--edition",
+              "2024",
+              "--emit",
+              "obj=C:\\repos\\cairn\\build\\performance-final-windows-runtime\\particle\\rust_ordinary\\kernel.o,link=C:\\repos\\cairn\\build\\performance-final-windows-runtime\\particle\\rust_ordinary\\program.exe",
+              "-C",
+              "opt-level=2",
+              "-C",
+              "target-cpu=x86-64",
+              "-C",
+              "codegen-units=1",
+              "-C",
+              "lto=off",
+              "-C",
+              "panic=abort",
+              "-C",
+              "overflow-checks=off",
+              "-C",
+              "linker=C:\\Program Files\\LLVM\\bin\\lld-link.exe"
+            ]
+          ],
+          "build_stdout": [
+            ""
+          ],
+          "safety_semantics": "ordinary optimized baseline on valid inputs",
+          "crt": "platform/compiler default",
+          "binary": "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\particle\\rust_ordinary\\program.exe",
+          "binary_bytes": 122880,
+          "object_bytes": 4719,
+          "binary_sha256": "5f9ae230ab0e895079abdfe217d4d72b458fe193864af9c37a48d972e6b69a02",
+          "source_sha256": "1bd504af35634896ee201959dae901b59bb7e31c4c3c91802fbe62fa6a690d98",
+          "work_evidence": {
+            "kernel_backedges": [
+              "ab:      \tjne\t0x60"
+            ],
+            "kernel_assembly": [
+              "runtime_bench::kernel>:\n       0:      \tsubq\t$0x28, %rsp\n       4:      \tmovaps\t%xmm7, 0x10(%rsp)\n       9:      \tmovaps\t%xmm6, (%rsp)\n       d:      \tmovsd\t(%rip), %xmm0           # 0x15 <runtime_bench::kernel+0x15>\n      15:      \tmovsd\t(%rip), %xmm1           # 0x1d <runtime_bench::kernel+0x1d>\n      1d:      \tmovsd\t(%rip), %xmm2           # 0x25 <runtime_bench::kernel+0x25>\n      25:      \tmovsd\t(%rip), %xmm3           # 0x2d <runtime_bench::kernel+0x2d>\n      2d:      \tmovl\t$0x8f0d180, %eax        # imm = 0x8F0D180\n      32:      \tmovsd\t(%rip), %xmm4           # 0x3a <runtime_bench::kernel+0x3a>\n      3a:      \tmovsd\t(%rip), %xmm5           # 0x42 <runtime_bench::kernel+0x42>\n      42:      \tmovsd\t(%rip), %xmm6           # 0x4a <runtime_bench::kernel+0x4a>\n      4a:      \tmovsd\t(%rip), %xmm7           # 0x52 <runtime_bench::kernel+0x52>\n      52:      \tnopw\t%cs:(%rax,%rax)\n      60:      \taddsd\t%xmm4, %xmm1\n      64:      \tmulsd\t%xmm5, %xmm1\n      68:      \taddsd\t%xmm6, %xmm0\n      6c:      \tmulsd\t%xmm7, %xmm0\n      70:      \taddsd\t%xmm1, %xmm3\n      74:      \taddsd\t%xmm0, %xmm2\n      78:      \taddsd\t%xmm4, %xmm1\n      7c:      \tmulsd\t%xmm5, %xmm1\n      80:      \taddsd\t%xmm6, %xmm0\n      84:      \tmulsd\t%xmm7, %xmm0\n      88:      \taddsd\t%xmm1, %xmm3\n      8c:      \taddsd\t%xmm0, %xmm2\n      90:      \taddsd\t%xmm4, %xmm1\n      94:      \tmulsd\t%xmm5, %xmm1\n      98:      \taddsd\t%xmm6, %xmm0\n      9c:      \tmulsd\t%xmm7, %xmm0\n      a0:      \taddsd\t%xmm1, %xmm3\n      a4:      \taddsd\t%xmm0, %xmm2\n      a8:      \taddl\t$-0x3, %eax\n      ab:      \tjne\t0x60 <runtime_bench::kernel+0x60>\n      ad:      \taddsd\t%xmm3, %xmm2\n      b1:      \taddsd\t%xmm2, %xmm1\n      b5:      \taddsd\t%xmm1, %xmm0\n      b9:      \tmovaps\t(%rsp), %xmm6\n      bd:      \tmovaps\t0x10(%rsp), %xmm7\n      c2:      \taddq\t$0x28, %rsp\n      c6:      \tretq\n\nDisassembly of section .text:\n"
+            ],
+            "object_text_bytes": 377,
+            "assembly_sha256": "7b5de068a5c1e1437df8c4ef0becd844da213c9ad7fe7440ec4128b33f2bed3f"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 247.2142,
+              "sampled_peak_rss_bytes": 3891200
+            },
+            {
+              "wall_ms": 253.0346,
+              "sampled_peak_rss_bytes": 3891200
+            },
+            {
+              "wall_ms": 246.519,
+              "sampled_peak_rss_bytes": 3973120
+            },
+            {
+              "wall_ms": 255.9,
+              "sampled_peak_rss_bytes": 3973120
+            },
+            {
+              "wall_ms": 251.7597,
+              "sampled_peak_rss_bytes": 3977216
+            },
+            {
+              "wall_ms": 240.5084,
+              "sampled_peak_rss_bytes": 3973120
+            },
+            {
+              "wall_ms": 243.9227,
+              "sampled_peak_rss_bytes": 3969024
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll",
+            "api-ms-win-core-synch-l1-2-0.dll",
+            "ntdll.dll",
+            "VCRUNTIME140.dll",
+            "api-ms-win-crt-runtime-l1-1-0.dll",
+            "api-ms-win-crt-stdio-l1-1-0.dll",
+            "api-ms-win-crt-math-l1-1-0.dll",
+            "api-ms-win-crt-locale-l1-1-0.dll",
+            "api-ms-win-crt-heap-l1-1-0.dll",
+            "api-ms-win-crt-string-l1-1-0.dll"
+          ],
+          "summary": {
+            "median_ms": 247.2142,
+            "min_ms": 240.5084,
+            "max_ms": 255.9,
+            "regression_review_threshold_ms": 255.9,
+            "p95_nearest_rank_ms": 255.9,
+            "mad_ms": 4.545500000000004,
+            "stdev_ms": 5.420400649003203,
+            "iterations_per_second": 606761262.0957857
+          }
+        },
+        "rust_checked": {
+          "commands": [
+            [
+              "C:\\Users\\willr\\.cargo\\bin\\rustc.EXE",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\particle\\rust_checked\\main.rs",
+              "--crate-name",
+              "runtime_bench",
+              "--edition",
+              "2024",
+              "--emit",
+              "obj=C:\\repos\\cairn\\build\\performance-final-windows-runtime\\particle\\rust_checked\\kernel.o,link=C:\\repos\\cairn\\build\\performance-final-windows-runtime\\particle\\rust_checked\\program.exe",
+              "-C",
+              "opt-level=2",
+              "-C",
+              "target-cpu=x86-64",
+              "-C",
+              "codegen-units=1",
+              "-C",
+              "lto=off",
+              "-C",
+              "panic=abort",
+              "-C",
+              "overflow-checks=on",
+              "--cfg",
+              "checked",
+              "-C",
+              "linker=C:\\Program Files\\LLVM\\bin\\lld-link.exe"
+            ]
+          ],
+          "build_stdout": [
+            ""
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "platform/compiler default",
+          "binary": "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\particle\\rust_checked\\program.exe",
+          "binary_bytes": 122880,
+          "object_bytes": 4719,
+          "binary_sha256": "729012f8753593c631d4606e73c66ef57b1f606f28e7b6d02866c229443f23cc",
+          "source_sha256": "1bd504af35634896ee201959dae901b59bb7e31c4c3c91802fbe62fa6a690d98",
+          "work_evidence": {
+            "kernel_backedges": [
+              "ab:      \tjne\t0x60"
+            ],
+            "kernel_assembly": [
+              "runtime_bench::kernel>:\n       0:      \tsubq\t$0x28, %rsp\n       4:      \tmovaps\t%xmm7, 0x10(%rsp)\n       9:      \tmovaps\t%xmm6, (%rsp)\n       d:      \tmovsd\t(%rip), %xmm0           # 0x15 <runtime_bench::kernel+0x15>\n      15:      \tmovsd\t(%rip), %xmm1           # 0x1d <runtime_bench::kernel+0x1d>\n      1d:      \tmovsd\t(%rip), %xmm2           # 0x25 <runtime_bench::kernel+0x25>\n      25:      \tmovsd\t(%rip), %xmm3           # 0x2d <runtime_bench::kernel+0x2d>\n      2d:      \tmovl\t$0x8f0d180, %eax        # imm = 0x8F0D180\n      32:      \tmovsd\t(%rip), %xmm4           # 0x3a <runtime_bench::kernel+0x3a>\n      3a:      \tmovsd\t(%rip), %xmm5           # 0x42 <runtime_bench::kernel+0x42>\n      42:      \tmovsd\t(%rip), %xmm6           # 0x4a <runtime_bench::kernel+0x4a>\n      4a:      \tmovsd\t(%rip), %xmm7           # 0x52 <runtime_bench::kernel+0x52>\n      52:      \tnopw\t%cs:(%rax,%rax)\n      60:      \taddsd\t%xmm4, %xmm1\n      64:      \tmulsd\t%xmm5, %xmm1\n      68:      \taddsd\t%xmm6, %xmm0\n      6c:      \tmulsd\t%xmm7, %xmm0\n      70:      \taddsd\t%xmm1, %xmm3\n      74:      \taddsd\t%xmm0, %xmm2\n      78:      \taddsd\t%xmm4, %xmm1\n      7c:      \tmulsd\t%xmm5, %xmm1\n      80:      \taddsd\t%xmm6, %xmm0\n      84:      \tmulsd\t%xmm7, %xmm0\n      88:      \taddsd\t%xmm1, %xmm3\n      8c:      \taddsd\t%xmm0, %xmm2\n      90:      \taddsd\t%xmm4, %xmm1\n      94:      \tmulsd\t%xmm5, %xmm1\n      98:      \taddsd\t%xmm6, %xmm0\n      9c:      \tmulsd\t%xmm7, %xmm0\n      a0:      \taddsd\t%xmm1, %xmm3\n      a4:      \taddsd\t%xmm0, %xmm2\n      a8:      \taddl\t$-0x3, %eax\n      ab:      \tjne\t0x60 <runtime_bench::kernel+0x60>\n      ad:      \taddsd\t%xmm3, %xmm2\n      b1:      \taddsd\t%xmm2, %xmm1\n      b5:      \taddsd\t%xmm1, %xmm0\n      b9:      \tmovaps\t(%rsp), %xmm6\n      bd:      \tmovaps\t0x10(%rsp), %xmm7\n      c2:      \taddq\t$0x28, %rsp\n      c6:      \tretq\n\nDisassembly of section .text:\n"
+            ],
+            "object_text_bytes": 377,
+            "assembly_sha256": "f9bbab50821077632d53f3cdbee2b2e3cc937dc70d73547c9eb7e688a76e6978"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 240.3493,
+              "sampled_peak_rss_bytes": 3977216
+            },
+            {
+              "wall_ms": 251.7303,
+              "sampled_peak_rss_bytes": 3973120
+            },
+            {
+              "wall_ms": 247.5097,
+              "sampled_peak_rss_bytes": 3973120
+            },
+            {
+              "wall_ms": 245.106,
+              "sampled_peak_rss_bytes": 3964928
+            },
+            {
+              "wall_ms": 231.9454,
+              "sampled_peak_rss_bytes": 3969024
+            },
+            {
+              "wall_ms": 238.7064,
+              "sampled_peak_rss_bytes": 3895296
+            },
+            {
+              "wall_ms": 246.1158,
+              "sampled_peak_rss_bytes": 3973120
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll",
+            "api-ms-win-core-synch-l1-2-0.dll",
+            "ntdll.dll",
+            "VCRUNTIME140.dll",
+            "api-ms-win-crt-runtime-l1-1-0.dll",
+            "api-ms-win-crt-stdio-l1-1-0.dll",
+            "api-ms-win-crt-math-l1-1-0.dll",
+            "api-ms-win-crt-locale-l1-1-0.dll",
+            "api-ms-win-crt-heap-l1-1-0.dll",
+            "api-ms-win-crt-string-l1-1-0.dll"
+          ],
+          "summary": {
+            "median_ms": 245.106,
+            "min_ms": 231.9454,
+            "max_ms": 251.7303,
+            "regression_review_threshold_ms": 251.7303,
+            "p95_nearest_rank_ms": 251.7303,
+            "mad_ms": 4.756699999999995,
+            "stdev_ms": 6.561678640844451,
+            "iterations_per_second": 611980122.8856087
+          }
+        },
+        "rust_ordinary_static_crt": {
+          "commands": [
+            [
+              "C:\\Users\\willr\\.cargo\\bin\\rustc.EXE",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\particle\\rust_ordinary_static_crt\\main.rs",
+              "--crate-name",
+              "runtime_bench",
+              "--edition",
+              "2024",
+              "--emit",
+              "obj=C:\\repos\\cairn\\build\\performance-final-windows-runtime\\particle\\rust_ordinary_static_crt\\kernel.o,link=C:\\repos\\cairn\\build\\performance-final-windows-runtime\\particle\\rust_ordinary_static_crt\\program.exe",
+              "-C",
+              "opt-level=2",
+              "-C",
+              "target-cpu=x86-64",
+              "-C",
+              "codegen-units=1",
+              "-C",
+              "lto=off",
+              "-C",
+              "panic=abort",
+              "-C",
+              "overflow-checks=off",
+              "-C",
+              "target-feature=+crt-static",
+              "-C",
+              "linker=C:\\Program Files\\LLVM\\bin\\lld-link.exe"
+            ]
+          ],
+          "build_stdout": [
+            ""
+          ],
+          "safety_semantics": "ordinary optimized baseline on valid inputs",
+          "crt": "static",
+          "binary": "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\particle\\rust_ordinary_static_crt\\program.exe",
+          "binary_bytes": 227328,
+          "object_bytes": 4719,
+          "binary_sha256": "93303caa402e9d94cbae48d783ccbd8642926de56ae6e9f8db09ed0695f338ad",
+          "source_sha256": "1bd504af35634896ee201959dae901b59bb7e31c4c3c91802fbe62fa6a690d98",
+          "work_evidence": {
+            "kernel_backedges": [
+              "ab:      \tjne\t0x60"
+            ],
+            "kernel_assembly": [
+              "runtime_bench::kernel>:\n       0:      \tsubq\t$0x28, %rsp\n       4:      \tmovaps\t%xmm7, 0x10(%rsp)\n       9:      \tmovaps\t%xmm6, (%rsp)\n       d:      \tmovsd\t(%rip), %xmm0           # 0x15 <runtime_bench::kernel+0x15>\n      15:      \tmovsd\t(%rip), %xmm1           # 0x1d <runtime_bench::kernel+0x1d>\n      1d:      \tmovsd\t(%rip), %xmm2           # 0x25 <runtime_bench::kernel+0x25>\n      25:      \tmovsd\t(%rip), %xmm3           # 0x2d <runtime_bench::kernel+0x2d>\n      2d:      \tmovl\t$0x8f0d180, %eax        # imm = 0x8F0D180\n      32:      \tmovsd\t(%rip), %xmm4           # 0x3a <runtime_bench::kernel+0x3a>\n      3a:      \tmovsd\t(%rip), %xmm5           # 0x42 <runtime_bench::kernel+0x42>\n      42:      \tmovsd\t(%rip), %xmm6           # 0x4a <runtime_bench::kernel+0x4a>\n      4a:      \tmovsd\t(%rip), %xmm7           # 0x52 <runtime_bench::kernel+0x52>\n      52:      \tnopw\t%cs:(%rax,%rax)\n      60:      \taddsd\t%xmm4, %xmm1\n      64:      \tmulsd\t%xmm5, %xmm1\n      68:      \taddsd\t%xmm6, %xmm0\n      6c:      \tmulsd\t%xmm7, %xmm0\n      70:      \taddsd\t%xmm1, %xmm3\n      74:      \taddsd\t%xmm0, %xmm2\n      78:      \taddsd\t%xmm4, %xmm1\n      7c:      \tmulsd\t%xmm5, %xmm1\n      80:      \taddsd\t%xmm6, %xmm0\n      84:      \tmulsd\t%xmm7, %xmm0\n      88:      \taddsd\t%xmm1, %xmm3\n      8c:      \taddsd\t%xmm0, %xmm2\n      90:      \taddsd\t%xmm4, %xmm1\n      94:      \tmulsd\t%xmm5, %xmm1\n      98:      \taddsd\t%xmm6, %xmm0\n      9c:      \tmulsd\t%xmm7, %xmm0\n      a0:      \taddsd\t%xmm1, %xmm3\n      a4:      \taddsd\t%xmm0, %xmm2\n      a8:      \taddl\t$-0x3, %eax\n      ab:      \tjne\t0x60 <runtime_bench::kernel+0x60>\n      ad:      \taddsd\t%xmm3, %xmm2\n      b1:      \taddsd\t%xmm2, %xmm1\n      b5:      \taddsd\t%xmm1, %xmm0\n      b9:      \tmovaps\t(%rsp), %xmm6\n      bd:      \tmovaps\t0x10(%rsp), %xmm7\n      c2:      \taddq\t$0x28, %rsp\n      c6:      \tretq\n\nDisassembly of section .text:\n"
+            ],
+            "object_text_bytes": 377,
+            "assembly_sha256": "737522a05a26c4ad0a59d8b7a8525a92517f9b60aa1dba5f0e8968ffe9f95bb4"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 238.5239,
+              "sampled_peak_rss_bytes": 3604480
+            },
+            {
+              "wall_ms": 243.4982,
+              "sampled_peak_rss_bytes": 3678208
+            },
+            {
+              "wall_ms": 249.7988,
+              "sampled_peak_rss_bytes": 3604480
+            },
+            {
+              "wall_ms": 239.4286,
+              "sampled_peak_rss_bytes": 3608576
+            },
+            {
+              "wall_ms": 251.8086,
+              "sampled_peak_rss_bytes": 3608576
+            },
+            {
+              "wall_ms": 237.0251,
+              "sampled_peak_rss_bytes": 3608576
+            },
+            {
+              "wall_ms": 246.8339,
+              "sampled_peak_rss_bytes": 3604480
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll",
+            "api-ms-win-core-synch-l1-2-0.dll",
+            "ntdll.dll"
+          ],
+          "summary": {
+            "median_ms": 243.4982,
+            "min_ms": 237.0251,
+            "max_ms": 251.8086,
+            "regression_review_threshold_ms": 251.8086,
+            "p95_nearest_rank_ms": 251.8086,
+            "mad_ms": 4.9742999999999995,
+            "stdev_ms": 5.805890434148182,
+            "iterations_per_second": 616020980.8532466
+          }
+        },
+        "rust_checked_static_crt": {
+          "commands": [
+            [
+              "C:\\Users\\willr\\.cargo\\bin\\rustc.EXE",
+              "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\particle\\rust_checked_static_crt\\main.rs",
+              "--crate-name",
+              "runtime_bench",
+              "--edition",
+              "2024",
+              "--emit",
+              "obj=C:\\repos\\cairn\\build\\performance-final-windows-runtime\\particle\\rust_checked_static_crt\\kernel.o,link=C:\\repos\\cairn\\build\\performance-final-windows-runtime\\particle\\rust_checked_static_crt\\program.exe",
+              "-C",
+              "opt-level=2",
+              "-C",
+              "target-cpu=x86-64",
+              "-C",
+              "codegen-units=1",
+              "-C",
+              "lto=off",
+              "-C",
+              "panic=abort",
+              "-C",
+              "overflow-checks=on",
+              "--cfg",
+              "checked",
+              "-C",
+              "target-feature=+crt-static",
+              "-C",
+              "linker=C:\\Program Files\\LLVM\\bin\\lld-link.exe"
+            ]
+          ],
+          "build_stdout": [
+            ""
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "static",
+          "binary": "C:\\repos\\cairn\\build\\performance-final-windows-runtime\\particle\\rust_checked_static_crt\\program.exe",
+          "binary_bytes": 227328,
+          "object_bytes": 4719,
+          "binary_sha256": "2aa6c1a043c271b959aad595dbc3e2645d2a0e1f268872f77ace59d3461a3c9e",
+          "source_sha256": "1bd504af35634896ee201959dae901b59bb7e31c4c3c91802fbe62fa6a690d98",
+          "work_evidence": {
+            "kernel_backedges": [
+              "ab:      \tjne\t0x60"
+            ],
+            "kernel_assembly": [
+              "runtime_bench::kernel>:\n       0:      \tsubq\t$0x28, %rsp\n       4:      \tmovaps\t%xmm7, 0x10(%rsp)\n       9:      \tmovaps\t%xmm6, (%rsp)\n       d:      \tmovsd\t(%rip), %xmm0           # 0x15 <runtime_bench::kernel+0x15>\n      15:      \tmovsd\t(%rip), %xmm1           # 0x1d <runtime_bench::kernel+0x1d>\n      1d:      \tmovsd\t(%rip), %xmm2           # 0x25 <runtime_bench::kernel+0x25>\n      25:      \tmovsd\t(%rip), %xmm3           # 0x2d <runtime_bench::kernel+0x2d>\n      2d:      \tmovl\t$0x8f0d180, %eax        # imm = 0x8F0D180\n      32:      \tmovsd\t(%rip), %xmm4           # 0x3a <runtime_bench::kernel+0x3a>\n      3a:      \tmovsd\t(%rip), %xmm5           # 0x42 <runtime_bench::kernel+0x42>\n      42:      \tmovsd\t(%rip), %xmm6           # 0x4a <runtime_bench::kernel+0x4a>\n      4a:      \tmovsd\t(%rip), %xmm7           # 0x52 <runtime_bench::kernel+0x52>\n      52:      \tnopw\t%cs:(%rax,%rax)\n      60:      \taddsd\t%xmm4, %xmm1\n      64:      \tmulsd\t%xmm5, %xmm1\n      68:      \taddsd\t%xmm6, %xmm0\n      6c:      \tmulsd\t%xmm7, %xmm0\n      70:      \taddsd\t%xmm1, %xmm3\n      74:      \taddsd\t%xmm0, %xmm2\n      78:      \taddsd\t%xmm4, %xmm1\n      7c:      \tmulsd\t%xmm5, %xmm1\n      80:      \taddsd\t%xmm6, %xmm0\n      84:      \tmulsd\t%xmm7, %xmm0\n      88:      \taddsd\t%xmm1, %xmm3\n      8c:      \taddsd\t%xmm0, %xmm2\n      90:      \taddsd\t%xmm4, %xmm1\n      94:      \tmulsd\t%xmm5, %xmm1\n      98:      \taddsd\t%xmm6, %xmm0\n      9c:      \tmulsd\t%xmm7, %xmm0\n      a0:      \taddsd\t%xmm1, %xmm3\n      a4:      \taddsd\t%xmm0, %xmm2\n      a8:      \taddl\t$-0x3, %eax\n      ab:      \tjne\t0x60 <runtime_bench::kernel+0x60>\n      ad:      \taddsd\t%xmm3, %xmm2\n      b1:      \taddsd\t%xmm2, %xmm1\n      b5:      \taddsd\t%xmm1, %xmm0\n      b9:      \tmovaps\t(%rsp), %xmm6\n      bd:      \tmovaps\t0x10(%rsp), %xmm7\n      c2:      \taddq\t$0x28, %rsp\n      c6:      \tretq\n\nDisassembly of section .text:\n"
+            ],
+            "object_text_bytes": 377,
+            "assembly_sha256": "5bd57ad7f35a43f0a7ed3bb82a64cba88fa80a7af15a084d4d1be339ac70d6e9"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 242.4453,
+              "sampled_peak_rss_bytes": 3604480
+            },
+            {
+              "wall_ms": 232.342,
+              "sampled_peak_rss_bytes": 3604480
+            },
+            {
+              "wall_ms": 235.0057,
+              "sampled_peak_rss_bytes": 3604480
+            },
+            {
+              "wall_ms": 230.6933,
+              "sampled_peak_rss_bytes": 3608576
+            },
+            {
+              "wall_ms": 234.6399,
+              "sampled_peak_rss_bytes": 3604480
+            },
+            {
+              "wall_ms": 246.7055,
+              "sampled_peak_rss_bytes": 3608576
+            },
+            {
+              "wall_ms": 248.8485,
+              "sampled_peak_rss_bytes": 3608576
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll",
+            "api-ms-win-core-synch-l1-2-0.dll",
+            "ntdll.dll"
+          ],
+          "summary": {
+            "median_ms": 235.0057,
+            "min_ms": 230.6933,
+            "max_ms": 248.8485,
+            "regression_review_threshold_ms": 248.8485,
+            "p95_nearest_rank_ms": 248.8485,
+            "mad_ms": 4.312399999999997,
+            "stdev_ms": 7.254471336814742,
+            "iterations_per_second": 638282390.5973345
+          }
+        }
+      },
+      "cairn_over_baseline_median_ratios": {
+        "c_ordinary": 1.013789345664921,
+        "c_checked": 1.0082328648740544,
+        "cpp_ordinary": 1.0164508656588513,
+        "cpp_checked": 1.0209434012169651,
+        "rust_ordinary": 0.9212043644742091,
+        "rust_checked": 0.9291278059288635,
+        "rust_ordinary_static_crt": 0.9352627658027862,
+        "rust_checked_static_crt": 0.9690607504413723
+      }
+    }
+  },
+  "harness_sha256": "4d7cf5994a5ba80305a9d34ab2e2e855c02da9a29539ebb228926a02d983e3ad",
+  "cpu_model": "13th Gen Intel(R) Core(TM) i9-13900K",
+  "affinity": [
+    2
+  ],
+  "updated_utc": "2026-11-16T15:25:41.679488+00:00"
+}

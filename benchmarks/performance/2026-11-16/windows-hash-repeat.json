@@ -1,0 +1,1768 @@
+{
+  "schema_version": "0.1",
+  "compiler": {
+    "schema_version": "0.1",
+    "compiler_version": "0.2.10-prototype",
+    "language_version": "0.2-draft",
+    "stage": "M0/M1/M2 partial",
+    "llvm_version": "23.1.1",
+    "host": "windows-x64",
+    "commands": [
+      "check",
+      "build",
+      "run",
+      "capabilities"
+    ],
+    "features": [
+      "local_modules",
+      "import_aliases",
+      "module_privacy",
+      "scalar_functions",
+      "integer_types",
+      "floating_types",
+      "pointer_width_integers",
+      "inline_hints",
+      "bool",
+      "locals",
+      "scalar_constants",
+      "if",
+      "while",
+      "for",
+      "break_continue",
+      "checked_arithmetic",
+      "checked_numeric_casts",
+      "json_diagnostics",
+      "object_generation",
+      "native_linking",
+      "whole_source_cache",
+      "value_structs",
+      "contextual_initializers",
+      "field_privacy",
+      "copyable_aggregates",
+      "optional_values",
+      "optional_default",
+      "optional_if_let",
+      "optional_null_comparison",
+      "type_grouping",
+      "shared_references",
+      "exclusive_references",
+      "reference_loans",
+      "reference_moves",
+      "native_methods",
+      "receiver_borrows",
+      "non_escaping_reference_parameters",
+      "owning_allocations",
+      "resource_moves",
+      "automatic_cleanup",
+      "owned_fields",
+      "owned_optionals",
+      "resource_tracing",
+      "custom_destructors",
+      "deferred_calls",
+      "destructor_replacement_effects",
+      "tagged_enums",
+      "enum_payloads",
+      "exhaustive_enum_matching",
+      "typed_results",
+      "fails_sugar",
+      "try_propagation",
+      "result_obligations",
+      "partial_construction_cleanup",
+      "nested_results",
+      "optional_results"
+    ],
+    "supported_seed_cases": [
+      "scalar_arithmetic",
+      "constant_overflow",
+      "runtime_overflow",
+      "contextual_struct_literal",
+      "missing_field",
+      "null_requires_optional",
+      "optional_default",
+      "exclusive_borrow",
+      "conflicting_borrows",
+      "borrowed_return_forbidden",
+      "borrowed_field_forbidden",
+      "optional_reference_grouping",
+      "reference_to_optional_grouping",
+      "use_after_move",
+      "duplicate_ownership_argument",
+      "explicit_ownership_transfer",
+      "branch_dependent_move",
+      "deferred_call",
+      "defer_retains_borrow",
+      "fallible_propagation",
+      "unhandled_result",
+      "error_type_mismatch"
+    ],
+    "supported_c_interop_seed_cases": [],
+    "c_interop_checkpoints": {
+      "M3a": "unsupported",
+      "M3b": "unsupported",
+      "M3c": "unsupported"
+    },
+    "syntax_addendum_version": "0.3-draft",
+    "supported_syntax_seed_cases": [
+      "inline_hint_preserves_overflow_checks",
+      "ordinary_function_also_valid_without_inline",
+      "inline_hint_preserves_results",
+      "named_assignment_requires_move",
+      "named_argument_requires_move",
+      "named_return_requires_move",
+      "explicit_owner_transfer",
+      "fresh_temporary_needs_no_move",
+      "use_after_explicit_move_rejected"
+    ],
+    "unsupported": [
+      "cyclic_imports",
+      "interfaces",
+      "partial_moves",
+      "nested_reference_storage",
+      "loop_carried_reborrow_cycles",
+      "optional_match",
+      "result_aggregate_storage",
+      "borrowed_result_handling",
+      "borrowed_enum_matching",
+      "value_match_block_arms",
+      "enum_methods",
+      "strings_arrays",
+      "c_abi",
+      "generics",
+      "threads_async",
+      "packages",
+      "formatter",
+      "queries",
+      "cross_compilation"
+    ],
+    "targets": [
+      {
+        "name": "windows-x64",
+        "triple": "x86_64-pc-windows-msvc",
+        "code_generation": "host_only",
+        "native_execution": "available_requires_host_C_toolchain",
+        "standard_library": "none"
+      }
+    ],
+    "ownership_analysis": "intraprocedural_loans_resource_moves_and_cleanup",
+    "conservative_analysis_diagnostic": "E0902",
+    "parser_recovery": "statements_and_declarations",
+    "cache_scope": "whole_local_module_graph"
+  },
+  "started_utc": "2026-11-16T15:54:06.329604+00:00",
+  "compiler_sha256": "3ba2adcfbe184516ec72aed705e6d9a05155945e95829fbcbd0365b46f224104",
+  "host": "Windows-11-10.0.26300-SP0",
+  "processor": "Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",
+  "logical_cpus": 32,
+  "tools": {
+    "clang": "clang version 23.1.1 (https://github.com/llvm/llvm-project 6dfe1677ab8dffbc6ec13d53a1e0215d75147689)\nTarget: x86_64-pc-windows-msvc\nThread model: posix\nInstalledDir: C:\\Program Files\\LLVM\\bin\nBuild config: +alloc:rpmalloc\n",
+    "rust": "rustc 1.99.1 (58cf8f9c3 2026-10-13)\nbinary: rustc\ncommit-hash: 58cf8f9c35b355199727627d07ae34a4e2846d67\ncommit-date: 2026-10-13\nhost: x86_64-pc-windows-msvc\nrelease: 1.99.1\nLLVM version: 23.1.1\n",
+    "linker": "LLD 23.1.1 (https://github.com/llvm/llvm-project 6dfe1677ab8dffbc6ec13d53a1e0215d75147689)\n"
+  },
+  "cpu_isa": "generic x86-64/SSE2",
+  "optimization": "O2; LTO off; no fast-math/FMA contraction",
+  "toolchain_environment": {
+    "INCLUDE": "C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\VC\\Tools\\MSVC\\14.51.36231\\include;C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\VC\\Tools\\MSVC\\14.51.36231\\ATLMFC\\include;C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\VC\\Auxiliary\\VS\\include;C:\\Program Files (x86)\\Windows Kits\\10\\include\\10.0.26100.0\\ucrt;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\um;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\shared;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\winrt;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\cppwinrt;C:\\Program Files (x86)\\Windows Kits\\NETFXSDK\\4.8.1\\include\\um",
+    "LIB": "C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\VC\\Tools\\MSVC\\14.51.36231\\ATLMFC\\lib\\x64;C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\VC\\Tools\\MSVC\\14.51.36231\\lib\\x64;C:\\Program Files (x86)\\Windows Kits\\NETFXSDK\\4.8.1\\lib\\um\\x64;C:\\Program Files (x86)\\Windows Kits\\10\\lib\\10.0.26100.0\\ucrt\\x64;C:\\Program Files (x86)\\Windows Kits\\10\\\\lib\\10.0.26100.0\\\\um\\x64"
+  },
+  "method": "fixed inputs, full output oracle, object disassembly must retain kernel backedge; process-inclusive wall time; randomized paired order",
+  "memory_method": "5ms sampling of process peak working set (Windows) / VmHWM (Linux); sampled lower bound",
+  "explicit_workload_allocations": 0,
+  "allocator": "no explicit heap operations; compiler/CRT startup costs remain",
+  "samples": 15,
+  "warmup": 2,
+  "schedule_seed": 1729,
+  "unavailable": [],
+  "workloads": {
+    "hash": {
+      "iterations": 200000000,
+      "expected": 1701636030,
+      "variants": {
+        "cairn_checked": {
+          "commands": [
+            [
+              "C:\\repos\\cairn\\build-release\\cairn.exe",
+              "build",
+              "C:\\repos\\cairn\\build\\performance-windows-hash-repeat\\hash\\cairn_checked\\main.crn",
+              "-o",
+              "C:\\repos\\cairn\\build\\performance-windows-hash-repeat\\hash\\cairn_checked\\program.exe",
+              "--release",
+              "--format",
+              "json"
+            ]
+          ],
+          "build_stdout": [
+            "{\"schema_version\":\"1.0\",\"language_version\":\"0.2-draft\",\"compiler_version\":\"0.2.10-prototype\",\"command\":\"build\",\"status\":\"success\",\"target\":\"windows-x64\",\"checks\":{\"code_generation\":\"passed\",\"link\":\"passed\",\"ownership\":\"passed\",\"syntax\":\"passed\",\"types\":\"passed\"},\"diagnostics\":[]}\n"
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "static",
+          "binary": "C:\\repos\\cairn\\build\\performance-windows-hash-repeat\\hash\\cairn_checked\\program.exe",
+          "binary_bytes": 114688,
+          "object_bytes": 557,
+          "binary_sha256": "fa6998b2ac4b587846832f8a561dcec73e942efa7c002fa8a6511860e2f414d4",
+          "source_sha256": "e78931ab52cbf2ae66aaa35a2e0397936cad3696f16a1c1b5eaee40323330d50",
+          "work_evidence": {
+            "kernel_backedges": [
+              "3d:      \tjne\t0x10"
+            ],
+            "kernel_assembly": [
+              "crn_runtime_bench.kernel>:\n       0:      \tmovl\t$0x12345678, %eax       # imm = 0x12345678\n       5:      \tmovl\t$0xbebc200, %ecx        # imm = 0xBEBC200\n       a:      \tnopw\t(%rax,%rax)\n      10:      \tmovl\t%eax, %edx\n      12:      \tshll\t$0xd, %edx\n      15:      \txorl\t%eax, %edx\n      17:      \tmovl\t%edx, %eax\n      19:      \tshrl\t$0x11, %eax\n      1c:      \txorl\t%edx, %eax\n      1e:      \tmovl\t%eax, %edx\n      20:      \tshll\t$0x5, %edx\n      23:      \txorl\t%eax, %edx\n      25:      \tmovl\t%edx, %eax\n      27:      \tshll\t$0xd, %eax\n      2a:      \txorl\t%edx, %eax\n      2c:      \tmovl\t%eax, %edx\n      2e:      \tshrl\t$0x11, %edx\n      31:      \txorl\t%eax, %edx\n      33:      \tmovl\t%edx, %eax\n      35:      \tshll\t$0x5, %eax\n      38:      \txorl\t%edx, %eax\n      3a:      \taddl\t$-0x2, %ecx\n      3d:      \tjne\t0x10 <crn_runtime_bench.kernel+0x10>\n      3f:      \tretq\n"
+            ],
+            "object_text_bytes": 90,
+            "assembly_sha256": "0bdbbae09a88007f7178ae37ff9790ddd99fa1f20b03c038df4ce5355f8e3c5b"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 256.7424,
+              "sampled_peak_rss_bytes": 4001792,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 234.375,
+              "process_cycles": 665785208
+            },
+            {
+              "wall_ms": 249.6956,
+              "sampled_peak_rss_bytes": 4001792,
+              "kernel_cpu_ms": 156.25,
+              "user_cpu_ms": 93.75,
+              "process_cycles": 665280831
+            },
+            {
+              "wall_ms": 268.1723,
+              "sampled_peak_rss_bytes": 4005888,
+              "kernel_cpu_ms": 62.5,
+              "user_cpu_ms": 187.5,
+              "process_cycles": 664643497
+            },
+            {
+              "wall_ms": 273.1479,
+              "sampled_peak_rss_bytes": 4005888,
+              "kernel_cpu_ms": 46.875,
+              "user_cpu_ms": 156.25,
+              "process_cycles": 666298516
+            },
+            {
+              "wall_ms": 243.3399,
+              "sampled_peak_rss_bytes": 3997696,
+              "kernel_cpu_ms": 93.75,
+              "user_cpu_ms": 140.625,
+              "process_cycles": 664897807
+            },
+            {
+              "wall_ms": 269.1878,
+              "sampled_peak_rss_bytes": 4005888,
+              "kernel_cpu_ms": 62.5,
+              "user_cpu_ms": 171.875,
+              "process_cycles": 666331518
+            },
+            {
+              "wall_ms": 255.6383,
+              "sampled_peak_rss_bytes": 3567616,
+              "kernel_cpu_ms": 93.75,
+              "user_cpu_ms": 171.875,
+              "process_cycles": 665969385
+            },
+            {
+              "wall_ms": 264.573,
+              "sampled_peak_rss_bytes": 4005888,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 156.25,
+              "process_cycles": 666218585
+            },
+            {
+              "wall_ms": 258.679,
+              "sampled_peak_rss_bytes": 4005888,
+              "kernel_cpu_ms": 0.0,
+              "user_cpu_ms": 218.75,
+              "process_cycles": 665322182
+            },
+            {
+              "wall_ms": 244.8154,
+              "sampled_peak_rss_bytes": 4005888,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 218.75,
+              "process_cycles": 664254152
+            },
+            {
+              "wall_ms": 244.2937,
+              "sampled_peak_rss_bytes": 4001792,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 171.875,
+              "process_cycles": 664463803
+            },
+            {
+              "wall_ms": 244.5196,
+              "sampled_peak_rss_bytes": 4005888,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 203.125,
+              "process_cycles": 664458101
+            },
+            {
+              "wall_ms": 238.3927,
+              "sampled_peak_rss_bytes": 4005888,
+              "kernel_cpu_ms": 0.0,
+              "user_cpu_ms": 218.75,
+              "process_cycles": 663684220
+            },
+            {
+              "wall_ms": 247.4331,
+              "sampled_peak_rss_bytes": 4001792,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 187.5,
+              "process_cycles": 664516218
+            },
+            {
+              "wall_ms": 258.2837,
+              "sampled_peak_rss_bytes": 4001792,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 203.125,
+              "process_cycles": 665497987
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll"
+          ],
+          "summary": {
+            "median_ms": 255.6383,
+            "min_ms": 238.3927,
+            "max_ms": 273.1479,
+            "regression_review_threshold_ms": 273.1479,
+            "p95_nearest_rank_ms": 273.1479,
+            "mad_ms": 10.822899999999976,
+            "stdev_ms": 10.838223069752448,
+            "iterations_per_second": 782355382.5854733
+          }
+        },
+        "c_ordinary": {
+          "commands": [
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-c",
+              "C:\\repos\\cairn\\build\\performance-windows-hash-repeat\\hash\\c_ordinary\\main.c",
+              "-o",
+              "C:\\repos\\cairn\\build\\performance-windows-hash-repeat\\hash\\c_ordinary\\kernel.o"
+            ],
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "C:\\repos\\cairn\\build\\performance-windows-hash-repeat\\hash\\c_ordinary\\kernel.o",
+              "-o",
+              "C:\\repos\\cairn\\build\\performance-windows-hash-repeat\\hash\\c_ordinary\\program.exe",
+              "-fuse-ld=lld",
+              "-Wl,/OPT:REF"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "ordinary optimized baseline on valid inputs",
+          "crt": "static",
+          "binary": "C:\\repos\\cairn\\build\\performance-windows-hash-repeat\\hash\\c_ordinary\\program.exe",
+          "binary_bytes": 114688,
+          "object_bytes": 1114,
+          "binary_sha256": "951e7f661dd6f7e055a5ff6cc26419de32f35f83656493d0bd8b8e34ecd0e729",
+          "source_sha256": "afb2aacc5a588c036330ee1eee26564772732c93cb01bca65f5874a26a4ad5a6",
+          "work_evidence": {
+            "kernel_backedges": [
+              "3d:      \tjne\t0x10"
+            ],
+            "kernel_assembly": [
+              "kernel>:\n       0:      \tmovl\t$0x12345678, %eax       # imm = 0x12345678\n       5:      \tmovl\t$0xbebc200, %ecx        # imm = 0xBEBC200\n       a:      \tnopw\t(%rax,%rax)\n      10:      \tmovl\t%eax, %edx\n      12:      \tshll\t$0xd, %edx\n      15:      \txorl\t%eax, %edx\n      17:      \tmovl\t%edx, %eax\n      19:      \tshrl\t$0x11, %eax\n      1c:      \txorl\t%edx, %eax\n      1e:      \tmovl\t%eax, %edx\n      20:      \tshll\t$0x5, %edx\n      23:      \txorl\t%eax, %edx\n      25:      \tmovl\t%edx, %eax\n      27:      \tshll\t$0xd, %eax\n      2a:      \txorl\t%edx, %eax\n      2c:      \tmovl\t%eax, %edx\n      2e:      \tshrl\t$0x11, %edx\n      31:      \txorl\t%eax, %edx\n      33:      \tmovl\t%edx, %eax\n      35:      \tshll\t$0x5, %eax\n      38:      \txorl\t%edx, %eax\n      3a:      \taddl\t$-0x2, %ecx\n      3d:      \tjne\t0x10 <kernel+0x10>\n      3f:      \tretq\n"
+            ],
+            "object_text_bytes": 90,
+            "assembly_sha256": "23cce164ffb152237a9ca380fbed7fe2284bc7425576e7f0c8695fece915c7c5"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 247.4381,
+              "sampled_peak_rss_bytes": 4005888,
+              "kernel_cpu_ms": 62.5,
+              "user_cpu_ms": 171.875,
+              "process_cycles": 664324570
+            },
+            {
+              "wall_ms": 265.3599,
+              "sampled_peak_rss_bytes": 4005888,
+              "kernel_cpu_ms": 62.5,
+              "user_cpu_ms": 156.25,
+              "process_cycles": 666300954
+            },
+            {
+              "wall_ms": 262.3115,
+              "sampled_peak_rss_bytes": 3932160,
+              "kernel_cpu_ms": 46.875,
+              "user_cpu_ms": 203.125,
+              "process_cycles": 670747618
+            },
+            {
+              "wall_ms": 257.2045,
+              "sampled_peak_rss_bytes": 4005888,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 218.75,
+              "process_cycles": 665341025
+            },
+            {
+              "wall_ms": 280.4083,
+              "sampled_peak_rss_bytes": 4005888,
+              "kernel_cpu_ms": 78.125,
+              "user_cpu_ms": 140.625,
+              "process_cycles": 667613946
+            },
+            {
+              "wall_ms": 269.8729,
+              "sampled_peak_rss_bytes": 4009984,
+              "kernel_cpu_ms": 78.125,
+              "user_cpu_ms": 171.875,
+              "process_cycles": 666914608
+            },
+            {
+              "wall_ms": 252.8239,
+              "sampled_peak_rss_bytes": 4009984,
+              "kernel_cpu_ms": 46.875,
+              "user_cpu_ms": 187.5,
+              "process_cycles": 670252838
+            },
+            {
+              "wall_ms": 254.397,
+              "sampled_peak_rss_bytes": 4009984,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 187.5,
+              "process_cycles": 665452459
+            },
+            {
+              "wall_ms": 256.5675,
+              "sampled_peak_rss_bytes": 4009984,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 187.5,
+              "process_cycles": 665128123
+            },
+            {
+              "wall_ms": 252.4305,
+              "sampled_peak_rss_bytes": 4005888,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 203.125,
+              "process_cycles": 665404798
+            },
+            {
+              "wall_ms": 271.2589,
+              "sampled_peak_rss_bytes": 4005888,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 218.75,
+              "process_cycles": 666728932
+            },
+            {
+              "wall_ms": 264.0253,
+              "sampled_peak_rss_bytes": 4009984,
+              "kernel_cpu_ms": 46.875,
+              "user_cpu_ms": 171.875,
+              "process_cycles": 666995502
+            },
+            {
+              "wall_ms": 247.003,
+              "sampled_peak_rss_bytes": 4005888,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 218.75,
+              "process_cycles": 665014896
+            },
+            {
+              "wall_ms": 241.5836,
+              "sampled_peak_rss_bytes": 4005888,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 203.125,
+              "process_cycles": 663951365
+            },
+            {
+              "wall_ms": 245.7748,
+              "sampled_peak_rss_bytes": 4009984,
+              "kernel_cpu_ms": 0.0,
+              "user_cpu_ms": 218.75,
+              "process_cycles": 665156542
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll"
+          ],
+          "summary": {
+            "median_ms": 256.5675,
+            "min_ms": 241.5836,
+            "max_ms": 280.4083,
+            "regression_review_threshold_ms": 280.4083,
+            "p95_nearest_rank_ms": 280.4083,
+            "mad_ms": 8.792399999999986,
+            "stdev_ms": 10.865142810702142,
+            "iterations_per_second": 779521958.159159
+          }
+        },
+        "c_checked": {
+          "commands": [
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-DCHECKED",
+              "-c",
+              "C:\\repos\\cairn\\build\\performance-windows-hash-repeat\\hash\\c_checked\\main.c",
+              "-o",
+              "C:\\repos\\cairn\\build\\performance-windows-hash-repeat\\hash\\c_checked\\kernel.o"
+            ],
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "C:\\repos\\cairn\\build\\performance-windows-hash-repeat\\hash\\c_checked\\kernel.o",
+              "-o",
+              "C:\\repos\\cairn\\build\\performance-windows-hash-repeat\\hash\\c_checked\\program.exe",
+              "-fuse-ld=lld",
+              "-Wl,/OPT:REF"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "static",
+          "binary": "C:\\repos\\cairn\\build\\performance-windows-hash-repeat\\hash\\c_checked\\program.exe",
+          "binary_bytes": 114688,
+          "object_bytes": 1114,
+          "binary_sha256": "951e7f661dd6f7e055a5ff6cc26419de32f35f83656493d0bd8b8e34ecd0e729",
+          "source_sha256": "afb2aacc5a588c036330ee1eee26564772732c93cb01bca65f5874a26a4ad5a6",
+          "work_evidence": {
+            "kernel_backedges": [
+              "3d:      \tjne\t0x10"
+            ],
+            "kernel_assembly": [
+              "kernel>:\n       0:      \tmovl\t$0x12345678, %eax       # imm = 0x12345678\n       5:      \tmovl\t$0xbebc200, %ecx        # imm = 0xBEBC200\n       a:      \tnopw\t(%rax,%rax)\n      10:      \tmovl\t%eax, %edx\n      12:      \tshll\t$0xd, %edx\n      15:      \txorl\t%eax, %edx\n      17:      \tmovl\t%edx, %eax\n      19:      \tshrl\t$0x11, %eax\n      1c:      \txorl\t%edx, %eax\n      1e:      \tmovl\t%eax, %edx\n      20:      \tshll\t$0x5, %edx\n      23:      \txorl\t%eax, %edx\n      25:      \tmovl\t%edx, %eax\n      27:      \tshll\t$0xd, %eax\n      2a:      \txorl\t%edx, %eax\n      2c:      \tmovl\t%eax, %edx\n      2e:      \tshrl\t$0x11, %edx\n      31:      \txorl\t%eax, %edx\n      33:      \tmovl\t%edx, %eax\n      35:      \tshll\t$0x5, %eax\n      38:      \txorl\t%edx, %eax\n      3a:      \taddl\t$-0x2, %ecx\n      3d:      \tjne\t0x10 <kernel+0x10>\n      3f:      \tretq\n"
+            ],
+            "object_text_bytes": 90,
+            "assembly_sha256": "04552290b698776f94c3d27404d3431e31988b90ea51285d5adf881ef7e5a23a"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 272.5122,
+              "sampled_peak_rss_bytes": 4005888,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 125.0,
+              "process_cycles": 666153020
+            },
+            {
+              "wall_ms": 274.276,
+              "sampled_peak_rss_bytes": 4009984,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 187.5,
+              "process_cycles": 665612387
+            },
+            {
+              "wall_ms": 249.6715,
+              "sampled_peak_rss_bytes": 4009984,
+              "kernel_cpu_ms": 62.5,
+              "user_cpu_ms": 171.875,
+              "process_cycles": 671264538
+            },
+            {
+              "wall_ms": 256.2631,
+              "sampled_peak_rss_bytes": 4009984,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 171.875,
+              "process_cycles": 665287141
+            },
+            {
+              "wall_ms": 247.7372,
+              "sampled_peak_rss_bytes": 4009984,
+              "kernel_cpu_ms": 62.5,
+              "user_cpu_ms": 187.5,
+              "process_cycles": 664266133
+            },
+            {
+              "wall_ms": 273.7287,
+              "sampled_peak_rss_bytes": 3567616,
+              "kernel_cpu_ms": 46.875,
+              "user_cpu_ms": 171.875,
+              "process_cycles": 665939772
+            },
+            {
+              "wall_ms": 288.7057,
+              "sampled_peak_rss_bytes": 4009984,
+              "kernel_cpu_ms": 62.5,
+              "user_cpu_ms": 140.625,
+              "process_cycles": 669171952
+            },
+            {
+              "wall_ms": 258.0086,
+              "sampled_peak_rss_bytes": 4005888,
+              "kernel_cpu_ms": 0.0,
+              "user_cpu_ms": 171.875,
+              "process_cycles": 664827105
+            },
+            {
+              "wall_ms": 245.2086,
+              "sampled_peak_rss_bytes": 4009984,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 218.75,
+              "process_cycles": 664842086
+            },
+            {
+              "wall_ms": 265.8715,
+              "sampled_peak_rss_bytes": 4005888,
+              "kernel_cpu_ms": 46.875,
+              "user_cpu_ms": 203.125,
+              "process_cycles": 666437820
+            },
+            {
+              "wall_ms": 250.5377,
+              "sampled_peak_rss_bytes": 4009984,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 218.75,
+              "process_cycles": 665371286
+            },
+            {
+              "wall_ms": 248.2849,
+              "sampled_peak_rss_bytes": 4001792,
+              "kernel_cpu_ms": 0.0,
+              "user_cpu_ms": 234.375,
+              "process_cycles": 665143984
+            },
+            {
+              "wall_ms": 240.6312,
+              "sampled_peak_rss_bytes": 4009984,
+              "kernel_cpu_ms": 0.0,
+              "user_cpu_ms": 203.125,
+              "process_cycles": 664290117
+            },
+            {
+              "wall_ms": 251.2912,
+              "sampled_peak_rss_bytes": 3563520,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 203.125,
+              "process_cycles": 665515661
+            },
+            {
+              "wall_ms": 252.8242,
+              "sampled_peak_rss_bytes": 4005888,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 218.75,
+              "process_cycles": 665729513
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll"
+          ],
+          "summary": {
+            "median_ms": 252.8242,
+            "min_ms": 240.6312,
+            "max_ms": 288.7057,
+            "regression_review_threshold_ms": 288.7057,
+            "p95_nearest_rank_ms": 288.7057,
+            "mad_ms": 5.184400000000011,
+            "stdev_ms": 13.602826498188143,
+            "iterations_per_second": 791063513.6984514
+          }
+        },
+        "cpp_ordinary": {
+          "commands": [
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang++.exe",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-c",
+              "C:\\repos\\cairn\\build\\performance-windows-hash-repeat\\hash\\cpp_ordinary\\main.cpp",
+              "-o",
+              "C:\\repos\\cairn\\build\\performance-windows-hash-repeat\\hash\\cpp_ordinary\\kernel.o"
+            ],
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang++.exe",
+              "C:\\repos\\cairn\\build\\performance-windows-hash-repeat\\hash\\cpp_ordinary\\kernel.o",
+              "-o",
+              "C:\\repos\\cairn\\build\\performance-windows-hash-repeat\\hash\\cpp_ordinary\\program.exe",
+              "-fuse-ld=lld",
+              "-Wl,/OPT:REF"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "ordinary optimized baseline on valid inputs",
+          "crt": "static",
+          "binary": "C:\\repos\\cairn\\build\\performance-windows-hash-repeat\\hash\\cpp_ordinary\\program.exe",
+          "binary_bytes": 114688,
+          "object_bytes": 1130,
+          "binary_sha256": "ab6c2ffba6a866d30a231b3b76b86a129691058205c25bc638e5efa7a1c7c9fe",
+          "source_sha256": "afb2aacc5a588c036330ee1eee26564772732c93cb01bca65f5874a26a4ad5a6",
+          "work_evidence": {
+            "kernel_backedges": [
+              "3d:      \tjne\t0x10"
+            ],
+            "kernel_assembly": [
+              "unsigned int __cdecl kernel(unsigned int)>:\n       0:      \tmovl\t$0x12345678, %eax       # imm = 0x12345678\n       5:      \tmovl\t$0xbebc200, %ecx        # imm = 0xBEBC200\n       a:      \tnopw\t(%rax,%rax)\n      10:      \tmovl\t%eax, %edx\n      12:      \tshll\t$0xd, %edx\n      15:      \txorl\t%eax, %edx\n      17:      \tmovl\t%edx, %eax\n      19:      \tshrl\t$0x11, %eax\n      1c:      \txorl\t%edx, %eax\n      1e:      \tmovl\t%eax, %edx\n      20:      \tshll\t$0x5, %edx\n      23:      \txorl\t%eax, %edx\n      25:      \tmovl\t%edx, %eax\n      27:      \tshll\t$0xd, %eax\n      2a:      \txorl\t%edx, %eax\n      2c:      \tmovl\t%eax, %edx\n      2e:      \tshrl\t$0x11, %edx\n      31:      \txorl\t%eax, %edx\n      33:      \tmovl\t%edx, %eax\n      35:      \tshll\t$0x5, %eax\n      38:      \txorl\t%edx, %eax\n      3a:      \taddl\t$-0x2, %ecx\n      3d:      \tjne\t0x10 <unsigned int __cdecl kernel(unsigned int)+0x10>\n      3f:      \tretq\n"
+            ],
+            "object_text_bytes": 90,
+            "assembly_sha256": "29f6f660303e4669113ee7e4584ac2b3eeb54a32475230d0802efd225a75de08"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 260.8438,
+              "sampled_peak_rss_bytes": 4005888,
+              "kernel_cpu_ms": 78.125,
+              "user_cpu_ms": 171.875,
+              "process_cycles": 666011038
+            },
+            {
+              "wall_ms": 269.2402,
+              "sampled_peak_rss_bytes": 3567616,
+              "kernel_cpu_ms": 78.125,
+              "user_cpu_ms": 156.25,
+              "process_cycles": 666160195
+            },
+            {
+              "wall_ms": 247.9464,
+              "sampled_peak_rss_bytes": 4005888,
+              "kernel_cpu_ms": 46.875,
+              "user_cpu_ms": 171.875,
+              "process_cycles": 665190392
+            },
+            {
+              "wall_ms": 267.1875,
+              "sampled_peak_rss_bytes": 4009984,
+              "kernel_cpu_ms": 46.875,
+              "user_cpu_ms": 140.625,
+              "process_cycles": 668923973
+            },
+            {
+              "wall_ms": 275.5312,
+              "sampled_peak_rss_bytes": 4005888,
+              "kernel_cpu_ms": 46.875,
+              "user_cpu_ms": 187.5,
+              "process_cycles": 666548312
+            },
+            {
+              "wall_ms": 262.811,
+              "sampled_peak_rss_bytes": 4009984,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 234.375,
+              "process_cycles": 665535120
+            },
+            {
+              "wall_ms": 260.339,
+              "sampled_peak_rss_bytes": 4009984,
+              "kernel_cpu_ms": 62.5,
+              "user_cpu_ms": 156.25,
+              "process_cycles": 665599816
+            },
+            {
+              "wall_ms": 251.2062,
+              "sampled_peak_rss_bytes": 3567616,
+              "kernel_cpu_ms": 46.875,
+              "user_cpu_ms": 156.25,
+              "process_cycles": 664489570
+            },
+            {
+              "wall_ms": 252.1724,
+              "sampled_peak_rss_bytes": 4005888,
+              "kernel_cpu_ms": 62.5,
+              "user_cpu_ms": 140.625,
+              "process_cycles": 665096963
+            },
+            {
+              "wall_ms": 247.8214,
+              "sampled_peak_rss_bytes": 4009984,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 203.125,
+              "process_cycles": 664221504
+            },
+            {
+              "wall_ms": 265.366,
+              "sampled_peak_rss_bytes": 4009984,
+              "kernel_cpu_ms": 0.0,
+              "user_cpu_ms": 234.375,
+              "process_cycles": 666635495
+            },
+            {
+              "wall_ms": 242.7658,
+              "sampled_peak_rss_bytes": 4005888,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 187.5,
+              "process_cycles": 664198769
+            },
+            {
+              "wall_ms": 248.7845,
+              "sampled_peak_rss_bytes": 4009984,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 218.75,
+              "process_cycles": 666479143
+            },
+            {
+              "wall_ms": 237.3492,
+              "sampled_peak_rss_bytes": 4005888,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 187.5,
+              "process_cycles": 664077443
+            },
+            {
+              "wall_ms": 258.4589,
+              "sampled_peak_rss_bytes": 4001792,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 218.75,
+              "process_cycles": 665543524
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll"
+          ],
+          "summary": {
+            "median_ms": 258.4589,
+            "min_ms": 237.3492,
+            "max_ms": 275.5312,
+            "regression_review_threshold_ms": 275.5312,
+            "p95_nearest_rank_ms": 275.5312,
+            "mad_ms": 8.728599999999972,
+            "stdev_ms": 10.706267777779695,
+            "iterations_per_second": 773817423.1957189
+          }
+        },
+        "cpp_checked": {
+          "commands": [
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang++.exe",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-DCHECKED",
+              "-c",
+              "C:\\repos\\cairn\\build\\performance-windows-hash-repeat\\hash\\cpp_checked\\main.cpp",
+              "-o",
+              "C:\\repos\\cairn\\build\\performance-windows-hash-repeat\\hash\\cpp_checked\\kernel.o"
+            ],
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang++.exe",
+              "C:\\repos\\cairn\\build\\performance-windows-hash-repeat\\hash\\cpp_checked\\kernel.o",
+              "-o",
+              "C:\\repos\\cairn\\build\\performance-windows-hash-repeat\\hash\\cpp_checked\\program.exe",
+              "-fuse-ld=lld",
+              "-Wl,/OPT:REF"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "static",
+          "binary": "C:\\repos\\cairn\\build\\performance-windows-hash-repeat\\hash\\cpp_checked\\program.exe",
+          "binary_bytes": 114688,
+          "object_bytes": 1130,
+          "binary_sha256": "ab6c2ffba6a866d30a231b3b76b86a129691058205c25bc638e5efa7a1c7c9fe",
+          "source_sha256": "afb2aacc5a588c036330ee1eee26564772732c93cb01bca65f5874a26a4ad5a6",
+          "work_evidence": {
+            "kernel_backedges": [
+              "3d:      \tjne\t0x10"
+            ],
+            "kernel_assembly": [
+              "unsigned int __cdecl kernel(unsigned int)>:\n       0:      \tmovl\t$0x12345678, %eax       # imm = 0x12345678\n       5:      \tmovl\t$0xbebc200, %ecx        # imm = 0xBEBC200\n       a:      \tnopw\t(%rax,%rax)\n      10:      \tmovl\t%eax, %edx\n      12:      \tshll\t$0xd, %edx\n      15:      \txorl\t%eax, %edx\n      17:      \tmovl\t%edx, %eax\n      19:      \tshrl\t$0x11, %eax\n      1c:      \txorl\t%edx, %eax\n      1e:      \tmovl\t%eax, %edx\n      20:      \tshll\t$0x5, %edx\n      23:      \txorl\t%eax, %edx\n      25:      \tmovl\t%edx, %eax\n      27:      \tshll\t$0xd, %eax\n      2a:      \txorl\t%edx, %eax\n      2c:      \tmovl\t%eax, %edx\n      2e:      \tshrl\t$0x11, %edx\n      31:      \txorl\t%eax, %edx\n      33:      \tmovl\t%edx, %eax\n      35:      \tshll\t$0x5, %eax\n      38:      \txorl\t%edx, %eax\n      3a:      \taddl\t$-0x2, %ecx\n      3d:      \tjne\t0x10 <unsigned int __cdecl kernel(unsigned int)+0x10>\n      3f:      \tretq\n"
+            ],
+            "object_text_bytes": 90,
+            "assembly_sha256": "cbadfd15a1384f75e05c2640681f0298ded77afbf09fa2321f5c8fae9ea584e4"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 250.2753,
+              "sampled_peak_rss_bytes": 3567616,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 187.5,
+              "process_cycles": 664997505
+            },
+            {
+              "wall_ms": 260.4616,
+              "sampled_peak_rss_bytes": 4005888,
+              "kernel_cpu_ms": 62.5,
+              "user_cpu_ms": 156.25,
+              "process_cycles": 665869378
+            },
+            {
+              "wall_ms": 279.8739,
+              "sampled_peak_rss_bytes": 3567616,
+              "kernel_cpu_ms": 78.125,
+              "user_cpu_ms": 156.25,
+              "process_cycles": 676013753
+            },
+            {
+              "wall_ms": 303.3793,
+              "sampled_peak_rss_bytes": 3563520,
+              "kernel_cpu_ms": 78.125,
+              "user_cpu_ms": 93.75,
+              "process_cycles": 675718105
+            },
+            {
+              "wall_ms": 290.7903,
+              "sampled_peak_rss_bytes": 4005888,
+              "kernel_cpu_ms": 62.5,
+              "user_cpu_ms": 187.5,
+              "process_cycles": 667805627
+            },
+            {
+              "wall_ms": 292.8338,
+              "sampled_peak_rss_bytes": 3923968,
+              "kernel_cpu_ms": 46.875,
+              "user_cpu_ms": 187.5,
+              "process_cycles": 675713060
+            },
+            {
+              "wall_ms": 254.048,
+              "sampled_peak_rss_bytes": 4009984,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 171.875,
+              "process_cycles": 665919389
+            },
+            {
+              "wall_ms": 249.4369,
+              "sampled_peak_rss_bytes": 4009984,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 156.25,
+              "process_cycles": 664948994
+            },
+            {
+              "wall_ms": 247.491,
+              "sampled_peak_rss_bytes": 4009984,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 187.5,
+              "process_cycles": 665900200
+            },
+            {
+              "wall_ms": 249.0701,
+              "sampled_peak_rss_bytes": 4005888,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 187.5,
+              "process_cycles": 665142185
+            },
+            {
+              "wall_ms": 263.53,
+              "sampled_peak_rss_bytes": 4009984,
+              "kernel_cpu_ms": 46.875,
+              "user_cpu_ms": 187.5,
+              "process_cycles": 666439297
+            },
+            {
+              "wall_ms": 241.7231,
+              "sampled_peak_rss_bytes": 4009984,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 218.75,
+              "process_cycles": 664046320
+            },
+            {
+              "wall_ms": 239.655,
+              "sampled_peak_rss_bytes": 4005888,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 234.375,
+              "process_cycles": 664142143
+            },
+            {
+              "wall_ms": 260.895,
+              "sampled_peak_rss_bytes": 4001792,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 203.125,
+              "process_cycles": 666661223
+            },
+            {
+              "wall_ms": 258.1019,
+              "sampled_peak_rss_bytes": 4009984,
+              "kernel_cpu_ms": 0.0,
+              "user_cpu_ms": 171.875,
+              "process_cycles": 667606201
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll"
+          ],
+          "summary": {
+            "median_ms": 258.1019,
+            "min_ms": 239.655,
+            "max_ms": 303.3793,
+            "regression_review_threshold_ms": 303.3793,
+            "p95_nearest_rank_ms": 303.3793,
+            "mad_ms": 9.031800000000004,
+            "stdev_ms": 19.766880119673004,
+            "iterations_per_second": 774887747.8236309
+          }
+        },
+        "rust_ordinary": {
+          "commands": [
+            [
+              "C:\\Users\\willr\\.cargo\\bin\\rustc.EXE",
+              "C:\\repos\\cairn\\build\\performance-windows-hash-repeat\\hash\\rust_ordinary\\main.rs",
+              "--crate-name",
+              "runtime_bench",
+              "--edition",
+              "2024",
+              "--emit",
+              "obj=C:\\repos\\cairn\\build\\performance-windows-hash-repeat\\hash\\rust_ordinary\\kernel.o,link=C:\\repos\\cairn\\build\\performance-windows-hash-repeat\\hash\\rust_ordinary\\program.exe",
+              "-C",
+              "opt-level=2",
+              "-C",
+              "target-cpu=x86-64",
+              "-C",
+              "codegen-units=1",
+              "-C",
+              "lto=off",
+              "-C",
+              "panic=abort",
+              "-C",
+              "overflow-checks=off",
+              "-C",
+              "linker=C:\\Program Files\\LLVM\\bin\\lld-link.exe"
+            ]
+          ],
+          "build_stdout": [
+            ""
+          ],
+          "safety_semantics": "ordinary optimized baseline on valid inputs",
+          "crt": "platform/compiler default",
+          "binary": "C:\\repos\\cairn\\build\\performance-windows-hash-repeat\\hash\\rust_ordinary\\program.exe",
+          "binary_bytes": 122368,
+          "object_bytes": 3125,
+          "binary_sha256": "f37d95dc48e27244b4d3fbf25ed4c6c861fced15c92f403793567b7dc816eceb",
+          "source_sha256": "2500c12e48a683263d011305a687da9ef7ffedcb3ccd2ca2a1b826366a2082ae",
+          "work_evidence": {
+            "kernel_backedges": [
+              "3d:      \tjne\t0x10"
+            ],
+            "kernel_assembly": [
+              "runtime_bench::kernel>:\n       0:      \tmovl\t$0x12345678, %eax       # imm = 0x12345678\n       5:      \tmovl\t$0xbebc200, %ecx        # imm = 0xBEBC200\n       a:      \tnopw\t(%rax,%rax)\n      10:      \tmovl\t%eax, %edx\n      12:      \tshll\t$0xd, %edx\n      15:      \txorl\t%eax, %edx\n      17:      \tmovl\t%edx, %eax\n      19:      \tshrl\t$0x11, %eax\n      1c:      \txorl\t%edx, %eax\n      1e:      \tmovl\t%eax, %edx\n      20:      \tshll\t$0x5, %edx\n      23:      \txorl\t%eax, %edx\n      25:      \tmovl\t%edx, %eax\n      27:      \tshll\t$0xd, %eax\n      2a:      \txorl\t%edx, %eax\n      2c:      \tmovl\t%eax, %edx\n      2e:      \tshrl\t$0x11, %edx\n      31:      \txorl\t%eax, %edx\n      33:      \tmovl\t%edx, %eax\n      35:      \tshll\t$0x5, %eax\n      38:      \txorl\t%edx, %eax\n      3a:      \taddl\t$-0x2, %ecx\n      3d:      \tjne\t0x10 <runtime_bench::kernel+0x10>\n      3f:      \tretq\n\nDisassembly of section .text:\n"
+            ],
+            "object_text_bytes": 235,
+            "assembly_sha256": "079a3849a0b9c7ff2bb564f77d947173e8f4a910eab17e73235d7bd8f5817330"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 246.8125,
+              "sampled_peak_rss_bytes": 3977216,
+              "kernel_cpu_ms": 93.75,
+              "user_cpu_ms": 156.25,
+              "process_cycles": 664931921
+            },
+            {
+              "wall_ms": 276.7964,
+              "sampled_peak_rss_bytes": 3973120,
+              "kernel_cpu_ms": 62.5,
+              "user_cpu_ms": 156.25,
+              "process_cycles": 665121798
+            },
+            {
+              "wall_ms": 256.2933,
+              "sampled_peak_rss_bytes": 3973120,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 171.875,
+              "process_cycles": 667099712
+            },
+            {
+              "wall_ms": 273.6601,
+              "sampled_peak_rss_bytes": 3964928,
+              "kernel_cpu_ms": 93.75,
+              "user_cpu_ms": 156.25,
+              "process_cycles": 666283877
+            },
+            {
+              "wall_ms": 262.6037,
+              "sampled_peak_rss_bytes": 3973120,
+              "kernel_cpu_ms": 93.75,
+              "user_cpu_ms": 125.0,
+              "process_cycles": 666462068
+            },
+            {
+              "wall_ms": 279.1957,
+              "sampled_peak_rss_bytes": 3973120,
+              "kernel_cpu_ms": 46.875,
+              "user_cpu_ms": 187.5,
+              "process_cycles": 668154563
+            },
+            {
+              "wall_ms": 256.5059,
+              "sampled_peak_rss_bytes": 3973120,
+              "kernel_cpu_ms": 62.5,
+              "user_cpu_ms": 125.0,
+              "process_cycles": 665571359
+            },
+            {
+              "wall_ms": 258.1614,
+              "sampled_peak_rss_bytes": 3891200,
+              "kernel_cpu_ms": 93.75,
+              "user_cpu_ms": 140.625,
+              "process_cycles": 664988549
+            },
+            {
+              "wall_ms": 271.5268,
+              "sampled_peak_rss_bytes": 3891200,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 218.75,
+              "process_cycles": 665797192
+            },
+            {
+              "wall_ms": 277.0424,
+              "sampled_peak_rss_bytes": 3977216,
+              "kernel_cpu_ms": 93.75,
+              "user_cpu_ms": 140.625,
+              "process_cycles": 667894013
+            },
+            {
+              "wall_ms": 255.6388,
+              "sampled_peak_rss_bytes": 3977216,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 218.75,
+              "process_cycles": 666330902
+            },
+            {
+              "wall_ms": 253.8712,
+              "sampled_peak_rss_bytes": 3973120,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 203.125,
+              "process_cycles": 665511769
+            },
+            {
+              "wall_ms": 242.0153,
+              "sampled_peak_rss_bytes": 3973120,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 218.75,
+              "process_cycles": 663855222
+            },
+            {
+              "wall_ms": 243.2728,
+              "sampled_peak_rss_bytes": 3973120,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 187.5,
+              "process_cycles": 665649818
+            },
+            {
+              "wall_ms": 259.183,
+              "sampled_peak_rss_bytes": 3973120,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 171.875,
+              "process_cycles": 665031991
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll",
+            "api-ms-win-core-synch-l1-2-0.dll",
+            "ntdll.dll",
+            "VCRUNTIME140.dll",
+            "api-ms-win-crt-runtime-l1-1-0.dll",
+            "api-ms-win-crt-stdio-l1-1-0.dll",
+            "api-ms-win-crt-math-l1-1-0.dll",
+            "api-ms-win-crt-locale-l1-1-0.dll",
+            "api-ms-win-crt-heap-l1-1-0.dll",
+            "api-ms-win-crt-string-l1-1-0.dll"
+          ],
+          "summary": {
+            "median_ms": 258.1614,
+            "min_ms": 242.0153,
+            "max_ms": 279.1957,
+            "regression_review_threshold_ms": 279.1957,
+            "p95_nearest_rank_ms": 279.1957,
+            "mad_ms": 11.348900000000015,
+            "stdev_ms": 12.306996164505083,
+            "iterations_per_second": 774709154.8155533
+          }
+        },
+        "rust_checked": {
+          "commands": [
+            [
+              "C:\\Users\\willr\\.cargo\\bin\\rustc.EXE",
+              "C:\\repos\\cairn\\build\\performance-windows-hash-repeat\\hash\\rust_checked\\main.rs",
+              "--crate-name",
+              "runtime_bench",
+              "--edition",
+              "2024",
+              "--emit",
+              "obj=C:\\repos\\cairn\\build\\performance-windows-hash-repeat\\hash\\rust_checked\\kernel.o,link=C:\\repos\\cairn\\build\\performance-windows-hash-repeat\\hash\\rust_checked\\program.exe",
+              "-C",
+              "opt-level=2",
+              "-C",
+              "target-cpu=x86-64",
+              "-C",
+              "codegen-units=1",
+              "-C",
+              "lto=off",
+              "-C",
+              "panic=abort",
+              "-C",
+              "overflow-checks=on",
+              "--cfg",
+              "checked",
+              "-C",
+              "linker=C:\\Program Files\\LLVM\\bin\\lld-link.exe"
+            ]
+          ],
+          "build_stdout": [
+            ""
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "platform/compiler default",
+          "binary": "C:\\repos\\cairn\\build\\performance-windows-hash-repeat\\hash\\rust_checked\\program.exe",
+          "binary_bytes": 122368,
+          "object_bytes": 3125,
+          "binary_sha256": "c37848dd0782532473472343e2a5c5495f2089b16685b6994528d801ec53f494",
+          "source_sha256": "2500c12e48a683263d011305a687da9ef7ffedcb3ccd2ca2a1b826366a2082ae",
+          "work_evidence": {
+            "kernel_backedges": [
+              "3d:      \tjne\t0x10"
+            ],
+            "kernel_assembly": [
+              "runtime_bench::kernel>:\n       0:      \tmovl\t$0x12345678, %eax       # imm = 0x12345678\n       5:      \tmovl\t$0xbebc200, %ecx        # imm = 0xBEBC200\n       a:      \tnopw\t(%rax,%rax)\n      10:      \tmovl\t%eax, %edx\n      12:      \tshll\t$0xd, %edx\n      15:      \txorl\t%eax, %edx\n      17:      \tmovl\t%edx, %eax\n      19:      \tshrl\t$0x11, %eax\n      1c:      \txorl\t%edx, %eax\n      1e:      \tmovl\t%eax, %edx\n      20:      \tshll\t$0x5, %edx\n      23:      \txorl\t%eax, %edx\n      25:      \tmovl\t%edx, %eax\n      27:      \tshll\t$0xd, %eax\n      2a:      \txorl\t%edx, %eax\n      2c:      \tmovl\t%eax, %edx\n      2e:      \tshrl\t$0x11, %edx\n      31:      \txorl\t%eax, %edx\n      33:      \tmovl\t%edx, %eax\n      35:      \tshll\t$0x5, %eax\n      38:      \txorl\t%edx, %eax\n      3a:      \taddl\t$-0x2, %ecx\n      3d:      \tjne\t0x10 <runtime_bench::kernel+0x10>\n      3f:      \tretq\n\nDisassembly of section .text:\n"
+            ],
+            "object_text_bytes": 235,
+            "assembly_sha256": "96225fc22d2edd2c77dcbb9d98659401f5aaee2e3ffebf2c2d1e4c4dc1899acf"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 257.0872,
+              "sampled_peak_rss_bytes": 3973120,
+              "kernel_cpu_ms": 46.875,
+              "user_cpu_ms": 187.5,
+              "process_cycles": 665398270
+            },
+            {
+              "wall_ms": 260.4915,
+              "sampled_peak_rss_bytes": 3895296,
+              "kernel_cpu_ms": 62.5,
+              "user_cpu_ms": 125.0,
+              "process_cycles": 669467866
+            },
+            {
+              "wall_ms": 252.4508,
+              "sampled_peak_rss_bytes": 3977216,
+              "kernel_cpu_ms": 62.5,
+              "user_cpu_ms": 171.875,
+              "process_cycles": 665571340
+            },
+            {
+              "wall_ms": 290.8745,
+              "sampled_peak_rss_bytes": 3973120,
+              "kernel_cpu_ms": 93.75,
+              "user_cpu_ms": 156.25,
+              "process_cycles": 669864089
+            },
+            {
+              "wall_ms": 276.6838,
+              "sampled_peak_rss_bytes": 3977216,
+              "kernel_cpu_ms": 78.125,
+              "user_cpu_ms": 156.25,
+              "process_cycles": 668663662
+            },
+            {
+              "wall_ms": 261.5415,
+              "sampled_peak_rss_bytes": 3977216,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 171.875,
+              "process_cycles": 666292566
+            },
+            {
+              "wall_ms": 263.355,
+              "sampled_peak_rss_bytes": 3973120,
+              "kernel_cpu_ms": 46.875,
+              "user_cpu_ms": 187.5,
+              "process_cycles": 666818788
+            },
+            {
+              "wall_ms": 262.5914,
+              "sampled_peak_rss_bytes": 3891200,
+              "kernel_cpu_ms": 93.75,
+              "user_cpu_ms": 140.625,
+              "process_cycles": 664838493
+            },
+            {
+              "wall_ms": 247.0181,
+              "sampled_peak_rss_bytes": 3973120,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 171.875,
+              "process_cycles": 665931969
+            },
+            {
+              "wall_ms": 254.3693,
+              "sampled_peak_rss_bytes": 3977216,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 218.75,
+              "process_cycles": 666054133
+            },
+            {
+              "wall_ms": 251.0762,
+              "sampled_peak_rss_bytes": 3981312,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 187.5,
+              "process_cycles": 665194283
+            },
+            {
+              "wall_ms": 263.4397,
+              "sampled_peak_rss_bytes": 3895296,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 140.625,
+              "process_cycles": 666194925
+            },
+            {
+              "wall_ms": 240.8948,
+              "sampled_peak_rss_bytes": 3977216,
+              "kernel_cpu_ms": 0.0,
+              "user_cpu_ms": 234.375,
+              "process_cycles": 664239492
+            },
+            {
+              "wall_ms": 237.4872,
+              "sampled_peak_rss_bytes": 3973120,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 218.75,
+              "process_cycles": 663587785
+            },
+            {
+              "wall_ms": 251.5677,
+              "sampled_peak_rss_bytes": 3973120,
+              "kernel_cpu_ms": 0.0,
+              "user_cpu_ms": 234.375,
+              "process_cycles": 664853494
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll",
+            "api-ms-win-core-synch-l1-2-0.dll",
+            "ntdll.dll",
+            "VCRUNTIME140.dll",
+            "api-ms-win-crt-runtime-l1-1-0.dll",
+            "api-ms-win-crt-stdio-l1-1-0.dll",
+            "api-ms-win-crt-math-l1-1-0.dll",
+            "api-ms-win-crt-locale-l1-1-0.dll",
+            "api-ms-win-crt-heap-l1-1-0.dll",
+            "api-ms-win-crt-string-l1-1-0.dll"
+          ],
+          "summary": {
+            "median_ms": 257.0872,
+            "min_ms": 237.4872,
+            "max_ms": 290.8745,
+            "regression_review_threshold_ms": 290.8745,
+            "p95_nearest_rank_ms": 290.8745,
+            "mad_ms": 6.010999999999996,
+            "stdev_ms": 13.35221757536214,
+            "iterations_per_second": 777946159.9021655
+          }
+        },
+        "rust_ordinary_static_crt": {
+          "commands": [
+            [
+              "C:\\Users\\willr\\.cargo\\bin\\rustc.EXE",
+              "C:\\repos\\cairn\\build\\performance-windows-hash-repeat\\hash\\rust_ordinary_static_crt\\main.rs",
+              "--crate-name",
+              "runtime_bench",
+              "--edition",
+              "2024",
+              "--emit",
+              "obj=C:\\repos\\cairn\\build\\performance-windows-hash-repeat\\hash\\rust_ordinary_static_crt\\kernel.o,link=C:\\repos\\cairn\\build\\performance-windows-hash-repeat\\hash\\rust_ordinary_static_crt\\program.exe",
+              "-C",
+              "opt-level=2",
+              "-C",
+              "target-cpu=x86-64",
+              "-C",
+              "codegen-units=1",
+              "-C",
+              "lto=off",
+              "-C",
+              "panic=abort",
+              "-C",
+              "overflow-checks=off",
+              "-C",
+              "target-feature=+crt-static",
+              "-C",
+              "linker=C:\\Program Files\\LLVM\\bin\\lld-link.exe"
+            ]
+          ],
+          "build_stdout": [
+            ""
+          ],
+          "safety_semantics": "ordinary optimized baseline on valid inputs",
+          "crt": "static",
+          "binary": "C:\\repos\\cairn\\build\\performance-windows-hash-repeat\\hash\\rust_ordinary_static_crt\\program.exe",
+          "binary_bytes": 226816,
+          "object_bytes": 3125,
+          "binary_sha256": "50fc4a1d61fa3e348cd0e24264676de4436b6be02d2e51d994293b0903feef97",
+          "source_sha256": "2500c12e48a683263d011305a687da9ef7ffedcb3ccd2ca2a1b826366a2082ae",
+          "work_evidence": {
+            "kernel_backedges": [
+              "3d:      \tjne\t0x10"
+            ],
+            "kernel_assembly": [
+              "runtime_bench::kernel>:\n       0:      \tmovl\t$0x12345678, %eax       # imm = 0x12345678\n       5:      \tmovl\t$0xbebc200, %ecx        # imm = 0xBEBC200\n       a:      \tnopw\t(%rax,%rax)\n      10:      \tmovl\t%eax, %edx\n      12:      \tshll\t$0xd, %edx\n      15:      \txorl\t%eax, %edx\n      17:      \tmovl\t%edx, %eax\n      19:      \tshrl\t$0x11, %eax\n      1c:      \txorl\t%edx, %eax\n      1e:      \tmovl\t%eax, %edx\n      20:      \tshll\t$0x5, %edx\n      23:      \txorl\t%eax, %edx\n      25:      \tmovl\t%edx, %eax\n      27:      \tshll\t$0xd, %eax\n      2a:      \txorl\t%edx, %eax\n      2c:      \tmovl\t%eax, %edx\n      2e:      \tshrl\t$0x11, %edx\n      31:      \txorl\t%eax, %edx\n      33:      \tmovl\t%edx, %eax\n      35:      \tshll\t$0x5, %eax\n      38:      \txorl\t%edx, %eax\n      3a:      \taddl\t$-0x2, %ecx\n      3d:      \tjne\t0x10 <runtime_bench::kernel+0x10>\n      3f:      \tretq\n\nDisassembly of section .text:\n"
+            ],
+            "object_text_bytes": 235,
+            "assembly_sha256": "b2de6f3358bb7ed52b3e377e2cbafd32d68165ff4df1faa128e4fa64e306ed4f"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 254.7958,
+              "sampled_peak_rss_bytes": 3604480,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 187.5,
+              "process_cycles": 663010942
+            },
+            {
+              "wall_ms": 251.468,
+              "sampled_peak_rss_bytes": 3608576,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 234.375,
+              "process_cycles": 663781240
+            },
+            {
+              "wall_ms": 264.3626,
+              "sampled_peak_rss_bytes": 3608576,
+              "kernel_cpu_ms": 46.875,
+              "user_cpu_ms": 187.5,
+              "process_cycles": 668101856
+            },
+            {
+              "wall_ms": 283.6628,
+              "sampled_peak_rss_bytes": 3604480,
+              "kernel_cpu_ms": 93.75,
+              "user_cpu_ms": 125.0,
+              "process_cycles": 665900515
+            },
+            {
+              "wall_ms": 231.0574,
+              "sampled_peak_rss_bytes": 3608576,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 187.5,
+              "process_cycles": 662193608
+            },
+            {
+              "wall_ms": 280.955,
+              "sampled_peak_rss_bytes": 3608576,
+              "kernel_cpu_ms": 93.75,
+              "user_cpu_ms": 140.625,
+              "process_cycles": 666651071
+            },
+            {
+              "wall_ms": 249.0247,
+              "sampled_peak_rss_bytes": 3608576,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 203.125,
+              "process_cycles": 662931574
+            },
+            {
+              "wall_ms": 260.8131,
+              "sampled_peak_rss_bytes": 3608576,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 218.75,
+              "process_cycles": 663012760
+            },
+            {
+              "wall_ms": 252.7158,
+              "sampled_peak_rss_bytes": 3608576,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 218.75,
+              "process_cycles": 663875294
+            },
+            {
+              "wall_ms": 255.4515,
+              "sampled_peak_rss_bytes": 3608576,
+              "kernel_cpu_ms": 46.875,
+              "user_cpu_ms": 187.5,
+              "process_cycles": 663931570
+            },
+            {
+              "wall_ms": 255.3236,
+              "sampled_peak_rss_bytes": 3608576,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 218.75,
+              "process_cycles": 663730041
+            },
+            {
+              "wall_ms": 251.983,
+              "sampled_peak_rss_bytes": 3608576,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 203.125,
+              "process_cycles": 663431129
+            },
+            {
+              "wall_ms": 248.0511,
+              "sampled_peak_rss_bytes": 3604480,
+              "kernel_cpu_ms": 0.0,
+              "user_cpu_ms": 250.0,
+              "process_cycles": 662711438
+            },
+            {
+              "wall_ms": 241.5159,
+              "sampled_peak_rss_bytes": 3608576,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 234.375,
+              "process_cycles": 662347524
+            },
+            {
+              "wall_ms": 266.434,
+              "sampled_peak_rss_bytes": 3604480,
+              "kernel_cpu_ms": 46.875,
+              "user_cpu_ms": 187.5,
+              "process_cycles": 665815154
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll",
+            "api-ms-win-core-synch-l1-2-0.dll",
+            "ntdll.dll"
+          ],
+          "summary": {
+            "median_ms": 254.7958,
+            "min_ms": 231.0574,
+            "max_ms": 283.6628,
+            "regression_review_threshold_ms": 283.6628,
+            "p95_nearest_rank_ms": 283.6628,
+            "mad_ms": 6.017300000000006,
+            "stdev_ms": 13.573916011979954,
+            "iterations_per_second": 784942294.9671855
+          }
+        },
+        "rust_checked_static_crt": {
+          "commands": [
+            [
+              "C:\\Users\\willr\\.cargo\\bin\\rustc.EXE",
+              "C:\\repos\\cairn\\build\\performance-windows-hash-repeat\\hash\\rust_checked_static_crt\\main.rs",
+              "--crate-name",
+              "runtime_bench",
+              "--edition",
+              "2024",
+              "--emit",
+              "obj=C:\\repos\\cairn\\build\\performance-windows-hash-repeat\\hash\\rust_checked_static_crt\\kernel.o,link=C:\\repos\\cairn\\build\\performance-windows-hash-repeat\\hash\\rust_checked_static_crt\\program.exe",
+              "-C",
+              "opt-level=2",
+              "-C",
+              "target-cpu=x86-64",
+              "-C",
+              "codegen-units=1",
+              "-C",
+              "lto=off",
+              "-C",
+              "panic=abort",
+              "-C",
+              "overflow-checks=on",
+              "--cfg",
+              "checked",
+              "-C",
+              "target-feature=+crt-static",
+              "-C",
+              "linker=C:\\Program Files\\LLVM\\bin\\lld-link.exe"
+            ]
+          ],
+          "build_stdout": [
+            ""
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "static",
+          "binary": "C:\\repos\\cairn\\build\\performance-windows-hash-repeat\\hash\\rust_checked_static_crt\\program.exe",
+          "binary_bytes": 226816,
+          "object_bytes": 3125,
+          "binary_sha256": "b6c366121a40ae93e3208e540c23fbf4c8fa770f43a35498e0f5a23861b69f64",
+          "source_sha256": "2500c12e48a683263d011305a687da9ef7ffedcb3ccd2ca2a1b826366a2082ae",
+          "work_evidence": {
+            "kernel_backedges": [
+              "3d:      \tjne\t0x10"
+            ],
+            "kernel_assembly": [
+              "runtime_bench::kernel>:\n       0:      \tmovl\t$0x12345678, %eax       # imm = 0x12345678\n       5:      \tmovl\t$0xbebc200, %ecx        # imm = 0xBEBC200\n       a:      \tnopw\t(%rax,%rax)\n      10:      \tmovl\t%eax, %edx\n      12:      \tshll\t$0xd, %edx\n      15:      \txorl\t%eax, %edx\n      17:      \tmovl\t%edx, %eax\n      19:      \tshrl\t$0x11, %eax\n      1c:      \txorl\t%edx, %eax\n      1e:      \tmovl\t%eax, %edx\n      20:      \tshll\t$0x5, %edx\n      23:      \txorl\t%eax, %edx\n      25:      \tmovl\t%edx, %eax\n      27:      \tshll\t$0xd, %eax\n      2a:      \txorl\t%edx, %eax\n      2c:      \tmovl\t%eax, %edx\n      2e:      \tshrl\t$0x11, %edx\n      31:      \txorl\t%eax, %edx\n      33:      \tmovl\t%edx, %eax\n      35:      \tshll\t$0x5, %eax\n      38:      \txorl\t%edx, %eax\n      3a:      \taddl\t$-0x2, %ecx\n      3d:      \tjne\t0x10 <runtime_bench::kernel+0x10>\n      3f:      \tretq\n\nDisassembly of section .text:\n"
+            ],
+            "object_text_bytes": 235,
+            "assembly_sha256": "031e84408c567da514e9a17231b06a96b13086455879f36ef4d93bb7d7fa14b5"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 255.7681,
+              "sampled_peak_rss_bytes": 3604480,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 203.125,
+              "process_cycles": 663461706
+            },
+            {
+              "wall_ms": 251.3828,
+              "sampled_peak_rss_bytes": 3608576,
+              "kernel_cpu_ms": 62.5,
+              "user_cpu_ms": 171.875,
+              "process_cycles": 662751883
+            },
+            {
+              "wall_ms": 257.2924,
+              "sampled_peak_rss_bytes": 3608576,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 140.625,
+              "process_cycles": 663670433
+            },
+            {
+              "wall_ms": 290.7486,
+              "sampled_peak_rss_bytes": 3608576,
+              "kernel_cpu_ms": 46.875,
+              "user_cpu_ms": 203.125,
+              "process_cycles": 673489529
+            },
+            {
+              "wall_ms": 237.9641,
+              "sampled_peak_rss_bytes": 3604480,
+              "kernel_cpu_ms": 46.875,
+              "user_cpu_ms": 171.875,
+              "process_cycles": 662858790
+            },
+            {
+              "wall_ms": 244.5002,
+              "sampled_peak_rss_bytes": 3608576,
+              "kernel_cpu_ms": 46.875,
+              "user_cpu_ms": 171.875,
+              "process_cycles": 663419136
+            },
+            {
+              "wall_ms": 271.8286,
+              "sampled_peak_rss_bytes": 3608576,
+              "kernel_cpu_ms": 140.625,
+              "user_cpu_ms": 93.75,
+              "process_cycles": 663616531
+            },
+            {
+              "wall_ms": 255.9745,
+              "sampled_peak_rss_bytes": 3608576,
+              "kernel_cpu_ms": 0.0,
+              "user_cpu_ms": 218.75,
+              "process_cycles": 664264645
+            },
+            {
+              "wall_ms": 250.7456,
+              "sampled_peak_rss_bytes": 3608576,
+              "kernel_cpu_ms": 93.75,
+              "user_cpu_ms": 109.375,
+              "process_cycles": 665231409
+            },
+            {
+              "wall_ms": 245.1572,
+              "sampled_peak_rss_bytes": 3604480,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 218.75,
+              "process_cycles": 662497283
+            },
+            {
+              "wall_ms": 264.7457,
+              "sampled_peak_rss_bytes": 3608576,
+              "kernel_cpu_ms": 0.0,
+              "user_cpu_ms": 234.375,
+              "process_cycles": 664381745
+            },
+            {
+              "wall_ms": 249.8054,
+              "sampled_peak_rss_bytes": 3608576,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 203.125,
+              "process_cycles": 663705481
+            },
+            {
+              "wall_ms": 248.5368,
+              "sampled_peak_rss_bytes": 3604480,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 218.75,
+              "process_cycles": 663563211
+            },
+            {
+              "wall_ms": 241.6765,
+              "sampled_peak_rss_bytes": 3608576,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 203.125,
+              "process_cycles": 662757266
+            },
+            {
+              "wall_ms": 271.8748,
+              "sampled_peak_rss_bytes": 3608576,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 234.375,
+              "process_cycles": 665329079
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll",
+            "api-ms-win-core-synch-l1-2-0.dll",
+            "ntdll.dll"
+          ],
+          "summary": {
+            "median_ms": 251.3828,
+            "min_ms": 237.9641,
+            "max_ms": 290.7486,
+            "regression_review_threshold_ms": 290.7486,
+            "p95_nearest_rank_ms": 290.7486,
+            "mad_ms": 6.225600000000014,
+            "stdev_ms": 13.916158286829567,
+            "iterations_per_second": 795599380.7054421
+          }
+        }
+      },
+      "cairn_over_baseline_median_ratios": {
+        "c_ordinary": 0.9963783409823925,
+        "c_checked": 1.011130659169494,
+        "cpp_ordinary": 0.9890868528806707,
+        "cpp_checked": 0.9904549327223084,
+        "rust_ordinary": 0.9902266566574243,
+        "rust_checked": 0.9943641690445887,
+        "rust_ordinary_static_crt": 1.0033065694175491,
+        "rust_checked_static_crt": 1.01692836582296
+      },
+      "baseline_review": {
+        "cairn_checked": {
+          "observed_limit_ms": 262.8837,
+          "status": "within_observed_band"
+        },
+        "c_ordinary": {
+          "observed_limit_ms": 260.0745,
+          "status": "within_observed_band"
+        },
+        "c_checked": {
+          "observed_limit_ms": 264.0907,
+          "status": "within_observed_band"
+        },
+        "cpp_ordinary": {
+          "observed_limit_ms": 266.4702,
+          "status": "within_observed_band"
+        },
+        "cpp_checked": {
+          "observed_limit_ms": 269.6278,
+          "status": "within_observed_band"
+        },
+        "rust_ordinary": {
+          "observed_limit_ms": 266.3306,
+          "status": "within_observed_band"
+        },
+        "rust_checked": {
+          "observed_limit_ms": 257.6858,
+          "status": "within_observed_band"
+        },
+        "rust_ordinary_static_crt": {
+          "observed_limit_ms": 281.1882,
+          "status": "within_observed_band"
+        },
+        "rust_checked_static_crt": {
+          "observed_limit_ms": 267.1375,
+          "status": "within_observed_band"
+        }
+      }
+    }
+  },
+  "harness_sha256": "4ade514c3ffb80daabe5fbfb82d209453a27427e9b54441c4ca7dfcdde3b1583",
+  "cpu_model": "13th Gen Intel(R) Core(TM) i9-13900K",
+  "affinity": [
+    2
+  ],
+  "updated_utc": "2026-11-16T15:54:51.029076+00:00"
+}

@@ -1,0 +1,1448 @@
+{
+  "schema_version": "0.1",
+  "compiler": {
+    "schema_version": "0.1",
+    "compiler_version": "0.2.10-prototype",
+    "language_version": "0.2-draft",
+    "stage": "M0/M1/M2 partial",
+    "llvm_version": "23.1.6",
+    "host": "linux-x64",
+    "commands": [
+      "check",
+      "build",
+      "run",
+      "capabilities"
+    ],
+    "features": [
+      "local_modules",
+      "import_aliases",
+      "module_privacy",
+      "scalar_functions",
+      "integer_types",
+      "floating_types",
+      "pointer_width_integers",
+      "inline_hints",
+      "bool",
+      "locals",
+      "scalar_constants",
+      "if",
+      "while",
+      "for",
+      "break_continue",
+      "checked_arithmetic",
+      "checked_numeric_casts",
+      "json_diagnostics",
+      "object_generation",
+      "native_linking",
+      "whole_source_cache",
+      "value_structs",
+      "contextual_initializers",
+      "field_privacy",
+      "copyable_aggregates",
+      "optional_values",
+      "optional_default",
+      "optional_if_let",
+      "optional_null_comparison",
+      "type_grouping",
+      "shared_references",
+      "exclusive_references",
+      "reference_loans",
+      "reference_moves",
+      "native_methods",
+      "receiver_borrows",
+      "non_escaping_reference_parameters",
+      "owning_allocations",
+      "resource_moves",
+      "automatic_cleanup",
+      "owned_fields",
+      "owned_optionals",
+      "resource_tracing",
+      "custom_destructors",
+      "deferred_calls",
+      "destructor_replacement_effects",
+      "tagged_enums",
+      "enum_payloads",
+      "exhaustive_enum_matching",
+      "typed_results",
+      "fails_sugar",
+      "try_propagation",
+      "result_obligations",
+      "partial_construction_cleanup",
+      "nested_results",
+      "optional_results"
+    ],
+    "supported_seed_cases": [
+      "scalar_arithmetic",
+      "constant_overflow",
+      "runtime_overflow",
+      "contextual_struct_literal",
+      "missing_field",
+      "null_requires_optional",
+      "optional_default",
+      "exclusive_borrow",
+      "conflicting_borrows",
+      "borrowed_return_forbidden",
+      "borrowed_field_forbidden",
+      "optional_reference_grouping",
+      "reference_to_optional_grouping",
+      "use_after_move",
+      "duplicate_ownership_argument",
+      "explicit_ownership_transfer",
+      "branch_dependent_move",
+      "deferred_call",
+      "defer_retains_borrow",
+      "fallible_propagation",
+      "unhandled_result",
+      "error_type_mismatch"
+    ],
+    "supported_c_interop_seed_cases": [],
+    "c_interop_checkpoints": {
+      "M3a": "unsupported",
+      "M3b": "unsupported",
+      "M3c": "unsupported"
+    },
+    "syntax_addendum_version": "0.3-draft",
+    "supported_syntax_seed_cases": [
+      "inline_hint_preserves_overflow_checks",
+      "ordinary_function_also_valid_without_inline",
+      "inline_hint_preserves_results",
+      "named_assignment_requires_move",
+      "named_argument_requires_move",
+      "named_return_requires_move",
+      "explicit_owner_transfer",
+      "fresh_temporary_needs_no_move",
+      "use_after_explicit_move_rejected"
+    ],
+    "unsupported": [
+      "cyclic_imports",
+      "interfaces",
+      "partial_moves",
+      "nested_reference_storage",
+      "loop_carried_reborrow_cycles",
+      "optional_match",
+      "result_aggregate_storage",
+      "borrowed_result_handling",
+      "borrowed_enum_matching",
+      "value_match_block_arms",
+      "enum_methods",
+      "strings_arrays",
+      "c_abi",
+      "generics",
+      "threads_async",
+      "packages",
+      "formatter",
+      "queries",
+      "cross_compilation"
+    ],
+    "targets": [
+      {
+        "name": "linux-x64",
+        "triple": "x86_64-unknown-linux-gnu",
+        "code_generation": "host_only",
+        "native_execution": "available_requires_host_C_toolchain",
+        "standard_library": "none"
+      }
+    ],
+    "ownership_analysis": "intraprocedural_loans_resource_moves_and_cleanup",
+    "conservative_analysis_diagnostic": "E0902",
+    "parser_recovery": "statements_and_declarations",
+    "cache_scope": "whole_local_module_graph"
+  },
+  "started_utc": "2026-11-16T15:34:21.038452+00:00",
+  "compiler_sha256": "94dba6afbf20f7ddebea142df7c870bac0a3473a1e4a6a6abf6844f5ee4bf49b",
+  "host": "Linux-5.15.167.4-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+  "processor": "x86_64",
+  "logical_cpus": 32,
+  "tools": {
+    "clang": "Ubuntu clang version 23.1.6 (++20261115084006+551bf48cf74f-1~exp1~20261115204016.97)\nTarget: x86_64-pc-linux-gnu\nThread model: posix\nInstalledDir: /usr/lib/llvm-23/bin\n",
+    "rust": "rustc 1.94.1 (e408947bf 2026-03-25)\nbinary: rustc\ncommit-hash: e408947bfd200af42db322daf0fadfe7e26d3bd1\ncommit-date: 2026-03-25\nhost: x86_64-unknown-linux-gnu\nrelease: 1.94.1\nLLVM version: 21.1.8\n",
+    "linker": "Ubuntu LLD 23.1.6 (compatible with GNU linkers)\n"
+  },
+  "cpu_isa": "generic x86-64/SSE2",
+  "optimization": "O2; LTO off; no fast-math/FMA contraction",
+  "toolchain_environment": {
+    "INCLUDE": "",
+    "LIB": ""
+  },
+  "method": "fixed inputs, full output oracle, object disassembly must retain kernel backedge; process-inclusive wall time; randomized paired order",
+  "memory_method": "5ms sampling of process peak working set (Windows) / VmHWM (Linux); sampled lower bound",
+  "explicit_workload_allocations": 0,
+  "allocator": "no explicit heap operations; compiler/CRT startup costs remain",
+  "samples": 7,
+  "warmup": 2,
+  "schedule_seed": 1729,
+  "unavailable": [],
+  "workloads": {
+    "hash": {
+      "iterations": 200000000,
+      "expected": 1701636030,
+      "variants": {
+        "cairn_checked": {
+          "commands": [
+            [
+              "/mnt/c/repos/cairn/build-linux-release/cairn",
+              "build",
+              "/tmp/cairn-performance-final-zudj52hd/runtime/hash/cairn_checked/main.crn",
+              "-o",
+              "/tmp/cairn-performance-final-zudj52hd/runtime/hash/cairn_checked/program",
+              "--release",
+              "--format",
+              "json"
+            ]
+          ],
+          "build_stdout": [
+            "{\"schema_version\":\"1.0\",\"language_version\":\"0.2-draft\",\"compiler_version\":\"0.2.10-prototype\",\"command\":\"build\",\"status\":\"success\",\"target\":\"linux-x64\",\"checks\":{\"code_generation\":\"passed\",\"link\":\"passed\",\"ownership\":\"passed\",\"syntax\":\"passed\",\"types\":\"passed\"},\"diagnostics\":[]}\n"
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "platform/compiler default",
+          "binary": "/tmp/cairn-performance-final-zudj52hd/runtime/hash/cairn_checked/program",
+          "binary_bytes": 5856,
+          "object_bytes": 728,
+          "binary_sha256": "d2e4644b0fc11d8edd0add2ab21f86bc4414296327bcc32f5b02bbfb1a97711c",
+          "source_sha256": "7d790ab03d91345510f875e0e5a90cdb35cc8bc101ed9ce0fbc2b7d96a42b3f7",
+          "work_evidence": {
+            "kernel_backedges": [
+              "3d:      \tjne\t0x10"
+            ],
+            "kernel_assembly": [
+              "crn_runtime_bench.kernel>:\n       0:      \tmovl\t$0x12345678, %eax       # imm = 0x12345678\n       5:      \tmovl\t$0xbebc200, %ecx        # imm = 0xBEBC200\n       a:      \tnopw\t(%rax,%rax)\n      10:      \tmovl\t%eax, %edx\n      12:      \tshll\t$0xd, %edx\n      15:      \txorl\t%eax, %edx\n      17:      \tmovl\t%edx, %eax\n      19:      \tshrl\t$0x11, %eax\n      1c:      \txorl\t%edx, %eax\n      1e:      \tmovl\t%eax, %edx\n      20:      \tshll\t$0x5, %edx\n      23:      \txorl\t%eax, %edx\n      25:      \tmovl\t%edx, %eax\n      27:      \tshll\t$0xd, %eax\n      2a:      \txorl\t%edx, %eax\n      2c:      \tmovl\t%eax, %edx\n      2e:      \tshrl\t$0x11, %edx\n      31:      \txorl\t%eax, %edx\n      33:      \tmovl\t%edx, %eax\n      35:      \tshll\t$0x5, %eax\n      38:      \txorl\t%edx, %eax\n      3a:      \taddl\t$-0x2, %ecx\n      3d:      \tjne\t0x10 <crn_runtime_bench.kernel+0x10>\n      3f:      \tretq\n"
+            ],
+            "object_text_bytes": 84,
+            "assembly_sha256": "1554951a0342afb604f57c97ad40f39643566fe971d3fc2941dcf9924d25d0d7"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 224.59414,
+              "sampled_peak_rss_bytes": 1105920
+            },
+            {
+              "wall_ms": 224.174306,
+              "sampled_peak_rss_bytes": 1056768
+            },
+            {
+              "wall_ms": 222.653671,
+              "sampled_peak_rss_bytes": 1105920
+            },
+            {
+              "wall_ms": 226.953142,
+              "sampled_peak_rss_bytes": 1077248
+            },
+            {
+              "wall_ms": 225.766775,
+              "sampled_peak_rss_bytes": 1032192
+            },
+            {
+              "wall_ms": 225.481899,
+              "sampled_peak_rss_bytes": 1060864
+            },
+            {
+              "wall_ms": 250.184113,
+              "sampled_peak_rss_bytes": 1122304
+            }
+          ],
+          "runtime_libraries": "\nFile: /tmp/cairn-performance-final-zudj52hd/runtime/hash/cairn_checked/program\nFormat: elf64-x86-64\nArch: x86_64\nAddressSize: 64bit\nLoadName: <Not found>\nNeededLibraries [\n  libc.so.6\n]\n",
+          "summary": {
+            "median_ms": 225.481899,
+            "min_ms": 222.653671,
+            "max_ms": 250.184113,
+            "regression_review_threshold_ms": 250.184113,
+            "p95_nearest_rank_ms": 250.184113,
+            "mad_ms": 1.3075929999999971,
+            "stdev_ms": 9.63765494008556,
+            "iterations_per_second": 886989159.1608424
+          }
+        },
+        "c_ordinary": {
+          "commands": [
+            [
+              "/usr/bin/clang-23",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-c",
+              "/tmp/cairn-performance-final-zudj52hd/runtime/hash/c_ordinary/main.c",
+              "-o",
+              "/tmp/cairn-performance-final-zudj52hd/runtime/hash/c_ordinary/kernel.o"
+            ],
+            [
+              "/usr/bin/clang-23",
+              "/tmp/cairn-performance-final-zudj52hd/runtime/hash/c_ordinary/kernel.o",
+              "-o",
+              "/tmp/cairn-performance-final-zudj52hd/runtime/hash/c_ordinary/program",
+              "-Wl,--gc-sections",
+              "--ld-path=/usr/bin/ld.lld-23"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "ordinary optimized baseline on valid inputs",
+          "crt": "platform/compiler default",
+          "binary": "/tmp/cairn-performance-final-zudj52hd/runtime/hash/c_ordinary/program",
+          "binary_bytes": 5888,
+          "object_bytes": 1424,
+          "binary_sha256": "a029bfd58289154278754ef5b6e3233a31c447e2086160f45478fef36b7872ed",
+          "source_sha256": "279fa699577f2123241fd264bd0e46dbe7d06e4123be92c15d619e357ab548d6",
+          "work_evidence": {
+            "kernel_backedges": [
+              "3d:      \tjne\t0x10"
+            ],
+            "kernel_assembly": [
+              "kernel>:\n       0:      \tmovl\t$0x12345678, %eax       # imm = 0x12345678\n       5:      \tmovl\t$0xbebc200, %ecx        # imm = 0xBEBC200\n       a:      \tnopw\t(%rax,%rax)\n      10:      \tmovl\t%eax, %edx\n      12:      \tshll\t$0xd, %edx\n      15:      \txorl\t%eax, %edx\n      17:      \tmovl\t%edx, %eax\n      19:      \tshrl\t$0x11, %eax\n      1c:      \txorl\t%edx, %eax\n      1e:      \tmovl\t%eax, %edx\n      20:      \tshll\t$0x5, %edx\n      23:      \txorl\t%eax, %edx\n      25:      \tmovl\t%edx, %eax\n      27:      \tshll\t$0xd, %eax\n      2a:      \txorl\t%edx, %eax\n      2c:      \tmovl\t%eax, %edx\n      2e:      \tshrl\t$0x11, %edx\n      31:      \txorl\t%eax, %edx\n      33:      \tmovl\t%edx, %eax\n      35:      \tshll\t$0x5, %eax\n      38:      \txorl\t%edx, %eax\n      3a:      \taddl\t$-0x2, %ecx\n      3d:      \tjne\t0x10 <kernel+0x10>\n      3f:      \tretq\n"
+            ],
+            "object_text_bytes": 84,
+            "assembly_sha256": "942afa5d4c0cf1ebf81cc6053f4a88b7673f45fdf75d200b9e5ff3267e6de474"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 224.211977,
+              "sampled_peak_rss_bytes": 1060864
+            },
+            {
+              "wall_ms": 224.304191,
+              "sampled_peak_rss_bytes": 1056768
+            },
+            {
+              "wall_ms": 223.824275,
+              "sampled_peak_rss_bytes": 1114112
+            },
+            {
+              "wall_ms": 226.627599,
+              "sampled_peak_rss_bytes": 1056768
+            },
+            {
+              "wall_ms": 225.810326,
+              "sampled_peak_rss_bytes": 1089536
+            },
+            {
+              "wall_ms": 229.454406,
+              "sampled_peak_rss_bytes": 1032192
+            },
+            {
+              "wall_ms": 256.657614,
+              "sampled_peak_rss_bytes": 1089536
+            }
+          ],
+          "runtime_libraries": "\nFile: /tmp/cairn-performance-final-zudj52hd/runtime/hash/c_ordinary/program\nFormat: elf64-x86-64\nArch: x86_64\nAddressSize: 64bit\nLoadName: <Not found>\nNeededLibraries [\n  libc.so.6\n]\n",
+          "summary": {
+            "median_ms": 225.810326,
+            "min_ms": 223.824275,
+            "max_ms": 256.657614,
+            "regression_review_threshold_ms": 256.657614,
+            "p95_nearest_rank_ms": 256.657614,
+            "mad_ms": 1.5983490000000131,
+            "stdev_ms": 11.85904920007168,
+            "iterations_per_second": 885699088.8893186
+          }
+        },
+        "c_checked": {
+          "commands": [
+            [
+              "/usr/bin/clang-23",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-DCHECKED",
+              "-c",
+              "/tmp/cairn-performance-final-zudj52hd/runtime/hash/c_checked/main.c",
+              "-o",
+              "/tmp/cairn-performance-final-zudj52hd/runtime/hash/c_checked/kernel.o"
+            ],
+            [
+              "/usr/bin/clang-23",
+              "/tmp/cairn-performance-final-zudj52hd/runtime/hash/c_checked/kernel.o",
+              "-o",
+              "/tmp/cairn-performance-final-zudj52hd/runtime/hash/c_checked/program",
+              "-Wl,--gc-sections",
+              "--ld-path=/usr/bin/ld.lld-23"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "platform/compiler default",
+          "binary": "/tmp/cairn-performance-final-zudj52hd/runtime/hash/c_checked/program",
+          "binary_bytes": 5888,
+          "object_bytes": 1424,
+          "binary_sha256": "a029bfd58289154278754ef5b6e3233a31c447e2086160f45478fef36b7872ed",
+          "source_sha256": "279fa699577f2123241fd264bd0e46dbe7d06e4123be92c15d619e357ab548d6",
+          "work_evidence": {
+            "kernel_backedges": [
+              "3d:      \tjne\t0x10"
+            ],
+            "kernel_assembly": [
+              "kernel>:\n       0:      \tmovl\t$0x12345678, %eax       # imm = 0x12345678\n       5:      \tmovl\t$0xbebc200, %ecx        # imm = 0xBEBC200\n       a:      \tnopw\t(%rax,%rax)\n      10:      \tmovl\t%eax, %edx\n      12:      \tshll\t$0xd, %edx\n      15:      \txorl\t%eax, %edx\n      17:      \tmovl\t%edx, %eax\n      19:      \tshrl\t$0x11, %eax\n      1c:      \txorl\t%edx, %eax\n      1e:      \tmovl\t%eax, %edx\n      20:      \tshll\t$0x5, %edx\n      23:      \txorl\t%eax, %edx\n      25:      \tmovl\t%edx, %eax\n      27:      \tshll\t$0xd, %eax\n      2a:      \txorl\t%edx, %eax\n      2c:      \tmovl\t%eax, %edx\n      2e:      \tshrl\t$0x11, %edx\n      31:      \txorl\t%eax, %edx\n      33:      \tmovl\t%edx, %eax\n      35:      \tshll\t$0x5, %eax\n      38:      \txorl\t%edx, %eax\n      3a:      \taddl\t$-0x2, %ecx\n      3d:      \tjne\t0x10 <kernel+0x10>\n      3f:      \tretq\n"
+            ],
+            "object_text_bytes": 84,
+            "assembly_sha256": "8b7a1f7eac0318b65823434bd9940ca9e8abdb57cc54c81d18bfd2e6e4735c92"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 224.057586,
+              "sampled_peak_rss_bytes": 1105920
+            },
+            {
+              "wall_ms": 223.981173,
+              "sampled_peak_rss_bytes": 1056768
+            },
+            {
+              "wall_ms": 222.433227,
+              "sampled_peak_rss_bytes": 1191936
+            },
+            {
+              "wall_ms": 225.978717,
+              "sampled_peak_rss_bytes": 1093632
+            },
+            {
+              "wall_ms": 225.197332,
+              "sampled_peak_rss_bytes": 1028096
+            },
+            {
+              "wall_ms": 253.422679,
+              "sampled_peak_rss_bytes": 1101824
+            },
+            {
+              "wall_ms": 239.943188,
+              "sampled_peak_rss_bytes": 1036288
+            }
+          ],
+          "runtime_libraries": "\nFile: /tmp/cairn-performance-final-zudj52hd/runtime/hash/c_checked/program\nFormat: elf64-x86-64\nArch: x86_64\nAddressSize: 64bit\nLoadName: <Not found>\nNeededLibraries [\n  libc.so.6\n]\n",
+          "summary": {
+            "median_ms": 225.197332,
+            "min_ms": 222.433227,
+            "max_ms": 253.422679,
+            "regression_review_threshold_ms": 253.422679,
+            "p95_nearest_rank_ms": 253.422679,
+            "mad_ms": 1.2161589999999762,
+            "stdev_ms": 11.632773501912252,
+            "iterations_per_second": 888109988.798624
+          }
+        },
+        "cpp_ordinary": {
+          "commands": [
+            [
+              "/usr/bin/clang++-23",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-c",
+              "/tmp/cairn-performance-final-zudj52hd/runtime/hash/cpp_ordinary/main.cpp",
+              "-o",
+              "/tmp/cairn-performance-final-zudj52hd/runtime/hash/cpp_ordinary/kernel.o"
+            ],
+            [
+              "/usr/bin/clang++-23",
+              "/tmp/cairn-performance-final-zudj52hd/runtime/hash/cpp_ordinary/kernel.o",
+              "-o",
+              "/tmp/cairn-performance-final-zudj52hd/runtime/hash/cpp_ordinary/program",
+              "-Wl,--gc-sections",
+              "--ld-path=/usr/bin/ld.lld-23"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "ordinary optimized baseline on valid inputs",
+          "crt": "platform/compiler default",
+          "binary": "/tmp/cairn-performance-final-zudj52hd/runtime/hash/cpp_ordinary/program",
+          "binary_bytes": 5992,
+          "object_bytes": 1424,
+          "binary_sha256": "96ec24aba77fd5478160c9a97b994ba938451830d36242c41a1e7228c52fba75",
+          "source_sha256": "279fa699577f2123241fd264bd0e46dbe7d06e4123be92c15d619e357ab548d6",
+          "work_evidence": {
+            "kernel_backedges": [
+              "3d:      \tjne\t0x10"
+            ],
+            "kernel_assembly": [
+              "kernel(unsigned int)>:\n       0:      \tmovl\t$0x12345678, %eax       # imm = 0x12345678\n       5:      \tmovl\t$0xbebc200, %ecx        # imm = 0xBEBC200\n       a:      \tnopw\t(%rax,%rax)\n      10:      \tmovl\t%eax, %edx\n      12:      \tshll\t$0xd, %edx\n      15:      \txorl\t%eax, %edx\n      17:      \tmovl\t%edx, %eax\n      19:      \tshrl\t$0x11, %eax\n      1c:      \txorl\t%edx, %eax\n      1e:      \tmovl\t%eax, %edx\n      20:      \tshll\t$0x5, %edx\n      23:      \txorl\t%eax, %edx\n      25:      \tmovl\t%edx, %eax\n      27:      \tshll\t$0xd, %eax\n      2a:      \txorl\t%edx, %eax\n      2c:      \tmovl\t%eax, %edx\n      2e:      \tshrl\t$0x11, %edx\n      31:      \txorl\t%eax, %edx\n      33:      \tmovl\t%edx, %eax\n      35:      \tshll\t$0x5, %eax\n      38:      \txorl\t%edx, %eax\n      3a:      \taddl\t$-0x2, %ecx\n      3d:      \tjne\t0x10 <kernel(unsigned int)+0x10>\n      3f:      \tretq\n"
+            ],
+            "object_text_bytes": 84,
+            "assembly_sha256": "fec1bf9d589579b497a2c015ef2935e175ead0591f37ce2cc81cbcaa862e9d4d"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 224.863414,
+              "sampled_peak_rss_bytes": 2101248
+            },
+            {
+              "wall_ms": 223.975342,
+              "sampled_peak_rss_bytes": 2097152
+            },
+            {
+              "wall_ms": 223.723398,
+              "sampled_peak_rss_bytes": 2084864
+            },
+            {
+              "wall_ms": 227.384482,
+              "sampled_peak_rss_bytes": 2027520
+            },
+            {
+              "wall_ms": 227.595297,
+              "sampled_peak_rss_bytes": 2101248
+            },
+            {
+              "wall_ms": 249.569702,
+              "sampled_peak_rss_bytes": 2101248
+            },
+            {
+              "wall_ms": 252.31862,
+              "sampled_peak_rss_bytes": 2072576
+            }
+          ],
+          "runtime_libraries": "\nFile: /tmp/cairn-performance-final-zudj52hd/runtime/hash/cpp_ordinary/program\nFormat: elf64-x86-64\nArch: x86_64\nAddressSize: 64bit\nLoadName: <Not found>\nNeededLibraries [\n  libc.so.6\n  libgcc_s.so.1\n  libm.so.6\n  libstdc++.so.6\n]\n",
+          "summary": {
+            "median_ms": 227.384482,
+            "min_ms": 223.723398,
+            "max_ms": 252.31862,
+            "regression_review_threshold_ms": 252.31862,
+            "p95_nearest_rank_ms": 252.31862,
+            "mad_ms": 3.4091399999999794,
+            "stdev_ms": 12.529038099707268,
+            "iterations_per_second": 879567498.3660495
+          }
+        },
+        "cpp_checked": {
+          "commands": [
+            [
+              "/usr/bin/clang++-23",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-DCHECKED",
+              "-c",
+              "/tmp/cairn-performance-final-zudj52hd/runtime/hash/cpp_checked/main.cpp",
+              "-o",
+              "/tmp/cairn-performance-final-zudj52hd/runtime/hash/cpp_checked/kernel.o"
+            ],
+            [
+              "/usr/bin/clang++-23",
+              "/tmp/cairn-performance-final-zudj52hd/runtime/hash/cpp_checked/kernel.o",
+              "-o",
+              "/tmp/cairn-performance-final-zudj52hd/runtime/hash/cpp_checked/program",
+              "-Wl,--gc-sections",
+              "--ld-path=/usr/bin/ld.lld-23"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "platform/compiler default",
+          "binary": "/tmp/cairn-performance-final-zudj52hd/runtime/hash/cpp_checked/program",
+          "binary_bytes": 5992,
+          "object_bytes": 1424,
+          "binary_sha256": "96ec24aba77fd5478160c9a97b994ba938451830d36242c41a1e7228c52fba75",
+          "source_sha256": "279fa699577f2123241fd264bd0e46dbe7d06e4123be92c15d619e357ab548d6",
+          "work_evidence": {
+            "kernel_backedges": [
+              "3d:      \tjne\t0x10"
+            ],
+            "kernel_assembly": [
+              "kernel(unsigned int)>:\n       0:      \tmovl\t$0x12345678, %eax       # imm = 0x12345678\n       5:      \tmovl\t$0xbebc200, %ecx        # imm = 0xBEBC200\n       a:      \tnopw\t(%rax,%rax)\n      10:      \tmovl\t%eax, %edx\n      12:      \tshll\t$0xd, %edx\n      15:      \txorl\t%eax, %edx\n      17:      \tmovl\t%edx, %eax\n      19:      \tshrl\t$0x11, %eax\n      1c:      \txorl\t%edx, %eax\n      1e:      \tmovl\t%eax, %edx\n      20:      \tshll\t$0x5, %edx\n      23:      \txorl\t%eax, %edx\n      25:      \tmovl\t%edx, %eax\n      27:      \tshll\t$0xd, %eax\n      2a:      \txorl\t%edx, %eax\n      2c:      \tmovl\t%eax, %edx\n      2e:      \tshrl\t$0x11, %edx\n      31:      \txorl\t%eax, %edx\n      33:      \tmovl\t%edx, %eax\n      35:      \tshll\t$0x5, %eax\n      38:      \txorl\t%edx, %eax\n      3a:      \taddl\t$-0x2, %ecx\n      3d:      \tjne\t0x10 <kernel(unsigned int)+0x10>\n      3f:      \tretq\n"
+            ],
+            "object_text_bytes": 84,
+            "assembly_sha256": "72c6dcb7d78d436f7ac6096d4296f775275c700a7376a1d246ad302c3154ba7f"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 225.154256,
+              "sampled_peak_rss_bytes": 2093056
+            },
+            {
+              "wall_ms": 223.304696,
+              "sampled_peak_rss_bytes": 2035712
+            },
+            {
+              "wall_ms": 227.822071,
+              "sampled_peak_rss_bytes": 2097152
+            },
+            {
+              "wall_ms": 230.77108,
+              "sampled_peak_rss_bytes": 2215936
+            },
+            {
+              "wall_ms": 226.298345,
+              "sampled_peak_rss_bytes": 2031616
+            },
+            {
+              "wall_ms": 250.384629,
+              "sampled_peak_rss_bytes": 2072576
+            },
+            {
+              "wall_ms": 238.99125,
+              "sampled_peak_rss_bytes": 2093056
+            }
+          ],
+          "runtime_libraries": "\nFile: /tmp/cairn-performance-final-zudj52hd/runtime/hash/cpp_checked/program\nFormat: elf64-x86-64\nArch: x86_64\nAddressSize: 64bit\nLoadName: <Not found>\nNeededLibraries [\n  libc.so.6\n  libgcc_s.so.1\n  libm.so.6\n  libstdc++.so.6\n]\n",
+          "summary": {
+            "median_ms": 227.822071,
+            "min_ms": 223.304696,
+            "max_ms": 250.384629,
+            "regression_review_threshold_ms": 250.384629,
+            "p95_nearest_rank_ms": 250.384629,
+            "mad_ms": 2.949009000000018,
+            "stdev_ms": 9.66598105422037,
+            "iterations_per_second": 877878070.0312394
+          }
+        },
+        "rust_ordinary": {
+          "commands": [
+            [
+              "/home/will/.cargo/bin/rustc",
+              "/tmp/cairn-performance-final-zudj52hd/runtime/hash/rust_ordinary/main.rs",
+              "--crate-name",
+              "runtime_bench",
+              "--edition",
+              "2024",
+              "--emit",
+              "obj=/tmp/cairn-performance-final-zudj52hd/runtime/hash/rust_ordinary/kernel.o,link=/tmp/cairn-performance-final-zudj52hd/runtime/hash/rust_ordinary/program",
+              "-C",
+              "opt-level=2",
+              "-C",
+              "target-cpu=x86-64",
+              "-C",
+              "codegen-units=1",
+              "-C",
+              "lto=off",
+              "-C",
+              "panic=abort",
+              "-C",
+              "overflow-checks=off",
+              "-C",
+              "linker=/usr/bin/clang-23",
+              "-C",
+              "link-arg=--ld-path=/usr/bin/ld.lld-23"
+            ]
+          ],
+          "build_stdout": [
+            ""
+          ],
+          "safety_semantics": "ordinary optimized baseline on valid inputs",
+          "crt": "platform/compiler default",
+          "binary": "/tmp/cairn-performance-final-zudj52hd/runtime/hash/rust_ordinary/program",
+          "binary_bytes": 3942608,
+          "object_bytes": 3504,
+          "binary_sha256": "bb51113d6662bd974c7805b8944647b30642a8dcc97c68539ab1e30eb6421fcf",
+          "source_sha256": "435fe75f8a168bbcb41d13098fe94170bd10d6ad83312673ff21b583cbc492af",
+          "work_evidence": {
+            "kernel_backedges": [
+              "3d:      \tjne\t0x10"
+            ],
+            "kernel_assembly": [
+              "runtime_bench::kernel::h39e0814d835320ec>:\n       0:      \tmovl\t$0x12345678, %eax       # imm = 0x12345678\n       5:      \tmovl\t$0xbebc200, %ecx        # imm = 0xBEBC200\n       a:      \tnopw\t(%rax,%rax)\n      10:      \tmovl\t%eax, %edx\n      12:      \tshll\t$0xd, %edx\n      15:      \txorl\t%eax, %edx\n      17:      \tmovl\t%edx, %eax\n      19:      \tshrl\t$0x11, %eax\n      1c:      \txorl\t%edx, %eax\n      1e:      \tmovl\t%eax, %edx\n      20:      \tshll\t$0x5, %edx\n      23:      \txorl\t%eax, %edx\n      25:      \tmovl\t%edx, %eax\n      27:      \tshll\t$0xd, %eax\n      2a:      \txorl\t%edx, %eax\n      2c:      \tmovl\t%eax, %edx\n      2e:      \tshrl\t$0x11, %edx\n      31:      \txorl\t%eax, %edx\n      33:      \tmovl\t%edx, %eax\n      35:      \tshll\t$0x5, %eax\n      38:      \txorl\t%edx, %eax\n      3a:      \taddl\t$-0x2, %ecx\n      3d:      \tjne\t0x10 <runtime_bench::kernel::h39e0814d835320ec+0x10>\n      3f:      \tretq\n\nDisassembly of section .text._ZN3std2rt10lang_start17h3962ac146140c54fE:\n"
+            ],
+            "object_text_bytes": 189,
+            "assembly_sha256": "fab75bf5c9aec4e7d448069140b43d55a1898f07e0171087ced65870da1c8b5b"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 223.855956,
+              "sampled_peak_rss_bytes": 1138688
+            },
+            {
+              "wall_ms": 223.329913,
+              "sampled_peak_rss_bytes": 1204224
+            },
+            {
+              "wall_ms": 221.719942,
+              "sampled_peak_rss_bytes": 1163264
+            },
+            {
+              "wall_ms": 229.205321,
+              "sampled_peak_rss_bytes": 1179648
+            },
+            {
+              "wall_ms": 223.931289,
+              "sampled_peak_rss_bytes": 1224704
+            },
+            {
+              "wall_ms": 249.000713,
+              "sampled_peak_rss_bytes": 1212416
+            },
+            {
+              "wall_ms": 260.565367,
+              "sampled_peak_rss_bytes": 1179648
+            }
+          ],
+          "runtime_libraries": "\nFile: /tmp/cairn-performance-final-zudj52hd/runtime/hash/rust_ordinary/program\nFormat: elf64-x86-64\nArch: x86_64\nAddressSize: 64bit\nLoadName: <Not found>\nNeededLibraries [\n  ld-linux-x86-64.so.2\n  libc.so.6\n  libgcc_s.so.1\n]\n",
+          "summary": {
+            "median_ms": 223.931289,
+            "min_ms": 221.719942,
+            "max_ms": 260.565367,
+            "regression_review_threshold_ms": 260.565367,
+            "p95_nearest_rank_ms": 260.565367,
+            "mad_ms": 2.2113469999999893,
+            "stdev_ms": 15.366762388365547,
+            "iterations_per_second": 893131106.8369727
+          }
+        },
+        "rust_checked": {
+          "commands": [
+            [
+              "/home/will/.cargo/bin/rustc",
+              "/tmp/cairn-performance-final-zudj52hd/runtime/hash/rust_checked/main.rs",
+              "--crate-name",
+              "runtime_bench",
+              "--edition",
+              "2024",
+              "--emit",
+              "obj=/tmp/cairn-performance-final-zudj52hd/runtime/hash/rust_checked/kernel.o,link=/tmp/cairn-performance-final-zudj52hd/runtime/hash/rust_checked/program",
+              "-C",
+              "opt-level=2",
+              "-C",
+              "target-cpu=x86-64",
+              "-C",
+              "codegen-units=1",
+              "-C",
+              "lto=off",
+              "-C",
+              "panic=abort",
+              "-C",
+              "overflow-checks=on",
+              "--cfg",
+              "checked",
+              "-C",
+              "linker=/usr/bin/clang-23",
+              "-C",
+              "link-arg=--ld-path=/usr/bin/ld.lld-23"
+            ]
+          ],
+          "build_stdout": [
+            ""
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "platform/compiler default",
+          "binary": "/tmp/cairn-performance-final-zudj52hd/runtime/hash/rust_checked/program",
+          "binary_bytes": 3942608,
+          "object_bytes": 3504,
+          "binary_sha256": "bb51113d6662bd974c7805b8944647b30642a8dcc97c68539ab1e30eb6421fcf",
+          "source_sha256": "435fe75f8a168bbcb41d13098fe94170bd10d6ad83312673ff21b583cbc492af",
+          "work_evidence": {
+            "kernel_backedges": [
+              "3d:      \tjne\t0x10"
+            ],
+            "kernel_assembly": [
+              "runtime_bench::kernel::h39e0814d835320ec>:\n       0:      \tmovl\t$0x12345678, %eax       # imm = 0x12345678\n       5:      \tmovl\t$0xbebc200, %ecx        # imm = 0xBEBC200\n       a:      \tnopw\t(%rax,%rax)\n      10:      \tmovl\t%eax, %edx\n      12:      \tshll\t$0xd, %edx\n      15:      \txorl\t%eax, %edx\n      17:      \tmovl\t%edx, %eax\n      19:      \tshrl\t$0x11, %eax\n      1c:      \txorl\t%edx, %eax\n      1e:      \tmovl\t%eax, %edx\n      20:      \tshll\t$0x5, %edx\n      23:      \txorl\t%eax, %edx\n      25:      \tmovl\t%edx, %eax\n      27:      \tshll\t$0xd, %eax\n      2a:      \txorl\t%edx, %eax\n      2c:      \tmovl\t%eax, %edx\n      2e:      \tshrl\t$0x11, %edx\n      31:      \txorl\t%eax, %edx\n      33:      \tmovl\t%edx, %eax\n      35:      \tshll\t$0x5, %eax\n      38:      \txorl\t%edx, %eax\n      3a:      \taddl\t$-0x2, %ecx\n      3d:      \tjne\t0x10 <runtime_bench::kernel::h39e0814d835320ec+0x10>\n      3f:      \tretq\n\nDisassembly of section .text._ZN3std2rt10lang_start17h3962ac146140c54fE:\n"
+            ],
+            "object_text_bytes": 189,
+            "assembly_sha256": "e335f3923a341aba42cb86b25197a35e223f8fced75779f43dffc3b84e56e238"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 224.355584,
+              "sampled_peak_rss_bytes": 1179648
+            },
+            {
+              "wall_ms": 225.143792,
+              "sampled_peak_rss_bytes": 1208320
+            },
+            {
+              "wall_ms": 220.671972,
+              "sampled_peak_rss_bytes": 1179648
+            },
+            {
+              "wall_ms": 229.478452,
+              "sampled_peak_rss_bytes": 1134592
+            },
+            {
+              "wall_ms": 225.658954,
+              "sampled_peak_rss_bytes": 1163264
+            },
+            {
+              "wall_ms": 253.93296,
+              "sampled_peak_rss_bytes": 1208320
+            },
+            {
+              "wall_ms": 249.78573,
+              "sampled_peak_rss_bytes": 1163264
+            }
+          ],
+          "runtime_libraries": "\nFile: /tmp/cairn-performance-final-zudj52hd/runtime/hash/rust_checked/program\nFormat: elf64-x86-64\nArch: x86_64\nAddressSize: 64bit\nLoadName: <Not found>\nNeededLibraries [\n  ld-linux-x86-64.so.2\n  libc.so.6\n  libgcc_s.so.1\n]\n",
+          "summary": {
+            "median_ms": 225.658954,
+            "min_ms": 220.671972,
+            "max_ms": 253.93296,
+            "regression_review_threshold_ms": 253.93296,
+            "p95_nearest_rank_ms": 253.93296,
+            "mad_ms": 3.81949800000001,
+            "stdev_ms": 13.379786715366254,
+            "iterations_per_second": 886293215.7347499
+          }
+        }
+      },
+      "cairn_over_baseline_median_ratios": {
+        "c_ordinary": 0.9985455625266667,
+        "c_checked": 1.0012636339759122,
+        "cpp_ordinary": 0.9916327491512812,
+        "cpp_checked": 0.9897280716054943,
+        "rust_ordinary": 1.0069244901278624,
+        "rust_checked": 0.9992153867734405
+      }
+    },
+    "particle": {
+      "iterations": 150000000,
+      "expected": -4904748.780934587,
+      "variants": {
+        "cairn_checked": {
+          "commands": [
+            [
+              "/mnt/c/repos/cairn/build-linux-release/cairn",
+              "build",
+              "/tmp/cairn-performance-final-zudj52hd/runtime/particle/cairn_checked/main.crn",
+              "-o",
+              "/tmp/cairn-performance-final-zudj52hd/runtime/particle/cairn_checked/program",
+              "--release",
+              "--format",
+              "json"
+            ]
+          ],
+          "build_stdout": [
+            "{\"schema_version\":\"1.0\",\"language_version\":\"0.2-draft\",\"compiler_version\":\"0.2.10-prototype\",\"command\":\"build\",\"status\":\"success\",\"target\":\"linux-x64\",\"checks\":{\"code_generation\":\"passed\",\"link\":\"passed\",\"ownership\":\"passed\",\"syntax\":\"passed\",\"types\":\"passed\"},\"diagnostics\":[]}\n"
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "platform/compiler default",
+          "binary": "/tmp/cairn-performance-final-zudj52hd/runtime/particle/cairn_checked/program",
+          "binary_bytes": 6120,
+          "object_bytes": 1416,
+          "binary_sha256": "c66090fe2afc9937566ba52930a1b301cc1607bef9892ae3658b170170bef1c2",
+          "source_sha256": "ca6e15322c78520e43599eca102262ea09a058de959bc01508aa714598431433",
+          "work_evidence": {
+            "kernel_backedges": [
+              "7b:      \tjne\t0x30"
+            ],
+            "kernel_assembly": [
+              "crn_runtime_bench.kernel>:\n       0:      \tmovapd\t(%rip), %xmm0           # 0x8 <crn_runtime_bench.kernel+0x8>\n       8:      \tmovapd\t(%rip), %xmm1           # 0x10 <crn_runtime_bench.kernel+0x10>\n      10:      \tmovl\t$0x8f0d180, %eax        # imm = 0x8F0D180\n      15:      \tmovapd\t(%rip), %xmm2           # 0x1d <crn_runtime_bench.kernel+0x1d>\n      1d:      \tmovapd\t(%rip), %xmm3           # 0x25 <crn_runtime_bench.kernel+0x25>\n      25:      \tnopw\t%cs:(%rax,%rax)\n      30:      \taddpd\t%xmm2, %xmm0\n      34:      \tmulpd\t%xmm3, %xmm0\n      38:      \taddpd\t%xmm0, %xmm1\n      3c:      \taddpd\t%xmm2, %xmm0\n      40:      \tmulpd\t%xmm3, %xmm0\n      44:      \taddpd\t%xmm0, %xmm1\n      48:      \taddpd\t%xmm2, %xmm0\n      4c:      \tmulpd\t%xmm3, %xmm0\n      50:      \taddpd\t%xmm0, %xmm1\n      54:      \taddpd\t%xmm2, %xmm0\n      58:      \tmulpd\t%xmm3, %xmm0\n      5c:      \taddpd\t%xmm0, %xmm1\n      60:      \taddpd\t%xmm2, %xmm0\n      64:      \tmulpd\t%xmm3, %xmm0\n      68:      \taddpd\t%xmm0, %xmm1\n      6c:      \taddpd\t%xmm2, %xmm0\n      70:      \tmulpd\t%xmm3, %xmm0\n      74:      \taddpd\t%xmm0, %xmm1\n      78:      \taddl\t$-0x6, %eax\n      7b:      \tjne\t0x30 <crn_runtime_bench.kernel+0x30>\n      7d:      \tmovapd\t%xmm1, %xmm2\n      81:      \tunpckhpd\t%xmm1, %xmm2            # xmm2 = xmm2[1],xmm1[1]\n      85:      \taddsd\t%xmm1, %xmm2\n      89:      \taddsd\t%xmm0, %xmm2\n      8d:      \tunpckhpd\t%xmm0, %xmm0            # xmm0 = xmm0[1,1]\n      91:      \taddsd\t%xmm2, %xmm0\n      95:      \tretq\n      96:      \tnopw\t%cs:(%rax,%rax)\n"
+            ],
+            "object_text_bytes": 185,
+            "assembly_sha256": "a02dcb482cf95f885c3dda5a66e37f94eba630dbbfd6635822f9f22820677ed6"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 203.558824,
+              "sampled_peak_rss_bytes": 1077248
+            },
+            {
+              "wall_ms": 201.033681,
+              "sampled_peak_rss_bytes": 1077248
+            },
+            {
+              "wall_ms": 201.244668,
+              "sampled_peak_rss_bytes": 1122304
+            },
+            {
+              "wall_ms": 205.656196,
+              "sampled_peak_rss_bytes": 1105920
+            },
+            {
+              "wall_ms": 200.359404,
+              "sampled_peak_rss_bytes": 1126400
+            },
+            {
+              "wall_ms": 202.267663,
+              "sampled_peak_rss_bytes": 1122304
+            },
+            {
+              "wall_ms": 203.006907,
+              "sampled_peak_rss_bytes": 1105920
+            }
+          ],
+          "runtime_libraries": "\nFile: /tmp/cairn-performance-final-zudj52hd/runtime/particle/cairn_checked/program\nFormat: elf64-x86-64\nArch: x86_64\nAddressSize: 64bit\nLoadName: <Not found>\nNeededLibraries [\n  libc.so.6\n]\n",
+          "summary": {
+            "median_ms": 202.267663,
+            "min_ms": 200.359404,
+            "max_ms": 205.656196,
+            "regression_review_threshold_ms": 205.656196,
+            "p95_nearest_rank_ms": 205.656196,
+            "mad_ms": 1.2339819999999975,
+            "stdev_ms": 1.811163469641147,
+            "iterations_per_second": 741591600.8284527
+          }
+        },
+        "c_ordinary": {
+          "commands": [
+            [
+              "/usr/bin/clang-23",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-c",
+              "/tmp/cairn-performance-final-zudj52hd/runtime/particle/c_ordinary/main.c",
+              "-o",
+              "/tmp/cairn-performance-final-zudj52hd/runtime/particle/c_ordinary/kernel.o"
+            ],
+            [
+              "/usr/bin/clang-23",
+              "/tmp/cairn-performance-final-zudj52hd/runtime/particle/c_ordinary/kernel.o",
+              "-o",
+              "/tmp/cairn-performance-final-zudj52hd/runtime/particle/c_ordinary/program",
+              "-Wl,--gc-sections",
+              "--ld-path=/usr/bin/ld.lld-23"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "ordinary optimized baseline on valid inputs",
+          "crt": "platform/compiler default",
+          "binary": "/tmp/cairn-performance-final-zudj52hd/runtime/particle/c_ordinary/program",
+          "binary_bytes": 6152,
+          "object_bytes": 2096,
+          "binary_sha256": "0f89ecd74c082c58b99d2f9725766bf01b90c58558c042bc6ea1d09a2b40a8ee",
+          "source_sha256": "7c8c55897f215dc7709621b0e0e030e0f938bd7da17781c1c157d88594ffe367",
+          "work_evidence": {
+            "kernel_backedges": [
+              "7b:      \tjne\t0x30"
+            ],
+            "kernel_assembly": [
+              "kernel>:\n       0:      \tmovapd\t(%rip), %xmm0           # 0x8 <kernel+0x8>\n       8:      \tmovapd\t(%rip), %xmm1           # 0x10 <kernel+0x10>\n      10:      \tmovl\t$0x8f0d180, %eax        # imm = 0x8F0D180\n      15:      \tmovapd\t(%rip), %xmm2           # 0x1d <kernel+0x1d>\n      1d:      \tmovapd\t(%rip), %xmm3           # 0x25 <kernel+0x25>\n      25:      \tnopw\t%cs:(%rax,%rax)\n      30:      \taddpd\t%xmm2, %xmm0\n      34:      \tmulpd\t%xmm3, %xmm0\n      38:      \taddpd\t%xmm0, %xmm1\n      3c:      \taddpd\t%xmm2, %xmm0\n      40:      \tmulpd\t%xmm3, %xmm0\n      44:      \taddpd\t%xmm0, %xmm1\n      48:      \taddpd\t%xmm2, %xmm0\n      4c:      \tmulpd\t%xmm3, %xmm0\n      50:      \taddpd\t%xmm0, %xmm1\n      54:      \taddpd\t%xmm2, %xmm0\n      58:      \tmulpd\t%xmm3, %xmm0\n      5c:      \taddpd\t%xmm0, %xmm1\n      60:      \taddpd\t%xmm2, %xmm0\n      64:      \tmulpd\t%xmm3, %xmm0\n      68:      \taddpd\t%xmm0, %xmm1\n      6c:      \taddpd\t%xmm2, %xmm0\n      70:      \tmulpd\t%xmm3, %xmm0\n      74:      \taddpd\t%xmm0, %xmm1\n      78:      \taddl\t$-0x6, %eax\n      7b:      \tjne\t0x30 <kernel+0x30>\n      7d:      \tmovapd\t%xmm1, %xmm2\n      81:      \tunpckhpd\t%xmm1, %xmm2            # xmm2 = xmm2[1],xmm1[1]\n      85:      \taddsd\t%xmm1, %xmm2\n      89:      \taddsd\t%xmm0, %xmm2\n      8d:      \tunpckhpd\t%xmm0, %xmm0            # xmm0 = xmm0[1,1]\n      91:      \taddsd\t%xmm2, %xmm0\n      95:      \tretq\n"
+            ],
+            "object_text_bytes": 175,
+            "assembly_sha256": "90794a9a0ff724bb9bc158a002044ee51f06fdfc0c4a6e23fa80c68a5ccbeae6"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 204.634677,
+              "sampled_peak_rss_bytes": 1089536
+            },
+            {
+              "wall_ms": 205.079309,
+              "sampled_peak_rss_bytes": 1089536
+            },
+            {
+              "wall_ms": 204.04371,
+              "sampled_peak_rss_bytes": 1187840
+            },
+            {
+              "wall_ms": 201.820028,
+              "sampled_peak_rss_bytes": 1105920
+            },
+            {
+              "wall_ms": 203.065539,
+              "sampled_peak_rss_bytes": 1114112
+            },
+            {
+              "wall_ms": 203.877524,
+              "sampled_peak_rss_bytes": 1077248
+            },
+            {
+              "wall_ms": 200.68586,
+              "sampled_peak_rss_bytes": 1060864
+            }
+          ],
+          "runtime_libraries": "\nFile: /tmp/cairn-performance-final-zudj52hd/runtime/particle/c_ordinary/program\nFormat: elf64-x86-64\nArch: x86_64\nAddressSize: 64bit\nLoadName: <Not found>\nNeededLibraries [\n  libc.so.6\n]\n",
+          "summary": {
+            "median_ms": 203.877524,
+            "min_ms": 200.68586,
+            "max_ms": 205.079309,
+            "regression_review_threshold_ms": 205.079309,
+            "p95_nearest_rank_ms": 205.079309,
+            "mad_ms": 0.8119849999999929,
+            "stdev_ms": 1.5764587937249033,
+            "iterations_per_second": 735735833.244669
+          }
+        },
+        "c_checked": {
+          "commands": [
+            [
+              "/usr/bin/clang-23",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-DCHECKED",
+              "-c",
+              "/tmp/cairn-performance-final-zudj52hd/runtime/particle/c_checked/main.c",
+              "-o",
+              "/tmp/cairn-performance-final-zudj52hd/runtime/particle/c_checked/kernel.o"
+            ],
+            [
+              "/usr/bin/clang-23",
+              "/tmp/cairn-performance-final-zudj52hd/runtime/particle/c_checked/kernel.o",
+              "-o",
+              "/tmp/cairn-performance-final-zudj52hd/runtime/particle/c_checked/program",
+              "-Wl,--gc-sections",
+              "--ld-path=/usr/bin/ld.lld-23"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "platform/compiler default",
+          "binary": "/tmp/cairn-performance-final-zudj52hd/runtime/particle/c_checked/program",
+          "binary_bytes": 6152,
+          "object_bytes": 2096,
+          "binary_sha256": "0f89ecd74c082c58b99d2f9725766bf01b90c58558c042bc6ea1d09a2b40a8ee",
+          "source_sha256": "7c8c55897f215dc7709621b0e0e030e0f938bd7da17781c1c157d88594ffe367",
+          "work_evidence": {
+            "kernel_backedges": [
+              "7b:      \tjne\t0x30"
+            ],
+            "kernel_assembly": [
+              "kernel>:\n       0:      \tmovapd\t(%rip), %xmm0           # 0x8 <kernel+0x8>\n       8:      \tmovapd\t(%rip), %xmm1           # 0x10 <kernel+0x10>\n      10:      \tmovl\t$0x8f0d180, %eax        # imm = 0x8F0D180\n      15:      \tmovapd\t(%rip), %xmm2           # 0x1d <kernel+0x1d>\n      1d:      \tmovapd\t(%rip), %xmm3           # 0x25 <kernel+0x25>\n      25:      \tnopw\t%cs:(%rax,%rax)\n      30:      \taddpd\t%xmm2, %xmm0\n      34:      \tmulpd\t%xmm3, %xmm0\n      38:      \taddpd\t%xmm0, %xmm1\n      3c:      \taddpd\t%xmm2, %xmm0\n      40:      \tmulpd\t%xmm3, %xmm0\n      44:      \taddpd\t%xmm0, %xmm1\n      48:      \taddpd\t%xmm2, %xmm0\n      4c:      \tmulpd\t%xmm3, %xmm0\n      50:      \taddpd\t%xmm0, %xmm1\n      54:      \taddpd\t%xmm2, %xmm0\n      58:      \tmulpd\t%xmm3, %xmm0\n      5c:      \taddpd\t%xmm0, %xmm1\n      60:      \taddpd\t%xmm2, %xmm0\n      64:      \tmulpd\t%xmm3, %xmm0\n      68:      \taddpd\t%xmm0, %xmm1\n      6c:      \taddpd\t%xmm2, %xmm0\n      70:      \tmulpd\t%xmm3, %xmm0\n      74:      \taddpd\t%xmm0, %xmm1\n      78:      \taddl\t$-0x6, %eax\n      7b:      \tjne\t0x30 <kernel+0x30>\n      7d:      \tmovapd\t%xmm1, %xmm2\n      81:      \tunpckhpd\t%xmm1, %xmm2            # xmm2 = xmm2[1],xmm1[1]\n      85:      \taddsd\t%xmm1, %xmm2\n      89:      \taddsd\t%xmm0, %xmm2\n      8d:      \tunpckhpd\t%xmm0, %xmm0            # xmm0 = xmm0[1,1]\n      91:      \taddsd\t%xmm2, %xmm0\n      95:      \tretq\n"
+            ],
+            "object_text_bytes": 175,
+            "assembly_sha256": "1fa8ed7d18f15cec8538e4c25acffc0a965b18da52a8b9aece0b83093e73ac51"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 202.245415,
+              "sampled_peak_rss_bytes": 1085440
+            },
+            {
+              "wall_ms": 204.193884,
+              "sampled_peak_rss_bytes": 1118208
+            },
+            {
+              "wall_ms": 205.513193,
+              "sampled_peak_rss_bytes": 1089536
+            },
+            {
+              "wall_ms": 201.499828,
+              "sampled_peak_rss_bytes": 1118208
+            },
+            {
+              "wall_ms": 200.012102,
+              "sampled_peak_rss_bytes": 1093632
+            },
+            {
+              "wall_ms": 202.347278,
+              "sampled_peak_rss_bytes": 1110016
+            },
+            {
+              "wall_ms": 201.540346,
+              "sampled_peak_rss_bytes": 1110016
+            }
+          ],
+          "runtime_libraries": "\nFile: /tmp/cairn-performance-final-zudj52hd/runtime/particle/c_checked/program\nFormat: elf64-x86-64\nArch: x86_64\nAddressSize: 64bit\nLoadName: <Not found>\nNeededLibraries [\n  libc.so.6\n]\n",
+          "summary": {
+            "median_ms": 202.245415,
+            "min_ms": 200.012102,
+            "max_ms": 205.513193,
+            "regression_review_threshold_ms": 205.513193,
+            "p95_nearest_rank_ms": 205.513193,
+            "mad_ms": 0.7455870000000004,
+            "stdev_ms": 1.8323255570404429,
+            "iterations_per_second": 741673179.587285
+          }
+        },
+        "cpp_ordinary": {
+          "commands": [
+            [
+              "/usr/bin/clang++-23",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-c",
+              "/tmp/cairn-performance-final-zudj52hd/runtime/particle/cpp_ordinary/main.cpp",
+              "-o",
+              "/tmp/cairn-performance-final-zudj52hd/runtime/particle/cpp_ordinary/kernel.o"
+            ],
+            [
+              "/usr/bin/clang++-23",
+              "/tmp/cairn-performance-final-zudj52hd/runtime/particle/cpp_ordinary/kernel.o",
+              "-o",
+              "/tmp/cairn-performance-final-zudj52hd/runtime/particle/cpp_ordinary/program",
+              "-Wl,--gc-sections",
+              "--ld-path=/usr/bin/ld.lld-23"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "ordinary optimized baseline on valid inputs",
+          "crt": "platform/compiler default",
+          "binary": "/tmp/cairn-performance-final-zudj52hd/runtime/particle/cpp_ordinary/program",
+          "binary_bytes": 6240,
+          "object_bytes": 2104,
+          "binary_sha256": "1c128c79b62036037a6a0d433bf1c3172cb8bb8413213a4117306d8c4c542494",
+          "source_sha256": "7c8c55897f215dc7709621b0e0e030e0f938bd7da17781c1c157d88594ffe367",
+          "work_evidence": {
+            "kernel_backedges": [
+              "7b:      \tjne\t0x30"
+            ],
+            "kernel_assembly": [
+              "kernel(unsigned int)>:\n       0:      \tmovapd\t(%rip), %xmm0           # 0x8 <kernel(unsigned int)+0x8>\n       8:      \tmovapd\t(%rip), %xmm1           # 0x10 <kernel(unsigned int)+0x10>\n      10:      \tmovl\t$0x8f0d180, %eax        # imm = 0x8F0D180\n      15:      \tmovapd\t(%rip), %xmm2           # 0x1d <kernel(unsigned int)+0x1d>\n      1d:      \tmovapd\t(%rip), %xmm3           # 0x25 <kernel(unsigned int)+0x25>\n      25:      \tnopw\t%cs:(%rax,%rax)\n      30:      \taddpd\t%xmm2, %xmm0\n      34:      \tmulpd\t%xmm3, %xmm0\n      38:      \taddpd\t%xmm0, %xmm1\n      3c:      \taddpd\t%xmm2, %xmm0\n      40:      \tmulpd\t%xmm3, %xmm0\n      44:      \taddpd\t%xmm0, %xmm1\n      48:      \taddpd\t%xmm2, %xmm0\n      4c:      \tmulpd\t%xmm3, %xmm0\n      50:      \taddpd\t%xmm0, %xmm1\n      54:      \taddpd\t%xmm2, %xmm0\n      58:      \tmulpd\t%xmm3, %xmm0\n      5c:      \taddpd\t%xmm0, %xmm1\n      60:      \taddpd\t%xmm2, %xmm0\n      64:      \tmulpd\t%xmm3, %xmm0\n      68:      \taddpd\t%xmm0, %xmm1\n      6c:      \taddpd\t%xmm2, %xmm0\n      70:      \tmulpd\t%xmm3, %xmm0\n      74:      \taddpd\t%xmm0, %xmm1\n      78:      \taddl\t$-0x6, %eax\n      7b:      \tjne\t0x30 <kernel(unsigned int)+0x30>\n      7d:      \tmovapd\t%xmm1, %xmm2\n      81:      \tunpckhpd\t%xmm1, %xmm2            # xmm2 = xmm2[1],xmm1[1]\n      85:      \taddsd\t%xmm1, %xmm2\n      89:      \taddsd\t%xmm0, %xmm2\n      8d:      \tunpckhpd\t%xmm0, %xmm0            # xmm0 = xmm0[1,1]\n      91:      \taddsd\t%xmm2, %xmm0\n      95:      \tretq\n"
+            ],
+            "object_text_bytes": 175,
+            "assembly_sha256": "6413a8a6063064d2aeb28c25ec8258daccacd086aadd37968b60592d1bd9cce9"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 204.449931,
+              "sampled_peak_rss_bytes": 2097152
+            },
+            {
+              "wall_ms": 203.191017,
+              "sampled_peak_rss_bytes": 2220032
+            },
+            {
+              "wall_ms": 205.531305,
+              "sampled_peak_rss_bytes": 2101248
+            },
+            {
+              "wall_ms": 199.267832,
+              "sampled_peak_rss_bytes": 2031616
+            },
+            {
+              "wall_ms": 200.528529,
+              "sampled_peak_rss_bytes": 2084864
+            },
+            {
+              "wall_ms": 203.828685,
+              "sampled_peak_rss_bytes": 2097152
+            },
+            {
+              "wall_ms": 201.894863,
+              "sampled_peak_rss_bytes": 2031616
+            }
+          ],
+          "runtime_libraries": "\nFile: /tmp/cairn-performance-final-zudj52hd/runtime/particle/cpp_ordinary/program\nFormat: elf64-x86-64\nArch: x86_64\nAddressSize: 64bit\nLoadName: <Not found>\nNeededLibraries [\n  libc.so.6\n  libgcc_s.so.1\n  libm.so.6\n  libstdc++.so.6\n]\n",
+          "summary": {
+            "median_ms": 203.191017,
+            "min_ms": 199.267832,
+            "max_ms": 205.531305,
+            "regression_review_threshold_ms": 205.531305,
+            "p95_nearest_rank_ms": 205.531305,
+            "mad_ms": 1.2961540000000014,
+            "stdev_ms": 2.226009589541523,
+            "iterations_per_second": 738221611.4406278
+          }
+        },
+        "cpp_checked": {
+          "commands": [
+            [
+              "/usr/bin/clang++-23",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-DCHECKED",
+              "-c",
+              "/tmp/cairn-performance-final-zudj52hd/runtime/particle/cpp_checked/main.cpp",
+              "-o",
+              "/tmp/cairn-performance-final-zudj52hd/runtime/particle/cpp_checked/kernel.o"
+            ],
+            [
+              "/usr/bin/clang++-23",
+              "/tmp/cairn-performance-final-zudj52hd/runtime/particle/cpp_checked/kernel.o",
+              "-o",
+              "/tmp/cairn-performance-final-zudj52hd/runtime/particle/cpp_checked/program",
+              "-Wl,--gc-sections",
+              "--ld-path=/usr/bin/ld.lld-23"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "platform/compiler default",
+          "binary": "/tmp/cairn-performance-final-zudj52hd/runtime/particle/cpp_checked/program",
+          "binary_bytes": 6240,
+          "object_bytes": 2104,
+          "binary_sha256": "1c128c79b62036037a6a0d433bf1c3172cb8bb8413213a4117306d8c4c542494",
+          "source_sha256": "7c8c55897f215dc7709621b0e0e030e0f938bd7da17781c1c157d88594ffe367",
+          "work_evidence": {
+            "kernel_backedges": [
+              "7b:      \tjne\t0x30"
+            ],
+            "kernel_assembly": [
+              "kernel(unsigned int)>:\n       0:      \tmovapd\t(%rip), %xmm0           # 0x8 <kernel(unsigned int)+0x8>\n       8:      \tmovapd\t(%rip), %xmm1           # 0x10 <kernel(unsigned int)+0x10>\n      10:      \tmovl\t$0x8f0d180, %eax        # imm = 0x8F0D180\n      15:      \tmovapd\t(%rip), %xmm2           # 0x1d <kernel(unsigned int)+0x1d>\n      1d:      \tmovapd\t(%rip), %xmm3           # 0x25 <kernel(unsigned int)+0x25>\n      25:      \tnopw\t%cs:(%rax,%rax)\n      30:      \taddpd\t%xmm2, %xmm0\n      34:      \tmulpd\t%xmm3, %xmm0\n      38:      \taddpd\t%xmm0, %xmm1\n      3c:      \taddpd\t%xmm2, %xmm0\n      40:      \tmulpd\t%xmm3, %xmm0\n      44:      \taddpd\t%xmm0, %xmm1\n      48:      \taddpd\t%xmm2, %xmm0\n      4c:      \tmulpd\t%xmm3, %xmm0\n      50:      \taddpd\t%xmm0, %xmm1\n      54:      \taddpd\t%xmm2, %xmm0\n      58:      \tmulpd\t%xmm3, %xmm0\n      5c:      \taddpd\t%xmm0, %xmm1\n      60:      \taddpd\t%xmm2, %xmm0\n      64:      \tmulpd\t%xmm3, %xmm0\n      68:      \taddpd\t%xmm0, %xmm1\n      6c:      \taddpd\t%xmm2, %xmm0\n      70:      \tmulpd\t%xmm3, %xmm0\n      74:      \taddpd\t%xmm0, %xmm1\n      78:      \taddl\t$-0x6, %eax\n      7b:      \tjne\t0x30 <kernel(unsigned int)+0x30>\n      7d:      \tmovapd\t%xmm1, %xmm2\n      81:      \tunpckhpd\t%xmm1, %xmm2            # xmm2 = xmm2[1],xmm1[1]\n      85:      \taddsd\t%xmm1, %xmm2\n      89:      \taddsd\t%xmm0, %xmm2\n      8d:      \tunpckhpd\t%xmm0, %xmm0            # xmm0 = xmm0[1,1]\n      91:      \taddsd\t%xmm2, %xmm0\n      95:      \tretq\n"
+            ],
+            "object_text_bytes": 175,
+            "assembly_sha256": "e015a26869667bdcbd66da9cfea16bedfccba9e326505176c622b57cf070186d"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 204.927129,
+              "sampled_peak_rss_bytes": 2101248
+            },
+            {
+              "wall_ms": 204.202646,
+              "sampled_peak_rss_bytes": 2101248
+            },
+            {
+              "wall_ms": 204.589394,
+              "sampled_peak_rss_bytes": 2220032
+            },
+            {
+              "wall_ms": 205.103737,
+              "sampled_peak_rss_bytes": 2215936
+            },
+            {
+              "wall_ms": 202.549523,
+              "sampled_peak_rss_bytes": 2097152
+            },
+            {
+              "wall_ms": 203.257038,
+              "sampled_peak_rss_bytes": 2101248
+            },
+            {
+              "wall_ms": 202.14149,
+              "sampled_peak_rss_bytes": 2080768
+            }
+          ],
+          "runtime_libraries": "\nFile: /tmp/cairn-performance-final-zudj52hd/runtime/particle/cpp_checked/program\nFormat: elf64-x86-64\nArch: x86_64\nAddressSize: 64bit\nLoadName: <Not found>\nNeededLibraries [\n  libc.so.6\n  libgcc_s.so.1\n  libm.so.6\n  libstdc++.so.6\n]\n",
+          "summary": {
+            "median_ms": 204.202646,
+            "min_ms": 202.14149,
+            "max_ms": 205.103737,
+            "regression_review_threshold_ms": 205.103737,
+            "p95_nearest_rank_ms": 205.103737,
+            "mad_ms": 0.9010910000000081,
+            "stdev_ms": 1.1804234644336833,
+            "iterations_per_second": 734564428.7097044
+          }
+        },
+        "rust_ordinary": {
+          "commands": [
+            [
+              "/home/will/.cargo/bin/rustc",
+              "/tmp/cairn-performance-final-zudj52hd/runtime/particle/rust_ordinary/main.rs",
+              "--crate-name",
+              "runtime_bench",
+              "--edition",
+              "2024",
+              "--emit",
+              "obj=/tmp/cairn-performance-final-zudj52hd/runtime/particle/rust_ordinary/kernel.o,link=/tmp/cairn-performance-final-zudj52hd/runtime/particle/rust_ordinary/program",
+              "-C",
+              "opt-level=2",
+              "-C",
+              "target-cpu=x86-64",
+              "-C",
+              "codegen-units=1",
+              "-C",
+              "lto=off",
+              "-C",
+              "panic=abort",
+              "-C",
+              "overflow-checks=off",
+              "-C",
+              "linker=/usr/bin/clang-23",
+              "-C",
+              "link-arg=--ld-path=/usr/bin/ld.lld-23"
+            ]
+          ],
+          "build_stdout": [
+            ""
+          ],
+          "safety_semantics": "ordinary optimized baseline on valid inputs",
+          "crt": "platform/compiler default",
+          "binary": "/tmp/cairn-performance-final-zudj52hd/runtime/particle/rust_ordinary/program",
+          "binary_bytes": 3942784,
+          "object_bytes": 4360,
+          "binary_sha256": "ecc410307544d9761dd008db0b6a513873da7e3b218025a0cbf3e4bc406f3c64",
+          "source_sha256": "673a5f794ec03238b3bda0fba63065cd4b8e26dc2e45b9d34a0ae66a50455cd6",
+          "work_evidence": {
+            "kernel_backedges": [
+              "9b:      \tjne\t0x50"
+            ],
+            "kernel_assembly": [
+              "runtime_bench::kernel::h743e56a7eadb59d5>:\n       0:      \tmovsd\t(%rip), %xmm0           # 0x8 <runtime_bench::kernel::h743e56a7eadb59d5+0x8>\n       8:      \tmovsd\t(%rip), %xmm1           # 0x10 <runtime_bench::kernel::h743e56a7eadb59d5+0x10>\n      10:      \tmovsd\t(%rip), %xmm2           # 0x18 <runtime_bench::kernel::h743e56a7eadb59d5+0x18>\n      18:      \tmovsd\t(%rip), %xmm3           # 0x20 <runtime_bench::kernel::h743e56a7eadb59d5+0x20>\n      20:      \tmovl\t$0x8f0d180, %eax        # imm = 0x8F0D180\n      25:      \tmovsd\t(%rip), %xmm4           # 0x2d <runtime_bench::kernel::h743e56a7eadb59d5+0x2d>\n      2d:      \tmovsd\t(%rip), %xmm5           # 0x35 <runtime_bench::kernel::h743e56a7eadb59d5+0x35>\n      35:      \tmovsd\t(%rip), %xmm6           # 0x3d <runtime_bench::kernel::h743e56a7eadb59d5+0x3d>\n      3d:      \tmovsd\t(%rip), %xmm7           # 0x45 <runtime_bench::kernel::h743e56a7eadb59d5+0x45>\n      45:      \tnopw\t%cs:(%rax,%rax)\n      50:      \taddsd\t%xmm4, %xmm1\n      54:      \tmulsd\t%xmm5, %xmm1\n      58:      \taddsd\t%xmm6, %xmm0\n      5c:      \tmulsd\t%xmm7, %xmm0\n      60:      \taddsd\t%xmm1, %xmm3\n      64:      \taddsd\t%xmm0, %xmm2\n      68:      \taddsd\t%xmm4, %xmm1\n      6c:      \tmulsd\t%xmm5, %xmm1\n      70:      \taddsd\t%xmm6, %xmm0\n      74:      \tmulsd\t%xmm7, %xmm0\n      78:      \taddsd\t%xmm1, %xmm3\n      7c:      \taddsd\t%xmm0, %xmm2\n      80:      \taddsd\t%xmm4, %xmm1\n      84:      \tmulsd\t%xmm5, %xmm1\n      88:      \taddsd\t%xmm6, %xmm0\n      8c:      \tmulsd\t%xmm7, %xmm0\n      90:      \taddsd\t%xmm1, %xmm3\n      94:      \taddsd\t%xmm0, %xmm2\n      98:      \taddl\t$-0x3, %eax\n      9b:      \tjne\t0x50 <runtime_bench::kernel::h743e56a7eadb59d5+0x50>\n      9d:      \taddsd\t%xmm3, %xmm2\n      a1:      \taddsd\t%xmm2, %xmm1\n      a5:      \taddsd\t%xmm1, %xmm0\n      a9:      \tretq\n\nDisassembly of section .text._ZN3std2rt10lang_start17h3962ac146140c54fE:\n"
+            ],
+            "object_text_bytes": 301,
+            "assembly_sha256": "58813fe470b71666bc13d04caa0c6a47ddb153d54507c24c549d929d01287bff"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 216.320267,
+              "sampled_peak_rss_bytes": 1216512
+            },
+            {
+              "wall_ms": 215.459698,
+              "sampled_peak_rss_bytes": 1159168
+            },
+            {
+              "wall_ms": 214.600326,
+              "sampled_peak_rss_bytes": 1134592
+            },
+            {
+              "wall_ms": 217.937286,
+              "sampled_peak_rss_bytes": 1130496
+            },
+            {
+              "wall_ms": 214.403917,
+              "sampled_peak_rss_bytes": 1191936
+            },
+            {
+              "wall_ms": 214.563378,
+              "sampled_peak_rss_bytes": 1208320
+            },
+            {
+              "wall_ms": 214.944459,
+              "sampled_peak_rss_bytes": 1228800
+            }
+          ],
+          "runtime_libraries": "\nFile: /tmp/cairn-performance-final-zudj52hd/runtime/particle/rust_ordinary/program\nFormat: elf64-x86-64\nArch: x86_64\nAddressSize: 64bit\nLoadName: <Not found>\nNeededLibraries [\n  ld-linux-x86-64.so.2\n  libc.so.6\n  libgcc_s.so.1\n]\n",
+          "summary": {
+            "median_ms": 214.944459,
+            "min_ms": 214.403917,
+            "max_ms": 217.937286,
+            "regression_review_threshold_ms": 217.937286,
+            "p95_nearest_rank_ms": 217.937286,
+            "mad_ms": 0.5152390000000082,
+            "stdev_ms": 1.2780882280966888,
+            "iterations_per_second": 697854695.5704497
+          }
+        },
+        "rust_checked": {
+          "commands": [
+            [
+              "/home/will/.cargo/bin/rustc",
+              "/tmp/cairn-performance-final-zudj52hd/runtime/particle/rust_checked/main.rs",
+              "--crate-name",
+              "runtime_bench",
+              "--edition",
+              "2024",
+              "--emit",
+              "obj=/tmp/cairn-performance-final-zudj52hd/runtime/particle/rust_checked/kernel.o,link=/tmp/cairn-performance-final-zudj52hd/runtime/particle/rust_checked/program",
+              "-C",
+              "opt-level=2",
+              "-C",
+              "target-cpu=x86-64",
+              "-C",
+              "codegen-units=1",
+              "-C",
+              "lto=off",
+              "-C",
+              "panic=abort",
+              "-C",
+              "overflow-checks=on",
+              "--cfg",
+              "checked",
+              "-C",
+              "linker=/usr/bin/clang-23",
+              "-C",
+              "link-arg=--ld-path=/usr/bin/ld.lld-23"
+            ]
+          ],
+          "build_stdout": [
+            ""
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "platform/compiler default",
+          "binary": "/tmp/cairn-performance-final-zudj52hd/runtime/particle/rust_checked/program",
+          "binary_bytes": 3942784,
+          "object_bytes": 4360,
+          "binary_sha256": "ecc410307544d9761dd008db0b6a513873da7e3b218025a0cbf3e4bc406f3c64",
+          "source_sha256": "673a5f794ec03238b3bda0fba63065cd4b8e26dc2e45b9d34a0ae66a50455cd6",
+          "work_evidence": {
+            "kernel_backedges": [
+              "9b:      \tjne\t0x50"
+            ],
+            "kernel_assembly": [
+              "runtime_bench::kernel::h743e56a7eadb59d5>:\n       0:      \tmovsd\t(%rip), %xmm0           # 0x8 <runtime_bench::kernel::h743e56a7eadb59d5+0x8>\n       8:      \tmovsd\t(%rip), %xmm1           # 0x10 <runtime_bench::kernel::h743e56a7eadb59d5+0x10>\n      10:      \tmovsd\t(%rip), %xmm2           # 0x18 <runtime_bench::kernel::h743e56a7eadb59d5+0x18>\n      18:      \tmovsd\t(%rip), %xmm3           # 0x20 <runtime_bench::kernel::h743e56a7eadb59d5+0x20>\n      20:      \tmovl\t$0x8f0d180, %eax        # imm = 0x8F0D180\n      25:      \tmovsd\t(%rip), %xmm4           # 0x2d <runtime_bench::kernel::h743e56a7eadb59d5+0x2d>\n      2d:      \tmovsd\t(%rip), %xmm5           # 0x35 <runtime_bench::kernel::h743e56a7eadb59d5+0x35>\n      35:      \tmovsd\t(%rip), %xmm6           # 0x3d <runtime_bench::kernel::h743e56a7eadb59d5+0x3d>\n      3d:      \tmovsd\t(%rip), %xmm7           # 0x45 <runtime_bench::kernel::h743e56a7eadb59d5+0x45>\n      45:      \tnopw\t%cs:(%rax,%rax)\n      50:      \taddsd\t%xmm4, %xmm1\n      54:      \tmulsd\t%xmm5, %xmm1\n      58:      \taddsd\t%xmm6, %xmm0\n      5c:      \tmulsd\t%xmm7, %xmm0\n      60:      \taddsd\t%xmm1, %xmm3\n      64:      \taddsd\t%xmm0, %xmm2\n      68:      \taddsd\t%xmm4, %xmm1\n      6c:      \tmulsd\t%xmm5, %xmm1\n      70:      \taddsd\t%xmm6, %xmm0\n      74:      \tmulsd\t%xmm7, %xmm0\n      78:      \taddsd\t%xmm1, %xmm3\n      7c:      \taddsd\t%xmm0, %xmm2\n      80:      \taddsd\t%xmm4, %xmm1\n      84:      \tmulsd\t%xmm5, %xmm1\n      88:      \taddsd\t%xmm6, %xmm0\n      8c:      \tmulsd\t%xmm7, %xmm0\n      90:      \taddsd\t%xmm1, %xmm3\n      94:      \taddsd\t%xmm0, %xmm2\n      98:      \taddl\t$-0x3, %eax\n      9b:      \tjne\t0x50 <runtime_bench::kernel::h743e56a7eadb59d5+0x50>\n      9d:      \taddsd\t%xmm3, %xmm2\n      a1:      \taddsd\t%xmm2, %xmm1\n      a5:      \taddsd\t%xmm1, %xmm0\n      a9:      \tretq\n\nDisassembly of section .text._ZN3std2rt10lang_start17h3962ac146140c54fE:\n"
+            ],
+            "object_text_bytes": 301,
+            "assembly_sha256": "0cec519696d7604a25ac7011a52aa40ea52185e4615238c7e280a750cf44d332"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 218.392459,
+              "sampled_peak_rss_bytes": 1179648
+            },
+            {
+              "wall_ms": 213.534855,
+              "sampled_peak_rss_bytes": 1163264
+            },
+            {
+              "wall_ms": 216.072558,
+              "sampled_peak_rss_bytes": 1220608
+            },
+            {
+              "wall_ms": 214.510042,
+              "sampled_peak_rss_bytes": 1155072
+            },
+            {
+              "wall_ms": 213.618375,
+              "sampled_peak_rss_bytes": 1212416
+            },
+            {
+              "wall_ms": 216.466726,
+              "sampled_peak_rss_bytes": 1163264
+            },
+            {
+              "wall_ms": 212.541941,
+              "sampled_peak_rss_bytes": 1224704
+            }
+          ],
+          "runtime_libraries": "\nFile: /tmp/cairn-performance-final-zudj52hd/runtime/particle/rust_checked/program\nFormat: elf64-x86-64\nArch: x86_64\nAddressSize: 64bit\nLoadName: <Not found>\nNeededLibraries [\n  ld-linux-x86-64.so.2\n  libc.so.6\n  libgcc_s.so.1\n]\n",
+          "summary": {
+            "median_ms": 214.510042,
+            "min_ms": 212.541941,
+            "max_ms": 218.392459,
+            "regression_review_threshold_ms": 218.392459,
+            "p95_nearest_rank_ms": 218.392459,
+            "mad_ms": 1.562515999999988,
+            "stdev_ms": 2.047169376086195,
+            "iterations_per_second": 699267962.4760877
+          }
+        }
+      },
+      "cairn_over_baseline_median_ratios": {
+        "c_ordinary": 0.9921037838383794,
+        "c_checked": 1.0001100049659963,
+        "cpp_ordinary": 0.9954557341479324,
+        "cpp_checked": 0.9905242021202801,
+        "rust_ordinary": 0.9410229225774087,
+        "rust_checked": 0.9429286438720663
+      }
+    }
+  },
+  "harness_sha256": "4d7cf5994a5ba80305a9d34ab2e2e855c02da9a29539ebb228926a02d983e3ad",
+  "cpu_model": "13th Gen Intel(R) Core(TM) i9-13900K",
+  "load_average_start": [
+    1.06689453125,
+    1.115234375,
+    1.0341796875
+  ],
+  "affinity": [
+    2
+  ],
+  "updated_utc": "2026-11-16T15:34:58.748210+00:00"
+}

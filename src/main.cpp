@@ -3,6 +3,8 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <string_view>
 
 namespace fs = std::filesystem;
 using namespace cairn;
@@ -154,9 +156,24 @@ void host_paths(std::vector<std::string>& arguments, const std::string& paths,
     (void)flag;
 #endif
 }
+std::optional<std::string> environment_value(const char* name) {
+#ifdef _WIN32
+    char* value = nullptr;
+    size_t size = 0;
+    auto status = _dupenv_s(&value, &size, name);
+    std::unique_ptr<char, decltype(&std::free)> storage(value, &std::free);
+    if (status) {
+        throw std::runtime_error("cannot inspect compiler environment");
+    }
+#else
+    const char* value = std::getenv(name);
+#endif
+    return value ? std::optional<std::string>{value} : std::nullopt;
+}
 struct Timings {
     std::map<std::string, double> stages;
     bool hit = false;
+    bool runtime_hit = false;
     template <class F> auto measure(const std::string& name, F action) {
         auto before = std::chrono::steady_clock::now();
         if constexpr (std::is_void_v<decltype(action())>) {
@@ -175,6 +192,7 @@ struct Timings {
     std::string json() const {
         std::ostringstream out;
         out << "{\"schema_version\":\"0.1\",\"cache_hit\":" << (hit ? "true" : "false")
+            << ",\"runtime_cache_hit\":" << (runtime_hit ? "true" : "false")
             << ",\"milliseconds\":{";
         size_t i = 0;
         for (const auto& [name, ms] : stages) {
@@ -183,6 +201,7 @@ struct Timings {
         return out.str() + "}}\n";
     }
 };
+
 } // namespace
 static int run_compiler(int argc, char** argv) {
     bool json = false, release = false, trace_resources = false;
@@ -356,6 +375,30 @@ static int run_compiler(int argc, char** argv) {
             std::string(CAIRN_LLVM_VERSION) + "\n" + clang_path.string() + "\n" +
             std::to_string(fs::last_write_time(clang_path).time_since_epoch().count()) + "\n" +
             fingerprint(read_file(executable_path()));
+        std::string environment;
+        bool ambient_includes = false;
+        for (const auto* name :
+             {"CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH", "COMPILER_PATH",
+              "GCC_EXEC_PREFIX", "LIBRARY_PATH", "LIB", "LIBPATH", "INCLUDE", "CL", "_CL_"}) {
+            auto value = environment_value(name);
+            environment += std::string(name) + '=' + (value ? fingerprint(*value) : "unset") + '\n';
+            if (value && !value->empty() &&
+                (std::string_view(name) == "CPATH" || std::string_view(name) == "C_INCLUDE_PATH" ||
+                 std::string_view(name) == "CPLUS_INCLUDE_PATH" ||
+                 std::string_view(name) == "OBJC_INCLUDE_PATH")) {
+                ambient_includes = true;
+            }
+        }
+        toolchain += "\nenvironment=" + fingerprint(environment);
+        const fs::path linker_path = CAIRN_LLD_PATH;
+        if (!linker_path.empty()) {
+            if (!fs::is_regular_file(linker_path)) {
+                source.fail("E9000", "configured LLD is missing; reconfigure the compiler", {0, 0});
+            }
+            toolchain +=
+                "\nlinker=" + linker_path.string() + '\n' +
+                std::to_string(fs::last_write_time(linker_path).time_since_epoch().count());
+        }
         std::string key = "cairn-cache-2\n" + toolchain + "\n" + triple + "\n" + option + "\n" +
                           fs::canonical(module_root).string() + "\n" + output.string() + "\n" +
                           program_inputs(program) + "\n" + runtime +
@@ -366,10 +409,20 @@ static int run_compiler(int argc, char** argv) {
         auto ir = cache / "module.ll", object = cache / "module.o",
              runtime_source = cache / "panic.c", runtime_object = cache / "panic.o",
              key_file = cache / "inputs", artifact_file = cache / "artifacts";
+        auto runtime_dependencies = cache / "panic.d", runtime_inputs = cache / "runtime-inputs";
+        auto runtime_context = "cairn-runtime-1\n" + toolchain + '\n' + triple + '\n' + option +
+                               '\n' + runtime + "\ntrace=" + (trace_resources ? "1" : "0");
+        timings.runtime_hit = timings.measure("runtime_cache_validation", [&] {
+            if (ambient_includes || !fs::is_regular_file(runtime_inputs)) {
+                return false;
+            }
+            auto record = runtime_record(runtime_dependencies, runtime_object, runtime_context);
+            return record && read_file(runtime_inputs) == *record;
+        });
         bool hit = false;
         if (fs::exists(key_file) && fs::exists(artifact_file) && fs::exists(output) &&
             fs::exists(object) && fs::exists(runtime_object) && fs::exists(ir)) {
-            hit = read_file(key_file) == key &&
+            hit = timings.runtime_hit && read_file(key_file) == key &&
                   read_file(artifact_file) ==
                       fingerprint(read_file(output)) + fingerprint(read_file(object)) +
                           fingerprint(read_file(runtime_object)) + fingerprint(read_file(ir));
@@ -388,22 +441,34 @@ static int run_compiler(int argc, char** argv) {
                 source.fail("E9001", "LLVM object generation failed; see toolchain diagnostics",
                             {0, 0});
             }
-            std::vector<std::string> runtime_args = {clang_path.string(),
-                                                     "-target",
-                                                     triple,
-                                                     option,
-                                                     "-c",
-                                                     runtime_source.string(),
-                                                     "-o",
-                                                     runtime_object.string()};
-            host_paths(runtime_args, CAIRN_HOST_INCLUDE, "-isystem");
-            runtime_args.push_back(std::string("-DCAIRN_TRACE_RESOURCES=") +
-                                   (trace_resources ? "1" : "0"));
-            status = timings.measure("runtime_compilation", [&] { return process(runtime_args); });
-            if (status) {
-                source.fail("E9001",
-                            "panic runtime compilation failed; check host C headers/toolchain",
-                            {0, 0});
+            if (!timings.runtime_hit) {
+                std::vector<std::string> runtime_args = {clang_path.string(),
+                                                         "-target",
+                                                         triple,
+                                                         option,
+                                                         "-ffunction-sections",
+                                                         "-fdata-sections",
+                                                         "-c",
+                                                         runtime_source.string(),
+                                                         "-MD",
+                                                         "-MF",
+                                                         runtime_dependencies.string(),
+                                                         "-o",
+                                                         runtime_object.string()};
+                host_paths(runtime_args, CAIRN_HOST_INCLUDE, "-isystem");
+                runtime_args.push_back(std::string("-DCAIRN_TRACE_RESOURCES=") +
+                                       (trace_resources ? "1" : "0"));
+                status =
+                    timings.measure("runtime_compilation", [&] { return process(runtime_args); });
+                if (status) {
+                    source.fail("E9001",
+                                "panic runtime compilation failed; check host C headers/toolchain",
+                                {0, 0});
+                }
+                auto record = runtime_record(runtime_dependencies, runtime_object, runtime_context);
+                if (record) {
+                    write_file(runtime_inputs, *record);
+                }
             }
             checks[active] = "passed";
             active = "link";
@@ -412,6 +477,12 @@ static int run_compiler(int argc, char** argv) {
                 runtime_object.string(), "-o",      output.string()};
 #ifdef _WIN32
             link_args.push_back("-fuse-ld=lld");
+            link_args.push_back("-Wl,/OPT:REF");
+#else
+            if (!linker_path.empty()) {
+                link_args.push_back("--ld-path=" + linker_path.string());
+            }
+            link_args.push_back("-Wl,--gc-sections");
 #endif
             host_paths(link_args, CAIRN_HOST_LIB, "-L");
             status = timings.measure("link", [&] { return process(link_args); });

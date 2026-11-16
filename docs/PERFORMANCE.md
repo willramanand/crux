@@ -1,0 +1,114 @@
+# Cairn performance status
+
+16 November 2026, compiler 0.2.10-prototype. The authoritative requirement is in the specification's goals, governing rules and section 21. This record reports executed measurements; it does not establish broad runtime parity or completion of v0.
+
+Two supported kernels currently run near the optimized C/C++ baselines on Windows and Linux. Fixed-runtime object reuse reduces Windows edit builds; matching LLD substantially reduces native Linux link time. Checked arithmetic, ownership analysis and panic behavior remain enabled. No LLVM assumptions, floating-point relaxations or language semantics were changed for these results.
+
+## Runtime measurements
+
+Host: Intel Core i9-13900K, 32 logical CPUs. Each runtime benchmark and its children used logical CPU 2. Windows 11 build 26300 used Clang/LLD 23.1.1, MSVC 14.51.36231 and SDK 10.0.26100.0. Ubuntu 24.04 under WSL2 used Clang/LLD 23.1.6 and its installed libc/GCC support. Rust was 1.99.1 on Windows (LLVM 23.1.1) and 1.94.1 on Linux (LLVM 21.1.8); exact compiler, linker, LLVM, platform and imported-library records are in the raw JSON.
+
+All variants use O2, generic x86-64/SSE2, LTO off and ordinary IEEE floating-point operations without fast math or FMA contraction. C and C++ use the same Clang installation as Cairn. Rust's backend version is recorded separately; the WSL Rust/Clang installations are not asserted to have identical LLVM revisions. All programs are single-threaded with no explicit heap operations in the workload. CRT startup allocation counts have not been instrumented.
+
+Workloads:
+
+- Hash: 200,000,000 xorshift32 iterations from `0x12345678`. An independent GF(2) jump-ahead oracle is checked against short direct iterations before calculating the expected full result.
+- Particle: 150,000,000 updates of one four-f64 struct, with identical field order, constants, update order and full floating-point checksum. The oracle executes the same defined IEEE operations in Python. This is a focused arithmetic kernel, not an array scan or representative graphics application.
+
+Every executable must produce the expected full result before timing, and every timed invocation checks it again. Native disassembly must retain an inspectable kernel backedge; the captured assembly shows the full loop, including hash unrolling and packed particle operations. Sources mark kernels noinline for inspection in every language. This guard is stronger than relying on an unused output, but a backedge alone is not a general proof against every possible benchmark transformation.
+
+Two warmups precede seven timed invocations per variant, in randomized order with seed 1729. Times include process startup and shutdown. The ordinary C/C++/Rust variants use valid inputs with their ordinary arithmetic semantics. Separately labeled checked variants check the loop counter increment (and Rust overflow checks are enabled); in these bounded loops optimization can prove that increment safe. They do not simulate a general bounds/borrow workload. On Windows C/C++ and Cairn use static CRT linkage; Rust's default dynamic CRT and explicit static CRT variants are both published.
+
+Median wall times in milliseconds; all ordinary and checked baselines are shown:
+
+| Variant | Windows hash | Windows particle | Linux hash | Linux particle |
+| --- | ---: | ---: | ---: | ---: |
+| Cairn checked | 258.342 | 227.735 | 225.482 | 202.268 |
+| C ordinary | 256.986 | 224.637 | 225.810 | 203.878 |
+| C checked | 258.735 | 225.875 | 225.197 | 202.245 |
+| C++ ordinary | 256.353 | 224.049 | 227.384 | 203.191 |
+| C++ checked | 257.876 | 223.063 | 227.822 | 204.203 |
+| Rust ordinary | 259.121 | 247.214 | 223.931 | 214.944 |
+| Rust checked | 246.440 | 245.106 | 225.659 | 214.510 |
+| Rust ordinary, static CRT | 251.893 | 243.498 | n/a | n/a |
+| Rust checked, static CRT | 257.043 | 235.006 | n/a | n/a |
+
+Raw records: [Windows](../benchmarks/performance/2026-11-16/windows-runtime.json), [Linux](../benchmarks/performance/2026-11-16/linux-runtime.json). Each contains all trials, ratios, median/min/max, median absolute deviation (MAD), standard deviation, observed p95, throughput, commands, source/compiler/binary hashes, object text size, kernel assembly, binary size, library inventory and sampled peak resident memory. Seven samples provide a rough observed tail, not a statistically established p95.
+
+The first Windows hash dataset put Cairn 4.8% behind checked Rust with its default CRT. The compared 64-byte hash kernels have identical instructions, operands and relative instruction offsets. A separate 15-sample repeat after the correctness suites completed gave these medians and MADs:
+
+| Variant | Median ms | MAD ms |
+| --- | ---: | ---: |
+| Cairn checked | 255.638 | 10.823 |
+| C ordinary / checked | 256.567 / 252.824 | 8.792 / 5.184 |
+| C++ ordinary / checked | 258.459 / 258.102 | 8.729 / 9.032 |
+| Rust ordinary / checked | 258.161 / 257.087 | 11.349 / 6.011 |
+| Rust static CRT ordinary / checked | 254.796 / 251.383 | 6.017 / 6.226 |
+
+The repeat's process cycle medians were approximately 664–666 million across variants, including 665.281 million for Cairn. Thus the earlier wall-time gap did not reproduce as a persistent kernel instruction cost. Scheduling, frequency, process layout and startup effects have not been individually attributed; the remaining static-CRT median differences are retained rather than declared solved. Both datasets remain published. [Repeat with raw CPU/cycle counters](../benchmarks/performance/2026-11-16/windows-hash-repeat.json). CPU counters include process overhead; Windows cycle counts are not converted to elapsed time or clock frequency. A separate short Linux instrumentation smoke run validates CPU-time collection, not another performance baseline.
+
+For these Windows workloads, unused runtime section removal reduced Cairn executables from 147,456 to 114,688 bytes, matching the C/C++ executable size in the final dataset. Rust default-CRT binaries were 122,368/122,880 bytes (hash/particle); static-CRT binaries were 226,816/227,328 bytes. Library inventories differ, so executable size alone is not a deployment footprint comparison. Sampled process peak RSS is approximately 3.4–3.8 MiB for Cairn on Windows and 1.1 MiB on Linux. Memory sampling every 5 ms is a lower bound and is not an allocation count. No explicit workload allocations means zero source-level allocation calls, not measured zero process allocations.
+
+Each variant's observed maximum establishes its initial regression review threshold. `--baseline` compares a new median with that recorded maximum on compatible hardware/host/ISA/affinity/settings and work count; exceeding it requests repetition and investigation. This is a measured noise band, not a confidence interval or a universal allowed slowdown. No percentage budget or CI performance pass has been invented from these small samples.
+
+## Compiler measurements and changes
+
+The benchmark uses three local modules: an entry point, a public API and 32 chained integer helpers. It records cold artifact-cache misses, no-op builds, imported private-body edits, public-return-type edits and link-only work. Each timed build's program executes afterward and must return its expected result. Cold does not flush OS filesystem caches. Host compiler optimization is Release in the following tables; Cairn program O0/O2 is stated separately.
+
+Windows medians, milliseconds:
+
+| Program mode / driver | Cold | No-op | Private edit | Public edit | Link only |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| O0 before | 254.240 | 22.136 | 246.593 | 249.307 | 128.817 |
+| O0 current | 257.519 | 28.674 | 197.799 | 200.306 | 126.584 |
+| O2 before | 261.691 | 24.656 | 257.808 | 252.640 | 130.100 |
+| O2 current | 261.622 | 27.564 | 201.932 | 198.040 | 127.913 |
+
+Seven samples each. Reusing the fixed runtime eliminates its previously measured roughly 56 ms compilation on source edits. Private edits improved roughly 20–22%; cold builds were essentially unchanged. Reading transitive runtime headers adds several milliseconds to no-op validation. The older before harness did not execute outputs after timing, and runs were not interleaved; these are before/after observations, not an isolated causal experiment. Raw before/current O0/O2 records are in the [result directory](../benchmarks/performance/2026-11-16/).
+
+Linux native-filesystem O0 comparison, seven randomized control/candidate pairs:
+
+| Driver | Cold | No-op | Private edit | Public edit | Link only |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Prior driver control | 163.279 | 3.638 | 169.659 | 169.942 | 140.579 |
+| Runtime reuse + matching LLD + section removal | 52.175 | 4.753 | 34.516 | 36.041 | 19.010 |
+
+The control uses `eac8941`'s driver with the same frontend objects, Release host compilation and current generated configuration, retaining its prior runtime compilation/system linker behavior. Its version macro therefore also reports 0.2.10; it is not a stock 0.2.9 binary. Both compilers and generated work lived in a fresh `/tmp` directory. Output checks ran for both. [All paired samples, stages and hashes](../benchmarks/performance/2026-11-16/linux-native-paired-builds.json).
+
+Earlier cache-only experiments on both the mounted and native filesystem had worse total medians, dominated by variable external linking despite removing runtime compilation. Both diagnostic datasets are retained. Investigating that bottleneck led to selecting the already installed, version-matched LLD. The final result measures the combined driver changes; it does not assign the entire gain to caching. Native-filesystem O2 control/candidate pairing was not run.
+
+WSL work on `/mnt/c` has substantially different filesystem costs. Current medians there were:
+
+| Program mode | Cold | No-op | Private edit | Public edit | Link only |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| O0 | 268.024 | 174.981 | 280.999 | 274.310 | 51.212 |
+| O2 | 272.658 | 181.573 | 269.265 | 282.284 | 51.986 |
+
+These are separate environmental observations, not comparable native compiler CPU times. Raw mounted before/current and cache-only diagnostic results remain available. Stage samples separate loading/parsing/checking, ownership, LLVM IR, object generation, runtime validation/compilation and linking. No-op builds still parse and analyze the graph; source edits still rebuild its one shared object. Actual body dependencies and selective caller/object reuse remain unfinished. Generic-specialization timing is unsupported because generics are not implemented.
+
+Runtime reuse validates the compiler/toolchain/target/options/runtime/environment context, runtime object content and every header recorded by Clang `-MD`. Ambient include override variables force runtime and whole-graph misses. Missing or malformed records rebuild. This follows the configured version-pinned SDK model; SDK/toolchain replacement requires reconfiguration. Fingerprints are cache identities, not a security boundary. Native unit tests cover escaped dependency paths, header/object/context changes and malformed/missing dependencies; integration tests cover graph edits, damaged object/depfile records and include-override bypass/recovery.
+
+## Reproduce
+
+After building the host compiler with `scripts/build.ps1 -Configuration Release` or `bash scripts/build-linux.sh Release`:
+
+```powershell
+python scripts/benchmark_runtime.py build-release/cairn.exe --work build/runtime-bench --samples 7 --warmup 2 --cpu 2
+python scripts/benchmark_runtime.py build-release/cairn.exe --work build/hash-repeat --workload hash --samples 15 --warmup 2 --cpu 2 --baseline benchmarks/performance/2026-11-16/windows-runtime.json
+python scripts/benchmark.py build-release/cairn.exe --work build/build-bench-dev --samples 7 --compiler-build Release
+python scripts/benchmark.py build-release/cairn.exe --work build/build-bench-release --samples 7 --compiler-build Release --release
+```
+
+```bash
+python3 scripts/benchmark_runtime.py build-linux-release/cairn --work /tmp/cairn-runtime-bench --samples 7 --warmup 2 --cpu 2
+python3 scripts/benchmark.py build-linux-release/cairn --work /tmp/cairn-build-bench-dev --samples 7 --compiler-build Release
+python3 scripts/benchmark.py build-linux-release/cairn --work /tmp/cairn-build-bench-release --samples 7 --compiler-build Release --release
+```
+
+These are the executed harness settings with fresh reproduction destinations. Exact expanded compile/link commands and run-specific paths are retained in each JSON. On this Windows host `python` was `C:/Users/willr/AppData/Local/Programs/Python/Python313/python.exe`. The paired control used the same build harness with `--samples 1`, seven shuffled pairs, and `--legacy-link` only for the prior driver control; its companion CMake cache cleared `CAIRN_SELECTED_LLD`. Build source and compiler location also affect WSL-mounted filesystem costs. Harness hashes identify the revisions used for each record; CPU-counter collection and stricter baseline compatibility checks were added after the initial two-workload records.
+
+## Validation and remaining work
+
+Windows and Linux Debug/Release host builds passed all three CTest entries (type/storage, runtime-cache, conformance). Each conformance run had 87 groups with the usual two Windows/one Linux platform skips, testing Cairn O0 and O2. Both hosts passed C++ formatting and clang-tidy. [Checkpoint fingerprints and omissions](validation/native-performance.json). Original seed expectations remain unchanged: core 22 passed/4 unsupported, syntax 9/12, C interoperability 0/35.
+
+This does not validate sanitizer behavior, macOS, ARM64, cross compilation, C ABI performance, generics, arrays/buffers, text, collections, asset processing or concurrency. Those surfaces are unavailable or unimplemented, not performance passes. No idiomatic standard-library or representative application comparison has yet run. Further work must expand beyond these kernels as real features arrive, measure aggregate layout/copy costs and runtime allocation counts, and implement selective module reuse with actual optimization-body dependencies. The current enum/result representation uses separate payload records; compact representation and aggregate ABI costs remain to be measured. M2 handling obligations in aggregate storage and partial moves remain the next language work.

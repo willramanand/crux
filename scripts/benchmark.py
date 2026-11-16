@@ -1,5 +1,6 @@
 """Measure real local-module builds; link-only samples need the host linker environment."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -15,10 +16,19 @@ def main():
     parser.add_argument("--work", type=Path, default=Path("build/benchmark"))
     parser.add_argument("--samples", type=int, default=7)
     parser.add_argument("--compiler-build", default="unknown; supply --compiler-build")
+    parser.add_argument("--release", action="store_true", help="measure Cairn release optimization separately")
+    parser.add_argument("--legacy-link",action="store_true",help="control experiment: retain the prior driver's link-only flags")
     args = parser.parse_args()
     if args.samples<1: parser.error("--samples must be positive")
     compiler, work = args.compiler.resolve(), args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
+    cache_values={}
+    for line in (compiler.parent/"CMakeCache.txt").read_text().splitlines():
+        if line and not line.startswith(("#","//")) and ":" in line and "=" in line:
+            cache_values[line.split(":",1)[0]]=line.split("=",1)[1]
+    environment=dict(os.environ)
+    for variable in ("INCLUDE","LIB"):
+        if cache_values.get("CAIRN_HOST_"+variable):environment[variable]=cache_values["CAIRN_HOST_"+variable]
     capabilities=json.loads(subprocess.check_output([str(compiler),"capabilities","--format","json"],text=True))
     target=capabilities["targets"][0]["triple"]
     measurements = {key: [] for key in ("cold", "no_op", "private_body_edit", "public_signature_edit", "link_only")}
@@ -37,12 +47,15 @@ def main():
         core.write_text(core_text); api.write_text(api_text)
         def build(kind):
             start = time.perf_counter()
-            run = subprocess.run([str(compiler), "build", str(source), "-o", str(output), "--timings", str(timing), "--format", "json"], cwd=work, capture_output=True, text=True, timeout=30)
+            run = subprocess.run([str(compiler), "build", str(source), "-o", str(output), "--timings", str(timing), "--format", "json",*(["--release"] if args.release else [])], cwd=work, env=environment,capture_output=True, text=True, timeout=30)
             wall = (time.perf_counter()-start)*1000
             if run.returncode: raise RuntimeError(run.stdout+run.stderr)
             data = json.loads(timing.read_text())
             measurements[kind].append(wall)
             stages[kind].append(data)
+            expected=34 if kind=="private_body_edit" else 33
+            observed=subprocess.run([str(output)],env=environment,capture_output=True,timeout=10)
+            if observed.returncode!=expected:raise RuntimeError(f"{kind}: expected {expected}, got {observed.returncode}")
         build("cold")
         build("no_op")
         core.write_text(core_text.replace("x+1;}","x+2;}"))
@@ -56,14 +69,23 @@ def main():
         toolchain = (cache/"inputs").read_text().splitlines()
         clang = toolchain[2]
         start = time.perf_counter()
-        run = subprocess.run([clang, "-target", target, str(cache/"module.o"), str(cache/"panic.o"), "-o", str(folder/("link-only.exe" if os.name=="nt" else "link-only"))], capture_output=True, text=True, timeout=30)
+        linker_options=["-fuse-ld=lld","-Wl,/OPT:REF"] if os.name=="nt" else ["-Wl,--gc-sections",*(["--ld-path="+cache_values["CAIRN_SELECTED_LLD"]] if cache_values.get("CAIRN_SELECTED_LLD") else [])]
+        if args.legacy_link:linker_options=["-fuse-ld=lld"] if os.name=="nt" else []
+        run = subprocess.run([clang, "-target", target, str(cache/"module.o"), str(cache/"panic.o"), "-o", str(folder/("link-only.exe" if os.name=="nt" else "link-only")),*linker_options],env=environment,capture_output=True, text=True, timeout=30)
         if run.returncode: raise RuntimeError(run.stderr)
         measurements["link_only"].append((time.perf_counter()-start)*1000)
     summary = {}
     for name, samples in measurements.items():
         ordered = sorted(samples)
         summary[name] = {"samples_ms": samples, "median_ms": statistics.median(samples), "p95_nearest_rank_ms": ordered[max(0, int(len(samples)*.95+.999999)-1)]}
-    result = {"schema_version": "0.1", "host": platform.platform(), "processor": platform.processor(), "logical_cpus": os.cpu_count(), "compiler": str(compiler), "compiler_build": args.compiler_build, "language_optimization": "-O0", "llvm_version": capabilities["llvm_version"], "target":target, "workload": "3 local modules: main, public API and 32 chained integer helpers; edits change an imported private body or public return type", "measurements": summary, "stage_samples": stages, "unsupported": {"generic_addition": "generics unsupported", "selective_dependency_rebuild": "all loaded modules currently share one object"}, "notes": "Cold means compiler artifact cache miss, not cold OS filesystem cache. Small sample count; p95 is a rough observed tail. No C/Rust comparison."}
+    result = {"schema_version": "0.1", "host": platform.platform(), "processor": platform.processor(), "logical_cpus": os.cpu_count(), "compiler": str(compiler), "compiler_build": args.compiler_build, "language_optimization": "-O2" if args.release else "-O0", "llvm_version": capabilities["llvm_version"], "target":target, "workload": "3 local modules: main, public API and 32 chained integer helpers; edits change an imported private body or public return type", "measurements": summary, "stage_samples": stages, "unsupported": {"generic_addition": "generics unsupported", "selective_dependency_rebuild": "all loaded modules currently share one object"}, "notes": "Cold means compiler artifact cache miss, not cold OS filesystem cache. Small sample count; p95 is a rough observed tail. No C/Rust comparison."}
+    result["compiler_version"]=capabilities["compiler_version"]
+    result["harness_sha256"]=hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    result["selected_lld"]=cache_values.get("CAIRN_SELECTED_LLD") or ("bundled lld-link" if os.name=="nt" else "system default")
+    result["compiler_sha256"]=hashlib.sha256(compiler.read_bytes()).hexdigest()
+    result["toolchain_environment"]={key:environment.get(key) for key in ("INCLUDE","LIB")}
+    result["output_validation"]="every timed build executed and checked after the timing interval"
+    result["link_only_flags"]=linker_options
     (work/"results.json").write_text(json.dumps(result, indent=2))
     print(json.dumps({name: {key: value for key,value in stats.items() if key != "samples_ms"} for name,stats in summary.items()}, indent=2))
 

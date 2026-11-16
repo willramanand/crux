@@ -1,0 +1,748 @@
+{
+  "schema_version": "0.1",
+  "compiler": {
+    "schema_version": "0.1",
+    "compiler_version": "0.2.10-prototype",
+    "language_version": "0.2-draft",
+    "stage": "M0/M1/M2 partial",
+    "llvm_version": "23.1.6",
+    "host": "linux-x64",
+    "commands": [
+      "check",
+      "build",
+      "run",
+      "capabilities"
+    ],
+    "features": [
+      "local_modules",
+      "import_aliases",
+      "module_privacy",
+      "scalar_functions",
+      "integer_types",
+      "floating_types",
+      "pointer_width_integers",
+      "inline_hints",
+      "bool",
+      "locals",
+      "scalar_constants",
+      "if",
+      "while",
+      "for",
+      "break_continue",
+      "checked_arithmetic",
+      "checked_numeric_casts",
+      "json_diagnostics",
+      "object_generation",
+      "native_linking",
+      "whole_source_cache",
+      "value_structs",
+      "contextual_initializers",
+      "field_privacy",
+      "copyable_aggregates",
+      "optional_values",
+      "optional_default",
+      "optional_if_let",
+      "optional_null_comparison",
+      "type_grouping",
+      "shared_references",
+      "exclusive_references",
+      "reference_loans",
+      "reference_moves",
+      "native_methods",
+      "receiver_borrows",
+      "non_escaping_reference_parameters",
+      "owning_allocations",
+      "resource_moves",
+      "automatic_cleanup",
+      "owned_fields",
+      "owned_optionals",
+      "resource_tracing",
+      "custom_destructors",
+      "deferred_calls",
+      "destructor_replacement_effects",
+      "tagged_enums",
+      "enum_payloads",
+      "exhaustive_enum_matching",
+      "typed_results",
+      "fails_sugar",
+      "try_propagation",
+      "result_obligations",
+      "partial_construction_cleanup",
+      "nested_results",
+      "optional_results"
+    ],
+    "supported_seed_cases": [
+      "scalar_arithmetic",
+      "constant_overflow",
+      "runtime_overflow",
+      "contextual_struct_literal",
+      "missing_field",
+      "null_requires_optional",
+      "optional_default",
+      "exclusive_borrow",
+      "conflicting_borrows",
+      "borrowed_return_forbidden",
+      "borrowed_field_forbidden",
+      "optional_reference_grouping",
+      "reference_to_optional_grouping",
+      "use_after_move",
+      "duplicate_ownership_argument",
+      "explicit_ownership_transfer",
+      "branch_dependent_move",
+      "deferred_call",
+      "defer_retains_borrow",
+      "fallible_propagation",
+      "unhandled_result",
+      "error_type_mismatch"
+    ],
+    "supported_c_interop_seed_cases": [],
+    "c_interop_checkpoints": {
+      "M3a": "unsupported",
+      "M3b": "unsupported",
+      "M3c": "unsupported"
+    },
+    "syntax_addendum_version": "0.3-draft",
+    "supported_syntax_seed_cases": [
+      "inline_hint_preserves_overflow_checks",
+      "ordinary_function_also_valid_without_inline",
+      "inline_hint_preserves_results",
+      "named_assignment_requires_move",
+      "named_argument_requires_move",
+      "named_return_requires_move",
+      "explicit_owner_transfer",
+      "fresh_temporary_needs_no_move",
+      "use_after_explicit_move_rejected"
+    ],
+    "unsupported": [
+      "cyclic_imports",
+      "interfaces",
+      "partial_moves",
+      "nested_reference_storage",
+      "loop_carried_reborrow_cycles",
+      "optional_match",
+      "result_aggregate_storage",
+      "borrowed_result_handling",
+      "borrowed_enum_matching",
+      "value_match_block_arms",
+      "enum_methods",
+      "strings_arrays",
+      "c_abi",
+      "generics",
+      "threads_async",
+      "packages",
+      "formatter",
+      "queries",
+      "cross_compilation"
+    ],
+    "targets": [
+      {
+        "name": "linux-x64",
+        "triple": "x86_64-unknown-linux-gnu",
+        "code_generation": "host_only",
+        "native_execution": "available_requires_host_C_toolchain",
+        "standard_library": "none"
+      }
+    ],
+    "ownership_analysis": "intraprocedural_loans_resource_moves_and_cleanup",
+    "conservative_analysis_diagnostic": "E0902",
+    "parser_recovery": "statements_and_declarations",
+    "cache_scope": "whole_local_module_graph"
+  },
+  "started_utc": "2026-11-16T16:01:22.274966+00:00",
+  "compiler_sha256": "94dba6afbf20f7ddebea142df7c870bac0a3473a1e4a6a6abf6844f5ee4bf49b",
+  "host": "Linux-5.15.167.4-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+  "processor": "x86_64",
+  "logical_cpus": 32,
+  "tools": {
+    "clang": "Ubuntu clang version 23.1.6 (++20261115084006+551bf48cf74f-1~exp1~20261115204016.97)\nTarget: x86_64-pc-linux-gnu\nThread model: posix\nInstalledDir: /usr/lib/llvm-23/bin\n",
+    "rust": "rustc 1.94.1 (e408947bf 2026-03-25)\nbinary: rustc\ncommit-hash: e408947bfd200af42db322daf0fadfe7e26d3bd1\ncommit-date: 2026-03-25\nhost: x86_64-unknown-linux-gnu\nrelease: 1.94.1\nLLVM version: 21.1.8\n",
+    "linker": "Ubuntu LLD 23.1.6 (compatible with GNU linkers)\n"
+  },
+  "cpu_isa": "generic x86-64/SSE2",
+  "optimization": "O2; LTO off; no fast-math/FMA contraction",
+  "toolchain_environment": {
+    "INCLUDE": "",
+    "LIB": ""
+  },
+  "method": "fixed inputs, full output oracle, object disassembly must retain kernel backedge; process-inclusive wall time; randomized paired order",
+  "memory_method": "5ms sampling of process peak working set (Windows) / VmHWM (Linux); sampled lower bound",
+  "explicit_workload_allocations": 0,
+  "allocator": "no explicit heap operations; compiler/CRT startup costs remain",
+  "samples": 3,
+  "warmup": 0,
+  "schedule_seed": 1729,
+  "unavailable": [],
+  "workloads": {
+    "hash": {
+      "iterations": 1000000,
+      "expected": 868636661,
+      "variants": {
+        "cairn_checked": {
+          "commands": [
+            [
+              "/mnt/c/repos/cairn/build-linux-release/cairn",
+              "build",
+              "/mnt/c/repos/cairn/build/performance-linux-instrumentation-smoke/hash/cairn_checked/main.crn",
+              "-o",
+              "/mnt/c/repos/cairn/build/performance-linux-instrumentation-smoke/hash/cairn_checked/program",
+              "--release",
+              "--format",
+              "json"
+            ]
+          ],
+          "build_stdout": [
+            "{\"schema_version\":\"1.0\",\"language_version\":\"0.2-draft\",\"compiler_version\":\"0.2.10-prototype\",\"command\":\"build\",\"status\":\"success\",\"target\":\"linux-x64\",\"checks\":{\"code_generation\":\"passed\",\"link\":\"passed\",\"ownership\":\"passed\",\"syntax\":\"passed\",\"types\":\"passed\"},\"diagnostics\":[]}\n"
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "platform/compiler default",
+          "binary": "/mnt/c/repos/cairn/build/performance-linux-instrumentation-smoke/hash/cairn_checked/program",
+          "binary_bytes": 5856,
+          "object_bytes": 728,
+          "binary_sha256": "fd730567513675d9df82016ae5b76b1230872de7c8b52207ab97db837409e319",
+          "source_sha256": "4d3b73689ae10e7f7aaeff2f69532951eca692a6851746204bf01ca886f1219a",
+          "work_evidence": {
+            "kernel_backedges": [
+              "3d:      \tjne\t0x10"
+            ],
+            "kernel_assembly": [
+              "crn_runtime_bench.kernel>:\n       0:      \tmovl\t$0x12345678, %eax       # imm = 0x12345678\n       5:      \tmovl\t$0xf4240, %ecx          # imm = 0xF4240\n       a:      \tnopw\t(%rax,%rax)\n      10:      \tmovl\t%eax, %edx\n      12:      \tshll\t$0xd, %edx\n      15:      \txorl\t%eax, %edx\n      17:      \tmovl\t%edx, %eax\n      19:      \tshrl\t$0x11, %eax\n      1c:      \txorl\t%edx, %eax\n      1e:      \tmovl\t%eax, %edx\n      20:      \tshll\t$0x5, %edx\n      23:      \txorl\t%eax, %edx\n      25:      \tmovl\t%edx, %eax\n      27:      \tshll\t$0xd, %eax\n      2a:      \txorl\t%edx, %eax\n      2c:      \tmovl\t%eax, %edx\n      2e:      \tshrl\t$0x11, %edx\n      31:      \txorl\t%eax, %edx\n      33:      \tmovl\t%edx, %eax\n      35:      \tshll\t$0x5, %eax\n      38:      \txorl\t%edx, %eax\n      3a:      \taddl\t$-0x2, %ecx\n      3d:      \tjne\t0x10 <crn_runtime_bench.kernel+0x10>\n      3f:      \tretq\n"
+            ],
+            "object_text_bytes": 84,
+            "assembly_sha256": "09aac72d43d482f6a57e7c367a9c111597d9ebfa7942a93b848becd40bf16fb2"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 9.144122,
+              "sampled_peak_rss_bytes": 8192,
+              "user_cpu_ms": 1.5839999999999743,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 5.495262,
+              "sampled_peak_rss_bytes": 8192,
+              "user_cpu_ms": 1.5820000000000278,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 7.180757,
+              "sampled_peak_rss_bytes": 8192,
+              "user_cpu_ms": 1.609000000000027,
+              "kernel_cpu_ms": 0.0
+            }
+          ],
+          "runtime_libraries": "\nFile: /mnt/c/repos/cairn/build/performance-linux-instrumentation-smoke/hash/cairn_checked/program\nFormat: elf64-x86-64\nArch: x86_64\nAddressSize: 64bit\nLoadName: <Not found>\nNeededLibraries [\n  libc.so.6\n]\n",
+          "summary": {
+            "median_ms": 7.180757,
+            "min_ms": 5.495262,
+            "max_ms": 9.144122,
+            "regression_review_threshold_ms": 9.144122,
+            "p95_nearest_rank_ms": 9.144122,
+            "mad_ms": 1.6854949999999995,
+            "stdev_ms": 1.8261925244366575,
+            "iterations_per_second": 139261083.47629645
+          }
+        },
+        "c_ordinary": {
+          "commands": [
+            [
+              "/usr/bin/clang-23",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-c",
+              "/mnt/c/repos/cairn/build/performance-linux-instrumentation-smoke/hash/c_ordinary/main.c",
+              "-o",
+              "/mnt/c/repos/cairn/build/performance-linux-instrumentation-smoke/hash/c_ordinary/kernel.o"
+            ],
+            [
+              "/usr/bin/clang-23",
+              "/mnt/c/repos/cairn/build/performance-linux-instrumentation-smoke/hash/c_ordinary/kernel.o",
+              "-o",
+              "/mnt/c/repos/cairn/build/performance-linux-instrumentation-smoke/hash/c_ordinary/program",
+              "-Wl,--gc-sections",
+              "--ld-path=/usr/bin/ld.lld-23"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "ordinary optimized baseline on valid inputs",
+          "crt": "platform/compiler default",
+          "binary": "/mnt/c/repos/cairn/build/performance-linux-instrumentation-smoke/hash/c_ordinary/program",
+          "binary_bytes": 5888,
+          "object_bytes": 1424,
+          "binary_sha256": "511d6aa8f19d8b0d4be166b2d49fffda1ff6993864aedef06d459a7d3643a80d",
+          "source_sha256": "a1956f5129bbb6acb9f2ab459834fc5a753b9306c63e5ffb1e4104d1f9d508f0",
+          "work_evidence": {
+            "kernel_backedges": [
+              "3d:      \tjne\t0x10"
+            ],
+            "kernel_assembly": [
+              "kernel>:\n       0:      \tmovl\t$0x12345678, %eax       # imm = 0x12345678\n       5:      \tmovl\t$0xf4240, %ecx          # imm = 0xF4240\n       a:      \tnopw\t(%rax,%rax)\n      10:      \tmovl\t%eax, %edx\n      12:      \tshll\t$0xd, %edx\n      15:      \txorl\t%eax, %edx\n      17:      \tmovl\t%edx, %eax\n      19:      \tshrl\t$0x11, %eax\n      1c:      \txorl\t%edx, %eax\n      1e:      \tmovl\t%eax, %edx\n      20:      \tshll\t$0x5, %edx\n      23:      \txorl\t%eax, %edx\n      25:      \tmovl\t%edx, %eax\n      27:      \tshll\t$0xd, %eax\n      2a:      \txorl\t%edx, %eax\n      2c:      \tmovl\t%eax, %edx\n      2e:      \tshrl\t$0x11, %edx\n      31:      \txorl\t%eax, %edx\n      33:      \tmovl\t%edx, %eax\n      35:      \tshll\t$0x5, %eax\n      38:      \txorl\t%edx, %eax\n      3a:      \taddl\t$-0x2, %ecx\n      3d:      \tjne\t0x10 <kernel+0x10>\n      3f:      \tretq\n"
+            ],
+            "object_text_bytes": 84,
+            "assembly_sha256": "e322ea165e6ebc9828c9f440c9071ec9b1bf357d60730e1a6cfa5fa0278f77e2"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 7.210272,
+              "sampled_peak_rss_bytes": 8192,
+              "user_cpu_ms": 1.4899999999999913,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 5.151923,
+              "sampled_peak_rss_bytes": 8192,
+              "user_cpu_ms": 1.4740000000000308,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 9.721854,
+              "sampled_peak_rss_bytes": 8192,
+              "user_cpu_ms": 0.0,
+              "kernel_cpu_ms": 1.5700000000000158
+            }
+          ],
+          "runtime_libraries": "\nFile: /mnt/c/repos/cairn/build/performance-linux-instrumentation-smoke/hash/c_ordinary/program\nFormat: elf64-x86-64\nArch: x86_64\nAddressSize: 64bit\nLoadName: <Not found>\nNeededLibraries [\n  libc.so.6\n]\n",
+          "summary": {
+            "median_ms": 7.210272,
+            "min_ms": 5.151923,
+            "max_ms": 9.721854,
+            "regression_review_threshold_ms": 9.721854,
+            "p95_nearest_rank_ms": 9.721854,
+            "mad_ms": 2.0583489999999998,
+            "stdev_ms": 2.2887082999400197,
+            "iterations_per_second": 138691023.029367
+          }
+        },
+        "c_checked": {
+          "commands": [
+            [
+              "/usr/bin/clang-23",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-DCHECKED",
+              "-c",
+              "/mnt/c/repos/cairn/build/performance-linux-instrumentation-smoke/hash/c_checked/main.c",
+              "-o",
+              "/mnt/c/repos/cairn/build/performance-linux-instrumentation-smoke/hash/c_checked/kernel.o"
+            ],
+            [
+              "/usr/bin/clang-23",
+              "/mnt/c/repos/cairn/build/performance-linux-instrumentation-smoke/hash/c_checked/kernel.o",
+              "-o",
+              "/mnt/c/repos/cairn/build/performance-linux-instrumentation-smoke/hash/c_checked/program",
+              "-Wl,--gc-sections",
+              "--ld-path=/usr/bin/ld.lld-23"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "platform/compiler default",
+          "binary": "/mnt/c/repos/cairn/build/performance-linux-instrumentation-smoke/hash/c_checked/program",
+          "binary_bytes": 5888,
+          "object_bytes": 1424,
+          "binary_sha256": "511d6aa8f19d8b0d4be166b2d49fffda1ff6993864aedef06d459a7d3643a80d",
+          "source_sha256": "a1956f5129bbb6acb9f2ab459834fc5a753b9306c63e5ffb1e4104d1f9d508f0",
+          "work_evidence": {
+            "kernel_backedges": [
+              "3d:      \tjne\t0x10"
+            ],
+            "kernel_assembly": [
+              "kernel>:\n       0:      \tmovl\t$0x12345678, %eax       # imm = 0x12345678\n       5:      \tmovl\t$0xf4240, %ecx          # imm = 0xF4240\n       a:      \tnopw\t(%rax,%rax)\n      10:      \tmovl\t%eax, %edx\n      12:      \tshll\t$0xd, %edx\n      15:      \txorl\t%eax, %edx\n      17:      \tmovl\t%edx, %eax\n      19:      \tshrl\t$0x11, %eax\n      1c:      \txorl\t%edx, %eax\n      1e:      \tmovl\t%eax, %edx\n      20:      \tshll\t$0x5, %edx\n      23:      \txorl\t%eax, %edx\n      25:      \tmovl\t%edx, %eax\n      27:      \tshll\t$0xd, %eax\n      2a:      \txorl\t%edx, %eax\n      2c:      \tmovl\t%eax, %edx\n      2e:      \tshrl\t$0x11, %edx\n      31:      \txorl\t%eax, %edx\n      33:      \tmovl\t%edx, %eax\n      35:      \tshll\t$0x5, %eax\n      38:      \txorl\t%edx, %eax\n      3a:      \taddl\t$-0x2, %ecx\n      3d:      \tjne\t0x10 <kernel+0x10>\n      3f:      \tretq\n"
+            ],
+            "object_text_bytes": 84,
+            "assembly_sha256": "95e03fa0d859a3e5cbb52dfbdc0d83c3c0c4eb5a693292341af135f85a1ed7e0"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 14.490368,
+              "sampled_peak_rss_bytes": 8192,
+              "user_cpu_ms": 1.546999999999965,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 6.883843,
+              "sampled_peak_rss_bytes": 8192,
+              "user_cpu_ms": 1.5399999999999858,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 5.906482,
+              "sampled_peak_rss_bytes": 8192,
+              "user_cpu_ms": 1.5330000000000066,
+              "kernel_cpu_ms": 0.0
+            }
+          ],
+          "runtime_libraries": "\nFile: /mnt/c/repos/cairn/build/performance-linux-instrumentation-smoke/hash/c_checked/program\nFormat: elf64-x86-64\nArch: x86_64\nAddressSize: 64bit\nLoadName: <Not found>\nNeededLibraries [\n  libc.so.6\n]\n",
+          "summary": {
+            "median_ms": 6.883843,
+            "min_ms": 5.906482,
+            "max_ms": 14.490368,
+            "regression_review_threshold_ms": 14.490368,
+            "p95_nearest_rank_ms": 14.490368,
+            "mad_ms": 0.9773610000000001,
+            "stdev_ms": 4.69924738585769,
+            "iterations_per_second": 145267694.222544
+          }
+        },
+        "cpp_ordinary": {
+          "commands": [
+            [
+              "/usr/bin/clang++-23",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-c",
+              "/mnt/c/repos/cairn/build/performance-linux-instrumentation-smoke/hash/cpp_ordinary/main.cpp",
+              "-o",
+              "/mnt/c/repos/cairn/build/performance-linux-instrumentation-smoke/hash/cpp_ordinary/kernel.o"
+            ],
+            [
+              "/usr/bin/clang++-23",
+              "/mnt/c/repos/cairn/build/performance-linux-instrumentation-smoke/hash/cpp_ordinary/kernel.o",
+              "-o",
+              "/mnt/c/repos/cairn/build/performance-linux-instrumentation-smoke/hash/cpp_ordinary/program",
+              "-Wl,--gc-sections",
+              "--ld-path=/usr/bin/ld.lld-23"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "ordinary optimized baseline on valid inputs",
+          "crt": "platform/compiler default",
+          "binary": "/mnt/c/repos/cairn/build/performance-linux-instrumentation-smoke/hash/cpp_ordinary/program",
+          "binary_bytes": 5992,
+          "object_bytes": 1424,
+          "binary_sha256": "db5dafa167546d3ace4ee62487602065647703dfe36f01644a7dae7e3fac33f7",
+          "source_sha256": "a1956f5129bbb6acb9f2ab459834fc5a753b9306c63e5ffb1e4104d1f9d508f0",
+          "work_evidence": {
+            "kernel_backedges": [
+              "3d:      \tjne\t0x10"
+            ],
+            "kernel_assembly": [
+              "kernel(unsigned int)>:\n       0:      \tmovl\t$0x12345678, %eax       # imm = 0x12345678\n       5:      \tmovl\t$0xf4240, %ecx          # imm = 0xF4240\n       a:      \tnopw\t(%rax,%rax)\n      10:      \tmovl\t%eax, %edx\n      12:      \tshll\t$0xd, %edx\n      15:      \txorl\t%eax, %edx\n      17:      \tmovl\t%edx, %eax\n      19:      \tshrl\t$0x11, %eax\n      1c:      \txorl\t%edx, %eax\n      1e:      \tmovl\t%eax, %edx\n      20:      \tshll\t$0x5, %edx\n      23:      \txorl\t%eax, %edx\n      25:      \tmovl\t%edx, %eax\n      27:      \tshll\t$0xd, %eax\n      2a:      \txorl\t%edx, %eax\n      2c:      \tmovl\t%eax, %edx\n      2e:      \tshrl\t$0x11, %edx\n      31:      \txorl\t%eax, %edx\n      33:      \tmovl\t%edx, %eax\n      35:      \tshll\t$0x5, %eax\n      38:      \txorl\t%edx, %eax\n      3a:      \taddl\t$-0x2, %ecx\n      3d:      \tjne\t0x10 <kernel(unsigned int)+0x10>\n      3f:      \tretq\n"
+            ],
+            "object_text_bytes": 84,
+            "assembly_sha256": "5cbeb8fbbf3f160b1ea1e80c35dabd42403e32a8763776b726ed3f349e67ff34"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 6.592119,
+              "sampled_peak_rss_bytes": 8192,
+              "user_cpu_ms": 1.825000000000021,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 8.434864,
+              "sampled_peak_rss_bytes": 8192,
+              "user_cpu_ms": 1.898999999999984,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 7.770552,
+              "sampled_peak_rss_bytes": 8192,
+              "user_cpu_ms": 1.8499999999999628,
+              "kernel_cpu_ms": 0.0
+            }
+          ],
+          "runtime_libraries": "\nFile: /mnt/c/repos/cairn/build/performance-linux-instrumentation-smoke/hash/cpp_ordinary/program\nFormat: elf64-x86-64\nArch: x86_64\nAddressSize: 64bit\nLoadName: <Not found>\nNeededLibraries [\n  libc.so.6\n  libgcc_s.so.1\n  libm.so.6\n  libstdc++.so.6\n]\n",
+          "summary": {
+            "median_ms": 7.770552,
+            "min_ms": 6.592119,
+            "max_ms": 8.434864,
+            "regression_review_threshold_ms": 8.434864,
+            "p95_nearest_rank_ms": 8.434864,
+            "mad_ms": 0.6643119999999989,
+            "stdev_ms": 0.9332491542864276,
+            "iterations_per_second": 128690986.17446996
+          }
+        },
+        "cpp_checked": {
+          "commands": [
+            [
+              "/usr/bin/clang++-23",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-DCHECKED",
+              "-c",
+              "/mnt/c/repos/cairn/build/performance-linux-instrumentation-smoke/hash/cpp_checked/main.cpp",
+              "-o",
+              "/mnt/c/repos/cairn/build/performance-linux-instrumentation-smoke/hash/cpp_checked/kernel.o"
+            ],
+            [
+              "/usr/bin/clang++-23",
+              "/mnt/c/repos/cairn/build/performance-linux-instrumentation-smoke/hash/cpp_checked/kernel.o",
+              "-o",
+              "/mnt/c/repos/cairn/build/performance-linux-instrumentation-smoke/hash/cpp_checked/program",
+              "-Wl,--gc-sections",
+              "--ld-path=/usr/bin/ld.lld-23"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "platform/compiler default",
+          "binary": "/mnt/c/repos/cairn/build/performance-linux-instrumentation-smoke/hash/cpp_checked/program",
+          "binary_bytes": 5992,
+          "object_bytes": 1424,
+          "binary_sha256": "db5dafa167546d3ace4ee62487602065647703dfe36f01644a7dae7e3fac33f7",
+          "source_sha256": "a1956f5129bbb6acb9f2ab459834fc5a753b9306c63e5ffb1e4104d1f9d508f0",
+          "work_evidence": {
+            "kernel_backedges": [
+              "3d:      \tjne\t0x10"
+            ],
+            "kernel_assembly": [
+              "kernel(unsigned int)>:\n       0:      \tmovl\t$0x12345678, %eax       # imm = 0x12345678\n       5:      \tmovl\t$0xf4240, %ecx          # imm = 0xF4240\n       a:      \tnopw\t(%rax,%rax)\n      10:      \tmovl\t%eax, %edx\n      12:      \tshll\t$0xd, %edx\n      15:      \txorl\t%eax, %edx\n      17:      \tmovl\t%edx, %eax\n      19:      \tshrl\t$0x11, %eax\n      1c:      \txorl\t%edx, %eax\n      1e:      \tmovl\t%eax, %edx\n      20:      \tshll\t$0x5, %edx\n      23:      \txorl\t%eax, %edx\n      25:      \tmovl\t%edx, %eax\n      27:      \tshll\t$0xd, %eax\n      2a:      \txorl\t%edx, %eax\n      2c:      \tmovl\t%eax, %edx\n      2e:      \tshrl\t$0x11, %edx\n      31:      \txorl\t%eax, %edx\n      33:      \tmovl\t%edx, %eax\n      35:      \tshll\t$0x5, %eax\n      38:      \txorl\t%edx, %eax\n      3a:      \taddl\t$-0x2, %ecx\n      3d:      \tjne\t0x10 <kernel(unsigned int)+0x10>\n      3f:      \tretq\n"
+            ],
+            "object_text_bytes": 84,
+            "assembly_sha256": "84444c71943c369c07041b989a7a9b2904eaf5dd9f4306148d725faaa98f1094"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 9.698493,
+              "sampled_peak_rss_bytes": 8192,
+              "user_cpu_ms": 1.910999999999996,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 7.302234,
+              "sampled_peak_rss_bytes": 8192,
+              "user_cpu_ms": 1.890999999999976,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 9.947372,
+              "sampled_peak_rss_bytes": 8192,
+              "user_cpu_ms": 1.813000000000009,
+              "kernel_cpu_ms": 0.0
+            }
+          ],
+          "runtime_libraries": "\nFile: /mnt/c/repos/cairn/build/performance-linux-instrumentation-smoke/hash/cpp_checked/program\nFormat: elf64-x86-64\nArch: x86_64\nAddressSize: 64bit\nLoadName: <Not found>\nNeededLibraries [\n  libc.so.6\n  libgcc_s.so.1\n  libm.so.6\n  libstdc++.so.6\n]\n",
+          "summary": {
+            "median_ms": 9.698493,
+            "min_ms": 7.302234,
+            "max_ms": 9.947372,
+            "regression_review_threshold_ms": 9.947372,
+            "p95_nearest_rank_ms": 9.947372,
+            "mad_ms": 0.24887900000000052,
+            "stdev_ms": 1.460636447509897,
+            "iterations_per_second": 103108802.57376069
+          }
+        },
+        "rust_ordinary": {
+          "commands": [
+            [
+              "/home/will/.cargo/bin/rustc",
+              "/mnt/c/repos/cairn/build/performance-linux-instrumentation-smoke/hash/rust_ordinary/main.rs",
+              "--crate-name",
+              "runtime_bench",
+              "--edition",
+              "2024",
+              "--emit",
+              "obj=/mnt/c/repos/cairn/build/performance-linux-instrumentation-smoke/hash/rust_ordinary/kernel.o,link=/mnt/c/repos/cairn/build/performance-linux-instrumentation-smoke/hash/rust_ordinary/program",
+              "-C",
+              "opt-level=2",
+              "-C",
+              "target-cpu=x86-64",
+              "-C",
+              "codegen-units=1",
+              "-C",
+              "lto=off",
+              "-C",
+              "panic=abort",
+              "-C",
+              "overflow-checks=off",
+              "-C",
+              "linker=/usr/bin/clang-23",
+              "-C",
+              "link-arg=--ld-path=/usr/bin/ld.lld-23"
+            ]
+          ],
+          "build_stdout": [
+            ""
+          ],
+          "safety_semantics": "ordinary optimized baseline on valid inputs",
+          "crt": "platform/compiler default",
+          "binary": "/mnt/c/repos/cairn/build/performance-linux-instrumentation-smoke/hash/rust_ordinary/program",
+          "binary_bytes": 3942608,
+          "object_bytes": 3504,
+          "binary_sha256": "dff47cfa27ce09c08ac49a55f0c26ed79d0bad5eb5a486bf67738db07e5b1129",
+          "source_sha256": "0de63e12836c45651e62193558c33d5338d556a8992f9b25c5106695ad218713",
+          "work_evidence": {
+            "kernel_backedges": [
+              "3d:      \tjne\t0x10"
+            ],
+            "kernel_assembly": [
+              "runtime_bench::kernel::h39e0814d835320ec>:\n       0:      \tmovl\t$0x12345678, %eax       # imm = 0x12345678\n       5:      \tmovl\t$0xf4240, %ecx          # imm = 0xF4240\n       a:      \tnopw\t(%rax,%rax)\n      10:      \tmovl\t%eax, %edx\n      12:      \tshll\t$0xd, %edx\n      15:      \txorl\t%eax, %edx\n      17:      \tmovl\t%edx, %eax\n      19:      \tshrl\t$0x11, %eax\n      1c:      \txorl\t%edx, %eax\n      1e:      \tmovl\t%eax, %edx\n      20:      \tshll\t$0x5, %edx\n      23:      \txorl\t%eax, %edx\n      25:      \tmovl\t%edx, %eax\n      27:      \tshll\t$0xd, %eax\n      2a:      \txorl\t%edx, %eax\n      2c:      \tmovl\t%eax, %edx\n      2e:      \tshrl\t$0x11, %edx\n      31:      \txorl\t%eax, %edx\n      33:      \tmovl\t%edx, %eax\n      35:      \tshll\t$0x5, %eax\n      38:      \txorl\t%edx, %eax\n      3a:      \taddl\t$-0x2, %ecx\n      3d:      \tjne\t0x10 <runtime_bench::kernel::h39e0814d835320ec+0x10>\n      3f:      \tretq\n\nDisassembly of section .text._ZN3std2rt10lang_start17h3962ac146140c54fE:\n"
+            ],
+            "object_text_bytes": 189,
+            "assembly_sha256": "50081518d5b05e75f79b2bd8cf2e8d77f15ecd863f887f79589b42f29878dd08"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 19.114896,
+              "sampled_peak_rss_bytes": 1171456,
+              "user_cpu_ms": 2.1880000000000233,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 16.865355,
+              "sampled_peak_rss_bytes": 2002944,
+              "user_cpu_ms": 2.1340000000000248,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 22.345804,
+              "sampled_peak_rss_bytes": 2015232,
+              "user_cpu_ms": 2.1939999999999737,
+              "kernel_cpu_ms": 0.0
+            }
+          ],
+          "runtime_libraries": "\nFile: /mnt/c/repos/cairn/build/performance-linux-instrumentation-smoke/hash/rust_ordinary/program\nFormat: elf64-x86-64\nArch: x86_64\nAddressSize: 64bit\nLoadName: <Not found>\nNeededLibraries [\n  ld-linux-x86-64.so.2\n  libc.so.6\n  libgcc_s.so.1\n]\n",
+          "summary": {
+            "median_ms": 19.114896,
+            "min_ms": 16.865355,
+            "max_ms": 22.345804,
+            "regression_review_threshold_ms": 22.345804,
+            "p95_nearest_rank_ms": 22.345804,
+            "mad_ms": 2.2495410000000007,
+            "stdev_ms": 2.7548297726219553,
+            "iterations_per_second": 52315220.54841418
+          }
+        },
+        "rust_checked": {
+          "commands": [
+            [
+              "/home/will/.cargo/bin/rustc",
+              "/mnt/c/repos/cairn/build/performance-linux-instrumentation-smoke/hash/rust_checked/main.rs",
+              "--crate-name",
+              "runtime_bench",
+              "--edition",
+              "2024",
+              "--emit",
+              "obj=/mnt/c/repos/cairn/build/performance-linux-instrumentation-smoke/hash/rust_checked/kernel.o,link=/mnt/c/repos/cairn/build/performance-linux-instrumentation-smoke/hash/rust_checked/program",
+              "-C",
+              "opt-level=2",
+              "-C",
+              "target-cpu=x86-64",
+              "-C",
+              "codegen-units=1",
+              "-C",
+              "lto=off",
+              "-C",
+              "panic=abort",
+              "-C",
+              "overflow-checks=on",
+              "--cfg",
+              "checked",
+              "-C",
+              "linker=/usr/bin/clang-23",
+              "-C",
+              "link-arg=--ld-path=/usr/bin/ld.lld-23"
+            ]
+          ],
+          "build_stdout": [
+            ""
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "platform/compiler default",
+          "binary": "/mnt/c/repos/cairn/build/performance-linux-instrumentation-smoke/hash/rust_checked/program",
+          "binary_bytes": 3942608,
+          "object_bytes": 3504,
+          "binary_sha256": "dff47cfa27ce09c08ac49a55f0c26ed79d0bad5eb5a486bf67738db07e5b1129",
+          "source_sha256": "0de63e12836c45651e62193558c33d5338d556a8992f9b25c5106695ad218713",
+          "work_evidence": {
+            "kernel_backedges": [
+              "3d:      \tjne\t0x10"
+            ],
+            "kernel_assembly": [
+              "runtime_bench::kernel::h39e0814d835320ec>:\n       0:      \tmovl\t$0x12345678, %eax       # imm = 0x12345678\n       5:      \tmovl\t$0xf4240, %ecx          # imm = 0xF4240\n       a:      \tnopw\t(%rax,%rax)\n      10:      \tmovl\t%eax, %edx\n      12:      \tshll\t$0xd, %edx\n      15:      \txorl\t%eax, %edx\n      17:      \tmovl\t%edx, %eax\n      19:      \tshrl\t$0x11, %eax\n      1c:      \txorl\t%edx, %eax\n      1e:      \tmovl\t%eax, %edx\n      20:      \tshll\t$0x5, %edx\n      23:      \txorl\t%eax, %edx\n      25:      \tmovl\t%edx, %eax\n      27:      \tshll\t$0xd, %eax\n      2a:      \txorl\t%edx, %eax\n      2c:      \tmovl\t%eax, %edx\n      2e:      \tshrl\t$0x11, %edx\n      31:      \txorl\t%eax, %edx\n      33:      \tmovl\t%edx, %eax\n      35:      \tshll\t$0x5, %eax\n      38:      \txorl\t%edx, %eax\n      3a:      \taddl\t$-0x2, %ecx\n      3d:      \tjne\t0x10 <runtime_bench::kernel::h39e0814d835320ec+0x10>\n      3f:      \tretq\n\nDisassembly of section .text._ZN3std2rt10lang_start17h3962ac146140c54fE:\n"
+            ],
+            "object_text_bytes": 189,
+            "assembly_sha256": "99552e21df8bdf6febf4599190468d9d70373db93c7304dd495e1185d463ece2"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 37.076224,
+              "sampled_peak_rss_bytes": 1957888,
+              "user_cpu_ms": 2.495000000000025,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 18.256445,
+              "sampled_peak_rss_bytes": 1212416,
+              "user_cpu_ms": 2.2689999999999655,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 23.991652,
+              "sampled_peak_rss_bytes": 1912832,
+              "user_cpu_ms": 2.2280000000000078,
+              "kernel_cpu_ms": 0.0
+            }
+          ],
+          "runtime_libraries": "\nFile: /mnt/c/repos/cairn/build/performance-linux-instrumentation-smoke/hash/rust_checked/program\nFormat: elf64-x86-64\nArch: x86_64\nAddressSize: 64bit\nLoadName: <Not found>\nNeededLibraries [\n  ld-linux-x86-64.so.2\n  libc.so.6\n  libgcc_s.so.1\n]\n",
+          "summary": {
+            "median_ms": 23.991652,
+            "min_ms": 18.256445,
+            "max_ms": 37.076224,
+            "regression_review_threshold_ms": 37.076224,
+            "p95_nearest_rank_ms": 37.076224,
+            "mad_ms": 5.735206999999999,
+            "stdev_ms": 9.64609338337611,
+            "iterations_per_second": 41681164.76514415
+          }
+        }
+      },
+      "cairn_over_baseline_median_ratios": {
+        "c_ordinary": 0.9959065344552882,
+        "c_checked": 1.0431320121623924,
+        "cpp_ordinary": 0.9240986998092284,
+        "cpp_checked": 0.7403992558431501,
+        "rust_ordinary": 0.3756628861595689,
+        "rust_checked": 0.29930231565546217
+      }
+    }
+  },
+  "harness_sha256": "d2214c15af959065e9dc86e45e6f04fe7b5afaa18228230c4afe718071c74131",
+  "cpu_model": "13th Gen Intel(R) Core(TM) i9-13900K",
+  "load_average_start": [
+    0.9423828125,
+    0.95849609375,
+    1.0478515625
+  ],
+  "affinity": [
+    2
+  ],
+  "updated_utc": "2026-11-16T16:01:24.842357+00:00"
+}

@@ -1,0 +1,515 @@
+{
+  "schema_version": "0.1",
+  "host": "Linux-5.15.167.4-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+  "processor": "x86_64",
+  "logical_cpus": 32,
+  "compiler": "/mnt/c/repos/cairn/build-linux-release/cairn",
+  "compiler_build": "Release",
+  "language_optimization": "-O2",
+  "llvm_version": "23.1.6",
+  "target": "x86_64-unknown-linux-gnu",
+  "workload": "3 local modules: main, public API and 32 chained integer helpers; edits change an imported private body or public return type",
+  "measurements": {
+    "cold": {
+      "samples_ms": [
+        729.5701739985816,
+        395.3361500007304,
+        387.57025099948805,
+        397.79573699888715,
+        493.90597399906255,
+        461.66922399970645,
+        510.93133299946203
+      ],
+      "median_ms": 461.66922399970645,
+      "p95_nearest_rank_ms": 729.5701739985816
+    },
+    "no_op": {
+      "samples_ms": [
+        194.28508000055444,
+        166.7962980009179,
+        168.19864500030235,
+        162.17162899920368,
+        173.38675200153375,
+        183.4897019998607,
+        244.4709020001028
+      ],
+      "median_ms": 173.38675200153375,
+      "p95_nearest_rank_ms": 244.4709020001028
+    },
+    "private_body_edit": {
+      "samples_ms": [
+        696.6165379999438,
+        456.49921400035964,
+        419.9861970009806,
+        470.8598899997014,
+        446.7634310003632,
+        421.72686199955933,
+        517.6392329994997
+      ],
+      "median_ms": 456.49921400035964,
+      "p95_nearest_rank_ms": 696.6165379999438
+    },
+    "public_signature_edit": {
+      "samples_ms": [
+        473.5680780013354,
+        441.09240400030103,
+        455.8389399990119,
+        462.4249470016366,
+        393.5653180014924,
+        479.8796149989357,
+        499.8301960004028
+      ],
+      "median_ms": 462.4249470016366,
+      "p95_nearest_rank_ms": 499.8301960004028
+    },
+    "link_only": {
+      "samples_ms": [
+        191.3537640011782,
+        189.31413300015265,
+        198.5896349997347,
+        219.90975300104765,
+        192.17690200093784,
+        208.95714700054668,
+        231.97263700058102
+      ],
+      "median_ms": 198.5896349997347,
+      "p95_nearest_rank_ms": 231.97263700058102
+    }
+  },
+  "stage_samples": {
+    "cold": [
+      {
+        "schema_version": "0.1",
+        "cache_hit": false,
+        "milliseconds": {
+          "lex": 9.52712,
+          "link": 236.389,
+          "llvm_ir": 15.7957,
+          "load_modules": 21.5697,
+          "object_generation": 195.274,
+          "parse": 0.036135,
+          "read": 2.52755,
+          "reference_loans": 7.52162,
+          "resolve_and_typecheck": 0.095257,
+          "runtime_compilation": 100.334
+        }
+      },
+      {
+        "schema_version": "0.1",
+        "cache_hit": false,
+        "milliseconds": {
+          "lex": 6.97197,
+          "link": 175.596,
+          "llvm_ir": 15.0415,
+          "load_modules": 14.8869,
+          "object_generation": 27.3371,
+          "parse": 0.020841,
+          "read": 1.77835,
+          "reference_loans": 4.89272,
+          "resolve_and_typecheck": 0.082258,
+          "runtime_compilation": 34.6782
+        }
+      },
+      {
+        "schema_version": "0.1",
+        "cache_hit": false,
+        "milliseconds": {
+          "lex": 7.20186,
+          "link": 174.186,
+          "llvm_ir": 12.7152,
+          "load_modules": 14.7194,
+          "object_generation": 26.6269,
+          "parse": 0.020383,
+          "read": 1.84662,
+          "reference_loans": 5.69678,
+          "resolve_and_typecheck": 0.070901,
+          "runtime_compilation": 30.9231
+        }
+      },
+      {
+        "schema_version": "0.1",
+        "cache_hit": false,
+        "milliseconds": {
+          "lex": 7.76607,
+          "link": 179.268,
+          "llvm_ir": 14.758,
+          "load_modules": 17.8958,
+          "object_generation": 25.4231,
+          "parse": 0.018478,
+          "read": 1.93194,
+          "reference_loans": 5.56936,
+          "resolve_and_typecheck": 0.06989,
+          "runtime_compilation": 31.9163
+        }
+      },
+      {
+        "schema_version": "0.1",
+        "cache_hit": false,
+        "milliseconds": {
+          "lex": 8.2486,
+          "link": 234.044,
+          "llvm_ir": 14.2296,
+          "load_modules": 26.1495,
+          "object_generation": 27.924,
+          "parse": 0.017239,
+          "read": 1.72045,
+          "reference_loans": 7.8211,
+          "resolve_and_typecheck": 0.083433,
+          "runtime_compilation": 36.9959
+        }
+      },
+      {
+        "schema_version": "0.1",
+        "cache_hit": false,
+        "milliseconds": {
+          "lex": 7.07777,
+          "link": 218.889,
+          "llvm_ir": 13.5943,
+          "load_modules": 19.034,
+          "object_generation": 28.364,
+          "parse": 0.023292,
+          "read": 1.62323,
+          "reference_loans": 4.07691,
+          "resolve_and_typecheck": 0.074405,
+          "runtime_compilation": 37.1368
+        }
+      },
+      {
+        "schema_version": "0.1",
+        "cache_hit": false,
+        "milliseconds": {
+          "lex": 6.63729,
+          "link": 237.765,
+          "llvm_ir": 17.7912,
+          "load_modules": 18.3494,
+          "object_generation": 29.9283,
+          "parse": 0.022594,
+          "read": 1.91213,
+          "reference_loans": 8.1473,
+          "resolve_and_typecheck": 0.084001,
+          "runtime_compilation": 42.2393
+        }
+      }
+    ],
+    "no_op": [
+      {
+        "schema_version": "0.1",
+        "cache_hit": true,
+        "milliseconds": {
+          "lex": 9.29084,
+          "load_modules": 18.3958,
+          "parse": 0.031279,
+          "read": 2.32301,
+          "reference_loans": 5.64726,
+          "resolve_and_typecheck": 0.106269
+        }
+      },
+      {
+        "schema_version": "0.1",
+        "cache_hit": true,
+        "milliseconds": {
+          "lex": 7.10672,
+          "load_modules": 15.6697,
+          "parse": 0.020299,
+          "read": 1.74488,
+          "reference_loans": 4.704,
+          "resolve_and_typecheck": 0.070892
+        }
+      },
+      {
+        "schema_version": "0.1",
+        "cache_hit": true,
+        "milliseconds": {
+          "lex": 6.56592,
+          "load_modules": 15.3164,
+          "parse": 0.01891,
+          "read": 1.84992,
+          "reference_loans": 5.2981,
+          "resolve_and_typecheck": 0.080009
+        }
+      },
+      {
+        "schema_version": "0.1",
+        "cache_hit": true,
+        "milliseconds": {
+          "lex": 6.72968,
+          "load_modules": 14.9834,
+          "parse": 0.022952,
+          "read": 1.46636,
+          "reference_loans": 5.07235,
+          "resolve_and_typecheck": 0.077167
+        }
+      },
+      {
+        "schema_version": "0.1",
+        "cache_hit": true,
+        "milliseconds": {
+          "lex": 7.22244,
+          "load_modules": 18.5147,
+          "parse": 0.020985,
+          "read": 1.62564,
+          "reference_loans": 3.84876,
+          "resolve_and_typecheck": 0.076615
+        }
+      },
+      {
+        "schema_version": "0.1",
+        "cache_hit": true,
+        "milliseconds": {
+          "lex": 8.12206,
+          "load_modules": 17.5958,
+          "parse": 0.023617,
+          "read": 2.26858,
+          "reference_loans": 4.70326,
+          "resolve_and_typecheck": 0.080005
+        }
+      },
+      {
+        "schema_version": "0.1",
+        "cache_hit": true,
+        "milliseconds": {
+          "lex": 11.4654,
+          "load_modules": 25.1437,
+          "parse": 0.043897,
+          "read": 3.15163,
+          "reference_loans": 6.50729,
+          "resolve_and_typecheck": 0.213613
+        }
+      }
+    ],
+    "private_body_edit": [
+      {
+        "schema_version": "0.1",
+        "cache_hit": false,
+        "milliseconds": {
+          "lex": 7.96304,
+          "link": 336.127,
+          "llvm_ir": 17.9746,
+          "load_modules": 15.8536,
+          "object_generation": 42.1527,
+          "parse": 0.02503,
+          "read": 1.70092,
+          "reference_loans": 5.52377,
+          "resolve_and_typecheck": 0.166606,
+          "runtime_compilation": 99.8694
+        }
+      },
+      {
+        "schema_version": "0.1",
+        "cache_hit": false,
+        "milliseconds": {
+          "lex": 7.43541,
+          "link": 203.047,
+          "llvm_ir": 14.4442,
+          "load_modules": 14.4537,
+          "object_generation": 27.1389,
+          "parse": 0.022188,
+          "read": 1.82997,
+          "reference_loans": 4.52807,
+          "resolve_and_typecheck": 0.081449,
+          "runtime_compilation": 32.9493
+        }
+      },
+      {
+        "schema_version": "0.1",
+        "cache_hit": false,
+        "milliseconds": {
+          "lex": 7.12707,
+          "link": 174.576,
+          "llvm_ir": 13.4192,
+          "load_modules": 15.1655,
+          "object_generation": 28.5741,
+          "parse": 0.023813,
+          "read": 1.51915,
+          "reference_loans": 4.38539,
+          "resolve_and_typecheck": 0.082591,
+          "runtime_compilation": 36.0586
+        }
+      },
+      {
+        "schema_version": "0.1",
+        "cache_hit": false,
+        "milliseconds": {
+          "lex": 7.64841,
+          "link": 212.655,
+          "llvm_ir": 15.517,
+          "load_modules": 19.6837,
+          "object_generation": 29.1313,
+          "parse": 0.01876,
+          "read": 1.60394,
+          "reference_loans": 5.31036,
+          "resolve_and_typecheck": 0.072891,
+          "runtime_compilation": 34.5022
+        }
+      },
+      {
+        "schema_version": "0.1",
+        "cache_hit": false,
+        "milliseconds": {
+          "lex": 7.0834,
+          "link": 168.631,
+          "llvm_ir": 18.1275,
+          "load_modules": 16.922,
+          "object_generation": 27.1078,
+          "parse": 0.022562,
+          "read": 2.39782,
+          "reference_loans": 5.34349,
+          "resolve_and_typecheck": 0.081888,
+          "runtime_compilation": 35.3031
+        }
+      },
+      {
+        "schema_version": "0.1",
+        "cache_hit": false,
+        "milliseconds": {
+          "lex": 7.45906,
+          "link": 176.152,
+          "llvm_ir": 12.909,
+          "load_modules": 16.2355,
+          "object_generation": 31.591,
+          "parse": 0.024303,
+          "read": 1.80253,
+          "reference_loans": 4.75869,
+          "resolve_and_typecheck": 0.112004,
+          "runtime_compilation": 33.9321
+        }
+      },
+      {
+        "schema_version": "0.1",
+        "cache_hit": false,
+        "milliseconds": {
+          "lex": 7.08635,
+          "link": 213.111,
+          "llvm_ir": 19.0775,
+          "load_modules": 18.0841,
+          "object_generation": 39.4398,
+          "parse": 0.023083,
+          "read": 1.5793,
+          "reference_loans": 4.73507,
+          "resolve_and_typecheck": 0.167469,
+          "runtime_compilation": 46.8455
+        }
+      }
+    ],
+    "public_signature_edit": [
+      {
+        "schema_version": "0.1",
+        "cache_hit": false,
+        "milliseconds": {
+          "lex": 9.19428,
+          "link": 195.056,
+          "llvm_ir": 14.3387,
+          "load_modules": 20.003,
+          "object_generation": 34.7835,
+          "parse": 0.023415,
+          "read": 2.16079,
+          "reference_loans": 5.07267,
+          "resolve_and_typecheck": 0.079396,
+          "runtime_compilation": 36.9221
+        }
+      },
+      {
+        "schema_version": "0.1",
+        "cache_hit": false,
+        "milliseconds": {
+          "lex": 10.3191,
+          "link": 176.182,
+          "llvm_ir": 13.8589,
+          "load_modules": 18.8052,
+          "object_generation": 27.9558,
+          "parse": 0.021776,
+          "read": 1.67631,
+          "reference_loans": 5.17553,
+          "resolve_and_typecheck": 0.075802,
+          "runtime_compilation": 35.9388
+        }
+      },
+      {
+        "schema_version": "0.1",
+        "cache_hit": false,
+        "milliseconds": {
+          "lex": 6.23458,
+          "link": 196.581,
+          "llvm_ir": 17.352,
+          "load_modules": 14.6696,
+          "object_generation": 26.381,
+          "parse": 0.021967,
+          "read": 1.73268,
+          "reference_loans": 4.27453,
+          "resolve_and_typecheck": 0.079447,
+          "runtime_compilation": 35.376
+        }
+      },
+      {
+        "schema_version": "0.1",
+        "cache_hit": false,
+        "milliseconds": {
+          "lex": 6.63499,
+          "link": 215.482,
+          "llvm_ir": 13.9063,
+          "load_modules": 13.2604,
+          "object_generation": 24.9986,
+          "parse": 0.021157,
+          "read": 1.64622,
+          "reference_loans": 5.02084,
+          "resolve_and_typecheck": 0.082693,
+          "runtime_compilation": 33.3747
+        }
+      },
+      {
+        "schema_version": "0.1",
+        "cache_hit": false,
+        "milliseconds": {
+          "lex": 5.5826,
+          "link": 167.189,
+          "llvm_ir": 11.1593,
+          "load_modules": 14.9763,
+          "object_generation": 25.4761,
+          "parse": 0.021883,
+          "read": 1.48542,
+          "reference_loans": 4.31293,
+          "resolve_and_typecheck": 0.089023,
+          "runtime_compilation": 32.8623
+        }
+      },
+      {
+        "schema_version": "0.1",
+        "cache_hit": false,
+        "milliseconds": {
+          "lex": 10.8726,
+          "link": 212.334,
+          "llvm_ir": 14.1789,
+          "load_modules": 14.753,
+          "object_generation": 31.3087,
+          "parse": 0.021911,
+          "read": 1.82309,
+          "reference_loans": 5.81272,
+          "resolve_and_typecheck": 0.085205,
+          "runtime_compilation": 40.4288
+        }
+      },
+      {
+        "schema_version": "0.1",
+        "cache_hit": false,
+        "milliseconds": {
+          "lex": 7.02525,
+          "link": 197.2,
+          "llvm_ir": 17.1055,
+          "load_modules": 14.9932,
+          "object_generation": 38.6707,
+          "parse": 0.024325,
+          "read": 2.03738,
+          "reference_loans": 5.52667,
+          "resolve_and_typecheck": 0.091076,
+          "runtime_compilation": 37.71
+        }
+      }
+    ],
+    "link_only": []
+  },
+  "unsupported": {
+    "generic_addition": "generics unsupported",
+    "selective_dependency_rebuild": "all loaded modules currently share one object"
+  },
+  "notes": "Cold means compiler artifact cache miss, not cold OS filesystem cache. Small sample count; p95 is a rough observed tail. No C/Rust comparison."
+}

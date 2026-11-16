@@ -10,7 +10,8 @@
   "agent_instructions": [
     "Cairn_Code_Agent_Prompt.md",
     "Cairn_C_Interop_Agent_Update.md",
-    "Cairn_Syntax_Addendum.md section 6"
+    "Cairn_Syntax_Addendum.md section 6",
+    "Cairn_Performance_Agent_Update.md"
   ],
   "case_counts": {
     "core": 26,
@@ -42,6 +43,25 @@
       "name": "syntax_adjustment_cases.json",
       "bytes": 12596,
       "sha256": "6c2e3509852d1e69c57dbb177492501766d0a97ad71080b39bb3ee429be8f357"
+    },
+    {
+      "name": "Cairn_Performance_Agent_Update.md",
+      "bytes": 6547,
+      "sha256": "e6d3d0e002b5e0e440ac5829095a2cc6d4b6b6cd6a0b8c75847af2a0f2a848d5"
+    }
+  ],
+  "approved_amendments": [
+    {
+      "name": "Cairn_Language_Spec_v0.md",
+      "original_path": "original/Cairn_Language_Spec_v0.md",
+      "bytes": 57016,
+      "sha256": "6ca48ab6b9eee0a2fc104b62a73e147bde069f14f8615b7664f089c9cba4328c",
+      "authority": "Cairn_Performance_Agent_Update.md",
+      "sections": [
+        "design goals",
+        "1",
+        "21"
+      ]
     }
   ]
 }
