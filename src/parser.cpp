@@ -9,11 +9,14 @@ static bool alpha(char c) {
 static bool digit(char c) {
     return c >= '0' && c <= '9';
 }
-std::vector<Token> lex(Source& s) {
+std::vector<Token> lex(Source& s, std::vector<Trivia>* trivia) {
     std::vector<Token> out;
     size_t i = 0;
     if (s.text.starts_with("\xef\xbb\xbf")) {
         i = 3;
+        if (trivia) {
+            trivia->push_back({Trivia::ByteOrderMark, {0, i}});
+        }
     }
     while (i < s.text.size()) {
         char c = s.text[i];
@@ -24,11 +27,21 @@ std::vector<Token> lex(Source& s) {
         }
         if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
             ++i;
+            while (i < s.text.size() && (s.text[i] == ' ' || s.text[i] == '\t' ||
+                                         s.text[i] == '\r' || s.text[i] == '\n')) {
+                ++i;
+            }
+            if (trivia) {
+                trivia->push_back({Trivia::Whitespace, {start, i}});
+            }
             continue;
         }
         if (s.text.compare(i, 2, "//") == 0) {
             while (i < s.text.size() && s.text[i] != '\n') {
                 ++i;
+            }
+            if (trivia) {
+                trivia->push_back({Trivia::LineComment, {start, i}});
             }
             continue;
         }
@@ -39,6 +52,9 @@ std::vector<Token> lex(Source& s) {
                 s.fail("E0006", "unterminated block comment", {start, s.text.size()});
             }
             i = end + 2;
+            if (trivia) {
+                trivia->push_back({Trivia::BlockComment, {start, i}});
+            }
             continue;
         }
         Token::Kind kind = Token::Symbol;
@@ -109,6 +125,15 @@ std::vector<Token> lex(Source& s) {
 class Parser {
     Source& s;
     const std::vector<Token>& ts;
+    SyntaxLayout* layout;
+    void mark(const Token& token, SyntaxLayout::Role role) {
+        if (layout) {
+            layout->mark(token.span.start, role);
+        }
+    }
+    void mark_previous(SyntaxLayout::Role role) {
+        mark(ts[pos - 1], role);
+    }
     size_t pos = 0;
     std::optional<Token> type_remainder;
     int depth = 0;
@@ -129,6 +154,9 @@ class Parser {
     Token take() {
         auto t = peek();
         if (t.kind != Token::End) {
+            if (layout) {
+                layout->tokens.push_back(t);
+            }
             type_remainder.reset();
             ++pos;
         }
@@ -198,7 +226,7 @@ class Parser {
         }
         return take();
     }
-    Token identifier() {
+    void validate_identifier(const Token& token) {
         static const std::set<std::string> reserved = {
             "fn",      "pub",      "public",  "module",    "import", "let",      "var",
             "const",   "type",     "if",      "else",      "while",  "for",      "return",
@@ -207,9 +235,12 @@ class Parser {
             "try",     "defer",    "drop",    "unsafe",    "extern", "export",   "async",
             "await",   "spawn",    "tasks",   "interface", "impl",   "distinct", "discard",
             "reflect", "inline",   "noinline"};
-        if (peek().kind != Token::Word || reserved.contains(peek().text)) {
-            s.fail("E0003", "expected identifier", peek().span);
+        if (token.kind != Token::Word || reserved.contains(token.text)) {
+            s.fail("E0003", "expected identifier", token.span);
         }
+    }
+    Token identifier() {
+        validate_identifier(peek());
         return take();
     }
     std::string path(size_t* qualifiers = nullptr) {
@@ -225,6 +256,7 @@ class Parser {
     Type type_head() {
         Guard guard(*this);
         if (eat("&")) {
+            mark_previous(SyntaxLayout::Prefix);
             auto form = eat("mut") ? Type::MutableReference : Type::SharedReference;
             return Type::compose(form, type_head());
         }
@@ -244,18 +276,25 @@ class Parser {
             s.fail("E0003", "module-qualified types use '::', not '.'", peek().span);
         }
         if (name == "Result") {
-            need("<");
+            mark(need("<"), SyntaxLayout::AngleOpen);
             auto value = type();
             need(",");
             auto error = type();
             // In a type, consume one closing angle even when the lexer formed >= or >>.
             if (peek().text.size() > 1 && peek().text.starts_with('>')) {
                 auto remainder = peek();
+                if (layout) {
+                    auto closing = remainder;
+                    closing.text = ">";
+                    closing.span.end = closing.span.start + 1;
+                    layout->tokens.push_back(closing);
+                    mark(closing, SyntaxLayout::AngleClose);
+                }
                 remainder.text.erase(0, 1);
                 ++remainder.span.start;
                 type_remainder = std::move(remainder);
             } else {
-                need(">");
+                mark(need(">"), SyntaxLayout::AngleClose);
             }
             return Type::result(std::move(value), std::move(error));
         }
@@ -265,6 +304,7 @@ class Parser {
         Guard guard(*this);
         auto result = type_head();
         if (eat("?")) {
+            mark_previous(SyntaxLayout::Suffix);
             result = Type::compose(Type::Optional, std::move(result));
         }
         if (at("?") || at("??")) {
@@ -326,6 +366,7 @@ class Parser {
         }
     }
     void initializer(Expr& e) {
+        mark_previous(SyntaxLayout::List);
         e.kind = Expr::Initializer;
         if (!at("}")) {
             do {
@@ -349,7 +390,7 @@ class Parser {
             left = std::make_unique<Expr>();
             left->kind = Expr::Match;
             left->args.push_back(expr(1, false));
-            need("{");
+            mark(need("{"), SyntaxLayout::Match);
             while (!at("}") && peek().kind != Token::End) {
                 auto arm = std::make_unique<MatchArm>();
                 arm->span.start = peek().span.start;
@@ -358,16 +399,17 @@ class Parser {
                 } else if (at("ok") || at("err")) {
                     arm->positional = true;
                     arm->variant = '.' + take().text;
-                    need("(");
+                    mark(need("("), SyntaxLayout::Tight);
                     if (!at(")")) {
                         arm->fields.push_back("payload");
                         arm->bindings.push_back(identifier().text);
                     }
                     need(")");
                 } else {
-                    need(".");
+                    mark(need("."), SyntaxLayout::Prefix);
                     arm->variant = '.' + identifier().text;
                     if (eat("{")) {
+                        mark_previous(SyntaxLayout::List);
                         if (!at("}")) {
                             do {
                                 auto name = identifier().text;
@@ -395,6 +437,7 @@ class Parser {
             left->kind = Expr::Try;
             left->args.push_back(expr(12, named_initializer));
         } else if (t.text == ".") {
+            mark(t, SyntaxLayout::Prefix);
             left = std::make_unique<Expr>();
             left->kind = Expr::Variant;
             left->text = '.' + identifier().text;
@@ -415,6 +458,9 @@ class Parser {
             initializer(*value);
             left->args.push_back(std::move(value));
         } else if (t.text == "&" || t.text == "*" || t.text == "move") {
+            if (t.text != "move") {
+                mark(t, SyntaxLayout::Prefix);
+            }
             left = std::make_unique<Expr>();
             left->kind = t.text == "&"   ? Expr::Borrow
                          : t.text == "*" ? Expr::Dereference
@@ -422,6 +468,7 @@ class Parser {
             left->text = t.text == "&" && eat("mut") ? "&mut" : t.text;
             left->args.push_back(expr(12, named_initializer));
         } else if (t.text == "-" || t.text == "+" || t.text == "!" || t.text == "~") {
+            mark(t, SyntaxLayout::Prefix);
             left = std::make_unique<Expr>();
             left->kind = Expr::Unary;
             left->text = t.text;
@@ -447,9 +494,7 @@ class Parser {
             } else if (t.text == "try" || t.text == "await" || t.text == "spawn") {
                 s.fail("E0901", "expression feature '" + t.text + "' is not implemented", t.span);
             } else if (t.kind == Token::Word) {
-                // Apply the identifier rules even though the token has been consumed.
-                --pos;
-                identifier();
+                validate_identifier(t);
                 left->kind = Expr::Name;
                 while (eat("::")) {
                     left->text += '.' + identifier().text;
@@ -480,7 +525,7 @@ class Parser {
                 if (left->kind != Expr::Name && left->kind != Expr::Member) {
                     s.fail("E0901", "indirect function calls are not implemented", left->span);
                 }
-                take();
+                mark(take(), SyntaxLayout::List);
                 left->kind = left->kind == Expr::Member ? Expr::MethodCall : Expr::Call;
                 if (!at(")")) {
                     do {
@@ -549,7 +594,9 @@ class Parser {
         Guard guard(*this);
         auto b = std::make_unique<Stmt>();
         b->kind = Stmt::Block;
-        b->span.start = need("{").span.start;
+        auto opening = need("{");
+        b->span.start = opening.span.start;
+        mark(opening, SyntaxLayout::Block);
         while (!at("}") && peek().kind != Token::End) {
             auto origin = pos;
             try {
@@ -623,7 +670,7 @@ class Parser {
                 need("=");
                 st->condition = expr(1, false);
             } else {
-                need("(");
+                mark(need("("), SyntaxLayout::Control);
                 st->condition = expr();
                 need(")");
             }
@@ -633,13 +680,13 @@ class Parser {
             }
         } else if (eat("while")) {
             st->kind = Stmt::While;
-            need("(");
+            mark(need("("), SyntaxLayout::Control);
             st->condition = expr();
             need(")");
             st->body = block();
         } else if (eat("for")) {
             st->kind = Stmt::For;
-            need("(");
+            mark(need("("), SyntaxLayout::Control);
             if (!at(";")) {
                 st->init = simple(false);
             }
@@ -684,7 +731,8 @@ class Parser {
     }
 
   public:
-    Parser(Source& s, const std::vector<Token>& ts) : s(s), ts(ts) {}
+    Parser(Source& s, const std::vector<Token>& ts, SyntaxLayout* layout)
+        : s(s), ts(ts), layout(layout) {}
     Module module() {
         Module m;
         need("module");
@@ -742,11 +790,12 @@ class Parser {
                     enumeration.name = identifier().text;
                     enumeration.module_name = m.name;
                     enumeration.public_symbol = f.public_symbol;
-                    need("{");
+                    mark(need("{"), SyntaxLayout::Enum);
                     while (!at("}") && peek().kind != Token::End) {
                         auto name = identifier();
                         Variant variant{name.text, name.span, {}};
                         if (eat("{")) {
+                            mark_previous(SyntaxLayout::List);
                             if (!at("}")) {
                                 do {
                                     bool visible = visibility();
@@ -781,7 +830,7 @@ class Parser {
                     if (at("<")) {
                         s.fail("E0901", "generic structs are not implemented", peek().span);
                     }
-                    need("{");
+                    mark(need("{"), SyntaxLayout::Members);
                     while (!at("}") && peek().kind != Token::End) {
                         bool visible = visibility();
                         auto name = identifier();
@@ -837,7 +886,7 @@ class Parser {
                 if (at("<")) {
                     s.fail("E0901", "generic functions are not implemented", peek().span);
                 }
-                need("(");
+                mark(need("("), SyntaxLayout::List);
                 if (!at(")")) {
                     do {
                         bool mut = eat("var");
@@ -876,7 +925,7 @@ class Parser {
         return m;
     }
 };
-Module parse(Source& source, const std::vector<Token>& tokens) {
-    return Parser(source, tokens).module();
+Module parse(Source& source, const std::vector<Token>& tokens, SyntaxLayout* layout) {
+    return Parser(source, tokens, layout).module();
 }
 } // namespace coval

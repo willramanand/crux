@@ -1,0 +1,9 @@
+module demo;
+import std::collection::Array as Values;
+import graphics::Array as GraphicsArray;
+pub struct Item {
+    pub number: i32;
+}
+pub fn inspect(value: &mut Values, other: &GraphicsArray): &Values from value {
+    return &*value;
+}

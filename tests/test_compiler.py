@@ -1694,7 +1694,8 @@ class CompilerTests(unittest.TestCase):
             self.assertEqual(result['diagnostics'][0]['code'],'E0111',expression)
         caps=json.loads(self.invoke('capabilities','--format','json').stdout)
         self.assertIn('module_qualification',caps['features'])
-        self.assertIn('formatter',caps['unsupported'])
+        self.assertIn('compiler_format_command',caps['unsupported'])
+        self.assertEqual(caps['formatter']['command'],'coval fmt')
         self.assertIn('queries',caps['unsupported'])
 
     def test_v18_module_syntax_migration_diagnostics(self):

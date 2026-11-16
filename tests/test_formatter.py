@@ -1,0 +1,250 @@
+"""Shared frontend formatter acceptance; no compiler or dependency build is invoked."""
+import json
+import os
+from pathlib import Path
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+TOOL=Path(sys.argv[1]).resolve()
+WORK=Path(sys.argv[2]).resolve()
+ROOT=Path(__file__).resolve().parents[1]
+WORK.mkdir(parents=True,exist_ok=True)
+sys.argv[1:]=sys.argv[3:]
+
+class FormatterTests(unittest.TestCase):
+    def setUp(self):
+        self.root=Path(tempfile.mkdtemp(prefix='format $ & with spaces-',dir=WORK))
+        (self.root/'coval-fmt.toml').write_bytes(b'')
+
+    def invoke(self,*arguments,data=None,expected=0,tool=TOOL,env=None):
+        run=subprocess.run([str(tool),'fmt',*map(str,arguments)],input=data,cwd=self.root,
+                           capture_output=True,timeout=20,env=env)
+        self.assertEqual(run.returncode,expected,run.stdout.decode(errors='replace')+run.stderr.decode(errors='replace'))
+        return run
+
+    def format(self,source,config=None,logical=None,tool=TOOL,env=None):
+        if isinstance(source,str): source=source.encode()
+        arguments=['--stdin','--stdin-filepath',logical or self.root/'main.coval']
+        if config is not None:
+            path=self.root/'explicit.toml'; path.write_text(config,encoding='utf-8')
+            arguments+=['--config',path]
+        return self.invoke(*arguments,data=source,tool=tool,env=env).stdout
+
+    def stable(self,source,config=None):
+        formatted=self.format(source,config)
+        self.assertEqual(self.format(formatted,config),formatted)
+        return formatted
+
+    def test_capabilities_identify_the_actual_formatter(self):
+        result=subprocess.run([str(TOOL),'capabilities'],capture_output=True,cwd=self.root,timeout=10)
+        self.assertEqual(result.returncode,0,result.stderr)
+        report=json.loads(result.stdout)
+        self.assertIn('fmt',report['commands'])
+        self.assertNotIn('formatter',report['unsupported'])
+        self.assertEqual(report['formatter']['engine'],'shared_frontend')
+        self.assertFalse(report['formatter']['semantic_checking'])
+
+    def test_v26_declaration_and_match_statement_boundaries(self):
+        source='module test;enum Event{None}fn f(){match event{.None=>{match other{_=>{}}*nested+=1;}}*pointer+=1;let n=match event{_=>1,}+2;}'
+        formatted=self.stable(source)
+        self.assertIn(b'}\nfn f()',formatted)
+        self.assertIn(b'            }\n            *nested += 1;',formatted)
+        self.assertIn(b'    }\n    *pointer += 1;',formatted)
+        self.assertIn(b'    } + 2;',formatted)
+
+    def test_golden_fixtures(self):
+        for path in sorted((ROOT/'tests/formatter').glob('*.input.coval')):
+            with self.subTest(path=path.name):
+                expected=path.with_name(path.name.replace('.input.','.expected.')).read_bytes().replace(b'\r\n',b'\n')
+                self.assertEqual(self.stable(path.read_bytes()),expected)
+
+    def test_comments_unicode_bom_and_literals(self):
+        source=b'\xef\xbb\xbf// caf\xc3\xa9 \xf0\x9f\xaa\xa8  \r\nmodule test;/* exact\r\n   body\t*/\nfn f(x:i32):i32{let y=0x2a_i32; // keep  \r\nreturn y+x;/*tail*/}\n'
+        formatted=self.stable(source)
+        self.assertTrue(formatted.startswith(b'\xef\xbb\xbf// caf\xc3\xa9 \xf0\x9f\xaa\xa8  \r\n'))
+        for content in (b'/* exact\r\n   body\t*/',b'// keep  \r',b'/*tail*/',b'0x2a_i32'):
+            self.assertEqual(formatted.count(content),1)
+        self.assertIn(b'let y = 0x2a_i32; // keep',formatted)
+
+    def test_block_comments_keep_token_attachment(self):
+        source='module test; fn f(/* before */ x:i32 /* type */,y:i32):i32{ return x/* plus */+/* rhs */y; /* end */ }'
+        formatted=self.stable(source)
+        self.assertLess(formatted.index(b'/* before */'),formatted.index(b'x:'))
+        self.assertLess(formatted.index(b'/* type */'),formatted.index(b', y:'))
+        self.assertIn(b'x /* plus */ + /* rhs */ y',formatted)
+        self.assertLess(formatted.index(b'/* end */'),formatted.rindex(b'}'))
+
+    def test_configuration_indentation_tabs_and_braces(self):
+        source='module test;fn f(){if(true){return;}else{return;}}'
+        spaces=self.stable(source,'indent_width=2\nbrace_style="next_line"\n')
+        self.assertIn(b'fn f()\n{\n  if (true)\n  {\n    return;',spaces)
+        tabs=self.stable(source,'indent_width=4\nuse_tabs=true\n')
+        self.assertIn(b'\n\tif (true) {\n\t\treturn;',tabs)
+
+    def test_wrapping_width_preserve_always_and_commas(self):
+        source='module test;fn example(first:i32,second:i32,third:i32):i32{return call(first,second,third);}'
+        narrow=self.stable(source,'line_width=40\ntrailing_commas="multiline"\n')
+        self.assertIn(b'fn example(\n    first: i32,\n    second: i32,\n    third: i32,\n)',narrow)
+        wide=self.stable(source,'line_width=240\n')
+        self.assertIn(b'fn example(first: i32, second: i32, third: i32)',wide)
+        always=self.stable('module test;fn f(x:i32){call(x);}', 'wrap="always"\ntrailing_commas="multiline"\n')
+        self.assertIn(b'call(\n        x,\n    );',always)
+        preserve=self.stable('module test;fn f(x:i32,\ny:i32){}', 'wrap="preserve"\n')
+        self.assertIn(b'fn f(\n    x: i32,\n    y: i32\n)',preserve)
+        single=self.stable('module test;fn f(x:i32,y:i32){}', 'wrap="preserve"\nline_width=40\n')
+        self.assertIn(b'fn f(x: i32, y: i32)',single)
+
+    def test_wrapped_initializers_enums_and_trailing_comments(self):
+        source='module test;enum Event{One{pub n:i32,pub m:i32},None}fn f(){let value=Value{n:1,m:2 /* keep */};discard match event{ok(x)=>x,err(e)=>0,};}'
+        result=self.stable(source,'wrap="always"\ntrailing_commas="multiline"\n')
+        self.assertIn(b'm: 2, /* keep */',result)
+        self.assertIn(b'None,\n}',result)
+        self.assertIn(b'ok(x) => x,',result)
+
+    def test_configuration_matrix_on_representative_syntax(self):
+        for wrapping in ('width','always','preserve'):
+            for commas in ('preserve','multiline'):
+                for braces in ('attached','next_line'):
+                    config=f'wrap="{wrapping}"\ntrailing_commas="{commas}"\nbrace_style="{braces}"\nline_width=40\n'
+                    for name in ('scalars','imports','results'):
+                        with self.subTest(wrap=wrapping,commas=commas,braces=braces,fixture=name):
+                            self.stable((ROOT/'tests/formatter'/f'{name}.input.coval').read_bytes(),config)
+
+    def test_configuration_discovery_and_stdin_file_parity(self):
+        (self.root/'coval-fmt.toml').write_text('indent_width=2\n')
+        nested=self.root/'nested'; nested.mkdir()
+        path=nested/'main.coval'; path.write_bytes(b'module test;fn f(){return;}')
+        before=path.read_bytes()
+        expected=self.format(before,logical=path)
+        report=json.loads(self.invoke(path,'--format','json').stdout)
+        self.assertEqual(path.read_bytes(),expected)
+        self.assertTrue(report['files'][0]['written'])
+        self.assertEqual(Path(report['files'][0]['config']),self.root/'coval-fmt.toml')
+        self.assertIn(b'\n  return;',expected)
+        (nested/'coval-fmt.toml').write_text('indent_width=3\n')
+        expected=self.format(before,logical=path)
+        self.assertIn(b'\n   return;',expected)
+        explicit=self.root/'override.toml'; explicit.write_text('indent_width=5\n')
+        result=self.invoke('--stdin','--stdin-filepath',path,'--config',explicit,data=before)
+        self.assertIn(b'\n     return;',result.stdout)
+
+    def test_ci_check_and_unchanged_files(self):
+        path=self.root/'main.coval'; path.write_bytes(b'module test;fn f(){}')
+        initial=(path.read_bytes(),path.stat().st_mtime_ns)
+        report=json.loads(self.invoke(path,'--check','--format','json',expected=1).stdout)
+        self.assertEqual(report['status'],'needs_formatting')
+        self.assertFalse(report['files'][0]['written'])
+        self.assertEqual((path.read_bytes(),path.stat().st_mtime_ns),initial)
+        self.invoke(path)
+        changed=(path.read_bytes(),path.stat().st_mtime_ns)
+        self.invoke(path,'--check')
+        self.invoke(path)
+        self.assertEqual((path.read_bytes(),path.stat().st_mtime_ns),changed)
+        self.assertFalse(list(self.root.glob('.coval-fmt-*')))
+
+    def test_stdin_json_and_check_have_no_disk_writes(self):
+        source=b'module test;fn f(){}'
+        before=set(self.root.iterdir())
+        report=json.loads(self.invoke('--stdin','--stdin-filepath',self.root/'unsaved.coval','--format','json',data=source).stdout)
+        self.assertEqual(report['formatted_source'].encode(),self.format(source))
+        self.assertFalse(report['files'][0]['written'])
+        self.assertEqual(set(self.root.iterdir()),before)
+        result=self.invoke('--stdin','--stdin-filepath',self.root/'unsaved.coval','--check',data=source,expected=1)
+        self.assertEqual(result.stdout,b'')
+        self.assertFalse((self.root/'unsaved.coval').exists())
+
+    def test_invalid_or_unsupported_input_never_edits(self):
+        cases=[b'',b'// comment only',b'module test;fn f(',b'module test;fn f(){let x=;}',
+               b'module test;/* unterminated',b'module test;fn f(){let x="text";}',
+               b'module test;@json::object struct A{}',b'module test;fn f(){let x=fn(){};}',
+               b'module test;fn f(x:Array<u8>){}',b'module test;\xff',b'module test;\x00']
+        for source in cases:
+            with self.subTest(source=source):
+                path=self.root/'bad.coval'; path.write_bytes(source)
+                report=json.loads(self.invoke(path,'--format','json',expected=2).stdout)
+                self.assertEqual(path.read_bytes(),source)
+                self.assertEqual(report['diagnostics'][0]['code'],'FMT0003')
+                self.assertEqual(report['files'],[])
+                self.assertFalse(self.invoke('--stdin','--stdin-filepath',path,data=source,expected=2).stdout)
+
+    def test_batch_validation_precedes_all_writes(self):
+        good=self.root/'good.coval'; good.write_bytes(b'module test;fn f(){}')
+        bad=self.root/'bad.coval'; bad.write_bytes(b'module test;fn f(')
+        original=good.read_bytes()
+        report=json.loads(self.invoke(good,bad,'--format','json',expected=2).stdout)
+        self.assertEqual(good.read_bytes(),original)
+        self.assertFalse(report['files'][0]['written'])
+        self.invoke(good,good,'--format','json',expected=2)
+        self.assertEqual(good.read_bytes(),original)
+        nested=self.root/'nested';nested.mkdir()
+        (nested/'coval-fmt.toml').write_text('unknown=true')
+        second=nested/'second.coval';second.write_bytes(original)
+        report=json.loads(self.invoke(good,second,'--format','json',expected=2).stdout)
+        self.assertEqual(good.read_bytes(),original)
+        self.assertFalse(report['files'][0]['written'])
+
+    def test_invalid_configuration_and_arguments(self):
+        source=self.root/'main.coval'; source.write_bytes(b'module test;fn f(){}')
+        cases=['indent_width=0','indent_width=17','indent_width=2.0','use_tabs=1','line_width=39',
+               'line_width=241','brace_style="guess"','wrap="binary"','trailing_commas="never"',
+               'unknown=true','[format]\nindent_width=4','indent_width=']
+        original=source.read_bytes()
+        config=self.root/'options.toml'
+        for text in cases:
+            with self.subTest(config=text):
+                config.write_text(text)
+                report=json.loads(self.invoke(source,'--config',config,'--format','json',expected=2).stdout)
+                self.assertEqual(report['diagnostics'][0]['code'],'FMT0001')
+                self.assertEqual(source.read_bytes(),original)
+        for arguments in ([],['--stdin'],['--stdin-filepath',source],[source,'--stdin','--stdin-filepath',source],
+                          [source,'--config'],[source,'--config',self.root/'missing.toml'],['--unknown']):
+            self.invoke(*arguments,expected=2)
+
+    def test_no_compiler_type_check_dependency_acquisition_or_build(self):
+        copied=self.root/TOOL.name; shutil.copyfile(TOOL,copied); copied.chmod(copied.stat().st_mode|0o111)
+        source='module test;import unavailable::Thing;fn inspect(value:&Unknown){let invalid:bool=123;missing(value);}'
+        env=dict(os.environ); env['PATH']=''; env.pop('INCLUDE',None); env.pop('LIB',None)
+        before=set(self.root.iterdir())
+        result=self.format(source,tool=copied,env=env)
+        self.assertIn(b'import unavailable::Thing;',result)
+        self.assertIn(b'let invalid: bool = 123;',result)
+        self.assertEqual(set(self.root.iterdir()),before)
+        self.assertFalse((self.root/'.coval').exists())
+
+    def test_examples_and_adversarial_whitespace(self):
+        for path in sorted((ROOT/'examples').rglob('*.coval')):
+            if path.is_file():
+                with self.subTest(path=path.relative_to(ROOT)):
+                    self.stable(path.read_bytes())
+        rng=random.Random(42)
+        tokens=['module','test',';','fn','f','(','x',':','i32',')',':','i32','{','return','x','+','1',';','}']
+        for unused in range(24):
+            source=''.join(token+rng.choice([' ','\n','\t',' /* keep */ ']) for token in tokens)
+            self.stable(source)
+
+    def test_nesting_refusal_is_structured(self):
+        source=b'module test;fn f():i32{return '+b'('*400+b'1'+b')'*400+b';}'
+        report=json.loads(self.invoke('--stdin','--stdin-filepath',self.root/'main.coval','--format','json',data=source,expected=2).stdout)
+        self.assertTrue(any(item['code']=='E0002' for item in report['diagnostics']))
+
+    def test_expanded_output_is_bounded_before_editing(self):
+        source=b'module test;fn f(){'+b'{'*100+b'discard 1;'*12000+b'}'*100+b'}'
+        path=self.root/'large.coval';path.write_bytes(source)
+        report=json.loads(self.invoke(path,'--format','json',expected=2).stdout)
+        self.assertEqual(report['diagnostics'][0]['code'],'FMT0001')
+        self.assertIn('4 MiB',report['diagnostics'][0]['message'])
+        self.assertEqual(path.read_bytes(),source)
+
+    def test_import_order_and_numeric_spelling_are_preserved(self):
+        source='module test;import z::Value;import a::Value as Other;fn f(){let x=1_000u32;let y=1.00e+02f64;discard x;discard y;}'
+        formatted=self.stable(source)
+        self.assertLess(formatted.index(b'import z::Value;'),formatted.index(b'import a::Value as Other;'))
+        self.assertIn(b'1_000u32',formatted)
+        self.assertIn(b'1.00e+02f64',formatted)
+
+if __name__=='__main__':
+    unittest.main(verbosity=2,failfast=True)

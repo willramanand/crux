@@ -67,7 +67,50 @@ struct Token {
     Span span;
     enum Kind { Word, Number, FloatNumber, Symbol, End } kind;
 };
-std::vector<Token> lex(Source& source);
+struct Trivia {
+    enum Kind { Whitespace, LineComment, BlockComment, ByteOrderMark } kind;
+    Span span;
+};
+std::vector<Token> lex(Source& source, std::vector<Trivia>* trivia = nullptr);
+struct SyntaxLayout {
+    enum Role {
+        None,
+        Prefix,
+        Suffix,
+        AngleOpen,
+        AngleClose,
+        Block,
+        Members,
+        Enum,
+        Match,
+        List,
+        Control,
+        Tight
+    };
+    // Logical tokens include parser splits such as nested generic closers and '> ='.
+    std::vector<Token> tokens;
+    std::vector<std::pair<size_t, Role>> roles;
+    void mark(size_t byte, Role role) {
+        if (roles.empty() || roles.back().first < byte) {
+            roles.push_back({byte, role});
+            return;
+        }
+        auto at = std::lower_bound(
+            roles.begin(), roles.end(), byte,
+            [](const auto& entry, size_t position) { return entry.first < position; });
+        if (at != roles.end() && at->first == byte) {
+            at->second = role;
+        } else {
+            roles.insert(at, {byte, role});
+        }
+    }
+    Role role_at(size_t byte) const {
+        auto at = std::lower_bound(
+            roles.begin(), roles.end(), byte,
+            [](const auto& entry, size_t position) { return entry.first < position; });
+        return at != roles.end() && at->first == byte ? at->second : None;
+    }
+};
 struct TypeTraits {
     bool copyable = true, cleanup = false;
     bool destructor = false;
@@ -398,7 +441,7 @@ struct Program {
     std::vector<std::unique_ptr<Enumeration>> result_shapes;
     std::string input_identity;
 };
-Module parse(Source& source, const std::vector<Token>& tokens);
+Module parse(Source& source, const std::vector<Token>& tokens, SyntaxLayout* layout = nullptr);
 Program load_program(Source& entry, Module module, const std::filesystem::path& root,
                      const SourcePlan* source_plan = nullptr);
 void check(Program& program, bool executable);

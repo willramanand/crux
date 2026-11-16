@@ -1,4 +1,5 @@
 #include "config.hpp"
+#include "formatter.hpp"
 #include "project.hpp"
 
 #include <chrono>
@@ -136,6 +137,8 @@ void help() {
            "  coval build|run [--release] [-o PATH]\n"
            "  coval test [--release]  (standalone tests/*.coval programs; zero means success)\n"
            "  coval migrate [DIRECTORY]  (explicit legacy format migration)\n"
+           "  coval fmt FILE... [--check] [--config PATH]\n"
+           "  coval fmt --stdin --stdin-filepath PATH\n"
            "  coval capabilities [--format json]\n"
            "  covalc check|build FILE.coval  (direct standalone compiler)\n"
            "Project machine reports embed compiler JSON as compiler_report_json; no human prose is "
@@ -143,6 +146,9 @@ void help() {
 }
 } // namespace
 int run_project(int argc, char** argv) {
+    if (argc > 1 && std::string_view(argv[1]) == "fmt") {
+        return coval::run_formatter(argc - 1, argv + 1);
+    }
     Report report;
     report.command = argc > 1 ? argv[1] : "help";
     for (int i = 2; i + 1 < argc; ++i) {
@@ -204,13 +210,15 @@ int run_project(int argc, char** argv) {
                 << "{\"schema_version\":\"1.0\",\"component\":\"coval\",\"tool_version\":"
                    "\"" COVAL_COMPILER_VERSION
                    "\",\"compiler\":\"covalc\",\"commands\":[\"new\",\"add\",\"fetch\",\"check\","
-                   "\"build\",\"run\",\"test\",\"plan\",\"migrate\",\"capabilities\"],"
+                   "\"build\",\"run\",\"test\",\"plan\",\"migrate\",\"fmt\",\"capabilities\"],"
                    "\"sources\":{\"path\":\"supported\",\"git\":\"unsupported\",\"registry\":"
                    "\"unsupported\"},"
                    "\"unsupported\":[\"native_recipes\",\"C_ABI_execution\",\"binding_"
                    "generation\",\"upstream_adapters\",\"system_providers\",\"prebuilt_"
-                   "artifacts\",\"publishing\",\"formatter\",\"semantic_queries\","
+                   "artifacts\",\"publishing\",\"semantic_queries\","
                    "\"standalone_library_artifacts\"],"
+                   "\"formatter\":{\"engine\":\"shared_frontend\",\"syntax\":\"implemented_parser_"
+                   "subset\",\"semantic_checking\":false},"
                    "\"scheduler\":\"serial\",\"cross_compilation\":\"unsupported\"}\n";
             return 0;
         }

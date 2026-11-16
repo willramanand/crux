@@ -23,6 +23,47 @@ Type parameter(const std::string& spelling) {
 }
 
 void run() {
+    coval::Source preserved{
+        "syntax-layout.coval",
+        "\xef\xbb\xbfmodule syntax; // café\r\n/* keep\n * text */\nfn "
+        "f(x:Result<i32,Result<i32,i32>>){var y:Result<i32,i32>=ok(x);discard y;}\n",
+        {}};
+    std::vector<coval::Trivia> trivia;
+    auto original_tokens = coval::lex(preserved, &trivia);
+    std::vector<coval::Span> pieces;
+    for (const auto& token : original_tokens) {
+        if (token.kind != coval::Token::End) {
+            pieces.push_back(token.span);
+        }
+    }
+    for (const auto& part : trivia) {
+        pieces.push_back(part.span);
+    }
+    std::sort(pieces.begin(), pieces.end(),
+              [](auto left, auto right) { return left.start < right.start; });
+    size_t position = 0;
+    for (auto part : pieces) {
+        require(part.start == position && part.end > part.start,
+                "tokens and trivia must partition every original byte exactly once");
+        position = part.end;
+    }
+    require(position == preserved.text.size(),
+            "lossless token stream must include trailing trivia");
+    coval::SyntaxLayout layout;
+    coval::parse(preserved, original_tokens, &layout);
+    require(preserved.diagnostics.empty(), "layout collection must preserve parser acceptance");
+    size_t previous = 0;
+    for (const auto& token : layout.tokens) {
+        require(token.span.start >= previous && token.span.end > token.span.start,
+                "logical syntax tokens must occur once in source order");
+        require(preserved.text.substr(token.span.start, token.span.end - token.span.start) ==
+                    token.text,
+                "logical tokens must retain exact source spans");
+        previous = token.span.end;
+    }
+    require(std::count_if(layout.tokens.begin(), layout.tokens.end(),
+                          [](const auto& token) { return token.text == ">"; }) == 3,
+            "generic closers must expose parser token splits");
     struct PaddedConstant {
         char prefix = 0;
         coval::WideConstant constant;

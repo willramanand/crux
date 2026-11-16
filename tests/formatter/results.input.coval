@@ -1,0 +1,1 @@
+module demo;fn inspect(x:Result<i32,Result<i32,i32>>):i32{var y:Result<i32,i32>=ok(0x2a_i32);discard y;return match x{ok(n)=>n,err(problem)=>{discard problem;return 0;},};}

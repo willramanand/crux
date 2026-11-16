@@ -1,0 +1,437 @@
+#include "formatter.hpp"
+
+namespace coval {
+namespace {
+using Role = SyntaxLayout::Role;
+struct Item {
+    std::string text;
+    Span span;
+    Role role = SyntaxLayout::None;
+    Token::Kind kind = Token::Symbol;
+    bool comment = false, line_comment = false, statement_end = false;
+};
+struct Syntax {
+    SyntaxLayout layout;
+    std::vector<Trivia> trivia;
+    std::vector<size_t> statement_ends;
+};
+void statement_ends(const Stmt& statement, std::vector<size_t>& ends);
+void expression_ends(const Expr& expression, std::vector<size_t>& ends) {
+    for (const auto& argument : expression.args) {
+        expression_ends(*argument, ends);
+    }
+    for (const auto& arm : expression.arms) {
+        if (arm->expr) {
+            expression_ends(*arm->expr, ends);
+        }
+        if (arm->body) {
+            statement_ends(*arm->body, ends);
+        }
+    }
+}
+void statement_ends(const Stmt& statement, std::vector<size_t>& ends) {
+    if (statement.kind == Stmt::Match) {
+        ends.push_back(statement.expr->span.end);
+    }
+    for (const auto& child : statement.statements) {
+        statement_ends(*child, ends);
+    }
+    for (const auto* child : {statement.body.get(), statement.otherwise.get(), statement.init.get(),
+                              statement.increment.get()}) {
+        if (child) {
+            statement_ends(*child, ends);
+        }
+    }
+    for (const auto* expression :
+         {statement.expr.get(), statement.place.get(), statement.condition.get()}) {
+        if (expression) {
+            expression_ends(*expression, ends);
+        }
+    }
+}
+Syntax syntax(Source& source) {
+    source.validate();
+    Syntax result;
+    auto tokens = lex(source, &result.trivia);
+    result.layout.tokens.reserve(tokens.size());
+    auto module = parse(source, tokens, &result.layout);
+    if (!source.diagnostics.empty()) {
+        throw Stop{};
+    }
+    for (const auto& function : module.functions) {
+        statement_ends(*function.body, result.statement_ends);
+    }
+    for (const auto& constant : module.constants) {
+        expression_ends(*constant.expr, result.statement_ends);
+    }
+    std::sort(result.statement_ends.begin(), result.statement_ends.end());
+    return result;
+}
+size_t columns(const std::string& text) {
+    return static_cast<size_t>(std::count_if(text.begin(), text.end(), [](char c) {
+        return (static_cast<unsigned char>(c) & 0xc0) != 0x80 && c != '\r';
+    }));
+}
+class Writer {
+    const FormatOptions& options;
+    std::string output;
+    size_t column = 0, pending_lines = 0;
+    bool pending_space = false;
+    void budget(size_t extra) const {
+        if (extra > size_t{4} * 1024 * 1024 - output.size()) {
+            throw FormatError(
+                "FMT0001",
+                "formatted source would exceed the 4 MiB source limit; source unchanged");
+        }
+    }
+    void flush_lines() {
+        if (pending_lines && !output.empty()) {
+            size_t existing = 0;
+            for (auto it = output.rbegin(); it != output.rend() && *it == '\n'; ++it) {
+                ++existing;
+            }
+            if (existing < pending_lines) {
+                budget(pending_lines - existing);
+                output.append(pending_lines - existing, '\n');
+            }
+            column = 0;
+        }
+        pending_lines = 0;
+    }
+
+  public:
+    size_t depth = 0;
+    explicit Writer(const FormatOptions& options) : options(options) {}
+    void space() {
+        pending_space = true;
+    }
+    void tight() {
+        pending_space = false;
+    }
+    void line(size_t count = 1) {
+        pending_lines = std::max(pending_lines, count);
+        pending_space = false;
+    }
+    void attach_comment() {
+        if (pending_lines == 1 && !output.empty() && output.back() != '\n') {
+            pending_lines = 0;
+        }
+        space();
+    }
+    bool fits(size_t length) const {
+        const size_t start = pending_lines || column == 0 ? depth * options.indent_width
+                                                          : column + (pending_space ? 1 : 0);
+        return start + length <= options.line_width;
+    }
+    bool starts_line() const {
+        return pending_lines || column == 0;
+    }
+    void write(const std::string& text) {
+        flush_lines();
+        if (column == 0) {
+            budget(options.use_tabs ? depth : depth * options.indent_width);
+            output.append(options.use_tabs ? depth : depth * options.indent_width,
+                          options.use_tabs ? '\t' : ' ');
+            column = depth * options.indent_width;
+        } else if (pending_space && !output.empty() && output.back() != ' ' &&
+                   output.back() != '\t') {
+            budget(1);
+            output += ' ';
+            ++column;
+        }
+        pending_space = false;
+        budget(text.size());
+        output += text;
+        const auto newline = text.find_last_of('\n');
+        column = newline == std::string::npos ? column + columns(text)
+                                              : columns(text.substr(newline + 1));
+    }
+    std::string finish() {
+        line();
+        flush_lines();
+        return std::move(output);
+    }
+};
+bool space_between(const Item* previous, const Item& current) {
+    if (!previous) {
+        return false;
+    }
+    const auto& left = previous->text;
+    const auto& right = current.text;
+    if (right == "," || right == ";" || right == ":" || right == "::" ||
+        current.role == SyntaxLayout::Suffix || current.role == SyntaxLayout::AngleClose) {
+        return false;
+    }
+    if (right == "." && current.role != SyntaxLayout::Prefix) {
+        return previous->kind == Token::Number || previous->kind == Token::FloatNumber;
+    }
+    if (left == "." || left == "::" || left == "(" || previous->role == SyntaxLayout::AngleOpen) {
+        return false;
+    }
+    if (previous->role == SyntaxLayout::Prefix) {
+        return left == "&" && right == "&";
+    }
+    if (current.role == SyntaxLayout::AngleOpen) {
+        return false;
+    }
+    if (right == "(") {
+        return current.role != SyntaxLayout::List && current.role != SyntaxLayout::Tight;
+    }
+    return true;
+}
+class Formatter {
+    const Source& source;
+    const FormatOptions& options;
+    std::vector<Item> items;
+    std::vector<size_t> closing;
+    std::set<size_t> extra_commas;
+    Writer out;
+    bool hard(Role role) const {
+        return role == SyntaxLayout::Block || role == SyntaxLayout::Members ||
+               role == SyntaxLayout::Enum || role == SyntaxLayout::Match;
+    }
+    bool opening(const Item& item) const {
+        return !item.comment &&
+               (item.text == "(" || item.text == "{" || item.role == SyntaxLayout::AngleOpen);
+    }
+    bool newline_between(size_t left, size_t right, size_t minimum = 1) const {
+        const auto gap = std::string_view(source.text).substr(left, right - left);
+        return static_cast<size_t>(std::count(gap.begin(), gap.end(), '\n')) >= minimum;
+    }
+    std::optional<size_t> flat_width(size_t begin, size_t end) const {
+        size_t length = 2;
+        for (size_t i = begin + 1; i < end; ++i) {
+            const auto& item = items[i];
+            if (item.line_comment || item.text.find('\n') != std::string::npos ||
+                (item.comment && (newline_between(items[i - 1].span.end, item.span.start) ||
+                                  newline_between(item.span.end, items[i + 1].span.start))) ||
+                (opening(item) && hard(item.role) && closing[i] > i + 1)) {
+                return {};
+            }
+            length += columns(item.text) + 1;
+        }
+        return length;
+    }
+    bool multiline(size_t begin, size_t end) const {
+        if (end == begin + 1) {
+            return false;
+        }
+        if (hard(items[begin].role)) {
+            return true;
+        }
+        auto width = flat_width(begin, end);
+        if (!width) {
+            return true;
+        }
+        if (items[begin].role != SyntaxLayout::List) {
+            return false;
+        }
+        if (options.wrapping == FormatOptions::Always) {
+            return true;
+        }
+        if (options.wrapping == FormatOptions::Preserve) {
+            return newline_between(items[begin].span.end, items[end].span.start);
+        }
+        return !out.fits(*width);
+    }
+    void suffix(size_t index, bool multi) {
+        if (extra_commas.contains(index)) {
+            out.tight();
+            out.write(",");
+            if (multi) {
+                out.line();
+            }
+        }
+    }
+    void render(size_t begin, size_t end, Role context, bool multi) {
+        const Item* previous = nullptr;
+        for (size_t i = begin; i < end; ++i) {
+            const auto& item = items[i];
+            if (multi && i > 0 && out.starts_line() &&
+                newline_between(items[i - 1].span.end, item.span.start, 2)) {
+                out.line(2);
+            }
+            if (item.comment) {
+                if (i > 0 && !newline_between(items[i - 1].span.end, item.span.start)) {
+                    out.attach_comment();
+                } else {
+                    out.line();
+                }
+                out.write(item.text);
+                if (item.line_comment || item.text.find('\n') != std::string::npos ||
+                    (i + 1 < items.size() &&
+                     newline_between(item.span.end, items[i + 1].span.start))) {
+                    out.line();
+                } else {
+                    out.space();
+                }
+                continue;
+            }
+            if (space_between(previous, item)) {
+                out.space();
+            }
+            if (opening(item)) {
+                const size_t last = closing[i];
+                const bool wrapped = multiline(i, last);
+                if (hard(item.role) && options.braces == FormatOptions::NextLine) {
+                    out.line();
+                }
+                out.write(item.text);
+                const bool padded = item.text == "{" && last > i + 1;
+                if (wrapped) {
+                    out.line();
+                    ++out.depth;
+                    if (options.commas == FormatOptions::Multiline &&
+                        (item.role == SyntaxLayout::List || item.role == SyntaxLayout::Enum)) {
+                        size_t tail = last - 1;
+                        while (tail > i && items[tail].comment) {
+                            --tail;
+                        }
+                        if (tail > i && items[tail].text != ",") {
+                            extra_commas.insert(tail);
+                        }
+                    }
+                } else if (padded) {
+                    out.space();
+                }
+                render(i + 1, last, item.role, wrapped);
+                if (wrapped) {
+                    --out.depth;
+                    out.line();
+                } else {
+                    out.tight();
+                    if (padded) {
+                        out.space();
+                    }
+                }
+                out.write(items[last].text);
+                suffix(last, multi);
+                if (item.role == SyntaxLayout::Block || item.role == SyntaxLayout::Members ||
+                    item.role == SyntaxLayout::Enum || items[last].statement_end) {
+                    const auto next = last + 1 < end ? items[last + 1].text : "";
+                    if (next != "else" && next != "," && next != ";" && next != ")") {
+                        out.line();
+                    }
+                }
+                previous = &items[last];
+                i = last;
+                continue;
+            }
+            out.write(item.text);
+            suffix(i, multi);
+            if (item.text == ";") {
+                if (context == SyntaxLayout::Control) {
+                    out.space();
+                } else {
+                    out.line();
+                }
+            } else if (item.text == ",") {
+                if (multi && context != SyntaxLayout::Control) {
+                    out.line();
+                } else {
+                    out.space();
+                }
+            }
+            previous = &item;
+        }
+    }
+
+  public:
+    Formatter(const Source& source, const Syntax& syntax, const FormatOptions& options)
+        : source(source), options(options), out(options) {
+        items.reserve(syntax.layout.tokens.size() + syntax.trivia.size());
+        for (const auto& token : syntax.layout.tokens) {
+            items.push_back(
+                {token.text, token.span, syntax.layout.role_at(token.span.start), token.kind});
+            items.back().statement_end = std::binary_search(
+                syntax.statement_ends.begin(), syntax.statement_ends.end(), token.span.end);
+        }
+        for (const auto& trivia : syntax.trivia) {
+            if (trivia.kind == Trivia::LineComment || trivia.kind == Trivia::BlockComment) {
+                items.push_back(
+                    {source.text.substr(trivia.span.start, trivia.span.end - trivia.span.start),
+                     trivia.span, SyntaxLayout::None, Token::Symbol, true,
+                     trivia.kind == Trivia::LineComment});
+            }
+        }
+        std::sort(items.begin(), items.end(), [](const auto& left, const auto& right) {
+            return left.span.start < right.span.start;
+        });
+        closing.resize(items.size());
+        std::vector<size_t> stack;
+        for (size_t i = 0; i < items.size(); ++i) {
+            if (opening(items[i])) {
+                stack.push_back(i);
+            } else if (!items[i].comment && (items[i].text == ")" || items[i].text == "}" ||
+                                             items[i].role == SyntaxLayout::AngleClose)) {
+                if (stack.empty()) {
+                    throw std::logic_error("formatter delimiter mismatch");
+                }
+                closing[stack.back()] = i;
+                stack.pop_back();
+            }
+        }
+        if (!stack.empty()) {
+            throw std::logic_error("formatter unclosed delimiter");
+        }
+    }
+    std::string run() {
+        render(0, items.size(), SyntaxLayout::None, true);
+        auto text = out.finish();
+        return source.text.starts_with("\xef\xbb\xbf") ? "\xef\xbb\xbf" + text : text;
+    }
+};
+std::vector<std::string> signature(const Source& source, const Syntax& syntax) {
+    std::vector<std::pair<size_t, std::string>> pieces;
+    pieces.reserve(syntax.layout.tokens.size() + syntax.trivia.size());
+    for (size_t i = 0; i < syntax.layout.tokens.size(); ++i) {
+        const auto& token = syntax.layout.tokens[i];
+        if (token.text == "," && i + 1 < syntax.layout.tokens.size() &&
+            (syntax.layout.tokens[i + 1].text == ")" || syntax.layout.tokens[i + 1].text == "}")) {
+            continue;
+        }
+        pieces.push_back({token.span.start, std::to_string(token.kind) + ':' + token.text});
+    }
+    for (const auto& trivia : syntax.trivia) {
+        if (trivia.kind != Trivia::Whitespace) {
+            pieces.push_back({trivia.span.start,
+                              "trivia:" + source.text.substr(trivia.span.start,
+                                                             trivia.span.end - trivia.span.start)});
+        }
+    }
+    std::sort(pieces.begin(), pieces.end());
+    std::vector<std::string> result;
+    result.reserve(pieces.size());
+    for (const auto& piece : pieces) {
+        result.push_back(piece.second);
+    }
+    return result;
+}
+} // namespace
+std::string format_source(Source& source, const FormatOptions& options) {
+    if (options.indent_width < 1 || options.indent_width > 16 || options.line_width < 40 ||
+        options.line_width > 240 ||
+        (options.braces != FormatOptions::Attached && options.braces != FormatOptions::NextLine) ||
+        (options.wrapping != FormatOptions::Width && options.wrapping != FormatOptions::Preserve &&
+         options.wrapping != FormatOptions::Always) ||
+        (options.commas != FormatOptions::Keep && options.commas != FormatOptions::Multiline)) {
+        source.fail("E0005", "invalid formatter configuration", {0, 0});
+    }
+    auto original = syntax(source);
+    auto result = Formatter(source, original, options).run();
+    if (result.size() > size_t{4} * 1024 * 1024) {
+        source.fail("E0002", "formatted source exceeds the 4 MiB source limit", {0, 0});
+    }
+    Source formatted{source.path, result, {}};
+    try {
+        auto checked = syntax(formatted);
+        if (signature(source, original) == signature(formatted, checked) &&
+            Formatter(formatted, checked, options).run() == result) {
+            return result;
+        }
+    } catch (const Stop&) {
+        source.fail("E0902", "formatter could not reparse its output; source unchanged", {0, 0});
+    }
+    source.fail("E0902", "formatter cannot safely preserve this syntax; source unchanged", {0, 0});
+}
+} // namespace coval

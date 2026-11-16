@@ -1,0 +1,12 @@
+module demo;
+fn sum(a: i32, b: i32): i32 {
+    var value = (a + b) * -2;
+    for (var i = 0; i < 3; i += 1) {
+        value += i;
+    }
+    if (value > 0) {
+        return value;
+    } else {
+        return -value;
+    }
+}

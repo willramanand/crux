@@ -76,8 +76,8 @@
     {
       "name": "Coval_Language_Spec_v0.md",
       "original_path": "original/Cairn_Language_Spec_v0.md",
-      "bytes": 78492,
-      "sha256": "42b54e24506b9a633c77662defddc97730d4dc4f807ef66de99e65d7f9885ac0",
+      "bytes": 78879,
+      "sha256": "f3f8cae4c6e699149f6174e9cad87c4eef240fea2a6003a22ad85fc769d7e1cc",
       "authority": "User std namespace and explicit-symbol-import amendment, 2026-11-16",
       "sections": [
         "design goals",
@@ -133,15 +133,15 @@
           "date": "2026-11-16",
           "scope": "Early Zed/VS Code support, shared C++ formatter/frontend-backed LSP, staged editor acceptance and eventual Coval migration backlog",
           "record": "Coval_Editor_Tooling_Requirements.md",
-          "bytes": 6694,
-          "sha256": "bdfec2e5c18df73d509d4456e31f93fdf7f5d15e85964437d859786826db8ec4"
+          "bytes": 6955,
+          "sha256": "a774b9d724db8f05580f0945c0bd24e3ea68ee99c53af4b29c49ef8bd6f98792"
         },
         {
           "date": "2026-11-16",
           "scope": "Unified public std root, preserved allocation/target layers, explicit symbol/module imports and aliases, collisions/privacy/identity and corresponding editor requirements",
           "record": "Coval_Std_Imports_Amendment.md",
-          "bytes": 4092,
-          "sha256": "034be29a1cc6155dfa43799d81fe15af0280c4865abfafdf4d86c745e751acbf"
+          "bytes": 4209,
+          "sha256": "d3be393d45dbb195e81c3860bc731eee532d83c7f9afda7b6066acd3e5b53fce"
         }
       ]
     }
