@@ -35,25 +35,32 @@ int process(const std::vector<std::string>& arguments);
 std::string fingerprint(const std::string& text);
 std::filesystem::path executable_path();
 
-struct Token { std::string text; Span span; enum Kind { Word, Number, Symbol, End } kind; };
+struct Token { std::string text; Span span; enum Kind { Word, Number, FloatNumber, Symbol, End } kind; };
 std::vector<Token> lex(Source& source);
 struct Type {
     std::string name = "void";
     int bits() const;
-    bool integer() const { return bits() != 0 && name != "bool"; }
+    bool floating() const { return name=="f32"||name=="f64"; }
+    bool integer() const { return bits() != 0 && name != "bool" && !floating(); }
+    bool numeric() const { return integer()||floating(); }
     bool signed_int() const { return integer() && name[0] == 'i'; }
     bool operator==(const Type&) const = default;
 };
 using Wide = __int128;
 Wide minimum(Type type);
 Wide maximum(Type type);
+double round_floating(double value,Type type);
+double integer_to_floating(Wide value,Type type);
+bool floating_in_integer_range(double value,Type integer_type);
+std::string floating_bits(double value);
 struct Expr {
-    enum Kind { Integer, Boolean, Name, Call, Unary, Binary, Cast } kind;
+    enum Kind { Integer, Float, Boolean, Name, Call, Unary, Binary, Cast } kind;
     Span span;
     std::string text;
     std::vector<std::unique_ptr<Expr>> args;
     Type type, cast_type;
     std::optional<Wide> constant;
+    std::optional<double> floating_constant;
     int symbol = -1;
     int tree_depth = 1;
     bool parenthesized = false;

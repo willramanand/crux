@@ -1,0 +1,45 @@
+{
+  "schema_version": "0.1",
+  "checkpoint": "native-scalars",
+  "date": "2026-11-16",
+  "configurations": [
+    {
+      "host": "windows-x64",
+      "compiler_build": "Debug",
+      "llvm_version": "23.1.1",
+      "test_groups": 25,
+      "skipped_count": 2,
+      "status": "passed",
+      "seconds": 38.7
+    },
+    {
+      "host": "windows-x64",
+      "compiler_build": "Release",
+      "llvm_version": "23.1.1",
+      "test_groups": 25,
+      "skipped_count": 2,
+      "status": "passed",
+      "seconds": 30.97
+    },
+    {
+      "host": "linux-x64-wsl-ubuntu-24.04",
+      "compiler_build": "Debug",
+      "llvm_version": "23.1.6",
+      "test_groups": 25,
+      "skipped_count": 1,
+      "status": "passed",
+      "seconds": 78.08
+    },
+    {
+      "host": "linux-x64-wsl-ubuntu-24.04",
+      "compiler_build": "Release",
+      "llvm_version": "23.1.6",
+      "test_groups": 25,
+      "skipped_count": 1,
+      "status": "passed",
+      "seconds": 76.08
+    }
+  ],
+  "final_regression": "Focused floating_programs and floating_diagnostics groups passed on all four compiler configurations after adding contextual large hex/binary integer literals; both language optimization modes exercised.",
+  "ownership_analysis": "unsupported"
+}

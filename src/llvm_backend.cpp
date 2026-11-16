@@ -1,5 +1,7 @@
 #include "cairn.hpp"
 #include <iomanip>
+#include <cmath>
+#include <limits>
 
 namespace cairn {
 namespace {
@@ -9,7 +11,7 @@ std::string number(Wide n) {
     while(n) { out+=static_cast<char>('0'+n%10); n/=10; }
     if(negative) out+='-'; std::reverse(out.begin(),out.end()); return out;
 }
-std::string ty(Type t) { return t.name=="void"?"void":"i"+std::to_string(t.bits()); }
+std::string ty(Type t) { return t.name=="void"?"void":t.name=="f32"?"float":t.name=="f64"?"double":"i"+std::to_string(t.bits()); }
 std::string slot(int id) { return "%s"+std::to_string(id); }
 std::string llvm_bytes(const std::string& bytes) {
     std::ostringstream out;
@@ -41,6 +43,31 @@ class Backend {
     }
     std::string cast(const std::string& value,Type from,Type to,Span span) {
         if(from==to) return value;
+        if(from.integer()&&to.floating()) return instruction(std::string(from.signed_int()?"sitofp ":"uitofp ")+ty(from)+" "+value+" to "+ty(to));
+        if(from.floating()&&to.integer()) {
+            auto low=instruction("fcmp olt "+ty(from)+" "+value+", "+floating_bits(static_cast<double>(minimum(to))));
+            int precision=from.name=="f32"?24:53,value_bits=to.bits()-(to.signed_int()?1:0);
+            bool exclusive=value_bits>precision;
+            double upper=exclusive?std::ldexp(1.0,value_bits):static_cast<double>(maximum(to));
+            auto high=instruction(std::string(exclusive?"fcmp oge ":"fcmp ogt ")+ty(from)+" "+value+", "+floating_bits(upper));
+            auto nan=instruction("fcmp uno "+ty(from)+" "+value+", "+value);
+            auto range=instruction("or i1 "+low+", "+high);
+            auto invalid=instruction("or i1 "+nan+", "+range); guard(invalid,"P0004",span);
+            return instruction(std::string(to.signed_int()?"fptosi ":"fptoui ")+ty(from)+" "+value+" to "+ty(to));
+        }
+        if(from.floating()&&to.floating()) {
+            if(to.name=="f32") {
+                auto lower=instruction("fcmp olt double "+value+", "+floating_bits(-std::numeric_limits<float>::max()));
+                auto upper=instruction("fcmp ogt double "+value+", "+floating_bits(std::numeric_limits<float>::max()));
+                auto beyond=instruction("or i1 "+lower+", "+upper);
+                auto pos_inf=instruction("fcmp oeq double "+value+", "+floating_bits(std::numeric_limits<double>::infinity()));
+                auto neg_inf=instruction("fcmp oeq double "+value+", "+floating_bits(-std::numeric_limits<double>::infinity()));
+                auto infinite=instruction("or i1 "+pos_inf+", "+neg_inf);
+                auto finite=instruction("xor i1 "+infinite+", true");
+                auto invalid=instruction("and i1 "+beyond+", "+finite); guard(invalid,"P0004",span);
+            }
+            return instruction(std::string(from.bits()>to.bits()?"fptrunc ":"fpext ")+ty(from)+" "+value+" to "+ty(to));
+        }
         // Compare in i128 before truncation or sign change, so checks cannot themselves overflow.
         if(minimum(to)>minimum(from)||maximum(to)<maximum(from)) {
             auto wide=instruction(std::string(from.signed_int()?"sext ":"zext ")+ty(from)+" "+value+" to i128");
@@ -53,6 +80,12 @@ class Backend {
     }
     std::string arithmetic(const Expr& e,const std::string& a,const std::string& b) {
         auto t=e.args[0]->type; auto type=ty(t); auto op=e.text;
+        if(t.floating()) {
+            if(op=="+"||op=="-"||op=="*"||op=="/")
+                return instruction(std::string(op=="+"?"fadd ":op=="-"?"fsub ":op=="*"?"fmul ":"fdiv ")+type+" "+a+", "+b);
+            auto predicate=op=="=="?"oeq":op=="!="?"une":op=="<"?"olt":op=="<="?"ole":op==">"?"ogt":"oge";
+            return instruction("fcmp "+std::string(predicate)+" "+type+" "+a+", "+b);
+        }
         if(op=="+"||op=="-"||op=="*") {
             auto stem=std::string(t.signed_int()?"s":"u")+(op=="+"?"add":op=="-"?"sub":"mul");
             auto intrinsic="llvm."+stem+".with.overflow."+type;
@@ -84,6 +117,7 @@ class Backend {
     }
     std::string expression(const Expr& e) {
         if(e.constant) return number(*e.constant);
+        if(e.floating_constant) return floating_bits(*e.floating_constant);
         switch(e.kind) {
         case Expr::Name: return instruction("load "+ty(e.type)+", ptr "+slot(e.symbol));
         case Expr::Call: {
@@ -98,6 +132,7 @@ class Backend {
             if(e.text=="+") return a;
             if(e.text=="!") return instruction("xor i1 "+a+", true");
             if(e.text=="~") return instruction("xor "+type+" "+a+", -1");
+            if(e.type.floating()) return instruction("fneg "+type+" "+a);
             Expr subtract; subtract.text="-"; subtract.span=e.span;
             auto dummy=std::make_unique<Expr>(); dummy->type=e.type; subtract.args.push_back(std::move(dummy));
             return arithmetic(subtract,"0",a);

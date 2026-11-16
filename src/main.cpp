@@ -35,9 +35,9 @@ void capabilities() {
     std::cout<<"{\"schema_version\":\"0.1\",\"compiler_version\":\"0.1.0-prototype\",\"language_version\":\"0.1-draft\","
       "\"stage\":\"M0/M1 partial\",\"llvm_version\":\"" CAIRN_LLVM_VERSION "\",\"host\":"<<json_string(host)<<","
       "\"commands\":[\"check\",\"build\",\"run\",\"capabilities\"],"
-      "\"features\":[\"local_modules\",\"import_aliases\",\"module_privacy\",\"scalar_functions\",\"integer_types\",\"bool\",\"locals\",\"scalar_constants\",\"if\",\"while\",\"for\",\"break_continue\",\"checked_arithmetic\",\"checked_integer_casts\",\"json_diagnostics\",\"object_generation\",\"native_linking\",\"whole_source_cache\"],"
+      "\"features\":[\"local_modules\",\"import_aliases\",\"module_privacy\",\"scalar_functions\",\"integer_types\",\"floating_types\",\"pointer_width_integers\",\"bool\",\"locals\",\"scalar_constants\",\"if\",\"while\",\"for\",\"break_continue\",\"checked_arithmetic\",\"checked_numeric_casts\",\"json_diagnostics\",\"object_generation\",\"native_linking\",\"whole_source_cache\"],"
       "\"supported_seed_cases\":[\"scalar_arithmetic\",\"constant_overflow\",\"runtime_overflow\"],"
-      "\"unsupported\":[\"cyclic_imports\",\"float\",\"usize_isize\",\"structs\",\"ownership\",\"references\",\"optionals\",\"results\",\"cleanup_defer\",\"strings_arrays\",\"c_abi\",\"generics\",\"threads_async\",\"packages\",\"formatter\",\"queries\",\"cross_compilation\"],"
+      "\"unsupported\":[\"cyclic_imports\",\"structs\",\"ownership\",\"references\",\"optionals\",\"results\",\"cleanup_defer\",\"strings_arrays\",\"c_abi\",\"generics\",\"threads_async\",\"packages\",\"formatter\",\"queries\",\"cross_compilation\"],"
       "\"targets\":[{\"name\":"<<json_string(host)<<",\"triple\":"<<json_string(triple)<<",\"code_generation\":\"host_only\",\"native_execution\":\"available_requires_host_C_toolchain\",\"standard_library\":\"none\"}],"
       "\"ownership_analysis\":\"unsupported\",\"parser_recovery\":\"first_error\",\"cache_scope\":\"whole_local_module_graph\"}\n";
 }

@@ -1,6 +1,9 @@
 #include "cairn.hpp"
 #include <iomanip>
 #include <cstdlib>
+#include <bit>
+#include <cmath>
+#include <limits>
 #ifdef _WIN32
 #include <process.h>
 #else
@@ -136,10 +139,31 @@ int Type::bits() const {
     if(name=="bool") return 1;
     if(name=="i8" || name=="u8") return 8;
     if(name=="i16" || name=="u16") return 16;
-    if(name=="i32" || name=="u32") return 32;
-    if(name=="i64" || name=="u64") return 64;
+    if(name=="i32" || name=="u32" || name=="f32") return 32;
+    if(name=="i64" || name=="u64" || name=="f64" || name=="isize" || name=="usize") return 64;
     return 0;
 }
 Wide minimum(Type t) { return t.signed_int()? -(Wide{1}<<(t.bits()-1)):0; }
 Wide maximum(Type t) { return (Wide{1}<<(t.bits()-(t.signed_int()?1:0)))-1; }
+double round_floating(double value,Type type) {
+    if(type.name!="f32") return value;
+    if(std::isfinite(value)&&std::abs(value)>std::numeric_limits<float>::max()) {
+        double threshold=std::ldexp(1.0,128)-std::ldexp(1.0,103);
+        double rounded=std::abs(value)>=threshold?std::numeric_limits<double>::infinity():std::numeric_limits<float>::max();
+        return std::copysign(rounded,value);
+    }
+    return static_cast<double>(static_cast<float>(value));
+}
+double integer_to_floating(Wide value,Type type) {
+    return type.name=="f32"?static_cast<double>(static_cast<float>(value)):static_cast<double>(value);
+}
+bool floating_in_integer_range(double value,Type type) {
+    if(!std::isfinite(value)||value<static_cast<double>(minimum(type))) return false;
+    int value_bits=type.bits()-(type.signed_int()?1:0);
+    if(value_bits<=53) return value<=static_cast<double>(maximum(type));
+    return value<std::ldexp(1.0,value_bits);
+}
+std::string floating_bits(double value) {
+    std::ostringstream out; out<<"0x"<<std::hex<<std::uppercase<<std::setw(16)<<std::setfill('0')<<std::bit_cast<uint64_t>(value); return out.str();
+}
 }

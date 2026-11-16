@@ -2,7 +2,7 @@
 
 A C++20 compiler prototype for the [Cairn language design](docs/Cairn_Language_Spec_v0.md), using LLVM/Clang 23 for native object generation and linking. Tested host pins: Windows 23.1.1; Ubuntu 23.1.6.
 
-The current executable slice supports local module imports and aliases, module privacy, integer and boolean functions, local bindings, scalar constants, branches, loops, checked arithmetic, and checked integer casts. It implements `check`, `build`, `run`, and `capabilities`, including schema-valid JSON diagnostics. This is a partial M0/M1 implementation, not a complete safe-language implementation.
+The current executable slice supports local module imports and aliases, module privacy, integer, boolean and floating-point functions, pointer-width integers, local bindings, scalar constants, branches, loops, checked integer arithmetic, and checked numeric casts. It implements `check`, `build`, `run`, and `capabilities`, including schema-valid JSON diagnostics. This is a partial M0/M1 implementation, not a complete safe-language implementation.
 
 ## Build on Windows x64
 
@@ -47,6 +47,7 @@ The script uses exact configured version checking. `CAIRN_LLVM_VERSION`, `CAIRN_
 $LASTEXITCODE  # 30
 .\build\cairn.exe run examples\arithmetic.crn
 .\build\cairn.exe run examples\modules\main.crn  # returns 42
+.\build\cairn.exe run examples\scalars.crn  # returns 42
 .\build\cairn.exe run examples\overflow.crn --release
 ```
 

@@ -1,8 +1,11 @@
 #include "cairn.hpp"
+#include <charconv>
+#include <cmath>
+#include <limits>
 
 namespace cairn {
 namespace {
-struct Binding { Type type; int id; bool mut; std::optional<Wide> constant; };
+struct Binding { Type type; int id; bool mut; std::optional<Wide> constant; std::optional<double> floating_constant={}; };
 class Checker {
     Source& s; Module& module;
     Unit& unit; Program& program;
@@ -34,17 +37,17 @@ class Checker {
             auto [target,member]=qualified(name,span);
             for(const auto& c:target->constants) if(c.name==member) {
                 if(!c.public_symbol) s.fail("E0111","constant '"+name+"' is private to module "+target->name,span);
-                return {c.type,c.symbol,false,c.expr->constant};
+                return {c.type,c.symbol,false,c.expr->constant,c.expr->floating_constant};
             }
             s.fail("E0100","unknown constant '"+name+"'",span);
         }
         for(auto i=scopes.rbegin();i!=scopes.rend();++i) if(i->contains(name)) return i->at(name);
         s.fail("E0100","unknown binding '"+name+"'",span);
     }
-    int bind(const std::string& name,Type type,bool mut,Span span,std::optional<Wide> constant={}) {
+    int bind(const std::string& name,Type type,bool mut,Span span,std::optional<Wide> constant={},std::optional<double> floating_constant={}) {
         if(type.name=="void") s.fail("E0102","void cannot be used as a value type",span);
         if(scopes.back().contains(name)) s.fail("E0101","duplicate name in the same block: '"+name+"'",span);
-        int id=next_id++; scopes.back()[name]={type,id,mut,constant}; return id;
+        int id=next_id++; scopes.back()[name]={type,id,mut,constant,floating_constant}; return id;
     }
     void coerce(E& e,Type target) {
         if(e->type==target) return;
@@ -72,6 +75,77 @@ class Checker {
             value=value*base+d; previous_digit=true;
         }
         return negative?-value:value;
+    }
+    bool floating_literal(const E& e) {
+        return e->kind==Expr::Float||(e->kind==Expr::Unary&&floating_literal(e->args[0]));
+    }
+    double floating(const Expr& e,Type target) {
+        if(e.text.starts_with("0x")||e.text.starts_with("0b")) {
+            bool binary=e.text.starts_with("0b"); std::string digits; bool previous=false;
+            for(size_t i=2;i<e.text.size();++i) {
+                char c=e.text[i];
+                if(c=='_') {
+                    if(!previous||i+1==e.text.size()) s.fail("E0003","numeric separators must occur between digits",e.span);
+                    previous=false; continue;
+                }
+                bool valid=binary?(c=='0'||c=='1'):((c>='0'&&c<='9')||(c>='a'&&c<='f')||(c>='A'&&c<='F'));
+                if(!valid) s.fail("E0003","invalid integer literal digit",e.span);
+                digits+=c; previous=true;
+            }
+            if(digits.empty()) s.fail("E0003","integer literal requires digits",e.span);
+            if(binary) {
+                std::string hex;
+                for(size_t end=digits.size();end>0;) {
+                    size_t begin=end>4?end-4:0; unsigned value=0;
+                    for(size_t i=begin;i<end;++i) value=value*2+static_cast<unsigned>(digits[i]-'0');
+                    hex+="0123456789abcdef"[value]; end=begin;
+                }
+                std::reverse(hex.begin(),hex.end()); digits=std::move(hex);
+            }
+            double value=0;
+            if(target.name=="f32") {
+                float rounded=0; auto parsed=std::from_chars(digits.data(),digits.data()+digits.size(),rounded,std::chars_format::hex);
+                if(parsed.ec!=std::errc{}) s.fail("E0501","integer literal is outside the floating destination range",e.span);
+                value=rounded;
+            } else {
+                auto parsed=std::from_chars(digits.data(),digits.data()+digits.size(),value,std::chars_format::hex);
+                if(parsed.ec!=std::errc{}) s.fail("E0501","integer literal is outside the floating destination range",e.span);
+            }
+            return value;
+        }
+        std::string digits;
+        for(size_t i=0;i<e.text.size();++i) {
+            if(e.text[i]=='_') {
+                if(i==0||i+1==e.text.size()||e.text[i-1]<'0'||e.text[i-1]>'9'||e.text[i+1]<'0'||e.text[i+1]>'9')
+                    s.fail("E0003","numeric separators must occur between digits",e.span);
+            } else digits+=e.text[i];
+        }
+        double value=0;
+        auto parsed=std::from_chars(digits.data(),digits.data()+digits.size(),value,std::chars_format::general);
+        if(parsed.ptr!=digits.data()+digits.size()||parsed.ec==std::errc::invalid_argument) s.fail("E0003","invalid floating literal",e.span);
+        if(parsed.ec==std::errc::result_out_of_range) {
+            // from_chars reports both underflow and overflow. IEEE underflow rounds to zero.
+            auto exponent_at=digits.find_first_of("eE");
+            auto mantissa=digits.substr(0,exponent_at); auto dot=mantissa.find('.');
+            int64_t before=static_cast<int64_t>(dot==std::string::npos?mantissa.size():dot),leading=0,exponent=0;
+            for(char c:mantissa) {if(c=='.') continue; if(c!='0') break; ++leading;}
+            if(exponent_at!=std::string::npos) {
+                size_t i=exponent_at+1; bool negative=digits[i]=='-'; if(digits[i]=='-'||digits[i]=='+') ++i;
+                for(;i<digits.size();++i) exponent=std::min<int64_t>(16*1024*1024,exponent*10+digits[i]-'0');
+                if(negative) exponent=-exponent;
+            }
+            if(before-leading-1+exponent>=0) s.fail("E0501","floating literal is out of range",e.span);
+            value=0.0;
+        }
+        if(target.name=="f32") {
+            float rounded=0;
+            auto conversion=std::from_chars(digits.data(),digits.data()+digits.size(),rounded,std::chars_format::general);
+            if(conversion.ec==std::errc::result_out_of_range) {
+                if(std::abs(value)>std::numeric_limits<float>::max()) s.fail("E0501","floating literal is out of range for f32",e.span);
+                value=round_floating(value,target);
+            } else value=rounded;
+        }
+        return value;
     }
     std::optional<Type> hint(const E& e) {
         if(e->kind==Expr::Boolean) return Type{"bool"};
@@ -123,10 +197,13 @@ class Checker {
     void expression(E& e,std::optional<Type> expected={}) {
         switch(e->kind) {
         case Expr::Integer:
-            e->type=expected&&expected->integer()?*expected:Type{"i32"}; e->constant=integer(*e,e->type); break;
+            if(expected&&expected->floating()) { e->type=*expected; e->floating_constant=floating(*e,e->type); }
+            else {e->type=expected&&expected->integer()?*expected:Type{"i32"}; e->constant=integer(*e,e->type);} break;
+        case Expr::Float:
+            e->type=expected&&expected->floating()?*expected:Type{"f64"}; e->floating_constant=floating(*e,e->type); break;
         case Expr::Boolean: e->type={"bool"}; e->constant=e->text=="true"; break;
         case Expr::Name: {
-            const auto& b=lookup(e->text,e->span); e->type=b.type; e->symbol=b.id; e->constant=b.constant; break;
+            const auto& b=lookup(e->text,e->span); e->type=b.type; e->symbol=b.id; e->constant=b.constant; e->floating_constant=b.floating_constant; break;
         }
         case Expr::Call: {
             // A local with this name shadows the module function, but is not callable.
@@ -139,23 +216,37 @@ class Checker {
         }
         case Expr::Cast: {
             expression(e->args[0]); e->type=e->cast_type;
-            if(!e->type.integer()||!e->args[0]->type.integer()) s.fail("E0102","'as' currently supports integer-to-integer conversions only",e->span);
+            if(!e->type.numeric()||!e->args[0]->type.numeric()) s.fail("E0102","'as' requires numeric types",e->span);
             if(e->args[0]->constant) {
                 auto value=*e->args[0]->constant;
-                if(value<minimum(e->type)||value>maximum(e->type)) s.fail("E0501","constant checked cast is out of range",e->span);
-                e->constant=value;
+                if(e->type.floating()) e->floating_constant=integer_to_floating(value,e->type);
+                else {
+                    if(value<minimum(e->type)||value>maximum(e->type)) s.fail("E0501","constant checked cast is out of range",e->span);
+                    e->constant=value;
+                }
+            } else if(e->args[0]->floating_constant) {
+                double value=*e->args[0]->floating_constant;
+                if(e->type.integer()) {
+                    if(!floating_in_integer_range(value,e->type)) s.fail("E0501","constant float-to-integer cast is non-finite or out of range",e->span);
+                    e->constant=static_cast<Wide>(value);
+                } else {
+                    if(e->type.name=="f32"&&std::isfinite(value)&&std::abs(value)>std::numeric_limits<float>::max()) s.fail("E0501","constant floating cast is out of range",e->span);
+                    e->floating_constant=round_floating(value,e->type);
+                }
             }
             break;
         }
         case Expr::Unary: {
-            Type target=e->text=="!"?Type{"bool"}:expected&&expected->integer()?*expected:hint(e->args[0]).value_or(Type{"i32"});
+            Type target=e->text=="!"?Type{"bool"}:expected&&expected->numeric()?*expected:hint(e->args[0]).value_or(Type{floating_literal(e->args[0])?"f64":"i32"});
             if(e->text=="-"&&e->args[0]->kind==Expr::Integer&&target.integer()) {
                 e->type=target; e->constant=integer(*e->args[0],target,true);
                 e->args[0]->type=target; break;
             }
             expression(e->args[0],target); e->type=e->args[0]->type;
             if(e->text=="!"&&e->type.name!="bool") s.fail("E0102","logical negation requires bool",e->span);
-            if(e->text!="!"&&!e->type.integer()) s.fail("E0102","numeric unary operator requires an integer",e->span);
+            if(e->text!="!"&&!e->type.numeric()) s.fail("E0102","numeric unary operator requires a number",e->span);
+            if(e->text=="~"&&!e->type.integer()) s.fail("E0102","bitwise complement requires an integer",e->span);
+            if(e->args[0]->floating_constant) e->floating_constant=e->text=="-"?-*e->args[0]->floating_constant:*e->args[0]->floating_constant;
             if(e->args[0]->constant) {
                 Wide v=*e->args[0]->constant;
                 if(e->text=="-") v=fold("-",0,v,e->type,e->span);
@@ -168,18 +259,31 @@ class Checker {
         case Expr::Binary: {
             const auto& op=e->text; bool logical=op=="&&"||op=="||";
             bool compare=op=="=="||op=="!="||op=="<"||op=="<="||op==">"||op==">=";
-            auto a=hint(e->args[0]),b=hint(e->args[1]);
-            Type target=logical?Type{"bool"}:(!compare&&expected&&expected->integer())?*expected:a.value_or(b.value_or(Type{"i32"}));
-            if(!logical&&a&&b&&a->integer()&&b->integer()&&a->signed_int()==b->signed_int()&&b->bits()>target.bits()) target=*b;
-            expression(e->args[0],target);
             bool shift=op=="<<"||op==">>";
+            auto a=hint(e->args[0]),b=hint(e->args[1]);
+            Type fallback{floating_literal(e->args[0])||floating_literal(e->args[1])?"f64":"i32"};
+            Type target=logical?Type{"bool"}:(!compare&&expected&&expected->numeric())?*expected:a.value_or(b.value_or(fallback));
+            if(!logical&&!shift&&a&&b&&a->integer()&&b->integer()&&a->signed_int()==b->signed_int()&&b->bits()>target.bits()) target=*b;
+            expression(e->args[0],target);
             expression(e->args[1],shift?std::optional<Type>{}:std::optional<Type>{target});
             if(shift&&!e->args[1]->type.integer()) s.fail("E0102","shift count must be an integer",e->args[1]->span);
             if(logical&&target.name!="bool") s.fail("E0102","logical operators require bool",e->span);
-            if(!logical&&!(compare&&(op=="=="||op=="!=")&&target.name=="bool")&&!target.integer())
-                s.fail("E0102","operator requires integers",e->span);
+            if(!logical&&!(compare&&(op=="=="||op=="!=")&&target.name=="bool")&&!target.numeric())
+                s.fail("E0102","operator requires numeric operands",e->span);
+            if(target.floating()&&!compare&&op!="+"&&op!="-"&&op!="*"&&op!="/") s.fail("E0102","operator requires integers",e->span);
             e->type=logical||compare?Type{"bool"}:target;
             if(e->args[0]->constant&&e->args[1]->constant) e->constant=fold(op,*e->args[0]->constant,*e->args[1]->constant,target,e->span);
+            if(e->args[0]->floating_constant&&e->args[1]->floating_constant) {
+                double left=*e->args[0]->floating_constant,right=*e->args[1]->floating_constant;
+                if(compare) {
+                    if(op=="==") e->constant=left==right; else if(op=="!=") e->constant=left!=right;
+                    else if(op=="<") e->constant=left<right; else if(op=="<=") e->constant=left<=right;
+                    else if(op==">") e->constant=left>right; else e->constant=left>=right;
+                } else {
+                    double value=op=="+"?left+right:op=="-"?left-right:op=="*"?left*right:left/right;
+                    e->floating_constant=round_floating(value,target);
+                }
+            }
             break;
         }
         }
@@ -234,8 +338,8 @@ public:
         for(auto& c:module.constants) {
             if(functions.contains(c.name)) s.fail("E0101","constant conflicts with function '"+c.name+"'",c.span);
             expression(c.expr,c.type);
-            if(!c.expr->constant) s.fail("E0901","constant requires a scalar constant expression; function evaluation is not implemented",c.span);
-            c.symbol=bind(c.name,c.type,false,c.span,c.expr->constant);
+            if(!c.expr->constant&&!c.expr->floating_constant) s.fail("E0901","constant requires a scalar constant expression; function evaluation is not implemented",c.span);
+            c.symbol=bind(c.name,c.type,false,c.span,c.expr->constant,c.expr->floating_constant);
         }
         if(executable) {
             auto it=functions.find("main"); if(it==functions.end()) s.fail("E0107","executable requires fn main() or fn main(): i32",{0,0});
@@ -266,6 +370,7 @@ void check(Program& program,bool executable) {
 std::string interface_text(const Module& module) {
     std::ostringstream out; out<<module.name<<'\n';
     for(const auto& c:module.constants) if(c.public_symbol) {
+        if(c.expr->floating_constant) {out<<"const "<<c.name<<':'<<c.type.name<<'='<<floating_bits(*c.expr->floating_constant)<<'\n'; continue;}
         Wide value=*c.expr->constant; bool negative=value<0; if(negative) value=-value;
         std::string digits; do { digits+=static_cast<char>('0'+value%10); value/=10; } while(value);
         if(negative) digits+='-'; std::reverse(digits.begin(),digits.end());

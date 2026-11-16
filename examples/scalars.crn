@@ -1,0 +1,10 @@
+module examples.scalars;
+
+fn scale(value: f32): f64 {
+    return (value * 2.0) as f64;
+}
+
+fn main(): i32 {
+    let count: usize = 21;
+    return scale(count as f32) as i32;
+}

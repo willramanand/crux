@@ -19,7 +19,7 @@ SCHEMA = json.loads((ROOT / "docs/diagnostics.schema.json").read_text())
 SEEDS = json.loads((ROOT / "docs/conformance_cases.json").read_text())
 WORK.mkdir(parents=True, exist_ok=True)
 RUN = Path(tempfile.mkdtemp(prefix="run-",dir=WORK))
-sys.argv[1:] = []
+sys.argv[1:] = sys.argv[3:]
 
 
 class CompilerTests(unittest.TestCase):
@@ -176,7 +176,7 @@ class CompilerTests(unittest.TestCase):
                 self.reject("module tests.bad;\n"+body, code)
 
     def test_unsupported_and_cli(self):
-        for body in ["struct X{}", "fn f(x:&u32){}", "fn main(){let x:u32?=null;}", "async fn main(){}", "fn main(){let x=\"hello\";}", "fn main(){let x:f64=1;}"]:
+        for body in ["struct X{}", "fn f(x:&u32){}", "fn main(){let x:u32?=null;}", "async fn main(){}", "fn main(){let x=\"hello\";}"]:
             self.reject("module tests.future;\n"+body, "E0901", "unsupported")
         self.envelope(self.invoke("build", "--format", "json"))
         self.envelope(self.invoke("check", WORK/"nonexistent.crn", "--format", "json"))
@@ -265,7 +265,7 @@ class CompilerTests(unittest.TestCase):
     def test_parenthesized_comparisons(self):
         text="module grouped; fn main():i32 { if ((1<2)==true) { return 7; } return 0; }"
         self.native(text,7)
-        self.reject("module floats; fn main(){let x=1.5;}","E0901","unsupported")
+        self.reject("module floats; fn main(){let x=1e+;}","E0003")
 
     def test_entry_contract(self):
         for text in ("module entry; fn main(x:i32){}", "module entry; fn main():u32{return 1;}", "module entry; fn helper(){}"):
@@ -405,6 +405,65 @@ class CompilerTests(unittest.TestCase):
         env=dict(os.environ); env["PATH"]=str(COMPILER.parent)+os.pathsep+env.get("PATH","")
         result=subprocess.run([COMPILER.name,"run",str(source)],cwd=WORK,env=env,capture_output=True,text=True,timeout=30)
         self.assertEqual(result.returncode,7,result.stdout+result.stderr)
+
+    def test_floating_programs(self):
+        programs=[
+            ("fn main():i32{return (1.5+2.5) as i32;}",4),
+            ("fn half(x:f32):f32{return x/2;} fn main():i32{return half(15) as i32;}",7),
+            ("fn main():i32 {let x=1_250.0e-2; return x as i32;}",12),
+            ("fn main():i32 {var x:f32=3.25; x*=2.0; return x as i32;}",6),
+            ("fn reciprocal(x:f64):f64{return 1.0/x;} fn main():i32{if(reciprocal(-0.0)<0.0){return 3;}return 9;}",3),
+            ("fn nan(x:f64):f64{return x/x;} fn main():i32{let n=nan(0.0);if(n!=n && !(n<n) && !(n==n)){return 5;}return 9;}",5),
+            ("const infinity:f64=1.0/0.0; fn main():i32{if(infinity>1e300){return 8;}return 0;}",8),
+            ("fn f(x:u64):f32{return x as f32;} const input:u64=9223372586610589697; const rounded:f32=input as f32; fn main():i32{if(rounded==f(input)){return 1;}return 2;}",1),
+            ("fn ordered(a:f64,b:f64,c:f64):f64{return (a+b)+c;} fn main():i32{return ordered(1e30,-1e30,1.0) as i32;}",1),
+            ("fn f(x:f32):f64{return x as f64;} fn main():i32{return f(12.5) as i32;}",12),
+            ("fn narrow(x:f64):f32{return x as f32;} fn main():i32{return narrow(7.5) as i32;}",7),
+            ("fn f(x:i64):f64{return x as f64;} fn main():i32{return f(-12) as i32+20;}",8),
+            ("fn f(x:f64):i64{return x as i64;} fn main():i32{if(f(-9223372036854775808.0)==-9223372036854775808){return 9;}return 0;}",9),
+            ("fn main():i32{let x:f32=0xff;return x as i32;}",255),
+            ("fn main():i32{let x:f64=0x1_0000_0000_0000_0000;let y:f64=0b10000000000000000000000000000000000000000000000000000000000000000;if(x==y && y==18446744073709551616.0){return 2;}return 0;}",2),
+            ("fn main():i32{let x:f32=1;let y:f32=2;return (x+y) as i32;}",3),
+            ("fn main():i32{let x:f32=1e-50;let y:f64=1e-5000;if(x==0.0 && y==0.0){return 4;}return 0;}",4),
+            ("fn narrow(x:f64):f32{return x as f32;} fn main():i32{let x=narrow(1.0/0.0);if(x>1e30){return 6;}return 0;}",6),
+        ]
+        for body,expected in programs:
+            for mode in ("debug","release"):
+                with self.subTest(body=body,mode=mode): self.native("module floats; "+body,expected,mode=mode)
+
+    def test_floating_cast_traps(self):
+        programs=[
+            "fn f(x:f64):u8{return x as u8;} fn main(){let x=f(255.5);}",
+            "fn f(x:f64):u8{return x as u8;} fn main(){let x=f(-0.5);}",
+            "fn f(x:f64):i8{return x as i8;} fn main(){let x=f(-128.5);}",
+            "fn f(x:f64):i64{return x as i64;} fn main(){let x=f(9223372036854775808.0);}",
+            "fn f(x:f64):u64{return x as u64;} fn main(){let x=f(18446744073709551616.0);}",
+            "fn f(x:f32):i32{return x as i32;} fn main(){let x=f(2147483648.0);}",
+            "fn f(x:f64):i32{return x as i32;} fn main(){let x=f(0.0/0.0);}",
+            "fn f(x:f64):i32{return x as i32;} fn main(){let x=f(1.0/0.0);}",
+            "fn f(x:f64):f32{return x as f32;} fn main(){let x=f(1e300);}",
+        ]
+        for body in programs:
+            for mode in ("debug","release"):
+                with self.subTest(body=body,mode=mode): self.native("module float_traps; "+body,panic="P0004",mode=mode)
+
+    def test_floating_diagnostics(self):
+        cases=[
+            ("let x=1e400;","E0501"),("let x:f32=1e100;","E0501"),
+            ("let x=(0.0/0.0) as i32;","E0501"),("let x=256.0 as u8;","E0501"),
+            ("let x=1e300 as f32;","E0501"),("let x=1.0%2.0;","E0102"),
+            ("let x=~1.0;","E0102"),("if(1.0){}","E0102"),
+            ("let a:f32=1.0;let b:f64=a;","E0102"),
+            ("let x=1e+;","E0003"),("let x=1._5;","E0003"),("let x=1e_2;","E0003"),
+        ]
+        for body,code in cases:
+            with self.subTest(body=body):self.reject("module float_errors; fn main(){"+body+"}",code)
+
+    def test_pointer_width_scalars(self):
+        for mode in ("debug","release"):
+            self.native("module sized; fn f(x:usize):usize{return x+1;} fn main():i32 {let x:usize=41;return f(x) as i32;}",42,mode=mode)
+            self.native("module sized; fn shift(x:u8,n:u64):u8{return x<<n;} fn main():i32{return shift(3,2) as i32;}",12,mode=mode)
+            self.native("module sized; fn f(x:isize):isize{return -x;} fn main(){let x=f(-9223372036854775808);}",panic="P0001",mode=mode)
 
 
 if __name__ == "__main__":

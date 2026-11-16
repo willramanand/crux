@@ -20,10 +20,22 @@ std::vector<Token> lex(Source& s) {
         Token::Kind kind=Token::Symbol;
         if(alpha(c)) { kind=Token::Word; while(i<s.text.size()&&(alpha(s.text[i])||digit(s.text[i]))) ++i; }
         else if(digit(c)) {
-            kind=Token::Number; while(i<s.text.size()&&(alpha(s.text[i])||digit(s.text[i])||s.text[i]=='.')) ++i;
-            auto literal=s.text.substr(start,i-start);
-            if(!literal.starts_with("0x")&&!literal.starts_with("0b")&&literal.find_first_of(".eE")!=std::string::npos)
-                s.fail("E0901","floating-point literals are not implemented",{start,i});
+            kind=Token::Number;
+            if(s.text.compare(i,2,"0x")==0||s.text.compare(i,2,"0b")==0) {
+                while(i<s.text.size()&&(alpha(s.text[i])||digit(s.text[i]))) ++i;
+            } else {
+                while(i<s.text.size()&&(digit(s.text[i])||s.text[i]=='_')) ++i;
+                if(i<s.text.size()&&s.text[i]=='.') {
+                    kind=Token::FloatNumber; ++i;
+                    while(i<s.text.size()&&(digit(s.text[i])||s.text[i]=='_')) ++i;
+                }
+                if(i<s.text.size()&&(s.text[i]=='e'||s.text[i]=='E')) {
+                    kind=Token::FloatNumber; ++i;
+                    if(i<s.text.size()&&(s.text[i]=='+'||s.text[i]=='-')) ++i;
+                    while(i<s.text.size()&&(digit(s.text[i])||s.text[i]=='_')) ++i;
+                }
+                while(i<s.text.size()&&(alpha(s.text[i])||digit(s.text[i]))) ++i;
+            }
         }
         else {
             static const std::vector<std::string> pairs={"<<=",">>=","==","!=","<=",">=","&&","||","<<",">>","+=","-=","*=","/=","%=","&=","|=","^=","??"};
@@ -89,6 +101,7 @@ class Parser {
         else {
             left=std::make_unique<Expr>(); left->text=t.text;
             if(t.kind==Token::Number) left->kind=Expr::Integer;
+            else if(t.kind==Token::FloatNumber) left->kind=Expr::Float;
             else if(t.text=="true"||t.text=="false") left->kind=Expr::Boolean;
             else if(t.text=="null"||t.text=="move"||t.text=="try"||t.text=="new"||t.text=="await"||t.text=="spawn"||t.text=="&"||t.text=="*")
                 s.fail("E0901","expression feature '"+t.text+"' is not implemented",t.span);
