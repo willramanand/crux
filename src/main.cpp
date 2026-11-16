@@ -24,7 +24,7 @@ _Noreturn void cairn_panic(const char* category, const char* file, unsigned line
 }
 )C";
 void help() {
-    std::cout<<"Cairn 0.1.0 prototype (LLVM " CAIRN_LLVM_VERSION ")\n"
+    std::cout<<"Cairn " CAIRN_COMPILER_VERSION " (LLVM " CAIRN_LLVM_VERSION ")\n"
       "  cairn check FILE.crn [--format json]\n"
       "  cairn build FILE.crn [-o PATH] [--release] [--format json]\n"
       "  cairn run FILE.crn [--release]\n"
@@ -32,11 +32,12 @@ void help() {
       "Options: --module-root DIRECTORY, --target "<<host<<", --timings PATH.json\n";
 }
 void capabilities() {
-    std::cout<<"{\"schema_version\":\"0.1\",\"compiler_version\":\"0.1.0-prototype\",\"language_version\":\"0.1-draft\","
+    std::cout<<"{\"schema_version\":\"0.1\",\"compiler_version\":\"" CAIRN_COMPILER_VERSION "\",\"language_version\":\"" CAIRN_LANGUAGE_VERSION "\","
       "\"stage\":\"M0/M1 partial\",\"llvm_version\":\"" CAIRN_LLVM_VERSION "\",\"host\":"<<json_string(host)<<","
       "\"commands\":[\"check\",\"build\",\"run\",\"capabilities\"],"
       "\"features\":[\"local_modules\",\"import_aliases\",\"module_privacy\",\"scalar_functions\",\"integer_types\",\"floating_types\",\"pointer_width_integers\",\"bool\",\"locals\",\"scalar_constants\",\"if\",\"while\",\"for\",\"break_continue\",\"checked_arithmetic\",\"checked_numeric_casts\",\"json_diagnostics\",\"object_generation\",\"native_linking\",\"whole_source_cache\"],"
       "\"supported_seed_cases\":[\"scalar_arithmetic\",\"constant_overflow\",\"runtime_overflow\"],"
+      "\"supported_c_interop_seed_cases\":[],\"c_interop_checkpoints\":{\"M3a\":\"unsupported\",\"M3b\":\"unsupported\",\"M3c\":\"unsupported\"},"
       "\"unsupported\":[\"cyclic_imports\",\"structs\",\"ownership\",\"references\",\"optionals\",\"results\",\"cleanup_defer\",\"strings_arrays\",\"c_abi\",\"generics\",\"threads_async\",\"packages\",\"formatter\",\"queries\",\"cross_compilation\"],"
       "\"targets\":[{\"name\":"<<json_string(host)<<",\"triple\":"<<json_string(triple)<<",\"code_generation\":\"host_only\",\"native_execution\":\"available_requires_host_C_toolchain\",\"standard_library\":\"none\"}],"
       "\"ownership_analysis\":\"unsupported\",\"parser_recovery\":\"first_error\",\"cache_scope\":\"whole_local_module_graph\"}\n";
@@ -78,6 +79,8 @@ int main(int argc,char** argv) {
     // Detect JSON preference even if an earlier argument is invalid.
     for(int i=2;i+1<argc;++i) if(std::string(argv[i])=="--format"&&std::string(argv[i+1])=="json") json=true;
     try {
+        static const std::set<std::string> known_commands={"help","--help","-h","--version","capabilities","check","build","run"};
+        if(!known_commands.contains(command)) source.fail("E0901","command '"+command+"' is not implemented; use capabilities",{0,0});
         for(int i=2;i<argc;++i) {
             std::string arg=argv[i];
             auto value=[&]() -> std::string { if(i+1>=argc) source.fail("E0005","missing value after "+arg,{0,0}); return argv[++i]; };
@@ -92,7 +95,7 @@ int main(int argc,char** argv) {
             else source.fail("E0005","only one source input is supported",{0,0});
         }
         if(command=="help"||command=="--help"||command=="-h") { help(); return 0; }
-        if(command=="--version") { std::cout<<"cairn 0.1.0-prototype\n"; return 0; }
+        if(command=="--version") { std::cout<<"cairn " CAIRN_COMPILER_VERSION "\n"; return 0; }
         if(command=="capabilities") { if(!input.empty()) source.fail("E0005","capabilities takes no source input",{0,0}); capabilities(); return 0; }
         if(command!="check"&&command!="build"&&command!="run") source.fail("E0901","command '"+command+"' is not implemented; use capabilities",{0,0});
         if(command=="run"&&json) source.fail("E0005","run has process output; use build --format json followed by the executable",{0,0});
@@ -135,7 +138,7 @@ int main(int argc,char** argv) {
         if(!output.parent_path().empty()) fs::create_directories(output.parent_path());
         std::string option=release?"-O2":"-O0";
         fs::path clang_path=CAIRN_CLANG_PATH;
-        if(!fs::exists(clang_path)) source.fail("E0600","pinned Clang is missing; reconfigure Cairn with LLVM " CAIRN_LLVM_VERSION,{0,0});
+        if(!fs::exists(clang_path)) source.fail("E0700","pinned Clang is missing; reconfigure Cairn with LLVM " CAIRN_LLVM_VERSION,{0,0});
         std::string toolchain=std::string(CAIRN_LLVM_VERSION)+"\n"+clang_path.string()+"\n"+std::to_string(fs::last_write_time(clang_path).time_since_epoch().count())+"\n"+fingerprint(read_file(executable_path()));
         std::string key="cairn-cache-2\n"+toolchain+"\n"+triple+"\n"+option+"\n"+fs::canonical(module_root).string()+"\n"+output.string()+"\n"+program_inputs(program)+"\n"+runtime;
         auto cache=fs::absolute(fs::path(".cairn")/"cache"/fingerprint(source.path+output.string()+option));
@@ -148,11 +151,11 @@ int main(int argc,char** argv) {
             active="code_generation";
             timings.measure("llvm_ir",[&]{write_file(ir,llvm_ir(program)); write_file(runtime_source,runtime);});
             int status=timings.measure("object_generation",[&]{return process({clang_path.string(),"-Wno-override-module","-target",triple,option,"-x","ir","-c",ir.string(),"-o",object.string()});});
-            if(status) source.fail("E0601","LLVM object generation failed; see toolchain diagnostics",{0,0});
+            if(status) source.fail("E0701","LLVM object generation failed; see toolchain diagnostics",{0,0});
             std::vector<std::string> runtime_args={clang_path.string(),"-target",triple,option,"-c",runtime_source.string(),"-o",runtime_object.string()};
             host_paths(runtime_args,CAIRN_HOST_INCLUDE,"-isystem");
             status=timings.measure("runtime_compilation",[&]{return process(runtime_args);});
-            if(status) source.fail("E0601","panic runtime compilation failed; check host C headers/toolchain",{0,0});
+            if(status) source.fail("E0701","panic runtime compilation failed; check host C headers/toolchain",{0,0});
             checks[active]="passed"; active="link";
             std::vector<std::string> link_args={clang_path.string(),"-target",triple,object.string(),runtime_object.string(),"-o",output.string()};
 #ifdef _WIN32
@@ -160,7 +163,7 @@ int main(int argc,char** argv) {
 #endif
             host_paths(link_args,CAIRN_HOST_LIB,"-L");
             status=timings.measure("link",[&]{return process(link_args);});
-            if(status) source.fail("E0602","native link failed; install/configure the host C SDK and linker",{0,0});
+            if(status) source.fail("E0702","native link failed; install/configure the host C SDK and linker",{0,0});
             write_file(key_file,key);
             write_file(artifact_file,fingerprint(read_file(output))+fingerprint(read_file(object))+fingerprint(read_file(runtime_object))+fingerprint(read_file(ir)));
         } else { timings.hit=true; }
@@ -184,7 +187,7 @@ int main(int argc,char** argv) {
     } catch(const Stop&) {
         if(!active.empty()) checks[active]=!source.diagnostics.empty()&&source.diagnostics.back().code=="E0901"?"unsupported":"failed";
     } catch(const std::exception& e) {
-        source.diagnostics.push_back({"E0600",e.what(),{0,0},std::nullopt});
+        source.diagnostics.push_back({"E0700",e.what(),{0,0},std::nullopt});
         if(!active.empty()) checks[active]="failed";
     }
     source.report(json,checks,command=="check"?"check":"build",target); return 1;

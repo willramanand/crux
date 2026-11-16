@@ -1,4 +1,5 @@
 #include "cairn.hpp"
+#include "config.hpp"
 #include <iomanip>
 #include <cstdlib>
 #include <bit>
@@ -67,7 +68,7 @@ void Source::report(bool json, const std::map<std::string,std::string>& checks, 
         return;
     }
     bool unsupported=std::any_of(diagnostics.begin(),diagnostics.end(),[](const auto& d){ return d.code=="E0901"; });
-    std::cout << "{\"schema_version\":\"1.0\",\"language_version\":\"0.1-draft\",\"compiler_version\":\"0.1.0-prototype\",\"command\":"
+    std::cout << "{\"schema_version\":\"1.0\",\"language_version\":\"" CAIRN_LANGUAGE_VERSION "\",\"compiler_version\":\"" CAIRN_COMPILER_VERSION "\",\"command\":"
       << json_string(command) << ",\"status\":" << json_string(diagnostics.empty()?"success":unsupported?"unsupported":"error")
       << ",\"target\":" << json_string(target) << ",\"checks\":{";
     size_t count=0; for(const auto& [name,status]:checks) std::cout << (count++?",":"") << json_string(name) << ':' << json_string(status);

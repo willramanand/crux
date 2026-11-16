@@ -2,6 +2,8 @@
 
 A C++20 compiler prototype for the [Cairn language design](docs/Cairn_Language_Spec_v0.md), using LLVM/Clang 23 for native object generation and linking. Tested host pins: Windows 23.1.1; Ubuntu 23.1.6.
 
+The effective design contract is the original specification plus the normative [C interoperability addendum, draft 0.2](docs/Cairn_C_Interop_Addendum.md). The [agent update](docs/Cairn_C_Interop_Agent_Update.md) supplements the original implementation prompt. The expanded C surface is planned, not yet implemented.
+
 The current executable slice supports local module imports and aliases, module privacy, integer, boolean and floating-point functions, pointer-width integers, local bindings, scalar constants, branches, loops, checked integer arithmetic, and checked numeric casts. It implements `check`, `build`, `run`, and `capabilities`, including schema-valid JSON diagnostics. This is a partial M0/M1 implementation, not a complete safe-language implementation.
 
 ## Build on Windows x64
@@ -62,6 +64,8 @@ Build artifacts, LLVM IR, cache inputs, and metadata are under `.cairn/`. Add `-
 ## Design and validation
 
 The seven supplied design-package files are preserved byte-for-byte in [docs](docs/README.md), including the authoritative spec, prompt, unchanged conformance cases, diagnostic schema, and original package manifest. The original manifest describes the design handoff, not implementation status.
+
+The three C interoperability additions are also preserved byte-for-byte, with their own [integrity manifest](docs/c_interop_manifest.json). The 35 [C interoperability cases](docs/c_interop_cases.json) supplement the original 26 cases. Until C support is advertised, the harness checks explicit E0901 rejection and reports the intended ABI/importer cases as unsupported; that does not validate their C behavior.
 
 See [implementation status and decisions](docs/IMPLEMENTATION.md) for supported grammar, limitations, trusted runtime code, validation results, and the next task. The tests execute supported seeds and report later-stage seeds as unsupported, never as passed. The diagnostic validator checks every constraint used by the supplied schema without requiring Python packages.
 

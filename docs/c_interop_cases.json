@@ -1,0 +1,635 @@
+{
+  "schema_version": "1.0",
+  "language_version": "0.2-draft",
+  "status": "designed_not_executed",
+  "instructions": [
+    "Run only capabilities implemented by the compiler. Unsupported is not passing.",
+    "For C-to-Cairn fixtures generate the real header and library, then compile and execute the C consumer. reference_header is an authored expected surface, not compiler output.",
+    "For Cairn-to-C fixtures compile/link provider.c and execute the Cairn program. Main entry status follows the platform.",
+    "Compile generated public headers as C11 and C++17 or newer. The reference header can be syntax checked separately but is not evidence of Cairn ABI correctness.",
+    "For header_binding fixtures run the declared root-symbol importer action. Resolve active_test_target explicitly. Enable shims only when the case requests them.",
+    "Negative importer cases refer to the initial unsupported-feature policy. Replace them with positive validation only after a deliberate supported-extension decision and capability update.",
+    "When the whole extension is absent E0901 is an unsupported result; require the specific code once the relevant capability is advertised."
+  ],
+  "diagnostic_codes": {
+    "E0601": "Foreign-storage access requires unsafe code",
+    "E0602": "Write through read-only foreign storage",
+    "E0603": "Invalid foreign declaration or exported storage initializer",
+    "E0604": "Open C enum match requires wildcard",
+    "E0605": "Incompatible enum/typedef identity or unchecked closed-enum conversion",
+    "E0606": "Constant or macro not exactly representable",
+    "E0607": "Unsupported or unknown aggregate layout/ABI",
+    "E0608": "Unsupported calling convention, qualifier, or ABI-affecting type",
+    "E0609": "Native type/result not representable in requested C ABI",
+    "E0610": "Requested C binding feature not implemented",
+    "E0611": "Duplicate or conflicting C symbol/header name",
+    "E0612": "C union member access requires unsafe code"
+  },
+  "cases": [
+    {
+      "id": "c_calls_cairn_scalar",
+      "minimum_checkpoint": "M3a",
+      "kind": "c_calls_cairn",
+      "files": {
+        "api.crn": "module api;\nexport C fn cairn_api_version(): u32 { return 1; }\n",
+        "consumer.c": "#include \"cairn_api.h\"\nint main(void) { return cairn_api_version() == 1 ? 0 : 1; }\n"
+      },
+      "expected": {
+        "status": "run_success",
+        "exit_code": 0
+      },
+      "reference_header": "#ifndef CAIRN_API_H\n#define CAIRN_API_H\n#include <stdint.h>\n#include <stddef.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\nuint32_t cairn_api_version(void);\n#ifdef __cplusplus\n}\n#endif\n#endif\n"
+    },
+    {
+      "id": "cairn_calls_c_scalar",
+      "minimum_checkpoint": "M3a",
+      "kind": "cairn_calls_c",
+      "files": {
+        "main.crn": "module tests.c_scalar;\nextern C fn vendor_add(a: u32, b: u32): u32;\nfn main(): i32 { unsafe { return vendor_add(20, 22) as i32; } }\n",
+        "provider.c": "#include <stdint.h>\nuint32_t vendor_add(uint32_t a, uint32_t b) { return a + b; }\n"
+      },
+      "expected": {
+        "status": "run_success",
+        "exit_code": 42
+      }
+    },
+    {
+      "id": "c_aggregate_both_directions",
+      "minimum_checkpoint": "M3a",
+      "kind": "mixed_library_and_executable",
+      "files": {
+        "main.crn": "module tests.aggregate;\nc struct Point { public x: f32; public y: f32; }\nextern C fn vendor_translate(point: Point, dx: f32, dy: f32): Point;\nexport C fn cairn_origin(): Point { return { x: 0, y: 0 }; }\nfn main(): i32 {\n    unsafe {\n        let point = vendor_translate(cairn_origin(), 2, 3);\n        if (point.x == 2 && point.y == 3) { return 0; }\n        return 1;\n    }\n}\n",
+        "provider.c": "#include \"cairn_api.h\"\nPoint vendor_translate(Point point, float dx, float dy) {\n    point.x += dx; point.y += dy; return point;\n}\n",
+        "consumer.c": "#include \"cairn_api.h\"\nint main(void) { Point point = cairn_origin(); return (point.x == 0 && point.y == 0) ? 0 : 1; }\n"
+      },
+      "expected": {
+        "status": "run_success",
+        "exit_code": 0
+      },
+      "notes": "Build the Cairn module as a library for the C consumer with executable entry omitted by the fixture harness, and as an executable with provider.c for the Cairn-to-C path. Execute both; do not count one direction as both.",
+      "reference_header": "#ifndef CAIRN_API_H\n#define CAIRN_API_H\n#include <stdint.h>\n#include <stddef.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\ntypedef struct Point { float x; float y; } Point;\nPoint cairn_origin(void);\n#ifdef __cplusplus\n}\n#endif\n#endif\n"
+    },
+    {
+      "id": "imported_mutable_storage",
+      "minimum_checkpoint": "M3b",
+      "kind": "cairn_calls_c",
+      "files": {
+        "main.crn": "module tests.imported_storage;\nextern C var vendor_state: c_int;\nfn main(): i32 { unsafe { vendor_state = 42; return vendor_state as i32; } }\n",
+        "provider.c": "int vendor_state = 1;\n"
+      },
+      "expected": {
+        "status": "run_success",
+        "exit_code": 42
+      },
+      "notes": "Also execute as a data import from a shared library/DLL on each supported host; a static Linux link does not validate Windows DLL data access."
+    },
+    {
+      "id": "foreign_storage_read_requires_unsafe",
+      "minimum_checkpoint": "M3b",
+      "kind": "negative_cairn",
+      "files": {
+        "main.crn": "module tests.storage_read;\nextern C var vendor_state: c_int;\nfn main(): i32 { return vendor_state as i32; }\n"
+      },
+      "expected": {
+        "status": "compile_error",
+        "diagnostic_code": "E0601"
+      }
+    },
+    {
+      "id": "foreign_storage_write_requires_unsafe",
+      "minimum_checkpoint": "M3b",
+      "kind": "negative_cairn",
+      "files": {
+        "main.crn": "module tests.storage_write;\nextern C var vendor_state: c_int;\nfn main() { vendor_state = 3; }\n"
+      },
+      "expected": {
+        "status": "compile_error",
+        "diagnostic_code": "E0601"
+      }
+    },
+    {
+      "id": "imported_read_only_storage",
+      "minimum_checkpoint": "M3b",
+      "kind": "cairn_calls_c",
+      "files": {
+        "main.crn": "module tests.read_only;\nextern C let vendor_version: u32;\nfn main(): i32 { unsafe { return vendor_version as i32; } }\n",
+        "provider.c": "#include <stdint.h>\nconst uint32_t vendor_version = 7;\n"
+      },
+      "expected": {
+        "status": "run_success",
+        "exit_code": 7
+      }
+    },
+    {
+      "id": "read_only_storage_write_rejected",
+      "minimum_checkpoint": "M3b",
+      "kind": "negative_cairn",
+      "files": {
+        "main.crn": "module tests.read_only_write;\nextern C let vendor_version: u32;\nfn main() { unsafe { vendor_version = 2; } }\n"
+      },
+      "expected": {
+        "status": "compile_error",
+        "diagnostic_code": "E0602"
+      }
+    },
+    {
+      "id": "exported_storage_and_accessor",
+      "minimum_checkpoint": "M3b",
+      "kind": "c_calls_cairn",
+      "files": {
+        "api.crn": "module api;\nexport C let cairn_version_number: u32 = 1;\nexport C var cairn_debug_level: c_int = 0;\nexport C unsafe fn cairn_get_debug_level(): c_int { unsafe { return cairn_debug_level; } }\n",
+        "consumer.c": "#include \"cairn_api.h\"\nint main(void) {\n    cairn_debug_level = 7;\n    return (cairn_version_number == 1 && cairn_get_debug_level() == 7) ? 0 : 1;\n}\n"
+      },
+      "expected": {
+        "status": "run_success",
+        "exit_code": 0
+      },
+      "reference_header": "#ifndef CAIRN_API_H\n#define CAIRN_API_H\n#include <stdint.h>\n#include <stddef.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\nextern const uint32_t cairn_version_number;\nextern int cairn_debug_level;\nint cairn_get_debug_level(void);\n#ifdef __cplusplus\n}\n#endif\n#endif\n"
+    },
+    {
+      "id": "exported_header_constant_has_no_symbol",
+      "minimum_checkpoint": "M3b",
+      "kind": "header_and_symbol_check",
+      "files": {
+        "api.crn": "module api;\nexport C const CAIRN_API_VERSION: u32 = 1;\n",
+        "consumer.c": "#include \"cairn_api.h\"\n#if CAIRN_API_VERSION != 1\n#error Wrong API version\n#endif\nint main(void) { return CAIRN_API_VERSION == 1 ? 0 : 1; }\n"
+      },
+      "expected": {
+        "status": "header_and_manifest_success",
+        "exit_code": 0
+      },
+      "manifest_assertions": {
+        "header_constants": [
+          "CAIRN_API_VERSION"
+        ],
+        "absent_storage_symbols": [
+          "CAIRN_API_VERSION"
+        ]
+      },
+      "reference_header": "#ifndef CAIRN_API_H\n#define CAIRN_API_H\n#include <stdint.h>\n#include <stddef.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n#define CAIRN_API_VERSION UINT32_C(1)\n#ifdef __cplusplus\n}\n#endif\n#endif\n"
+    },
+    {
+      "id": "exported_storage_nonconstant_initializer",
+      "minimum_checkpoint": "M3b",
+      "kind": "negative_cairn",
+      "files": {
+        "main.crn": "module tests.dynamic_global;\nfn obtain(): c_int { return 1; }\nexport C var state: c_int = obtain();\nfn main() { }\n"
+      },
+      "expected": {
+        "status": "compile_error",
+        "diagnostic_code": "E0603"
+      }
+    },
+    {
+      "id": "imported_storage_initializer_rejected",
+      "minimum_checkpoint": "M3b",
+      "kind": "negative_cairn",
+      "files": {
+        "main.crn": "module tests.import_initializer;\nextern C var state: c_int = 1;\nfn main() { }\n"
+      },
+      "expected": {
+        "status": "compile_error",
+        "diagnostic_code": "E0603"
+      }
+    },
+    {
+      "id": "c_enum_unknown_value",
+      "minimum_checkpoint": "M3b",
+      "kind": "cairn_executable",
+      "files": {
+        "main.crn": "module tests.open_enum;\nc enum Status: u32 { ok = 0, failed = 1, }\nfn main(): i32 {\n    let status = Status.from_raw(77);\n    return match status { .ok => 1, .failed => 2, _ => 0, };\n}\n"
+      },
+      "expected": {
+        "status": "run_success",
+        "exit_code": 0
+      }
+    },
+    {
+      "id": "c_enum_requires_wildcard",
+      "minimum_checkpoint": "M3b",
+      "kind": "negative_cairn",
+      "files": {
+        "main.crn": "module tests.enum_match;\nc enum Status: u32 { ok = 0, failed = 1, }\nfn status_code(status: Status): u32 {\n    return match status { .ok => 0, .failed => 1, };\n}\nfn main() { }\n"
+      },
+      "expected": {
+        "status": "compile_error",
+        "diagnostic_code": "E0604"
+      }
+    },
+    {
+      "id": "fixed_width_c_enum_export",
+      "minimum_checkpoint": "M3b",
+      "kind": "c_calls_cairn",
+      "files": {
+        "api.crn": "module api;\npublic c enum Status: u32 { ok = 0, failed = 1, }\nexport C fn cairn_status(): Status { return Status.ok; }\n",
+        "consumer.c": "#include \"cairn_api.h\"\nint main(void) {\n    Status future = (Status)77;\n    return (sizeof(Status) == sizeof(uint32_t) && cairn_status() == Status_ok && future == 77) ? 0 : 1;\n}\n"
+      },
+      "expected": {
+        "status": "run_success",
+        "exit_code": 0
+      },
+      "reference_header": "#ifndef CAIRN_API_H\n#define CAIRN_API_H\n#include <stdint.h>\n#include <stddef.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\ntypedef uint32_t Status;\n#define Status_ok UINT32_C(0)\n#define Status_failed UINT32_C(1)\nStatus cairn_status(void);\n#ifdef __cplusplus\n}\n#endif\n#endif\n"
+    },
+    {
+      "id": "native_enum_not_implicitly_c_abi",
+      "minimum_checkpoint": "M3b",
+      "kind": "negative_cairn",
+      "files": {
+        "api.crn": "module api;\nenum NativeStatus { ok, failed, }\nexport C fn cairn_status(): NativeStatus { return NativeStatus.ok; }\n"
+      },
+      "expected": {
+        "status": "compile_error",
+        "diagnostic_code": "E0609"
+      }
+    },
+    {
+      "id": "transparent_alias_matches_c_typedef",
+      "minimum_checkpoint": "M3b",
+      "kind": "cairn_calls_c",
+      "files": {
+        "main.crn": "module tests.alias;\ntype VendorSize = c_size;\nextern C fn vendor_size(): VendorSize;\nfn main(): i32 { unsafe { return vendor_size() as i32; } }\n",
+        "provider.c": "#include <stdint.h>\n#include <stddef.h>\ntypedef size_t VendorSize;\nVendorSize vendor_size(void) { return sizeof(uint32_t); }\n"
+      },
+      "expected": {
+        "status": "run_success",
+        "exit_code": 4
+      }
+    },
+    {
+      "id": "opaque_type_by_value_rejected",
+      "minimum_checkpoint": "M3b",
+      "kind": "negative_cairn",
+      "files": {
+        "main.crn": "module tests.incomplete;\nc opaque Context;\nextern C fn vendor_context(): Context;\nfn main() { }\n"
+      },
+      "expected": {
+        "status": "compile_error",
+        "diagnostic_code": "E0607"
+      }
+    },
+    {
+      "id": "c_union_access_in_unsafe",
+      "minimum_checkpoint": "M3b",
+      "kind": "cairn_executable",
+      "files": {
+        "main.crn": "module tests.union_read;\nc union NumberBits { public integer: u32; public real: f32; }\nfn main(): i32 {\n    let bits: NumberBits = { integer: 7 };\n    unsafe { return bits.integer as i32; }\n}\n"
+      },
+      "expected": {
+        "status": "run_success",
+        "exit_code": 7
+      }
+    },
+    {
+      "id": "c_union_member_access_requires_unsafe",
+      "minimum_checkpoint": "M3b",
+      "kind": "negative_cairn",
+      "files": {
+        "main.crn": "module tests.union_unsafe;\nc union NumberBits { public integer: u32; public real: f32; }\nfn main(): i32 { let bits: NumberBits = { integer: 7 }; return bits.integer as i32; }\n"
+      },
+      "expected": {
+        "status": "compile_error",
+        "diagnostic_code": "E0612"
+      }
+    },
+    {
+      "id": "c_callback_round_trip",
+      "minimum_checkpoint": "M3b",
+      "kind": "cairn_calls_c",
+      "files": {
+        "main.crn": "module tests.callback;\ntype Transform = extern C fn(value: u32): u32;\nextern C fn vendor_apply(callback: Transform, value: u32): u32;\nexport C fn cairn_double(value: u32): u32 { return value * 2; }\nfn main(): i32 { unsafe { return vendor_apply(cairn_double, 7) as i32; } }\n",
+        "provider.c": "#include <stdint.h>\ntypedef uint32_t (*Transform)(uint32_t);\nuint32_t vendor_apply(Transform callback, uint32_t value) { return callback(value); }\n"
+      },
+      "expected": {
+        "status": "run_success",
+        "exit_code": 14
+      }
+    },
+    {
+      "id": "nullable_callback_with_context",
+      "minimum_checkpoint": "M3b",
+      "kind": "cairn_calls_c",
+      "files": {
+        "main.crn": "module tests.callback_context;\ntype EventCallback = (extern C fn(context: void*?, code: c_int))?;\nextern C fn vendor_notify(callback: EventCallback);\nexport C fn cairn_event(context: void*?, code: c_int) { }\nfn main() { unsafe { vendor_notify(cairn_event); vendor_notify(null); } }\n",
+        "provider.c": "#include <stddef.h>\ntypedef void (*EventCallback)(void*, int);\nvoid vendor_notify(EventCallback callback) { if (callback) callback(NULL, 7); }\n"
+      },
+      "expected": {
+        "status": "run_success",
+        "exit_code": 0
+      }
+    },
+    {
+      "id": "native_bool_export_rejected",
+      "minimum_checkpoint": "M3b",
+      "kind": "negative_cairn",
+      "files": {
+        "api.crn": "module api;\nexport C fn cairn_ready(): bool { return true; }\n"
+      },
+      "expected": {
+        "status": "compile_error",
+        "diagnostic_code": "E0609"
+      }
+    },
+    {
+      "id": "duplicate_c_symbols",
+      "minimum_checkpoint": "M3b",
+      "kind": "negative_cairn",
+      "files": {
+        "a.crn": "module a;\nexport C fn duplicate(): u32 { return 1; }\n",
+        "b.crn": "module b;\nexport C fn duplicate(): u32 { return 2; }\n"
+      },
+      "expected": {
+        "status": "compile_error",
+        "diagnostic_code": "E0611"
+      },
+      "notes": "Both modules are linked into one requested library; do not test only separate compilations."
+    },
+    {
+      "id": "header_enum_actual_representation",
+      "minimum_checkpoint": "M3c",
+      "kind": "header_binding",
+      "files": {
+        "vendor.h": "typedef enum VendorMode { VENDOR_NEGATIVE = -1, VENDOR_READY = 1 } VendorMode;\nVendorMode vendor_mode(void);\n",
+        "provider.c": "#include \"vendor.h\"\nVendorMode vendor_mode(void) { return (VendorMode)77; }\n",
+        "main.crn": "module tests.import_enum;\nimport vendor;\nfn main(): i32 { unsafe { return vendor.vendor_mode().raw() as i32; } }\n"
+      },
+      "expected": {
+        "status": "run_success",
+        "exit_code": 77
+      },
+      "binding_request": {
+        "header": "vendor.h",
+        "module": "vendor",
+        "roots": [
+          "VendorMode",
+          "vendor_mode"
+        ],
+        "target": "active_test_target",
+        "language_mode": "c11"
+      },
+      "binding_assertions": {
+        "enum_identity_preserved": true,
+        "underlying_type_matches_clang": true,
+        "unknown_values_valid": true
+      },
+      "notes": "Expected executable exit code is 77. Record the actual target-selected enum representation; do not hardcode i32 in the importer."
+    },
+    {
+      "id": "typedef_and_record_share_identity",
+      "minimum_checkpoint": "M3c",
+      "kind": "header_binding",
+      "files": {
+        "vendor.h": "struct VendorPoint { int x; int y; };\ntypedef struct VendorPoint VendorPoint;\nVendorPoint vendor_identity(struct VendorPoint value);\n"
+      },
+      "expected": {
+        "status": "binding_success"
+      },
+      "binding_request": {
+        "header": "vendor.h",
+        "module": "vendor",
+        "roots": [
+          "VendorPoint",
+          "vendor_identity"
+        ],
+        "target": "active_test_target",
+        "language_mode": "c11"
+      },
+      "binding_assertions": {
+        "one_record_identity": true,
+        "typedef_transparent": true
+      },
+      "notes": ""
+    },
+    {
+      "id": "numeric_macro_becomes_constant",
+      "minimum_checkpoint": "M3c",
+      "kind": "header_binding",
+      "files": {
+        "vendor.h": "#include <stdint.h>\n#define VENDOR_LIMIT UINT32_C(1024)\n"
+      },
+      "expected": {
+        "status": "binding_success"
+      },
+      "binding_request": {
+        "header": "vendor.h",
+        "module": "vendor",
+        "roots": [
+          "VENDOR_LIMIT"
+        ],
+        "target": "active_test_target",
+        "language_mode": "c11"
+      },
+      "binding_assertions": {
+        "constant_value": 1024,
+        "no_external_storage_symbol": true
+      },
+      "notes": ""
+    },
+    {
+      "id": "static_inline_requires_compiled_shim",
+      "minimum_checkpoint": "M3c",
+      "kind": "header_binding",
+      "files": {
+        "vendor.h": "#include <stdint.h>\nstatic inline uint32_t vendor_plus_one(uint32_t value) { return value + 1; }\n",
+        "main.crn": "module tests.inline_shim;\nimport vendor;\nfn main(): i32 { unsafe { return vendor.vendor_plus_one(6) as i32; } }\n"
+      },
+      "expected": {
+        "status": "run_success",
+        "exit_code": 7
+      },
+      "binding_request": {
+        "header": "vendor.h",
+        "module": "vendor",
+        "roots": [
+          "vendor_plus_one"
+        ],
+        "target": "active_test_target",
+        "language_mode": "c11"
+      },
+      "binding_assertions": {
+        "real_c_shim_compiled": true,
+        "original_inline_not_assumed_external_symbol": true
+      },
+      "notes": "Enable explicit shim generation for this root and execute the mixed-language result."
+    },
+    {
+      "id": "required_bitfield_by_value_rejected_without_shim",
+      "minimum_checkpoint": "M3c",
+      "kind": "header_binding",
+      "files": {
+        "vendor.h": "struct VendorBits { unsigned flags:3; unsigned mode:5; };\nstruct VendorBits vendor_bits(void);\n"
+      },
+      "expected": {
+        "status": "binding_error",
+        "diagnostic_code": "E0607"
+      },
+      "binding_request": {
+        "header": "vendor.h",
+        "module": "vendor",
+        "roots": [
+          "vendor_bits"
+        ],
+        "target": "active_test_target",
+        "language_mode": "c11"
+      },
+      "binding_assertions": {
+        "shim_generation": false,
+        "no_equal_size_byte_array_substitution": true
+      },
+      "notes": ""
+    },
+    {
+      "id": "required_tls_rejected_without_accessor",
+      "minimum_checkpoint": "M3c",
+      "kind": "header_binding",
+      "files": {
+        "vendor.h": "extern _Thread_local int vendor_tls;\n"
+      },
+      "expected": {
+        "status": "binding_error",
+        "diagnostic_code": "E0610"
+      },
+      "binding_request": {
+        "header": "vendor.h",
+        "module": "vendor",
+        "roots": [
+          "vendor_tls"
+        ],
+        "target": "active_test_target",
+        "language_mode": "c11"
+      },
+      "binding_assertions": {
+        "no_ordinary_global_substitution": true
+      },
+      "notes": ""
+    },
+    {
+      "id": "required_c_atomic_rejected_without_accessor",
+      "minimum_checkpoint": "M3c",
+      "kind": "header_binding",
+      "files": {
+        "vendor.h": "#include <stdatomic.h>\nextern _Atomic int vendor_atomic;\n"
+      },
+      "expected": {
+        "status": "binding_error",
+        "diagnostic_code": "E0610"
+      },
+      "binding_request": {
+        "header": "vendor.h",
+        "module": "vendor",
+        "roots": [
+          "vendor_atomic"
+        ],
+        "target": "active_test_target",
+        "language_mode": "c11"
+      },
+      "binding_assertions": {
+        "no_nonatomic_storage_substitution": true
+      },
+      "notes": ""
+    },
+    {
+      "id": "required_varargs_rejected_without_bridge",
+      "minimum_checkpoint": "M3c",
+      "kind": "header_binding",
+      "files": {
+        "vendor.h": "int vendor_log(const char* format, ...);\n"
+      },
+      "expected": {
+        "status": "binding_error",
+        "diagnostic_code": "E0610"
+      },
+      "binding_request": {
+        "header": "vendor.h",
+        "module": "vendor",
+        "roots": [
+          "vendor_log"
+        ],
+        "target": "active_test_target",
+        "language_mode": "c11"
+      },
+      "binding_assertions": {
+        "no_variadic_arguments_dropped": true
+      },
+      "notes": ""
+    },
+    {
+      "id": "required_long_double_not_approximated",
+      "minimum_checkpoint": "M3c",
+      "kind": "header_binding",
+      "files": {
+        "vendor.h": "long double vendor_precise(long double value);\n"
+      },
+      "expected": {
+        "status": "binding_error",
+        "diagnostic_code": "E0608"
+      },
+      "binding_request": {
+        "header": "vendor.h",
+        "module": "vendor",
+        "roots": [
+          "vendor_precise"
+        ],
+        "target": "active_test_target",
+        "language_mode": "c11"
+      },
+      "binding_assertions": {
+        "no_f64_approximation": true
+      },
+      "notes": ""
+    },
+    {
+      "id": "nullable_const_pointer_preserved",
+      "minimum_checkpoint": "M3c",
+      "kind": "header_binding",
+      "files": {
+        "vendor.h": "const unsigned char* vendor_bytes(void);\n"
+      },
+      "expected": {
+        "status": "binding_success"
+      },
+      "binding_request": {
+        "header": "vendor.h",
+        "module": "vendor",
+        "roots": [
+          "vendor_bytes"
+        ],
+        "target": "active_test_target",
+        "language_mode": "c11"
+      },
+      "binding_assertions": {
+        "nullable_raw_pointer_default": true,
+        "const_pointee_preserved": true,
+        "no_native_reference_invention": true
+      },
+      "notes": ""
+    },
+    {
+      "id": "binding_cache_header_and_config_invalidation",
+      "minimum_checkpoint": "M3c",
+      "kind": "header_binding",
+      "files": {
+        "vendor.h": "#ifndef VENDOR_VALUE\n#define VENDOR_VALUE 1\n#endif\n#define VENDOR_COMPUTED (VENDOR_VALUE + 1)\n"
+      },
+      "expected": {
+        "status": "cache_contract_success"
+      },
+      "binding_request": {
+        "header": "vendor.h",
+        "module": "vendor",
+        "roots": [
+          "VENDOR_COMPUTED"
+        ],
+        "target": "active_test_target",
+        "language_mode": "c11"
+      },
+      "binding_assertions": {
+        "unchanged_input_reuses_cache": true,
+        "transitive_header_edit_invalidates": true,
+        "define_change_invalidates": true,
+        "target_change_invalidates": true,
+        "toolchain_change_invalidates": true
+      },
+      "notes": "Run generation repeatedly with controlled input changes. Cache behavior is measured, not inferred from the existence of a hash field."
+    }
+  ]
+}

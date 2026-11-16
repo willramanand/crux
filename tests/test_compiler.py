@@ -17,6 +17,7 @@ WORK = Path(sys.argv[2]).resolve()
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = json.loads((ROOT / "docs/diagnostics.schema.json").read_text())
 SEEDS = json.loads((ROOT / "docs/conformance_cases.json").read_text())
+C_INTEROP = json.loads((ROOT / "docs/c_interop_cases.json").read_text())
 WORK.mkdir(parents=True, exist_ok=True)
 RUN = Path(tempfile.mkdtemp(prefix="run-",dir=WORK))
 sys.argv[1:] = sys.argv[3:]
@@ -223,6 +224,11 @@ class CompilerTests(unittest.TestCase):
     def test_package_integrity(self):
         manifest=json.loads((ROOT/"docs/design_manifest.json").read_text())
         for entry in manifest["files"]:
+            raw=(ROOT/"docs"/entry["name"]).read_bytes()
+            self.assertEqual(len(raw),entry["bytes"])
+            self.assertEqual(hashlib.sha256(raw).hexdigest(),entry["sha256"])
+        supplement=json.loads((ROOT/"docs/c_interop_manifest.json").read_text())
+        for entry in supplement["files"]:
             raw=(ROOT/"docs"/entry["name"]).read_bytes()
             self.assertEqual(len(raw),entry["bytes"])
             self.assertEqual(hashlib.sha256(raw).hexdigest(),entry["sha256"])
@@ -464,6 +470,31 @@ class CompilerTests(unittest.TestCase):
             self.native("module sized; fn f(x:usize):usize{return x+1;} fn main():i32 {let x:usize=41;return f(x) as i32;}",42,mode=mode)
             self.native("module sized; fn shift(x:u8,n:u64):u8{return x<<n;} fn main():i32{return shift(3,2) as i32;}",12,mode=mode)
             self.native("module sized; fn f(x:isize):isize{return -x;} fn main(){let x=f(-9223372036854775808);}",panic="P0001",mode=mode)
+
+    def test_c_interop_contract_and_unsupported_cases(self):
+        capabilities=json.loads(self.invoke("capabilities","--format","json").stdout)
+        self.assertEqual(capabilities["language_version"],"0.2-draft")
+        self.assertEqual(capabilities["supported_c_interop_seed_cases"],[],"implement real mixed-language fixture execution before advertising C support")
+        self.assertEqual(capabilities["c_interop_checkpoints"],{"M3a":"unsupported","M3b":"unsupported","M3c":"unsupported"})
+        results=[]
+        for case in C_INTEROP["cases"]:
+            with self.subTest(case=case["id"]):
+                folder=self.fixture("module probe; fn main(){}").parent
+                for name,content in case["files"].items():
+                    path=folder/name; path.parent.mkdir(parents=True,exist_ok=True); path.write_text(content,encoding="utf-8")
+                if case["kind"]=="header_binding":
+                    result=self.invoke("bind-c","--header",folder/case["binding_request"]["header"],"--module",case["binding_request"]["module"],"--format","json")
+                    data=self.envelope(result)
+                    self.assertEqual(data["status"],"unsupported"); self.assertEqual(data["diagnostics"][0]["code"],"E0901")
+                else:
+                    for name in case["files"]:
+                        if name.endswith(".crn"):
+                            data=self.envelope(self.invoke("check",folder/name,"--format","json"))
+                            self.assertEqual(data["status"],"unsupported"); self.assertEqual(data["diagnostics"][0]["code"],"E0901")
+                results.append({"id":case["id"],"minimum_checkpoint":case["minimum_checkpoint"],"status":"unsupported","reason":"entire C extension absent; intended ABI/importer assertions not executed"})
+        (WORK/"c-interop-seed-results.json").write_text(json.dumps({"schema_version":"0.1","cases":results},indent=2))
+        missing=self.envelope(self.invoke("check",WORK/"missing-again.crn","--format","json"))
+        self.assertEqual(missing["diagnostics"][0]["code"],"E0700")
 
 
 if __name__ == "__main__":

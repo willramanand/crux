@@ -7,3 +7,6 @@ docs/design_manifest.json -text
 docs/diagnostic_example.json -text
 docs/diagnostics.schema.json -text
 docs/README.md -text
+docs/Cairn_C_Interop_Addendum.md -text
+docs/Cairn_C_Interop_Agent_Update.md -text
+docs/c_interop_cases.json -text

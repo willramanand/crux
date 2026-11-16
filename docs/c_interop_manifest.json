@@ -1,0 +1,30 @@
+{
+  "schema_version": "1.0",
+  "language_version": "0.2-draft",
+  "normative_order": [
+    "Cairn_Language_Spec_v0.md",
+    "Cairn_C_Interop_Addendum.md"
+  ],
+  "agent_instructions": [
+    "Cairn_Code_Agent_Prompt.md",
+    "Cairn_C_Interop_Agent_Update.md"
+  ],
+  "case_count": 35,
+  "files": [
+    {
+      "name": "Cairn_C_Interop_Addendum.md",
+      "bytes": 25261,
+      "sha256": "2d21ef437fb42875ba0f87124c7b1ae27a52d7bae8b34a833148879d78a323f7"
+    },
+    {
+      "name": "Cairn_C_Interop_Agent_Update.md",
+      "bytes": 3304,
+      "sha256": "d3a7def0efe853cd70fcd49f0c71860de7f448a6c4b6d19b2ecbd29753fd063b"
+    },
+    {
+      "name": "c_interop_cases.json",
+      "bytes": 24409,
+      "sha256": "b9ae776e5ed3bc6d4ff6f748978f92b43ff0433d1c3adfa1979eb2ad48402908"
+    }
+  ]
+}
