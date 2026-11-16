@@ -1,0 +1,9 @@
+module examples.overflow;
+
+fn increment(value: u8): u8 {
+    return value + 1;
+}
+
+fn main() {
+    let value = increment(255);
+}

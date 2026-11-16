@@ -1,0 +1,195 @@
+#include "cairn.hpp"
+#include <cctype>
+
+namespace cairn {
+static bool alpha(char c) { return (c>='a'&&c<='z')||(c>='A'&&c<='Z')||c=='_'; }
+static bool digit(char c) { return c>='0'&&c<='9'; }
+std::vector<Token> lex(Source& s) {
+    std::vector<Token> out;
+    size_t i=0;
+    if(s.text.starts_with("\xef\xbb\xbf")) i=3;
+    while(i<s.text.size()) {
+        char c=s.text[i]; size_t start=i;
+        if(c==' '||c=='\t'||c=='\r'||c=='\n') { ++i; continue; }
+        if(s.text.compare(i,2,"//")==0) { while(i<s.text.size()&&s.text[i]!='\n') ++i; continue; }
+        if(s.text.compare(i,2,"/*")==0) {
+            i+=2; auto end=s.text.find("*/",i);
+            if(end==std::string::npos) s.fail("E0006","unterminated block comment",{start,s.text.size()});
+            i=end+2; continue;
+        }
+        Token::Kind kind=Token::Symbol;
+        if(alpha(c)) { kind=Token::Word; while(i<s.text.size()&&(alpha(s.text[i])||digit(s.text[i]))) ++i; }
+        else if(digit(c)) {
+            kind=Token::Number; while(i<s.text.size()&&(alpha(s.text[i])||digit(s.text[i])||s.text[i]=='.')) ++i;
+            auto literal=s.text.substr(start,i-start);
+            if(!literal.starts_with("0x")&&!literal.starts_with("0b")&&literal.find_first_of(".eE")!=std::string::npos)
+                s.fail("E0901","floating-point literals are not implemented",{start,i});
+        }
+        else {
+            static const std::vector<std::string> pairs={"<<=",">>=","==","!=","<=",">=","&&","||","<<",">>","+=","-=","*=","/=","%=","&=","|=","^=","??"};
+            bool found=false;
+            for(const auto& op:pairs) if(s.text.compare(i,op.size(),op)==0) { i+=op.size(); found=true; break; }
+            if(!found) {
+                if(std::string("{}();,:.+-*/%<>=!~&|^?[]").find(c)==std::string::npos)
+                    s.fail(c=='"'?"E0901":"E0100",c=='"'?"text literals are not implemented in this scalar slice":"unexpected source character",{i,i+1});
+                ++i;
+            }
+        }
+        out.push_back({s.text.substr(start,i-start),{start,i},kind});
+    }
+    out.push_back({"<eof>",{i,i},Token::End}); return out;
+}
+
+class Parser {
+    Source& s; const std::vector<Token>& ts; size_t pos=0; int depth=0;
+    struct Guard {
+        Parser& p;
+        explicit Guard(Parser& p):p(p) { if(++p.depth>256) p.s.fail("E0002","prototype nesting limit is 256",p.peek().span); }
+        ~Guard() { --p.depth; }
+    };
+    const Token& peek() const { return ts[pos]; }
+    Token take() { auto t=peek(); if(t.kind!=Token::End) ++pos; return t; }
+    bool at(const std::string& x) const { return peek().text==x; }
+    bool eat(const std::string& x) { if(!at(x)) return false; take(); return true; }
+    Token need(const std::string& x) { if(!at(x)) s.fail("E0003","expected '"+x+"', found '"+peek().text+"'",peek().span); return take(); }
+    Token identifier() {
+        static const std::set<std::string> reserved={"fn","public","module","import","let","var","const","if","else","while","for","return","break","continue","true","false","null","as","mut","own","move","new","struct","enum","match","fails","try","defer","drop","unsafe","extern","export","async","await","spawn","tasks","interface","impl","distinct","discard","reflect","inline","noinline"};
+        if(peek().kind!=Token::Word||reserved.contains(peek().text)) s.fail("E0003","expected identifier",peek().span);
+        return take();
+    }
+    std::string path() { auto name=identifier().text; while(eat(".")) name+='.'+identifier().text; return name; }
+    Type type() {
+        if(at("&")||at("own")||at("(")||at("extern")) s.fail("E0901","reference, owner and function types are not implemented",peek().span);
+        auto t=identifier(); Type result{t.text};
+        if(result.name!="void"&&!result.bits()) s.fail("E0901","type '"+t.text+"' is not implemented",t.span);
+        if(at("?")||at("??")||at("*")||at("[")||at("<")) s.fail("E0901","optional, pointer, array and generic types are not implemented",peek().span);
+        return result;
+    }
+    static int precedence(const std::string& op) {
+        if(op=="||") return 1; if(op=="&&") return 2;
+        if(op=="|") return 3; if(op=="^") return 4; if(op=="&") return 5;
+        if(op=="=="||op=="!=") return 6;
+        if(op=="<"||op=="<="||op==">"||op==">=") return 7;
+        if(op=="<<"||op==">>") return 8;
+        if(op=="+"||op=="-") return 9;
+        if(op=="*"||op=="/"||op=="%") return 10;
+        return 0;
+    }
+    void tree_limit(Expr& e) {
+        e.tree_depth=1;
+        for(const auto& arg:e.args) e.tree_depth=std::max(e.tree_depth,arg->tree_depth+1);
+        if(e.tree_depth>256) s.fail("E0002","prototype expression tree limit is 256",e.span);
+    }
+    E expr(int lowest=1) {
+        Guard guard(*this); E left;
+        auto t=take();
+        if(t.text=="-"||t.text=="+"||t.text=="!"||t.text=="~") {
+            left=std::make_unique<Expr>(); left->kind=Expr::Unary; left->text=t.text; left->args.push_back(expr(11));
+        } else if(t.text=="(") { left=expr(); need(")"); left->parenthesized=true; }
+        else {
+            left=std::make_unique<Expr>(); left->text=t.text;
+            if(t.kind==Token::Number) left->kind=Expr::Integer;
+            else if(t.text=="true"||t.text=="false") left->kind=Expr::Boolean;
+            else if(t.text=="null"||t.text=="move"||t.text=="try"||t.text=="new"||t.text=="await"||t.text=="spawn"||t.text=="&"||t.text=="*")
+                s.fail("E0901","expression feature '"+t.text+"' is not implemented",t.span);
+            else if(t.kind==Token::Word) {
+                // Apply the identifier rules even though the token has been consumed.
+                --pos; identifier(); left->kind=Expr::Name;
+            } else s.fail("E0003","expected expression",t.span);
+        }
+        left->span={t.span.start,ts[pos-1].span.end}; tree_limit(*left);
+        while(true) {
+            if(at("(") && lowest<=12) {
+                if(left->kind!=Expr::Name) s.fail("E0901","indirect function calls are not implemented",left->span);
+                take(); left->kind=Expr::Call;
+                if(!at(")")) do { left->args.push_back(expr()); } while(eat(",")&&!at(")"));
+                left->span.end=need(")").span.end; tree_limit(*left); continue;
+            }
+            if(at("as")&&lowest<=11) {
+                take(); auto cast=std::make_unique<Expr>(); cast->kind=Expr::Cast;
+                cast->span.start=left->span.start; cast->cast_type=type(); cast->span.end=ts[pos-1].span.end;
+                cast->args.push_back(std::move(left)); tree_limit(*cast); left=std::move(cast); continue;
+            }
+            if(at("??")||at(".")||at("[")) s.fail("E0901","optional, member and index expressions are not implemented",peek().span);
+            int p=precedence(peek().text); if(p<lowest||p==0) break;
+            auto op=take(); auto right=expr(p+1);
+            bool comparison=p==6||p==7;
+            if(comparison&&!left->parenthesized&&left->kind==Expr::Binary&&(precedence(left->text)==6||precedence(left->text)==7))
+                s.fail("E0004","chained comparisons require explicit boolean operations",op.span);
+            auto binary=std::make_unique<Expr>(); binary->kind=Expr::Binary; binary->text=op.text;
+            binary->span={left->span.start,right->span.end}; binary->args.push_back(std::move(left)); binary->args.push_back(std::move(right)); tree_limit(*binary); left=std::move(binary);
+        }
+        return left;
+    }
+    S block() {
+        Guard guard(*this); auto b=std::make_unique<Stmt>(); b->kind=Stmt::Block; b->span.start=need("{").span.start;
+        while(!at("}")&&peek().kind!=Token::End) b->statements.push_back(stmt());
+        b->span.end=need("}").span.end; return b;
+    }
+    S simple(bool semicolon=true) {
+        auto st=std::make_unique<Stmt>(); st->span.start=peek().span.start;
+        if(at("let")||at("var")) {
+            st->kind=Stmt::Binding; st->mutable_binding=take().text=="var"; st->name=identifier().text;
+            if(eat(":")) st->annotation=type();
+            if(at(";")) s.fail("E0901","uninitialized locals are not supported; initialize this binding",peek().span);
+            need("="); st->expr=expr();
+        } else {
+            st->expr=expr(); st->kind=Stmt::Expression;
+            static const std::set<std::string> assignment={"=","+=","-=","*=","/=","%=","&=","|=","^=","<<=",">>="};
+            if(assignment.contains(peek().text)) {
+                st->kind=Stmt::Assign; st->op=take().text;
+                if(st->expr->kind!=Expr::Name) s.fail("E0106","assignment requires a local binding",st->expr->span);
+                st->name=st->expr->text; st->expr=expr();
+            }
+        }
+        if(semicolon) need(";"); st->span.end=ts[pos-1].span.end; return st;
+    }
+    S stmt() {
+        Guard guard(*this); if(at("{")) return block();
+        auto st=std::make_unique<Stmt>(); st->span.start=peek().span.start;
+        if(eat("if")) {
+            st->kind=Stmt::If; if(at("let")) s.fail("E0901","optional matching is not implemented",peek().span);
+            need("("); st->condition=expr(); need(")"); st->body=block();
+            if(eat("else")) st->otherwise=at("if")?stmt():block();
+        } else if(eat("while")) {
+            st->kind=Stmt::While; need("("); st->condition=expr(); need(")"); st->body=block();
+        } else if(eat("for")) {
+            st->kind=Stmt::For; need("("); if(!at(";")) st->init=simple(false); need(";");
+            if(!at(";")) st->condition=expr(); need(";");
+            if(!at(")")) st->increment=simple(false); need(")"); st->body=block();
+        } else if(eat("return")) { st->kind=Stmt::Return; if(!at(";")) st->expr=expr(); need(";"); }
+        else if(at("break")||at("continue")) { st->kind=take().text=="break"?Stmt::Break:Stmt::Continue; need(";"); }
+        else {
+            static const std::set<std::string> later={"defer","unsafe","tasks","match","discard","drop","const"};
+            if(later.contains(peek().text)) s.fail("E0901","statement feature '"+peek().text+"' is not implemented",peek().span);
+            return simple();
+        }
+        st->span.end=ts[pos-1].span.end; return st;
+    }
+public:
+    Parser(Source& s,const std::vector<Token>& ts):s(s),ts(ts) {}
+    Module module() {
+        Module m; need("module"); m.name=path(); need(";");
+        while(peek().kind!=Token::End) {
+            Function f; f.span.start=peek().span.start; f.public_symbol=eat("public");
+            if(eat("const")) {
+                auto name=identifier(); need(":"); auto ty=type(); need("="); auto value=expr(); auto end=need(";");
+                m.constants.push_back({name.text,ty,std::move(value),{f.span.start,end.span.end},f.public_symbol}); continue;
+            }
+            if(!at("fn")) s.fail("E0901","only ordinary function declarations are implemented; found '"+peek().text+"'",peek().span);
+            need("fn"); f.name=identifier().text;
+            if(at(".")||at("<")) s.fail("E0901","methods and generic functions are not implemented",peek().span);
+            need("(");
+            if(!at(")")) do {
+                bool mut=eat("var"); auto name=identifier(); need(":"); auto ty=type();
+                f.parameters.push_back({name.text,ty,name.span,mut});
+            } while(eat(",")&&!at(")"));
+            need(")"); if(eat(":")) f.result=type();
+            if(at("fails")) s.fail("E0901","typed errors are not implemented",peek().span);
+            f.body=block(); f.span.end=f.body->span.end; m.functions.push_back(std::move(f));
+        }
+        return m;
+    }
+};
+Module parse(Source& source,const std::vector<Token>& tokens) { return Parser(source,tokens).module(); }
+}

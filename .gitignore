@@ -1,0 +1,7 @@
+/build*/
+/.cairn/
+/.codex-attachments/
+*.obj
+*.o
+*.exe
+__pycache__/

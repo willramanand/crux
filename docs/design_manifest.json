@@ -1,0 +1,159 @@
+{
+  "schema_version": "1.0",
+  "name": "Cairn",
+  "language_version": "0.1-draft",
+  "date": "2026-11-16",
+  "package_status": "design_only_no_compiler_execution",
+  "priority_order": [
+    "memory_and_data_race_safety",
+    "readable_small_syntax",
+    "predictable_runtime_costs",
+    "fast_incremental_compilation",
+    "cross_platform_tooling",
+    "clean_c_abi"
+  ],
+  "decisions": {
+    "source_extension": ".crn",
+    "type_declarations": "name: Type",
+    "locals": [
+      "let",
+      "var"
+    ],
+    "optional": "T?",
+    "absence": "null",
+    "fallible_return": "T fails E",
+    "error_propagation": "try",
+    "references": [
+      "&T",
+      "&mut T"
+    ],
+    "raw_pointer": "T*",
+    "ownership": "own T",
+    "transfer": "move",
+    "heap_allocation": "new T { ... }",
+    "factory": "named_function",
+    "destructor": "drop fn Type(self: &mut Type)",
+    "defer": "lexical_scope_eager_call_capture",
+    "panics": "abort_without_unwinding",
+    "overflow": "checked_all_builds",
+    "ordinary_allocation_failure": "abort_handler",
+    "recoverable_allocation": "explicit_fallible_apis",
+    "shared_ownership": "explicit_library_type",
+    "reflection": "bounded_compile_time_queries_opt_in_runtime_metadata",
+    "macros": "no_arbitrary_syntax_or_text_macros",
+    "backend": "llvm_first_backend_neutral_checked_ir",
+    "bootstrap_default": "cpp20_cmake_ninja_pinned_llvm",
+    "c_exports": "export C",
+    "c_imports": "extern C",
+    "c_layout": "c struct",
+    "runtime": "no_mandatory_gc_or_scheduler",
+    "stdlib_layers": [
+      "core",
+      "alloc",
+      "std"
+    ],
+    "borrowed_returns": "forbidden_for_user_functions_in_v0",
+    "borrowed_storage": "forbidden_in_ordinary_owning_aggregates_and_escaping_closures",
+    "loan_exceptions": [
+      "compiler_audited_view_intrinsics",
+      "compiler_recognized_joining_task_scopes"
+    ]
+  },
+  "milestones": [
+    {
+      "id": "M0",
+      "goal": "parser_source_locations_json_diagnostics_cli"
+    },
+    {
+      "id": "M1",
+      "goal": "scalar_native_llvm_vertical_slice"
+    },
+    {
+      "id": "M2",
+      "goal": "synchronous_ownership_errors_cleanup"
+    },
+    {
+      "id": "M3",
+      "goal": "c_abi_strings_alloc_windows_linux"
+    },
+    {
+      "id": "M4",
+      "goal": "generics_interfaces_reflection_agent_queries"
+    },
+    {
+      "id": "M5",
+      "goal": "safe_threads_jobs_channels"
+    },
+    {
+      "id": "M6",
+      "goal": "async_executors_cancellation"
+    },
+    {
+      "id": "M7",
+      "goal": "macos_arm64_freestanding_release_readiness"
+    }
+  ],
+  "design_gates": [
+    {
+      "before": "M5",
+      "decision": "complete_atomic_memory_model_and_foreign_synchronization_contract"
+    },
+    {
+      "before": "M5/M6",
+      "decision": "task_handle_cancellation_and_executor_failure_result_representation"
+    }
+  ],
+  "target_intentions": [
+    "windows-x64",
+    "linux-x64",
+    "macos-arm64"
+  ],
+  "implemented_targets": [],
+  "seed_case_count": 26,
+  "agent_tooling": [
+    "json_diagnostics",
+    "stable_codes",
+    "related_ownership_spans",
+    "content_hashed_atomic_fixes",
+    "capabilities",
+    "symbols",
+    "api",
+    "abi",
+    "canonical_formatter",
+    "nonexecuting_check",
+    "reproducible_lockfile",
+    "explicit_skipped_and_unsupported_states"
+  ],
+  "files": [
+    {
+      "name": "Cairn_Code_Agent_Prompt.md",
+      "bytes": 11694,
+      "sha256": "6ac9caee9ae8676f8cb9ee8e29908b0470dad2482878562b31de0e02afd1d6f9"
+    },
+    {
+      "name": "Cairn_Language_Spec_v0.md",
+      "bytes": 54695,
+      "sha256": "726e2c7e2a87daf6a94c1644e42c6f3a0aaba50491f71d3078da9d8829f3429f"
+    },
+    {
+      "name": "README.md",
+      "bytes": 1656,
+      "sha256": "ca394b48b2bc5dd1ea6993c6dcf995857d4c946914605df3a7ea4c2d4354df51"
+    },
+    {
+      "name": "conformance_cases.json",
+      "bytes": 11861,
+      "sha256": "009fd085bc78a75abcd2527694f93740fdcbb9b0c521ea241377751480ec4773"
+    },
+    {
+      "name": "diagnostic_example.json",
+      "bytes": 1191,
+      "sha256": "e746c9fdc51b973ebe37cc5476ccc44fe6ca6307606e4067c1f69338aca7daf0"
+    },
+    {
+      "name": "diagnostics.schema.json",
+      "bytes": 5607,
+      "sha256": "b8d63beeae4bf11c9a4cda25167bf627bc29d7f8629054e6e3dae6f30dafd85a"
+    }
+  ]
+}

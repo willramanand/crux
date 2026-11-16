@@ -1,0 +1,179 @@
+#include "cairn.hpp"
+#include <iomanip>
+
+namespace cairn {
+namespace {
+std::string number(Wide n) {
+    if(n==0) return "0";
+    bool negative=n<0; if(negative) n=-n; std::string out;
+    while(n) { out+=static_cast<char>('0'+n%10); n/=10; }
+    if(negative) out+='-'; std::reverse(out.begin(),out.end()); return out;
+}
+std::string ty(Type t) { return t.name=="void"?"void":"i"+std::to_string(t.bits()); }
+std::string slot(int id) { return "%s"+std::to_string(id); }
+std::string llvm_bytes(const std::string& bytes) {
+    std::ostringstream out;
+    for(char raw:bytes) out<<'\\'<<std::hex<<std::setw(2)<<std::setfill('0')<<static_cast<unsigned>(static_cast<unsigned char>(raw));
+    out<<"\\00"; return out.str();
+}
+class Backend {
+    Source& source; const Module& module;
+    std::ostringstream globals, declarations, code;
+    std::set<std::string> intrinsics;
+    int temporary=0,label_id=0,message_id=0;
+    bool ended=false; std::string current;
+    std::vector<std::pair<std::string,std::string>> loops;
+    std::string temp() { return "%v"+std::to_string(temporary++); }
+    std::string label() { return "b"+std::to_string(label_id++); }
+    void line(const std::string& text) { code<<"  "<<text<<'\n'; }
+    void begin(const std::string& name) { code<<name<<":\n"; current=name; ended=false; }
+    void jump(const std::string& target) { if(!ended) { line("br label %"+target); ended=true; } }
+    std::string instruction(const std::string& text) { auto v=temp(); line(v+" = "+text); return v; }
+    void guard(const std::string& failure,const std::string& category,Span span) {
+        auto fail=label(),ok=label();
+        auto [ln,col]=source.position(span.start);
+        std::string message=category+": runtime safety check failed",name="@.msg"+std::to_string(message_id++);
+        globals<<name<<" = private unnamed_addr constant ["<<message.size()+1<<" x i8] c\""<<llvm_bytes(message)<<"\"\n";
+        line("br i1 "+failure+", label %"+fail+", label %"+ok); begin(fail);
+        line("call void @cairn_panic(ptr "+name+", ptr @.source, i32 "+std::to_string(ln)+", i32 "+std::to_string(col)+")");
+        line("unreachable"); begin(ok);
+    }
+    std::string cast(const std::string& value,Type from,Type to,Span span) {
+        if(from==to) return value;
+        // Compare in i128 before truncation or sign change, so checks cannot themselves overflow.
+        if(minimum(to)>minimum(from)||maximum(to)<maximum(from)) {
+            auto wide=instruction(std::string(from.signed_int()?"sext ":"zext ")+ty(from)+" "+value+" to i128");
+            auto low=instruction("icmp slt i128 "+wide+", "+number(minimum(to)));
+            auto high=instruction("icmp sgt i128 "+wide+", "+number(maximum(to)));
+            auto invalid=instruction("or i1 "+low+", "+high); guard(invalid,"P0004",span);
+        }
+        if(from.bits()==to.bits()) return value;
+        return instruction(std::string(from.bits()>to.bits()?"trunc ":from.signed_int()?"sext ":"zext ")+ty(from)+" "+value+" to "+ty(to));
+    }
+    std::string arithmetic(const Expr& e,const std::string& a,const std::string& b) {
+        auto t=e.args[0]->type; auto type=ty(t); auto op=e.text;
+        if(op=="+"||op=="-"||op=="*") {
+            auto stem=std::string(t.signed_int()?"s":"u")+(op=="+"?"add":op=="-"?"sub":"mul");
+            auto intrinsic="llvm."+stem+".with.overflow."+type;
+            if(intrinsics.insert(intrinsic).second) declarations<<"declare { "<<type<<", i1 } @"<<intrinsic<<'('<<type<<", "<<type<<")\n";
+            auto pair=instruction("call { "+type+", i1 } @"+intrinsic+"("+type+" "+a+", "+type+" "+b+")");
+            auto value=instruction("extractvalue { "+type+", i1 } "+pair+", 0");
+            auto overflow=instruction("extractvalue { "+type+", i1 } "+pair+", 1"); guard(overflow,"P0001",e.span); return value;
+        }
+        if(op=="/"||op=="%") {
+            auto zero=instruction("icmp eq "+type+" "+b+", 0"); guard(zero,"P0002",e.span);
+            if(t.signed_int()) {
+                auto low=instruction("icmp eq "+type+" "+a+", "+number(minimum(t)));
+                auto neg=instruction("icmp eq "+type+" "+b+", -1");
+                auto invalid=instruction("and i1 "+low+", "+neg); guard(invalid,"P0001",e.span);
+            }
+            return instruction(std::string(t.signed_int()?"s":"u")+(op=="/"?"div ":"rem ")+type+" "+a+", "+b);
+        }
+        if(op=="<<"||op==">>") {
+            auto count=e.args[1]->type;
+            auto wide=instruction(std::string(count.signed_int()?"sext ":"zext ")+ty(count)+" "+b+" to i128");
+            // Unsigned compare rejects negative sign-extended counts as well.
+            auto invalid=instruction("icmp uge i128 "+wide+", "+std::to_string(t.bits())); guard(invalid,"P0003",e.span);
+            auto narrowed=instruction("trunc i128 "+wide+" to "+type);
+            return instruction(std::string(op=="<<"?"shl ":t.signed_int()?"ashr ":"lshr ")+type+" "+a+", "+narrowed);
+        }
+        if(op=="&"||op=="|"||op=="^") return instruction(std::string(op=="&"?"and ":op=="|"?"or ":"xor ")+type+" "+a+", "+b);
+        auto pred=op=="=="?"eq":op=="!="?"ne":op=="<"?(t.signed_int()?"slt":"ult"):op=="<="?(t.signed_int()?"sle":"ule"):op==">"?(t.signed_int()?"sgt":"ugt"):(t.signed_int()?"sge":"uge");
+        return instruction("icmp "+std::string(pred)+" "+type+" "+a+", "+b);
+    }
+    std::string expression(const Expr& e) {
+        if(e.constant) return number(*e.constant);
+        switch(e.kind) {
+        case Expr::Name: return instruction("load "+ty(e.type)+", ptr "+slot(e.symbol));
+        case Expr::Call: {
+            std::string args;
+            for(const auto& arg:e.args) { auto value=expression(*arg); if(!args.empty()) args+=", "; args+=ty(arg->type)+" "+value; }
+            auto call="call "+ty(e.type)+" @crn_"+e.text+"("+args+")";
+            if(e.type.name=="void") { line(call); return {}; } return instruction(call);
+        }
+        case Expr::Cast: return cast(expression(*e.args[0]),e.args[0]->type,e.type,e.span);
+        case Expr::Unary: {
+            auto a=expression(*e.args[0]); auto type=ty(e.type);
+            if(e.text=="+") return a;
+            if(e.text=="!") return instruction("xor i1 "+a+", true");
+            if(e.text=="~") return instruction("xor "+type+" "+a+", -1");
+            Expr subtract; subtract.text="-"; subtract.span=e.span;
+            auto dummy=std::make_unique<Expr>(); dummy->type=e.type; subtract.args.push_back(std::move(dummy));
+            return arithmetic(subtract,"0",a);
+        }
+        case Expr::Binary: {
+            auto a=expression(*e.args[0]);
+            if(e.text=="&&"||e.text=="||") {
+                auto origin=current,rhs=label(),end=label(); bool conjunction=e.text=="&&";
+                line("br i1 "+a+", label %"+(conjunction?rhs:end)+", label %"+(conjunction?end:rhs));
+                begin(rhs); auto b=expression(*e.args[1]); auto right_origin=current; jump(end); begin(end);
+                return instruction("phi i1 [ "+std::string(conjunction?"false":"true")+", %"+origin+" ], [ "+b+", %"+right_origin+" ]");
+            }
+            auto b=expression(*e.args[1]); return arithmetic(e,a,b);
+        }
+        default: throw std::runtime_error("internal error: unchecked literal reached LLVM lowering");
+        }
+    }
+    void allocas(const Stmt& st) {
+        if(st.kind==Stmt::Binding) line(slot(st.symbol)+" = alloca "+ty(st.type));
+        for(const auto& child:st.statements) allocas(*child);
+        for(auto p:{st.init.get(),st.increment.get(),st.body.get(),st.otherwise.get()}) if(p) allocas(*p);
+    }
+    void statement(const Stmt& st) {
+        if(ended) return;
+        switch(st.kind) {
+        case Stmt::Block: for(const auto& child:st.statements) statement(*child); break;
+        case Stmt::Binding: case Stmt::Assign: {
+            auto value=expression(*st.expr); line("store "+ty(st.type)+" "+value+", ptr "+slot(st.symbol)); break;
+        }
+        case Stmt::Expression: expression(*st.expr); break;
+        case Stmt::Return: {
+            if(st.expr) { auto value=expression(*st.expr); line(st.expr->type.name=="void"?"ret void":"ret "+ty(st.expr->type)+" "+value); }
+            else line("ret void"); ended=true; break;
+        }
+        case Stmt::If: {
+            auto cond=expression(*st.condition),yes=label(),no=label(),end=label();
+            line("br i1 "+cond+", label %"+yes+", label %"+no);
+            begin(yes); statement(*st.body); bool a=ended; jump(end);
+            begin(no); if(st.otherwise) statement(*st.otherwise); bool b=ended; jump(end);
+            if(a&&b) ended=true; else begin(end); break;
+        }
+        case Stmt::While: case Stmt::For: {
+            if(st.init) statement(*st.init);
+            auto head=label(),body=label(),step=label(),exit=label(); jump(head); begin(head);
+            auto cond=st.condition?expression(*st.condition):"true";
+            line("br i1 "+cond+", label %"+body+", label %"+exit);
+            begin(body); loops.push_back({exit,step}); statement(*st.body); jump(step);
+            begin(step); if(st.increment) statement(*st.increment); jump(head); loops.pop_back(); begin(exit); break;
+        }
+        case Stmt::Break: jump(loops.back().first); break;
+        case Stmt::Continue: jump(loops.back().second); break;
+        }
+    }
+public:
+    Backend(Source& source,const Module& module):source(source),module(module) {}
+    std::string run() {
+        globals<<"@.source = private unnamed_addr constant ["<<source.path.size()+1<<" x i8] c\""<<llvm_bytes(source.path)<<"\"\n";
+        for(const auto& f:module.functions) {
+            temporary=0; code<<"define internal "<<ty(f.result)<<" @crn_"<<f.name<<'(';
+            for(size_t i=0;i<f.parameters.size();++i) code<<(i?", ":"")<<ty(f.parameters[i].type)<<" %arg"<<i;
+            code<<") {\n"; begin("entry");
+            for(size_t i=0;i<f.parameters.size();++i) {
+                const auto& p=f.parameters[i]; line(slot(p.symbol)+" = alloca "+ty(p.type));
+                line("store "+ty(p.type)+" %arg"+std::to_string(i)+", ptr "+slot(p.symbol));
+            }
+            allocas(*f.body); statement(*f.body);
+            if(!ended) line(f.result.name=="void"?"ret void":"unreachable"); code<<"}\n\n";
+        }
+        for(const auto& f:module.functions) if(f.name=="main") {
+            code<<"define i32 @main() {\nentry:\n";
+            if(f.result.name=="void") code<<"  call void @crn_main()\n  ret i32 0\n";
+            else code<<"  %status = call i32 @crn_main()\n  ret i32 %status\n";
+            code<<"}\n";
+        }
+        return "; Cairn typed scalar lowering; runtime checks precede optimization\n"+globals.str()+"\ndeclare void @cairn_panic(ptr, ptr, i32, i32) noreturn\n"+declarations.str()+"\n"+code.str();
+    }
+};
+}
+std::string llvm_ir(Source& source,const Module& module) { return Backend(source,module).run(); }
+}

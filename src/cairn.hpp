@@ -1,0 +1,87 @@
+#pragma once
+#include <algorithm>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace cairn {
+struct Span { size_t start = 0, end = 0; };
+struct Diagnostic { std::string code, message; Span span; };
+struct Stop {};
+struct Source {
+    std::string path, text;
+    std::vector<Diagnostic> diagnostics;
+    [[noreturn]] void fail(std::string code, std::string message, Span span);
+    std::pair<size_t,size_t> position(size_t byte) const;
+    void validate();
+    void report(bool json, const std::map<std::string,std::string>& checks, const std::string& command, const std::string& target) const;
+};
+std::string json_string(const std::string& value);
+std::string read_file(const std::filesystem::path& path);
+void write_file(const std::filesystem::path& path, const std::string& text);
+int process(const std::vector<std::string>& arguments);
+std::string fingerprint(const std::string& text);
+
+struct Token { std::string text; Span span; enum Kind { Word, Number, Symbol, End } kind; };
+std::vector<Token> lex(Source& source);
+struct Type {
+    std::string name = "void";
+    int bits() const;
+    bool integer() const { return bits() != 0 && name != "bool"; }
+    bool signed_int() const { return integer() && name[0] == 'i'; }
+    bool operator==(const Type&) const = default;
+};
+using Wide = __int128;
+Wide minimum(Type type);
+Wide maximum(Type type);
+struct Expr {
+    enum Kind { Integer, Boolean, Name, Call, Unary, Binary, Cast } kind;
+    Span span;
+    std::string text;
+    std::vector<std::unique_ptr<Expr>> args;
+    Type type, cast_type;
+    std::optional<Wide> constant;
+    int symbol = -1;
+    int tree_depth = 1;
+    bool parenthesized = false;
+};
+using E = std::unique_ptr<Expr>;
+struct Stmt {
+    enum Kind { Block, Binding, Expression, Assign, If, While, For, Return, Break, Continue } kind;
+    Span span;
+    std::string name, op;
+    bool mutable_binding = false;
+    std::optional<Type> annotation;
+    Type type;
+    int symbol = -1;
+    E expr, condition;
+    std::vector<std::unique_ptr<Stmt>> statements;
+    std::unique_ptr<Stmt> body, otherwise, init, increment;
+};
+using S = std::unique_ptr<Stmt>;
+struct Parameter { std::string name; Type type; Span span; bool mutable_binding; int symbol = -1; };
+struct Function {
+    std::string name;
+    Span span;
+    bool public_symbol = false;
+    Type result;
+    std::vector<Parameter> parameters;
+    S body;
+};
+struct Constant { std::string name; Type type; E expr; Span span; bool public_symbol; int symbol = -1; };
+struct Module { std::string name; std::vector<Function> functions; std::vector<Constant> constants; };
+Module parse(Source& source, const std::vector<Token>& tokens);
+void check(Source& source, Module& module, bool executable);
+std::string llvm_ir(Source& source, const Module& module);
+std::string interface_text(const Module& module);
+}

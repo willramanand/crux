@@ -1,0 +1,13 @@
+module examples.arithmetic;
+
+fn twice(value: i32): i32 {
+    return value * 2;
+}
+
+fn main(): i32 {
+    var total = 0;
+    for (var i = 0; i < 6; i += 1) {
+        total += twice(i);
+    }
+    return total;
+}

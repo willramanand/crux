@@ -1,0 +1,47 @@
+{
+  "schema_version": "1.0",
+  "language_version": "0.1-draft",
+  "compiler_version": "illustrative-not-an-implemented-compiler",
+  "command": "check",
+  "status": "error",
+  "target": "linux-x64",
+  "checks": {
+    "syntax": "passed",
+    "types": "passed",
+    "ownership": "failed"
+  },
+  "diagnostics": [
+    {
+      "code": "E0201",
+      "severity": "error",
+      "message": "first cannot be read after its ownership was moved to second",
+      "primary_span": {
+        "file": "main.crn",
+        "start_byte": 150,
+        "end_byte": 161,
+        "start_line": 6,
+        "start_column": 16,
+        "end_line": 6,
+        "end_column": 27
+      },
+      "related": [
+        {
+          "message": "Ownership moved here",
+          "span": {
+            "file": "main.crn",
+            "start_byte": 123,
+            "end_byte": 133,
+            "start_line": 5,
+            "start_column": 18,
+            "end_line": 5,
+            "end_column": 28
+          }
+        }
+      ],
+      "notes": [
+        "Use second if that is the intended object. Cloning would change allocation and ownership behavior, so no automatic fix is offered."
+      ],
+      "fixes": []
+    }
+  ]
+}
