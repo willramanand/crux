@@ -1,0 +1,140 @@
+{
+  "schema_version": "0.1",
+  "checkpoint": "nested-results-and-optional-handling",
+  "date": "2026-11-16",
+  "compiler_version": "0.2.9-prototype",
+  "language_version": "0.2-draft",
+  "syntax_addendum_version": "0.3-draft",
+  "configurations": [
+    {
+      "host": "windows-x64",
+      "compiler_build": "Debug",
+      "status": "passed",
+      "ctest_tests": 2,
+      "test_groups": 86,
+      "skipped_count": 2,
+      "type_and_host_storage_test": "passed",
+      "llvm_version": "23.1.1",
+      "seconds": 258.23,
+      "compiler_sha256": "da5ac7f26c8e90a7a923e62d0fbc34d234a815ef6788655b282b7a09ed553445",
+      "test_log_sha256": "8944b805bcf7f88a3bfc068748862a9f6b71df73a217e4643f229b545cbc9c69",
+      "supplemental_log_sha256": "535a54e8eb62072acaee767cbbde539675c29ccd6b1453de49bf44d8e0acc248"
+    },
+    {
+      "host": "windows-x64",
+      "compiler_build": "Release",
+      "status": "passed",
+      "ctest_tests": 2,
+      "test_groups": 86,
+      "skipped_count": 2,
+      "type_and_host_storage_test": "passed",
+      "llvm_version": "23.1.1",
+      "seconds": 165.18,
+      "compiler_sha256": "db00c41812f2970d64b2972af798fd7f2d2d74b1542222486ba016b8275cbfc0",
+      "test_log_sha256": "3f1dd26dfe7a5c27cd27524cdfdf341026e4a473b7512414c8d19b6e1aceadc7",
+      "supplemental_log_sha256": "e4ca1e9d44dafb90c484c8ea7fbb890deb05a1f687f0614100225271a557de43"
+    },
+    {
+      "host": "linux-x64",
+      "compiler_build": "Debug",
+      "status": "passed",
+      "ctest_tests": 2,
+      "test_groups": 86,
+      "skipped_count": 1,
+      "type_and_host_storage_test": "passed",
+      "llvm_version": "23.1.6",
+      "seconds": 645.99,
+      "compiler_sha256": "caa2542bf042a408d42934ce8823cb4613c1a34c2f03f8682d2a29113f954d49",
+      "test_log_sha256": "bb109b157f919c0663b9a94200be063b3bea03c2ff530846946cc49ec22e5e4d",
+      "supplemental_log_sha256": "7af332a2c7994ab996757b695edefc9f7b10996f3e0e359dc45ec038e727d44d"
+    },
+    {
+      "host": "linux-x64",
+      "compiler_build": "Release",
+      "status": "passed",
+      "ctest_tests": 2,
+      "test_groups": 86,
+      "skipped_count": 1,
+      "type_and_host_storage_test": "passed",
+      "llvm_version": "23.1.6",
+      "seconds": 332.4,
+      "compiler_sha256": "25133a063e51590daa9be4e89bc07bc3141c50b2c2f3ce0f055705c9b3238ee2",
+      "test_log_sha256": "a51ba1289de494c8f40b3fcd5524b8e9b1c7b619fd7de96bbd665921d21db463",
+      "supplemental_log_sha256": "38fc884f186325712f7bfabedcbef6d6743c790243934963cacbb89e41a3ffd1"
+    }
+  ],
+  "seed_counts": {
+    "core": {
+      "passed": 22,
+      "unsupported": 4
+    },
+    "syntax_adjustments": {
+      "passed": 9,
+      "unsupported": 12
+    },
+    "c_interop": {
+      "unsupported": 35
+    }
+  },
+  "quality": {
+    "windows": {
+      "status": "passed",
+      "clang_format": "23.1.1",
+      "clang_tidy": "23.1.1"
+    },
+    "linux": {
+      "status": "passed",
+      "clang_format": "23.1.6",
+      "clang_tidy": "23.1.6"
+    }
+  },
+  "language_optimization_modes": [
+    "O0",
+    "O2"
+  ],
+  "result_tests": [
+    "contextual_ok_err",
+    "explicit_result_types_and_fails_sugar",
+    "void_success",
+    "exact_error_propagation",
+    "single_evaluation_and_lazy_paths",
+    "owning_success_and_error_payloads",
+    "explicit_discard",
+    "all_path_handling_obligations",
+    "partial_construction_reverse_written_order",
+    "no_incomplete_outer_destructor",
+    "partial_call_and_defer_capture_cleanup",
+    "loop_and_return_cleanup",
+    "by_value_parameter_transfers",
+    "module_privacy_and_interface_fingerprints",
+    "explicit_error_conversion",
+    "adjacent_type_closing_angles",
+    "move_dependencies_across_match_and_try",
+    "recursive_success_and_error_result_payloads",
+    "chained_try",
+    "optional_result_constructors",
+    "known_empty_optional_obligations",
+    "ignored_nested_result_rejection",
+    "covered_variant_catch_all",
+    "absent_optional_before_error_propagation",
+    "recursive_resource_cleanup",
+    "lazy_operand_move_dependencies"
+  ],
+  "partial_features": {
+    "borrowed_result_handling": "unsupported",
+    "borrowed_enum_matching": "unsupported",
+    "value_match_block_arms": "unsupported",
+    "sanitizers": "not_run",
+    "result_aggregate_and_owned_storage": "unsupported",
+    "boolean_null_test_obligation_refinement": "conservative"
+  },
+  "supplemental_tests": [
+    "test_nested_result_owned_cleanup",
+    "test_v10_lazy_operand_move_dependencies"
+  ],
+  "example": {
+    "path": "examples/nested-results.crn",
+    "exit_code": 42,
+    "verified_configurations": 4
+  }
+}

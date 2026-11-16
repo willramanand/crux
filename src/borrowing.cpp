@@ -532,10 +532,10 @@ class BorrowChecker {
         }
         value.moves.clear();
         // Mutable callees can change scalar optional storage. Do not retain stale tag facts.
-        if (!type.contains_borrow()) {
+        if (!type.contains_borrow() && !type.contains_result()) {
             value = unknown(type);
         }
-        bool pending = type.form == Type::Result;
+        bool pending = type.contains_result() && value.terminal;
         state.locals()[id] = {Local::Ready, std::move(type), std::move(value), level, pending};
         root_scopes[local_root(id)] = level;
     }
@@ -607,7 +607,8 @@ class BorrowChecker {
             throw std::logic_error("internal error: borrowing temporary stack imbalance");
         }
         state.held.resize(held);
-        state.held_results = held_results + (e.type.form == Type::Result && !inspect ? 1 : 0);
+        state.held_results =
+            held_results + (e.type.contains_result() && value.terminal && !inspect ? 1 : 0);
         if (e.type.contains_borrow()) {
             retain(state, value);
         }
@@ -678,7 +679,7 @@ class BorrowChecker {
                 source.fail("E0205", "an existing noncopyable value requires explicit move",
                             e.span);
             }
-            if (!inspect && e.type.form == Type::Result) {
+            if (!inspect && e.type.contains_result()) {
                 found->second.pending_result = false;
             }
             return found->second.value;
@@ -693,7 +694,7 @@ class BorrowChecker {
         }
         case Expr::Move: {
             auto value = expression(*e.args[0], state, true);
-            if (e.type.form == Type::Result && e.args[0]->kind == Expr::Name) {
+            if (e.type.contains_result() && e.args[0]->kind == Expr::Name) {
                 state.locals().at(e.args[0]->symbol).pending_result = false;
             }
             if (!e.type.copyable()) {
@@ -817,6 +818,7 @@ class BorrowChecker {
         case Expr::Binary:
             if (e.text == "??" || e.text == "&&" || e.text == "||") {
                 size_t held = state.held.size();
+                size_t held_results = state.held_results;
                 auto left = expression(*e.args[0], state);
                 if (e.text == "??" && !left.absences.contains(0)) {
                     Value payload = left;
@@ -829,11 +831,18 @@ class BorrowChecker {
                 if (e.text != "??" && e.args[0]->constant &&
                     ((e.text == "&&" && !*e.args[0]->constant) ||
                      (e.text == "||" && *e.args[0]->constant))) {
-                    return unknown(e.type);
+                    auto result = unknown(e.type);
+                    result.moves = std::move(left.moves);
+                    return result;
                 }
                 State right_state = state;
                 right_state.held.resize(held);
+                if (e.text == "??") {
+                    // This branch proves absence, so the left operand holds no result payload.
+                    right_state.held_results = held_results;
+                }
                 auto right = expression(*e.args[1], right_state);
+                right.moves.insert(left.moves.begin(), left.moves.end());
                 if (e.text == "??") {
                     Value payload = left;
                     payload.absences.clear();
@@ -853,7 +862,9 @@ class BorrowChecker {
                     return unite(std::move(payload), right);
                 }
                 state = unite(std::move(state), right_state);
-                return unknown(e.type);
+                auto result = unknown(e.type);
+                result.moves = std::move(right.moves);
+                return result;
             }
             [[fallthrough]];
         default: {
@@ -1017,6 +1028,7 @@ class BorrowChecker {
         case Stmt::IfLet: {
             auto value = expression(*st.condition, state);
             state.held.clear();
+            state.held_results = 0;
             Flow yes, no;
             if (st.kind == Stmt::IfLet) {
                 if (value.present()) {

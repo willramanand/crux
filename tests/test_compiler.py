@@ -595,10 +595,8 @@ class CompilerTests(unittest.TestCase):
             ("enum E{bad,} fn f():Result<&i32,E>{} fn main(){}","E0204","error"),
             ("fn f():Result<i32,void>{} fn main(){}","E0102","error"),
             ("enum E{bad,} struct Holder{r:Result<i32,E>;} fn main(){}","E0902","unsupported"),
-            ("enum E{bad,} fn f(r:Result<i32,E>?){} fn main(){}","E0902","unsupported"),
             ("enum E{bad,} fn f(r:&Result<i32,E>){} fn main(){}","E0902","unsupported"),
             ("enum E{bad,} fn main(){let r:Result<i32,E>=.ok{payload:1};discard r;}","E0102","error"),
-            ("enum E{bad,} fn f():Result<Result<i32,E>,E>{} fn main(){}","E0902","unsupported"),
         ]
         for body,code,status in cases:
             with self.subTest(body=body):self.reject("module result_types; "+body,code,status)
@@ -629,6 +627,90 @@ class CompilerTests(unittest.TestCase):
         dependency.write_text(dependency.read_text().replace("i32 fails","u32 fails"))
         source.write_text(source.read_text().replace("let n=try d.read();return ok(n);","let n=try d.read();return ok(n as i32);"))
         self.assertNotEqual(build(),original)
+
+    def test_nested_result_values(self):
+        programs=[
+            "fn make():Result<i32,E> fails E{return ok(ok(42));} fn main():i32{return match make(){ok(r)=>match r{ok(n)=>n,err(_)=>0,},err(_)=>0,};}",
+            "fn make():Result<i32,E> fails E{return ok(err(.bad));} fn main():i32{return match make(){ok(r)=>match r{ok(_)=>0,err(_)=>42,},err(_)=>0,};}",
+            "fn make():Result<i32,E> fails E{return err(.bad);} fn main():i32{return match make(){ok(r)=>match r{ok(_)=>0,err(_)=>0,},err(_)=>42,};}",
+            "fn make():Result<i32,E> fails E{return ok(ok(42));} fn flat():i32 fails E{let n=try try make();return ok(n);} fn main():i32{return match flat(){ok(n)=>n,err(_)=>0,};}",
+            "fn make():Result<i32,E> fails E{return ok(err(.bad));} fn flat():i32 fails E{let n=try try make();return ok(n);} fn main():i32{return match flat(){ok(_)=>0,err(_)=>42,};}",
+            "fn make():Result<i32,E> fails E{return err(.bad);} fn flat():i32 fails E{let n=try try make();return ok(n);} fn main():i32{return match flat(){ok(_)=>0,err(_)=>42,};}",
+            "fn make():i32 fails Result<i32,E>{return err(ok(42));} fn main():i32{return match make(){ok(_)=>0,err(r)=>match r{ok(n)=>n,err(_)=>0,},};}",
+            "fn make():i32 fails Result<i32,E>{return err(ok(42));} fn next():bool fails Result<i32,E>{let n=try make();return ok(false);} fn main():i32{return match next(){ok(_)=>0,err(r)=>match r{ok(n)=>n,err(_)=>0,},};}",
+            "fn make():Result<void,E> fails E{return ok(ok());} fn main():i32{return match make(){ok(r)=>match r{ok()=>42,err(_)=>0,},err(_)=>0,};}",
+            "fn make():Result<i32,E> fails E{return ok(ok(42));} fn flat():i32 fails E{let r=try make();return r;} fn main():i32{return match flat(){ok(n)=>n,err(_)=>0,};}",
+            "fn make():Result<i32,E> fails E{return err(.bad);} fn main():i32{match make(){ok(r)=>{discard r;return 0;}_=>{return 42;}}}",
+        ]
+        for mode in ("debug","release"):
+            for body in programs:
+                with self.subTest(body=body,mode=mode):self.native("module nested_results; enum E{bad,} "+body,42,mode=mode)
+
+    def test_optional_result_values(self):
+        programs=[
+            "fn make(flag:bool):Result<i32,E>?{if(flag){return ok(42);}return null;} fn main():i32{if let r=make(true){return match r{ok(n)=>n,err(_)=>0,};}return 0;}",
+            "fn make():Result<i32,E>?{return null;} fn main():i32{if let r=make(){discard r;return 0;}return 42;}",
+            "fn main():i32{let r:Result<i32,E>?=null;return 42;}",
+            "fn main():i32{let inner:Result<i32,E>?=null;let outer:(Result<i32,E>?)?=inner;return 42;}",
+            "fn make():Result<i32,E>?{return null;} fn main():i32{let r=make()??ok(42);return match r{ok(n)=>n,err(_)=>0,};}",
+            "fn maybe():Result<i32,E>?{return null;} fn fallback():Result<i32,E> fails E{return ok(ok(42));} fn work():i32 fails E{let r=maybe()??try fallback();let n=try r;return ok(n);} fn main():i32{return match work(){ok(n)=>n,err(_)=>0,};}",
+            "fn main():i32{var r:Result<i32,E>?=ok(1);discard r;r=null;return 42;}",
+            "fn use(r:Result<i32,E>?){if let inner=r{discard inner;}} fn main():i32{let r:Result<i32,E>?=ok(1);defer use(r);return 42;}",
+            "fn make():Result<i32,E>? fails E{return ok(null);} fn use(r:Result<i32,E>?):i32{if let inner=r{discard inner;return 0;}return 42;} fn main():i32{return match make(){ok(r)=>use(r),err(_)=>0,};}",
+            "fn make(flag:bool):Result<i32,E>?{if(flag){return ok(1);}return null;} fn main():i32{let r=make(false);if let inner=r{discard inner;}return 42;}",
+            "fn fallback():Result<i32,E> fails E{return ok(ok(42));} fn maybe():Result<i32,E>?{return null;} fn work():i32 fails E{let r=maybe()??try fallback();return ok(try r);} fn main():i32{return match work(){ok(n)=>n,err(_)=>0,};}",
+            "fn main():i32{var r:Result<i32,E>?=ok(1);discard r;r=null;return 42;}",
+        ]
+        for mode in ("debug","release"):
+            for body in programs:
+                with self.subTest(body=body,mode=mode):self.native("module optional_results; enum E{bad,} "+body,42,mode=mode)
+
+    def test_nested_result_owned_cleanup(self):
+        programs=[
+            ("fn make():Result<own Item,E> fails E{return ok(ok(new Item{n:42}));} fn use(r:Result<own Item,E>):i32{return match move r{ok(x)=>x.n,err(_)=>0,};} fn main():i32{return match make(){ok(r)=>use(move r),err(_)=>0,};}",[1]),
+            ("fn make():Result<own Item,E> fails E{return ok(ok(new Item{n:42}));} fn main():i32{discard make();return 42;}",[1]),
+            ("fn make():i32 fails Result<own Item,E>{return err(ok(new Item{n:42}));} fn main():i32{return match make(){ok(_)=>0,err(r)=>match move r{ok(x)=>x.n,err(_)=>0,},};}",[1]),
+            ("fn make():Result<own Item,E>?{return ok(new Item{n:42});} fn main():i32{if let r=make(){return match move r{ok(x)=>x.n,err(_)=>0,};}return 0;}",[1]),
+            ("fn make():Result<own Item,E> fails E{return ok(ok(new Item{n:42}));} fn flat():own Item fails E{let x=try try make();return ok(move x);} fn main():i32{return match flat(){ok(x)=>x.n,err(_)=>0,};}",[1]),
+            ("fn main():i32{let r:Result<own Item,E>?=null;return 42;}",[]),
+            ("fn main():i32{let inner:Result<own Item,E>?=null;let outer:(Result<own Item,E>?)?=move inner;return 42;}",[]),
+        ]
+        for mode in ("debug","release"):
+            for body,frees in programs:
+                with self.subTest(body=body,mode=mode):self.resources("enum E{bad,} struct Item{n:i32;} "+body,frees=frees,drops=[],mode=mode)
+
+    def test_nested_result_obligation_rejections(self):
+        prefix="module nested_bad; enum E{bad,} fn make():Result<i32,E> fails E{return ok(ok(42));} "
+        cases=[
+            "fn main(){match make(){ok(_)=>0,err(_)=>0,};}",
+            "fn main(){match make(){_=>0,};}",
+            "fn main(){match make(){ok(r)=>0,err(_)=>0,};}",
+            "fn work() fails E{try make();return ok();} fn main(){}",
+            "fn main(){let r:Result<i32,E>?=ok(1);}",
+            "fn main(){let r:Result<i32,E>?=ok(1);if let inner=r{}}",
+            "fn take(r:Result<i32,E>?):i32{return 0;} fn main(){}",
+            "fn read():i32 fails E{return err(.bad);} fn take(r:Result<i32,E>?,n:i32){discard r;} fn work() fails E{take(ok(1),try read());return ok();} fn main(){}",
+        ]
+        for body in cases:
+            with self.subTest(body=body):self.reject(prefix+body,"E0301")
+        self.reject(prefix+"fn optional():Result<i32,E>?{return null;} fn main(){defer optional();}","E0303")
+        nested="i32"
+        for _ in range(64):nested="Result<"+nested+",E>"
+        self.reject("module result_depth; enum E{bad,} fn f(r:"+nested+"){discard r;} fn main(){}","E0002")
+        self.reject("module result_borrow; enum E{bad,} fn f():Result<i32,Result<&i32,E>>{} fn main(){}","E0204")
+
+    def test_nested_result_partial_arguments(self):
+        body="module absent_argument; enum E{bad,} fn read():i32 fails E{return err(.bad);} fn take(r:Result<i32,E>?,n:i32){discard r;} fn work() fails E{take(null,try read());return ok();} fn main():i32{return match work(){ok()=>0,err(_)=>42,};}"
+        for mode in ("debug","release"):
+            with self.subTest(mode=mode):self.native(body,42,mode=mode)
+
+    def test_v10_lazy_operand_move_dependencies(self):
+        prefix="module lazy_moves; struct Item{} fn take(x:own Item):bool{return false;} fn make(value:bool):own Item{return new Item{};} "
+        for expression in ("take(move x)&&false","take(move x)||true","false||take(move x)","true&&take(move x)"):
+            with self.subTest(expression=expression):self.reject(prefix+"fn main(){var x=new Item{};x=make("+expression+");}","E0205")
+        for mode in ("debug","release"):
+            for expression in ("true||take(move x)","false&&take(move x)"):
+                with self.subTest(expression=expression,mode=mode):self.resources("struct Item{} fn take(x:own Item):bool{return false;} fn make(value:bool):own Item{return new Item{};} fn main():i32{var x=new Item{};x=make("+expression+");return 42;}",frees=[1,2],drops=[],mode=mode)
 
     def test_supplied_seed_cases(self):
         capabilities = json.loads(self.invoke("capabilities", "--format", "json").stdout)

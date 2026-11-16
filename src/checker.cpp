@@ -16,9 +16,6 @@ Type resolve_type(Program& program, Unit& unit, const Type& type, Span span) {
         if (error.name == "void") {
             unit.source->fail("E0102", "a result requires a non-void error type", span);
         }
-        if (value.contains_result() || error.contains_result()) {
-            unit.source->fail("E0902", "nested result obligations are not implemented", span);
-        }
         auto result = Type::result(std::move(value), std::move(error));
         if (auto found = program.enumerations->find(result.name);
             found != program.enumerations->end()) {
@@ -43,10 +40,6 @@ Type resolve_type(Program& program, Unit& unit, const Type& type, Span span) {
     }
     if (type.form == Type::Optional) {
         auto element = resolve_type(program, unit, *type.element, span);
-        if (element.contains_result()) {
-            unit.source->fail("E0902", "result obligations in optional storage are not implemented",
-                              span);
-        }
         if (element.name == "void") {
             unit.source->fail("E0102", "optional payload must be a value type", span);
         }
@@ -221,6 +214,18 @@ class Checker {
             }
             scopes.emplace_back();
             if (arm->wildcard) {
+                for (size_t v = 0; v < enumeration.variants.size(); ++v) {
+                    if (!covered.contains(v)) {
+                        for (const auto& field : enumeration.variants[v].fields) {
+                            if (field.type.contains_result()) {
+                                s.fail("E0301",
+                                       "a catch-all cannot silently discard a nested result; bind "
+                                       "and handle it or explicitly discard the scrutinee",
+                                       arm->span);
+                            }
+                        }
+                    }
+                }
                 wildcard = true;
             } else {
                 if ((type.form == Type::Result) != arm->positional) {
@@ -251,6 +256,12 @@ class Checker {
                         arm->bindings[i] == "_"
                             ? -1
                             : bind(arm->bindings[i], field->type, false, arm->span));
+                    if (arm->bindings[i] == "_" && field->type.contains_result()) {
+                        s.fail("E0301",
+                               "a nested result payload must be bound and handled or explicitly "
+                               "discarded",
+                               arm->span);
+                    }
                 }
             }
             Type arm_type;
@@ -884,14 +895,19 @@ class Checker {
     }
     void expression(E& e, std::optional<Type> expected = {}) {
         expand_name(e);
+        const Type* constructor_context = expected ? &*expected : nullptr;
+        while (constructor_context && constructor_context->form == Type::Optional) {
+            constructor_context = constructor_context->element.get();
+        }
         if (e->kind == Expr::Call && (e->text == "ok" || e->text == "err") &&
-            (!functions.contains(e->text) || (expected && expected->form == Type::Result))) {
-            if (!expected || expected->form != Type::Result) {
+            (!functions.contains(e->text) ||
+             (constructor_context && constructor_context->form == Type::Result))) {
+            if (!constructor_context || constructor_context->form != Type::Result) {
                 s.fail("E0102", "ok/err constructors require an expected Result<T, E> type",
                        e->span);
             }
             bool ok = e->text == "ok";
-            size_t count = ok && expected->element->name == "void" ? 0 : 1;
+            size_t count = ok && constructor_context->element->name == "void" ? 0 : 1;
             if (e->args.size() != count) {
                 s.fail("E0102", "incorrect result constructor payload count", e->span);
             }
@@ -1377,7 +1393,7 @@ class Checker {
             break;
         case Stmt::Expression:
             expression(st.expr);
-            if (st.expr->type.form == Type::Result) {
+            if (st.expr->type.contains_result()) {
                 s.fail("E0301",
                        "a result must be handled, propagated, returned, or explicitly discarded",
                        st.span);
@@ -1388,14 +1404,14 @@ class Checker {
             break;
         case Stmt::Match:
             check_match(*st.expr, {}, true);
-            if (st.expr->type.form == Type::Result) {
+            if (st.expr->type.contains_result()) {
                 s.fail("E0301", "the result of this match must be handled or explicitly discarded",
                        st.span);
             }
             return st.expr->terminates;
         case Stmt::Defer:
             expression(st.expr);
-            if (st.expr->type.form == Type::Result) {
+            if (st.expr->type.contains_result()) {
                 s.fail("E0303", "a deferred call cannot be fallible", st.span);
             }
             if (st.expr->kind != Expr::Call) {

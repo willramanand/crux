@@ -96,6 +96,15 @@ void run() {
             "Result propagates payload resource traits");
     require(Type::result(Type{"i32"}, resource).needs_cleanup(),
             "Result error payload also participates in cleanup");
+    auto nested_result = Type::result(Type::result(resource, Type{"i32"}), Type{"bool"});
+    require(!nested_result.copyable() && nested_result.needs_cleanup(),
+            "nested results propagate resource traits through success and error layers");
+    require(Type::compose(Type::Optional, nested_result).contains_result(),
+            "optional result storage retains handling obligations");
+    auto error_child = Type::result(Type{"i32"}, resource);
+    error_child = *error_child.error;
+    require(error_child == resource && error_child.needs_cleanup(),
+            "assignment from result error child retains descendant lifetime");
     require(Type::result(Type::compose(Type::SharedReference, Type{"i32"}), Type{"Error"})
                 .contains_borrow(),
             "Result exposes borrowed payload storage to escape checking");
