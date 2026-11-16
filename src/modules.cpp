@@ -3,6 +3,17 @@
 namespace coval {
 namespace fs = std::filesystem;
 namespace {
+std::string import_spelling(const std::string& path) {
+    std::string result;
+    for (char c : path) {
+        if (c == '.') {
+            result += "::";
+        } else {
+            result += c;
+        }
+    }
+    return result;
+}
 class Loader {
     Source& entry;
     fs::path root;
@@ -21,6 +32,170 @@ class Loader {
         }
         return true;
     }
+    struct Request {
+        std::string package_id, logical_name, key;
+        fs::path module_root, path, allowed_root;
+        bool package_entry = false;
+    };
+    Request request(Unit& unit, const Import& import, const std::string& name) {
+        Request result;
+        result.package_id = unit.package_id;
+        result.logical_name = name;
+        result.module_root = root;
+        if (source_plan) {
+            const auto& owner = source_plan->packages.at(unit.package_id);
+            result.module_root = owner.source_root;
+            const auto dot = name.find('.');
+            const auto alias = name.substr(0, dot);
+            if (auto found = owner.dependencies.find(alias); found != owner.dependencies.end()) {
+                auto local = name;
+                std::replace(local.begin(), local.end(), '.', '/');
+                if (fs::exists(result.module_root / (local + ".coval")) ||
+                    names.contains(unit.package_id + '.' + name)) {
+                    unit.source->fail(
+                        "E0113", "dependency alias conflicts with a local module: '" + alias + "'",
+                        import.span);
+                }
+                result.package_id = found->second;
+                const auto& target = source_plan->packages.at(result.package_id);
+                result.module_root = target.source_root;
+                result.package_entry = dot == std::string::npos;
+                if (result.package_entry) {
+                    result.path = target.entry;
+                } else {
+                    result.logical_name = name.substr(dot + 1);
+                }
+            }
+        }
+        result.key = source_plan ? result.package_id +
+                                       (result.package_entry ? "#entry" : "." + result.logical_name)
+                                 : name;
+        if (!result.package_entry) {
+            auto relative = result.logical_name;
+            std::replace(relative.begin(), relative.end(), '.', '/');
+            result.path = result.module_root / (relative + extension);
+        }
+        result.allowed_root = result.package_entry
+                                  ? source_plan->packages.at(result.package_id).root
+                                  : result.module_root;
+        return result;
+    }
+    fs::path counterpart(const fs::path& path) const {
+        auto result = path;
+        result.replace_extension(extension == ".crn" ? ".coval" : ".crn");
+        return result;
+    }
+    bool available(const Request& requested) const {
+        return names.contains(requested.key) ||
+               (!requested.path.empty() &&
+                (fs::exists(requested.path) || fs::exists(counterpart(requested.path))));
+    }
+    size_t load(Unit& unit, const Import& import, const Request& requested) {
+        if (names.contains(requested.key)) {
+            return names.at(requested.key);
+        }
+        if (program.units.size() >= 128) {
+            unit.source->fail("E0002", "module count exceeds prototype limit of 128", import.span);
+        }
+        auto path = requested.path;
+        if (requested.package_entry && path.empty()) {
+            unit.source->fail(
+                "E0901",
+                "this dependency has no Coval entry module; prepare supported bindings explicitly",
+                import.span);
+        }
+        if (fs::exists(path) && fs::exists(counterpart(path))) {
+            unit.source->fail("E0115",
+                              "both legacy and Coval sources exist for module '" +
+                                  import_spelling(import.path) +
+                                  "'; run coval migrate after resolving the conflict",
+                              import.span);
+        }
+        if (!fs::is_regular_file(path)) {
+            unit.source->fail("E0110",
+                              "cannot find module or symbol import '" +
+                                  import_spelling(import.path) + "' under " +
+                                  requested.module_root.string(),
+                              import.span);
+        }
+        path = fs::canonical(path);
+        if (!within_root(path, requested.allowed_root)) {
+            unit.source->fail("E0114", "module resolves outside the declared module root",
+                              import.span);
+        }
+        auto loaded = std::make_unique<Unit>();
+        loaded->storage = std::make_unique<Source>(Source{path.string(), read_file(path), {}});
+        loaded->source = loaded->storage.get();
+        total_bytes += loaded->source->text.size();
+        if (total_bytes > size_t{16} * 1024 * 1024) {
+            unit.source->fail("E0002", "module source set exceeds prototype limit of 16 MiB",
+                              import.span);
+        }
+        const size_t dependency = program.units.size();
+        program.units.push_back(std::move(loaded));
+        auto& target = *program.units[dependency];
+        target.source->validate();
+        auto tokens = lex(*target.source);
+        target.module = parse(*target.source, tokens);
+        if (!target.source->diagnostics.empty()) {
+            throw Stop{};
+        }
+        if (!requested.package_entry && target.module.name != requested.logical_name) {
+            unit.source->fail("E0112",
+                              "import '" + import_spelling(import.path) +
+                                  "' resolved to a file declaring module '" +
+                                  import_spelling(target.module.name) + "'",
+                              import.span);
+        }
+        target.package_id = requested.package_id;
+        if (source_plan) {
+            target.module.name = requested.package_id + '.' + target.module.name;
+        }
+        if (names.contains(target.module.name) && names.at(target.module.name) != dependency) {
+            unit.source->fail("E0112", "two source files declare the same package/module identity",
+                              import.span);
+        }
+        names[requested.key] = dependency;
+        names[target.module.name] = dependency;
+        if (source_plan) {
+            const auto& package = source_plan->packages.at(requested.package_id);
+            if (!package.entry.empty() && fs::is_regular_file(package.entry) &&
+                fs::equivalent(path, package.entry)) {
+                names[requested.package_id + "#entry"] = dependency;
+            }
+        }
+        return dependency;
+    }
+    Unit::ImportedSymbol symbol(Unit& unit, const Import& import, size_t dependency,
+                                const std::string& name) {
+        const auto& target = program.units[dependency]->module;
+        std::optional<Unit::ImportedSymbol> result;
+        auto find = [&](const auto& declarations, Unit::ImportedSymbol::Kind kind) {
+            for (const auto& declaration : declarations) {
+                if (declaration.name == name) {
+                    if (!declaration.public_symbol) {
+                        unit.source->fail("E0111",
+                                          "imported symbol '" + import_spelling(import.path) +
+                                              "' is private; expose it with pub",
+                                          import.span);
+                    }
+                    result =
+                        Unit::ImportedSymbol{kind, dependency, name, declaration.span, import.span};
+                }
+            }
+        };
+        find(target.structures, Unit::ImportedSymbol::Structure);
+        find(target.enumerations, Unit::ImportedSymbol::Enumeration);
+        find(target.functions, Unit::ImportedSymbol::Function);
+        find(target.constants, Unit::ImportedSymbol::Constant);
+        if (!result) {
+            unit.source->fail("E0110",
+                              "module '" + target.name + "' declares no symbol '" + name +
+                                  "'; imports do not re-export other imports",
+                              import.span);
+        }
+        return *result;
+    }
     void visit(size_t index) {
         if (complete.contains(index)) {
             return;
@@ -30,162 +205,65 @@ class Loader {
             unit.source->fail("E0002", "module import depth exceeds prototype limit of 64", {0, 0});
         }
         active.insert(index);
-        std::set<std::string> declarations;
-        for (const auto& f : unit.module.functions) {
-            declarations.insert(f.name);
-        }
-        for (const auto& enumeration : unit.module.enumerations) {
-            declarations.insert(enumeration.name);
-        }
-        for (const auto& structure : unit.module.structures) {
-            declarations.insert(structure.name);
-        }
-        for (const auto& c : unit.module.constants) {
-            declarations.insert(c.name);
-        }
+        std::map<std::string, std::pair<Span, std::string>> introduced;
+        auto declarations = [&](const auto& members) {
+            for (const auto& declaration : members) {
+                introduced.emplace(
+                    declaration.name,
+                    std::pair{declaration.span, "declaration '" + declaration.name + "'"});
+            }
+        };
+        declarations(unit.module.functions);
+        declarations(unit.module.enumerations);
+        declarations(unit.module.structures);
+        declarations(unit.module.constants);
         for (const auto& import : unit.module.imports) {
-            if (unit.imports.contains(import.alias) || declarations.contains(import.alias)) {
-                unit.source->fail("E0101",
-                                  "module alias conflicts with another declaration: '" +
-                                      import.alias + "'",
-                                  import.span);
+            if (auto previous = introduced.find(import.alias); previous != introduced.end()) {
+                Diagnostic diagnostic{"E0101",
+                                      "import '" + import_spelling(import.path) +
+                                          "' introduces conflicting name '" + import.alias +
+                                          "'; use 'as Alias' or a qualified name",
+                                      import.span, unit.source->locate(import.span)};
+                diagnostic.related.push_back({unit.source->locate(previous->second.first),
+                                              "conflicts with " + previous->second.second});
+                unit.source->diagnostics.push_back(std::move(diagnostic));
+                throw Stop{};
             }
-            std::string package_id = unit.package_id, logical_name = import.path;
-            fs::path module_root = root, selected_entry;
-            bool package_entry = false;
-            if (source_plan) {
-                const auto& owner = source_plan->packages.at(unit.package_id);
-                module_root = owner.source_root;
-                const auto dot = import.path.find('.');
-                const auto alias = import.path.substr(0, dot);
-                if (auto found = owner.dependencies.find(alias);
-                    found != owner.dependencies.end()) {
-                    std::string local = import.path;
-                    std::replace(local.begin(), local.end(), '.', '/');
-                    if (fs::exists(module_root / (local + ".coval")) ||
-                        names.contains(unit.package_id + '.' + import.path)) {
-                        unit.source->fail("E0113",
-                                          "dependency alias conflicts with a local module: '" +
-                                              alias + "'",
-                                          import.span);
-                    }
-                    package_id = found->second;
-                    const auto& target = source_plan->packages.at(package_id);
-                    module_root = target.source_root;
-                    if (dot == std::string::npos) {
-                        package_entry = true;
-                        selected_entry = target.entry;
-                        if (selected_entry.empty()) {
-                            unit.source->fail("E0901",
-                                              "this dependency has no Coval entry module; prepare "
-                                              "supported bindings explicitly",
-                                              import.span);
-                        }
-                    } else {
-                        logical_name = import.path.substr(dot + 1);
+            introduced.emplace(
+                import.alias,
+                std::pair{import.span, "import '" + import_spelling(import.path) + "'"});
+            auto selected = request(unit, import, import.path);
+            std::string member;
+            if (!selected.package_entry && !available(selected)) {
+                const auto dot = import.path.find_last_of('.');
+                if (dot != std::string::npos) {
+                    auto parent = request(unit, import, import.path.substr(0, dot));
+                    if (available(parent) || parent.package_entry) {
+                        member = import.path.substr(dot + 1);
+                        selected = std::move(parent);
                     }
                 }
             }
-            auto key = import.path;
-            if (source_plan) {
-                key = package_id;
-                key += package_entry ? "#entry" : ".";
-                if (!package_entry) {
-                    key += logical_name;
-                }
-            }
-            size_t dependency;
-            if (names.contains(key)) {
-                dependency = names.at(key);
-            } else {
-                if (program.units.size() >= 128) {
-                    unit.source->fail("E0002", "module count exceeds prototype limit of 128",
-                                      import.span);
-                }
-                std::string relative = logical_name;
-                std::replace(relative.begin(), relative.end(), '.', '/');
-                fs::path path =
-                    package_entry ? selected_entry : module_root / (relative + extension);
-                auto counterpart = path;
-                counterpart.replace_extension(extension == ".crn" ? ".coval" : ".crn");
-                if (fs::exists(path) && fs::exists(counterpart)) {
-                    unit.source->fail("E0115",
-                                      "both legacy and Coval sources exist for module '" +
-                                          import.path +
-                                          "'; run coval migrate after resolving the conflict",
-                                      import.span);
-                }
-                if (!fs::exists(path) || !fs::is_regular_file(path)) {
-                    unit.source->fail("E0110",
-                                      "cannot find module '" + import.path + "' under " +
-                                          module_root.string(),
-                                      import.span);
-                }
-                path = fs::canonical(path);
-                const auto& allowed_root =
-                    package_entry ? source_plan->packages.at(package_id).root : module_root;
-                if (!within_root(path, allowed_root)) {
-                    unit.source->fail("E0114", "module resolves outside the declared module root",
-                                      import.span);
-                }
-                auto loaded = std::make_unique<Unit>();
-                loaded->storage =
-                    std::make_unique<Source>(Source{path.string(), read_file(path), {}});
-                loaded->source = loaded->storage.get();
-                total_bytes += loaded->source->text.size();
-                if (total_bytes > size_t{16} * 1024 * 1024) {
-                    unit.source->fail("E0002",
-                                      "module source set exceeds prototype limit of 16 MiB",
-                                      import.span);
-                }
-                dependency = program.units.size();
-                program.units.push_back(std::move(loaded));
-                auto& target = *program.units[dependency];
-                target.source->validate();
-                auto tokens = lex(*target.source);
-                target.module = parse(*target.source, tokens);
-                if (!target.source->diagnostics.empty()) {
-                    throw Stop{};
-                }
-                if (!package_entry && target.module.name != logical_name) {
-                    unit.source->fail("E0112",
-                                      "import '" + import.path +
-                                          "' resolved to a file declaring module '" +
-                                          target.module.name + "'",
-                                      import.span);
-                }
-                target.package_id = package_id;
-                if (source_plan) {
-                    target.module.name = package_id + '.' + target.module.name;
-                }
-                if (names.contains(target.module.name) &&
-                    names.at(target.module.name) != dependency) {
-                    unit.source->fail("E0112",
-                                      "two source files declare the same package/module identity",
-                                      import.span);
-                }
-                names[key] = dependency;
-                names[target.module.name] = dependency;
-                if (source_plan) {
-                    const auto& package = source_plan->packages.at(package_id);
-                    if (!package.entry.empty() && fs::is_regular_file(package.entry) &&
-                        fs::equivalent(path, package.entry)) {
-                        names[package_id + "#entry"] = dependency;
-                    }
-                }
-            }
+            const size_t dependency = load(unit, import, selected);
             if (active.contains(dependency)) {
-                unit.source->fail(
-                    "E0901", "cyclic module imports are not implemented: '" + import.path + "'",
-                    import.span);
-            }
-            unit.imports[import.alias] = dependency;
-            if (auto existing = unit.import_paths.find(import.path);
-                existing != unit.import_paths.end() && existing->second != dependency) {
-                unit.source->fail("E0112", "one imported module path selects two identities",
+                unit.source->fail("E0901",
+                                  "cyclic module imports are not implemented: '" +
+                                      import_spelling(import.path) + "'",
                                   import.span);
             }
-            unit.import_paths[import.path] = dependency;
+            if (member.empty()) {
+                unit.imports[import.alias] = dependency;
+                if (auto existing = unit.import_paths.find(import.path);
+                    existing != unit.import_paths.end() && existing->second != dependency) {
+                    unit.source->fail("E0112", "one imported module path selects two identities",
+                                      import.span);
+                }
+                unit.import_paths[import.path] = dependency;
+            } else {
+                auto imported = symbol(unit, import, dependency, member);
+                unit.imported_symbols.emplace(import.alias, imported);
+                unit.symbol_paths.emplace(import.path, std::move(imported));
+            }
             visit(dependency);
         }
         active.erase(index);

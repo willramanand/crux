@@ -30,7 +30,7 @@ The words MUST, MUST NOT, SHOULD, and MAY express requirements on a conforming i
 | M0 | Design ledger, lexer/parser, source locations, JSON diagnostics, minimal CLI |
 | M1 | Scalar expressions, control flow, functions/modules, checked arithmetic, LLVM object generation, link and run |
 | M2 | Structs, methods, initialization, own/move/borrowing, optionals/results, deterministic cleanup, defer |
-| M3 | C imports/exports and headers, core/alloc library, strings/arrays, Windows and Linux execution |
+| M3 | C imports/exports and headers, allocation-free/allocating std layers, strings/arrays, Windows and Linux execution |
 | M4 | Constrained generics, interfaces, tagged-union completeness, type inspection, metadata, package cache and agent queries |
 | M5 | Safe OS threads, synchronization, structured worker jobs and channels |
 | M6 | Async/await, optional executors, cancellation and task scopes |
@@ -56,11 +56,13 @@ First-class Zed and VS Code support is an early parallel milestone alongside com
 
 Module paths and qualification use `::`: `module vortex::assets;`, `import std::io as console;`, `console::print(...)` and `std::io::print(...)`. A fully qualified path requires an available declared import and grants no extra visibility or package fetching. The last path component is the default import alias. `.` remains member access: `texture.width`, `texture.resize(...)`, `Texture.create(...)` and `graphics::Texture.create(...)`. Receiver-qualified definitions retain `pub fn Texture.resize(self: &mut Texture, ...)` inside their defining module. Old dotted module declarations/imports/access require explicit migration; `Type::create` is not type-member syntax. Sharing a module-path prefix does not share private access. Coval visibility is independent of `export C` and foreign symbol names.
 
+An explicit symbol import introduces that public declaration's short name: `import std::collection::Array;` permits `Array<u8>`, and `import graphics::Array as GraphicsArray;` introduces `GraphicsArray` with the original declaration's identity. A module import such as `import std::collection;` introduces `collection` and retains qualified use (`collection::Array<u8>`). Fully qualified paths remain available under the same dependency/import and visibility rules. Imports resolve to specific modules or declarations; importing a module never searches its members for a uniquely matching unqualified name. Distinct imports introducing the same name in one scope are errors even when unused, as are conflicting declarations in that scope. Use aliases or qualification to resolve collisions; never silently select an import. Existing nested lexical shadowing rules remain in force. Importing a symbol does not re-export it or bypass `pub`, and import resolution never fetches dependencies. `Coval_Std_Imports_Amendment.md` records examples and staged implementation boundaries.
+
 
 ```c
 module example::combat;
 
-import core::math;
+import std::math;
 
 struct Player {
     health: u32;
@@ -329,7 +331,7 @@ let name = String.from("Will");
 - Fixed arrays use `T[N]`; initializers use `[a, b, c]` with an expected element type. Indexing is bounds checked. Dynamic arrays own contiguous elements, and growth is prohibited during conflicting loans.
 - Slice representation includes length. v0 exposes borrowed slices through compiler-known view types and operations, not an unrestricted user mechanism for returning references.
 - Formatting into a writer/buffer is distinct from allocating formatted text. Format-literal checking is a bounded compiler-supported operation, not a general macro expansion interface.
-- Allocator choice is visible at owning-container construction; default-allocator conveniences must be documented. No scheduler or allocator is silently required by `core`.
+- Allocator choice is visible at owning-container construction; default-allocator conveniences must be documented. Allocation-free `std` facilities require no scheduler or allocator.
 
 ## 11. Generics, interfaces, and closures â€” later milestone
 
@@ -512,12 +514,14 @@ Unsafe dependencies are part of the trusted computing base. Tests and sanitizers
 
 | Layer | Contract |
 | --- | --- |
-| `core` | No required OS or heap; types, results/optionals, fundamental algorithms, compiler hooks |
-| `alloc` | Owned containers/text and allocator interfaces; requires an allocator |
-| `std` | OS services including files, processes, clocks, networking, threads |
+| Allocation-free `std` facilities | No required OS or heap; types, results/optionals, fundamental algorithms, compiler hooks |
+| Allocating `std` facilities | Owned containers/text; allocator requirements remain explicit |
+| OS-dependent `std` facilities | Files, processes, clocks, networking, threads; target requirements remain explicit |
 | Ecosystem packages | GUI, rendering, games, assets, databases, and specialized frameworks |
 
-Freestanding targets provide allocator, panic, and any required compiler helper contracts explicitly. No mandatory CRT startup, background scheduler, hidden global constructors, or heap allocation is imposed by `core`. This is not a claim that every operation needs zero support code.
+`std` is the public standard-library root across these architectural layers. Do not require separate public `core` and `alloc` roots. Public paths include `std::option`, `std::result`, `std::collection::Array`, `std::collection::Map`, `std::collection::Set`, `std::string::String`, `std::string::StringView`, `std::memory::Allocator`, `std::io`, `std::fs` and `std::path`. Containers are exposed directly through `std::collection`, avoiding redundant public paths such as `std::collection::array::Array`. Public organization does not erase allocation or target requirements: using allocation-free facilities must not pull in an allocator or OS.
+
+Freestanding targets provide allocator, panic, and any required compiler helper contracts explicitly when used. No mandatory CRT startup, background scheduler, hidden global constructors, or heap allocation is imposed by allocation-free `std` facilities. This is not a claim that every operation needs zero support code.
 
 Initial target aliases are `windows-x64`, `linux-x64`, and `macos-arm64`, resolving to precise recorded target configurations. Linux configuration records libc and minimum supported environment; Windows records ABI/runtime choices; macOS records deployment target/SDK. Additional x64/ARM64 combinations are added through tests. Native-path and OS capability differences remain visible where behavior cannot honestly be portable.
 
@@ -657,6 +661,8 @@ Ship small positive and negative conformance examples with expected diagnostic c
 Implement the formatter and language server in the compiler's existing implementation language, reusing shared parsing, name resolution, type information and diagnostics. Inspect and extend working tooling before replacing it. Keep editor extensions thin, using each editor's required integration technology. Preserve eventual migration to Coval as a backlog item, formatter first and language server later, while retaining shared compiler infrastructure.
 
 Deliver incrementally: (1) Zed Tree-sitter support and a VS Code syntax grammar with file associations, comments, indentation and bracket handling; (2) compiler-backed diagnostics, document symbols, hover and go-to-definition; (3) scope-aware completion, member and `module::` completion, signature help and documentation; (4) references, symbol-aware rename, semantic highlighting and selected code actions. The first usable milestone combines syntax integration, shared formatting and stage-two semantic features in both editors on a representative standard-library module. Report working capabilities, installation, limitations and executed validation; protocol tests alone do not prove editor acceptance.
+
+Formatting and editor grammars preserve explicit module/symbol imports and aliases. Completion, hover, navigation and rename resolve imported names and aliases through the defining symbol's identity in the shared frontend, preserving visibility and lexical shadowing. An alias is a local binding, not a second declaration or an automatic re-export.
 
 Support unsaved documents and incomplete text through shared source overlays and parse recovery; recovered syntax never becomes executable output until errors are fixed. Handle cancellation and document versions so stale diagnostics cannot overwrite newer analysis, and reuse analysis where possible. Normal editor requests must not invoke LLVM code generation, a full project rebuild, dependency downloads or native recipes. Translate compiler UTF-8 spans explicitly to the negotiated LSP position encoding. Add formatter fixtures and language-server integration tests covering comments, Unicode positions, incomplete syntax and cross-module symbols.
 

@@ -38,6 +38,8 @@ Support unsaved documents and incomplete code. Requests use the compiler's parsi
 
 Compiler locations remain UTF-8 byte spans. The server must explicitly translate to/from its negotiated LSP position encoding, including non-ASCII text, non-BMP characters and CRLF. Extensions must not guess offsets independently.
 
+The standard library uses the public `std` root. Grammars and the shared formatter preserve explicit module/symbol imports and `as` aliases. Compiler-backed completion, hover, navigation and rename must use imported-symbol identities and alias bindings, including same-scope collision diagnostics, nested shadowing, cross-module `pub` privacy and absence of implicit re-exports. Reuse shared import records; do not invent extension-side name searching. `Coval_Std_Imports_Amendment.md` is the corresponding language amendment.
+
 ## Validation and reporting
 
 Formatter fixtures cover comments, literal preservation, Unicode, malformed/incomplete text, every supported configuration, discovery, stdin/file parity, CI status, determinism and idempotence. Include rejection/no-change cases for edits that cannot safely preserve syntax.

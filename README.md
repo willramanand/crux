@@ -17,6 +17,8 @@ Declarations and fields are private to their module by default. Use `pub fn`, `p
 
 Module declaration/import paths and module qualification use `::`; fields, instance methods and associated factories retain `.`. Fully qualified module paths require declared imports and preserve privacy. Migration converts recognized module paths while preserving literals, file paths and member dots; ambiguous shadowed names require an explicit edit.
 
+Explicit public symbol imports introduce short names: `import library::Value;` and `import library::read as read_value;`. Module imports retain qualification and never add their members' short names automatically. Collisions are errors even for unused imports; aliases preserve defining-symbol identity and do not re-export symbols. The standard library uses the public `std` root with allocation/target layers retained internally. Its proposed APIs remain future work; [executable import fixtures](examples/imports/README.md) demonstrate the implemented resolution behavior.
+
 ## Build the toolchain
 
 Windows x64 prerequisites: LLVM **23.1.1**, CMake 3.25+, Ninja, Python **3.11+** for tests, Visual Studio C++ x64 Build Tools and a Windows SDK.

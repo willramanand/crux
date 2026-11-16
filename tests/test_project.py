@@ -62,6 +62,31 @@ class ProjectTests(unittest.TestCase):
         self.assertTrue(list((app/'.coval/compiler/cache').glob('*/metadata.json')))
         self.assertNotIn(str(self.root).replace('\\','/'),locked.decode())
 
+    def test_symbol_imports_across_package_aliases(self):
+        app=self.new('import-app')
+        library=self.new('import-library',True)
+        self.invoke('add','first','--path',library,'--manifest-path',app/'coval.toml')
+        self.invoke('add','second','--path',library,'--manifest-path',app/'coval.toml')
+        (library/'src/lib.coval').write_text('module lib; pub struct Value{pub n:i32;} pub fn take(v:Value):i32{return v.n;} pub const count:i32=42;')
+        (library/'src/other.coval').write_text('module other; pub fn extra():i32{return 0;}')
+        (app/'src/main.coval').write_text('module main; import first::Value; import second::lib::take; import first::count as answer; import first::other::extra; fn main():i32{let v:Value={n:answer};if(take(v)==42){return extra();}return 1;}')
+        locked=(app/'coval.lock').read_bytes()
+        for mode in ([],['--release']):
+            self.invoke('run','--manifest-path',app/'coval.toml','--offline','--locked',*mode)
+        self.assertEqual((app/'coval.lock').read_bytes(),locked)
+        before=self.snapshot(app)
+        self.invoke('check','--manifest-path',app/'coval.toml','--offline','--locked')
+        self.assertEqual(self.snapshot(app),before)
+
+    def test_missing_symbol_import_does_not_acquire_dependency(self):
+        app=self.new('import-app')
+        (app/'src/main.coval').write_text('module main; import std::collection::Array; fn main(){}')
+        before=self.snapshot(app)
+        report=self.invoke('check','--manifest-path',app/'coval.toml','--offline','--locked',expected=1)
+        compiler=json.loads(report['compiler_report_json'])
+        self.assertEqual(compiler['diagnostics'][0]['code'],'E0110')
+        self.assertEqual(self.snapshot(app),before)
+
     def test_check_and_fetch_do_not_execute_or_mutate_sources(self):
         app=self.new('app')
         before=self.snapshot(app)

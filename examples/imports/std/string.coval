@@ -1,0 +1,6 @@
+module std::string;
+
+// Scalar-backed import fixture; this is not a string implementation.
+pub struct String {
+    pub length: i32;
+}

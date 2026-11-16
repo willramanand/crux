@@ -107,6 +107,10 @@ void Source::report(bool json, const std::map<std::string, std::string>& checks,
             auto [line, col] = location.start;
             std::cerr << location.file << ':' << line << ':' << col << ": error " << d.code << ": "
                       << d.message << '\n';
+            for (const auto& [related, message] : d.related) {
+                std::cerr << related.file << ':' << related.start.first << ':'
+                          << related.start.second << ": note: " << message << '\n';
+            }
         }
         return;
     }
@@ -136,7 +140,19 @@ void Source::report(bool json, const std::map<std::string, std::string>& checks,
                   << ",\"start_byte\":" << d.span.start << ",\"end_byte\":" << d.span.end
                   << ",\"start_line\":" << line << ",\"start_column\":" << col
                   << ",\"end_line\":" << endline << ",\"end_column\":" << endcol
-                  << "},\"related\":[],\"notes\":[],\"fixes\":[]}";
+                  << "},\"related\":[";
+        for (size_t j = 0; j < d.related.size(); ++j) {
+            const auto& [related, message] = d.related[j];
+            std::cout << (j ? "," : "") << "{\"message\":" << json_string(message)
+                      << ",\"span\":{\"file\":" << json_string(related.file)
+                      << ",\"start_byte\":" << related.bytes.start
+                      << ",\"end_byte\":" << related.bytes.end
+                      << ",\"start_line\":" << related.start.first
+                      << ",\"start_column\":" << related.start.second
+                      << ",\"end_line\":" << related.end.first
+                      << ",\"end_column\":" << related.end.second << "}}";
+        }
+        std::cout << "],\"notes\":[],\"fixes\":[]}";
     }
     std::cout << "]}\n";
 }

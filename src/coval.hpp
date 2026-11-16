@@ -27,6 +27,7 @@ struct Diagnostic {
     std::string code, message;
     Span span;
     std::optional<Location> location;
+    std::vector<std::pair<Location, std::string>> related = {};
 };
 struct Stop final : std::exception {
     const char* what() const noexcept override {
@@ -362,6 +363,14 @@ struct Unit {
     Module module;
     std::map<std::string, size_t> imports;
     std::map<std::string, size_t> import_paths;
+    struct ImportedSymbol {
+        enum Kind { Structure, Enumeration, Function, Constant } kind;
+        size_t unit;
+        std::string name;
+        Span declaration_span, import_span;
+    };
+    std::map<std::string, ImportedSymbol> imported_symbols;
+    std::map<std::string, ImportedSymbol> symbol_paths;
     std::string package_id;
 };
 struct CompilerPackage {

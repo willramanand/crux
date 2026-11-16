@@ -2002,6 +2002,215 @@ class CompilerTests(unittest.TestCase):
             path.write_text(text,encoding="utf-8")
         return source
 
+    def import_program(self, files, exit_code=42):
+        source=self.module_fixture(files)
+        for mode in ([],['--release']):
+            output=source.parent/('imports.exe' if os.name=='nt' else 'imports')
+            data=self.envelope(self.invoke('build',source,'-o',output,'--format','json',*mode))
+            self.assertEqual(data['status'],'success',data)
+            self.assertEqual(subprocess.run([str(output)],capture_output=True,timeout=10).returncode,exit_code)
+        return source
+
+    def test_explicit_symbol_imports_and_aliases(self):
+        self.import_program({
+            'main.coval':'''module app;
+                import std::collection::Array;
+                import std::string::String;
+                import graphics::Array as GraphicsArray;
+                import math::twice as double;
+                import math::bias;
+                import std::collection as collections;
+                fn inspect(cpu:&Array,gpu:&GraphicsArray,label:&String):i32{
+                    return double(cpu.count)+gpu.count+label.length+bias;
+                }
+                fn main():i32{
+                    let cpu:collections::Array=std::collection::Array{count:10};
+                    let gpu=GraphicsArray{count:10}; let label=String{length:10};
+                    return inspect(&cpu,&gpu,&label);
+                }''',
+            'std/collection.coval':'module std::collection; pub struct Array{pub count:i32;}',
+            'std/string.coval':'module std::string; pub struct String{pub length:i32;}',
+            'graphics.coval':'module graphics; pub struct Array{pub count:i32;}',
+            'math.coval':'module math; pub const bias:i32=2; pub fn twice(x:i32):i32{return x*2;}'})
+
+    def test_symbol_import_full_paths_without_module_import(self):
+        self.import_program({'main.coval':'''module app;
+            import domain::model::Value as LocalValue;
+            import domain::model::make as make_value;
+            import domain::model::count as amount;
+            fn main():i32{
+                let first=domain::model::Value.create(20);
+                let second:domain::model::Value=domain::model::Value{n:20};
+                return domain::model::make(first.n+second.n)+domain::model::count;
+            }''', 'domain/model.coval':'''module domain::model;
+                pub struct Value{pub n:i32;}
+                pub fn Value.create(n:i32):Value{return {n:n};}
+                pub fn make(n:i32):i32{return n;}
+                pub const count:i32=2;'''})
+
+    def test_std_public_root_fixture_layers(self):
+        self.import_program({'main.coval':'''module app;
+            import std::collection::Map; import std::collection::Set;
+            import std::string::StringView; import std::memory::Allocator;
+            import std::option; import std::result;
+            fn main():i32{let map=Map{n:10};let set=Set{n:10};
+                let view=StringView{n:10};let allocator=Allocator{n:10};
+                return map.n+set.n+view.n+allocator.n+option::one()+result::one();}''',
+            'std/collection.coval':'module std::collection; pub struct Map{pub n:i32;} pub struct Set{pub n:i32;}',
+            'std/string.coval':'module std::string; pub struct StringView{pub n:i32;}',
+            'std/memory.coval':'module std::memory; pub struct Allocator{pub n:i32;}',
+            'std/option.coval':'module std::option; pub fn one():i32{return 1;}',
+            'std/result.coval':'module std::result; pub fn one():i32{return 1;}'})
+        # No allocating or OS fixture is available or required by this graph.
+        source=self.module_fixture({'main.coval':'module app; import std::option::one; import std::result as results; fn main():i32{return one()+results::one();}',
+            'std/option.coval':'module std::option; pub fn one():i32{return 1;}',
+            'std/result.coval':'module std::result; pub fn one():i32{return 1;}'})
+        data=self.envelope(self.invoke('check',source,'--format','json'))
+        self.assertEqual(data['status'],'success',data)
+
+    def test_imported_enum_and_type_member_identity(self):
+        self.import_program({
+            'main.coval':'''module app; import model::Counter as Number;
+                import model::Event as Message; import model::take; import model::make;
+                fn main():i32{
+                    var value=Number.create(40); value.increment();
+                    let event:Message=Message.Value{n:value.value};
+                    let read=match event{.Value{n}=>n,.Empty=>0,};
+                    return take(make(read+1));
+                }''',
+            'model.coval':'''module model; pub struct Counter{pub value:i32;}
+                pub fn Counter.create(n:i32):Counter{return {value:n};}
+                pub fn Counter.increment(self:&mut Counter){self.value+=1;}
+                pub enum Event{Value{pub n:i32},Empty}
+                pub fn make(n:i32):Counter{return {value:n};}
+                pub fn take(value:Counter):i32{return value.value;}'''})
+
+    def test_import_collision_diagnostics(self):
+        library='module first; pub struct Value{pub n:i32;} pub fn read():i32{return 1;} pub const count:i32=1; pub enum Event{None}'
+        for first,second in [('first::Value','second::Value'),('first::read','second::read'),
+                             ('first::count','second::count'),('first::Event','second::Event'),
+                             ('first as Value','second::Value'),('first::Value','second as Value'),
+                             ('first::Value as Same','second::read as Same'),('first::Value','first::Value')]:
+            with self.subTest(first=first,second=second):
+                source=self.module_fixture({'main.coval':f'module app; // Unicode: café 🪨\nimport {first};\nimport {second}; fn main(){{}}',
+                    'first.coval':library,'second.coval':library.replace('module first;','module second;')})
+                data=self.envelope(self.invoke('check',source,'--format','json'))
+                diagnostic=data['diagnostics'][0]
+                self.assertEqual(diagnostic['code'],'E0101',data)
+                self.assertIn('as Alias',diagnostic['message'])
+                self.assertEqual(len(diagnostic['related']),1)
+                previous=diagnostic['related'][0]['span']; current=diagnostic['primary_span']
+                raw=source.read_bytes()
+                self.assertEqual(raw[previous['start_byte']:previous['end_byte']],f'import {first};'.encode())
+                self.assertEqual(raw[current['start_byte']:current['end_byte']],f'import {second};'.encode())
+                human=self.invoke('check',source)
+                self.assertIn('note: conflicts with import',human.stderr)
+        for declaration in ('struct Value{}','enum Value{None}','const Value:i32=1;','fn Value(){}'):
+            source=self.module_fixture({'main.coval':f'module app; import first::Value; {declaration} fn main(){{}}','first.coval':library})
+            data=self.envelope(self.invoke('check',source,'--format','json'))
+            self.assertEqual(data['diagnostics'][0]['code'],'E0101',data)
+            self.assertIn('declaration',data['diagnostics'][0]['related'][0]['message'])
+
+    def test_symbol_import_visibility_and_no_reexport(self):
+        for declaration,name in [('struct Hidden{}','Hidden'),('enum Hidden{None}','Hidden'),
+                                 ('fn hidden(){}','hidden'),('const hidden:i32=1;','hidden')]:
+            source=self.module_fixture({'main.coval':f'module app; import dep::{name}; fn main(){{}}',
+                'dep.coval':f'module dep; {declaration}'})
+            data=self.envelope(self.invoke('check',source,'--format','json'))
+            self.assertEqual(data['diagnostics'][0]['code'],'E0111',data)
+            self.assertIn('pub',data['diagnostics'][0]['message'])
+        cases=[('import relay::Value;', 'fn main(){}', 'E0110'),
+               ('import relay;', 'fn main(){let x:relay::Value={n:1};}', 'E0100'),
+               ('import dep::Value;', 'fn main(){let x=Value{n:1};}', 'E0111'),
+               ('import dep::Value;', 'fn main(){let x=Value.hidden();}', 'E0111')]
+        for imports,body,code in cases:
+            source=self.module_fixture({'main.coval':f'module app; {imports} {body}',
+                'relay.coval':'module relay; import dep::Value;',
+                'dep.coval':'module dep; pub struct Value{n:i32;} fn Value.hidden():Value{return {n:1};}'})
+            data=self.envelope(self.invoke('check',source,'--format','json'))
+            self.assertEqual(data['diagnostics'][0]['code'],code,data)
+
+    def test_explicit_imports_do_not_search_or_fetch(self):
+        cases=[('import dep;', 'fn main(){let x:Value={n:1};}', 'E0100'),
+               ('import dep;', 'fn main():i32{return read();}', 'E0100'),
+               ('import dep;', 'fn main():i32{return count;}', 'E0100'),
+               ('import dep::Value;', 'fn main():i32{return dep::read();}', 'E0110'),
+               ('import dep::Value;', 'fn main(){let x:Other={n:1};}', 'E0100'),
+               ('', 'fn main(){let x:dep::Value={n:1};}', 'E0110'),
+               ('import dep::Missing;', 'fn main(){}', 'E0110'),
+               ('import std::collection::Array;', 'fn main(){}', 'E0110'),
+               ('import dep::Value;', 'fn main(){let x=Value::create();}', 'E0003'),
+               ('import dep::Value;', 'fn main(){let x=dep::Value::create();}', 'E0003')]
+        for imports,body,code in cases:
+            source=self.module_fixture({'main.coval':f'module app; {imports} {body}',
+                'dep.coval':'module dep; pub struct Value{pub n:i32;} pub struct Other{pub n:i32;} pub const count:i32=1; pub fn read():i32{return 1;} pub fn Value.create():Value{return {n:1};}'})
+            before={str(p.relative_to(source.parent)):p.read_bytes() for p in source.parent.rglob('*') if p.is_file()}
+            data=self.envelope(self.invoke('check',source,'--format','json'))
+            self.assertEqual(data['diagnostics'][0]['code'],code,data)
+            after={str(p.relative_to(source.parent)):p.read_bytes() for p in source.parent.rglob('*') if p.is_file()}
+            self.assertEqual(before,after)
+
+    def test_symbol_import_lexical_shadowing(self):
+        self.import_program({'main.coval':'''module app; import dep::count;
+            import dep::read; import dep::Value; import dep as values;
+            fn main():i32{
+                let first=count; {let count=5; let read=Value{n:count}; let values=Value{n:read.n};
+                    if(values.n!=5){return 1;}}
+                return first+read()+values::count;
+            }''', 'dep.coval':'module dep; pub const count:i32=10; pub fn read():i32{return 22;} pub struct Value{pub n:i32;}'})
+        source=self.module_fixture({'main.coval':'module app; import dep::read; fn main(){let read=1;read();}',
+            'dep.coval':'module dep; pub fn read(){}'})
+        data=self.envelope(self.invoke('check',source,'--format','json'))
+        self.assertEqual(data['diagnostics'][0]['code'],'E0102',data)
+
+    def test_symbol_import_borrow_contract_and_identity(self):
+        source=self.import_program({'main.coval':'''module app; import dep::Value;
+            import dep::select as selected; import dep::select as again;
+            fn main():i32{var value=Value{n:40};let a=selected(&value);let n=a.n;
+                value.n+=2;let b=again(&value);return n+b.n-40;}''',
+            'dep.coval':'module dep; pub struct Value{pub n:i32;} pub fn select(value:&Value):&Value{return value;}'})
+        source.write_text(source.read_text().replace('let n=a.n;\n                value.n+=2;', 'value.n+=2;let n=a.n;'))
+        data=self.envelope(self.invoke('check',source,'--format','json'))
+        self.assertEqual(data['diagnostics'][0]['code'],'E0202',data)
+
+    def test_v23_symbol_import_identity_and_cache(self):
+        source=self.module_fixture({'main.coval':'''module app;
+            import left::Value; import left::read as first; import right::read as second;
+            pub fn make():Value{return {n:first()+second()};}
+            fn main():i32{return make().n;}''',
+            'left.coval':'module left; pub struct Value{pub n:i32;} pub fn read():i32{return 24;}',
+            'right.coval':'module right; pub fn read():i32{return 18;}'})
+        output=source.parent/('identity.exe' if os.name=='nt' else 'identity')
+        timings=source.parent/'timings.json'
+        cache_root=source.parent/'compiler-cache'
+        snapshots=[]
+        def build(expected):
+            report=self.envelope(self.invoke('build',source,'-o',output,'--cache-root',cache_root,'--timings',timings,'--format','json'))
+            self.assertEqual(report['status'],'success',report)
+            self.assertEqual(subprocess.run([str(output)],timeout=10).returncode,expected)
+            records=list((cache_root/'cache').glob('*/metadata.json'))
+            self.assertEqual(len(records),1)
+            snapshots.append(json.loads(records[0].read_text()))
+            return json.loads(timings.read_text())
+        self.assertFalse(build(42)['cache_hit'])
+        self.assertTrue(build(42)['cache_hit'])
+        source.write_text(source.read_text().replace('as first','as renamed').replace('first()','renamed()'))
+        self.assertFalse(build(42)['cache_hit'])
+        (source.parent/'right.coval').write_text('module right; pub fn read():i32{return 19;}')
+        self.assertFalse(build(43)['cache_hit'])
+        self.assertEqual(len({item['public_interface_fingerprint'] for item in snapshots}),1)
+        self.assertNotEqual(snapshots[0]['source_fingerprint'],snapshots[2]['source_fingerprint'])
+        self.assertEqual({item['name'] for item in snapshots[-1]['modules']},{'app','left','right'})
+
+    def test_symbol_import_missing_modules_and_cycles(self):
+        cases=[({'dep.coval':'module wrong; pub struct Value{}'}, 'import dep::Value;', 'E0112'),
+               ({'dep.coval':'module dep; import app::value; pub struct Value{}'}, 'import dep::Value;', 'E0901'),
+               ({'dep.coval':'module dep; pub struct Value{}'}, 'import dep::;', 'E0003')]
+        for extra,imports,code in cases:
+            source=self.module_fixture({'main.coval':f'module app; {imports} pub const value:i32=1; fn main(){{}}',**extra})
+            data=self.envelope(self.invoke('check',source,'--format','json'))
+            self.assertEqual(data['diagnostics'][0]['code'],code,data)
+
     def test_local_module_execution(self):
         source=self.module_fixture({
             "main.coval":'module app; import game::math; import game::other as more; fn main():i32{return math::twice(more::value)+math::bias;}',

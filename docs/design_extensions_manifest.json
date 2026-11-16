@@ -8,7 +8,8 @@
     "Cairn_Syntax_Addendum.md",
     "Coval_Module_Syntax_Agent_Update.md",
     "Coval_Ownership_Refinements.md",
-    "Coval_Editor_Tooling_Requirements.md"
+    "Coval_Editor_Tooling_Requirements.md",
+    "Coval_Std_Imports_Amendment.md"
   ],
   "agent_instructions": [
     "Cairn_Code_Agent_Prompt.md",
@@ -75,9 +76,9 @@
     {
       "name": "Coval_Language_Spec_v0.md",
       "original_path": "original/Cairn_Language_Spec_v0.md",
-      "bytes": 76277,
-      "sha256": "58b38a3ea71270885d98742c995d911b18905abd64f8d2928191a7a355f88b48",
-      "authority": "User early editor-tooling milestone, 2026-11-16",
+      "bytes": 78492,
+      "sha256": "42b54e24506b9a633c77662defddc97730d4dc4f807ef66de99e65d7f9885ac0",
+      "authority": "User std namespace and explicit-symbol-import amendment, 2026-11-16",
       "sections": [
         "design goals",
         "1",
@@ -96,7 +97,11 @@
         "7: borrowed pattern binding types",
         "2: early editor milestone",
         "18: shared formatter",
-        "19: incremental editor services"
+        "19: incremental editor services",
+        "4: explicit symbol imports and collisions",
+        "10: allocation-free std",
+        "16: unified std public root",
+        "19: imported-symbol editor identity"
       ],
       "original_name": "Cairn_Language_Spec_v0.md",
       "prior_authorities": [
@@ -105,7 +110,8 @@
         "Coval_Package_Management_Agent_Update.md",
         "User instruction, 2026-11-16: private by default; expose with pub, not public",
         "Coval_Module_Syntax_Agent_Update.md",
-        "User ownership refinements, 2026-11-16"
+        "User ownership refinements, 2026-11-16",
+        "User early editor-tooling milestone, 2026-11-16"
       ],
       "user_amendments": [
         {
@@ -127,8 +133,15 @@
           "date": "2026-11-16",
           "scope": "Early Zed/VS Code support, shared C++ formatter/frontend-backed LSP, staged editor acceptance and eventual Coval migration backlog",
           "record": "Coval_Editor_Tooling_Requirements.md",
-          "bytes": 6166,
-          "sha256": "26a5faf9509e74baa60f6251751ba73917095e0b675c9a475597a810248bbaf4"
+          "bytes": 6694,
+          "sha256": "bdfec2e5c18df73d509d4456e31f93fdf7f5d15e85964437d859786826db8ec4"
+        },
+        {
+          "date": "2026-11-16",
+          "scope": "Unified public std root, preserved allocation/target layers, explicit symbol/module imports and aliases, collisions/privacy/identity and corresponding editor requirements",
+          "record": "Coval_Std_Imports_Amendment.md",
+          "bytes": 4092,
+          "sha256": "034be29a1cc6155dfa43799d81fe15af0280c4865abfafdf4d86c745e751acbf"
         }
       ]
     }

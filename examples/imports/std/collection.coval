@@ -1,0 +1,6 @@
+module std::collection;
+
+// Non-generic scalar-backed fixture; this is not the standard Array API.
+pub struct Array {
+    pub count: i32;
+}

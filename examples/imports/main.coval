@@ -1,0 +1,16 @@
+module imports_demo;
+
+import std::collection::Array;
+import std::string::String;
+import graphics::Array as GraphicsArray;
+
+fn inspect(cpu: &Array, gpu: &GraphicsArray, label: &String): i32 {
+    return cpu.count + gpu.count + label.length;
+}
+
+fn main(): i32 {
+    let cpu = Array { count: 20 };
+    let gpu = GraphicsArray { count: 12 };
+    let label = String { length: 10 };
+    return inspect(&cpu, &gpu, &label);
+}

@@ -6,6 +6,20 @@
 
 namespace coval {
 namespace {
+const Unit::ImportedSymbol* imported_symbol(const Unit& unit, const std::string& name) {
+    if (auto found = unit.imported_symbols.find(name); found != unit.imported_symbols.end()) {
+        return &found->second;
+    }
+    if (auto found = unit.symbol_paths.find(name); found != unit.symbol_paths.end()) {
+        return &found->second;
+    }
+    return nullptr;
+}
+bool imported_type(const Unit& unit, const std::string& name) {
+    const auto* symbol = imported_symbol(unit, name);
+    return symbol && (symbol->kind == Unit::ImportedSymbol::Structure ||
+                      symbol->kind == Unit::ImportedSymbol::Enumeration);
+}
 Module* exact_module(Program& program, Unit& unit, const std::string& prefix) {
     auto logical = unit.module.name;
     if (!unit.package_id.empty()) {
@@ -24,8 +38,15 @@ Module* exact_module(Program& program, Unit& unit, const std::string& prefix) {
 }
 std::optional<std::pair<Module*, std::string>> module_member(Program& program, Unit& unit,
                                                              const std::string& name) {
+    if (const auto* symbol = imported_symbol(unit, name)) {
+        return std::pair{&program.units[symbol->unit]->module, symbol->name};
+    }
     auto boundary = name.find_last_of('.');
     while (boundary != std::string::npos) {
+        if (const auto* symbol = imported_symbol(unit, name.substr(0, boundary))) {
+            return std::pair{&program.units[symbol->unit]->module,
+                             symbol->name + name.substr(boundary)};
+        }
         if (auto* target = exact_module(program, unit, name.substr(0, boundary))) {
             return std::pair{target, name.substr(boundary + 1)};
         }
@@ -103,17 +124,14 @@ Type resolve_type(Program& program, Unit& unit, const Type& type, Span span) {
     }
     Module* target = &unit.module;
     std::string member = type.name;
-    auto dot = member.find('.');
-    if (dot != std::string::npos) {
-        auto selected = module_member(program, unit, member);
-        if (!selected) {
-            unit.source->fail("E0110",
-                              "unknown module qualification '" + member +
-                                  "'; '::' selects modules and '.' selects type members",
-                              span);
-        }
+    if (auto selected = module_member(program, unit, member)) {
         target = selected->first;
         member = selected->second;
+    } else if (member.find('.') != std::string::npos) {
+        unit.source->fail("E0110",
+                          "unknown module qualification '" + member +
+                              "'; '::' selects modules and '.' selects type members",
+                          span);
     }
     auto found = program.structures->find(target->name + "." + member);
     auto enumeration = program.enumerations->find(target->name + "." + member);
@@ -171,14 +189,11 @@ class Checker {
     Enumeration* enum_named(const std::string& name, Span span) {
         Module* target = &module;
         auto member = name;
-        auto dot = name.find('.');
-        if (dot != std::string::npos) {
-            auto selected = module_member(program, unit, name);
-            if (!selected) {
-                return nullptr;
-            }
+        if (auto selected = module_member(program, unit, name)) {
             target = selected->first;
             member = selected->second;
+        } else if (name.find('.') != std::string::npos) {
+            return nullptr;
         }
         auto found = program.enumerations->find(target->name + '.' + member);
         if (found == program.enumerations->end()) {
@@ -390,8 +405,11 @@ class Checker {
                 s.fail("E0003", "use '.' for value members; '::' qualifies modules", e->span);
             }
             const auto prefix = e->text.substr(0, boundary);
-            if (!exact_module(program, unit, prefix)) {
-                if (exact_module(program, unit, root) ||
+            const auto member_end = e->text.find('.', boundary + 1);
+            const bool explicit_symbol = unit.symbol_paths.contains(e->text.substr(0, member_end));
+            if (!exact_module(program, unit, prefix) && !explicit_symbol) {
+                if (exact_module(program, unit, root) || imported_type(unit, prefix) ||
+                    imported_type(unit, root) ||
                     program.structures->contains(module.name + '.' + root) ||
                     program.enumerations->contains(module.name + '.' + root)) {
                     s.fail("E0003", "use '.' for type members; '::' qualifies imported modules",
@@ -401,7 +419,7 @@ class Checker {
             }
         } else if (!local && !program.structures->contains(module.name + '.' + root) &&
                    !program.enumerations->contains(module.name + '.' + root) &&
-                   module_import(e->text)) {
+                   !imported_type(unit, root) && module_import(e->text)) {
             s.fail("E0003", "module access uses '::', not '.'; migrate this qualified expression",
                    e->span);
         }
@@ -476,8 +494,10 @@ class Checker {
             return functions.at(name);
         }
         if (name.find('.') == std::string::npos) {
-            auto it = functions.find(name);
-            return it == functions.end() ? nullptr : it->second;
+            const auto* symbol = imported_symbol(unit, name);
+            if (!symbol || symbol->kind != Unit::ImportedSymbol::Function) {
+                return nullptr;
+            }
         }
         auto [target, member] = qualified(name, span);
         if (member.find('.') != std::string::npos) {
@@ -615,6 +635,20 @@ class Checker {
         for (auto i = scopes.rbegin(); i != scopes.rend(); ++i) {
             if (i->contains(name)) {
                 return i->at(name);
+            }
+        }
+        if (const auto* symbol = imported_symbol(unit, name);
+            symbol && symbol->kind == Unit::ImportedSymbol::Constant) {
+            const auto& constants = program.units[symbol->unit]->module.constants;
+            for (const auto& constant : constants) {
+                if (constant.name == symbol->name) {
+                    return {constant.type,
+                            constant.symbol,
+                            false,
+                            constant.expr->constant,
+                            constant.expr->floating_constant,
+                            constant.link_name};
+                }
             }
         }
         s.fail("E0100", "unknown binding '" + name + "'", span);

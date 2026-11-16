@@ -1,0 +1,5 @@
+module graphics;
+
+pub struct Array {
+    pub count: i32;
+}
