@@ -236,6 +236,16 @@ std::filesystem::path executable_path() {
     return std::filesystem::read_symlink("/proc/self/exe");
 #endif
 }
+Type Type::result(Type value, Type error) {
+    Type result;
+    result.form = Result;
+    result.name = "Result<" + value.name + ',' + error.name + '>';
+    result.element = std::make_shared<const Type>(std::move(value));
+    result.error = std::make_shared<const Type>(std::move(error));
+    result.traits = std::make_shared<TypeTraits>();
+    result.traits->enumeration = true;
+    return result;
+}
 Type Type::compose(Form form, Type element) {
     Type result;
     result.form = form;

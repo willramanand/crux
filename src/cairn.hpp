@@ -62,9 +62,10 @@ struct TypeTraits {
     bool enumeration = false;
 };
 struct Type {
-    enum Form { Named, Optional, SharedReference, MutableReference, Owner } form = Named;
+    enum Form { Named, Optional, SharedReference, MutableReference, Owner, Result } form = Named;
     std::string name = "void";
     std::shared_ptr<const Type> element;
+    std::shared_ptr<const Type> error;
     std::shared_ptr<TypeTraits> traits;
     Type() = default;
     explicit Type(std::string name) : name(std::move(name)) {}
@@ -74,17 +75,26 @@ struct Type {
         std::swap(form, value.form);
         name.swap(value.name);
         element.swap(value.element);
+        error.swap(value.error);
         traits.swap(value.traits);
         return *this;
     }
     static Type compose(Form form, Type element);
+    static Type result(Type value, Type error);
+    bool contains_result() const {
+        return form == Result || (element && element->contains_result());
+    }
     bool reference() const {
         return form == SharedReference || form == MutableReference;
     }
     bool contains_borrow() const {
-        return reference() || (element && element->contains_borrow());
+        return reference() || (element && element->contains_borrow()) ||
+               (error && error->contains_borrow());
     }
     bool copyable() const {
+        if (form == Result) {
+            return element->copyable() && error->copyable();
+        }
         if (form == Named) {
             return !traits || traits->copyable;
         }
@@ -92,6 +102,9 @@ struct Type {
                (form != Optional || element->copyable());
     }
     bool needs_cleanup() const {
+        if (form == Result) {
+            return element->needs_cleanup() || error->needs_cleanup();
+        }
         return form == Owner || (form == Optional && element->needs_cleanup()) ||
                (form == Named && traits && traits->cleanup);
     }
@@ -110,7 +123,9 @@ struct Type {
     }
     bool operator==(const Type& other) const {
         return form == other.form &&
-               (form == Named ? name == other.name : *element == *other.element);
+               (form == Named
+                    ? name == other.name
+                    : *element == *other.element && (form != Result || *error == *other.error));
     }
 };
 using Wide = __int128;
@@ -168,7 +183,8 @@ struct Expr {
         PlaceValue,
         New,
         Variant,
-        Match
+        Match,
+        Try
     } kind;
     Span span;
     std::string text;
@@ -184,6 +200,7 @@ struct Expr {
     bool is_place = false, mutable_place = false;
     bool terminates = false;
     bool statement_match = false;
+    bool result_constructor = false;
     std::vector<int> live_after;
     std::vector<std::string> field_names;
     std::vector<size_t> field_indices;
@@ -203,7 +220,8 @@ struct Stmt {
         Break,
         Continue,
         Defer,
-        Match
+        Match,
+        Discard
     } kind;
     Span span;
     std::string name, op;
@@ -226,6 +244,7 @@ struct MatchArm {
     std::vector<Type> types;
     size_t variant_index = 0;
     bool wildcard = false, terminates = false;
+    bool positional = false;
     E expr;
     S body;
 };
@@ -326,6 +345,7 @@ struct Program {
     std::vector<size_t> order;
     std::unique_ptr<std::map<std::string, Structure*>> structures;
     std::unique_ptr<std::map<std::string, Enumeration*>> enumerations;
+    std::vector<std::unique_ptr<Enumeration>> result_shapes;
 };
 Module parse(Source& source, const std::vector<Token>& tokens);
 Program load_program(Source& entry, Module module, const std::filesystem::path& root);

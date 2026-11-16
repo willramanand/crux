@@ -84,6 +84,21 @@ void run() {
     require(nested.form == Type::Optional && nested.element->form == Type::Optional,
             "explicit grouping preserves nested optional layers");
     require(parameter(nested.name) == nested, "rendered nested type must preserve grouping");
+    auto result = parameter("Result<i32, Error>");
+    require(result.form == Type::Result && *result.element == Type{"i32"} &&
+                *result.error == Type{"Error"},
+            "Result preserves distinct success and error types");
+    require(parameter(result.name) == result, "rendered result must preserve type identity");
+    require(parameter("Result<Result<void,E>,E>").element->element->name == "void",
+            "adjacent closing angles must parse nested result types");
+    auto owned_result = Type::result(resource, Type{"i32"});
+    require(!owned_result.copyable() && owned_result.needs_cleanup(),
+            "Result propagates payload resource traits");
+    require(Type::result(Type{"i32"}, resource).needs_cleanup(),
+            "Result error payload also participates in cleanup");
+    require(Type::result(Type::compose(Type::SharedReference, Type{"i32"}), Type{"Error"})
+                .contains_borrow(),
+            "Result exposes borrowed payload storage to escape checking");
     for (const auto& spelling : {"i32??", "i32? ?", "(i32?)??"}) {
         cairn::Source source{
             "type-test.crn", "module types; fn f(value:" + std::string(spelling) + "){}", {}};

@@ -26,6 +26,10 @@ std::string number(Wide n) {
     return out;
 }
 std::string ty(const Type& t) {
+    if (t.form == Type::Result) {
+        auto value = t.element->name == "void" ? std::string{} : ty(*t.element);
+        return "{ i32, {" + value + "}, {" + ty(*t.error) + "} }";
+    }
     if (t.reference() || t.form == Type::Owner) {
         return "ptr";
     }
@@ -56,6 +60,7 @@ std::string llvm_bytes(const std::string& bytes) {
 class Backend {
     Source* source = nullptr;
     const Program& program;
+    Type current_result;
     bool trace_resources;
     std::string source_global;
     std::ostringstream globals, declarations, code;
@@ -416,6 +421,30 @@ class Backend {
             return floating_bits(*e.floating_constant);
         }
         switch (e.kind) {
+        case Expr::Try: {
+            auto value = expression(*e.args[0]);
+            const auto& from = e.args[0]->type;
+            consume(*e.args[0]);
+            auto tag = instruction("extractvalue " + ty(from) + " " + value + ", 0");
+            auto failed = instruction("icmp eq i32 " + tag + ", 1");
+            auto error = label(), success = label();
+            line("br i1 " + failed + ", label %" + error + ", label %" + success);
+            begin(error);
+            auto payload = instruction("extractvalue " + ty(from) + " " + value + ", 2, 0");
+            auto result =
+                instruction("insertvalue " + ty(current_result) + " zeroinitializer, i32 1, 0");
+            result = instruction("insertvalue " + ty(current_result) + " " + result + ", " +
+                                 ty(*from.error) + " " + payload + ", 2, 0");
+            auto temporaries = pending_temporaries;
+            flush_temporaries();
+            cleanup_from(0);
+            line("ret " + ty(current_result) + " " + result);
+            begin(success);
+            pending_temporaries = std::move(temporaries);
+            return e.type.name == "void"
+                       ? std::string{}
+                       : instruction("extractvalue " + ty(from) + " " + value + ", 1, 0");
+        }
         case Expr::Match:
             return matching(e);
         case Expr::Variant: {
@@ -860,6 +889,7 @@ class Backend {
             break;
         }
         case Stmt::Expression:
+        case Stmt::Discard:
             expression(*st.expr);
             flush_temporaries();
             break;
@@ -875,7 +905,9 @@ class Backend {
                 const auto& argument = *st.expr->args[i];
                 auto value = expression(argument);
                 line("store " + ty(argument.type) + " " + value + ", ptr " + deferred.arguments[i]);
-                consume(argument);
+            }
+            for (const auto& argument : st.expr->args) {
+                consume(*argument);
             }
             line("store i1 true, ptr " + deferred.flag);
             scopes.back().emplace_back(&st);
@@ -1025,6 +1057,7 @@ class Backend {
                     << source->path.size() + 1 << " x i8] c\"" << llvm_bytes(source->path)
                     << "\"\n";
             for (const auto& f : unit.module.functions) {
+                current_result = f.result;
                 temporary = 0;
                 owned_temporary_id = 0;
                 owned_temporaries.clear();
@@ -1104,7 +1137,7 @@ class Backend {
                 jump(end);
                 begin(end);
             } else if (type.traits && type.traits->enumeration) {
-                if (trace_resources) {
+                if (trace_resources && type.form != Type::Result) {
                     line("call void @cairn_note_drop(ptr " + type_label(type) + ")");
                 }
                 const auto& enumeration = *program.enumerations->at(type.name);

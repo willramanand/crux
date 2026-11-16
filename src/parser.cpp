@@ -106,6 +106,7 @@ class Parser {
     Source& s;
     const std::vector<Token>& ts;
     size_t pos = 0;
+    std::optional<Token> type_remainder;
     int depth = 0;
     struct Guard {
         Parser& p;
@@ -119,11 +120,12 @@ class Parser {
         }
     };
     const Token& peek() const {
-        return ts[pos];
+        return type_remainder ? *type_remainder : ts[pos];
     }
     Token take() {
         auto t = peek();
         if (t.kind != Token::End) {
+            type_remainder.reset();
             ++pos;
         }
         return t;
@@ -151,7 +153,8 @@ class Parser {
         }
         int braces = 0;
         static const std::set<std::string> statement_starts = {
-            "let", "var", "if", "while", "for", "return", "break", "continue", "match", "defer"};
+            "let",   "var",      "if",    "while", "for",    "return",
+            "break", "continue", "match", "defer", "discard"};
         while (peek().kind != Token::End) {
             if (braces == 0) {
                 if (declaration && (at("fn") || at("public") || at("const") || at("struct") ||
@@ -222,7 +225,24 @@ class Parser {
         if (at("extern")) {
             s.fail("E0901", "function types are not implemented", peek().span);
         }
-        return Type{path()};
+        auto name = path();
+        if (name == "Result") {
+            need("<");
+            auto value = type();
+            need(",");
+            auto error = type();
+            // In a type, consume one closing angle even when the lexer formed >= or >>.
+            if (peek().text.size() > 1 && peek().text.starts_with('>')) {
+                auto remainder = peek();
+                remainder.text.erase(0, 1);
+                ++remainder.span.start;
+                type_remainder = std::move(remainder);
+            } else {
+                need(">");
+            }
+            return Type::result(std::move(value), std::move(error));
+        }
+        return Type{name};
     }
     Type type() {
         Guard guard(*this);
@@ -314,6 +334,15 @@ class Parser {
                 arm->span.start = peek().span.start;
                 if (eat("_")) {
                     arm->wildcard = true;
+                } else if (at("ok") || at("err")) {
+                    arm->positional = true;
+                    arm->variant = '.' + take().text;
+                    need("(");
+                    if (!at(")")) {
+                        arm->fields.push_back("payload");
+                        arm->bindings.push_back(identifier().text);
+                    }
+                    need(")");
                 } else {
                     need(".");
                     arm->variant = '.' + identifier().text;
@@ -340,6 +369,10 @@ class Parser {
                 left->arms.push_back(std::move(arm));
             }
             need("}");
+        } else if (t.text == "try") {
+            left = std::make_unique<Expr>();
+            left->kind = Expr::Try;
+            left->args.push_back(expr(12, named_initializer));
         } else if (t.text == ".") {
             left = std::make_unique<Expr>();
             left->kind = Expr::Variant;
@@ -586,6 +619,10 @@ class Parser {
             }
             need(")");
             st->body = block();
+        } else if (eat("discard")) {
+            st->kind = Stmt::Discard;
+            st->expr = expr();
+            need(";");
         } else if (eat("defer")) {
             st->kind = Stmt::Defer;
             st->expr = expr();
@@ -765,7 +802,8 @@ class Parser {
                     f.result = type();
                 }
                 if (at("fails")) {
-                    s.fail("E0901", "typed errors are not implemented", peek().span);
+                    take();
+                    f.result = Type::result(std::move(f.result), type());
                 }
                 f.body = block();
                 f.span.end = f.body->span.end;

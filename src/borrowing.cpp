@@ -104,6 +104,7 @@ Live liveness(Source& source, Stmt& st, Live after, const Live& breaks = {},
         break;
     case Stmt::Expression:
     case Stmt::Defer:
+    case Stmt::Discard:
         add(st.expr);
         break;
     case Stmt::Match: {
@@ -233,6 +234,7 @@ struct Local {
     Type type;
     Value value;
     int scope = 0;
+    bool pending_result = false;
     bool operator==(const Local&) const = default;
 };
 struct Held {
@@ -252,10 +254,11 @@ struct State {
     std::unique_ptr<Locals> storage = std::make_unique<Locals>();
     std::vector<Held> held;
     std::vector<Deferred> deferred;
+    size_t held_results = 0;
     State() = default;
     State(const State& other)
         : storage(std::make_unique<Locals>(*other.storage)), held(other.held),
-          deferred(other.deferred) {}
+          deferred(other.deferred), held_results(other.held_results) {}
     State(State&&) noexcept = default;
     State& operator=(const State& other) {
         State replacement(other);
@@ -270,11 +273,13 @@ struct State {
         return *storage;
     }
     bool operator==(const State& other) const {
-        return *storage == *other.storage && held == other.held && deferred == other.deferred;
+        return *storage == *other.storage && held == other.held && deferred == other.deferred &&
+               held_results == other.held_results;
     }
 };
 
 State unite(State a, const State& b) {
+    a.held_results = std::max(a.held_results, b.held_results);
     for (auto& action : a.deferred) {
         auto found = std::find_if(b.deferred.begin(), b.deferred.end(),
                                   [&](const Deferred& other) { return other.site == action.site; });
@@ -306,6 +311,7 @@ State unite(State a, const State& b) {
             found->second.status = Local::MaybeMoved;
         }
         found->second.value = unite(found->second.value, local.value);
+        found->second.pending_result = found->second.pending_result || local.pending_result;
     }
     for (const auto& held : b.held) {
         if (std::find(a.held.begin(), a.held.end(), held) == a.held.end()) {
@@ -479,6 +485,12 @@ class BorrowChecker {
                       [&](const Deferred& action) { return action.scope >= level; });
         for (auto it = state.locals().begin(); it != state.locals().end();) {
             if (it->second.scope >= level) {
+                if (it->second.pending_result) {
+                    source.fail(
+                        "E0301",
+                        "a result leaves its scope without being handled or explicitly discarded",
+                        function.span);
+                }
                 it = state.locals().erase(it);
             } else {
                 ++it;
@@ -523,7 +535,8 @@ class BorrowChecker {
         if (!type.contains_borrow()) {
             value = unknown(type);
         }
-        state.locals()[id] = {Local::Ready, std::move(type), std::move(value), level};
+        bool pending = type.form == Type::Result;
+        state.locals()[id] = {Local::Ready, std::move(type), std::move(value), level, pending};
         root_scopes[local_root(id)] = level;
     }
     std::vector<Access> places(const Expr& e, State& state, bool overwrite = false) {
@@ -588,11 +601,13 @@ class BorrowChecker {
     Value expression(const Expr& e, State& state, bool inspect = false) {
         budget(e.span);
         size_t held = state.held.size();
+        size_t held_results = state.held_results;
         auto value = evaluate(e, state, inspect);
         if (state.held.size() < held) {
             throw std::logic_error("internal error: borrowing temporary stack imbalance");
         }
         state.held.resize(held);
+        state.held_results = held_results + (e.type.form == Type::Result && !inspect ? 1 : 0);
         if (e.type.contains_borrow()) {
             retain(state, value);
         }
@@ -601,9 +616,21 @@ class BorrowChecker {
     }
     Value evaluate(const Expr& e, State& state, bool inspect) {
         switch (e.kind) {
+        case Expr::Try: {
+            auto value = expression(*e.args[0], state);
+            --state.held_results;
+            check_results(state, e.span);
+            auto payload = unknown(e.type);
+            payload.moves = std::move(value.moves);
+            return payload;
+        }
         case Expr::Match: {
-            expression(*e.args[0], state);
+            auto scrutinee = expression(*e.args[0], state);
+            if (e.args[0]->type.form == Type::Result) {
+                --state.held_results;
+            }
             auto held = state.held;
+            auto held_results = state.held_results;
             std::optional<State> joined;
             std::optional<Value> value;
             for (const auto& arm : e.arms) {
@@ -627,10 +654,12 @@ class BorrowChecker {
                 close(branch, scope);
                 --scope;
                 branch.held = held;
+                branch.held_results = held_results;
                 joined = joined ? unite(std::move(*joined), branch) : std::move(branch);
                 value = value ? unite(std::move(*value), result) : std::move(result);
             }
             state = std::move(*joined);
+            value->moves.insert(scrutinee.moves.begin(), scrutinee.moves.end());
             return std::move(*value);
         }
         case Expr::Name: {
@@ -649,6 +678,9 @@ class BorrowChecker {
                 source.fail("E0205", "an existing noncopyable value requires explicit move",
                             e.span);
             }
+            if (!inspect && e.type.form == Type::Result) {
+                found->second.pending_result = false;
+            }
             return found->second.value;
         }
         case Expr::Borrow: {
@@ -661,6 +693,9 @@ class BorrowChecker {
         }
         case Expr::Move: {
             auto value = expression(*e.args[0], state, true);
+            if (e.type.form == Type::Result && e.args[0]->kind == Expr::Name) {
+                state.locals().at(e.args[0]->symbol).pending_result = false;
+            }
             if (!e.type.copyable()) {
                 if (e.args[0]->kind != Expr::Name || !e.args[0]->link_name.empty()) {
                     source.fail("E0902", "partial moves of noncopyable places are not implemented",
@@ -901,6 +936,11 @@ class BorrowChecker {
             }
             if (st.place->kind == Expr::Name) {
                 int id = st.place->symbol;
+                if (state.locals().at(id).pending_result) {
+                    source.fail("E0301",
+                                "a result cannot be overwritten before it is handled or discarded",
+                                st.span);
+                }
                 if (value.moves.contains(id)) {
                     source.fail("E0205",
                                 "self-move and overlapping move/reassignment are forbidden",
@@ -912,11 +952,15 @@ class BorrowChecker {
             break;
         }
         case Stmt::Expression:
+        case Stmt::Discard:
             expression(*st.expr, state);
             break;
         case Stmt::Match: {
             const auto& e = *st.expr;
             expression(*e.args[0], state);
+            if (e.args[0]->type.form == Type::Result) {
+                --state.held_results;
+            }
             state.held.clear();
             Flow joined;
             for (const auto& arm : e.arms) {
@@ -958,6 +1002,8 @@ class BorrowChecker {
             if (st.expr) {
                 expression(*st.expr, state);
             }
+            state.held_results = 0;
+            check_results(state, st.span);
             return result;
         case Stmt::Break:
             state.held.clear();
@@ -1071,6 +1117,7 @@ class BorrowChecker {
         }
         }
         state.held.clear();
+        state.held_results = 0;
         prune(state, st.live_after);
         result.normal = std::move(state);
         return result;
@@ -1078,6 +1125,21 @@ class BorrowChecker {
 
   public:
     BorrowChecker(Source& source, Function& function) : source(source), function(function) {}
+    void check_results(const State& state, Span span) {
+        if (state.held_results) {
+            source.fail("E0301",
+                        "error propagation would discard an earlier unhandled result argument",
+                        span);
+        }
+        for (const auto& [id, local] : state.locals()) {
+            (void)id;
+            if (local.pending_result) {
+                source.fail("E0301",
+                            "a result must be handled or explicitly discarded on every exit path",
+                            span);
+            }
+        }
+    }
     void run() {
         liveness(source, *function.body, {});
         function.replaces_parameters.assign(function.parameters.size(), false);
@@ -1106,6 +1168,9 @@ class BorrowChecker {
             store(state, parameter.symbol, parameter.type, std::move(value), scope, parameter.span);
         }
         auto result = block(*function.body, std::move(state), false);
+        if (result.normal) {
+            check_results(*result.normal, function.span);
+        }
         if (!result.breaks.empty() || !result.continues.empty()) {
             throw std::logic_error("internal error: unbound loop control in borrowing");
         }

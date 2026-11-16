@@ -1,0 +1,118 @@
+{
+  "schema_version": "0.1",
+  "checkpoint": "typed-results-and-error-propagation",
+  "date": "2026-11-16",
+  "compiler_version": "0.2.8-prototype",
+  "language_version": "0.2-draft",
+  "syntax_addendum_version": "0.3-draft",
+  "configurations": [
+    {
+      "host": "windows-x64",
+      "compiler_build": "Debug",
+      "status": "passed",
+      "ctest_tests": 2,
+      "test_groups": 80,
+      "skipped_count": 2,
+      "type_and_host_storage_test": "passed",
+      "llvm_version": "23.1.1",
+      "seconds": 208.62,
+      "compiler_sha256": "80a7e3e3a707bb49d6a38b2bc647583ce4a0068d88855d51dcc74302e3c4670a",
+      "test_log_sha256": "3d5821c2e1e3cf490b199a827616ac4c778990158b09f939a0f15119b3390180"
+    },
+    {
+      "host": "windows-x64",
+      "compiler_build": "Release",
+      "status": "passed",
+      "ctest_tests": 2,
+      "test_groups": 80,
+      "skipped_count": 2,
+      "type_and_host_storage_test": "passed",
+      "llvm_version": "23.1.1",
+      "seconds": 160.06,
+      "compiler_sha256": "0b0a2fa6755a4045ced429bc3f9780aaa7fb79c2abad4e8a5db2b648fab8c22b",
+      "test_log_sha256": "20700ffa43d5a2e2d1216ef8634e66d0c5d2dbb5acdd0dfd86b3a1b5be8e1da3"
+    },
+    {
+      "host": "linux-x64",
+      "compiler_build": "Debug",
+      "status": "passed",
+      "ctest_tests": 2,
+      "test_groups": 80,
+      "skipped_count": 1,
+      "type_and_host_storage_test": "passed",
+      "llvm_version": "23.1.6",
+      "seconds": 530.03,
+      "compiler_sha256": "2dd649cd897aa2d3a324427996bf55124e935cb406002b4788180ea20a842a26",
+      "test_log_sha256": "fbaab1640202760684bd44826379fca895d6b850199a7eec4a114d5eb773c1e7"
+    },
+    {
+      "host": "linux-x64",
+      "compiler_build": "Release",
+      "status": "passed",
+      "ctest_tests": 2,
+      "test_groups": 80,
+      "skipped_count": 1,
+      "type_and_host_storage_test": "passed",
+      "llvm_version": "23.1.6",
+      "seconds": 206.51,
+      "compiler_sha256": "a39499c558579bb051dce556199de427782f192edbf34359f48871708374fa03",
+      "test_log_sha256": "3cfc2d8dda5f13782e2714064c286cd7d61f688607baea4369bb8f75297d0315"
+    }
+  ],
+  "seed_counts": {
+    "core": {
+      "passed": 22,
+      "unsupported": 4
+    },
+    "syntax_adjustments": {
+      "passed": 9,
+      "unsupported": 12
+    },
+    "c_interop": {
+      "unsupported": 35
+    }
+  },
+  "quality": {
+    "windows": {
+      "status": "passed",
+      "clang_format": "23.1.1",
+      "clang_tidy": "23.1.1"
+    },
+    "linux": {
+      "status": "passed",
+      "clang_format": "23.1.6",
+      "clang_tidy": "23.1.6"
+    }
+  },
+  "linux_recovery": "WSL accepted commands again without a distro restart; native verification resumed.",
+  "language_optimization_modes": [
+    "O0",
+    "O2"
+  ],
+  "result_tests": [
+    "contextual_ok_err",
+    "explicit_result_types_and_fails_sugar",
+    "void_success",
+    "exact_error_propagation",
+    "single_evaluation_and_lazy_paths",
+    "owning_success_and_error_payloads",
+    "explicit_discard",
+    "all_path_handling_obligations",
+    "partial_construction_reverse_written_order",
+    "no_incomplete_outer_destructor",
+    "partial_call_and_defer_capture_cleanup",
+    "loop_and_return_cleanup",
+    "by_value_parameter_transfers",
+    "module_privacy_and_interface_fingerprints",
+    "explicit_error_conversion",
+    "adjacent_type_closing_angles",
+    "move_dependencies_across_match_and_try"
+  ],
+  "partial_features": {
+    "nested_result_storage": "unsupported",
+    "borrowed_result_handling": "unsupported",
+    "borrowed_enum_matching": "unsupported",
+    "value_match_block_arms": "unsupported",
+    "sanitizers": "not_run"
+  }
+}

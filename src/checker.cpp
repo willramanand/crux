@@ -7,8 +7,46 @@
 namespace cairn {
 namespace {
 Type resolve_type(Program& program, Unit& unit, const Type& type, Span span) {
+    if (type.form == Type::Result) {
+        auto value = resolve_type(program, unit, *type.element, span);
+        auto error = resolve_type(program, unit, *type.error, span);
+        if (value.contains_borrow() || error.contains_borrow()) {
+            unit.source->fail("E0204", "results cannot contain borrowed references", span);
+        }
+        if (error.name == "void") {
+            unit.source->fail("E0102", "a result requires a non-void error type", span);
+        }
+        if (value.contains_result() || error.contains_result()) {
+            unit.source->fail("E0902", "nested result obligations are not implemented", span);
+        }
+        auto result = Type::result(std::move(value), std::move(error));
+        if (auto found = program.enumerations->find(result.name);
+            found != program.enumerations->end()) {
+            return found->second->type;
+        }
+        auto shape = std::make_unique<Enumeration>();
+        shape->name = result.name;
+        shape->module_name = unit.module.name;
+        shape->span = span;
+        shape->type = result;
+        shape->public_symbol = true;
+        Variant ok{"ok", span, {}}, err{"err", span, {}};
+        if (result.element->name != "void") {
+            ok.fields.push_back({"payload", *result.element, span, true});
+        }
+        err.fields.push_back({"payload", *result.error, span, true});
+        shape->variants.push_back(std::move(ok));
+        shape->variants.push_back(std::move(err));
+        (*program.enumerations)[result.name] = shape.get();
+        program.result_shapes.push_back(std::move(shape));
+        return result;
+    }
     if (type.form == Type::Optional) {
         auto element = resolve_type(program, unit, *type.element, span);
+        if (element.contains_result()) {
+            unit.source->fail("E0902", "result obligations in optional storage are not implemented",
+                              span);
+        }
         if (element.name == "void") {
             unit.source->fail("E0102", "optional payload must be a value type", span);
         }
@@ -16,6 +54,10 @@ Type resolve_type(Program& program, Unit& unit, const Type& type, Span span) {
     }
     if (type.reference()) {
         auto element = resolve_type(program, unit, *type.element, span);
+        if (element.contains_result()) {
+            unit.source->fail("E0902", "result handling through references is not implemented",
+                              span);
+        }
         if (element.name == "void") {
             unit.source->fail("E0102", "reference payload must be a value type", span);
         }
@@ -27,6 +69,10 @@ Type resolve_type(Program& program, Unit& unit, const Type& type, Span span) {
     }
     if (type.form == Type::Owner) {
         auto element = resolve_type(program, unit, *type.element, span);
+        if (element.contains_result()) {
+            unit.source->fail("E0902", "result obligations in owned storage are not implemented",
+                              span);
+        }
         if (element.contains_borrow()) {
             unit.source->fail("E0204", "owned storage cannot contain borrowed references", span);
         }
@@ -177,8 +223,18 @@ class Checker {
             if (arm->wildcard) {
                 wildcard = true;
             } else {
+                if ((type.form == Type::Result) != arm->positional) {
+                    s.fail("E0102",
+                           "result patterns use ok(...) / err(...); enum patterns use .variant",
+                           arm->span);
+                }
                 auto variant = variant_named(arm->variant, arm->span, type);
                 arm->variant_index = variant->second;
+                if (type.form == Type::Result &&
+                    arm->fields.size() != enumeration.variants[arm->variant_index].fields.size()) {
+                    s.fail("E0102", "result pattern payload count does not match its variant",
+                           arm->span);
+                }
                 if (!covered.insert(arm->variant_index).second) {
                     s.fail("E0311", "duplicate enum match arm", arm->span);
                 }
@@ -666,6 +722,11 @@ class Checker {
         return value;
     }
     std::optional<Type> hint(const E& e) {
+        if (e->kind == Expr::Try) {
+            auto inner = hint(e->args[0]);
+            return inner && inner->form == Type::Result ? std::optional<Type>{*inner->element}
+                                                        : std::optional<Type>{};
+        }
         if ((e->kind == Expr::Name || e->kind == Expr::Initializer || e->kind == Expr::Variant) &&
             !e->text.starts_with('.')) {
             if (auto variant = variant_named(e->text, e->span)) {
@@ -823,6 +884,22 @@ class Checker {
     }
     void expression(E& e, std::optional<Type> expected = {}) {
         expand_name(e);
+        if (e->kind == Expr::Call && (e->text == "ok" || e->text == "err") &&
+            (!functions.contains(e->text) || (expected && expected->form == Type::Result))) {
+            if (!expected || expected->form != Type::Result) {
+                s.fail("E0102", "ok/err constructors require an expected Result<T, E> type",
+                       e->span);
+            }
+            bool ok = e->text == "ok";
+            size_t count = ok && expected->element->name == "void" ? 0 : 1;
+            if (e->args.size() != count) {
+                s.fail("E0102", "incorrect result constructor payload count", e->span);
+            }
+            e->kind = Expr::Variant;
+            e->text = ok ? ".ok" : ".err";
+            e->field_names.assign(count, "payload");
+            e->result_constructor = true;
+        }
         if (e->kind == Expr::Name || e->kind == Expr::Initializer) {
             if (variant_named(e->text, e->span, expected)) {
                 e->kind = Expr::Variant;
@@ -845,10 +922,34 @@ class Checker {
             }
         }
         switch (e->kind) {
+        case Expr::Try: {
+            if (result.form != Type::Result) {
+                s.fail("E0302",
+                       "try requires an enclosing fallible function with the same error type",
+                       e->span);
+            }
+            if (e->args[0]->kind == Expr::Call &&
+                (e->args[0]->text == "ok" || e->args[0]->text == "err")) {
+                auto target = Type::result(expected.value_or(*result.element), *result.error);
+                target = resolve_type(program, unit, target, e->span);
+                expression(e->args[0], target);
+            } else {
+                expression(e->args[0]);
+            }
+            if (e->args[0]->type.form != Type::Result || *e->args[0]->type.error != *result.error) {
+                s.fail("E0302", "try requires exactly the enclosing function's error type",
+                       e->span);
+            }
+            e->type = *e->args[0]->type.element;
+            break;
+        }
         case Expr::Match:
             check_match(*e, expected, false);
             break;
         case Expr::Variant: {
+            if (expected && expected->form == Type::Result && !e->result_constructor) {
+                s.fail("E0102", "results are constructed with ok(...) or err(...)", e->span);
+            }
             auto variant = variant_named(e->text, e->span, expected);
             if (!variant) {
                 s.fail("E0102", "unknown enum constructor", e->span);
@@ -882,6 +983,9 @@ class Checker {
             throw std::logic_error("internal error: a receiver temporary was checked twice");
         case Expr::Borrow:
             expression(e->args[0]);
+            if (e->args[0]->type.contains_result()) {
+                s.fail("E0902", "result handling through references is not implemented", e->span);
+            }
             if (expected && expected->reference() && e->args[0]->type.form == Type::Owner &&
                 *expected->element == *e->args[0]->type.element) {
                 dereference_one(e->args[0]);
@@ -1273,12 +1377,27 @@ class Checker {
             break;
         case Stmt::Expression:
             expression(st.expr);
+            if (st.expr->type.form == Type::Result) {
+                s.fail("E0301",
+                       "a result must be handled, propagated, returned, or explicitly discarded",
+                       st.span);
+            }
+            break;
+        case Stmt::Discard:
+            expression(st.expr);
             break;
         case Stmt::Match:
             check_match(*st.expr, {}, true);
+            if (st.expr->type.form == Type::Result) {
+                s.fail("E0301", "the result of this match must be handled or explicitly discarded",
+                       st.span);
+            }
             return st.expr->terminates;
         case Stmt::Defer:
             expression(st.expr);
+            if (st.expr->type.form == Type::Result) {
+                s.fail("E0303", "a deferred call cannot be fallible", st.span);
+            }
             if (st.expr->kind != Expr::Call) {
                 s.fail("E0106", "defer requires one call expression", st.span);
             }
@@ -1424,7 +1543,8 @@ void check(Program& program, bool executable) {
         auto& source = *unit->source;
         std::set<std::string> names;
         auto declare = [&](const std::string& name, Span span) {
-            if (Type{name}.bits() || name == "void" || !names.insert(name).second) {
+            if (Type{name}.bits() || name == "void" || name == "Result" ||
+                !names.insert(name).second) {
                 source.fail("E0101", "duplicate or reserved declaration name '" + name + "'", span);
             }
         };
@@ -1477,6 +1597,11 @@ void check(Program& program, bool executable) {
                                            field.span);
                     }
                     field.type = resolve_type(program, *unit, field.type, field.span);
+                    if (field.type.contains_result()) {
+                        unit->source->fail(
+                            "E0902", "result obligations in aggregate fields are not implemented",
+                            field.span);
+                    }
                     if (field.type.contains_borrow()) {
                         unit->source->fail("E0204",
                                            "borrowed references cannot be stored in struct fields",
@@ -1514,6 +1639,11 @@ void check(Program& program, bool executable) {
                             unit->source->fail("E0101", "duplicate enum payload field", field.span);
                         }
                         field.type = resolve_type(program, *unit, field.type, field.span);
+                        if (field.type.contains_result()) {
+                            unit->source->fail(
+                                "E0902", "result obligations in enum payloads are not implemented",
+                                field.span);
+                        }
                         if (field.type.contains_borrow()) {
                             unit->source->fail(
                                 "E0204", "borrowed references cannot be stored in enum payloads",
@@ -1715,6 +1845,11 @@ void check(Program& program, bool executable) {
         auto& unit = *program.units[index];
         try {
             Checker(program, unit).run(executable && index == 0);
+            for (const auto& shape : program.result_shapes) {
+                if (shape->module_name == unit.module.name) {
+                    layout(shape->type, *unit.source, shape->span);
+                }
+            }
         } catch (const Stop&) {
             if (index != 0) {
                 program.units[0]->source->diagnostics.insert(

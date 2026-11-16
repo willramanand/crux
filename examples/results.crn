@@ -1,0 +1,22 @@
+module results;
+
+enum ReadError { invalid, }
+
+fn read_value(valid: bool): i32 fails ReadError {
+    if (valid) {
+        return ok(40);
+    }
+    return err(.invalid);
+}
+
+fn answer(): i32 fails ReadError {
+    let value = try read_value(true);
+    return ok(value + 2);
+}
+
+fn main(): i32 {
+    return match answer() {
+        ok(value) => value,
+        err(error) => 1,
+    };
+}
