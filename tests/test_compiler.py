@@ -597,7 +597,7 @@ class CompilerTests(unittest.TestCase):
             ("enum E{bad,} fn f() fails E{return ok(1);} fn main(){}","E0102","error"),
             ("enum E{bad,} fn f():i32 fails E{} fn main(){}","E0108","error"),
             ("enum E{bad,} fn f():i32 fails E{return ok(1);} fn main(){defer f();}","E0303","error"),
-            ("enum E{bad,} fn f():Result<&i32,E>{} fn main(){}","E0204","error"),
+            ("enum E{bad,} fn f():Result<&i32,E>{} fn main(){}","E0902","unsupported"),
             ("fn f():Result<i32,void>{} fn main(){}","E0102","error"),
             ("enum E{bad,} fn f(r:&Result<i32,E>){} fn main(){}","E0902","unsupported"),
             ("enum E{bad,} fn main(){let r:Result<i32,E>=.ok{payload:1};discard r;}","E0102","error"),
@@ -703,7 +703,7 @@ class CompilerTests(unittest.TestCase):
         nested="i32"
         for _ in range(64):nested="Result<"+nested+",E>"
         self.reject("module result_depth; enum E{bad,} fn f(r:"+nested+"){discard r;} fn main(){}","E0002")
-        self.reject("module result_borrow; enum E{bad,} fn f():Result<i32,Result<&i32,E>>{} fn main(){}","E0204")
+        self.reject("module result_borrow; enum E{bad,} fn f():Result<i32,Result<&i32,E>>{} fn main(){}","E0902","unsupported")
 
     def test_nested_result_partial_arguments(self):
         body="module absent_argument; enum E{bad,} fn read():i32 fails E{return err(.bad);} fn take(r:Result<i32,E>?,n:i32){discard r;} fn work() fails E{take(null,try read());return ok();} fn main():i32{return match work(){ok()=>0,err(_)=>42,};}"
@@ -1181,8 +1181,6 @@ class CompilerTests(unittest.TestCase):
             ("fn main(){var x=1;let r=&x;*r=2;}","E0104"),
             ("fn main(){let r=&42;}","E0106"),
             ("fn main(){let x=*42;}","E0102"),
-            ("fn escape(x:&i32):&i32{return x;}fn main(){}","E0204"),
-            ("fn escape(x:&i32):&i32?{return x;}fn main(){}","E0204"),
             ("struct Borrowed{value:&i32?;}fn main(){}","E0204"),
             ("fn main(){var escaped:&i32?=null;{let x=1;escaped=&x;}if let r=escaped{let seen=*r;}}","E0204"),
             ("fn main(){var x=1;let r:&mut i32?=&mut x;if let value=r{*value=2;}}","E0205"),
@@ -1502,6 +1500,131 @@ class CompilerTests(unittest.TestCase):
         self.assertIn('anonymous_functions',caps['unsupported'])
         self.assertIn('closures',caps['unsupported'])
 
+    def test_returned_borrow_execution(self):
+        programs = [
+            "fn id(x:&i32):&i32{return x;} fn main():i32{var x=40;let r=id(&x);let n=*r;x=2;return n+x;}",
+            "fn id(x:&i32):&i32?{return x;} fn main():i32{let x=42;if let r=id(&x){return *r;}return 0;}",
+            "fn choose(a:&i32,b:&i32):&i32 from b{return b;} fn main():i32{var a=1;let b=40;let r=choose(&a,&b);a=2;return *r+a;}",
+            "struct I{n:i32;} fn I.get(self:&I,other:&i32):&i32{return &self.n;} fn main():i32{let i=I{n:40};var other=1;let r=i.get(&other);other=2;return *r+other;}",
+            "struct I{n:i32;} fn I.get(self:&I,other:&i32):&i32 from other{return other;} fn main():i32{var i=I{n:1};let other=40;let r=i.get(&other);i.n=2;return *r+i.n;}",
+            "fn id(x:&mut i32):&mut i32{return &mut *x;} fn main():i32{var x=40;let parent=&mut x;let r=id(parent);*r+=1;*parent+=1;return x;}",
+            "fn id(x:&mut i32):&mut i32?{return &mut *x;} fn main():i32{var x=40;let parent=&mut x;if let r=id(parent){*r+=1;}*parent+=1;return x;}",
+            "fn forward(x:&i32):&i32{return recursive(x,2);} fn recursive(x:&i32,n:i32):&i32{if(n>0){return recursive(x,n-1);}return x;} fn main():i32{let x=42;return *forward(&x);}",
+            "struct P{left:i32;right:i32;} fn id(x:&mut i32):&mut i32{return &mut *x;} fn main():i32{var p=P{left:20,right:20};let a=id(&mut p.left);let b=id(&mut p.right);*a+=1;*b+=1;return p.left+p.right;}",
+            "fn id(x:&i32):&i32{return x;} fn main():i32{var x=40;let r=id(&x);let alias=r;let n=*alias;x=2;return n+x;}",
+            "fn view(x:&mut i32):&i32{return &*x;} fn main():i32{var x=42;let r=view(&mut x);return *r;}",
+            "fn id(x:&(i32?)):&(i32?){return x;} fn main():i32{let x:i32?=42;return *id(&x)??0;}",
+            "struct I{n:i32;} fn I.get(self:&I):&i32{return &self.n;} fn main():i32{return *(I{n:42}).get();}",
+            "fn from(from:&i32):&i32 from from{return from;} fn main():i32{let x=42;return *from(&x);}",
+        ]
+        for body in programs:
+            for mode in ("debug", "release"):
+                with self.subTest(body=body, mode=mode):
+                    self.native("module returned; " + body, 42, mode=mode)
+
+    def test_returned_borrow_contract_rejections(self):
+        cases = [
+            "fn f():&i32{let x=1;return &x;}",
+            "fn f(x:&i32):&i32{let local=1;return &local;}",
+            "fn f(x:&i32,y:i32):&i32{return &y;}",
+            "const n:i32=1;fn f(x:&i32):&i32{return &n;}",
+            "fn f(a:&i32,b:&i32):&i32{return a;}",
+            "fn f(a:&i32,b:&i32):&i32 from a{return b;}",
+            "fn f(a:&i32,b:&i32,flag:bool):&i32 from a{if(flag){return a;}return b;}",
+            "fn f(a:&i32):&i32 from missing{return a;}",
+            "fn f(a:&i32,n:i32):&i32 from n{return a;}",
+            "fn f(a:&i32):i32 from a{return *a;}",
+            "fn f(a:&i32):&mut i32{return &mut *a;}",
+            "fn f(var a:&i32,b:&i32):&i32 from a{a=b;return a;}",
+            "fn id(x:&i32):&i32{return x;}fn f(a:&i32,b:&i32):&i32 from a{return id(b);}",
+            "struct I{n:i32;}fn I.get(self:&I,other:&i32):&i32{return other;}",
+            "fn id(x:&i32):&i32{return x;}fn main(){var outer=1;var escaped=&outer;{let inner=2;escaped=id(&inner);}let n=*escaped;}",
+            "struct I{n:i32;}fn I.get(self:&I):&i32{return &self.n;}fn main(){let r=(I{n:1}).get();let n=*r;}",
+        ]
+        for body in cases:
+            with self.subTest(body=body):
+                self.reject("module returned_bad; " + body, "E0204")
+
+    def test_returned_borrow_conflicts_and_dependencies(self):
+        cases = [
+            "fn id(x:&i32):&i32{return x;}fn main(){var x=1;let r=id(&x);x=2;let n=*r;}",
+            "fn id(x:&i32):&i32{return x;}fn main(){var x=1;let r=id(&x);let alias=r;x=2;let n=*alias;}",
+            "fn id(x:&mut i32):&mut i32{return &mut *x;}fn main(){var x=1;let parent=&mut x;let r=id(parent);*parent=2;*r=3;}",
+            "fn id(x:&i32):&i32{return x;}fn read(x:&i32){}fn main(){var x=1;{defer read(id(&x));x=2;}}",
+            "struct P{a:i32;b:i32;}struct I{padding:i32;p:P;}fn get(x:&mut I):&mut P{return &mut x.p;}fn main(){var i=I{padding:0,p:P{a:1,b:2}};let r=get(&mut i);let child=&mut r.a;i.p.a=3;*child=4;}",
+            "struct P{a:i32;b:i32;}struct I{padding:i32;p:P;}fn get(x:&I):&P{return &x.p;}fn main(){var i=I{padding:0,p:P{a:1,b:2}};let r=get(&i);let child=&r.a;i.p.a=3;let n=*child;}",
+        ]
+        for body in cases:
+            with self.subTest(body=body):
+                self.reject("module returned_conflict; " + body, "E0202")
+
+    def test_returned_borrow_cleanup_and_destructor_effects(self):
+        self.reject("module effect;struct D{n:i32;}fn id(x:&mut D):&mut D{return &mut *x;}drop fn D(self:&mut D){let alias=id(self);*alias=D{n:1};}fn main(){}", "E0210")
+        self.reject("module effect;struct D{n:i32;}fn id(x:&mut D):&mut D{return &mut *x;}fn replace(x:&mut D){*x=D{n:1};}drop fn D(self:&mut D){replace(id(self));}fn main(){}", "E0210")
+        for mode in ("debug", "release"):
+            self.resources("struct D{n:i32;} fn get(x:&mut D):&mut i32{return &mut x.n;}drop fn D(self:&mut D){*get(self)+=1;}fn main():i32{let d:D={n:42};return d.n;}", frees=[], drops=["D"], mode=mode)
+            self.resources("struct I{n:i32;}fn get(x:&I):&i32{return &x.n;}fn main():i32{let x=new I{n:42};let r=get(&x);return *r;}", frees=[1], mode=mode)
+
+    def test_returned_borrow_modules_and_interface_contracts(self):
+        source = self.module_fixture({
+            "main.coval": "module app; import api; fn main():i32{let x=40;var y=1;let r=api::get(&x,&y);y=2;return *r+y;}",
+            "api.coval": "module api; pub fn get(a:&i32,b:&i32):&i32 from a{return a;}",
+        })
+        executable = source.parent / ("returned.exe" if os.name == "nt" else "returned")
+        def build_metadata():
+            result = self.invoke("build", source, "-o", executable, "--format", "json")
+            self.assertEqual(result.returncode, 0, self.envelope(result))
+            for path in (WORK / ".coval/compiler/cache").glob("*/metadata.json"):
+                data = json.loads(path.read_text())
+                if data["output"] == str(executable):
+                    return next(m["public_interface_fingerprint"] for m in data["modules"] if m["name"] == "api")
+            self.fail("missing return contract metadata")
+        original = build_metadata()
+        self.assertEqual(subprocess.run([str(executable)]).returncode, 42)
+        dependency = source.parent / "api.coval"
+        dependency.write_text("module api; pub fn get(renamed:&i32,b:&i32):&i32 from renamed{return renamed;}")
+        self.assertEqual(build_metadata(), original)
+        source.write_text("module app; import api; fn main():i32{let x=1;let y=42;return *api::get(&x,&y);}")
+        dependency.write_text("module api; pub fn get(a:&i32,b:&i32):&i32 from b{return b;}")
+        self.assertNotEqual(build_metadata(), original)
+        self.assertEqual(subprocess.run([str(executable)]).returncode, 42)
+        dependency.write_text("module api; pub fn get(a:&i32):&i32{return a;}")
+        source.write_text("module app; import api; fn main():i32{let x=42;return *api::get(&x);}")
+        default = build_metadata()
+        dependency.write_text(dependency.read_text().replace(":&i32{return", ":&i32 from a{return"))
+        self.assertEqual(build_metadata(), default)
+        dependency.write_text("module api; pub fn get(a:&i32):&i32{let local=1;return &local;}")
+        failure = self.envelope(self.invoke("check", source, "--format", "json"))
+        self.assertEqual(failure["diagnostics"][0]["code"], "E0204")
+        self.assertEqual(Path(failure["diagnostics"][0]["primary_span"]["file"]), dependency)
+
+    def test_returned_borrow_control_flow_and_optional_dependencies(self):
+        programs = [
+            "fn pick(x:&i32,flag:bool):&i32?{if(flag){return x;}return null;}fn main():i32{var x=40;let r=pick(&x,true);if let n=r{let seen=*n;}x=42;return x;}",
+            "fn pick(x:&mut i32,flag:bool):&mut i32?{if(flag){return &mut *x;}return null;}fn main():i32{var x=40;for(var i=0;i<2;i+=1){if let r=pick(&mut x,true){*r+=1;}}return x;}",
+            "fn id(x:&i32):&i32{return x;}fn main():i32{var x=40;var y=41;var r=id(&x);r=id(&y);x=42;let seen=*r;return x;}",
+            "fn id(x:&i32?):&i32?{return x;}fn main():i32{let x=42;let r:&i32?=&x;if let n=id(r){return *n;}return 0;}",
+        ]
+        for body in programs:
+            for mode in ("debug", "release"):
+                with self.subTest(body=body, mode=mode):
+                    self.native("module returned_flow; " + body, 42, mode=mode)
+        self.reject("module returned_flow;fn pick(x:&i32):&i32?{return x;}fn main(){var x=1;let r=pick(&x);x=2;if let n=r{let seen=*n;}}", "E0902", "unsupported")
+        self.reject("module returned_flow;fn pick(x:&i32):&i32?{return x;}fn main(){var x=1;let r=pick(&x);let alias=r;x=2;if let n=alias{let seen=*n;}}", "E0902", "unsupported")
+
+    def test_v20_returned_place_relative_fields(self):
+        programs = [
+            "struct P{a:i32;b:i32;}struct I{value:P;}fn get(x:&mut I):&mut P{return &mut x.value;}fn main():i32{var i=I{value:P{a:0,b:0}};let r=get(&mut i);let a=&mut r.a;let b=&mut r.b;*a=20;*b=22;return i.value.a+i.value.b;}",
+            "struct P{a:i32;b:i32;}struct I{value:P;}fn id(x:&mut i32):&mut i32{return &mut *x;}fn get(x:&mut I):&mut P{return &mut x.value;}fn main():i32{var i=I{value:P{a:0,b:0}};let r=get(&mut i);let a=id(&mut r.a);let b=id(&mut r.b);*a=20;*b=22;return i.value.a+i.value.b;}",
+            "struct P{a:i32;b:i32;}fn id(x:&mut P):&mut P{return &mut *x;}fn main():i32{var p=P{a:20,b:20};let parent=&mut p;let r=id(id(parent));r.a+=1;parent.b+=1;return p.a+p.b;}",
+        ]
+        for body in programs:
+            for mode in ("debug", "release"):
+                with self.subTest(body=body, mode=mode):
+                    self.native("module returned_fields; " + body, 42, mode=mode)
+        self.reject("module returned_fields;struct P{a:i32;b:i32;}fn id(x:&mut P):&mut P{return &mut *x;}fn main(){var p=P{a:1,b:2};let r=id(&mut p);let a=&mut r.a;let b=&mut r.a;*a=3;*b=4;}", "E0202")
+        self.reject("module returned_fields;struct D{n:i32;}fn id(x:&mut D):&mut D{return &mut *x;}drop fn D(self:&mut D){let r=id(self);let s=id(r);*s=D{n:1};}fn main(){}", "E0210")
+
     def test_package_integrity(self):
         manifest=json.loads((ROOT/"docs/design_manifest.json").read_text())
         supplement=json.loads((ROOT/"docs/design_extensions_manifest.json").read_text())
@@ -1515,6 +1638,11 @@ class CompilerTests(unittest.TestCase):
             raw=(ROOT/"docs"/entry["name"]).read_bytes()
             self.assertEqual(len(raw),entry["bytes"])
             self.assertEqual(hashlib.sha256(raw).hexdigest(),entry["sha256"])
+            for note in entry.get("user_amendments", []):
+                if "record" in note:
+                    raw = (ROOT / "docs" / note["record"]).read_bytes()
+                    self.assertEqual(len(raw), note["bytes"])
+                    self.assertEqual(hashlib.sha256(raw).hexdigest(), note["sha256"])
         for entry in supplement["files"]:
             raw=(ROOT/"docs"/entry["name"]).read_bytes()
             self.assertEqual(len(raw),entry["bytes"])

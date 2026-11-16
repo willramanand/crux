@@ -1,6 +1,7 @@
 #include "config.hpp"
 #include "coval.hpp"
 
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstdlib>
@@ -144,7 +145,16 @@ std::string read_file(const std::filesystem::path& path) {
     if (!in) {
         throw std::runtime_error("cannot read " + path.string());
     }
-    return {std::istreambuf_iterator<char>(in), {}};
+    std::string contents;
+    std::array<char, 8192> buffer;
+    while (in) {
+        in.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+        contents.append(buffer.data(), static_cast<size_t>(in.gcount()));
+    }
+    if (in.bad() || !in.eof()) {
+        throw std::runtime_error("cannot completely read " + path.string());
+    }
+    return contents;
 }
 bool same_path(const std::filesystem::path& a, const std::filesystem::path& b) {
     std::error_code error;

@@ -211,6 +211,7 @@ struct Expr {
     bool parenthesized = false;
     size_t module_segments = 0;
     std::string link_name;
+    std::optional<size_t> borrow_source;
     bool is_place = false, mutable_place = false;
     bool terminates = false;
     bool statement_match = false;
@@ -291,6 +292,8 @@ struct Function {
     std::string link_name;
     std::string inline_hint;
     std::string destructor_target;
+    std::string borrow_from;
+    std::optional<size_t> borrow_source;
     Span span;
     bool public_symbol = false;
     bool receiver = false;

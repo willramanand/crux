@@ -180,14 +180,30 @@ struct Path {
     }
 };
 
+// A returned reference can designate any subplace of its published input.
+// Distinct symbolic origins may overlap. Relative fields of the same returned
+// place retain their ordinary disjointness without guessing a field of the input.
+constexpr size_t returned_projection = static_cast<size_t>(-3);
+bool returned_origin(size_t field) {
+    return field <= returned_projection && field > returned_projection - 16384;
+}
+
 bool overlaps(const Path& a, const Path& b) {
     if (a.root != b.root) {
         return false;
     }
-    return std::equal(a.fields.begin(),
-                      a.fields.begin() +
-                          static_cast<std::ptrdiff_t>(std::min(a.fields.size(), b.fields.size())),
-                      b.fields.begin());
+    for (size_t i = 0; i < std::min(a.fields.size(), b.fields.size()); ++i) {
+        if (returned_origin(a.fields[i]) || returned_origin(b.fields[i])) {
+            if (a.fields[i] != b.fields[i]) {
+                return true;
+            }
+            continue;
+        }
+        if (a.fields[i] != b.fields[i]) {
+            return false;
+        }
+    }
+    return true;
 }
 
 struct Reference {
@@ -390,8 +406,10 @@ class BorrowChecker {
     Program& program;
     std::vector<Loan> loans;
     std::map<const Expr*, std::map<Path, int>> identities;
+    std::map<const Expr*, size_t> returned_origins;
     std::map<std::string, int> root_scopes;
     std::set<std::string> temporary_resources;
+    std::set<std::string> temporary_roots;
     std::map<std::string, size_t> parameter_roots;
     std::set<ReplacementCall> replacement_edges;
     const Stmt* registering_defer = nullptr;
@@ -472,9 +490,17 @@ class BorrowChecker {
     static std::string local_root(int id) {
         return "local:" + std::to_string(id);
     }
-    std::optional<size_t> whole_parameter(const Path& path) const {
+    std::optional<size_t> whole_parameter(const Path& path, const Type& type) const {
         auto found = parameter_roots.find(path.root);
-        if (path.fields.empty() && found != parameter_roots.end()) {
+        if (found != parameter_roots.end() &&
+            (path.fields.empty() || returned_origin(path.fields.front()))) {
+            const Type* input = &function.parameters[found->second].type;
+            while (input->form == Type::Optional) {
+                input = input->element.get();
+            }
+            if (!input->reference() || *input->element != type) {
+                return {};
+            }
             return found->second;
         }
         return {};
@@ -633,6 +659,10 @@ class BorrowChecker {
                 source.fail("E0902", "bind the owning temporary before retaining a loan into it",
                             span);
             }
+            if (temporary_roots.contains(path.root)) {
+                source.fail("E0204", "a retained reference cannot borrow a temporary receiver",
+                            span);
+            }
             auto root = root_scopes.find(path.root);
             if (root != root_scopes.end() && root->second > level) {
                 source.fail("E0204", "a reference cannot escape the lifetime of its source storage",
@@ -698,6 +728,7 @@ class BorrowChecker {
         }
         case Expr::Temporary: {
             auto value = expression(*e.args[0], state);
+            temporary_roots.insert(local_root(e.symbol));
             if (e.type.needs_cleanup()) {
                 temporary_resources.insert(local_root(e.symbol));
             }
@@ -899,6 +930,7 @@ class BorrowChecker {
             Value result = unknown(e.type);
             bool capture = registering_defer && registering_defer->expr.get() == &e;
             std::vector<Value> arguments;
+            Value returned_input;
             for (size_t argument_index = 0; argument_index < e.args.size(); ++argument_index) {
                 const auto& arg = e.args[argument_index];
                 size_t argument_start = state.held.size();
@@ -925,7 +957,11 @@ class BorrowChecker {
                 // reference cannot bypass a still-live reborrow in the caller.
                 for (const auto& reference : argument.references) {
                     const auto& loan = loans.at(static_cast<size_t>(reference.loan));
-                    if (auto parameter = whole_parameter(loan.path)) {
+                    const Type* argument_type = &arg->type;
+                    while (argument_type->form == Type::Optional) {
+                        argument_type = argument_type->element.get();
+                    }
+                    if (auto parameter = whole_parameter(loan.path, *argument_type->element)) {
                         ReplacementCall edge{e.link_name, argument_index, *parameter, arg->span};
                         if (replacement_edges.insert(edge).second) {
                             function.replacement_calls.push_back(std::move(edge));
@@ -940,6 +976,9 @@ class BorrowChecker {
                     access(place, loan.mut, state, arg->span);
                 }
                 result.moves.insert(argument.moves.begin(), argument.moves.end());
+                if (e.borrow_source == argument_index) {
+                    returned_input = argument;
+                }
                 if (capture) {
                     for (const auto& reference : argument.references) {
                         const auto& path = loans.at(static_cast<size_t>(reference.loan)).path;
@@ -947,6 +986,11 @@ class BorrowChecker {
                             source.fail("E0902",
                                         "bind the owning receiver/temporary before deferring a "
                                         "loan into it",
+                                        arg->span);
+                        }
+                        if (temporary_roots.contains(path.root)) {
+                            source.fail("E0204",
+                                        "a deferred reference cannot borrow a temporary receiver",
                                         arg->span);
                         }
                     }
@@ -959,6 +1003,36 @@ class BorrowChecker {
                     source.fail("E0002", "prototype limit is 4096 live deferred calls", e.span);
                 }
                 state.deferred.push_back({registering_defer, scope, std::move(arguments)});
+            }
+            if (e.borrow_source && !capture) {
+                if (!returned_origins.contains(&e) && returned_origins.size() >= 16384) {
+                    source.fail("E0002", "prototype returned-origin limit is 16384 per function",
+                                e.span);
+                }
+                auto [origin, inserted] = returned_origins.try_emplace(&e, returned_origins.size());
+                (void)inserted;
+                const size_t projection = returned_projection - origin->second;
+                const Type* returned_type = &e.type;
+                while (returned_type->form == Type::Optional) {
+                    returned_type = returned_type->element.get();
+                }
+                for (const auto& reference : returned_input.references) {
+                    // Copy the loan before borrow() can grow and reallocate the loan table.
+                    const auto loan = loans.at(static_cast<size_t>(reference.loan));
+                    Access place{loan.path, reference.permits, loan.mut,
+                                 returned_input.references.size() == 1 &&
+                                     returned_input.absences.empty()};
+                    if (std::find(place.path.fields.begin(), place.path.fields.end(), projection) !=
+                        place.path.fields.end()) {
+                        source.fail(
+                            "E0902",
+                            "loop-carried returned-borrow origin requires a more precise analysis",
+                            e.span);
+                    }
+                    place.path.fields.push_back(projection);
+                    result.references.insert(
+                        borrow(e, place, returned_type->form == Type::MutableReference, state));
+                }
             }
             return result;
         }
@@ -1108,7 +1182,7 @@ class BorrowChecker {
                     }
                 }
                 access(place, true, state, st.span);
-                if (auto parameter = whole_parameter(place.path)) {
+                if (auto parameter = whole_parameter(place.path, st.place->type)) {
                     function.replaces_parameters[*parameter] = true;
                     function.replacement_spans[*parameter] = st.span;
                 }
@@ -1196,7 +1270,19 @@ class BorrowChecker {
             break;
         case Stmt::Return:
             if (st.expr) {
-                expression(*st.expr, state);
+                auto value = expression(*st.expr, state);
+                if (function.borrow_source) {
+                    const auto& parameter = function.parameters[*function.borrow_source];
+                    const auto origin = "parameter:" + std::to_string(parameter.symbol);
+                    for (const auto& reference : value.references) {
+                        if (loans.at(static_cast<size_t>(reference.loan)).path.root != origin) {
+                            source.fail("E0204",
+                                        "returned reference must borrow from input '" +
+                                            parameter.name + "'",
+                                        st.span);
+                        }
+                    }
+                }
             }
             state.held_results = 0;
             check_results(state, st.span);

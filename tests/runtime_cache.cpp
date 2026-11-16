@@ -32,6 +32,17 @@ int main(int argc, char** argv) {
         require(argc == 2, "expected an isolated test directory");
         const auto directory = fs::absolute(argv[1]);
         fs::create_directories(directory);
+        const auto input = directory / "binary input.dat";
+        for (size_t length :
+             {size_t{0}, size_t{1}, size_t{8191}, size_t{8192}, size_t{8193}, size_t{32785}}) {
+            std::string bytes(length, '\0');
+            for (size_t i = 0; i < length; ++i) {
+                bytes[i] = static_cast<char>(i % 256);
+            }
+            coval::write_file(input, bytes);
+            require(coval::read_file(input) == bytes,
+                    "buffered reads must preserve all bytes across block boundaries");
+        }
         const auto header = directory / "header # with $ spaces.h";
         const auto object = directory / "runtime.o";
         const auto dependencies = directory / "runtime.d";

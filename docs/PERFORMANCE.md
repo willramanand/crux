@@ -18,6 +18,34 @@ Five independent copied two-package workspaces were built through installed nati
 
 [Raw samples and tool fingerprints](../benchmarks/performance/2026-11-16/windows-coval-local-packages.json). These are observations, not a regression-budget pass or a controlled comparison with older Cairn workloads. The compiler-process portion includes startup and work outside its measured frontend stages; its remaining no-op cost needs profiling. The larger compiler binary and current byte-at-a-time input helper are possible contributors, not measured attribution. No native recipe/binding cache or new runtime parity is claimed.
 
+## Buffered compiler input follow-up (0.3.1)
+
+Profiling the 0.3.0 Windows Debug compiler's 2.3 MB executable found a median 54.836 ms in the character-iterator reader and 37.071 ms hashing those bytes. An 8192-byte buffered reader reduced the read portion to 3.460 ms with identical bytes/fingerprints; hashing stayed at 36.629 ms. The production reader now uses buffered binary reads and checks incomplete I/O. Unit tests cover empty inputs, NUL/CRLF bytes, exact block boundaries and partial final blocks. Compiler timings now expose `compiler_identity` and `artifact_validation` separately; cache validation and safety checks are unchanged.
+
+The paired project harness is `scripts/benchmark_project.py`. It copies the same two local packages for each shuffled pair, builds offline/locked, verifies unchanged lock bytes, asserts object reuse/invalidation and executes the final program. The before compiler is the pushed 0.3.0 checkpoint; candidate binaries contain only the subsequent I/O/timing changes, before returned-borrow implementation. Tool hashes and exact commands identify both. Initial Windows no-op medians, milliseconds:
+
+| Bootstrap / Coval mode | Before | Buffered |
+| --- | ---: | ---: |
+| Debug / O0 | 163.371 | 91.657 |
+| Debug / O2 | 161.989 | 94.117 |
+| Release / O0 | 48.820 | 43.028 |
+| Release / O2 | 47.704 | 42.767 |
+
+Five pairs per initial dataset. Windows Release O0 artifact-cold median regressed from 300.934 to 323.849 ms; that observation is retained. Initial Linux mounted-filesystem results also contained regressions, prompting nine-pair sequential repeats with both compiler binaries and workspaces on the native Linux filesystem:
+
+| Coval mode / compiler | Cold artifact cache | No-op | Dependency edit |
+| --- | ---: | ---: | ---: |
+| O0 / before | 53.055 | 6.407 | 36.835 |
+| O0 / buffered | 51.444 | 4.632 | 34.700 |
+| O2 / before | 56.833 | 6.061 | 38.534 |
+| O2 / buffered | 55.056 | 4.631 | 36.463 |
+
+The repeated mounted Linux O0 medians were 831.821/748.260/801.191 ms before and 731.077/752.321/745.194 ms after for cold/no-op/edit. Its no-op result did not improve, and that repeat overlapped a quality check. Initial Windows Release O2 and Linux Debug O0 also overlapped briefly. Mounted-filesystem timing remains variable; neither those samples nor the native repeat establish broad performance acceptance. No host cache flushing or CPU affinity was used. These compiler-I/O observations change no generated-program runtime behavior and do not replace the remaining application/runtime comparisons.
+
+[All initial samples, repeat samples, reader profile and limitations](../benchmarks/performance/2026-11-16/input-reader/index.json) are retained, including unfavorable results. Reproduce a pair using `python scripts/benchmark_project.py --before PATH/TO/BASELINE/coval --after PATH/TO/CANDIDATE/coval --compiler-build Release --samples 9 --work BUILD_WORK --output RESULTS.json`; append `--release` for Coval O2. Use sibling `covalc` binaries from each corresponding build and record filesystem placement explicitly.
+
+A further nine-pair Windows Release repeat compares the entire verified 0.3.1 checkpoint, including returned-borrow analysis, against the pushed 0.3.0 baseline. It ran after the requested correctness suites and quality checks finished. Cold/no-op/dependency-edit medians were 308.296/48.873/240.447 ms before and 309.816/43.184/237.820 ms after for Coval O0. Coval O2 medians were 333.025/49.580/235.041 ms before and 305.747/38.584/234.201 ms after. The earlier O0 cold regression did not reproduce at the same magnitude; this repeat measures the whole checkpoint rather than isolating I/O. [O0 samples](../benchmarks/performance/2026-11-16/windows-returned-borrows.json) and [O2 samples](../benchmarks/performance/2026-11-16/windows-returned-borrows-O2.json) retain exact tool hashes, commands, object/lock checks and observations. No absolute performance-budget or runtime-parity pass is claimed.
+
 ## Runtime measurements
 
 Host: Intel Core i9-13900K, 32 logical CPUs. Each runtime benchmark and its children used logical CPU 2. Windows 11 build 26300 used Clang/LLD 23.1.1, MSVC 14.51.36231 and SDK 10.0.26100.0. Ubuntu 24.04 under WSL2 used Clang/LLD 23.1.6 and its installed libc/GCC support. Rust was 1.99.1 on Windows (LLVM 23.1.1) and 1.94.1 on Linux (LLVM 21.1.8); exact compiler, linker, LLVM, platform and imported-library records are in the raw JSON.

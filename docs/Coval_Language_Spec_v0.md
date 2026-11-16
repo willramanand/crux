@@ -189,19 +189,21 @@ The compiler tracks each place as uninitialized, initialized, moved, shared-borr
 
 For overlapping memory, any number of read-only loans or one exclusive loan may be active. An owner cannot be moved, destroyed, or invalidatingly mutated while a loan is active. Reallocation of a borrowed collection is therefore rejected. Struct fields can be proved disjoint; dynamic indices are conservatively overlapping unless a checked library operation explicitly splits them.
 
-Loans are checked intraprocedurally from signatures and local control flow, normally ending at last use. A prototype may conservatively retain loans to block end but must advertise this limitation and use an unsupported/conservative-analysis diagnostic for otherwise supported patterns; it may not claim complete v0 borrowing conformance.
+Function bodies are checked using signatures, input-origin information and local control flow; callers use the published dependency contract. Loans normally end at their last transitively dependent use, including values that retain references and deferred calls. Eventual closures must participate in the same dependency model. A prototype may conservatively retain loans longer but must advertise the limitation and use an unsupported/conservative-analysis diagnostic for otherwise supported patterns; it may not claim complete v0 borrowing conformance.
 
-### Deliberately limited reference lifetimes
+### Returned borrows and readable dependency contracts
 
-- User functions may accept references, use them locally, and pass them to non-escaping callees.
-- User functions in v0 MUST NOT return borrowed references or borrowed-view types.
-- Borrowed references/views MUST NOT be stored in ordinary structs, owning containers, globals, escaping closures, or results. Wrapping them in an optional or generic type does not bypass the rule.
-- Compiler-defined view/slice/reborrow intrinsics are a narrow exception. Their published loan summaries tie the output to a specified input and retain that loan through all derived views. This is not unrestricted user-declared lifetime syntax.
+- User functions may accept references and safely return borrows tied to those inputs. With exactly one borrowed input, a returned borrow depends on that input. For methods with a borrowed receiver, the default dependency is `self`.
+- With ambiguous sources, write a trailing `from NAME` clause: `fn find_named(items: &Array<Item>, name: StringView): &Item? from items;`. An explicit clause can also select a different borrowed input instead of the receiver. The source must be a borrowed input; do not guess from body details or silently select the first parameter.
+- Verify every returned reference against that contract. References to locals, expired temporaries or unrelated inputs remain errors. Initially reject returned borrows requiring several independent input dependencies. A mutable returned reference retains the relevant exclusive borrow; shared inputs cannot manufacture exclusive access.
+- Returned references and optional references cannot outlive their source storage. Wrapping a borrow in an optional or another supported built-in value does not erase its dependency or evade last-use checking. Short call reborrows do not unnecessarily consume the original mutable reference.
+- User-defined borrowed structs/aggregates are a separate later design step. Their dependency representation, permitted storage and function-boundary behavior must be designed explicitly, beginning with one shared borrowing scope and conservative restrictions. Arbitrary independent lifetimes, self-referential structures and references stored in their own owners remain deferred. Globals cannot retain scoped borrows.
+- Compiler-defined view/slice/reborrow primitives publish the same kind of input-dependency summaries and retain loans through derived views. They do not permit unchecked escape or unrestricted user-declared lifetime syntax.
 - For example, a string-view operation may create a local view, but resizing or destroying its source while the view remains live is rejected.
 - Scoped concurrency is a later compiler-recognized exception with mandatory scope joining, not permission for arbitrary functions to retain borrowed arguments.
 - There are no user-written lifetime parameters, self-referential safe structs, or general pinning API in v0. Programs needing stable relationships use ownership or handles.
 
-This restriction is a deliberate expressiveness tradeoff. It MUST NOT be weakened through implicit heap promotion or unchecked escape analysis.
+Do not substitute implicit heap promotion or unchecked escape analysis for a verified returned-borrow contract. Checked handles remain the recommendation for persistent relationships. Implement returned borrows and test them against the asset packer and a small Rhift API before broadening borrowed aggregates.
 
 ### Handles and shared ownership
 
@@ -224,7 +226,7 @@ if let name = nickname {
 }
 ```
 
-`T?` is a real optional, not a hidden null bit pattern for every possible `T`. All ordinary types exclude `null`. Copying an optional requires copyable payloads; taking an owned payload consumes the optional using an explicit `move` scrutinee. `if let` and `match` bind payloads by value under these rules; borrowed matching requires an explicit borrowed scrutinee and is subject to v0 escape restrictions.
+`T?` is a real optional, not a hidden null bit pattern for every possible `T`. All ordinary types exclude `null`. Copying an optional requires copyable payloads; taking an owned payload consumes the optional using an explicit `move` scrutinee. Value scrutinees bind payloads by value under these rules. Borrowed matching requires an explicit borrowed scrutinee: named payloads in `match &event` bind `&T`, and payloads in `match &mut event` bind `&mut T`. Scalar reads use `*value`; matching does not implicitly copy borrowed payloads. Variant loans prevent conflicting mutation or replacement while a payload reference remains live.
 
 ```c
 enum GameEvent {
@@ -662,7 +664,7 @@ import      = "import" module_path [ "as" identifier ] ";" ;
 module_path = identifier { "::" identifier } ;
 function    = modifiers "fn" [ identifier "." ] identifier
               [ generic_params ] "(" [ parameters ] ")"
-              [ ":" type ] [ "fails" type ] ( block | ";" ) ;
+              [ ":" type ] [ "fails" type ] [ "from" identifier ] ( block | ";" ) ;
 parameter   = [ "var" ] identifier ":" type ;
 binding     = ( "let" | "var" ) identifier [ ":" type ] "=" expression ";" ;
 constant    = [ "pub" ] "const" identifier ":" type "=" const_expr ";" ;

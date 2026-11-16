@@ -1,0 +1,197 @@
+{
+  "schema_version": "0.1",
+  "experiment": "buffered binary reads before returned-borrow implementation",
+  "before": "b175cb02044a902cca8e3ef320667b87496d74dd; 0.3.0-prototype",
+  "after": "0.3.1-prototype I/O/timing changes; same language features as baseline; exact binary hashes in each record",
+  "records": [
+    {
+      "file": "input-reader-build-comparison-linux-O2.json",
+      "sha256": "adea4916c06239dbe506ee53eacd9550f477ae36a308e88713d8e5ff706d3e53",
+      "median_ms": {
+        "before": {
+          "cold_artifact_cache": 1074.1034060010861,
+          "no_op": 1038.1286880001426,
+          "dependency_body_edit": 1221.4359249992413
+        },
+        "after": {
+          "cold_artifact_cache": 1000.197138000658,
+          "no_op": 802.8171439982543,
+          "dependency_body_edit": 1181.6880209989904
+        }
+      }
+    },
+    {
+      "file": "input-reader-build-comparison-linux-release-O2.json",
+      "sha256": "b508873f8c404b8f94e51df4a73ece572ece7f12cfdc7970f176b07d57a898a9",
+      "median_ms": {
+        "before": {
+          "cold_artifact_cache": 700.4132290021516,
+          "no_op": 703.2459629990626,
+          "dependency_body_edit": 647.8262019991234
+        },
+        "after": {
+          "cold_artifact_cache": 818.370834000234,
+          "no_op": 682.6875750011823,
+          "dependency_body_edit": 820.3608650001115
+        }
+      }
+    },
+    {
+      "file": "input-reader-build-comparison-linux-release.json",
+      "sha256": "c51a46710077232f0a298e14696639f67788a4c54ce73a5dd99195767b208f82",
+      "median_ms": {
+        "before": {
+          "cold_artifact_cache": 709.5528589998139,
+          "no_op": 615.0447319996601,
+          "dependency_body_edit": 710.8759040020232
+        },
+        "after": {
+          "cold_artifact_cache": 804.2786959995283,
+          "no_op": 761.2773700020625,
+          "dependency_body_edit": 861.6898789987317
+        }
+      }
+    },
+    {
+      "file": "input-reader-build-comparison-linux.json",
+      "sha256": "fcfed8d9124fdc0355e00b4fc61e3fc80f7b93472c709045477b40728df5e827",
+      "median_ms": {
+        "before": {
+          "cold_artifact_cache": 1807.7594870010216,
+          "no_op": 1615.9326580018387,
+          "dependency_body_edit": 1743.6828340032662
+        },
+        "after": {
+          "cold_artifact_cache": 1855.461938001099,
+          "no_op": 1571.0065610001038,
+          "dependency_body_edit": 2064.274305001163
+        }
+      }
+    },
+    {
+      "file": "input-reader-build-comparison-windows-O2.json",
+      "sha256": "d2964304e6323d4ce5e0f0064dbe29ddfbe782329958fd318c16bd467aa826d2",
+      "median_ms": {
+        "before": {
+          "cold_artifact_cache": 432.02979999477975,
+          "no_op": 161.98869999789167,
+          "dependency_body_edit": 345.74659999634605
+        },
+        "after": {
+          "cold_artifact_cache": 355.862900003558,
+          "no_op": 94.116699998267,
+          "dependency_body_edit": 282.06340000906494
+        }
+      }
+    },
+    {
+      "file": "input-reader-build-comparison-windows-release-O2.json",
+      "sha256": "4a00de7db0b7511d1b2477e19eeb7aab462d496f5ac8965da36982ce0c18d85f",
+      "median_ms": {
+        "before": {
+          "cold_artifact_cache": 319.86950000282377,
+          "no_op": 47.70439999992959,
+          "dependency_body_edit": 247.00540000048932
+        },
+        "after": {
+          "cold_artifact_cache": 303.43340001127217,
+          "no_op": 42.76689999096561,
+          "dependency_body_edit": 232.71709999244194
+        }
+      }
+    },
+    {
+      "file": "input-reader-build-comparison-windows-release.json",
+      "sha256": "9105de181d9c085c571922fe773196de62fb369f76e0ec1e9d45ac6125b180c1",
+      "median_ms": {
+        "before": {
+          "cold_artifact_cache": 300.934300001245,
+          "no_op": 48.8203999993857,
+          "dependency_body_edit": 243.8213999994332
+        },
+        "after": {
+          "cold_artifact_cache": 323.8485000038054,
+          "no_op": 43.02800000004936,
+          "dependency_body_edit": 233.36090000520926
+        }
+      }
+    },
+    {
+      "file": "input-reader-build-comparison-windows.json",
+      "sha256": "1f53ff619aa3fcede53d22b586682b3a4554d5bb15707dc8d7b57d0f6b09d7bf",
+      "median_ms": {
+        "before": {
+          "cold_artifact_cache": 402.3464000056265,
+          "no_op": 163.37059999932535,
+          "dependency_body_edit": 338.9586999983294
+        },
+        "after": {
+          "cold_artifact_cache": 328.9324000070337,
+          "no_op": 91.657099997974,
+          "dependency_body_edit": 278.7901999981841
+        }
+      }
+    },
+    {
+      "file": "input-reader-mounted-linux-release-repeat.json",
+      "sha256": "a5e1b2649b39802a4de4b504aadab91a93db6723452902ac65f28dcbc2532a08",
+      "median_ms": {
+        "before": {
+          "cold_artifact_cache": 831.821003001096,
+          "no_op": 748.2603429998562,
+          "dependency_body_edit": 801.1909600027138
+        },
+        "after": {
+          "cold_artifact_cache": 731.0772620003263,
+          "no_op": 752.3208560014609,
+          "dependency_body_edit": 745.1938510021137
+        }
+      }
+    },
+    {
+      "file": "input-reader-native-linux-release-repeat-O2.json",
+      "sha256": "9550350cd068ed72b0bc93d19ca7c53fbec51b1656c4f6fa9381e509ff909a38",
+      "median_ms": {
+        "before": {
+          "cold_artifact_cache": 56.83345600118628,
+          "no_op": 6.061151998437708,
+          "dependency_body_edit": 38.53425399938715
+        },
+        "after": {
+          "cold_artifact_cache": 55.05550100133405,
+          "no_op": 4.631481002434157,
+          "dependency_body_edit": 36.46347799804062
+        }
+      }
+    },
+    {
+      "file": "input-reader-native-linux-release-repeat.json",
+      "sha256": "4d9cbeb598ad24a75c3a7d45a6ffcb31f298b629ef1f06c025aac4229e21aee9",
+      "median_ms": {
+        "before": {
+          "cold_artifact_cache": 53.0550379990018,
+          "no_op": 6.406507000065176,
+          "dependency_body_edit": 36.83483900022111
+        },
+        "after": {
+          "cold_artifact_cache": 51.44395299794269,
+          "no_op": 4.6322970010805875,
+          "dependency_body_edit": 34.70043500055908
+        }
+      }
+    },
+    {
+      "file": "input-reader-profile-windows-debug.json",
+      "sha256": "f424acaf6ae60c0af2418d077b3bb8435547a281c994751edd707f14c044c95d"
+    }
+  ],
+  "limitations": [
+    "Artifact-cold builds do not flush OS filesystem caches.",
+    "Five shuffled pairs per initial project dataset; nine per repeat dataset. No CPU affinity.",
+    "Initial Windows Release O2 and Linux Debug O0 runs overlapped briefly.",
+    "Native Linux repeat O0/O2 ran sequentially with no other requested compiler suites or quality checks running.",
+    "Mounted Linux repeat overlapped clang-tidy; WSL mounted filesystem timings remain variable and do not establish an isolated speedup.",
+    "Reader microprofile links the original character-iterator reader as current and compares a local 8192-byte buffered reader; it is not the current compiler.",
+    "No runtime performance change or broad parity claim follows from compiler input I/O measurements."
+  ]
+}

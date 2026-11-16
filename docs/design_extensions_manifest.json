@@ -6,7 +6,8 @@
     "Coval_Language_Spec_v0.md",
     "Cairn_C_Interop_Addendum.md",
     "Cairn_Syntax_Addendum.md",
-    "Coval_Module_Syntax_Agent_Update.md"
+    "Coval_Module_Syntax_Agent_Update.md",
+    "Coval_Ownership_Refinements.md"
   ],
   "agent_instructions": [
     "Cairn_Code_Agent_Prompt.md",
@@ -73,9 +74,9 @@
     {
       "name": "Coval_Language_Spec_v0.md",
       "original_path": "original/Cairn_Language_Spec_v0.md",
-      "bytes": 71266,
-      "sha256": "bf68f89b6fb1d8459da25109ed4d0860a57d99bd67d0af3c3c59dc506292febe",
-      "authority": "Coval_Module_Syntax_Agent_Update.md",
+      "bytes": 73125,
+      "sha256": "a41ba1157028f0c7f015b24eb9d9e0dc017602dfeba236063673c244d647e231",
+      "authority": "User ownership refinements, 2026-11-16",
       "sections": [
         "design goals",
         "1",
@@ -89,14 +90,17 @@
         "6: qualification and visibility",
         "20: distinct module/member grammar",
         "13: future namespaced annotation design",
-        "13: future anonymous functions and closures"
+        "13: future anonymous functions and closures",
+        "6: returned-borrow contracts",
+        "7: borrowed pattern binding types"
       ],
       "original_name": "Cairn_Language_Spec_v0.md",
       "prior_authorities": [
         "Cairn_Performance_Agent_Update.md",
         "Coval_Rename_and_Toolchain_Update.md",
         "Coval_Package_Management_Agent_Update.md",
-        "User instruction, 2026-11-16: private by default; expose with pub, not public"
+        "User instruction, 2026-11-16: private by default; expose with pub, not public",
+        "Coval_Module_Syntax_Agent_Update.md"
       ],
       "user_amendments": [
         {
@@ -106,6 +110,13 @@
         {
           "date": "2026-11-16",
           "scope": "future callable/closure design; staged ownership-safe support; no implementation in current milestones"
+        },
+        {
+          "date": "2026-11-16",
+          "scope": "returned-borrow defaults, from contracts, last dependent use, borrowed payload references; borrowed aggregates deferred",
+          "record": "Coval_Ownership_Refinements.md",
+          "bytes": 3840,
+          "sha256": "8fd9bbcfeae55130f7137e1a2ab9c19f63f78ec8482b23a81806fcea791904bb"
         }
       ]
     }

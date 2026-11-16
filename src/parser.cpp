@@ -854,6 +854,13 @@ class Parser {
                     take();
                     f.result = Type::result(std::move(f.result), type());
                 }
+                if (eat("from")) {
+                    if (!f.destructor_target.empty()) {
+                        s.fail("E0210", "a destructor cannot declare a returned-borrow source",
+                               f.span);
+                    }
+                    f.borrow_from = identifier().text;
+                }
                 f.body = block();
                 f.span.end = f.body->span.end;
                 m.functions.push_back(std::move(f));

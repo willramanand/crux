@@ -9,7 +9,7 @@ Both reuse the existing frontend. The checkout and private GitHub repository ret
 
 The active [Coval specification](docs/Coval_Language_Spec_v0.md) incorporates the naming, toolchain, package and performance amendments. Original [C interoperability](docs/Cairn_C_Interop_Addendum.md) and [syntax](docs/Cairn_Syntax_Addendum.md) addenda remain normative. Supplied artifacts and historical measurements retain their original identities and bytes; [the extension manifest](docs/design_extensions_manifest.json) records precedence and hashes.
 
-This is partial M0/M1/M2 implementation: checked scalars, modules/privacy, structs, references/loans, unique ownership, cleanup, methods, destructors/defer, optionals, enums, and results including fields in by-value aggregates. Full ownership conformance, collections/text, interfaces, C interoperability, concurrency and the standard library remain unfinished. See [implementation status](docs/IMPLEMENTATION.md) and [toolchain contracts](docs/TOOLCHAIN.md).
+This is partial M0/M1/M2 implementation: checked scalars, modules/privacy, structs, references/loans, input-dependent returned references, unique ownership, cleanup, methods, destructors/defer, optionals, enums, and results including fields in by-value aggregates. Full ownership conformance, collections/text, interfaces, C interoperability, concurrency and the standard library remain unfinished. See [implementation status](docs/IMPLEMENTATION.md) and [toolchain contracts](docs/TOOLCHAIN.md).
 
 Declarations and fields are private to their module by default. Use `pub fn`, `pub struct`, `pub const` or `pub field: Type` to expose them; an exposed type does not automatically expose its fields or methods. Legacy `public` declarations require explicit migration to `pub`.
 
@@ -55,6 +55,8 @@ Use `COVAL_CLANG`, `COVAL_LLVM_VERSION`, and (Linux script) `COVAL_CXX` to selec
 The arithmetic example returns 30; module and aggregate-result examples return 42. `--release` enables O2 while retaining checks. `--timings FILE` reports compiler stages; `--trace-resources` enables developer traces. Direct compilation needs no manifest.
 
 `import demo::math as numbers;` loads `demo/math.coval` under the entry directory or explicit `--module-root`. Visibility, aliases, ownership and result obligations are checked. Cyclic source imports remain unsupported.
+
+Borrowed results default to the sole borrowed input or borrowed receiver. Use `fn choose(a: &i32, b: &i32): &i32 from b { return b; }` to select an explicit source. The compiler verifies the function body and retains the selected input loan until the result's last dependent use. Direct and optional references are supported; references inside `Result` payloads and user-defined borrowed aggregates remain unsupported. See [the runnable example](examples/returned-borrows.coval) and [ownership amendment](docs/Coval_Ownership_Refinements.md).
 
 ## Use local packages
 

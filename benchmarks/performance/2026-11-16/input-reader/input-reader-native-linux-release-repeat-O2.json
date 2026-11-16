@@ -1,0 +1,2317 @@
+{
+  "schema_version": "0.1",
+  "host": "Linux-5.15.167.4-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+  "processor": "x86_64",
+  "compiler_build": "Release",
+  "language_optimization": "-O2",
+  "random_seed": 1729,
+  "tools": {
+    "before": {
+      "project_tool": "/tmp/coval-io-profile.kWMQjt/before/bin/coval",
+      "compiler": "/tmp/coval-io-profile.kWMQjt/before/bin/covalc",
+      "project_sha256": "a6618838b3a9b15f438e00d6bfe8c57889c3d8d319498a9d45de4cb11697edc6",
+      "compiler_sha256": "61dd7943c76efea85366be914a6a529eecb28c40397b7a941b8183115701f073",
+      "project_capabilities": {
+        "schema_version": "1.0",
+        "component": "coval",
+        "tool_version": "0.3.0-prototype",
+        "compiler": "covalc",
+        "commands": [
+          "new",
+          "add",
+          "fetch",
+          "check",
+          "build",
+          "run",
+          "test",
+          "plan",
+          "migrate",
+          "capabilities"
+        ],
+        "sources": {
+          "path": "supported",
+          "git": "unsupported",
+          "registry": "unsupported"
+        },
+        "unsupported": [
+          "native_recipes",
+          "C_ABI_execution",
+          "binding_generation",
+          "upstream_adapters",
+          "system_providers",
+          "prebuilt_artifacts",
+          "publishing",
+          "formatter",
+          "semantic_queries",
+          "standalone_library_artifacts"
+        ],
+        "scheduler": "serial",
+        "cross_compilation": "unsupported"
+      },
+      "compiler_capabilities": {
+        "schema_version": "0.1",
+        "compiler_version": "0.3.0-prototype",
+        "language_version": "0.2-draft",
+        "stage": "M0/M1/M2 partial",
+        "llvm_version": "23.1.6",
+        "host": "linux-x64",
+        "commands": [
+          "check",
+          "build",
+          "run",
+          "capabilities"
+        ],
+        "features": [
+          "local_modules",
+          "import_aliases",
+          "module_privacy",
+          "scalar_functions",
+          "integer_types",
+          "floating_types",
+          "pointer_width_integers",
+          "inline_hints",
+          "bool",
+          "locals",
+          "scalar_constants",
+          "if",
+          "while",
+          "for",
+          "break_continue",
+          "checked_arithmetic",
+          "checked_numeric_casts",
+          "json_diagnostics",
+          "object_generation",
+          "native_linking",
+          "whole_source_cache",
+          "value_structs",
+          "contextual_initializers",
+          "field_privacy",
+          "copyable_aggregates",
+          "optional_values",
+          "optional_default",
+          "optional_if_let",
+          "optional_null_comparison",
+          "type_grouping",
+          "shared_references",
+          "exclusive_references",
+          "reference_loans",
+          "reference_moves",
+          "native_methods",
+          "receiver_borrows",
+          "non_escaping_reference_parameters",
+          "owning_allocations",
+          "resource_moves",
+          "automatic_cleanup",
+          "owned_fields",
+          "owned_optionals",
+          "resource_tracing",
+          "custom_destructors",
+          "deferred_calls",
+          "destructor_replacement_effects",
+          "tagged_enums",
+          "enum_payloads",
+          "exhaustive_enum_matching",
+          "typed_results",
+          "fails_sugar",
+          "try_propagation",
+          "result_obligations",
+          "partial_construction_cleanup",
+          "nested_results",
+          "optional_results",
+          "result_aggregate_fields",
+          "explicit_source_plans",
+          "configurable_compiler_cache",
+          "pub_visibility",
+          "module_qualification"
+        ],
+        "supported_seed_cases": [
+          "scalar_arithmetic",
+          "constant_overflow",
+          "runtime_overflow",
+          "contextual_struct_literal",
+          "missing_field",
+          "null_requires_optional",
+          "optional_default",
+          "exclusive_borrow",
+          "conflicting_borrows",
+          "borrowed_return_forbidden",
+          "borrowed_field_forbidden",
+          "optional_reference_grouping",
+          "reference_to_optional_grouping",
+          "use_after_move",
+          "duplicate_ownership_argument",
+          "explicit_ownership_transfer",
+          "branch_dependent_move",
+          "deferred_call",
+          "defer_retains_borrow",
+          "fallible_propagation",
+          "unhandled_result",
+          "error_type_mismatch"
+        ],
+        "supported_c_interop_seed_cases": [],
+        "c_interop_checkpoints": {
+          "M3a": "unsupported",
+          "M3b": "unsupported",
+          "M3c": "unsupported"
+        },
+        "syntax_addendum_version": "0.3-draft",
+        "supported_syntax_seed_cases": [
+          "inline_hint_preserves_overflow_checks",
+          "ordinary_function_also_valid_without_inline",
+          "inline_hint_preserves_results",
+          "named_assignment_requires_move",
+          "named_argument_requires_move",
+          "named_return_requires_move",
+          "explicit_owner_transfer",
+          "fresh_temporary_needs_no_move",
+          "use_after_explicit_move_rejected"
+        ],
+        "unsupported": [
+          "cyclic_imports",
+          "interfaces",
+          "partial_moves",
+          "nested_reference_storage",
+          "loop_carried_reborrow_cycles",
+          "optional_match",
+          "result_owned_storage",
+          "borrowed_result_handling",
+          "borrowed_enum_matching",
+          "value_match_block_arms",
+          "enum_methods",
+          "strings_arrays",
+          "c_abi",
+          "generics",
+          "threads_async",
+          "packages",
+          "formatter",
+          "queries",
+          "cross_compilation",
+          "annotations",
+          "annotation_generation",
+          "anonymous_functions",
+          "closures",
+          "owned_callbacks"
+        ],
+        "targets": [
+          {
+            "name": "linux-x64",
+            "triple": "x86_64-unknown-linux-gnu",
+            "code_generation": "host_only",
+            "native_execution": "available_requires_host_C_toolchain",
+            "standard_library": "none"
+          }
+        ],
+        "ownership_analysis": "intraprocedural_loans_resource_moves_and_cleanup",
+        "conservative_analysis_diagnostic": "E0902",
+        "parser_recovery": "statements_and_declarations",
+        "cache_scope": "whole_local_module_graph"
+      }
+    },
+    "after": {
+      "project_tool": "/tmp/coval-io-profile.kWMQjt/after/bin/coval",
+      "compiler": "/tmp/coval-io-profile.kWMQjt/after/bin/covalc",
+      "project_sha256": "55ede0394fb52afd6a5fedbefbaccd42971fac1f72147d92bab990413a4fae5a",
+      "compiler_sha256": "5e82ceb07e446dcc0e580916267531c42988f9dd8aae2b9798e478517740ee9c",
+      "project_capabilities": {
+        "schema_version": "1.0",
+        "component": "coval",
+        "tool_version": "0.3.1-prototype",
+        "compiler": "covalc",
+        "commands": [
+          "new",
+          "add",
+          "fetch",
+          "check",
+          "build",
+          "run",
+          "test",
+          "plan",
+          "migrate",
+          "capabilities"
+        ],
+        "sources": {
+          "path": "supported",
+          "git": "unsupported",
+          "registry": "unsupported"
+        },
+        "unsupported": [
+          "native_recipes",
+          "C_ABI_execution",
+          "binding_generation",
+          "upstream_adapters",
+          "system_providers",
+          "prebuilt_artifacts",
+          "publishing",
+          "formatter",
+          "semantic_queries",
+          "standalone_library_artifacts"
+        ],
+        "scheduler": "serial",
+        "cross_compilation": "unsupported"
+      },
+      "compiler_capabilities": {
+        "schema_version": "0.1",
+        "compiler_version": "0.3.1-prototype",
+        "language_version": "0.2-draft",
+        "stage": "M0/M1/M2 partial",
+        "llvm_version": "23.1.6",
+        "host": "linux-x64",
+        "commands": [
+          "check",
+          "build",
+          "run",
+          "capabilities"
+        ],
+        "features": [
+          "local_modules",
+          "import_aliases",
+          "module_privacy",
+          "scalar_functions",
+          "integer_types",
+          "floating_types",
+          "pointer_width_integers",
+          "inline_hints",
+          "bool",
+          "locals",
+          "scalar_constants",
+          "if",
+          "while",
+          "for",
+          "break_continue",
+          "checked_arithmetic",
+          "checked_numeric_casts",
+          "json_diagnostics",
+          "object_generation",
+          "native_linking",
+          "whole_source_cache",
+          "value_structs",
+          "contextual_initializers",
+          "field_privacy",
+          "copyable_aggregates",
+          "optional_values",
+          "optional_default",
+          "optional_if_let",
+          "optional_null_comparison",
+          "type_grouping",
+          "shared_references",
+          "exclusive_references",
+          "reference_loans",
+          "reference_moves",
+          "native_methods",
+          "receiver_borrows",
+          "non_escaping_reference_parameters",
+          "owning_allocations",
+          "resource_moves",
+          "automatic_cleanup",
+          "owned_fields",
+          "owned_optionals",
+          "resource_tracing",
+          "custom_destructors",
+          "deferred_calls",
+          "destructor_replacement_effects",
+          "tagged_enums",
+          "enum_payloads",
+          "exhaustive_enum_matching",
+          "typed_results",
+          "fails_sugar",
+          "try_propagation",
+          "result_obligations",
+          "partial_construction_cleanup",
+          "nested_results",
+          "optional_results",
+          "result_aggregate_fields",
+          "explicit_source_plans",
+          "configurable_compiler_cache",
+          "pub_visibility",
+          "module_qualification"
+        ],
+        "supported_seed_cases": [
+          "scalar_arithmetic",
+          "constant_overflow",
+          "runtime_overflow",
+          "contextual_struct_literal",
+          "missing_field",
+          "null_requires_optional",
+          "optional_default",
+          "exclusive_borrow",
+          "conflicting_borrows",
+          "borrowed_return_forbidden",
+          "borrowed_field_forbidden",
+          "optional_reference_grouping",
+          "reference_to_optional_grouping",
+          "use_after_move",
+          "duplicate_ownership_argument",
+          "explicit_ownership_transfer",
+          "branch_dependent_move",
+          "deferred_call",
+          "defer_retains_borrow",
+          "fallible_propagation",
+          "unhandled_result",
+          "error_type_mismatch"
+        ],
+        "supported_c_interop_seed_cases": [],
+        "c_interop_checkpoints": {
+          "M3a": "unsupported",
+          "M3b": "unsupported",
+          "M3c": "unsupported"
+        },
+        "syntax_addendum_version": "0.3-draft",
+        "supported_syntax_seed_cases": [
+          "inline_hint_preserves_overflow_checks",
+          "ordinary_function_also_valid_without_inline",
+          "inline_hint_preserves_results",
+          "named_assignment_requires_move",
+          "named_argument_requires_move",
+          "named_return_requires_move",
+          "explicit_owner_transfer",
+          "fresh_temporary_needs_no_move",
+          "use_after_explicit_move_rejected"
+        ],
+        "unsupported": [
+          "cyclic_imports",
+          "interfaces",
+          "partial_moves",
+          "nested_reference_storage",
+          "loop_carried_reborrow_cycles",
+          "optional_match",
+          "result_owned_storage",
+          "borrowed_result_handling",
+          "borrowed_enum_matching",
+          "value_match_block_arms",
+          "enum_methods",
+          "strings_arrays",
+          "c_abi",
+          "generics",
+          "threads_async",
+          "packages",
+          "formatter",
+          "queries",
+          "cross_compilation",
+          "annotations",
+          "annotation_generation",
+          "anonymous_functions",
+          "closures",
+          "owned_callbacks"
+        ],
+        "targets": [
+          {
+            "name": "linux-x64",
+            "triple": "x86_64-unknown-linux-gnu",
+            "code_generation": "host_only",
+            "native_execution": "available_requires_host_C_toolchain",
+            "standard_library": "none"
+          }
+        ],
+        "ownership_analysis": "intraprocedural_loans_resource_moves_and_cleanup",
+        "conservative_analysis_diagnostic": "E0902",
+        "parser_recovery": "statements_and_declarations",
+        "cache_scope": "whole_local_module_graph"
+      }
+    }
+  },
+  "harness_sha256": "32fc01b2e148451c8b340cf82e7fe21d816ed479dc271ee23f1f783f0a958cb0",
+  "fixture_sha256": {
+    "README.md": "3516edc8a65d1ae5e11bfcc72f443a961ed4a5eddf91e5a76ba72fee235433d3",
+    "vortex-common/coval.toml": "720fdb8e2fe9785d2fc01184c1de47dd051429e12a5e228716295d1aa9eea1f4",
+    "vortex-packer/.gitignore": "3ea82c8041e63accde602368006c4036eef558f80fb7b47a0bef3809f73a6b5e",
+    "vortex-packer/coval.lock": "9e3431caf24888f47b0fd0963f1d3d28b7a45f591ad68eabffe2ed611aa76cf8",
+    "vortex-packer/coval.toml": "eb5dbb2ff8ad017b1b000e33b20485b500329d852721badfe3b720395286e242",
+    "vortex-common/src/lib.coval": "d2823525299b7d3a2e16ae03556e799481c6366c3391c78284a376ee35982ef5",
+    "vortex-packer/src/main.coval": "fd06c291ff608caa9b92a148ea72f850a0abf0b04a8b6ec5fa1b358cc75b3cd2",
+    "vortex-packer/tests/answer.coval": "c6787bc4730b8ed28358e720ad554889a83396b04da392a53872ca9592a398e8"
+  },
+  "samples": [
+    {
+      "pair": 0,
+      "variant": "after",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "cold_artifact_cache",
+      "wall_ms": 71.04149299993878,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.153799,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 69.4123,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/after/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/0-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true
+    },
+    {
+      "pair": 0,
+      "variant": "after",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "no_op",
+      "wall_ms": 4.643901000235928,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.13425,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 3.47217,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/after/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/0-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": true
+    },
+    {
+      "pair": 0,
+      "variant": "after",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "dependency_body_edit",
+      "wall_ms": 36.46347799804062,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.126003,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 35.3246,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/after/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/0-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": false
+    },
+    {
+      "pair": 0,
+      "variant": "before",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "cold_artifact_cache",
+      "wall_ms": 56.41881200062926,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.15656,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 55.0429,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/before/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/0-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true
+    },
+    {
+      "pair": 0,
+      "variant": "before",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "no_op",
+      "wall_ms": 6.278007000219077,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.1363,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 5.06204,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/before/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/0-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": true
+    },
+    {
+      "pair": 0,
+      "variant": "before",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "dependency_body_edit",
+      "wall_ms": 41.817028999503236,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.147033,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 40.5588,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/before/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/0-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": false
+    },
+    {
+      "pair": 1,
+      "variant": "before",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "cold_artifact_cache",
+      "wall_ms": 66.73043300179415,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.155448,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 65.3294,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/before/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/1-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true
+    },
+    {
+      "pair": 1,
+      "variant": "before",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "no_op",
+      "wall_ms": 6.173693000164349,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.139884,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 4.94907,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/before/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/1-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": true
+    },
+    {
+      "pair": 1,
+      "variant": "before",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "dependency_body_edit",
+      "wall_ms": 39.33441999834031,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.134276,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 38.1145,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/before/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/1-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": false
+    },
+    {
+      "pair": 1,
+      "variant": "after",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "cold_artifact_cache",
+      "wall_ms": 55.05550100133405,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.154381,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 53.7162,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/after/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/1-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true
+    },
+    {
+      "pair": 1,
+      "variant": "after",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "no_op",
+      "wall_ms": 4.43347799955518,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.140429,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 3.31875,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/after/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/1-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": true
+    },
+    {
+      "pair": 1,
+      "variant": "after",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "dependency_body_edit",
+      "wall_ms": 34.90550399874337,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.122153,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 33.8251,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/after/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/1-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": false
+    },
+    {
+      "pair": 2,
+      "variant": "before",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "cold_artifact_cache",
+      "wall_ms": 56.83345600118628,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.154226,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 55.5244,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/before/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/2-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true
+    },
+    {
+      "pair": 2,
+      "variant": "before",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "no_op",
+      "wall_ms": 6.0056279980926774,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.135265,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 4.82066,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/before/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/2-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": true
+    },
+    {
+      "pair": 2,
+      "variant": "before",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "dependency_body_edit",
+      "wall_ms": 37.09642000103486,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.128288,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 35.9648,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/before/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/2-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": false
+    },
+    {
+      "pair": 2,
+      "variant": "after",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "cold_artifact_cache",
+      "wall_ms": 60.493659002531786,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.150776,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 59.1093,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/after/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/2-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true
+    },
+    {
+      "pair": 2,
+      "variant": "after",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "no_op",
+      "wall_ms": 4.737012000987306,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.143946,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 3.46274,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/after/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/2-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": true
+    },
+    {
+      "pair": 2,
+      "variant": "after",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "dependency_body_edit",
+      "wall_ms": 36.893896001856774,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.125852,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 35.7547,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/after/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/2-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": false
+    },
+    {
+      "pair": 3,
+      "variant": "after",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "cold_artifact_cache",
+      "wall_ms": 53.43411699868739,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.153767,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 52.048,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/after/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/3-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true
+    },
+    {
+      "pair": 3,
+      "variant": "after",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "no_op",
+      "wall_ms": 4.489892999117728,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.134142,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 3.30049,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/after/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/3-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": true
+    },
+    {
+      "pair": 3,
+      "variant": "after",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "dependency_body_edit",
+      "wall_ms": 33.69230099997367,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.129489,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 32.5858,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/after/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/3-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": false
+    },
+    {
+      "pair": 3,
+      "variant": "before",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "cold_artifact_cache",
+      "wall_ms": 59.90530400231364,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.145014,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 58.609,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/before/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/3-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true
+    },
+    {
+      "pair": 3,
+      "variant": "before",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "no_op",
+      "wall_ms": 5.977300999802537,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.13627,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 4.80167,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/before/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/3-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": true
+    },
+    {
+      "pair": 3,
+      "variant": "before",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "dependency_body_edit",
+      "wall_ms": 37.90673000185052,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.125136,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 36.8044,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/before/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/3-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": false
+    },
+    {
+      "pair": 4,
+      "variant": "after",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "cold_artifact_cache",
+      "wall_ms": 57.18729699947289,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.245154,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 55.5149,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/after/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/4-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true
+    },
+    {
+      "pair": 4,
+      "variant": "after",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "no_op",
+      "wall_ms": 4.686620999564184,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.134525,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 3.56813,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/after/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/4-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": true
+    },
+    {
+      "pair": 4,
+      "variant": "after",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "dependency_body_edit",
+      "wall_ms": 37.331897001422476,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.126255,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 36.204,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/after/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/4-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": false
+    },
+    {
+      "pair": 4,
+      "variant": "before",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "cold_artifact_cache",
+      "wall_ms": 54.86813599782181,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.158456,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 53.4195,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/before/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/4-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true
+    },
+    {
+      "pair": 4,
+      "variant": "before",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "no_op",
+      "wall_ms": 6.056177000573371,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.134138,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 4.88997,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/before/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/4-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": true
+    },
+    {
+      "pair": 4,
+      "variant": "before",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "dependency_body_edit",
+      "wall_ms": 43.515012999705505,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.140609,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 42.3875,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/before/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/4-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": false
+    },
+    {
+      "pair": 5,
+      "variant": "after",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "cold_artifact_cache",
+      "wall_ms": 54.4835789987701,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.153094,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 52.9179,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/after/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/5-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true
+    },
+    {
+      "pair": 5,
+      "variant": "after",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "no_op",
+      "wall_ms": 4.516050001257099,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.135644,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 3.31207,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/after/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/5-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": true
+    },
+    {
+      "pair": 5,
+      "variant": "after",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "dependency_body_edit",
+      "wall_ms": 38.2897019990196,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.122954,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 37.0816,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/after/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/5-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": false
+    },
+    {
+      "pair": 5,
+      "variant": "before",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "cold_artifact_cache",
+      "wall_ms": 55.63945600079023,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.156088,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 54.2981,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/before/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/5-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true
+    },
+    {
+      "pair": 5,
+      "variant": "before",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "no_op",
+      "wall_ms": 6.224061999091646,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.137919,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 5.02752,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/before/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/5-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": true
+    },
+    {
+      "pair": 5,
+      "variant": "before",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "dependency_body_edit",
+      "wall_ms": 38.53425399938715,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.125247,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 37.3599,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/before/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/5-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": false
+    },
+    {
+      "pair": 6,
+      "variant": "before",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "cold_artifact_cache",
+      "wall_ms": 60.45865199848777,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.152397,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 59.1131,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/before/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/6-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true
+    },
+    {
+      "pair": 6,
+      "variant": "before",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "no_op",
+      "wall_ms": 6.283049999183277,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.136133,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 5.09622,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/before/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/6-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": true
+    },
+    {
+      "pair": 6,
+      "variant": "before",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "dependency_body_edit",
+      "wall_ms": 36.62468200127478,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.125637,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 35.4904,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/before/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/6-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": false
+    },
+    {
+      "pair": 6,
+      "variant": "after",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "cold_artifact_cache",
+      "wall_ms": 53.18894499941962,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.172356,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 51.8368,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/after/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/6-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true
+    },
+    {
+      "pair": 6,
+      "variant": "after",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "no_op",
+      "wall_ms": 4.651743998692837,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.13623,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 3.4073,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/after/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/6-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": true
+    },
+    {
+      "pair": 6,
+      "variant": "after",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "dependency_body_edit",
+      "wall_ms": 34.73489800308016,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.123689,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 33.6504,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/after/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/6-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": false
+    },
+    {
+      "pair": 7,
+      "variant": "before",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "cold_artifact_cache",
+      "wall_ms": 55.756648998794844,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.15895,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 54.3456,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/before/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/7-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true
+    },
+    {
+      "pair": 7,
+      "variant": "before",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "no_op",
+      "wall_ms": 5.996914998831926,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.134915,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 4.89827,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/before/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/7-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": true
+    },
+    {
+      "pair": 7,
+      "variant": "before",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "dependency_body_edit",
+      "wall_ms": 36.76703900055145,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.133548,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 35.5513,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/before/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/7-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": false
+    },
+    {
+      "pair": 7,
+      "variant": "after",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "cold_artifact_cache",
+      "wall_ms": 54.09207999764476,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.155427,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 52.7781,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/after/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/7-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true
+    },
+    {
+      "pair": 7,
+      "variant": "after",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "no_op",
+      "wall_ms": 4.631481002434157,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.134651,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 3.51427,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/after/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/7-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": true
+    },
+    {
+      "pair": 7,
+      "variant": "after",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "dependency_body_edit",
+      "wall_ms": 35.87419700124883,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.126627,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 34.7503,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/after/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/7-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": false
+    },
+    {
+      "pair": 8,
+      "variant": "before",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "cold_artifact_cache",
+      "wall_ms": 57.33217099987087,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.155252,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 55.9731,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/before/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/8-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true
+    },
+    {
+      "pair": 8,
+      "variant": "before",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "no_op",
+      "wall_ms": 6.061151998437708,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.136703,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 4.92745,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/before/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/8-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": true
+    },
+    {
+      "pair": 8,
+      "variant": "before",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "dependency_body_edit",
+      "wall_ms": 41.12938199978089,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.130441,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 39.9429,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/before/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/8-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": false
+    },
+    {
+      "pair": 8,
+      "variant": "after",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "cold_artifact_cache",
+      "wall_ms": 57.30395499995211,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.174823,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 55.7759,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/after/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/8-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true
+    },
+    {
+      "pair": 8,
+      "variant": "after",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "no_op",
+      "wall_ms": 4.540952999377623,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.136567,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 3.35148,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/after/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/8-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": true
+    },
+    {
+      "pair": 8,
+      "variant": "after",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "dependency_body_edit",
+      "wall_ms": 36.78417400078615,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 0.129857,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 35.5988,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/tmp/coval-io-profile.kWMQjt/after/bin/coval",
+        "build",
+        "--manifest-path",
+        "/tmp/coval-io-profile.kWMQjt/work-O2/run-8shbjjfx/8-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json",
+        "--release"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": false
+    }
+  ],
+  "median_ms": {
+    "before": {
+      "cold_artifact_cache": 56.83345600118628,
+      "no_op": 6.061151998437708,
+      "dependency_body_edit": 38.53425399938715
+    },
+    "after": {
+      "cold_artifact_cache": 55.05550100133405,
+      "no_op": 4.631481002434157,
+      "dependency_body_edit": 36.46347799804062
+    }
+  },
+  "notes": [
+    "Independent paired workspaces; tool order shuffled within each pair.",
+    "Cold means compiler artifact-cache miss, not cold OS filesystem cache.",
+    "Every measured build reused a local lock without resolution updates or network.",
+    "Object mtimes prove no-op reuse and dependency-body invalidation.",
+    "Both versions produced native programs returning zero.",
+    "Small local sample; no runtime parity or absolute regression-budget pass is claimed."
+  ]
+}

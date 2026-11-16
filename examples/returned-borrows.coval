@@ -1,0 +1,27 @@
+module returned_borrows;
+
+struct Inventory {
+    selected: i32;
+}
+
+fn Inventory.item(self: &Inventory): &i32 {
+    return &self.selected;
+}
+
+fn Inventory.edit(self: &mut Inventory): &mut i32 {
+    return &mut self.selected;
+}
+
+fn choose(first: &i32, second: &i32): &i32 from second {
+    return second;
+}
+
+fn main(): i32 {
+    var inventory = Inventory { selected: 40 };
+    let item = inventory.edit();
+    *item += 1;
+    // The returned loan ended at its last use, so a new receiver borrow is valid.
+    *inventory.edit() += 1;
+    let unused = 0;
+    return *choose(&unused, inventory.item());
+}

@@ -1,0 +1,2263 @@
+{
+  "schema_version": "0.1",
+  "host": "Linux-5.15.167.4-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+  "processor": "x86_64",
+  "compiler_build": "Release",
+  "language_optimization": "-O0",
+  "random_seed": 1729,
+  "tools": {
+    "before": {
+      "project_tool": "/mnt/c/repos/cairn/build/performance-coval-linux-release-0.3.0/bin/coval",
+      "compiler": "/mnt/c/repos/cairn/build/performance-coval-linux-release-0.3.0/bin/covalc",
+      "project_sha256": "a6618838b3a9b15f438e00d6bfe8c57889c3d8d319498a9d45de4cb11697edc6",
+      "compiler_sha256": "61dd7943c76efea85366be914a6a529eecb28c40397b7a941b8183115701f073",
+      "project_capabilities": {
+        "schema_version": "1.0",
+        "component": "coval",
+        "tool_version": "0.3.0-prototype",
+        "compiler": "covalc",
+        "commands": [
+          "new",
+          "add",
+          "fetch",
+          "check",
+          "build",
+          "run",
+          "test",
+          "plan",
+          "migrate",
+          "capabilities"
+        ],
+        "sources": {
+          "path": "supported",
+          "git": "unsupported",
+          "registry": "unsupported"
+        },
+        "unsupported": [
+          "native_recipes",
+          "C_ABI_execution",
+          "binding_generation",
+          "upstream_adapters",
+          "system_providers",
+          "prebuilt_artifacts",
+          "publishing",
+          "formatter",
+          "semantic_queries",
+          "standalone_library_artifacts"
+        ],
+        "scheduler": "serial",
+        "cross_compilation": "unsupported"
+      },
+      "compiler_capabilities": {
+        "schema_version": "0.1",
+        "compiler_version": "0.3.0-prototype",
+        "language_version": "0.2-draft",
+        "stage": "M0/M1/M2 partial",
+        "llvm_version": "23.1.6",
+        "host": "linux-x64",
+        "commands": [
+          "check",
+          "build",
+          "run",
+          "capabilities"
+        ],
+        "features": [
+          "local_modules",
+          "import_aliases",
+          "module_privacy",
+          "scalar_functions",
+          "integer_types",
+          "floating_types",
+          "pointer_width_integers",
+          "inline_hints",
+          "bool",
+          "locals",
+          "scalar_constants",
+          "if",
+          "while",
+          "for",
+          "break_continue",
+          "checked_arithmetic",
+          "checked_numeric_casts",
+          "json_diagnostics",
+          "object_generation",
+          "native_linking",
+          "whole_source_cache",
+          "value_structs",
+          "contextual_initializers",
+          "field_privacy",
+          "copyable_aggregates",
+          "optional_values",
+          "optional_default",
+          "optional_if_let",
+          "optional_null_comparison",
+          "type_grouping",
+          "shared_references",
+          "exclusive_references",
+          "reference_loans",
+          "reference_moves",
+          "native_methods",
+          "receiver_borrows",
+          "non_escaping_reference_parameters",
+          "owning_allocations",
+          "resource_moves",
+          "automatic_cleanup",
+          "owned_fields",
+          "owned_optionals",
+          "resource_tracing",
+          "custom_destructors",
+          "deferred_calls",
+          "destructor_replacement_effects",
+          "tagged_enums",
+          "enum_payloads",
+          "exhaustive_enum_matching",
+          "typed_results",
+          "fails_sugar",
+          "try_propagation",
+          "result_obligations",
+          "partial_construction_cleanup",
+          "nested_results",
+          "optional_results",
+          "result_aggregate_fields",
+          "explicit_source_plans",
+          "configurable_compiler_cache",
+          "pub_visibility",
+          "module_qualification"
+        ],
+        "supported_seed_cases": [
+          "scalar_arithmetic",
+          "constant_overflow",
+          "runtime_overflow",
+          "contextual_struct_literal",
+          "missing_field",
+          "null_requires_optional",
+          "optional_default",
+          "exclusive_borrow",
+          "conflicting_borrows",
+          "borrowed_return_forbidden",
+          "borrowed_field_forbidden",
+          "optional_reference_grouping",
+          "reference_to_optional_grouping",
+          "use_after_move",
+          "duplicate_ownership_argument",
+          "explicit_ownership_transfer",
+          "branch_dependent_move",
+          "deferred_call",
+          "defer_retains_borrow",
+          "fallible_propagation",
+          "unhandled_result",
+          "error_type_mismatch"
+        ],
+        "supported_c_interop_seed_cases": [],
+        "c_interop_checkpoints": {
+          "M3a": "unsupported",
+          "M3b": "unsupported",
+          "M3c": "unsupported"
+        },
+        "syntax_addendum_version": "0.3-draft",
+        "supported_syntax_seed_cases": [
+          "inline_hint_preserves_overflow_checks",
+          "ordinary_function_also_valid_without_inline",
+          "inline_hint_preserves_results",
+          "named_assignment_requires_move",
+          "named_argument_requires_move",
+          "named_return_requires_move",
+          "explicit_owner_transfer",
+          "fresh_temporary_needs_no_move",
+          "use_after_explicit_move_rejected"
+        ],
+        "unsupported": [
+          "cyclic_imports",
+          "interfaces",
+          "partial_moves",
+          "nested_reference_storage",
+          "loop_carried_reborrow_cycles",
+          "optional_match",
+          "result_owned_storage",
+          "borrowed_result_handling",
+          "borrowed_enum_matching",
+          "value_match_block_arms",
+          "enum_methods",
+          "strings_arrays",
+          "c_abi",
+          "generics",
+          "threads_async",
+          "packages",
+          "formatter",
+          "queries",
+          "cross_compilation",
+          "annotations",
+          "annotation_generation",
+          "anonymous_functions",
+          "closures",
+          "owned_callbacks"
+        ],
+        "targets": [
+          {
+            "name": "linux-x64",
+            "triple": "x86_64-unknown-linux-gnu",
+            "code_generation": "host_only",
+            "native_execution": "available_requires_host_C_toolchain",
+            "standard_library": "none"
+          }
+        ],
+        "ownership_analysis": "intraprocedural_loans_resource_moves_and_cleanup",
+        "conservative_analysis_diagnostic": "E0902",
+        "parser_recovery": "statements_and_declarations",
+        "cache_scope": "whole_local_module_graph"
+      }
+    },
+    "after": {
+      "project_tool": "/mnt/c/repos/cairn/build-linux-release/coval",
+      "compiler": "/mnt/c/repos/cairn/build-linux-release/covalc",
+      "project_sha256": "55ede0394fb52afd6a5fedbefbaccd42971fac1f72147d92bab990413a4fae5a",
+      "compiler_sha256": "5e82ceb07e446dcc0e580916267531c42988f9dd8aae2b9798e478517740ee9c",
+      "project_capabilities": {
+        "schema_version": "1.0",
+        "component": "coval",
+        "tool_version": "0.3.1-prototype",
+        "compiler": "covalc",
+        "commands": [
+          "new",
+          "add",
+          "fetch",
+          "check",
+          "build",
+          "run",
+          "test",
+          "plan",
+          "migrate",
+          "capabilities"
+        ],
+        "sources": {
+          "path": "supported",
+          "git": "unsupported",
+          "registry": "unsupported"
+        },
+        "unsupported": [
+          "native_recipes",
+          "C_ABI_execution",
+          "binding_generation",
+          "upstream_adapters",
+          "system_providers",
+          "prebuilt_artifacts",
+          "publishing",
+          "formatter",
+          "semantic_queries",
+          "standalone_library_artifacts"
+        ],
+        "scheduler": "serial",
+        "cross_compilation": "unsupported"
+      },
+      "compiler_capabilities": {
+        "schema_version": "0.1",
+        "compiler_version": "0.3.1-prototype",
+        "language_version": "0.2-draft",
+        "stage": "M0/M1/M2 partial",
+        "llvm_version": "23.1.6",
+        "host": "linux-x64",
+        "commands": [
+          "check",
+          "build",
+          "run",
+          "capabilities"
+        ],
+        "features": [
+          "local_modules",
+          "import_aliases",
+          "module_privacy",
+          "scalar_functions",
+          "integer_types",
+          "floating_types",
+          "pointer_width_integers",
+          "inline_hints",
+          "bool",
+          "locals",
+          "scalar_constants",
+          "if",
+          "while",
+          "for",
+          "break_continue",
+          "checked_arithmetic",
+          "checked_numeric_casts",
+          "json_diagnostics",
+          "object_generation",
+          "native_linking",
+          "whole_source_cache",
+          "value_structs",
+          "contextual_initializers",
+          "field_privacy",
+          "copyable_aggregates",
+          "optional_values",
+          "optional_default",
+          "optional_if_let",
+          "optional_null_comparison",
+          "type_grouping",
+          "shared_references",
+          "exclusive_references",
+          "reference_loans",
+          "reference_moves",
+          "native_methods",
+          "receiver_borrows",
+          "non_escaping_reference_parameters",
+          "owning_allocations",
+          "resource_moves",
+          "automatic_cleanup",
+          "owned_fields",
+          "owned_optionals",
+          "resource_tracing",
+          "custom_destructors",
+          "deferred_calls",
+          "destructor_replacement_effects",
+          "tagged_enums",
+          "enum_payloads",
+          "exhaustive_enum_matching",
+          "typed_results",
+          "fails_sugar",
+          "try_propagation",
+          "result_obligations",
+          "partial_construction_cleanup",
+          "nested_results",
+          "optional_results",
+          "result_aggregate_fields",
+          "explicit_source_plans",
+          "configurable_compiler_cache",
+          "pub_visibility",
+          "module_qualification"
+        ],
+        "supported_seed_cases": [
+          "scalar_arithmetic",
+          "constant_overflow",
+          "runtime_overflow",
+          "contextual_struct_literal",
+          "missing_field",
+          "null_requires_optional",
+          "optional_default",
+          "exclusive_borrow",
+          "conflicting_borrows",
+          "borrowed_return_forbidden",
+          "borrowed_field_forbidden",
+          "optional_reference_grouping",
+          "reference_to_optional_grouping",
+          "use_after_move",
+          "duplicate_ownership_argument",
+          "explicit_ownership_transfer",
+          "branch_dependent_move",
+          "deferred_call",
+          "defer_retains_borrow",
+          "fallible_propagation",
+          "unhandled_result",
+          "error_type_mismatch"
+        ],
+        "supported_c_interop_seed_cases": [],
+        "c_interop_checkpoints": {
+          "M3a": "unsupported",
+          "M3b": "unsupported",
+          "M3c": "unsupported"
+        },
+        "syntax_addendum_version": "0.3-draft",
+        "supported_syntax_seed_cases": [
+          "inline_hint_preserves_overflow_checks",
+          "ordinary_function_also_valid_without_inline",
+          "inline_hint_preserves_results",
+          "named_assignment_requires_move",
+          "named_argument_requires_move",
+          "named_return_requires_move",
+          "explicit_owner_transfer",
+          "fresh_temporary_needs_no_move",
+          "use_after_explicit_move_rejected"
+        ],
+        "unsupported": [
+          "cyclic_imports",
+          "interfaces",
+          "partial_moves",
+          "nested_reference_storage",
+          "loop_carried_reborrow_cycles",
+          "optional_match",
+          "result_owned_storage",
+          "borrowed_result_handling",
+          "borrowed_enum_matching",
+          "value_match_block_arms",
+          "enum_methods",
+          "strings_arrays",
+          "c_abi",
+          "generics",
+          "threads_async",
+          "packages",
+          "formatter",
+          "queries",
+          "cross_compilation",
+          "annotations",
+          "annotation_generation",
+          "anonymous_functions",
+          "closures",
+          "owned_callbacks"
+        ],
+        "targets": [
+          {
+            "name": "linux-x64",
+            "triple": "x86_64-unknown-linux-gnu",
+            "code_generation": "host_only",
+            "native_execution": "available_requires_host_C_toolchain",
+            "standard_library": "none"
+          }
+        ],
+        "ownership_analysis": "intraprocedural_loans_resource_moves_and_cleanup",
+        "conservative_analysis_diagnostic": "E0902",
+        "parser_recovery": "statements_and_declarations",
+        "cache_scope": "whole_local_module_graph"
+      }
+    }
+  },
+  "harness_sha256": "32fc01b2e148451c8b340cf82e7fe21d816ed479dc271ee23f1f783f0a958cb0",
+  "fixture_sha256": {
+    "README.md": "3516edc8a65d1ae5e11bfcc72f443a961ed4a5eddf91e5a76ba72fee235433d3",
+    "vortex-common/coval.toml": "720fdb8e2fe9785d2fc01184c1de47dd051429e12a5e228716295d1aa9eea1f4",
+    "vortex-packer/.gitignore": "3ea82c8041e63accde602368006c4036eef558f80fb7b47a0bef3809f73a6b5e",
+    "vortex-packer/coval.lock": "9e3431caf24888f47b0fd0963f1d3d28b7a45f591ad68eabffe2ed611aa76cf8",
+    "vortex-packer/coval.toml": "eb5dbb2ff8ad017b1b000e33b20485b500329d852721badfe3b720395286e242",
+    "vortex-common/src/lib.coval": "d2823525299b7d3a2e16ae03556e799481c6366c3391c78284a376ee35982ef5",
+    "vortex-packer/src/main.coval": "fd06c291ff608caa9b92a148ea72f850a0abf0b04a8b6ec5fa1b358cc75b3cd2",
+    "vortex-packer/tests/answer.coval": "c6787bc4730b8ed28358e720ad554889a83396b04da392a53872ca9592a398e8"
+  },
+  "samples": [
+    {
+      "pair": 0,
+      "variant": "after",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "cold_artifact_cache",
+      "wall_ms": 684.3770140003471,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 73.4489,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 469.041,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build-linux-release/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/0-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true
+    },
+    {
+      "pair": 0,
+      "variant": "after",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "no_op",
+      "wall_ms": 801.7658210010268,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 91.2947,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 301.261,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build-linux-release/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/0-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": true
+    },
+    {
+      "pair": 0,
+      "variant": "after",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "dependency_body_edit",
+      "wall_ms": 649.3230470005074,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 62.722,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 380.664,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build-linux-release/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/0-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": false
+    },
+    {
+      "pair": 0,
+      "variant": "before",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "cold_artifact_cache",
+      "wall_ms": 972.4960329986061,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 104.387,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 616.96,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build/performance-coval-linux-release-0.3.0/bin/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/0-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true
+    },
+    {
+      "pair": 0,
+      "variant": "before",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "no_op",
+      "wall_ms": 866.1067760003789,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 95.0941,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 475.206,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build/performance-coval-linux-release-0.3.0/bin/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/0-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": true
+    },
+    {
+      "pair": 0,
+      "variant": "before",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "dependency_body_edit",
+      "wall_ms": 1148.4690930010402,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 147.124,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 630.511,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build/performance-coval-linux-release-0.3.0/bin/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/0-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": false
+    },
+    {
+      "pair": 1,
+      "variant": "before",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "cold_artifact_cache",
+      "wall_ms": 1023.6372990002565,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 120.94,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 533.825,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build/performance-coval-linux-release-0.3.0/bin/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/1-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true
+    },
+    {
+      "pair": 1,
+      "variant": "before",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "no_op",
+      "wall_ms": 804.6351539996976,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 112.398,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 413.73,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build/performance-coval-linux-release-0.3.0/bin/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/1-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": true
+    },
+    {
+      "pair": 1,
+      "variant": "before",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "dependency_body_edit",
+      "wall_ms": 797.3106030003692,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 116.139,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 480.168,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build/performance-coval-linux-release-0.3.0/bin/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/1-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": false
+    },
+    {
+      "pair": 1,
+      "variant": "after",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "cold_artifact_cache",
+      "wall_ms": 719.1171769991342,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 69.3878,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 493.433,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build-linux-release/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/1-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true
+    },
+    {
+      "pair": 1,
+      "variant": "after",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "no_op",
+      "wall_ms": 1007.8175630005717,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 156.898,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 355.549,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build-linux-release/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/1-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": true
+    },
+    {
+      "pair": 1,
+      "variant": "after",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "dependency_body_edit",
+      "wall_ms": 822.6928410003893,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 63.0063,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 552.631,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build-linux-release/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/1-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": false
+    },
+    {
+      "pair": 2,
+      "variant": "before",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "cold_artifact_cache",
+      "wall_ms": 870.0909620019956,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 75.6758,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 636.146,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build/performance-coval-linux-release-0.3.0/bin/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/2-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true
+    },
+    {
+      "pair": 2,
+      "variant": "before",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "no_op",
+      "wall_ms": 813.4853999981715,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 135.166,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 370.625,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build/performance-coval-linux-release-0.3.0/bin/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/2-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": true
+    },
+    {
+      "pair": 2,
+      "variant": "before",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "dependency_body_edit",
+      "wall_ms": 678.9167000024463,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 66.5445,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 417.892,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build/performance-coval-linux-release-0.3.0/bin/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/2-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": false
+    },
+    {
+      "pair": 2,
+      "variant": "after",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "cold_artifact_cache",
+      "wall_ms": 740.8596759996726,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 70.8454,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 513.92,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build-linux-release/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/2-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true
+    },
+    {
+      "pair": 2,
+      "variant": "after",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "no_op",
+      "wall_ms": 752.3208560014609,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 115.902,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 391.797,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build-linux-release/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/2-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": true
+    },
+    {
+      "pair": 2,
+      "variant": "after",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "dependency_body_edit",
+      "wall_ms": 794.6198850004293,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 77.3486,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 466.946,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build-linux-release/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/2-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": false
+    },
+    {
+      "pair": 3,
+      "variant": "after",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "cold_artifact_cache",
+      "wall_ms": 634.6354820016131,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 63.0878,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 417.957,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build-linux-release/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/3-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true
+    },
+    {
+      "pair": 3,
+      "variant": "after",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "no_op",
+      "wall_ms": 641.8326849998266,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 71.9087,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 369.914,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build-linux-release/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/3-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": true
+    },
+    {
+      "pair": 3,
+      "variant": "after",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "dependency_body_edit",
+      "wall_ms": 959.4462280001608,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 153.578,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 461.784,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build-linux-release/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/3-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": false
+    },
+    {
+      "pair": 3,
+      "variant": "before",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "cold_artifact_cache",
+      "wall_ms": 833.6555550013145,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 143.604,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 479.428,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build/performance-coval-linux-release-0.3.0/bin/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/3-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true
+    },
+    {
+      "pair": 3,
+      "variant": "before",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "no_op",
+      "wall_ms": 748.2603429998562,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 85.9865,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 408.369,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build/performance-coval-linux-release-0.3.0/bin/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/3-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": true
+    },
+    {
+      "pair": 3,
+      "variant": "before",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "dependency_body_edit",
+      "wall_ms": 935.1328990014736,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 116.377,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 526.408,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build/performance-coval-linux-release-0.3.0/bin/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/3-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": false
+    },
+    {
+      "pair": 4,
+      "variant": "after",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "cold_artifact_cache",
+      "wall_ms": 791.0002859971428,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 114.846,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 441.587,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build-linux-release/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/4-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true
+    },
+    {
+      "pair": 4,
+      "variant": "after",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "no_op",
+      "wall_ms": 711.4826939978229,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 78.1751,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 339.822,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build-linux-release/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/4-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": true
+    },
+    {
+      "pair": 4,
+      "variant": "after",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "dependency_body_edit",
+      "wall_ms": 704.2732800000522,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 64.5594,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 417.032,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build-linux-release/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/4-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": false
+    },
+    {
+      "pair": 4,
+      "variant": "before",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "cold_artifact_cache",
+      "wall_ms": 831.821003001096,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 106.7,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 562.48,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build/performance-coval-linux-release-0.3.0/bin/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/4-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true
+    },
+    {
+      "pair": 4,
+      "variant": "before",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "no_op",
+      "wall_ms": 555.7676429998537,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 69.2416,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 312.493,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build/performance-coval-linux-release-0.3.0/bin/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/4-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": true
+    },
+    {
+      "pair": 4,
+      "variant": "before",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "dependency_body_edit",
+      "wall_ms": 690.9423569995852,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 66.6179,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 433.476,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build/performance-coval-linux-release-0.3.0/bin/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/4-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": false
+    },
+    {
+      "pair": 5,
+      "variant": "after",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "cold_artifact_cache",
+      "wall_ms": 697.3164310002176,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 79.037,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 465.511,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build-linux-release/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/5-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true
+    },
+    {
+      "pair": 5,
+      "variant": "after",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "no_op",
+      "wall_ms": 659.8480980028398,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 75.2002,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 359.11,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build-linux-release/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/5-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": true
+    },
+    {
+      "pair": 5,
+      "variant": "after",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "dependency_body_edit",
+      "wall_ms": 719.9461700001848,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 72.6546,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 381.433,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build-linux-release/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/5-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": false
+    },
+    {
+      "pair": 5,
+      "variant": "before",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "cold_artifact_cache",
+      "wall_ms": 749.2396130000998,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 87.2079,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 511.782,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build/performance-coval-linux-release-0.3.0/bin/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/5-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true
+    },
+    {
+      "pair": 5,
+      "variant": "before",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "no_op",
+      "wall_ms": 743.4075480014144,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 70.5885,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 426.488,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build/performance-coval-linux-release-0.3.0/bin/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/5-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": true
+    },
+    {
+      "pair": 5,
+      "variant": "before",
+      "order": [
+        "after",
+        "before"
+      ],
+      "case": "dependency_body_edit",
+      "wall_ms": 922.0020050015592,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 102.457,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 573.14,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build/performance-coval-linux-release-0.3.0/bin/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/5-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": false
+    },
+    {
+      "pair": 6,
+      "variant": "before",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "cold_artifact_cache",
+      "wall_ms": 787.6451820011425,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 79.2979,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 544.08,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build/performance-coval-linux-release-0.3.0/bin/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/6-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true
+    },
+    {
+      "pair": 6,
+      "variant": "before",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "no_op",
+      "wall_ms": 771.8283489994064,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 76.3031,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 395.242,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build/performance-coval-linux-release-0.3.0/bin/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/6-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": true
+    },
+    {
+      "pair": 6,
+      "variant": "before",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "dependency_body_edit",
+      "wall_ms": 801.1909600027138,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 71.9791,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 407.035,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build/performance-coval-linux-release-0.3.0/bin/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/6-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": false
+    },
+    {
+      "pair": 6,
+      "variant": "after",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "cold_artifact_cache",
+      "wall_ms": 731.0772620003263,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 74.8631,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 404.467,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build-linux-release/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/6-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true
+    },
+    {
+      "pair": 6,
+      "variant": "after",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "no_op",
+      "wall_ms": 673.2473640004173,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 180.13,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 302.184,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build-linux-release/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/6-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": true
+    },
+    {
+      "pair": 6,
+      "variant": "after",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "dependency_body_edit",
+      "wall_ms": 717.6554200013925,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 75.4289,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 438.643,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build-linux-release/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/6-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": false
+    },
+    {
+      "pair": 7,
+      "variant": "before",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "cold_artifact_cache",
+      "wall_ms": 725.6087280002248,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 79.4341,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 483.868,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build/performance-coval-linux-release-0.3.0/bin/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/7-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true
+    },
+    {
+      "pair": 7,
+      "variant": "before",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "no_op",
+      "wall_ms": 676.7281270003878,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 86.3676,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 334.901,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build/performance-coval-linux-release-0.3.0/bin/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/7-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": true
+    },
+    {
+      "pair": 7,
+      "variant": "before",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "dependency_body_edit",
+      "wall_ms": 969.7279079991858,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 88.7054,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 656.113,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build/performance-coval-linux-release-0.3.0/bin/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/7-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": false
+    },
+    {
+      "pair": 7,
+      "variant": "after",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "cold_artifact_cache",
+      "wall_ms": 1083.1635289978294,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 146.786,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 631.592,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build-linux-release/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/7-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true
+    },
+    {
+      "pair": 7,
+      "variant": "after",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "no_op",
+      "wall_ms": 879.9915300005523,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 92.3294,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 453.623,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build-linux-release/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/7-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": true
+    },
+    {
+      "pair": 7,
+      "variant": "after",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "dependency_body_edit",
+      "wall_ms": 755.8137470005022,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 78.4045,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 433.919,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build-linux-release/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/7-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": false
+    },
+    {
+      "pair": 8,
+      "variant": "before",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "cold_artifact_cache",
+      "wall_ms": 632.9542079984094,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 70.0455,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 396.112,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build/performance-coval-linux-release-0.3.0/bin/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/8-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true
+    },
+    {
+      "pair": 8,
+      "variant": "before",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "no_op",
+      "wall_ms": 674.0799849976611,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 76.7511,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 320.014,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build/performance-coval-linux-release-0.3.0/bin/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/8-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": true
+    },
+    {
+      "pair": 8,
+      "variant": "before",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "dependency_body_edit",
+      "wall_ms": 746.0908100001689,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 81.5894,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 460.758,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build/performance-coval-linux-release-0.3.0/bin/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/8-before/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": false
+    },
+    {
+      "pair": 8,
+      "variant": "after",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "cold_artifact_cache",
+      "wall_ms": 1008.2327280033496,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 127.369,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 654.792,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build-linux-release/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/8-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true
+    },
+    {
+      "pair": 8,
+      "variant": "after",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "no_op",
+      "wall_ms": 756.730830999004,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 101.706,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 363.482,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build-linux-release/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/8-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": true
+    },
+    {
+      "pair": 8,
+      "variant": "after",
+      "order": [
+        "before",
+        "after"
+      ],
+      "case": "dependency_body_edit",
+      "wall_ms": 745.1938510021137,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 75.7945,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 462.284,
+          "cache_hit": null
+        }
+      ],
+      "argv": [
+        "/mnt/c/repos/cairn/build-linux-release/coval",
+        "build",
+        "--manifest-path",
+        "/mnt/c/repos/cairn/build/io-mounted-repeat/run-9sqcu1u_/8-after/vortex-packer/coval.toml",
+        "--offline",
+        "--locked",
+        "--format",
+        "json"
+      ],
+      "lock_unchanged": true,
+      "objects_reused": false
+    }
+  ],
+  "median_ms": {
+    "before": {
+      "cold_artifact_cache": 831.821003001096,
+      "no_op": 748.2603429998562,
+      "dependency_body_edit": 801.1909600027138
+    },
+    "after": {
+      "cold_artifact_cache": 731.0772620003263,
+      "no_op": 752.3208560014609,
+      "dependency_body_edit": 745.1938510021137
+    }
+  },
+  "notes": [
+    "Independent paired workspaces; tool order shuffled within each pair.",
+    "Cold means compiler artifact-cache miss, not cold OS filesystem cache.",
+    "Every measured build reused a local lock without resolution updates or network.",
+    "Object mtimes prove no-op reuse and dependency-body invalidation.",
+    "Both versions produced native programs returning zero.",
+    "Small local sample; no runtime parity or absolute regression-budget pass is claimed."
+  ]
+}

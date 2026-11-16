@@ -38,7 +38,7 @@ Type resolve_type(Program& program, Unit& unit, const Type& type, Span span) {
         auto value = resolve_type(program, unit, *type.element, span);
         auto error = resolve_type(program, unit, *type.error, span);
         if (value.contains_borrow() || error.contains_borrow()) {
-            unit.source->fail("E0204", "results cannot contain borrowed references", span);
+            unit.source->fail("E0902", "borrowed references in results are not implemented", span);
         }
         if (error.name == "void") {
             unit.source->fail("E0102", "a result requires a non-void error type", span);
@@ -1275,6 +1275,7 @@ class Checker {
             }
             auto& f = *function;
             e->link_name = f.link_name;
+            e->borrow_source = f.borrow_source;
             if (e->args.size() != f.parameters.size()) {
                 s.fail("E0102", "wrong argument count for '" + e->text + "'", e->span);
             }
@@ -1785,10 +1786,6 @@ void check(Program& program, bool executable) {
                     }
                 }
                 f.result = resolve_type(program, *unit, f.result, f.span);
-                if (f.result.contains_borrow()) {
-                    unit->source->fail("E0204", "user functions cannot return borrowed references",
-                                       f.span);
-                }
                 if (!f.destructor_target.empty()) {
                     auto found =
                         program.structures->find(unit->module.name + '.' + f.destructor_target);
@@ -1841,6 +1838,53 @@ void check(Program& program, bool executable) {
                                 f.parameters[0].span);
                         }
                     }
+                }
+                if (!f.result.contains_borrow()) {
+                    if (!f.borrow_from.empty()) {
+                        unit->source->fail("E0204", "'from' requires a borrowed result", f.span);
+                    }
+                    continue;
+                }
+                if (!f.borrow_from.empty()) {
+                    for (size_t i = 0; i < f.parameters.size(); ++i) {
+                        if (f.parameters[i].name == f.borrow_from) {
+                            f.borrow_source = i;
+                            break;
+                        }
+                    }
+                    if (!f.borrow_source ||
+                        !f.parameters[*f.borrow_source].type.contains_borrow()) {
+                        unit->source->fail("E0204", "'from' must name a borrowed input", f.span);
+                    }
+                } else if (f.receiver && f.parameters[0].type.contains_borrow()) {
+                    f.borrow_source = 0;
+                } else {
+                    for (size_t i = 0; i < f.parameters.size(); ++i) {
+                        if (f.parameters[i].type.contains_borrow()) {
+                            if (f.borrow_source) {
+                                unit->source->fail("E0204",
+                                                   "ambiguous returned borrow; specify 'from NAME'",
+                                                   f.span);
+                            }
+                            f.borrow_source = i;
+                        }
+                    }
+                    if (!f.borrow_source) {
+                        unit->source->fail("E0204", "a returned borrow requires a borrowed input",
+                                           f.span);
+                    }
+                }
+                auto leaf = [](const Type& type) -> const Type& {
+                    const Type* value = &type;
+                    while (value->form == Type::Optional) {
+                        value = value->element.get();
+                    }
+                    return *value;
+                };
+                if (leaf(f.result).form == Type::MutableReference &&
+                    leaf(f.parameters[*f.borrow_source].type).form != Type::MutableReference) {
+                    unit->source->fail(
+                        "E0204", "a mutable returned borrow requires an exclusive input", f.span);
                 }
             }
         } catch (const Stop&) {
@@ -2060,8 +2104,13 @@ std::string interface_text(const Module& module) {
             for (const auto& p : f.parameters) {
                 out << p.type.name << ',';
             }
-            out << "):" << f.result.name << " receiver=" << f.receiver
-                << " references=non_escaping replace=";
+            out << "):" << f.result.name << " receiver=" << f.receiver << " references=";
+            if (f.borrow_source) {
+                out << "from:" << *f.borrow_source;
+            } else {
+                out << "non_escaping";
+            }
+            out << " replace=";
             for (bool replaces : f.replaces_parameters) {
                 out << replaces;
             }

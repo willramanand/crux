@@ -99,7 +99,7 @@ void capabilities() {
            "values\","
            "\"optional_default\",\"optional_if_let\",\"optional_null_comparison\",\"type_"
            "grouping\",\"shared_references\",\"exclusive_references\",\"reference_loans\","
-           "\"reference_moves\",\"native_methods\",\"receiver_borrows\",\"non_escaping_reference_"
+           "\"reference_moves\",\"native_methods\",\"receiver_borrows\",\"reference_"
            "parameters\",\"owning_allocations\",\"resource_moves\",\"automatic_cleanup\","
            "\"owned_fields\",\"owned_optionals\",\"resource_tracing\",\"custom_destructors\","
            "\"deferred_calls\",\"destructor_replacement_effects\",\"tagged_enums\",\"enum_"
@@ -107,7 +107,8 @@ void capabilities() {
            "\"try_propagation\",\"result_obligations\",\"partial_construction_cleanup\","
            "\"nested_results\",\"optional_results\",\"result_aggregate_fields\","
            "\"explicit_source_plans\",\"configurable_compiler_cache\",\"pub_visibility\","
-           "\"module_qualification\"],"
+           "\"module_qualification\",\"returned_borrows\",\"returned_borrow_from\","
+           "\"optional_returned_borrows\"],"
            "\"supported_seed_cases\":[\"scalar_arithmetic\",\"constant_overflow\",\"runtime_"
            "overflow\",\"contextual_struct_literal\",\"missing_field\",\"null_requires_optional\","
            "\"optional_default\",\"exclusive_borrow\",\"conflicting_borrows\",\"borrowed_return_"
@@ -129,7 +130,8 @@ void capabilities() {
            "\"unsupported\":[\"cyclic_imports\",\"interfaces\",\"partial_"
            "moves\","
            "\"nested_reference_storage\",\"loop_carried_reborrow_cycles\",\"optional_match\","
-           "\"result_owned_storage\",\"borrowed_result_handling\",\"borrowed_enum_matching\","
+           "\"result_owned_storage\",\"borrowed_result_handling\",\"borrowed_result_payloads\","
+           "\"borrowed_enum_matching\","
            "\"value_match_block_arms\",\"enum_methods\","
            "\"strings_arrays\",\"c_"
            "abi\",\"generics\",\"threads_async\",\"packages\",\"formatter\",\"queries\",\"cross_"
@@ -393,10 +395,12 @@ static int run_compiler(int argc, char** argv) {
                         "pinned Clang is missing; reconfigure Coval with LLVM " COVAL_LLVM_VERSION,
                         {0, 0});
         }
+        const auto compiler_identity = timings.measure(
+            "compiler_identity", [&] { return fingerprint(read_file(executable_path())); });
         std::string toolchain =
             std::string(COVAL_LLVM_VERSION) + "\n" + clang_path.string() + "\n" +
             std::to_string(fs::last_write_time(clang_path).time_since_epoch().count()) + "\n" +
-            fingerprint(read_file(executable_path()));
+            compiler_identity;
         std::string environment;
         bool ambient_includes = false;
         for (const auto* name :
@@ -441,14 +445,16 @@ static int run_compiler(int argc, char** argv) {
             auto record = runtime_record(runtime_dependencies, runtime_object, runtime_context);
             return record && read_file(runtime_inputs) == *record;
         });
-        bool hit = false;
-        if (fs::exists(key_file) && fs::exists(artifact_file) && fs::exists(output) &&
-            fs::exists(object) && fs::exists(runtime_object) && fs::exists(ir)) {
-            hit = timings.runtime_hit && read_file(key_file) == key &&
-                  read_file(artifact_file) ==
-                      fingerprint(read_file(output)) + fingerprint(read_file(object)) +
-                          fingerprint(read_file(runtime_object)) + fingerprint(read_file(ir));
-        }
+        const bool hit = timings.measure("artifact_validation", [&] {
+            if (!fs::exists(key_file) || !fs::exists(artifact_file) || !fs::exists(output) ||
+                !fs::exists(object) || !fs::exists(runtime_object) || !fs::exists(ir)) {
+                return false;
+            }
+            return timings.runtime_hit && read_file(key_file) == key &&
+                   read_file(artifact_file) ==
+                       fingerprint(read_file(output)) + fingerprint(read_file(object)) +
+                           fingerprint(read_file(runtime_object)) + fingerprint(read_file(ir));
+        });
         if (!hit) {
             active = "code_generation";
             timings.measure("llvm_ir", [&] {

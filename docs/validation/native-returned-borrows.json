@@ -1,0 +1,194 @@
+{
+  "schema_version": "0.1",
+  "checkpoint": "input-dependent-returned-borrows",
+  "date": "2026-11-16",
+  "compiler_version": "0.3.1-prototype",
+  "configurations": [
+    {
+      "host": "windows-x64",
+      "compiler_build": "Debug",
+      "status": "passed",
+      "ctest_tests": 4,
+      "compiler_groups": 111,
+      "compiler_platform_skips": 2,
+      "project_groups": 16,
+      "project_skips": 1,
+      "llvm_version": "23.1.1",
+      "seconds": {
+        "type_parser": 0.01,
+        "runtime_cache": 0.03,
+        "conformance": 297.38,
+        "project_tool": 6.38
+      },
+      "compiler_sha256": "9852f3768910b66d01959b9b5070b97026afe120699d9b5d000b692982685df8",
+      "project_tool_sha256": "7ff50eb93094f9c0d80f2bfccc104b50efc650d276c9d87d3843453a9331d2c7",
+      "test_log_sha256": "a09159e14ba99bf2f44af7d84710f78e963e2df32c0a0ca4258750da7bdcd532"
+    },
+    {
+      "host": "windows-x64",
+      "compiler_build": "Release",
+      "status": "passed",
+      "ctest_tests": 4,
+      "compiler_groups": 111,
+      "compiler_platform_skips": 2,
+      "project_groups": 16,
+      "project_skips": 1,
+      "llvm_version": "23.1.1",
+      "seconds": {
+        "type_parser": 0.02,
+        "runtime_cache": 0.03,
+        "conformance": 198.16,
+        "project_tool": 4.26
+      },
+      "compiler_sha256": "ad712ea9b7fb5b241e16e4d8909993f87b3b8bbedca601f1f7dc58650f9dbef7",
+      "project_tool_sha256": "f42eaa2a15650e4f38b0960228bf38271c8c3460de6209a578375e26183b3c6d",
+      "test_log_sha256": "aa7763fc6b4e0c7bd1b38efefc91412f2fcda830016d994f26cf53f0d8da2a67"
+    },
+    {
+      "host": "linux-x64",
+      "compiler_build": "Debug",
+      "status": "passed",
+      "ctest_tests": 4,
+      "compiler_groups": 111,
+      "compiler_platform_skips": 1,
+      "project_groups": 16,
+      "project_skips": 1,
+      "llvm_version": "23.1.6",
+      "seconds": {
+        "type_parser": 0.02,
+        "runtime_cache": 0.14,
+        "conformance": 461.71,
+        "project_tool": 18.86
+      },
+      "compiler_sha256": "48c48a36544fa7b344ddb2fd2653bd69cb6bd5cce58b42515e5ba904620a4893",
+      "project_tool_sha256": "44a1aec5232a42b689829631ea2371c5f872d1014c59a64f24cf93f555626037",
+      "test_log_sha256": "dcdd87de62ab691c38d2d68b0c6ad129608b3f8816b2a886a12f54d5774c27f6"
+    },
+    {
+      "host": "linux-x64",
+      "compiler_build": "Release",
+      "status": "passed",
+      "ctest_tests": 4,
+      "compiler_groups": 111,
+      "compiler_platform_skips": 1,
+      "project_groups": 16,
+      "project_skips": 1,
+      "llvm_version": "23.1.6",
+      "seconds": {
+        "type_parser": 0.01,
+        "runtime_cache": 0.14,
+        "conformance": 331.97,
+        "project_tool": 16.1
+      },
+      "compiler_sha256": "5ceb530f101cf7cde524e9760d65e4ba2970139b5dbd3cdd28c03f6401edfbed",
+      "project_tool_sha256": "935154a4f64390522c50ad8005715cb45d8708dfa1469c9622cf3161645e21b8",
+      "test_log_sha256": "c9013c38de93046ead59a680779bb515623116717b1a1324b19fc91f752287f6"
+    }
+  ],
+  "quality": {
+    "windows": {
+      "status": "passed",
+      "command": "scripts/check-cpp.ps1",
+      "log_sha256": "98172888a529a85ea7f10f1ad3d31c7cb766f9f10e674fab7c23784bc00cd76b",
+      "llvm_version": "23.1.1"
+    },
+    "linux": {
+      "status": "passed",
+      "command": "python3 scripts/check_cpp.py --build-dir build-linux",
+      "log_sha256": "3d8975afe7b5c56ae057531efa94e4b835c869962b34f7f8058be67b7cd0fc1e",
+      "llvm_version": "23.1.6"
+    }
+  },
+  "quality_configuration_sha256": {
+    ".clang-format": "91899a12067cc55b3367a45b4eb2de8ced9c65254627893736cfe0aea33e73d0",
+    ".clang-tidy": "a92b865bb82d406df11821f4e9f863bfa097f66791170e94fbcb037571e3d052"
+  },
+  "source_hash_encoding": "Repository text bytes with CRLF normalized to LF",
+  "source_sha256": {
+    "scripts/benchmark.py": "fd22c2dd9915e649c969742daf5773a7cf988e9a360c13327185b838dbd3ed5f",
+    "scripts/benchmark_project.py": "32fc01b2e148451c8b340cf82e7fe21d816ed479dc271ee23f1f783f0a958cb0",
+    "scripts/benchmark_runtime.py": "78753706959a94a952dd9ffa3a058c7bc6ee6a8f56b1bea3067b2c89703ca469",
+    "scripts/build-linux.sh": "774c428881c311b025fcf533c002b669b56ab2ef8a0ee47d69d5dc0448f8a097",
+    "scripts/build.ps1": "0abaf81cc27da297c24ad7ce3773f22b6e1edba26fab49120626970b7e5279c3",
+    "scripts/check-cpp.ps1": "b797394a5ae4593e28aa8bb11179a31c5c853d613d737494de5feea22add5347",
+    "scripts/check_cpp.py": "6c140b3c8adab02b776e473381324a143808959fac3db98c18bce3097beda324",
+    "scripts/setup-linux-quality.sh": "2a10cc04120a3d679e8f60892f02f65eda42de3e7df6c593324f5a68caeeea2c",
+    "src/borrowing.cpp": "4209620689a70c7304875f39d4881ceb35f59e982830313e99a75007eb937dcf",
+    "src/checker.cpp": "9e8bebd30acdb3033c4a7dc3dd5ec65926b690a75fbd6c7af7a2bf021654800f",
+    "src/config.hpp.in": "6c49eece1b5ff621b56fbb3fd4bfd19ae36635b0f7d777c31d4e8e3341faaa7b",
+    "src/coval.hpp": "1f93b9491b063779942be63a72f9c70a89d95e0141628b668f780a1aafa22493",
+    "src/llvm_backend.cpp": "5c6456a2e306b225621be6b05d74dfa87bae984883ea5b365782adeff41e63fb",
+    "src/main.cpp": "0f289042f6f478152b25258696d8acd6006632252e35f3b94ea9085652e201ad",
+    "src/modules.cpp": "ce846b71ce4114337c032f7eaaad047e15d6aa1cbf2bd2bbd27c5ec47bd3f7fb",
+    "src/parser.cpp": "e26570f3f25950da00efc1ae38862d617452962f74bf0fbc2e14da0f4332e4ed",
+    "src/process_capture.cpp": "200e74bcdcd08f8120f0fe1c08f36cc63f294a12e817f69e8b4fa841465e6dd0",
+    "src/project.cpp": "64a7d5d2942520200c5d98495d1dd698613566df40e46c85f232442f3a16bea7",
+    "src/project.hpp": "03f8fb0aaac2d19c41f565f8d9dfc18012e509fa0d415419a32c9387b10a7352",
+    "src/project_main.cpp": "f230e68d114a44c6aaea0eb7dd3aea001bb913efd65a60361ea4af3e8d08d963",
+    "src/runtime_cache.cpp": "5919035b023b37f24e0eb43a4d618fa4e3825e3e1fa24f68a0b8b15c539f134d",
+    "src/source.cpp": "2a7a34aa7455f60b44f8d2a2ca032573dde08aae236de43c7cf85fea49121198",
+    "src/source_plan.cpp": "a1ed61dbd4d4e2f01c83972cb57b78807f665ffc672c266dab54169b73ab1ca5",
+    "tests/legacy_syntax.py": "4e924d0e3004726d8dd986113d479820047399c20631c94dda7d41cedf63e05b",
+    "tests/runtime_cache.cpp": "ea990d119c56d98f1e634a3a247faeb4e7b637f726a30735ec8a1d731ff0a87a",
+    "tests/schema_check.py": "dd5237acaf74648bc844fa42a78f328595aa1b1f0a4f2a00885f4170bcfe3708",
+    "tests/test_compiler.py": "1a37880c7f4338a7f10e9cdcf11e0d8fcfb1861d176bd88069a549d776076e7d",
+    "tests/test_project.py": "ccf5eb49d0f7665413d4a3a91f6e1b3970fd878a50caae7ce399deaf54b6356b",
+    "tests/type_parser.cpp": "3726e0b166118d7a5c69491706d4c96043ad06908a2d9f3130491b3117d91048"
+  },
+  "source_provenance": {
+    "Coval_Language_Spec_v0.md": "a41ba1157028f0c7f015b24eb9d9e0dc017602dfeba236063673c244d647e231",
+    "Coval_Ownership_Refinements.md": "8fd9bbcfeae55130f7137e1a2ab9c19f63f78ec8482b23a81806fcea791904bb",
+    "design_extensions_manifest.json": "8f0352b67c162c5327fae4d7af758e852230550a30271a444721185fbe830ce3"
+  },
+  "commands": {
+    "windows_debug": "scripts/build.ps1 -SkipTests; ctest --test-dir build --output-on-failure",
+    "windows_release": "scripts/build.ps1 -Configuration Release -SkipTests; ctest --test-dir build-release --output-on-failure",
+    "linux_debug": "bash scripts/build-linux.sh Debug",
+    "linux_release": "bash scripts/build-linux.sh Release"
+  },
+  "coverage": [
+    "Shared/exclusive direct and optional returned references use one declared input scope.",
+    "Sole borrowed input and borrowed receiver defaults; contextual from NAME override.",
+    "Function bodies reject local, temporary, unrelated-input and reassigned-parameter origins.",
+    "Forward and recursive calls, module privacy, diagnostic origin and contract fingerprints.",
+    "Selected-source loan retention, aliases, deferred captures, scope exits and last dependent use.",
+    "Short mutable reborrows preserve the parent reference after the returned loan ends.",
+    "Symbolic returned places preserve relative field disjointness, input conflicts and destructor replacement effects.",
+    "Immediate temporary receiver reads, retained temporary rejection and resource cleanup.",
+    "Buffered binary input reads preserve bytes at exact and partial block boundaries.",
+    "Existing ownership/results/arithmetic/project regressions in Coval O0/O2."
+  ],
+  "supplied_seeds": {
+    "core": {
+      "passed": 22,
+      "unsupported": 4
+    },
+    "syntax": {
+      "passed": 9,
+      "unsupported": 12
+    },
+    "c_interop": {
+      "passed": 0,
+      "unsupported": 35
+    }
+  },
+  "performance": "benchmarks/performance/2026-11-16/input-reader/index.json",
+  "limitations": [
+    "Full M2 is unfinished; no complete borrowing conformance or soundness proof is claimed.",
+    "Borrowed result payloads and error-propagation provenance remain explicitly unsupported.",
+    "Borrowed matching, partial moves and result obligations through indirection remain unfinished.",
+    "Conditional/cyclic provenance may conservatively report E0902.",
+    "Borrowed user aggregates, annotations and closures remain deferred.",
+    "Actual asset-packer and Rhift API validation require their missing collection/text/C surfaces.",
+    "C ABI/native dependencies, standard libraries, generics, concurrency, macOS and sanitizers remain unfinished."
+  ],
+  "performance_followup": [
+    "benchmarks/performance/2026-11-16/windows-returned-borrows.json",
+    "benchmarks/performance/2026-11-16/windows-returned-borrows-O2.json"
+  ],
+  "excluded_runs": [
+    "The first full matrix preceded the symbolic-place field-disjointness correction; only final 111-group logs are recorded.",
+    "The regression first reproduced E0202 on valid disjoint returned fields before the correction.",
+    "An inline WSL benchmark invocation failed from shell quoting before any measurements; script-based runs succeeded."
+  ]
+}
