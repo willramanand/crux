@@ -26,6 +26,9 @@ std::string number(Wide n) {
     return out;
 }
 std::string ty(const Type& t) {
+    if (t.reference()) {
+        return "ptr";
+    }
     if (t.form == Type::Optional) {
         return "{ i1, " + ty(*t.element) + " }";
     }
@@ -85,18 +88,25 @@ class Backend {
         line(v + " = " + text);
         return v;
     }
-    std::string place(int symbol, const std::vector<std::pair<Type, size_t>>& projection) {
-        auto address = slot(symbol);
-        for (const auto& [aggregate, index] : projection) {
-            std::string operation = "getelementptr ";
-            operation += ty(aggregate);
-            operation += ", ptr ";
-            operation += address;
-            operation += ", i32 0, i32 ";
-            operation += std::to_string(index);
-            address = instruction(operation);
+    std::string address(const Expr& e) {
+        switch (e.kind) {
+        case Expr::Name:
+            return e.link_name.empty() ? slot(e.symbol) : '@' + e.link_name;
+        case Expr::Dereference:
+            return expression(*e.args[0]);
+        case Expr::Member: {
+            auto base = address(*e.args[0]);
+            return instruction("getelementptr " + ty(e.args[0]->type) + ", ptr " + base +
+                               ", i32 0, i32 " + std::to_string(e.field_indices[0]));
         }
-        return address;
+        case Expr::Temporary: {
+            auto value = expression(*e.args[0]);
+            line("store " + ty(e.type) + " " + value + ", ptr " + slot(e.symbol));
+            return slot(e.symbol);
+        }
+        default:
+            throw std::logic_error("internal error: non-place address requested");
+        }
     }
     void guard(const std::string& failure, const std::string& category, Span span) {
         auto fail = label(), ok = label();
@@ -256,6 +266,12 @@ class Backend {
             return floating_bits(*e.floating_constant);
         }
         switch (e.kind) {
+        case Expr::Borrow:
+            return address(*e.args[0]);
+        case Expr::Dereference:
+            return instruction("load " + ty(e.type) + ", ptr " + address(e));
+        case Expr::Move:
+            return expression(*e.args[0]);
         case Expr::Null:
             return "zeroinitializer";
         case Expr::Present: {
@@ -271,7 +287,7 @@ class Backend {
             return e.text == "!=" ? present : instruction("xor i1 " + present + ", true");
         }
         case Expr::Name:
-            return instruction("load " + ty(e.type) + ", ptr " + place(e.symbol, e.projection));
+            return instruction("load " + ty(e.type) + ", ptr " + address(e));
         case Expr::Initializer: {
             std::string aggregate = "poison";
             for (size_t i = 0; i < e.args.size(); ++i) {
@@ -291,6 +307,9 @@ class Backend {
             return e.args.empty() ? "zeroinitializer" : aggregate;
         }
         case Expr::Member: {
+            if (e.is_place) {
+                return instruction("load " + ty(e.type) + ", ptr " + address(e));
+            }
             auto aggregate = expression(*e.args[0]);
             return instruction("extractvalue " + ty(e.args[0]->type) + " " + aggregate + ", " +
                                std::to_string(e.field_indices[0]));
@@ -374,9 +393,22 @@ class Backend {
             throw std::runtime_error("internal error: unchecked literal reached LLVM lowering");
         }
     }
+    void expression_allocas(const Expr& e) {
+        if (e.kind == Expr::Temporary) {
+            line(slot(e.symbol) + " = alloca " + ty(e.type));
+        }
+        for (const auto& arg : e.args) {
+            expression_allocas(*arg);
+        }
+    }
     void allocas(const Stmt& st) {
         if (st.kind == Stmt::Binding || st.kind == Stmt::IfLet) {
             line(slot(st.symbol) + " = alloca " + ty(st.type));
+        }
+        for (auto e : {st.expr.get(), st.condition.get(), st.place.get()}) {
+            if (e) {
+                expression_allocas(*e);
+            }
         }
         for (const auto& child : st.statements) {
             allocas(*child);
@@ -397,10 +429,22 @@ class Backend {
                 statement(*child);
             }
             break;
-        case Stmt::Binding:
-        case Stmt::Assign: {
+        case Stmt::Binding: {
             auto value = expression(*st.expr);
-            line("store " + ty(st.type) + " " + value + ", ptr " + place(st.symbol, st.projection));
+            line("store " + ty(st.type) + " " + value + ", ptr " + slot(st.symbol));
+            break;
+        }
+        case Stmt::Assign: {
+            auto target = address(*st.place);
+            std::string value;
+            if (st.op == "=") {
+                value = expression(*st.expr);
+            } else {
+                auto old = instruction("load " + ty(st.type) + ", ptr " + target);
+                auto rhs = expression(*st.expr->args[1]);
+                value = arithmetic(*st.expr, old, rhs);
+            }
+            line("store " + ty(st.type) + " " + value + ", ptr " + target);
             break;
         }
         case Stmt::Expression:
@@ -495,6 +539,12 @@ class Backend {
         for (size_t index : program.order) {
             const auto& unit = *program.units[index];
             source = unit.source;
+            for (const auto& c : unit.module.constants) {
+                auto value = c.expr->floating_constant ? floating_bits(*c.expr->floating_constant)
+                                                       : number(*c.expr->constant);
+                globals << '@' << c.link_name << " = internal constant " << ty(c.type) << ' '
+                        << value << '\n';
+            }
             source_global = "@.source." + std::to_string(index);
             globals << source_global << " = private unnamed_addr constant ["
                     << source->path.size() + 1 << " x i8] c\"" << llvm_bytes(source->path)

@@ -14,8 +14,19 @@ Type resolve_type(Program& program, Unit& unit, const Type& type, Span span) {
         }
         return Type::compose(Type::Optional, std::move(element));
     }
-    if (type.form != Type::Named) {
-        unit.source->fail("E0901", "ownership and reference types are not implemented", span);
+    if (type.reference()) {
+        auto element = resolve_type(program, unit, *type.element, span);
+        if (element.name == "void") {
+            unit.source->fail("E0102", "reference payload must be a value type", span);
+        }
+        if (element.contains_borrow()) {
+            unit.source->fail(
+                "E0902", "references to reference-containing storage are not yet supported", span);
+        }
+        return Type::compose(type.form, std::move(element));
+    }
+    if (type.form == Type::Owner) {
+        unit.source->fail("E0901", "owning allocations are not implemented", span);
     }
     if (type.bits() || type.name == "void") {
         return type;
@@ -34,6 +45,9 @@ Type resolve_type(Program& program, Unit& unit, const Type& type, Span span) {
     }
     auto found = program.structures->find(target->name + "." + member);
     if (found == program.structures->end()) {
+        if (member == "String" || member == "StringView") {
+            unit.source->fail("E0901", "standard string and view types are not implemented", span);
+        }
         unit.source->fail("E0100", "unknown type '" + type.name + "'", span);
     }
     if (target != &unit.module && !found->second->public_symbol) {
@@ -49,6 +63,7 @@ struct Binding {
     bool mut;
     std::optional<Wide> constant;
     std::optional<double> floating_constant = {};
+    std::string link_name;
 };
 class Checker {
     Source& s;
@@ -59,6 +74,51 @@ class Checker {
     std::vector<std::map<std::string, Binding>> scopes{1};
     int next_id = 0, loops = 0;
     Type result;
+    bool local_root(const std::string& name) const {
+        auto root = name.substr(0, name.find('.'));
+        for (auto scope = scopes.rbegin(); scope != scopes.rend(); ++scope) {
+            if (scope->contains(root)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    void expand_name(E& e) {
+        if (e->kind != Expr::Name || e->text.find('.') == std::string::npos ||
+            !local_root(e->text)) {
+            return;
+        }
+        auto text = e->text;
+        auto span = e->span;
+        size_t dot = text.find('.');
+        auto base = std::make_unique<Expr>();
+        base->kind = Expr::Name;
+        base->text = text.substr(0, dot);
+        base->span = span;
+        while (dot != std::string::npos) {
+            size_t start = dot + 1;
+            dot = text.find('.', start);
+            auto member = std::make_unique<Expr>();
+            member->kind = Expr::Member;
+            member->text = text.substr(start, dot - start);
+            member->span = span;
+            member->args.push_back(std::move(base));
+            base = std::move(member);
+        }
+        e = std::move(base);
+    }
+    void dereference(E& e) {
+        while (e->type.reference()) {
+            auto deref = std::make_unique<Expr>();
+            deref->kind = Expr::Dereference;
+            deref->span = e->span;
+            deref->type = *e->type.element;
+            deref->is_place = true;
+            deref->mutable_place = e->type.form == Type::MutableReference;
+            deref->args.push_back(std::move(e));
+            e = std::move(deref);
+        }
+    }
     std::pair<const Field*, size_t> field(const Type& type, const std::string& name, Span span) {
         auto found = program.structures->find(type.name);
         if (found == program.structures->end()) {
@@ -90,12 +150,12 @@ class Checker {
         if (import == unit.imports.end()) {
             s.fail("E0110", "unknown module alias '" + alias + "'", span);
         }
-        if (member.find('.') != std::string::npos) {
-            s.fail("E0110", "module access requires alias.symbol", span);
-        }
         return {&program.units[import->second]->module, member};
     }
     Function* find_function(const std::string& name, Span span) {
+        if (functions.contains(name)) {
+            return functions.at(name);
+        }
         if (name.find('.') == std::string::npos) {
             auto it = functions.find(name);
             return it == functions.end() ? nullptr : it->second;
@@ -112,8 +172,76 @@ class Checker {
         }
         return nullptr;
     }
-    Binding lookup(const std::string& name, Span span,
-                   std::vector<std::pair<Type, size_t>>* projection = nullptr) {
+    Function* find_method(Type type, const std::string& name, Span span) {
+        while (type.reference()) {
+            type = *type.element;
+        }
+        auto structure = program.structures->find(type.name);
+        if (structure == program.structures->end()) {
+            s.fail("E0102", "type '" + type.name + "' has no methods", span);
+        }
+        for (const auto& target : program.units) {
+            if (target->module.name != structure->second->module_name) {
+                continue;
+            }
+            auto qualified_name = structure->second->name + '.' + name;
+            for (auto& f : target->module.functions) {
+                if (f.name != qualified_name) {
+                    continue;
+                }
+                if (&target->module != &module && !f.public_symbol) {
+                    s.fail("E0111", "method '" + qualified_name + "' is private", span);
+                }
+                return &f;
+            }
+            for (const auto& f : structure->second->fields) {
+                if (f.name == name) {
+                    s.fail("E0102", "field '" + name + "' is not callable", span);
+                }
+            }
+        }
+        return nullptr;
+    }
+    void receiver(E& e, const Type& expected) {
+        if (!expected.reference()) {
+            dereference(e);
+            coerce(e, expected);
+            return;
+        }
+        if (e->type == expected) {
+            return;
+        }
+        if (e->type.reference()) {
+            if (expected.form == Type::MutableReference && e->type.form != Type::MutableReference) {
+                s.fail("E0102", "a shared receiver cannot provide exclusive access", e->span);
+            }
+            dereference(e);
+        }
+        if (e->type != *expected.element) {
+            s.fail("E0102", "receiver type does not match its method", e->span);
+        }
+        if (!e->is_place) {
+            auto temporary = std::make_unique<Expr>();
+            temporary->kind = Expr::Temporary;
+            temporary->span = e->span;
+            temporary->type = e->type;
+            temporary->symbol = next_id++;
+            temporary->is_place = temporary->mutable_place = true;
+            temporary->args.push_back(std::move(e));
+            e = std::move(temporary);
+        }
+        if (expected.form == Type::MutableReference && !e->mutable_place) {
+            s.fail("E0104", "exclusive receiver borrow requires a mutable place", e->span);
+        }
+        auto borrow = std::make_unique<Expr>();
+        borrow->kind = Expr::Borrow;
+        borrow->type = expected;
+        borrow->span = e->span;
+        borrow->text = expected.form == Type::MutableReference ? "&mut" : "&";
+        borrow->args.push_back(std::move(e));
+        e = std::move(borrow);
+    }
+    Binding lookup(const std::string& name, Span span) {
         if (name.find('.') != std::string::npos) {
             auto dot = name.find('.');
             auto root = name.substr(0, dot);
@@ -126,10 +254,10 @@ class Checker {
                 while (dot != std::string::npos) {
                     auto begin = dot + 1;
                     dot = name.find('.', begin);
-                    auto [f, index] = field(b.type, name.substr(begin, dot - begin), span);
-                    if (projection) {
-                        projection->emplace_back(b.type, index);
+                    while (b.type.reference()) {
+                        b.type = *b.type.element;
                     }
+                    auto f = field(b.type, name.substr(begin, dot - begin), span).first;
                     b.type = f->type;
                     b.constant.reset();
                     b.floating_constant.reset();
@@ -144,7 +272,9 @@ class Checker {
                                "constant '" + name + "' is private to module " + target->name,
                                span);
                     }
-                    return {c.type, c.symbol, false, c.expr->constant, c.expr->floating_constant};
+                    return {
+                        c.type,     c.symbol, false, c.expr->constant, c.expr->floating_constant,
+                        c.link_name};
                 }
             }
             s.fail("E0100", "unknown constant '" + name + "'", span);
@@ -165,7 +295,7 @@ class Checker {
             s.fail("E0101", "duplicate name in the same block: '" + name + "'", span);
         }
         int id = next_id++;
-        scopes.back()[name] = {type, id, mut, constant, floating_constant};
+        scopes.back()[name] = {type, id, mut, constant, floating_constant, {}};
         return id;
     }
     void coerce(E& e, const Type& target) {
@@ -184,10 +314,13 @@ class Checker {
             e = std::move(cast);
             return;
         }
-        s.fail("E0102",
-               "expected " + target.name + ", found " + e->type.name +
-                   "; use an explicit checked 'as' conversion",
-               e->span);
+        std::string advice;
+        if (target.numeric() && e->type.numeric()) {
+            advice = "; use an explicit checked 'as' conversion";
+        } else if (e->type.form == Type::Optional && target.form != Type::Optional) {
+            advice = "; access the optional payload with if let or the null-default operator";
+        }
+        s.fail("E0102", "expected " + target.name + ", found " + e->type.name + advice, e->span);
     }
     Wide integer(const Expr& e, const Type& t, bool negative = false) {
         std::string digits = e.text;
@@ -361,6 +494,24 @@ class Checker {
         return value;
     }
     std::optional<Type> hint(const E& e) {
+        if (e->kind == Expr::PlaceValue || e->kind == Expr::Temporary) {
+            return e->type;
+        }
+        if (e->kind == Expr::Move) {
+            return hint(e->args[0]);
+        }
+        if (e->kind == Expr::Borrow || e->kind == Expr::Dereference) {
+            auto inner = hint(e->args[0]);
+            if (!inner) {
+                return {};
+            }
+            if (e->kind == Expr::Borrow) {
+                return Type::compose(
+                    e->text == "&mut" ? Type::MutableReference : Type::SharedReference, *inner);
+            }
+            return inner->reference() ? std::optional<Type>{*inner->element}
+                                      : std::optional<Type>{};
+        }
         if (e->kind == Expr::Boolean) {
             return Type{"bool"};
         }
@@ -368,10 +519,25 @@ class Checker {
             return lookup(e->text, e->span).type;
         }
         if (e->kind == Expr::Call) {
+            auto dot = e->text.find_last_of('.');
+            if (dot != std::string::npos && local_root(e->text)) {
+                auto object = std::make_unique<Expr>();
+                object->kind = Expr::Name;
+                object->text = e->text.substr(0, dot);
+                object->span = e->span;
+                auto type = hint(object);
+                auto f = type ? find_method(*type, e->text.substr(dot + 1), e->span) : nullptr;
+                return f ? std::optional<Type>{f->result} : std::optional<Type>{};
+            }
             auto f = find_function(e->text, e->span);
             if (f) {
                 return f->result;
             }
+        }
+        if (e->kind == Expr::MethodCall) {
+            auto type = hint(e->args[0]);
+            auto f = type ? find_method(*type, e->text, e->span) : nullptr;
+            return f ? std::optional<Type>{f->result} : std::optional<Type>{};
         }
         if (e->kind == Expr::Cast) {
             return resolve_type(program, unit, e->cast_type, e->span);
@@ -382,6 +548,9 @@ class Checker {
         if (e->kind == Expr::Member) {
             auto base = hint(e->args[0]);
             if (base) {
+                while (base->reference()) {
+                    base = *base->element;
+                }
                 return field(*base, e->text, e->span).first->type;
             }
         }
@@ -470,6 +639,7 @@ class Checker {
         return v;
     }
     void expression(E& e, std::optional<Type> expected = {}) {
+        expand_name(e);
         // Presence is contextual: a fresh/copyable payload can initialize its optional type.
         // Existing optionals retain their identity rather than being silently unwrapped or widened.
         if (expected && expected->form == Type::Optional && e->kind != Expr::Null) {
@@ -486,6 +656,44 @@ class Checker {
             }
         }
         switch (e->kind) {
+        case Expr::PlaceValue:
+            break;
+        case Expr::Temporary:
+            throw std::logic_error("internal error: a receiver temporary was checked twice");
+        case Expr::Borrow:
+            expression(e->args[0]);
+            if (!e->args[0]->is_place) {
+                s.fail("E0106", "a borrow requires an addressable place", e->span);
+            }
+            if (e->text == "&mut" && !e->args[0]->mutable_place) {
+                s.fail("E0104", "an exclusive borrow requires a mutable place", e->span);
+            }
+            if (e->args[0]->type.contains_borrow()) {
+                s.fail("E0902", "references to reference-containing storage are not yet supported",
+                       e->span);
+            }
+            e->type =
+                Type::compose(e->text == "&mut" ? Type::MutableReference : Type::SharedReference,
+                              e->args[0]->type);
+            break;
+        case Expr::Dereference:
+            expression(e->args[0]);
+            if (!e->args[0]->type.reference()) {
+                s.fail("E0102", "dereferencing requires a safe reference", e->span);
+            }
+            e->type = *e->args[0]->type.element;
+            e->is_place = true;
+            e->mutable_place = e->args[0]->type.form == Type::MutableReference;
+            break;
+        case Expr::Move:
+            expression(e->args[0]);
+            if (!e->args[0]->type.copyable() && !e->args[0]->is_place) {
+                s.fail("E0106", "move requires an existing noncopyable place", e->span);
+            }
+            e->type = e->args[0]->type;
+            e->constant = e->args[0]->constant;
+            e->floating_constant = e->args[0]->floating_constant;
+            break;
         case Expr::Null:
             if (!expected || expected->form != Type::Optional) {
                 s.fail("E0102", "null requires an expected optional type", e->span);
@@ -513,11 +721,14 @@ class Checker {
             e->constant = e->text == "true";
             break;
         case Expr::Name: {
-            const auto& b = lookup(e->text, e->span, &e->projection);
+            const auto& b = lookup(e->text, e->span);
             e->type = b.type;
             e->symbol = b.id;
             e->constant = b.constant;
             e->floating_constant = b.floating_constant;
+            e->link_name = b.link_name;
+            e->is_place = true;
+            e->mutable_place = b.mut;
             break;
         }
         case Expr::Initializer: {
@@ -555,19 +766,45 @@ class Checker {
         }
         case Expr::Member: {
             expression(e->args[0]);
+            dereference(e->args[0]);
             auto [f, index] = field(e->args[0]->type, e->text, e->span);
             e->type = f->type;
             e->field_indices.push_back(index);
+            e->is_place = e->args[0]->is_place;
+            e->mutable_place = e->args[0]->mutable_place;
             break;
         }
-        case Expr::Call: {
+        case Expr::Call:
+        case Expr::MethodCall: {
+            if (e->kind == Expr::Call && local_root(e->text) &&
+                e->text.find('.') != std::string::npos) {
+                auto dot = e->text.find_last_of('.');
+                auto object = std::make_unique<Expr>();
+                object->kind = Expr::Name;
+                object->text = e->text.substr(0, dot);
+                object->span = e->span;
+                e->text = e->text.substr(dot + 1);
+                e->kind = Expr::MethodCall;
+                e->args.insert(e->args.begin(), std::move(object));
+            }
+            bool instance = e->kind == Expr::MethodCall;
             // A local with this name shadows the module function, but is not callable.
             for (auto i = scopes.rbegin(); i != scopes.rend(); ++i) {
-                if (i->contains(e->text)) {
+                if (!instance && i->contains(e->text)) {
                     s.fail("E0102", "binding '" + e->text + "' is not callable", e->span);
                 }
             }
-            auto function = find_function(e->text, e->span);
+            Function* function = nullptr;
+            if (instance) {
+                expression(e->args[0]);
+                function = find_method(e->args[0]->type, e->text, e->span);
+                if (function && !function->receiver) {
+                    s.fail("E0102", "a factory/static method requires a type-qualified call",
+                           e->span);
+                }
+            } else {
+                function = find_function(e->text, e->span);
+            }
             if (!function) {
                 s.fail("E0100", "unknown function '" + e->text + "'", e->span);
             }
@@ -577,9 +814,14 @@ class Checker {
                 s.fail("E0102", "wrong argument count for '" + e->text + "'", e->span);
             }
             for (size_t i = 0; i < e->args.size(); ++i) {
-                expression(e->args[i], f.parameters[i].type);
+                if (instance && i == 0) {
+                    receiver(e->args[i], f.parameters[i].type);
+                } else {
+                    expression(e->args[i], f.parameters[i].type);
+                }
             }
             e->type = f.result;
+            e->kind = Expr::Call;
             break;
         }
         case Expr::Cast: {
@@ -793,20 +1035,22 @@ class Checker {
             expression(st.expr);
             break;
         case Stmt::Assign: {
-            auto b = lookup(st.name, st.span, &st.projection);
-            if (!b.mut) {
-                s.fail("E0104", "cannot assign to immutable binding '" + st.name + "'", st.span);
+            expression(st.place);
+            if (!st.place->is_place) {
+                s.fail("E0106", "assignment requires an addressable place", st.place->span);
             }
-            st.symbol = b.id;
-            st.type = b.type;
+            if (!st.place->mutable_place) {
+                s.fail("E0104", "cannot assign through an immutable place", st.place->span);
+            }
+            st.type = st.place->type;
             if (st.op != "=") {
                 auto bin = std::make_unique<Expr>();
                 bin->kind = Expr::Binary;
                 bin->text = st.op.substr(0, st.op.size() - 1);
                 bin->span = st.span;
                 auto name = std::make_unique<Expr>();
-                name->kind = Expr::Name;
-                name->text = st.name;
+                name->kind = Expr::PlaceValue;
+                name->type = st.type;
                 name->span = st.span;
                 bin->args.push_back(std::move(name));
                 bin->args.push_back(std::move(st.expr));
@@ -890,6 +1134,7 @@ class Checker {
             }
             c.symbol =
                 bind(c.name, c.type, false, c.span, c.expr->constant, c.expr->floating_constant);
+            scopes.back()[c.name].link_name = c.link_name;
         }
         if (executable) {
             auto it = functions.find("main");
@@ -956,6 +1201,9 @@ void check(Program& program, bool executable) {
         for (auto& f : unit->module.functions) {
             f.link_name = "crn_" + unit->module.name + "." + f.name;
         }
+        for (auto& c : unit->module.constants) {
+            c.link_name = "crn_const_" + unit->module.name + '.' + c.name;
+        }
     }
     // Resolve all signatures before bodies, including forward-declared value types.
     for (auto& unit : program.units) {
@@ -968,6 +1216,11 @@ void check(Program& program, bool executable) {
                                            field.span);
                     }
                     field.type = resolve_type(program, *unit, field.type, field.span);
+                    if (field.type.contains_borrow()) {
+                        unit->source->fail("E0204",
+                                           "borrowed references cannot be stored in struct fields",
+                                           field.span);
+                    }
                     if (field.type.name == "void") {
                         unit->source->fail("E0102", "struct fields cannot have type void",
                                            field.span);
@@ -976,6 +1229,10 @@ void check(Program& program, bool executable) {
             }
             for (auto& constant : unit->module.constants) {
                 constant.type = resolve_type(program, *unit, constant.type, constant.span);
+                if (constant.type.contains_borrow()) {
+                    unit->source->fail("E0204", "borrowed references cannot be stored in globals",
+                                       constant.span);
+                }
             }
             for (auto& f : unit->module.functions) {
                 for (auto& parameter : f.parameters) {
@@ -986,6 +1243,40 @@ void check(Program& program, bool executable) {
                     }
                 }
                 f.result = resolve_type(program, *unit, f.result, f.span);
+                if (f.result.contains_borrow()) {
+                    unit->source->fail("E0204", "user functions cannot return borrowed references",
+                                       f.span);
+                }
+                auto dot = f.name.find('.');
+                if (dot != std::string::npos) {
+                    auto owner = f.name.substr(0, dot), method = f.name.substr(dot + 1);
+                    auto found = program.structures->find(unit->module.name + '.' + owner);
+                    if (method.find('.') != std::string::npos ||
+                        found == program.structures->end()) {
+                        unit->source->fail(
+                            "E0111", "methods must be defined on a type in its defining module",
+                            f.span);
+                    }
+                    f.method_type = found->second->type;
+                    for (const auto& field : found->second->fields) {
+                        if (field.name == method) {
+                            unit->source->fail("E0101", "field and method names cannot collide",
+                                               f.span);
+                        }
+                    }
+                    f.receiver = !f.parameters.empty() && f.parameters[0].name == "self";
+                    if (f.receiver) {
+                        auto type = f.parameters[0].type;
+                        if (type.reference()) {
+                            type = *type.element;
+                        }
+                        if (type != *f.method_type) {
+                            unit->source->fail(
+                                "E0102", "self must be the defining type or a reference to it",
+                                f.parameters[0].span);
+                        }
+                    }
+                }
             }
         } catch (const Stop&) {
             if (unit.get() != program.units[0].get()) {
@@ -1096,7 +1387,8 @@ std::string interface_text(const Module& module) {
             for (const auto& p : f.parameters) {
                 out << p.type.name << ',';
             }
-            out << "):" << f.result.name << '\n';
+            out << "):" << f.result.name << " receiver=" << f.receiver
+                << " references=non_escaping\n";
         }
     }
     return out.str();

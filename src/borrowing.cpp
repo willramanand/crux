@@ -1,0 +1,882 @@
+#include "cairn.hpp"
+
+namespace cairn {
+namespace {
+using Live = std::set<int>;
+
+// These small analysis sets move without allocating, including with MSVC's debug STL.
+template <class T> class Facts {
+    std::vector<T> values;
+
+  public:
+    Facts() = default;
+    Facts(std::initializer_list<T> items) {
+        insert(items.begin(), items.end());
+    }
+    void insert(const T& value) {
+        auto at = std::lower_bound(values.begin(), values.end(), value);
+        if (at == values.end() || *at != value) {
+            values.insert(at, value);
+        }
+    }
+    template <class Iterator> void insert(Iterator first, const Iterator& last) {
+        for (; first != last; ++first) {
+            insert(*first);
+        }
+    }
+    bool contains(const T& value) const {
+        return std::binary_search(values.begin(), values.end(), value);
+    }
+    auto begin() const {
+        return values.begin();
+    }
+    auto end() const {
+        return values.end();
+    }
+    auto rbegin() const {
+        return values.rbegin();
+    }
+    bool empty() const {
+        return values.empty();
+    }
+    size_t size() const {
+        return values.size();
+    }
+    void clear() {
+        values.clear();
+    }
+    bool operator==(const Facts&) const = default;
+    bool operator<(const Facts& other) const {
+        return values < other.values;
+    }
+};
+
+Live expression_liveness(Source& source, Expr& e, Live live, bool address = false) {
+    e.live_after.assign(live.begin(), live.end());
+    for (auto it = e.args.rbegin(); it != e.args.rend(); ++it) {
+        bool child_address = (address && e.kind == Expr::Member) || e.kind == Expr::Borrow;
+        live = expression_liveness(source, **it, std::move(live), child_address);
+    }
+    if (e.kind == Expr::Name && e.link_name.empty() && e.type.contains_borrow() && !address) {
+        live.insert(e.symbol);
+    }
+    if (live.size() > 4096) {
+        source.fail("E0002", "prototype reference liveness limit is 4096 bindings", e.span);
+    }
+    return live;
+}
+
+Live liveness(Source& source, Stmt& st, Live after, const Live& breaks = {},
+              const Live& continues = {}) {
+    st.live_after.assign(after.begin(), after.end());
+    auto add = [&](const E& e, bool address = false) {
+        if (e) {
+            after = expression_liveness(source, *e, std::move(after), address);
+        }
+    };
+    switch (st.kind) {
+    case Stmt::Block:
+        for (auto it = st.statements.rbegin(); it != st.statements.rend(); ++it) {
+            after = liveness(source, **it, std::move(after), breaks, continues);
+        }
+        break;
+    case Stmt::Binding:
+        after.erase(st.symbol);
+        add(st.expr);
+        break;
+    case Stmt::Assign:
+        if (st.place->kind == Expr::Name && st.op == "=") {
+            after.erase(st.place->symbol);
+        }
+        add(st.expr);
+        add(st.place, st.op == "=");
+        break;
+    case Stmt::Expression:
+        add(st.expr);
+        break;
+    case Stmt::Return:
+        after.clear();
+        add(st.expr);
+        break;
+    case Stmt::Break:
+        after = breaks;
+        break;
+    case Stmt::Continue:
+        after = continues;
+        break;
+    case Stmt::If:
+    case Stmt::IfLet: {
+        auto yes = liveness(source, *st.body, after, breaks, continues);
+        if (st.kind == Stmt::IfLet) {
+            yes.erase(st.symbol);
+        }
+        auto no = st.otherwise ? liveness(source, *st.otherwise, after, breaks, continues) : after;
+        after.insert(yes.begin(), yes.end());
+        after.insert(no.begin(), no.end());
+        add(st.condition);
+        break;
+    }
+    case Stmt::While:
+    case Stmt::For: {
+        Live exit = after, head = after;
+        for (size_t iteration = 0;; ++iteration) {
+            if (iteration >= 256 || head.size() > 4096) {
+                source.fail("E0002", "prototype reference liveness budget exceeded", st.span);
+            }
+            auto step = st.increment ? liveness(source, *st.increment, head, exit, head) : head;
+            auto body = liveness(source, *st.body, step, exit, step);
+            body.insert(exit.begin(), exit.end());
+            if (st.condition) {
+                body = expression_liveness(source, *st.condition, std::move(body));
+            }
+            if (body == head) {
+                break;
+            }
+            head = std::move(body);
+        }
+        after = st.init ? liveness(source, *st.init, head, breaks, continues) : head;
+        break;
+    }
+    }
+    if (after.size() > 4096) {
+        source.fail("E0002", "prototype reference liveness limit is 4096 bindings", st.span);
+    }
+    st.live_before.assign(after.begin(), after.end());
+    return after;
+}
+
+struct Path {
+    std::string root;
+    std::vector<size_t> fields;
+    bool operator==(const Path&) const = default;
+    bool operator<(const Path& other) const {
+        return root != other.root ? root < other.root : fields < other.fields;
+    }
+};
+
+bool overlaps(const Path& a, const Path& b) {
+    if (a.root != b.root) {
+        return false;
+    }
+    return std::equal(a.fields.begin(),
+                      a.fields.begin() +
+                          static_cast<std::ptrdiff_t>(std::min(a.fields.size(), b.fields.size())),
+                      b.fields.begin());
+}
+
+struct Reference {
+    int loan;
+    Facts<int> permits;
+    bool operator==(const Reference&) const = default;
+    bool operator<(const Reference& other) const {
+        return loan != other.loan ? loan < other.loan : permits < other.permits;
+    }
+};
+
+struct Value {
+    Facts<Reference> references;
+    Facts<int> absences;
+    Facts<int> moves;
+    bool terminal = true;
+    bool operator==(const Value&) const = default;
+    bool present() const {
+        return terminal || (!absences.empty() && *absences.rbegin() > 0);
+    }
+};
+
+Value unknown(const Type& type) {
+    Value value;
+    const Type* current = &type;
+    int depth = 0;
+    while (current->form == Type::Optional) {
+        value.absences.insert(depth++);
+        current = current->element.get();
+    }
+    return value;
+}
+
+Value unite(Value a, const Value& b) {
+    a.references.insert(b.references.begin(), b.references.end());
+    a.absences.insert(b.absences.begin(), b.absences.end());
+    a.moves.insert(b.moves.begin(), b.moves.end());
+    a.terminal = a.terminal || b.terminal;
+    return a;
+}
+
+struct Local {
+    enum Status { Ready, Moved, MaybeMoved } status = Ready;
+    Type type;
+    Value value;
+    int scope = 0;
+    bool operator==(const Local&) const = default;
+};
+struct Held {
+    Reference reference;
+    bool certain;
+    bool operator==(const Held&) const = default;
+};
+struct State {
+    using Locals = std::map<int, Local>;
+    std::unique_ptr<Locals> storage = std::make_unique<Locals>();
+    std::vector<Held> held;
+    State() = default;
+    State(const State& other)
+        : storage(std::make_unique<Locals>(*other.storage)), held(other.held) {}
+    State(State&&) noexcept = default;
+    State& operator=(const State& other) {
+        State replacement(other);
+        *this = std::move(replacement);
+        return *this;
+    }
+    State& operator=(State&&) noexcept = default;
+    Locals& locals() {
+        return *storage;
+    }
+    const Locals& locals() const {
+        return *storage;
+    }
+    bool operator==(const State& other) const {
+        return *storage == *other.storage && held == other.held;
+    }
+};
+
+State unite(State a, const State& b) {
+    for (const auto& [id, local] : b.locals()) {
+        auto found = a.locals().find(id);
+        if (found == a.locals().end()) {
+            a.locals().emplace(id, local);
+            continue;
+        }
+        if (found->second.status != local.status) {
+            found->second.status = Local::MaybeMoved;
+        }
+        found->second.value = unite(found->second.value, local.value);
+    }
+    for (const auto& held : b.held) {
+        if (std::find(a.held.begin(), a.held.end(), held) == a.held.end()) {
+            a.held.push_back(held);
+        }
+    }
+    return a;
+}
+
+struct Flow {
+    std::optional<State> normal;
+    std::vector<State> breaks, continues;
+};
+
+void append(std::vector<State>& to, std::vector<State> from) {
+    for (auto& state : from) {
+        to.push_back(std::move(state));
+    }
+}
+
+struct Loan {
+    Path path;
+    bool mut;
+    Span span;
+};
+struct Access {
+    Path path;
+    Facts<int> permits;
+    bool mut = true, certain = true;
+    int ignore_local = -1;
+    std::optional<size_t> held_limit = {};
+};
+
+class BorrowChecker {
+    Source& source;
+    Function& function;
+    std::vector<Loan> loans;
+    std::map<const Expr*, std::map<Path, int>> identities;
+    std::map<std::string, int> root_scopes;
+    int scope = 0;
+    size_t steps = 0;
+
+    static std::string local_root(int id) {
+        return "local:" + std::to_string(id);
+    }
+    void budget(Span span) {
+        if (++steps > 1000000) {
+            source.fail("E0002", "prototype borrowing analysis budget exceeded", span);
+        }
+    }
+    void require_ready(const Local& local, Span span) {
+        if (local.status != Local::Ready) {
+            source.fail(local.status == Local::Moved ? "E0201" : "E0203",
+                        "reference value was moved on an incoming control-flow path", span);
+        }
+        if (local.type.contains_borrow() && local.value.terminal &&
+            local.value.references.empty()) {
+            source.fail("E0902", "reference liveness could not be established", span);
+        }
+    }
+    void retain(State& state, const Value& value) {
+        bool certain = value.terminal && value.absences.empty() && value.references.size() == 1;
+        for (const auto& reference : value.references) {
+            state.held.push_back({reference, certain});
+        }
+    }
+    std::map<int, bool> active(const State& state, int ignore_local = -1,
+                               std::optional<size_t> held_limit = {}) const {
+        std::map<int, bool> result;
+        auto add = [&](const Reference& reference, bool certain) {
+            for (int id : reference.permits) {
+                result[id] = result[id] || certain;
+            }
+        };
+        for (const auto& [id, local] : state.locals()) {
+            if (id == ignore_local || local.status == Local::Moved) {
+                continue;
+            }
+            bool certain = local.status == Local::Ready && local.value.terminal &&
+                           local.value.absences.empty() && local.value.references.size() == 1;
+            for (const auto& reference : local.value.references) {
+                add(reference, certain);
+            }
+        }
+        for (size_t i = 0; i < std::min(state.held.size(), held_limit.value_or(state.held.size()));
+             ++i) {
+            const auto& held = state.held[i];
+            add(held.reference, held.certain);
+        }
+        return result;
+    }
+    void access(const Access& place, bool write, const State& state, Span span) {
+        for (const auto& [id, certain] : active(state, place.ignore_local, place.held_limit)) {
+            const auto& loan = loans.at(static_cast<size_t>(id));
+            if (place.permits.contains(id) || !overlaps(place.path, loan.path) ||
+                (!write && !loan.mut)) {
+                continue;
+            }
+            source.fail(certain && place.certain ? "E0202" : "E0902",
+                        "access conflicts with a live " +
+                            std::string(loan.mut ? "exclusive" : "shared") +
+                            " loan; merged/conditional loans may require a simpler scope",
+                        span);
+        }
+    }
+    Reference borrow(const Expr& point, const Access& place, bool mut, State& state) {
+        if (mut && !place.mut) {
+            source.fail("E0202", "exclusive access cannot be obtained from a shared loan",
+                        point.span);
+        }
+        auto& by_path = identities[&point];
+        auto found = by_path.find(place.path);
+        int id = found == by_path.end() ? static_cast<int>(loans.size()) : found->second;
+        if (place.permits.contains(id)) {
+            source.fail("E0902", "loop-carried reborrow identity requires a more precise analysis",
+                        point.span);
+        }
+        access(place, mut, state, point.span);
+        if (found == by_path.end()) {
+            if (loans.size() >= 16384) {
+                source.fail("E0002", "prototype loan limit is 16384 per function", point.span);
+            }
+            by_path[place.path] = id;
+            loans.push_back({place.path, mut, point.span});
+        }
+        Reference result{id, place.permits};
+        result.permits.insert(id);
+        return result;
+    }
+    void prune(State& state, const std::vector<int>& live) {
+        for (auto& [id, local] : state.locals()) {
+            if (local.type.contains_borrow() && !std::binary_search(live.begin(), live.end(), id)) {
+                local.value.references.clear();
+            }
+        }
+    }
+    void close(State& state, int level) {
+        for (auto it = state.locals().begin(); it != state.locals().end();) {
+            if (it->second.scope >= level) {
+                it = state.locals().erase(it);
+            } else {
+                ++it;
+            }
+        }
+        state.held.clear();
+        for (const auto& [id, certain] : active(state)) {
+            (void)certain;
+            auto root = root_scopes.find(loans.at(static_cast<size_t>(id)).path.root);
+            if (root != root_scopes.end() && root->second >= level) {
+                source.fail("E0204", "a reference would outlive its source storage",
+                            loans[static_cast<size_t>(id)].span);
+            }
+        }
+    }
+    void close(Flow& flow, int level) {
+        if (flow.normal) {
+            close(*flow.normal, level);
+        }
+        for (auto& state : flow.breaks) {
+            close(state, level);
+        }
+        for (auto& state : flow.continues) {
+            close(state, level);
+        }
+    }
+    void store(State& state, int id, Type type, Value value, int level, Span span) {
+        for (const auto& reference : value.references) {
+            auto root = root_scopes.find(loans.at(static_cast<size_t>(reference.loan)).path.root);
+            if (root != root_scopes.end() && root->second > level) {
+                source.fail("E0204", "a reference cannot escape the lifetime of its source storage",
+                            span);
+            }
+        }
+        value.moves.clear();
+        // Mutable callees can change scalar optional storage. Do not retain stale tag facts.
+        if (!type.contains_borrow()) {
+            value = unknown(type);
+        }
+        state.locals()[id] = {Local::Ready, std::move(type), std::move(value), level};
+        root_scopes[local_root(id)] = level;
+    }
+    std::vector<Access> places(const Expr& e, State& state, bool overwrite = false) {
+        budget(e.span);
+        switch (e.kind) {
+        case Expr::Name:
+            if (!e.link_name.empty()) {
+                return {{{"global:" + e.link_name, {}}, {}, false, true}};
+            }
+            if (state.locals().contains(e.symbol)) {
+                auto& local = state.locals().at(e.symbol);
+                if (!overwrite && local.status != Local::Ready) {
+                    source.fail(local.status == Local::Moved ? "E0201" : "E0203", "place was moved",
+                                e.span);
+                }
+            }
+            return {{{local_root(e.symbol), {}}, {}, e.mutable_place, true}};
+        case Expr::Member: {
+            auto result = places(*e.args[0], state);
+            for (auto& path : result) {
+                path.path.fields.push_back(e.field_indices[0]);
+            }
+            return result;
+        }
+        case Expr::Dereference: {
+            auto value = expression(*e.args[0], state, true);
+            std::vector<Access> result;
+            for (const auto& reference : value.references) {
+                const auto& loan = loans.at(static_cast<size_t>(reference.loan));
+                result.push_back({loan.path, reference.permits,
+                                  e.args[0]->type.form == Type::MutableReference && loan.mut,
+                                  value.references.size() == 1});
+            }
+            if (result.empty()) {
+                source.fail("E0902", "dereference provenance could not be established", e.span);
+            }
+            return result;
+        }
+        case Expr::Temporary: {
+            auto value = expression(*e.args[0], state);
+            store(state, e.symbol, e.type, std::move(value), scope, e.span);
+            return {{{local_root(e.symbol), {}}, {}, true, true}};
+        }
+        default:
+            source.fail("E0902", "place provenance could not be established", e.span);
+        }
+    }
+    Value expression(const Expr& e, State& state, bool inspect = false) {
+        budget(e.span);
+        size_t held = state.held.size();
+        auto value = evaluate(e, state, inspect);
+        if (state.held.size() < held) {
+            throw std::logic_error("internal error: borrowing temporary stack imbalance");
+        }
+        state.held.resize(held);
+        if (e.type.contains_borrow()) {
+            retain(state, value);
+        }
+        prune(state, e.live_after);
+        return value;
+    }
+    Value evaluate(const Expr& e, State& state, bool inspect) {
+        switch (e.kind) {
+        case Expr::Name: {
+            for (const auto& place : places(e, state)) {
+                access(place, false, state, e.span);
+            }
+            if (!e.link_name.empty()) {
+                return unknown(e.type);
+            }
+            auto found = state.locals().find(e.symbol);
+            if (found == state.locals().end()) {
+                throw std::logic_error("internal error: missing local in borrow checking");
+            }
+            require_ready(found->second, e.span);
+            if (!inspect && !e.type.copyable()) {
+                source.fail("E0205", "an existing noncopyable reference requires explicit move",
+                            e.span);
+            }
+            return found->second.value;
+        }
+        case Expr::Borrow: {
+            Value value;
+            for (const auto& place : places(*e.args[0], state)) {
+                value.references.insert(
+                    borrow(e, place, e.type.form == Type::MutableReference, state));
+            }
+            return value;
+        }
+        case Expr::Move: {
+            auto value = expression(*e.args[0], state, true);
+            if (!e.type.copyable()) {
+                if (e.args[0]->kind != Expr::Name || !e.args[0]->link_name.empty()) {
+                    source.fail("E0902", "partial moves of noncopyable places are not implemented",
+                                e.span);
+                }
+                int id = e.args[0]->symbol;
+                state.locals().at(id).status = Local::Moved;
+                state.locals().at(id).value.references.clear();
+                value.moves.insert(id);
+            }
+            return value;
+        }
+        case Expr::Dereference:
+        case Expr::Member:
+            if (e.is_place) {
+                for (const auto& place : places(e, state)) {
+                    access(place, false, state, e.span);
+                }
+            } else {
+                expression(*e.args[0], state);
+            }
+            return unknown(e.type);
+        case Expr::Null: {
+            Value value;
+            value.terminal = false;
+            value.absences.insert(0);
+            return value;
+        }
+        case Expr::Present: {
+            auto value = expression(*e.args[0], state);
+            Facts<int> shifted;
+            for (int depth : value.absences) {
+                shifted.insert(depth + 1);
+            }
+            value.absences = std::move(shifted);
+            return value;
+        }
+        case Expr::OptionalTest:
+            expression(*e.args[0], state, true);
+            return unknown(e.type);
+        case Expr::Call: {
+            for (const auto& arg : e.args) {
+                size_t argument_start = state.held.size();
+                int source_local = -1;
+                Value argument;
+                if (arg->kind == Expr::Name && arg->type.form == Type::MutableReference) {
+                    auto value = expression(*arg, state, true);
+                    Value reborrow;
+                    for (const auto& reference : value.references) {
+                        const auto& loan = loans.at(static_cast<size_t>(reference.loan));
+                        Access place{loan.path, reference.permits, loan.mut,
+                                     value.references.size() == 1};
+                        place.ignore_local = arg->symbol;
+                        place.held_limit = argument_start;
+                        reborrow.references.insert(borrow(*arg, place, true, state));
+                    }
+                    retain(state, reborrow);
+                    argument = std::move(reborrow);
+                    source_local = arg->symbol;
+                } else {
+                    argument = expression(*arg, state);
+                }
+                // Callees may exercise the entire declared capability. A moved parent
+                // reference cannot bypass a still-live reborrow in the caller.
+                for (const auto& reference : argument.references) {
+                    const auto& loan = loans.at(static_cast<size_t>(reference.loan));
+                    Access place{loan.path, reference.permits, loan.mut,
+                                 argument.references.size() == 1 && argument.absences.empty()};
+                    // Alternatives of this one argument are mutually exclusive, not
+                    // simultaneous loans. Earlier arguments and all other holders remain active.
+                    place.ignore_local = source_local;
+                    place.held_limit = argument_start;
+                    access(place, loan.mut, state, arg->span);
+                }
+            }
+            return unknown(e.type);
+        }
+        case Expr::Binary:
+            if (e.text == "??" || e.text == "&&" || e.text == "||") {
+                size_t held = state.held.size();
+                auto left = expression(*e.args[0], state);
+                if (e.text == "??" && !left.absences.contains(0)) {
+                    Value payload = left;
+                    payload.absences.clear();
+                    for (int depth : left.absences) {
+                        payload.absences.insert(depth - 1);
+                    }
+                    return payload;
+                }
+                if (e.text != "??" && e.args[0]->constant &&
+                    ((e.text == "&&" && !*e.args[0]->constant) ||
+                     (e.text == "||" && *e.args[0]->constant))) {
+                    return unknown(e.type);
+                }
+                State right_state = state;
+                right_state.held.resize(held);
+                auto right = expression(*e.args[1], right_state);
+                if (e.text == "??") {
+                    Value payload = left;
+                    payload.absences.clear();
+                    for (int depth : left.absences) {
+                        if (depth > 0) {
+                            payload.absences.insert(depth - 1);
+                        }
+                    }
+                    if (!left.present()) {
+                        state = std::move(right_state);
+                        return right;
+                    }
+                    if (!left.absences.contains(0)) {
+                        return payload;
+                    }
+                    state = unite(std::move(state), right_state);
+                    return unite(std::move(payload), right);
+                }
+                state = unite(std::move(state), right_state);
+                return unknown(e.type);
+            }
+            [[fallthrough]];
+        default: {
+            Value result = unknown(e.type);
+            for (const auto& arg : e.args) {
+                auto value = expression(*arg, state);
+                result.moves.insert(value.moves.begin(), value.moves.end());
+            }
+            return result;
+        }
+        }
+    }
+    Flow block(const Stmt& st, State state, bool new_scope = true) {
+        if (new_scope) {
+            ++scope;
+        }
+        Flow flow{std::move(state), {}, {}};
+        for (const auto& child : st.statements) {
+            if (!flow.normal) {
+                break;
+            }
+            auto next = statement(*child, std::move(*flow.normal));
+            flow.normal = std::move(next.normal);
+            append(flow.breaks, std::move(next.breaks));
+            append(flow.continues, std::move(next.continues));
+        }
+        if (new_scope) {
+            close(flow, scope);
+            --scope;
+        }
+        return flow;
+    }
+    Flow statement(const Stmt& st, State state) {
+        budget(st.span);
+        prune(state, st.live_before);
+        Flow result;
+        switch (st.kind) {
+        case Stmt::Block:
+            return block(st, std::move(state));
+        case Stmt::Binding: {
+            auto value = expression(*st.expr, state);
+            store(state, st.symbol, st.type, std::move(value), scope, st.span);
+            break;
+        }
+        case Stmt::Assign: {
+            auto targets = places(*st.place, state, st.op == "=");
+            if (st.op != "=") {
+                for (const auto& place : targets) {
+                    access(place, false, state, st.span);
+                }
+            }
+            auto value = expression(st.op == "=" ? *st.expr : *st.expr->args[1], state);
+            for (const auto& place : targets) {
+                access(place, true, state, st.span);
+            }
+            if (st.place->kind == Expr::Name) {
+                int id = st.place->symbol;
+                if (value.moves.contains(id)) {
+                    source.fail("E0205",
+                                "self-move and overlapping move/reassignment are forbidden",
+                                st.span);
+                }
+                int level = state.locals().at(id).scope;
+                store(state, id, st.type, std::move(value), level, st.span);
+            }
+            break;
+        }
+        case Stmt::Expression:
+            expression(*st.expr, state);
+            break;
+        case Stmt::Return:
+            if (st.expr) {
+                expression(*st.expr, state);
+            }
+            return result;
+        case Stmt::Break:
+            state.held.clear();
+            result.breaks.push_back(std::move(state));
+            return result;
+        case Stmt::Continue:
+            state.held.clear();
+            result.continues.push_back(std::move(state));
+            return result;
+        case Stmt::If:
+        case Stmt::IfLet: {
+            auto value = expression(*st.condition, state);
+            state.held.clear();
+            Flow yes, no;
+            if (st.kind == Stmt::IfLet) {
+                if (value.present()) {
+                    auto present = value;
+                    present.absences.clear();
+                    for (int depth : value.absences) {
+                        if (depth > 0) {
+                            present.absences.insert(depth - 1);
+                        }
+                    }
+                    auto branch = state;
+                    ++scope;
+                    store(branch, st.symbol, st.type, std::move(present), scope, st.span);
+                    yes = block(*st.body, std::move(branch), false);
+                    close(yes, scope);
+                    --scope;
+                }
+                if (value.absences.contains(0)) {
+                    no = st.otherwise ? statement(*st.otherwise, state) : Flow{state, {}, {}};
+                }
+            } else {
+                yes = statement(*st.body, state);
+                no = st.otherwise ? statement(*st.otherwise, state) : Flow{state, {}, {}};
+            }
+            if (yes.normal && no.normal) {
+                result.normal = unite(std::move(*yes.normal), *no.normal);
+            } else {
+                result.normal = yes.normal ? std::move(yes.normal) : std::move(no.normal);
+            }
+            append(result.breaks, std::move(yes.breaks));
+            append(result.breaks, std::move(no.breaks));
+            append(result.continues, std::move(yes.continues));
+            append(result.continues, std::move(no.continues));
+            if (result.normal) {
+                prune(*result.normal, st.live_after);
+            }
+            return result;
+        }
+        case Stmt::While:
+        case Stmt::For: {
+            ++scope;
+            if (st.init) {
+                auto init = statement(*st.init, std::move(state));
+                if (!init.normal) {
+                    --scope;
+                    return init;
+                }
+                state = std::move(*init.normal);
+            }
+            State entry = state, head = state;
+            for (size_t iteration = 0;; ++iteration) {
+                if (iteration >= 256) {
+                    source.fail("E0902",
+                                "loop borrowing analysis did not converge within 256 iterations",
+                                st.span);
+                }
+                auto condition = head;
+                if (st.condition) {
+                    expression(*st.condition, condition);
+                }
+                condition.held.clear();
+                auto body = statement(*st.body, condition);
+                std::vector<State> back = std::move(body.continues);
+                if (body.normal) {
+                    back.push_back(std::move(*body.normal));
+                }
+                State next = entry;
+                for (auto& edge : back) {
+                    if (st.increment) {
+                        auto step = statement(*st.increment, std::move(edge));
+                        if (!step.normal) {
+                            throw std::logic_error(
+                                "internal error: for increment cannot terminate");
+                        }
+                        edge = std::move(*step.normal);
+                    }
+                    edge.held.clear();
+                    next = unite(std::move(next), edge);
+                }
+                if (next == head) {
+                    if (st.condition && (!st.condition->constant || !*st.condition->constant)) {
+                        result.normal = std::move(condition);
+                    }
+                    for (auto& exit : body.breaks) {
+                        result.normal = result.normal ? unite(std::move(*result.normal), exit)
+                                                      : std::move(exit);
+                    }
+                    break;
+                }
+                head = std::move(next);
+            }
+            close(result, scope);
+            --scope;
+            if (result.normal) {
+                prune(*result.normal, st.live_after);
+            }
+            return result;
+        }
+        }
+        state.held.clear();
+        prune(state, st.live_after);
+        result.normal = std::move(state);
+        return result;
+    }
+
+  public:
+    BorrowChecker(Source& source, Function& function) : source(source), function(function) {}
+    void run() {
+        liveness(source, *function.body, {});
+        State state;
+        for (const auto& parameter : function.parameters) {
+            auto value = unknown(parameter.type);
+            if (parameter.type.contains_borrow()) {
+                if (loans.size() >= 16384) {
+                    source.fail("E0002", "prototype loan limit is 16384 per function",
+                                parameter.span);
+                }
+                const Type* leaf = &parameter.type;
+                while (leaf->form == Type::Optional) {
+                    leaf = leaf->element.get();
+                }
+                Path path{"parameter:" + std::to_string(parameter.symbol), {}};
+                int id = static_cast<int>(loans.size());
+                loans.push_back(
+                    {std::move(path), leaf->form == Type::MutableReference, parameter.span});
+                value.references.insert({id, {id}});
+            }
+            store(state, parameter.symbol, parameter.type, std::move(value), scope, parameter.span);
+        }
+        auto result = block(*function.body, std::move(state), false);
+        if (!result.breaks.empty() || !result.continues.empty()) {
+            throw std::logic_error("internal error: unbound loop control in borrowing");
+        }
+    }
+};
+} // namespace
+
+void check_borrows(Program& program) {
+    for (size_t index : program.order) {
+        auto& unit = *program.units[index];
+        try {
+            for (auto& function : unit.module.functions) {
+                BorrowChecker(*unit.source, function).run();
+            }
+        } catch (const Stop&) {
+            if (index != 0) {
+                auto& entry = *program.units[0]->source;
+                entry.diagnostics.insert(entry.diagnostics.end(), unit.source->diagnostics.begin(),
+                                         unit.source->diagnostics.end());
+            }
+            throw;
+        }
+    }
+}
+} // namespace cairn

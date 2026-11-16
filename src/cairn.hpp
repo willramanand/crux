@@ -63,6 +63,16 @@ struct Type {
     Type() = default;
     explicit Type(std::string name) : name(std::move(name)) {}
     static Type compose(Form form, Type element);
+    bool reference() const {
+        return form == SharedReference || form == MutableReference;
+    }
+    bool contains_borrow() const {
+        return reference() || (element && element->contains_borrow());
+    }
+    bool copyable() const {
+        return form != MutableReference && form != Owner &&
+               (form != Optional || element->copyable());
+    }
     int bits() const;
     bool floating() const {
         return name == "f32" || name == "f64";
@@ -102,7 +112,13 @@ struct Expr {
         Member,
         Null,
         Present,
-        OptionalTest
+        OptionalTest,
+        Borrow,
+        Dereference,
+        Move,
+        MethodCall,
+        Temporary,
+        PlaceValue
     } kind;
     Span span;
     std::string text;
@@ -114,9 +130,10 @@ struct Expr {
     int tree_depth = 1;
     bool parenthesized = false;
     std::string link_name;
+    bool is_place = false, mutable_place = false;
+    std::vector<int> live_after;
     std::vector<std::string> field_names;
     std::vector<size_t> field_indices;
-    std::vector<std::pair<Type, size_t>> projection;
 };
 using E = std::unique_ptr<Expr>;
 struct Stmt {
@@ -139,8 +156,8 @@ struct Stmt {
     std::optional<Type> annotation;
     Type type;
     int symbol = -1;
-    E expr, condition;
-    std::vector<std::pair<Type, size_t>> projection;
+    E expr, condition, place;
+    std::vector<int> live_before, live_after;
     std::vector<std::unique_ptr<Stmt>> statements;
     std::unique_ptr<Stmt> body, otherwise, init, increment;
 };
@@ -158,12 +175,14 @@ struct Function {
     std::string inline_hint;
     Span span;
     bool public_symbol = false;
+    bool receiver = false;
+    std::optional<Type> method_type;
     Type result;
     std::vector<Parameter> parameters;
     S body;
 };
 struct Constant {
-    std::string name;
+    std::string name, link_name;
     Type type;
     E expr;
     Span span;
@@ -208,6 +227,7 @@ struct Program {
 Module parse(Source& source, const std::vector<Token>& tokens);
 Program load_program(Source& entry, Module module, const std::filesystem::path& root);
 void check(Program& program, bool executable);
+void check_borrows(Program& program);
 std::string program_inputs(const Program& program);
 std::string llvm_ir(const Program& program);
 std::string interface_text(const Module& module);

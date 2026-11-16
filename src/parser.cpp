@@ -298,7 +298,14 @@ class Parser {
         Guard guard(*this);
         E left;
         auto t = take();
-        if (t.text == "-" || t.text == "+" || t.text == "!" || t.text == "~") {
+        if (t.text == "&" || t.text == "*" || t.text == "move") {
+            left = std::make_unique<Expr>();
+            left->kind = t.text == "&"   ? Expr::Borrow
+                         : t.text == "*" ? Expr::Dereference
+                                         : Expr::Move;
+            left->text = t.text == "&" && eat("mut") ? "&mut" : t.text;
+            left->args.push_back(expr(12, named_initializer));
+        } else if (t.text == "-" || t.text == "+" || t.text == "!" || t.text == "~") {
             left = std::make_unique<Expr>();
             left->kind = Expr::Unary;
             left->text = t.text;
@@ -321,8 +328,8 @@ class Parser {
                 left->kind = Expr::Boolean;
             } else if (t.text == "null") {
                 left->kind = Expr::Null;
-            } else if (t.text == "move" || t.text == "try" || t.text == "new" ||
-                       t.text == "await" || t.text == "spawn" || t.text == "&" || t.text == "*") {
+            } else if (t.text == "try" || t.text == "new" || t.text == "await" ||
+                       t.text == "spawn") {
                 s.fail("E0901", "expression feature '" + t.text + "' is not implemented", t.span);
             } else if (t.kind == Token::Word) {
                 // Apply the identifier rules even though the token has been consumed.
@@ -342,11 +349,11 @@ class Parser {
                 continue;
             }
             if (at("(") && lowest <= 13) {
-                if (left->kind != Expr::Name) {
+                if (left->kind != Expr::Name && left->kind != Expr::Member) {
                     s.fail("E0901", "indirect function calls are not implemented", left->span);
                 }
                 take();
-                left->kind = Expr::Call;
+                left->kind = left->kind == Expr::Member ? Expr::MethodCall : Expr::Call;
                 if (!at(")")) {
                     do {
                         left->args.push_back(expr());
@@ -450,10 +457,11 @@ class Parser {
             if (assignment.contains(peek().text)) {
                 st->kind = Stmt::Assign;
                 st->op = take().text;
-                if (st->expr->kind != Expr::Name) {
-                    s.fail("E0106", "assignment requires a local binding", st->expr->span);
+                if (st->expr->kind != Expr::Name && st->expr->kind != Expr::Member &&
+                    st->expr->kind != Expr::Dereference) {
+                    s.fail("E0106", "assignment requires an addressable place", st->expr->span);
                 }
-                st->name = st->expr->text;
+                st->place = std::move(st->expr);
                 st->expr = expr();
             }
         }
@@ -569,6 +577,7 @@ class Parser {
                     auto value = expr();
                     auto end = need(";");
                     m.constants.push_back({name.text,
+                                           {},
                                            ty,
                                            std::move(value),
                                            {f.span.start, end.span.end},
@@ -615,10 +624,9 @@ class Parser {
                     s.fail("E0003", "expected function or constant declaration", peek().span);
                 }
                 need("fn");
-                f.name = identifier().text;
-                if (at(".") || at("<")) {
-                    s.fail("E0901", "methods and generic functions are not implemented",
-                           peek().span);
+                f.name = path();
+                if (at("<")) {
+                    s.fail("E0901", "generic functions are not implemented", peek().span);
                 }
                 need("(");
                 if (!at(")")) {

@@ -109,8 +109,9 @@ void Source::report(bool json, const std::map<std::string, std::string>& checks,
         }
         return;
     }
-    bool unsupported = std::any_of(diagnostics.begin(), diagnostics.end(),
-                                   [](const auto& d) { return d.code == "E0901"; });
+    bool unsupported = std::any_of(diagnostics.begin(), diagnostics.end(), [](const auto& d) {
+        return d.code == "E0901" || d.code == "E0902";
+    });
     std::cout << "{\"schema_version\":\"1.0\",\"language_version\":\"" CAIRN_LANGUAGE_VERSION
                  "\",\"compiler_version\":\"" CAIRN_COMPILER_VERSION "\",\"command\":"
               << json_string(command) << ",\"status\":"

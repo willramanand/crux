@@ -50,24 +50,31 @@ void capabilities() {
            "\"contextual_initializers\",\"field_privacy\",\"copyable_aggregates\",\"optional_"
            "values\","
            "\"optional_default\",\"optional_if_let\",\"optional_null_comparison\",\"type_"
-           "grouping\"],"
+           "grouping\",\"shared_references\",\"exclusive_references\",\"reference_loans\","
+           "\"reference_moves\",\"native_methods\",\"receiver_borrows\",\"non_escaping_reference_"
+           "parameters\"],"
            "\"supported_seed_cases\":[\"scalar_arithmetic\",\"constant_overflow\",\"runtime_"
            "overflow\",\"contextual_struct_literal\",\"missing_field\",\"null_requires_optional\","
-           "\"optional_default\"],"
+           "\"optional_default\",\"exclusive_borrow\",\"conflicting_borrows\",\"borrowed_return_"
+           "forbidden\","
+           "\"borrowed_field_forbidden\",\"optional_reference_grouping\",\"reference_to_optional_"
+           "grouping\"],"
            "\"supported_c_interop_seed_cases\":[],\"c_interop_checkpoints\":{\"M3a\":"
            "\"unsupported\",\"M3b\":\"unsupported\",\"M3c\":\"unsupported\"},"
            "\"syntax_addendum_version\":\"" CAIRN_SYNTAX_ADDENDUM_VERSION
            "\",\"supported_syntax_seed_cases\":[\"inline_hint_preserves_overflow_checks\","
            "\"ordinary_function_also_valid_without_inline\",\"inline_hint_preserves_results\"],"
-           "\"unsupported\":[\"cyclic_imports\",\"methods\",\"interfaces\",\"ownership\","
-           "\"references\",\"optional_match\",\"results\",\"cleanup_defer\",\"strings_arrays\",\"c_"
+           "\"unsupported\":[\"cyclic_imports\",\"interfaces\",\"owning_allocations\","
+           "\"nested_reference_storage\",\"loop_carried_reborrow_cycles\",\"optional_match\","
+           "\"results\",\"cleanup_defer\",\"strings_arrays\",\"c_"
            "abi\",\"generics\",\"threads_async\",\"packages\",\"formatter\",\"queries\",\"cross_"
            "compilation\"],"
            "\"targets\":[{\"name\":"
         << json_string(host) << ",\"triple\":" << json_string(triple)
         << ",\"code_generation\":\"host_only\",\"native_execution\":\"available_requires_host_C_"
            "toolchain\",\"standard_library\":\"none\"}],"
-           "\"ownership_analysis\":\"unsupported\",\"parser_recovery\":\"statements_and_"
+           "\"ownership_analysis\":\"intraprocedural_reference_loans_and_moves\","
+           "\"conservative_analysis_diagnostic\":\"E0902\",\"parser_recovery\":\"statements_and_"
            "declarations\",\"cache_scope\":\"whole_local_module_graph\"}\n";
 }
 void host_paths(std::vector<std::string>& arguments, const std::string& paths,
@@ -123,7 +130,7 @@ static int run_compiler(int argc, char** argv) {
     fs::path input, output, timings_path, module_root;
     Source source{"<command>", "", {}};
     std::map<std::string, std::string> checks = {
-        {"syntax", "not_run"}, {"types", "not_run"}, {"ownership", "unsupported"}};
+        {"syntax", "not_run"}, {"types", "not_run"}, {"ownership", "not_run"}};
     Timings timings;
     std::string active;
     // Detect JSON preference even if an earlier argument is invalid.
@@ -242,6 +249,9 @@ static int run_compiler(int argc, char** argv) {
         }
         active = "types";
         timings.measure("resolve_and_typecheck", [&] { check(program, command != "check"); });
+        checks[active] = "passed";
+        active = "ownership";
+        timings.measure("reference_loans", [&] { check_borrows(program); });
         checks[active] = "passed";
         active.clear();
         if (command == "check") {
@@ -387,7 +397,8 @@ static int run_compiler(int argc, char** argv) {
     } catch (const Stop&) {
         if (!active.empty()) {
             checks[active] =
-                !source.diagnostics.empty() && source.diagnostics.back().code == "E0901"
+                !source.diagnostics.empty() && (source.diagnostics.back().code == "E0901" ||
+                                                source.diagnostics.back().code == "E0902")
                     ? "unsupported"
                     : "failed";
         }

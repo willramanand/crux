@@ -46,7 +46,10 @@ class CompilerTests(unittest.TestCase):
         data = json.loads(result.stdout)
         validate(data, SCHEMA)
         self.assertEqual(result.returncode == 0, data["status"] == "success", result.stderr)
-        self.assertEqual(data["checks"]["ownership"], "unsupported")
+        if data["status"] == "success":
+            self.assertEqual(data["checks"]["ownership"], "passed")
+        if data["checks"]["ownership"] != "not_run":
+            self.assertEqual(data["checks"]["types"], "passed")
         for diagnostic in data["diagnostics"]:
             span = diagnostic["primary_span"]
             path = Path(span["file"])
@@ -314,6 +317,166 @@ class CompilerTests(unittest.TestCase):
             self.envelope(result);self.assertEqual(result.returncode,0,result.stderr)
             self.assertEqual(subprocess.run([str(executable)]).returncode,42)
 
+    def test_reference_execution(self):
+        programs=[
+            ("fn read(x:&i32):i32{return *x;} fn main():i32{let x=42;return read(&x);}",42),
+            ("fn add(x:&mut i32,n:i32){*x+=n;} fn main():i32{var x=40;add(&mut x,2);return x;}",42),
+            ("fn add(x:&mut i32){*x+=1;} fn main():i32{var x=40;let r=&mut x;add(r);add(r);return x;}",42),
+            ("fn read(x:&i32):i32{return *x;} fn main():i32{var x=40;let r=&x;let seen=read(r);x+=2;return x;}",42),
+            ("struct Pair{a:i32;b:i32;} fn main():i32{var p=Pair{a:20,b:21};let a=&mut p.a;let b=&mut p.b;*a+=1;*b+=0;return p.a+p.b;}",42),
+            ("struct Pair{a:i32;b:i32;} fn read(p:&Pair):i32{return p.a+p.b;} fn main():i32{let p=Pair{a:20,b:22};return read(&p);}",42),
+            ("fn main():i32{var x=41;let first=&mut x;let second=move first;*second+=1;return x;}",42),
+            ("fn main():i32{var x=41;var r=&mut x;let next=move r;*next+=1;r=&mut x;return *r;}",42),
+            ("fn read(r:&i32):i32{return *r;} fn main():i32{var x=40;let m=&mut x;{let r=&*m;let a=read(r);}*m+=2;return x;}",42),
+            ("fn add(r:&mut i32){*r+=1;} fn main():i32{var x=39;let r=&mut x;for(var i=0;i<3;i+=1){add(r);}return x;}",42),
+            ("fn consume(r:&mut i32){*r+=1;} fn main():i32{var x=39;for(var i=0;i<3;i+=1){let r=&mut x;consume(move r);}return x;}",42),
+            ("fn main():i32{let x=42;let r:&i32?=&x;if let value=r{return *value;}return 0;}",42),
+            ("fn main():i32{var x=41;let r:&mut i32?=&mut x;if let value=move r{*value+=1;}return x;}",42),
+            ("fn get(r:&(i32?)):i32{return *r??42;} fn main():i32{let x:i32?=null;return get(&x);}",42),
+            ("const answer:i32=42;fn read(r:&i32):i32{return *r;}fn main():i32{return read(&answer);}",42),
+            ("fn main():i32{var x=40;let r=&x;let alias=r;let old=*alias;x=42;return x;}",42),
+            ("fn main():i32{var x=41;let m=&mut x;let child=&mut *m;*child+=1;return *m;}",42),
+            ("const answer:i32=42;fn main():i32{let x=42;var r:&i32=&answer;{let alias=&x;r=alias;}return *r;}",42),
+        ]
+        for body,expected in programs:
+            for mode in ("debug","release"):
+                with self.subTest(body=body,mode=mode): self.native("module refs; "+body,expected,mode=mode)
+
+    def test_reference_rejections(self):
+        cases=[
+            ("fn main(){var x=1;let r=&x;let w=&mut x;*w=2;let seen=*r;}","E0202"),
+            ("fn main(){var x=1;let r=&mut x;x=2;let seen=*r;}","E0202"),
+            ("fn main(){var x=1;let r=&mut x;let seen=x;*r=2;}","E0202"),
+            ("fn main(){var x=1;let r=&mut x;let a=&mut *r;*r=2;*a=3;}","E0202"),
+            ("fn main(){var x=1;let r=&mut x;let a=&*r;*r=2;let seen=*a;}","E0202"),
+            ("fn use(r:&mut i32){*r=2;}fn main(){var x=1;let r=&mut x;let child=&*r;use(move r);let seen=*child;}","E0202"),
+            ("fn use(r:&mut i32){*r=2;}fn main(){var x=1;let r=&mut x;let child=&mut *r;use(move r);*child=3;}","E0202"),
+            ("fn main(){var x=1;let r=&mut x;let child=&*r;let next=move r;*next=2;let seen=*child;}","E0202"),
+            ("fn main(){var x=1;let r=&x;let alias=r;x=2;let seen=*alias;}","E0202"),
+            ("fn both(a:&mut i32,b:&mut i32){} fn main(){var x=1;both(&mut x,&mut x);}","E0202"),
+            ("fn both(a:&mut i32,b:&mut i32){} fn main(){var x=1;let r=&mut x;both(r,r);}","E0202"),
+            ("fn both(a:&mut i32,b:i32){} fn main(){var x=1;both(&mut x,x);}","E0202"),
+            ("struct P{x:i32;y:i32;}fn main(){var p=P{x:1,y:2};let r=&mut p.x;p=P{x:2,y:3};*r=4;}","E0202"),
+            ("fn main(){var x=1;let r=&mut x;let copy=r;}","E0205"),
+            ("fn main(){var x=1;let r=&mut x;let next=move r;*r=2;}","E0201"),
+            ("fn f(flag:bool){var x=1;let r=&mut x;if(flag){let next=move r;}*r=2;}fn main(){}","E0203"),
+            ("fn f(flag:bool){var x=1;let r=&mut x;while(flag){let next=move r;}}fn main(){}","E0203"),
+            ("fn main(){var x=1;var r=&mut x;r=move r;}","E0205"),
+            ("fn main(){let x=1;let r=&mut x;}","E0104"),
+            ("fn main(){var x=1;let r=&x;*r=2;}","E0104"),
+            ("fn main(){let r=&42;}","E0106"),
+            ("fn main(){let x=*42;}","E0102"),
+            ("fn escape(x:&i32):&i32{return x;}fn main(){}","E0204"),
+            ("fn escape(x:&i32):&i32?{return x;}fn main(){}","E0204"),
+            ("struct Borrowed{value:&i32?;}fn main(){}","E0204"),
+            ("fn main(){var escaped:&i32?=null;{let x=1;escaped=&x;}if let r=escaped{let seen=*r;}}","E0204"),
+            ("fn main(){var x=1;let r:&mut i32?=&mut x;if let value=r{*value=2;}}","E0205"),
+            ("fn set(v:&mut(i32?)){*v=1;}fn main(){var tag:i32?=null;set(&mut tag);if let n=tag{var x=1;let a=&mut x;let b=&mut x;*a=2;*b=3;}}","E0202"),
+        ]
+        for body,code in cases:
+            with self.subTest(body=body): self.reject("module bad_refs; "+body,code)
+        self.reject("module deep_refs;fn inspect(x:&(&i32)){}fn main(){}","E0902","unsupported")
+
+    def test_native_methods(self):
+        prefix="module methods;struct Counter{value:i32;}fn Counter.create(n:i32):Counter{return {value:n};}fn Counter.add(self:&mut Counter,n:i32){self.value+=n;}fn Counter.get(self:&Counter):i32{return self.value;}"
+        programs=[
+            ("fn main():i32{var c=Counter.create(40);c.add(2);return c.get();}",42),
+            ("fn main():i32{return Counter.create(42).get();}",42),
+            ("fn main():i32{var c=Counter.create(40);Counter.add(&mut c,2);return Counter.get(&c);}",42),
+            ("fn main():i32{var c=Counter.create(41);let r=&mut c;r.add(1);return r.get();}",42),
+            ("fn Counter.increment(self:&mut Counter):i32{self.add(1);return self.get();}fn main():i32{return Counter.create(41).increment();}",42),
+        ]
+        for body,expected in programs:
+            for mode in ("debug","release"):
+                with self.subTest(body=body,mode=mode): self.native(prefix+body,expected,mode=mode)
+
+    def test_method_rejections(self):
+        cases=[
+            ("struct P{x:i32;}fn P.x(self:&P):i32{return self.x;}fn main(){}","E0101"),
+            ("struct P{x:i32;}fn P.get(self:&i32){}fn main(){}","E0102"),
+            ("struct P{x:i32;}fn P.touch(self:&mut P){self.x=2;}fn main(){let p=P{x:1};p.touch();}","E0104"),
+            ("struct P{x:i32;}fn P.touch(self:&mut P){self.x=2;}fn main(){var p=P{x:1};let r=&p;r.touch();}","E0102"),
+            ("struct P{x:i32;}fn P.create():P{return {x:1};}fn main(){let p=P{x:1};p.create();}","E0102"),
+            ("struct P{x:i32;}fn main(){let p=P{x:1};p.x();}","E0102"),
+            ("fn Missing.method(){}fn main(){}","E0111"),
+        ]
+        for body,code in cases:
+            with self.subTest(body=body): self.reject("module bad_methods; "+body,code)
+
+    def test_imported_methods_and_reference_privacy(self):
+        dependency="module model; public struct Counter{value:i32;}public fn Counter.create(n:i32):Counter{return {value:n};}public fn Counter.add(self:&mut Counter,n:i32){self.value+=n;}public fn Counter.get(self:&Counter):i32{return self.value;}fn Counter.hidden(self:&Counter):i32{return self.value;}"
+        source=self.module_fixture({"main.crn":"module app;import model as data;fn main():i32{var c=data.Counter.create(40);c.add(2);return c.get();}","model.crn":dependency})
+        for mode in ([],["--release"]):
+            executable=source.parent/("methods.exe" if os.name=="nt" else "methods")
+            result=self.invoke("build",source,"-o",executable,"--format","json",*mode)
+            self.envelope(result);self.assertEqual(result.returncode,0,result.stderr)
+            self.assertEqual(subprocess.run([str(executable)]).returncode,42)
+        for body,code in [
+            ("fn main(){let c=data.Counter.create(1);let x=c.hidden();}","E0111"),
+            ("fn main(){let c=data.Counter.create(1);let x=data.Counter.hidden(&c);}","E0111"),
+            ("fn main(){let c=data.Counter.create(1);let p=&c;let x=p.value;}","E0111"),
+            ("fn data.Counter.extra(){}fn main(){}","E0111"),
+        ]:
+            with self.subTest(body=body):
+                source.write_text("module app;import model as data;"+body)
+                data=self.envelope(self.invoke("check",source,"--format","json"))
+                self.assertEqual(data["diagnostics"][0]["code"],code)
+
+    def test_reference_alias_matrix(self):
+        places=["pair","pair.a","pair.b"]
+        for left in places:
+            for right in places:
+                for left_mut in (False,True):
+                    for right_mut in (False,True):
+                        overlap=left==right or left=="pair" or right=="pair"
+                        conflict=overlap and (left_mut or right_mut)
+                        text="module aliases;struct Pair{a:i32;b:i32;}fn main(){var pair=Pair{a:20,b:22};let left="+("&mut " if left_mut else "&")+left+";let right="+("&mut " if right_mut else "&")+right+";let seen_left=*left;let seen_right=*right;}"
+                        with self.subTest(left=left,right=right,left_mut=left_mut,right_mut=right_mut):
+                            source=self.fixture(text)
+                            result=self.invoke("check",source,"--format","json")
+                            data=self.envelope(result)
+                            if conflict:
+                                self.assertEqual(data["diagnostics"][0]["code"],"E0202",data)
+                                self.assertEqual(data["checks"]["ownership"],"failed")
+                            else:
+                                self.assertEqual(result.returncode,0,data)
+
+    def test_method_interface_metadata(self):
+        source=self.fixture("module method_metadata;public struct Value{n:i32;}public fn Value.get(self:&Value):i32{return self.n;}fn main():i32{return 42;}")
+        executable=source.parent/("metadata.exe" if os.name=="nt" else "metadata")
+        def fingerprint():
+            result=self.invoke("build",source,"-o",executable,"--format","json")
+            self.envelope(result);self.assertEqual(result.returncode,0,result.stderr)
+            return next(json.loads(path.read_text())["public_interface_fingerprint"] for path in (WORK/".cairn/cache").glob("*/metadata.json") if json.loads(path.read_text())["output"]==str(executable))
+        receiver=fingerprint()
+        source.write_text(source.read_text().replace("self:&Value","value:&Value").replace("self.n","value.n"))
+        self.assertNotEqual(fingerprint(),receiver,"receiver role is part of the published method interface")
+
+    def test_reference_analysis_limits(self):
+        parameters=",".join(f"r{i}:&i32" for i in range(4097))
+        arguments=",".join(f"r{i}" for i in range(4097))
+        self.reject("module ref_limits;fn target("+parameters+"){}fn forward("+parameters+"){target("+arguments+");}fn main(){}","E0002")
+
+    def test_reference_control_flow(self):
+        positives=[
+            "fn step(r:&mut i32){*r+=1;}fn main():i32{var x=40;var r=&mut x;for(var i=0;i<2;i+=1){step(move r);r=&mut x;}return x;}",
+            "fn main():i32{var x=40;let r=&x;if(x>0){let n=*r;}x=42;return x;}",
+            "fn main():i32{var x=40;var y=42;var r=&mut x;for(var i=0;i<2;i+=1){r=&mut y;let n=*r;}return y;}",
+            "fn use(r:&mut i32):i32{*r+=1;return *r;}fn sum(a:i32,b:i32):i32{return a+b;}fn main():i32{var x=20;return sum(use(&mut x),x);}",
+            "fn use(r:&mut i32):i32{*r+=1;return *r;}fn sum(a:i32,b:i32):i32{return a+b;}fn main():i32{var x=20;let r=&mut x;return sum(use(r),x);}",
+            "fn read(r:&i32):i32{return *r;}fn sum(a:i32,b:&mut i32):i32{*b+=1;return a+*b;}fn main():i32{var x=20;let r=&x;return sum(read(r),&mut x)+1;}",
+            "fn read(r:&i32):i32{return *r;}fn main():i32{var x=41;let r=&mut x;*r=read(&*r)+1;return x;}",
+        ]
+        for body in positives:
+            for mode in ("debug","release"):
+                with self.subTest(body=body,mode=mode): self.native("module ref_flow;"+body,42,mode=mode)
+        cases=[
+            ("fn use(r:&mut i32){}fn f(flag:bool){var x=1;var r=&mut x;while(flag){use(move r);if(flag){continue;}r=&mut x;}}fn main(){}","E0203"),
+            ("fn f(flag:bool){var x=1;var r=&mut x;while(flag){let child=&mut *r;r=move child;}}fn main(){}","E0902"),
+        ]
+        for body,code in cases:
+            self.reject("module ref_flow;"+body,code,"unsupported" if code=="E0902" else "error")
+
     def test_runtime_checks(self):
         bodies = [
             ("fn f(x:i8):i8{return x+1;} fn main(){let x=f(127);}", "P0001"),
@@ -367,7 +530,7 @@ class CompilerTests(unittest.TestCase):
                 self.reject("module tests.bad;\n"+body, code)
 
     def test_unsupported_and_cli(self):
-        for body in ["struct X:Interface{}", "fn f(x:&u32){}", "fn main(){let x:u32[2]=[1,2];}", "async fn main(){}", "fn main(){let x=\"hello\";}"]:
+        for body in ["struct X:Interface{}", "fn f(x:own u32){}", "fn main(){let x:u32[2]=[1,2];}", "async fn main(){}", "fn main(){let x=\"hello\";}"]:
             self.reject("module tests.future;\n"+body, "E0901", "unsupported")
         self.envelope(self.invoke("build", "--format", "json"))
         self.envelope(self.invoke("check", WORK/"nonexistent.crn", "--format", "json"))
