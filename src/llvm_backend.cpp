@@ -26,7 +26,7 @@ std::string number(Wide n) {
     return out;
 }
 std::string ty(const Type& t) {
-    if (t.reference()) {
+    if (t.reference() || t.form == Type::Owner) {
         return "ptr";
     }
     if (t.form == Type::Optional) {
@@ -56,6 +56,7 @@ std::string llvm_bytes(const std::string& bytes) {
 class Backend {
     Source* source = nullptr;
     const Program& program;
+    bool trace_resources;
     std::string source_global;
     std::ostringstream globals, declarations, code;
     std::set<std::string> intrinsics;
@@ -63,6 +64,87 @@ class Backend {
     bool ended = false;
     std::string current;
     std::vector<std::pair<std::string, std::string>> loops;
+    struct ResourceSlot {
+        std::string pointer, flag;
+        Type type;
+    };
+    std::vector<std::vector<ResourceSlot>> scopes;
+    std::vector<size_t> loop_scopes;
+    std::map<const Expr*, ResourceSlot> owned_temporaries;
+    std::vector<ResourceSlot> pending_temporaries;
+    std::map<std::string, std::string> drop_names, type_labels;
+    std::vector<Type> drop_types;
+    int owned_temporary_id = 0;
+    static std::string live(int symbol) {
+        return "%live" + std::to_string(symbol);
+    }
+    ResourceSlot local_resource(int symbol, const Type& type) {
+        return {slot(symbol), live(symbol), type};
+    }
+    std::string type_label(const Type& type) {
+        auto found = type_labels.find(type.name);
+        if (found != type_labels.end()) {
+            return found->second;
+        }
+        auto name = "@.resource_type." + std::to_string(type_labels.size());
+        type_labels[type.name] = name;
+        globals << name << " = private unnamed_addr constant [" << type.name.size() + 1
+                << " x i8] c\"" << llvm_bytes(type.name) << "\"\n";
+        return name;
+    }
+    std::string drop_name(const Type& type) {
+        auto found = drop_names.find(type.name);
+        if (found != drop_names.end()) {
+            return found->second;
+        }
+        auto name = "crn_drop_" + std::to_string(drop_types.size());
+        drop_names[type.name] = name;
+        drop_types.push_back(type);
+        return name;
+    }
+    void drop_at(const Type& type, const std::string& pointer) {
+        if (type.needs_cleanup()) {
+            line("call void @" + drop_name(type) + "(ptr " + pointer + ")");
+        }
+    }
+    void guarded_drop(const ResourceSlot& resource) {
+        auto active = instruction("load i1, ptr " + resource.flag);
+        auto yes = label(), end = label();
+        line("br i1 " + active + ", label %" + yes + ", label %" + end);
+        begin(yes);
+        line("store i1 false, ptr " + resource.flag);
+        drop_at(resource.type, resource.pointer);
+        jump(end);
+        begin(end);
+    }
+    void cleanup_from(size_t depth) {
+        for (size_t i = scopes.size(); i > depth; --i) {
+            for (auto action = scopes[i - 1].rbegin(); action != scopes[i - 1].rend(); ++action) {
+                guarded_drop(*action);
+            }
+        }
+    }
+    void flush_temporaries() {
+        for (auto action = pending_temporaries.rbegin(); action != pending_temporaries.rend();
+             ++action) {
+            guarded_drop(*action);
+        }
+        pending_temporaries.clear();
+    }
+    void consume(const Expr& e) {
+        if (!e.type.needs_cleanup()) {
+            return;
+        }
+        if (e.kind == Expr::Temporary) {
+            line("store i1 false, ptr " + live(e.symbol));
+        } else {
+            auto found = owned_temporaries.find(&e);
+            if (found == owned_temporaries.end()) {
+                throw std::logic_error("internal error: unchecked resource copy reached lowering");
+            }
+            line("store i1 false, ptr " + found->second.flag);
+        }
+    }
     std::string temp() {
         return "%v" + std::to_string(temporary++);
     }
@@ -102,6 +184,11 @@ class Backend {
         case Expr::Temporary: {
             auto value = expression(*e.args[0]);
             line("store " + ty(e.type) + " " + value + ", ptr " + slot(e.symbol));
+            consume(*e.args[0]);
+            if (e.type.needs_cleanup()) {
+                line("store i1 true, ptr " + live(e.symbol));
+                pending_temporaries.push_back(local_resource(e.symbol, e.type));
+            }
             return slot(e.symbol);
         }
         default:
@@ -259,6 +346,16 @@ class Backend {
         return instruction("icmp " + std::string(pred) + " " + type + " " + a + ", " + b);
     }
     std::string expression(const Expr& e) {
+        auto value = expression_value(e);
+        auto found = owned_temporaries.find(&e);
+        if (found != owned_temporaries.end()) {
+            line("store " + ty(e.type) + " " + value + ", ptr " + found->second.pointer);
+            line("store i1 true, ptr " + found->second.flag);
+            pending_temporaries.push_back(found->second);
+        }
+        return value;
+    }
+    std::string expression_value(const Expr& e) {
         if (e.constant) {
             return number(*e.constant);
         }
@@ -266,20 +363,42 @@ class Backend {
             return floating_bits(*e.floating_constant);
         }
         switch (e.kind) {
+        case Expr::New: {
+            auto value = expression(*e.args[0]);
+            const auto& payload = *e.type.element;
+            auto [ln, col] = source->position(e.span.start);
+            auto size =
+                "ptrtoint (ptr getelementptr (" + ty(payload) + ", ptr null, i32 1) to i64)";
+            auto pointer = instruction("call ptr @cairn_allocate(i64 " + size + ", ptr " +
+                                       type_label(payload) + ", ptr " + source_global + ", i32 " +
+                                       std::to_string(ln) + ", i32 " + std::to_string(col) + ")");
+            line("store " + ty(payload) + " " + value + ", ptr " + pointer);
+            consume(*e.args[0]);
+            return pointer;
+        }
         case Expr::Borrow:
             return address(*e.args[0]);
         case Expr::Dereference:
             return instruction("load " + ty(e.type) + ", ptr " + address(e));
-        case Expr::Move:
-            return expression(*e.args[0]);
+        case Expr::Move: {
+            auto value = expression(*e.args[0]);
+            if (e.type.needs_cleanup()) {
+                line("store i1 false, ptr " + live(e.args[0]->symbol));
+            }
+            return value;
+        }
+        case Expr::Temporary:
+            return instruction("load " + ty(e.type) + ", ptr " + address(e));
         case Expr::Null:
             return "zeroinitializer";
         case Expr::Present: {
             auto value = expression(*e.args[0]);
             auto present =
                 instruction("insertvalue " + ty(e.type) + " zeroinitializer, i1 true, 0");
-            return instruction("insertvalue " + ty(e.type) + " " + present + ", " +
-                               ty(e.args[0]->type) + " " + value + ", 1");
+            auto result = instruction("insertvalue " + ty(e.type) + " " + present + ", " +
+                                      ty(e.args[0]->type) + " " + value + ", 1");
+            consume(*e.args[0]);
+            return result;
         }
         case Expr::OptionalTest: {
             auto value = expression(*e.args[0]);
@@ -304,6 +423,9 @@ class Backend {
                 operation += std::to_string(e.field_indices[i]);
                 aggregate = instruction(operation);
             }
+            for (const auto& arg : e.args) {
+                consume(*arg);
+            }
             return e.args.empty() ? "zeroinitializer" : aggregate;
         }
         case Expr::Member: {
@@ -324,6 +446,9 @@ class Backend {
                 args += ty(arg->type) + " " + value;
             }
             auto call = "call " + ty(e.type) + " @" + e.link_name + "(" + args + ")";
+            for (const auto& arg : e.args) {
+                consume(*arg);
+            }
             if (e.type.name == "void") {
                 line(call);
                 return {};
@@ -359,6 +484,7 @@ class Backend {
             auto a = expression(*e.args[0]);
             if (e.text == "??") {
                 auto present = instruction("extractvalue " + ty(e.args[0]->type) + " " + a + ", 0");
+                consume(*e.args[0]);
                 auto yes = label(), no = label(), end = label();
                 line("br i1 " + present + ", label %" + yes + ", label %" + no);
                 begin(yes);
@@ -367,6 +493,7 @@ class Backend {
                 jump(end);
                 begin(no);
                 auto fallback = expression(*e.args[1]);
+                consume(*e.args[1]);
                 auto no_origin = current;
                 jump(end);
                 begin(end);
@@ -396,6 +523,17 @@ class Backend {
     void expression_allocas(const Expr& e) {
         if (e.kind == Expr::Temporary) {
             line(slot(e.symbol) + " = alloca " + ty(e.type));
+            if (e.type.needs_cleanup()) {
+                line(live(e.symbol) + " = alloca i1");
+                line("store i1 false, ptr " + live(e.symbol));
+            }
+        } else if (e.type.needs_cleanup() && !e.is_place) {
+            auto id = std::to_string(owned_temporary_id++);
+            ResourceSlot resource{"%ot" + id, "%otlive" + id, e.type};
+            line(resource.pointer + " = alloca " + ty(e.type));
+            line(resource.flag + " = alloca i1");
+            line("store i1 false, ptr " + resource.flag);
+            owned_temporaries.emplace(&e, std::move(resource));
         }
         for (const auto& arg : e.args) {
             expression_allocas(*arg);
@@ -404,6 +542,10 @@ class Backend {
     void allocas(const Stmt& st) {
         if (st.kind == Stmt::Binding || st.kind == Stmt::IfLet) {
             line(slot(st.symbol) + " = alloca " + ty(st.type));
+            if (st.type.needs_cleanup()) {
+                line(live(st.symbol) + " = alloca i1");
+                line("store i1 false, ptr " + live(st.symbol));
+            }
         }
         for (auto e : {st.expr.get(), st.condition.get(), st.place.get()}) {
             if (e) {
@@ -425,13 +567,24 @@ class Backend {
         }
         switch (st.kind) {
         case Stmt::Block:
+            scopes.emplace_back();
             for (const auto& child : st.statements) {
                 statement(*child);
             }
+            if (!ended) {
+                cleanup_from(scopes.size() - 1);
+            }
+            scopes.pop_back();
             break;
         case Stmt::Binding: {
             auto value = expression(*st.expr);
             line("store " + ty(st.type) + " " + value + ", ptr " + slot(st.symbol));
+            consume(*st.expr);
+            if (st.type.needs_cleanup()) {
+                line("store i1 true, ptr " + live(st.symbol));
+                scopes.back().push_back(local_resource(st.symbol, st.type));
+            }
+            flush_temporaries();
             break;
         }
         case Stmt::Assign: {
@@ -444,18 +597,34 @@ class Backend {
                 auto rhs = expression(*st.expr->args[1]);
                 value = arithmetic(*st.expr, old, rhs);
             }
+            if (st.type.needs_cleanup()) {
+                if (st.place->kind == Expr::Name) {
+                    guarded_drop(local_resource(st.place->symbol, st.type));
+                    line("store i1 true, ptr " + live(st.place->symbol));
+                } else {
+                    drop_at(st.type, target);
+                }
+                consume(*st.expr);
+            }
             line("store " + ty(st.type) + " " + value + ", ptr " + target);
+            flush_temporaries();
             break;
         }
         case Stmt::Expression:
             expression(*st.expr);
+            flush_temporaries();
             break;
         case Stmt::Return: {
             if (st.expr) {
                 auto value = expression(*st.expr);
+                consume(*st.expr);
+                flush_temporaries();
+                cleanup_from(0);
                 line(st.expr->type.name == "void" ? "ret void"
                                                   : "ret " + ty(st.expr->type) + " " + value);
             } else {
+                flush_temporaries();
+                cleanup_from(0);
                 line("ret void");
             }
             ended = true;
@@ -468,16 +637,29 @@ class Backend {
                 st.kind == Stmt::IfLet
                     ? instruction("extractvalue " + ty(st.condition->type) + " " + value + ", 0")
                     : value;
+            if (st.kind == Stmt::IfLet) {
+                consume(*st.condition);
+            }
+            flush_temporaries();
             auto yes = label(), no = label(), end = label();
             line("br i1 " + cond + ", label %" + yes + ", label %" + no);
             begin(yes);
+            scopes.emplace_back();
             if (st.kind == Stmt::IfLet) {
                 auto payload =
                     instruction("extractvalue " + ty(st.condition->type) + " " + value + ", 1");
                 line("store " + ty(st.type) + " " + payload + ", ptr " + slot(st.symbol));
+                if (st.type.needs_cleanup()) {
+                    line("store i1 true, ptr " + live(st.symbol));
+                    scopes.back().push_back(local_resource(st.symbol, st.type));
+                }
             }
             statement(*st.body);
             bool a = ended;
+            if (!ended) {
+                cleanup_from(scopes.size() - 1);
+            }
+            scopes.pop_back();
             jump(end);
             begin(no);
             if (st.otherwise) {
@@ -494,6 +676,7 @@ class Backend {
         }
         case Stmt::While:
         case Stmt::For: {
+            scopes.emplace_back();
             if (st.init) {
                 statement(*st.init);
             }
@@ -501,31 +684,42 @@ class Backend {
             jump(head);
             begin(head);
             auto cond = st.condition ? expression(*st.condition) : "true";
+            flush_temporaries();
             line("br i1 " + cond + ", label %" + body + ", label %" + exit);
             begin(body);
             loops.push_back({exit, step});
+            loop_scopes.push_back(scopes.size());
             statement(*st.body);
             jump(step);
             begin(step);
+            scopes.emplace_back();
             if (st.increment) {
                 statement(*st.increment);
             }
+            cleanup_from(scopes.size() - 1);
+            scopes.pop_back();
             jump(head);
             loops.pop_back();
+            loop_scopes.pop_back();
             begin(exit);
+            cleanup_from(scopes.size() - 1);
+            scopes.pop_back();
             break;
         }
         case Stmt::Break:
+            cleanup_from(loop_scopes.back());
             jump(loops.back().first);
             break;
         case Stmt::Continue:
+            cleanup_from(loop_scopes.back());
             jump(loops.back().second);
             break;
         }
     }
 
   public:
-    explicit Backend(const Program& program) : program(program) {}
+    explicit Backend(const Program& program, bool trace_resources)
+        : program(program), trace_resources(trace_resources) {}
     std::string run() {
         for (const auto& unit : program.units) {
             for (const auto& structure : unit->module.structures) {
@@ -551,6 +745,10 @@ class Backend {
                     << "\"\n";
             for (const auto& f : unit.module.functions) {
                 temporary = 0;
+                owned_temporary_id = 0;
+                owned_temporaries.clear();
+                pending_temporaries.clear();
+                scopes = {{}};
                 code << "define internal " << ty(f.result) << " @" << f.link_name << '(';
                 for (size_t i = 0; i < f.parameters.size(); ++i) {
                     code << (i ? ", " : "") << ty(f.parameters[i].type) << " %arg" << i;
@@ -568,10 +766,16 @@ class Backend {
                     line(slot(p.symbol) + " = alloca " + ty(p.type));
                     line("store " + ty(p.type) + " %arg" + std::to_string(i) + ", ptr " +
                          slot(p.symbol));
+                    if (p.type.needs_cleanup()) {
+                        line(live(p.symbol) + " = alloca i1");
+                        line("store i1 true, ptr " + live(p.symbol));
+                        scopes.back().push_back(local_resource(p.symbol, p.type));
+                    }
                 }
                 allocas(*f.body);
                 statement(*f.body);
                 if (!ended) {
+                    cleanup_from(0);
                     line(f.result.name == "void" ? "ret void" : "unreachable");
                 }
                 code << "}\n\n";
@@ -588,13 +792,62 @@ class Backend {
                 code << "}\n";
             }
         }
+        for (size_t i = 0; i < drop_types.size(); ++i) {
+            // Emitting a child helper can grow the queue.
+            auto type = drop_types[i];
+            temporary = 0;
+            code << "define internal void @" << drop_names.at(type.name) << "(ptr %object) {\n";
+            begin("entry");
+            if (type.form == Type::Owner) {
+                auto payload = instruction("load ptr, ptr %object");
+                drop_at(*type.element, payload);
+                line("call void @cairn_deallocate(ptr " + payload + ", ptr " +
+                     type_label(*type.element) + ")");
+            } else if (type.form == Type::Optional) {
+                auto tag = instruction("getelementptr " + ty(type) + ", ptr %object, i32 0, i32 0");
+                auto active = instruction("load i1, ptr " + tag);
+                auto yes = label(), end = label();
+                std::string branch = "br i1 ";
+                branch += active;
+                branch += ", label %";
+                branch += yes;
+                branch += ", label %";
+                branch += end;
+                line(branch);
+                begin(yes);
+                auto payload =
+                    instruction("getelementptr " + ty(type) + ", ptr %object, i32 0, i32 1");
+                drop_at(*type.element, payload);
+                jump(end);
+                begin(end);
+            } else {
+                if (trace_resources) {
+                    line("call void @cairn_note_drop(ptr " + type_label(type) + ")");
+                }
+                const auto& structure = *program.structures->at(type.name);
+                for (size_t field = structure.fields.size(); field > 0; --field) {
+                    const auto& member = structure.fields[field - 1];
+                    if (member.type.needs_cleanup()) {
+                        auto pointer =
+                            instruction("getelementptr " + ty(type) + ", ptr %object, i32 0, i32 " +
+                                        std::to_string(field - 1));
+                        drop_at(member.type, pointer);
+                    }
+                }
+            }
+            line("ret void");
+            code << "}\n\n";
+        }
         return "; Cairn typed value lowering; runtime checks precede optimization\n" +
                globals.str() + "\ndeclare void @cairn_panic(ptr, ptr, i32, i32) noreturn\n" +
+               "declare ptr @cairn_allocate(i64, ptr, ptr, i32, i32)\n"
+               "declare void @cairn_deallocate(ptr, ptr)\n"
+               "declare void @cairn_note_drop(ptr)\n" +
                declarations.str() + "\n" + code.str();
     }
 };
 } // namespace
-std::string llvm_ir(const Program& program) {
-    return Backend(program).run();
+std::string llvm_ir(const Program& program, bool trace_resources) {
+    return Backend(program, trace_resources).run();
 }
 } // namespace cairn

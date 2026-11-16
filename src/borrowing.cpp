@@ -275,6 +275,7 @@ struct Loan {
     Path path;
     bool mut;
     Span span;
+    bool handle_read = false;
 };
 struct Access {
     Path path;
@@ -282,6 +283,7 @@ struct Access {
     bool mut = true, certain = true;
     int ignore_local = -1;
     std::optional<size_t> held_limit = {};
+    bool handle_read = false;
 };
 
 class BorrowChecker {
@@ -290,6 +292,7 @@ class BorrowChecker {
     std::vector<Loan> loans;
     std::map<const Expr*, std::map<Path, int>> identities;
     std::map<std::string, int> root_scopes;
+    std::set<std::string> temporary_resources;
     int scope = 0;
     size_t steps = 0;
 
@@ -304,7 +307,7 @@ class BorrowChecker {
     void require_ready(const Local& local, Span span) {
         if (local.status != Local::Ready) {
             source.fail(local.status == Local::Moved ? "E0201" : "E0203",
-                        "reference value was moved on an incoming control-flow path", span);
+                        "noncopyable value was moved on an incoming control-flow path", span);
         }
         if (local.type.contains_borrow() && local.value.terminal &&
             local.value.references.empty()) {
@@ -349,6 +352,16 @@ class BorrowChecker {
                 (!write && !loan.mut)) {
                 continue;
             }
+            if (loan.handle_read && place.path.fields.size() > loan.path.fields.size() &&
+                place.path.fields[loan.path.fields.size()] == static_cast<size_t>(-1)) {
+                continue;
+            }
+            if (place.handle_read && loan.path.fields.size() > place.path.fields.size() &&
+                std::equal(place.path.fields.begin(), place.path.fields.end(),
+                           loan.path.fields.begin()) &&
+                loan.path.fields[place.path.fields.size()] == static_cast<size_t>(-1)) {
+                continue;
+            }
             source.fail(certain && place.certain ? "E0202" : "E0902",
                         "access conflicts with a live " +
                             std::string(loan.mut ? "exclusive" : "shared") +
@@ -374,7 +387,7 @@ class BorrowChecker {
                 source.fail("E0002", "prototype loan limit is 16384 per function", point.span);
             }
             by_path[place.path] = id;
-            loans.push_back({place.path, mut, point.span});
+            loans.push_back({place.path, mut, point.span, place.handle_read});
         }
         Reference result{id, place.permits};
         result.permits.insert(id);
@@ -418,7 +431,12 @@ class BorrowChecker {
     }
     void store(State& state, int id, Type type, Value value, int level, Span span) {
         for (const auto& reference : value.references) {
-            auto root = root_scopes.find(loans.at(static_cast<size_t>(reference.loan)).path.root);
+            const auto& path = loans.at(static_cast<size_t>(reference.loan)).path;
+            if (temporary_resources.contains(path.root)) {
+                source.fail("E0902", "bind the owning temporary before retaining a loan into it",
+                            span);
+            }
+            auto root = root_scopes.find(path.root);
             if (root != root_scopes.end() && root->second > level) {
                 source.fail("E0204", "a reference cannot escape the lifetime of its source storage",
                             span);
@@ -455,6 +473,17 @@ class BorrowChecker {
             return result;
         }
         case Expr::Dereference: {
+            if (e.args[0]->type.form == Type::Owner) {
+                auto result = places(*e.args[0], state);
+                for (auto& path : result) {
+                    path.handle_read = true;
+                    access(path, false, state, e.span);
+                    path.handle_read = false;
+                    path.path.fields.push_back(static_cast<size_t>(-1));
+                    path.mut = e.mutable_place;
+                }
+                return result;
+            }
             auto value = expression(*e.args[0], state, true);
             std::vector<Access> result;
             for (const auto& reference : value.references) {
@@ -470,6 +499,9 @@ class BorrowChecker {
         }
         case Expr::Temporary: {
             auto value = expression(*e.args[0], state);
+            if (e.type.needs_cleanup()) {
+                temporary_resources.insert(local_root(e.symbol));
+            }
             store(state, e.symbol, e.type, std::move(value), scope, e.span);
             return {{{local_root(e.symbol), {}}, {}, true, true}};
         }
@@ -506,7 +538,7 @@ class BorrowChecker {
             }
             require_ready(found->second, e.span);
             if (!inspect && !e.type.copyable()) {
-                source.fail("E0205", "an existing noncopyable reference requires explicit move",
+                source.fail("E0205", "an existing noncopyable value requires explicit move",
                             e.span);
             }
             return found->second.value;
@@ -527,6 +559,11 @@ class BorrowChecker {
                                 e.span);
                 }
                 int id = e.args[0]->symbol;
+                if (e.type.needs_cleanup()) {
+                    for (const auto& place : places(*e.args[0], state)) {
+                        access(place, true, state, e.span);
+                    }
+                }
                 state.locals().at(id).status = Local::Moved;
                 state.locals().at(id).value.references.clear();
                 value.moves.insert(id);
@@ -535,6 +572,12 @@ class BorrowChecker {
         }
         case Expr::Dereference:
         case Expr::Member:
+            if (!inspect && !e.type.copyable()) {
+                source.fail(
+                    e.is_place ? "E0205" : "E0902",
+                    "noncopyable fields/payloads require move; partial moves are not implemented",
+                    e.span);
+            }
             if (e.is_place) {
                 for (const auto& place : places(e, state)) {
                     access(place, false, state, e.span);
@@ -562,6 +605,7 @@ class BorrowChecker {
             expression(*e.args[0], state, true);
             return unknown(e.type);
         case Expr::Call: {
+            Value result = unknown(e.type);
             for (const auto& arg : e.args) {
                 size_t argument_start = state.held.size();
                 int source_local = -1;
@@ -595,8 +639,9 @@ class BorrowChecker {
                     place.held_limit = argument_start;
                     access(place, loan.mut, state, arg->span);
                 }
+                result.moves.insert(argument.moves.begin(), argument.moves.end());
             }
-            return unknown(e.type);
+            return result;
         }
         case Expr::Binary:
             if (e.text == "??" || e.text == "&&" || e.text == "||") {
@@ -684,6 +729,22 @@ class BorrowChecker {
         }
         case Stmt::Assign: {
             auto targets = places(*st.place, state, st.op == "=");
+            // A destination address into a heap allocation must survive evaluation of the RHS.
+            // Reserve each owning handle crossed to reach it; payload reads remain permitted.
+            for (auto& target : targets) {
+                for (size_t i = 0; i < target.path.fields.size(); ++i) {
+                    if (target.path.fields[i] != static_cast<size_t>(-1)) {
+                        continue;
+                    }
+                    auto handle = target;
+                    handle.path.fields.resize(i);
+                    handle.handle_read = true;
+                    access(handle, false, state, st.span);
+                    auto reservation = borrow(*st.place, handle, false, state);
+                    target.permits.insert(reservation.loan);
+                    state.held.push_back({reservation, target.certain});
+                }
+            }
             if (st.op != "=") {
                 for (const auto& place : targets) {
                     access(place, false, state, st.span);
@@ -691,6 +752,11 @@ class BorrowChecker {
             }
             auto value = expression(st.op == "=" ? *st.expr : *st.expr->args[1], state);
             for (const auto& place : targets) {
+                for (int id : value.moves) {
+                    if (place.path.root == local_root(id)) {
+                        source.fail("E0205", "overlapping move/reassignment is forbidden", st.span);
+                    }
+                }
                 access(place, true, state, st.span);
             }
             if (st.place->kind == Expr::Name) {

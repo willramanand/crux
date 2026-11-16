@@ -1,0 +1,20 @@
+module demo.ownership;
+
+struct Counter {
+    value: i32;
+}
+
+fn Counter.create(): own Counter {
+    return new Counter { value: 40 };
+}
+
+fn Counter.add(self: &mut Counter, amount: i32) {
+    self.value += amount;
+}
+
+fn main(): i32 {
+    var counter = Counter.create();
+    counter.add(2);
+    let transferred = move counter;
+    return transferred.value;
+}

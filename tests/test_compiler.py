@@ -84,6 +84,158 @@ class CompilerTests(unittest.TestCase):
         else:
             self.assertEqual(run.returncode, exit_code, run.stderr)
 
+    def resources(self, body, exit_code=42, frees=None, drops=None, mode="debug"):
+        source = self.fixture("module resources; " + body)
+        executable = source.parent / ("resources.exe" if os.name == "nt" else "resources")
+        args = ["build", source, "-o", executable, "--trace-resources", "--format", "json"]
+        if mode == "release":
+            args.append("--release")
+        result = self.invoke(*args)
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        run = subprocess.run([str(executable)], capture_output=True, text=True, timeout=10)
+        self.assertEqual(run.returncode, exit_code, run.stderr)
+        allocated, released, destroyed = [], [], []
+        for event in run.stderr.splitlines():
+            parts = event.split()
+            if parts[0] == "cairn.alloc":
+                allocated.append((int(parts[1]), parts[2]))
+            elif parts[0] == "cairn.free":
+                released.append((int(parts[1]), parts[2]))
+            elif parts[0] == "cairn.drop":
+                destroyed.append(parts[1])
+            else:
+                self.fail(event)
+        self.assertEqual(sorted(allocated), sorted(released), run.stderr)
+        self.assertEqual(len(allocated), len(set(allocated)), run.stderr)
+        self.assertEqual(len(released), len(set(released)), run.stderr)
+        if frees is not None:
+            self.assertEqual([i for i, _ in released], frees, run.stderr)
+        if drops is not None:
+            self.assertEqual(destroyed, ["resources." + name for name in drops], run.stderr)
+        return source, executable, run
+
+    def test_owned_transfers_and_returns(self):
+        programs = [
+            ("struct Item{value:i32;} fn main():i32{let x=new Item{value:42};return x.value;}", [1]),
+            ("struct Item{value:i32;} fn create():own Item{let x=new Item{value:42};return move x;} fn consume(x:own Item):i32{return x.value;} fn main():i32{return consume(create());}", [1]),
+            ("struct Item{value:i32;} fn Item.read(self:&Item):i32{return self.value;} fn main():i32{return (new Item{value:42}).read();}", [1]),
+            ("struct Item{value:i32;} fn Item.consume(self:own Item):i32{return self.value;} fn main():i32{let x=new Item{value:42};return (move x).consume();}", [1]),
+            ("struct Empty{} fn main():i32{new Empty{};return 42;}", [1]),
+            ("struct Item{value:i32;} fn create():own Item{return new Item{value:42};} fn main():i32{let a=new Item{value:1};create();let b=new Item{value:2};return 42;}", [2,3,1]),
+        ]
+        for mode in ("debug", "release"):
+            for body, order in programs:
+                with self.subTest(body=body, mode=mode):
+                    self.resources(body, frees=order, mode=mode)
+
+    def test_owned_aggregate_cleanup(self):
+        programs = [
+            ("struct Item{value:i32;} struct Pair{first:own Item;second:own Item;} fn main():i32{let p:Pair={second:new Item{value:2},first:new Item{value:40}};return p.first.value+p.second.value;}", [1,2], ["Pair"]),
+            ("struct Item{value:i32;} struct Pair{first:own Item;second:own Item;} fn make():Pair{return {first:new Item{value:40},second:new Item{value:2}};} fn consume(p:Pair):i32{return p.first.value+p.second.value;} fn main():i32{let p=make();return consume(move p);}", [2,1], ["Pair"]),
+            ("struct Item{value:i32;} struct Pair{first:own Item;second:own Item;} fn main():i32{let p=new Pair{first:new Item{value:40},second:new Item{value:2}};return p.first.value+p.second.value;}", [2,1,3], ["Pair"]),
+            ("struct Node{value:i32;next:own Node?;} fn main():i32{let root=new Node{value:42,next:new Node{value:1,next:null}};return root.value;}", [1,2], ["Node","Node"]),
+        ]
+        for mode in ("debug", "release"):
+            for body, order, drops in programs:
+                with self.subTest(body=body, mode=mode):
+                    self.resources(body, frees=order, drops=drops, mode=mode)
+
+    def test_owned_reassignment_and_loops(self):
+        programs = [
+            ("struct Item{value:i32;} fn consume(x:own Item){} fn main():i32{var a=new Item{value:1};a=new Item{value:2};consume(move a);a=new Item{value:42};return a.value;}", [1,2,3]),
+            ("struct Item{value:i32;} struct Pair{item:own Item;} fn main():i32{var pair:Pair={item:new Item{value:1}};pair.item=new Item{value:42};return pair.item.value;}", [1,2]),
+            ("struct Item{value:i32;} fn take(x:own Item){} fn work(flag:bool):i32{let a=new Item{value:42};if(flag){take(move a);return 21;}return a.value-21;}fn main():i32{return work(true)+work(false);}", [1,2]),
+            ("struct Item{value:i32;} fn main():i32{var total=0;for(var i=0;i<4;i+=1){let a=new Item{value:i};if(i==1){continue;}if(i==3){break;}total+=a.value;}return total+40;}", [1,2,3,4]),
+            ("struct Item{value:i32;} fn main():i32{for(var a=new Item{value:0};a.value<3;a.value+=1){let b=new Item{value:a.value};if(b.value==1){continue;}}return 42;}", [2,3,4,1]),
+            ("struct Item{value:i32;} fn main():i32{var i=0;while((new Item{value:i}).value<3){let a=new Item{value:i};i+=1;}return 42;}", [1,2,3,4,5,6,7]),
+            ("struct Item{value:i32;} fn tick(x:&mut i32):own Item{*x+=1;return new Item{value:*x};} fn main():i32{var i=0;for(;i<3;let step=tick(&mut i)){let body=new Item{value:i};}return 42;}", [1,2,3,4,5,6]),
+        ]
+        for mode in ("debug", "release"):
+            for body, order in programs:
+                with self.subTest(body=body, mode=mode):
+                    self.resources(body, frees=order, mode=mode)
+
+    def test_owned_optionals(self):
+        programs = [
+            ("struct Item{value:i32;} fn main():i32{let a:own Item?=new Item{value:42};if let b=move a{return b.value;}return 0;}", [1]),
+            ("struct Item{value:i32;} fn main():i32{let a:own Item?=null;let b=(move a)??new Item{value:42};return b.value;}", [1]),
+            ("struct Item{value:i32;} fn main():i32{let a:own Item?=new Item{value:42};let b=(move a)??new Item{value:1};return b.value;}", [1]),
+            ("struct Item{value:i32;} fn make():own Item?{return new Item{value:1};}fn main():i32{if(make()!=null){return 42;}return 0;}", [1]),
+            ("struct Item{value:i32;} fn main():i32{var a:own Item?=new Item{value:1};a=null;if let b=move a{return 0;}return 42;}", [1]),
+            ("struct Item{value:i32;} fn main():i32{let a:(own Item?)?=new Item{value:42};if let b=move a{if let c=move b{return c.value;}}return 0;}", [1]),
+        ]
+        for mode in ("debug", "release"):
+            for body, order in programs:
+                with self.subTest(body=body, mode=mode):
+                    self.resources(body, frees=order, mode=mode)
+
+    def test_owned_borrows(self):
+        programs = [
+            "struct Item{value:i32;} fn add(x:&mut Item){x.value+=1;} fn main():i32{var x=new Item{value:40};add(&mut x);let y=&*x;return y.value+1;}",
+            "struct Item{value:i32;} fn replace(x:&mut (own Item)){*x=new Item{value:42};} fn main():i32{var x=new Item{value:1};replace(&mut x);return x.value;}",
+            "struct Item{value:i32;} struct Pair{left:own Item;right:own Item;} fn main():i32{var p:Pair={left:new Item{value:1},right:new Item{value:2}};let a=&mut p.left.value;let b=&mut p.right.value;*a=20;*b=22;return *a+*b;}",
+            "struct Item{value:i32;} fn Item.add(self:&mut Item){self.value+=1;} fn main():i32{var x=new Item{value:40};x.add();x.value+=1;return x.value;}",
+            "struct Item{value:i32;} fn main():i32{var x=new Item{value:21};x.value=x.value+21;return x.value;}",
+            "struct Item{value:i32;} fn add(x:&mut Item):i32{x.value+=1;return x.value;} fn main():i32{var x=new Item{value:1};var y=new Item{value:41};x.value=add(&mut y);return x.value;}",
+        ]
+        for mode in ("debug", "release"):
+            for body in programs:
+                with self.subTest(body=body, mode=mode):
+                    self.resources(body, mode=mode)
+
+    def test_owned_rejections(self):
+        prefix = "module reject_owned; struct Item{value:i32;} "
+        cases = [
+            ("fn main(){let x=new Item{value:1};let a=move x;let b=move x;}", "E0201", "error"),
+            ("fn main(){let x=new Item{value:1};x.value=2;}", "E0104", "error"),
+            ("fn main(){var x=new Item{value:1};let a=&*x;x=new Item{value:2};let b=a.value;}", "E0202", "error"),
+            ("fn main(){var x=new Item{value:1};let a=&mut *x;let b=move x;let c=a.value;}", "E0202", "error"),
+            ("fn main(){let x=new Item{value:1};let a:own Item?=x;}", "E0205", "error"),
+            ("fn main(){let x:own Item?=new Item{value:1};if let a=x{}}", "E0205", "error"),
+            ("struct Wrap{item:own Item;} fn main(){let p:Wrap={item:new Item{value:1}};let copy=p;}", "E0205", "error"),
+            ("struct Wrap{item:own Item;} fn main(){let p:Wrap={item:new Item{value:1}};let item=move p.item;}", "E0902", "unsupported"),
+            ("struct Wrap{item:own Item;} fn main(){let item=(Wrap{item:new Item{value:1}}).item;}", "E0902", "unsupported"),
+            ("fn main(){let r=&(new Item{value:1}).value;let x=*r;}", "E0902", "unsupported"),
+            ("fn main(){var x=new Item{value:1};x=move x;}", "E0205", "error"),
+            ("fn main(){let x=new Item{value:1};let a=&mut *x;}", "E0104", "error"),
+            ("fn invalid(x:own (&i32)){} fn main(){}", "E0204", "error"),
+            ("struct Wrap{item:own Item;} fn replace(x:&mut (own Wrap)):own Item{*x=new Wrap{item:new Item{value:2}};return new Item{value:3};} fn main(){var p=new Wrap{item:new Item{value:1}};p.item=replace(&mut p);}", "E0202", "error"),
+            ("fn free(x:own Item):i32{return x.value;} fn main(){var x=new Item{value:1};x.value=free(move x);}", "E0202", "error"),
+        ]
+        for body, code, status in cases:
+            with self.subTest(body=body):
+                self.reject(prefix + body, code, status)
+
+    def test_resource_trace_cache_mode(self):
+        for mode in ("debug", "release"):
+            source, executable, _ = self.resources("struct Item{value:i32;} fn main():i32{let item=new Item{value:42};return item.value;}", mode=mode)
+            timing=source.parent/"timing.json"
+            args=["build",source,"-o",executable,"--format","json","--timings",timing]+(["--release"] if mode=="release" else [])
+            for flags,hit,traced in (([],False,False),([],True,False),(["--trace-resources"],False,True),(["--trace-resources"],True,True)):
+                result=self.invoke(*args,*flags)
+                self.assertEqual(result.returncode,0,self.envelope(result))
+                self.assertEqual(json.loads(timing.read_text())["cache_hit"],hit)
+                run=subprocess.run([str(executable)],capture_output=True,text=True,timeout=10)
+                self.assertEqual(run.returncode,42,run.stderr)
+                self.assertEqual("cairn.alloc" in run.stderr,traced)
+                self.assertEqual("cairn.free" in run.stderr,traced)
+                if not traced: self.assertEqual(run.stderr,"")
+
+    def test_owned_modules_and_traits(self):
+        source=self.module_fixture({
+            "main.crn":"module app; import data as d; fn main():i32{let item=d.make();return d.take(move item);}",
+            "data.crn":"module data; public struct Wrap{value:Value;} struct Value{item:own Item;} struct Item{number:i32;} public fn make():Wrap{return {value:{item:new Item{number:42}}};} public fn take(x:Wrap):i32{return x.value.item.number;}",
+        })
+        executable=source.parent/("owned.exe" if os.name=="nt" else "owned")
+        for flags in ([],["--release"]):
+            result=self.invoke("build",source,"-o",executable,"--format","json",*flags)
+            self.assertEqual(result.returncode,0,self.envelope(result))
+            self.assertEqual(subprocess.run([str(executable)]).returncode,42)
+        for text,code in (("let item=d.make();d.take(item);","E0205"),("let item=d.make();let number=item.value;","E0111")):
+            source.write_text("module app; import data as d; fn main(){"+text+"}")
+            data=self.envelope(self.invoke("check",source,"--format","json"))
+            self.assertEqual(data["diagnostics"][0]["code"],code)
+
     def test_supplied_seed_cases(self):
         capabilities = json.loads(self.invoke("capabilities", "--format", "json").stdout)
         supported = set(capabilities["supported_seed_cases"])
@@ -530,7 +682,7 @@ class CompilerTests(unittest.TestCase):
                 self.reject("module tests.bad;\n"+body, code)
 
     def test_unsupported_and_cli(self):
-        for body in ["struct X:Interface{}", "fn f(x:own u32){}", "fn main(){let x:u32[2]=[1,2];}", "async fn main(){}", "fn main(){let x=\"hello\";}"]:
+        for body in ["struct X:Interface{}", "fn main(){defer cleanup();}", "fn main(){let x:u32[2]=[1,2];}", "async fn main(){}", "fn main(){let x=\"hello\";}"]:
             self.reject("module tests.future;\n"+body, "E0901", "unsupported")
         self.envelope(self.invoke("build", "--format", "json"))
         self.envelope(self.invoke("check", WORK/"nonexistent.crn", "--format", "json"))
@@ -885,10 +1037,13 @@ class CompilerTests(unittest.TestCase):
                     results.append({"id":case["id"],"status":"unsupported","reason":"ownership or interfaces not implemented"})
                 else:
                     expected=case["expected"]
-                    for mode in ("debug","release"):
-                        self.native(text,expected.get("exit_code"),expected.get("diagnostic_code"),mode)
+                    if expected["status"]=="compile_error":
+                        self.reject(text,expected["diagnostic_code"])
+                    else:
+                        for mode in ("debug","release"):
+                            self.native(text,expected.get("exit_code"),expected.get("diagnostic_code"),mode)
                     results.append({"id":case["id"],"status":"passed"})
-        self.assertEqual(supported,{case["id"] for case in SYNTAX["cases"] if case["minimum_stage"]=="M1"})
+        self.assertEqual(supported,{case["id"] for case in SYNTAX["cases"] if case["minimum_stage"] in ("M1","M2")})
         (REPORT_WORK/"syntax-seed-results.json").write_text(json.dumps({"schema_version":"0.1","cases":results},indent=2))
 
     def test_inline_hints_are_checked_functions(self):

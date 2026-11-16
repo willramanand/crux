@@ -16,6 +16,8 @@ constexpr char host[] = "unsupported", triple[] = "unsupported";
 #endif
 constexpr char runtime[] = R"C(#include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
+#include <stddef.h>
 _Noreturn void cairn_panic(const char* category, const char* file, unsigned line, unsigned column) {
     fprintf(stderr, "%s:%u:%u: %s\n", file, line, column, category);
     fflush(stderr);
@@ -23,6 +25,49 @@ _Noreturn void cairn_panic(const char* category, const char* file, unsigned line
     _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
 #endif
     abort();
+}
+#if CAIRN_TRACE_RESOURCES
+typedef union {
+    long double alignment;
+    void* pointer_alignment;
+    struct { uint64_t id; } info;
+} CairnHeader;
+static uint64_t next_resource;
+#endif
+void* cairn_allocate(size_t bytes, const char* type, const char* file, unsigned line, unsigned column) {
+    if (!bytes) { bytes = 1; }
+#if CAIRN_TRACE_RESOURCES
+    if (bytes > SIZE_MAX - sizeof(CairnHeader) || next_resource == UINT64_MAX) {
+        cairn_panic("P0005: allocation failed", file, line, column);
+    }
+    CairnHeader* header = malloc(sizeof(CairnHeader) + bytes);
+    if (!header) { cairn_panic("P0005: allocation failed", file, line, column); }
+    header->info.id = ++next_resource;
+    fprintf(stderr, "cairn.alloc %llu %s\n", (unsigned long long)header->info.id, type);
+    return header + 1;
+#else
+    (void)type;
+    void* pointer = malloc(bytes);
+    if (!pointer) { cairn_panic("P0005: allocation failed", file, line, column); }
+    return pointer;
+#endif
+}
+void cairn_deallocate(void* pointer, const char* type) {
+#if CAIRN_TRACE_RESOURCES
+    CairnHeader* header = (CairnHeader*)pointer - 1;
+    fprintf(stderr, "cairn.free %llu %s\n", (unsigned long long)header->info.id, type);
+    free(header);
+#else
+    (void)type;
+    free(pointer);
+#endif
+}
+void cairn_note_drop(const char* type) {
+#if CAIRN_TRACE_RESOURCES
+    fprintf(stderr, "cairn.drop %s\n", type);
+#else
+    (void)type;
+#endif
 }
 )C";
 void help() {
@@ -32,7 +77,7 @@ void help() {
                  "  cairn run FILE.crn [--release]\n"
                  "  cairn capabilities [--format json]\n"
                  "Options: --module-root DIRECTORY, --target "
-              << host << ", --timings PATH.json\n";
+              << host << ", --timings PATH.json, --trace-resources\n";
 }
 void capabilities() {
     std::cout
@@ -52,19 +97,26 @@ void capabilities() {
            "\"optional_default\",\"optional_if_let\",\"optional_null_comparison\",\"type_"
            "grouping\",\"shared_references\",\"exclusive_references\",\"reference_loans\","
            "\"reference_moves\",\"native_methods\",\"receiver_borrows\",\"non_escaping_reference_"
-           "parameters\"],"
+           "parameters\",\"owning_allocations\",\"resource_moves\",\"automatic_cleanup\","
+           "\"owned_fields\",\"owned_optionals\",\"resource_tracing\"],"
            "\"supported_seed_cases\":[\"scalar_arithmetic\",\"constant_overflow\",\"runtime_"
            "overflow\",\"contextual_struct_literal\",\"missing_field\",\"null_requires_optional\","
            "\"optional_default\",\"exclusive_borrow\",\"conflicting_borrows\",\"borrowed_return_"
            "forbidden\","
            "\"borrowed_field_forbidden\",\"optional_reference_grouping\",\"reference_to_optional_"
-           "grouping\"],"
+           "grouping\",\"use_after_move\",\"duplicate_ownership_argument\","
+           "\"explicit_ownership_transfer\",\"branch_dependent_move\"],"
            "\"supported_c_interop_seed_cases\":[],\"c_interop_checkpoints\":{\"M3a\":"
            "\"unsupported\",\"M3b\":\"unsupported\",\"M3c\":\"unsupported\"},"
            "\"syntax_addendum_version\":\"" CAIRN_SYNTAX_ADDENDUM_VERSION
            "\",\"supported_syntax_seed_cases\":[\"inline_hint_preserves_overflow_checks\","
-           "\"ordinary_function_also_valid_without_inline\",\"inline_hint_preserves_results\"],"
-           "\"unsupported\":[\"cyclic_imports\",\"interfaces\",\"owning_allocations\","
+           "\"ordinary_function_also_valid_without_inline\",\"inline_hint_preserves_results\","
+           "\"named_assignment_requires_move\",\"named_argument_requires_move\","
+           "\"named_return_requires_move\",\"explicit_owner_transfer\",\"fresh_temporary_needs_no_"
+           "move\","
+           "\"use_after_explicit_move_rejected\"],"
+           "\"unsupported\":[\"cyclic_imports\",\"interfaces\",\"custom_destructors\",\"partial_"
+           "moves\","
            "\"nested_reference_storage\",\"loop_carried_reborrow_cycles\",\"optional_match\","
            "\"results\",\"cleanup_defer\",\"strings_arrays\",\"c_"
            "abi\",\"generics\",\"threads_async\",\"packages\",\"formatter\",\"queries\",\"cross_"
@@ -73,7 +125,7 @@ void capabilities() {
         << json_string(host) << ",\"triple\":" << json_string(triple)
         << ",\"code_generation\":\"host_only\",\"native_execution\":\"available_requires_host_C_"
            "toolchain\",\"standard_library\":\"none\"}],"
-           "\"ownership_analysis\":\"intraprocedural_reference_loans_and_moves\","
+           "\"ownership_analysis\":\"intraprocedural_loans_resource_moves_and_cleanup\","
            "\"conservative_analysis_diagnostic\":\"E0902\",\"parser_recovery\":\"statements_and_"
            "declarations\",\"cache_scope\":\"whole_local_module_graph\"}\n";
 }
@@ -125,7 +177,7 @@ struct Timings {
 };
 } // namespace
 static int run_compiler(int argc, char** argv) {
-    bool json = false, release = false;
+    bool json = false, release = false, trace_resources = false;
     std::string command = argc > 1 ? argv[1] : "help", target = host;
     fs::path input, output, timings_path, module_root;
     Source source{"<command>", "", {}};
@@ -162,6 +214,8 @@ static int run_compiler(int argc, char** argv) {
                 json = f == "json";
             } else if (arg == "--release") {
                 release = true;
+            } else if (arg == "--trace-resources") {
+                trace_resources = true;
             } else if (arg == "-o" || arg == "--output") {
                 output = value();
             } else if (arg == "--timings") {
@@ -296,7 +350,8 @@ static int run_compiler(int argc, char** argv) {
             fingerprint(read_file(executable_path()));
         std::string key = "cairn-cache-2\n" + toolchain + "\n" + triple + "\n" + option + "\n" +
                           fs::canonical(module_root).string() + "\n" + output.string() + "\n" +
-                          program_inputs(program) + "\n" + runtime;
+                          program_inputs(program) + "\n" + runtime +
+                          "\ntrace=" + (trace_resources ? "1" : "0");
         auto cache = fs::absolute(fs::path(".cairn") / "cache" /
                                   fingerprint(source.path + output.string() + option));
         fs::create_directories(cache);
@@ -314,7 +369,7 @@ static int run_compiler(int argc, char** argv) {
         if (!hit) {
             active = "code_generation";
             timings.measure("llvm_ir", [&] {
-                write_file(ir, llvm_ir(program));
+                write_file(ir, llvm_ir(program, trace_resources));
                 write_file(runtime_source, runtime);
             });
             int status = timings.measure("object_generation", [&] {
@@ -334,6 +389,8 @@ static int run_compiler(int argc, char** argv) {
                                                      "-o",
                                                      runtime_object.string()};
             host_paths(runtime_args, CAIRN_HOST_INCLUDE, "-isystem");
+            runtime_args.push_back(std::string("-DCAIRN_TRACE_RESOURCES=") +
+                                   (trace_resources ? "1" : "0"));
             status = timings.measure("runtime_compilation", [&] { return process(runtime_args); });
             if (status) {
                 source.fail("E9001",

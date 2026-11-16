@@ -298,7 +298,19 @@ class Parser {
         Guard guard(*this);
         E left;
         auto t = take();
-        if (t.text == "&" || t.text == "*" || t.text == "move") {
+        if (t.text == "new") {
+            left = std::make_unique<Expr>();
+            left->kind = Expr::New;
+            auto value = std::make_unique<Expr>();
+            value->text = path();
+            value->span.start = t.span.start;
+            if (at("<")) {
+                s.fail("E0901", "generic allocating constructors are not implemented", peek().span);
+            }
+            need("{");
+            initializer(*value);
+            left->args.push_back(std::move(value));
+        } else if (t.text == "&" || t.text == "*" || t.text == "move") {
             left = std::make_unique<Expr>();
             left->kind = t.text == "&"   ? Expr::Borrow
                          : t.text == "*" ? Expr::Dereference
@@ -328,8 +340,7 @@ class Parser {
                 left->kind = Expr::Boolean;
             } else if (t.text == "null") {
                 left->kind = Expr::Null;
-            } else if (t.text == "try" || t.text == "new" || t.text == "await" ||
-                       t.text == "spawn") {
+            } else if (t.text == "try" || t.text == "await" || t.text == "spawn") {
                 s.fail("E0901", "expression feature '" + t.text + "' is not implemented", t.span);
             } else if (t.kind == Token::Word) {
                 // Apply the identifier rules even though the token has been consumed.

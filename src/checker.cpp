@@ -26,7 +26,14 @@ Type resolve_type(Program& program, Unit& unit, const Type& type, Span span) {
         return Type::compose(type.form, std::move(element));
     }
     if (type.form == Type::Owner) {
-        unit.source->fail("E0901", "owning allocations are not implemented", span);
+        auto element = resolve_type(program, unit, *type.element, span);
+        if (element.contains_borrow()) {
+            unit.source->fail("E0204", "owned storage cannot contain borrowed references", span);
+        }
+        if (element.name == "void") {
+            unit.source->fail("E0102", "owning pointers require a value payload", span);
+        }
+        return Type::compose(Type::Owner, std::move(element));
     }
     if (type.bits() || type.name == "void") {
         return type;
@@ -107,16 +114,30 @@ class Checker {
         }
         e = std::move(base);
     }
+    void dereference_one(E& e) {
+        if (e->type.form == Type::Owner && !e->is_place) {
+            auto temporary = std::make_unique<Expr>();
+            temporary->kind = Expr::Temporary;
+            temporary->span = e->span;
+            temporary->type = e->type;
+            temporary->symbol = next_id++;
+            temporary->is_place = temporary->mutable_place = true;
+            temporary->args.push_back(std::move(e));
+            e = std::move(temporary);
+        }
+        auto deref = std::make_unique<Expr>();
+        deref->kind = Expr::Dereference;
+        deref->span = e->span;
+        deref->type = *e->type.element;
+        deref->is_place = true;
+        deref->mutable_place =
+            e->type.form == Type::Owner ? e->mutable_place : e->type.form == Type::MutableReference;
+        deref->args.push_back(std::move(e));
+        e = std::move(deref);
+    }
     void dereference(E& e) {
-        while (e->type.reference()) {
-            auto deref = std::make_unique<Expr>();
-            deref->kind = Expr::Dereference;
-            deref->span = e->span;
-            deref->type = *e->type.element;
-            deref->is_place = true;
-            deref->mutable_place = e->type.form == Type::MutableReference;
-            deref->args.push_back(std::move(e));
-            e = std::move(deref);
+        while (e->type.reference() || e->type.form == Type::Owner) {
+            dereference_one(e);
         }
     }
     std::pair<const Field*, size_t> field(const Type& type, const std::string& name, Span span) {
@@ -173,7 +194,7 @@ class Checker {
         return nullptr;
     }
     Function* find_method(Type type, const std::string& name, Span span) {
-        while (type.reference()) {
+        while (type.reference() || type.form == Type::Owner) {
             type = *type.element;
         }
         auto structure = program.structures->find(type.name);
@@ -203,6 +224,13 @@ class Checker {
         return nullptr;
     }
     void receiver(E& e, const Type& expected) {
+        if (expected.form == Type::Owner) {
+            coerce(e, expected);
+            return;
+        }
+        if (e->type.form == Type::Owner) {
+            dereference(e);
+        }
         if (!expected.reference()) {
             dereference(e);
             coerce(e, expected);
@@ -254,7 +282,7 @@ class Checker {
                 while (dot != std::string::npos) {
                     auto begin = dot + 1;
                     dot = name.find('.', begin);
-                    while (b.type.reference()) {
+                    while (b.type.reference() || b.type.form == Type::Owner) {
                         b.type = *b.type.element;
                     }
                     auto f = field(b.type, name.substr(begin, dot - begin), span).first;
@@ -494,6 +522,10 @@ class Checker {
         return value;
     }
     std::optional<Type> hint(const E& e) {
+        if (e->kind == Expr::New) {
+            auto value = resolve_type(program, unit, Type{e->args[0]->text}, e->span);
+            return Type::compose(Type::Owner, std::move(value));
+        }
         if (e->kind == Expr::PlaceValue || e->kind == Expr::Temporary) {
             return e->type;
         }
@@ -509,8 +541,9 @@ class Checker {
                 return Type::compose(
                     e->text == "&mut" ? Type::MutableReference : Type::SharedReference, *inner);
             }
-            return inner->reference() ? std::optional<Type>{*inner->element}
-                                      : std::optional<Type>{};
+            return inner->reference() || inner->form == Type::Owner
+                       ? std::optional<Type>{*inner->element}
+                       : std::optional<Type>{};
         }
         if (e->kind == Expr::Boolean) {
             return Type{"bool"};
@@ -548,7 +581,7 @@ class Checker {
         if (e->kind == Expr::Member) {
             auto base = hint(e->args[0]);
             if (base) {
-                while (base->reference()) {
+                while (base->reference() || base->form == Type::Owner) {
                     base = *base->element;
                 }
                 return field(*base, e->text, e->span).first->type;
@@ -656,12 +689,22 @@ class Checker {
             }
         }
         switch (e->kind) {
+        case Expr::New: {
+            auto type = resolve_type(program, unit, Type{e->args[0]->text}, e->span);
+            expression(e->args[0], type);
+            e->type = Type::compose(Type::Owner, std::move(type));
+            break;
+        }
         case Expr::PlaceValue:
             break;
         case Expr::Temporary:
             throw std::logic_error("internal error: a receiver temporary was checked twice");
         case Expr::Borrow:
             expression(e->args[0]);
+            if (expected && expected->reference() && e->args[0]->type.form == Type::Owner &&
+                *expected->element == *e->args[0]->type.element) {
+                dereference_one(e->args[0]);
+            }
             if (!e->args[0]->is_place) {
                 s.fail("E0106", "a borrow requires an addressable place", e->span);
             }
@@ -678,8 +721,14 @@ class Checker {
             break;
         case Expr::Dereference:
             expression(e->args[0]);
-            if (!e->args[0]->type.reference()) {
+            if (!e->args[0]->type.reference() && e->args[0]->type.form != Type::Owner) {
                 s.fail("E0102", "dereferencing requires a safe reference", e->span);
+            }
+            if (e->args[0]->type.form == Type::Owner) {
+                auto value = std::move(e->args[0]);
+                dereference_one(value);
+                e = std::move(value);
+                break;
             }
             e->type = *e->args[0]->type.element;
             e->is_place = true;
@@ -1182,6 +1231,7 @@ void check(Program& program, bool executable) {
             for (auto& structure : unit->module.structures) {
                 declare(structure.name, structure.span);
                 structure.type = Type{unit->module.name + "." + structure.name};
+                structure.type.traits = std::make_shared<TypeTraits>();
                 (*program.structures)[structure.type.name] = &structure;
             }
             for (const auto& constant : unit->module.constants) {
@@ -1267,7 +1317,7 @@ void check(Program& program, bool executable) {
                     f.receiver = !f.parameters.empty() && f.parameters[0].name == "self";
                     if (f.receiver) {
                         auto type = f.parameters[0].type;
-                        if (type.reference()) {
+                        if (type.reference() || type.form == Type::Owner) {
                             type = *type.element;
                         }
                         if (type != *f.method_type) {
@@ -1287,8 +1337,7 @@ void check(Program& program, bool executable) {
             throw;
         }
     }
-    // Bound acyclic by-value layouts before LLVM sees them. Pointer/owner recursion is a later
-    // feature.
+    // Owning indirection breaks layout recursion; direct by-value cycles remain invalid.
     std::set<std::string> active;
     std::map<std::string, std::pair<size_t, size_t>> layouts;
     std::function<std::pair<size_t, size_t>(const Type&, Source&, Span)> layout;
@@ -1300,7 +1349,7 @@ void check(Program& program, bool executable) {
             }
             return {bytes + 8, depth + 1};
         }
-        if (type.bits()) {
+        if (type.bits() || type.form == Type::Owner || type.reference()) {
             return {8, 0};
         }
         if (active.contains(type.name)) {
@@ -1334,6 +1383,36 @@ void check(Program& program, bool executable) {
             for (const auto& structure : unit.module.structures) {
                 layout(structure.type, *unit.source, structure.span);
             }
+        } catch (const Stop&) {
+            if (index != 0) {
+                program.units[0]->source->diagnostics.insert(
+                    program.units[0]->source->diagnostics.end(), unit.source->diagnostics.begin(),
+                    unit.source->diagnostics.end());
+            }
+            throw;
+        }
+    }
+    // Nominal traits are shared by every resolved use, including forward signatures.
+    bool changed;
+    do {
+        changed = false;
+        for (auto& unit : program.units) {
+            for (auto& structure : unit->module.structures) {
+                bool copyable = true, cleanup = false;
+                for (const auto& field : structure.fields) {
+                    copyable = copyable && field.type.copyable();
+                    cleanup = cleanup || field.type.needs_cleanup();
+                }
+                auto& traits = *structure.type.traits;
+                changed = changed || traits.copyable != copyable || traits.cleanup != cleanup;
+                traits.copyable = copyable;
+                traits.cleanup = cleanup;
+            }
+        }
+    } while (changed);
+    for (size_t index : program.order) {
+        auto& unit = *program.units[index];
+        try {
             Checker(program, unit).run(executable && index == 0);
         } catch (const Stop&) {
             if (index != 0) {
@@ -1351,7 +1430,8 @@ std::string interface_text(const Module& module) {
     for (const auto& structure : module.structures) {
         // Private layout dependencies also affect the representation of public aggregates.
         out << "struct " << structure.name << " public=" << structure.public_symbol
-            << " copyable=1 destructor=0 {";
+            << " copyable=" << structure.type.copyable()
+            << " cleanup=" << structure.type.needs_cleanup() << " destructor=0 {";
         for (const auto& field : structure.fields) {
             out << field.name << ':' << field.type.name << " public=" << field.public_symbol << ';';
         }

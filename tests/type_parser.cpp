@@ -19,6 +19,14 @@ Type parameter(const std::string& spelling) {
 }
 
 void run() {
+    auto resource = Type{"Resource"};
+    resource.traits = std::make_shared<cairn::TypeTraits>();
+    resource.traits->copyable = false;
+    resource.traits->cleanup = true;
+    auto unwrapped = Type::compose(Type::Owner, resource);
+    unwrapped = *unwrapped.element;
+    require(unwrapped == resource && !unwrapped.copyable() && unwrapped.needs_cleanup(),
+            "assigning from an owned child must preserve its lifetime and traits");
     auto optional_reference = parameter("&Enemy?");
     require(optional_reference.form == Type::Optional &&
                 optional_reference.element->form == Type::SharedReference &&

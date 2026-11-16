@@ -1,0 +1,89 @@
+{
+  "schema_version": "0.1",
+  "checkpoint": "owning-allocations-and-automatic-cleanup",
+  "date": "2026-11-16",
+  "compiler_version": "0.2.5-prototype",
+  "language_version": "0.2-draft",
+  "syntax_addendum_version": "0.3-draft",
+  "configurations": [
+    {
+      "host": "windows-x64",
+      "compiler_build": "Debug",
+      "status": "passed",
+      "ctest_tests": 2,
+      "test_groups": 55,
+      "skipped_count": 2,
+      "type_parser": "passed",
+      "llvm_version": "23.1.1",
+      "seconds": 111.39,
+      "compiler_sha256": "134aaadb456b40c3005df676a5451805ed7ecb8b7a582de98e20ce891c5418ad",
+      "test_log_sha256": "638a07a34ec16c75c7d82020ab15c024a3259a0f2bdf1e2feecf1bbd4d20f108"
+    },
+    {
+      "host": "windows-x64",
+      "compiler_build": "Release",
+      "status": "passed",
+      "ctest_tests": 2,
+      "test_groups": 55,
+      "skipped_count": 2,
+      "type_parser": "passed",
+      "llvm_version": "23.1.1",
+      "seconds": 83.35,
+      "compiler_sha256": "f15fb6ae65010d91c5887bb2b178238d13a137c9224532630cd17c8cb568d658",
+      "test_log_sha256": "de4891e967b36d6c565f8a6417527675a9d86d14f6f86c76e4e27783b3a9322f"
+    }
+  ],
+  "seed_counts": {
+    "core": {
+      "passed": 17,
+      "unsupported": 9
+    },
+    "syntax_adjustments": {
+      "unsupported": 12,
+      "passed": 9
+    },
+    "c_interop": {
+      "unsupported": 35
+    }
+  },
+  "quality": {
+    "windows": {
+      "status": "passed",
+      "clang_format": "23.1.1",
+      "clang_tidy": "23.1.1"
+    },
+    "linux": {
+      "status": "not_run",
+      "reason": "WSL refuses even /bin/true with Wsl/Service/0x80072747; Ubuntu restart approval pending."
+    }
+  },
+  "linux_verification": {
+    "status": "blocked_environment",
+    "last_verified_compiler": "0.2.4-prototype",
+    "reason": "WSL socket buffer exhaustion (0x80072747); no Linux result is claimed for this checkpoint."
+  },
+  "ownership_analysis": "intraprocedural_loans_resource_moves_and_cleanup",
+  "conservative_analysis_diagnostic": "E0902",
+  "custom_destructors": "unsupported",
+  "partial_moves": "unsupported",
+  "defer": "unsupported",
+  "panic_unwinding": "unsupported",
+  "allocation_failure_injection": "not_tested",
+  "sanitizers": "not_run",
+  "resource_tests": {
+    "native_modes": [
+      "debug",
+      "release"
+    ],
+    "checks": [
+      "exact_once_release",
+      "reverse_scope_and_field_order",
+      "moves_and_returns",
+      "optional_transfer_and_lazy_fallback",
+      "reassignment_rhs_before_cleanup",
+      "loop_break_continue_step_and_condition_cleanup",
+      "borrowed_handle_invalidation_rejection",
+      "trace_mode_cache_invalidation"
+    ]
+  }
+}

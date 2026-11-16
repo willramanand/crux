@@ -56,12 +56,25 @@ struct Token {
     enum Kind { Word, Number, FloatNumber, Symbol, End } kind;
 };
 std::vector<Token> lex(Source& source);
+struct TypeTraits {
+    bool copyable = true, cleanup = false;
+};
 struct Type {
     enum Form { Named, Optional, SharedReference, MutableReference, Owner } form = Named;
     std::string name = "void";
     std::shared_ptr<const Type> element;
+    std::shared_ptr<TypeTraits> traits;
     Type() = default;
     explicit Type(std::string name) : name(std::move(name)) {}
+    Type(const Type&) = default;
+    Type(Type&&) noexcept = default;
+    Type& operator=(Type value) noexcept {
+        std::swap(form, value.form);
+        name.swap(value.name);
+        element.swap(value.element);
+        traits.swap(value.traits);
+        return *this;
+    }
     static Type compose(Form form, Type element);
     bool reference() const {
         return form == SharedReference || form == MutableReference;
@@ -70,8 +83,15 @@ struct Type {
         return reference() || (element && element->contains_borrow());
     }
     bool copyable() const {
+        if (form == Named) {
+            return !traits || traits->copyable;
+        }
         return form != MutableReference && form != Owner &&
                (form != Optional || element->copyable());
+    }
+    bool needs_cleanup() const {
+        return form == Owner || (form == Optional && element->needs_cleanup()) ||
+               (form == Named && traits && traits->cleanup);
     }
     int bits() const;
     bool floating() const {
@@ -118,7 +138,8 @@ struct Expr {
         Move,
         MethodCall,
         Temporary,
-        PlaceValue
+        PlaceValue,
+        New
     } kind;
     Span span;
     std::string text;
@@ -229,6 +250,6 @@ Program load_program(Source& entry, Module module, const std::filesystem::path& 
 void check(Program& program, bool executable);
 void check_borrows(Program& program);
 std::string program_inputs(const Program& program);
-std::string llvm_ir(const Program& program);
+std::string llvm_ir(const Program& program, bool trace_resources = false);
 std::string interface_text(const Module& module);
 } // namespace cairn
