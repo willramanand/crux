@@ -42,6 +42,7 @@ class Loader {
                 dependency=program.units.size(); program.units.push_back(std::move(loaded));
                 auto& target=*program.units[dependency];
                 target.source->validate(); auto tokens=lex(*target.source); target.module=parse(*target.source,tokens);
+                if(!target.source->diagnostics.empty()) throw Stop{};
                 if(target.module.name!=import.path) unit.source->fail("E0112","import '"+import.path+"' resolved to a file declaring module '"+target.module.name+"'",import.span);
                 names[import.path]=dependency;
             }

@@ -40,7 +40,7 @@ void capabilities() {
       "\"supported_c_interop_seed_cases\":[],\"c_interop_checkpoints\":{\"M3a\":\"unsupported\",\"M3b\":\"unsupported\",\"M3c\":\"unsupported\"},"
       "\"unsupported\":[\"cyclic_imports\",\"structs\",\"ownership\",\"references\",\"optionals\",\"results\",\"cleanup_defer\",\"strings_arrays\",\"c_abi\",\"generics\",\"threads_async\",\"packages\",\"formatter\",\"queries\",\"cross_compilation\"],"
       "\"targets\":[{\"name\":"<<json_string(host)<<",\"triple\":"<<json_string(triple)<<",\"code_generation\":\"host_only\",\"native_execution\":\"available_requires_host_C_toolchain\",\"standard_library\":\"none\"}],"
-      "\"ownership_analysis\":\"unsupported\",\"parser_recovery\":\"first_error\",\"cache_scope\":\"whole_local_module_graph\"}\n";
+      "\"ownership_analysis\":\"unsupported\",\"parser_recovery\":\"statements_and_declarations\",\"cache_scope\":\"whole_local_module_graph\"}\n";
 }
 void host_paths(std::vector<std::string>& arguments,const std::string& paths,const std::string& flag) {
 #ifdef _WIN32
@@ -106,6 +106,7 @@ int main(int argc,char** argv) {
         active="syntax";
         auto tokens=timings.measure("lex",[&]{source.validate(); return lex(source);});
         auto module=timings.measure("parse",[&]{return parse(source,tokens);});
+        if(!source.diagnostics.empty()) throw Stop{};
         if(module_root.empty()) module_root=fs::path(source.path).parent_path();
         auto program=timings.measure("load_modules",[&]{return load_program(source,std::move(module),module_root);}); checks[active]="passed";
         const auto& entry_module=program.units[0]->module;

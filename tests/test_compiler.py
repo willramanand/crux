@@ -496,6 +496,27 @@ class CompilerTests(unittest.TestCase):
         missing=self.envelope(self.invoke("check",WORK/"missing-again.crn","--format","json"))
         self.assertEqual(missing["diagnostics"][0]["code"],"E0700")
 
+    def test_parser_recovery_never_generates_code(self):
+        source=self.fixture("module recovery; fn main(){let first=; let second=; return;}")
+        executable=source.parent/"must-not-exist.exe"
+        result=self.invoke("build",source,"-o",executable,"--format","json")
+        data=self.envelope(result)
+        self.assertEqual([d["code"] for d in data["diagnostics"]],["E0003","E0003"])
+        self.assertEqual(data["checks"]["syntax"],"failed"); self.assertEqual(data["checks"]["types"],"not_run")
+        self.assertFalse(executable.exists())
+        self.assertEqual(result.stdout,self.invoke("build",source,"-o",executable,"--format","json").stdout)
+        declaration=self.fixture("module recovery; fn broken(value:){} fn main(){let value=;}")
+        data=self.envelope(self.invoke("check",declaration,"--format","json"))
+        self.assertEqual(len(data["diagnostics"]),2)
+        limited=self.fixture("module recovery; fn main(){"+"let x=;"*100+"}")
+        data=self.envelope(self.invoke("check",limited,"--format","json"))
+        self.assertEqual(data["diagnostics"][-1]["code"],"E0002")
+        self.assertLessEqual(len(data["diagnostics"]),33)
+        imported=self.module_fixture({"main.crn":"module app; import dep; fn main(){}","dep.crn":"module dep; fn f(){let x=; let y=;}"})
+        data=self.envelope(self.invoke("check",imported,"--format","json"))
+        self.assertEqual(len(data["diagnostics"]),2)
+        self.assertTrue(all(Path(d["primary_span"]["file"]).name=="dep.crn" for d in data["diagnostics"]))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

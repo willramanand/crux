@@ -1,0 +1,50 @@
+{
+  "schema_version": "0.1",
+  "checkpoint": "syntax-recovery-draft-0.2",
+  "date": "2026-11-16",
+  "compiler_version": "0.2.0-prototype",
+  "language_version": "0.2-draft",
+  "configurations": [
+    {
+      "host": "windows-x64",
+      "compiler_build": "Debug",
+      "llvm_version": "23.1.1",
+      "test_groups": 27,
+      "skipped_count": 2,
+      "status": "passed",
+      "seconds": 41.93
+    },
+    {
+      "host": "windows-x64",
+      "compiler_build": "Release",
+      "llvm_version": "23.1.1",
+      "test_groups": 27,
+      "skipped_count": 2,
+      "status": "passed",
+      "seconds": 34.0
+    },
+    {
+      "host": "linux-x64-wsl-ubuntu-24.04",
+      "compiler_build": "Debug",
+      "llvm_version": "23.1.6",
+      "test_groups": 27,
+      "skipped_count": 1,
+      "status": "passed",
+      "seconds": 174.93
+    },
+    {
+      "host": "linux-x64-wsl-ubuntu-24.04",
+      "compiler_build": "Release",
+      "llvm_version": "23.1.6",
+      "test_groups": 27,
+      "skipped_count": 1,
+      "status": "passed",
+      "seconds": 147.83
+    }
+  ],
+  "c_interop_cases": {
+    "unsupported": 35,
+    "abi_assertions_executed": false
+  },
+  "ownership_analysis": "unsupported"
+}

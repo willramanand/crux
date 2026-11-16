@@ -63,9 +63,27 @@ class Parser {
     Token take() { auto t=peek(); if(t.kind!=Token::End) ++pos; return t; }
     bool at(const std::string& x) const { return peek().text==x; }
     bool eat(const std::string& x) { if(!at(x)) return false; take(); return true; }
+    void recover(size_t origin,bool declaration) {
+        const auto& code=s.diagnostics.back().code;
+        if(code!="E0003"&&code!="E0004"&&code!="E0106") throw Stop{};
+        if(s.diagnostics.size()>=32) s.fail("E0002","prototype diagnostic limit is 32",peek().span);
+        if(pos==origin&&peek().kind!=Token::End) take();
+        int braces=0;
+        static const std::set<std::string> statement_starts={"let","var","if","while","for","return","break","continue"};
+        while(peek().kind!=Token::End) {
+            if(braces==0) {
+                if(declaration&&(at("fn")||at("public")||at("const"))) return;
+                if(!declaration&&(at("}")||statement_starts.contains(peek().text))) return;
+                if(!declaration&&eat(";")) return;
+            }
+            if(eat("{")) ++braces;
+            else if(eat("}")) { if(braces>0) --braces; else if(declaration) return; }
+            else take();
+        }
+    }
     Token need(const std::string& x) { if(!at(x)) s.fail("E0003","expected '"+x+"', found '"+peek().text+"'",peek().span); return take(); }
     Token identifier() {
-        static const std::set<std::string> reserved={"fn","public","module","import","let","var","const","if","else","while","for","return","break","continue","true","false","null","as","mut","own","move","new","struct","enum","match","fails","try","defer","drop","unsafe","extern","export","async","await","spawn","tasks","interface","impl","distinct","discard","reflect","inline","noinline"};
+        static const std::set<std::string> reserved={"fn","public","module","import","let","var","const","type","if","else","while","for","return","break","continue","true","false","null","as","mut","own","move","new","struct","enum","match","fails","try","defer","drop","unsafe","extern","export","async","await","spawn","tasks","interface","impl","distinct","discard","reflect","inline","noinline"};
         if(peek().kind!=Token::Word||reserved.contains(peek().text)) s.fail("E0003","expected identifier",peek().span);
         return take();
     }
@@ -139,7 +157,11 @@ class Parser {
     }
     S block() {
         Guard guard(*this); auto b=std::make_unique<Stmt>(); b->kind=Stmt::Block; b->span.start=need("{").span.start;
-        while(!at("}")&&peek().kind!=Token::End) b->statements.push_back(stmt());
+        while(!at("}")&&peek().kind!=Token::End) {
+            auto origin=pos;
+            try { b->statements.push_back(stmt()); }
+            catch(const Stop&) { recover(origin,false); }
+        }
         b->span.end=need("}").span.end; return b;
     }
     S simple(bool semicolon=true) {
@@ -193,12 +215,18 @@ public:
             auto end=need(";").span.end; m.imports.push_back({name,alias,{start,end}});
         }
         while(peek().kind!=Token::End) {
+            auto origin=pos;
+            try {
             Function f; f.span.start=peek().span.start; f.public_symbol=eat("public");
             if(eat("const")) {
                 auto name=identifier(); need(":"); auto ty=type(); need("="); auto value=expr(); auto end=need(";");
                 m.constants.push_back({name.text,ty,std::move(value),{f.span.start,end.span.end},f.public_symbol}); continue;
             }
-            if(!at("fn")) s.fail("E0901","only ordinary function declarations are implemented; found '"+peek().text+"'",peek().span);
+            if(!at("fn")) {
+                static const std::set<std::string> later={"struct","enum","interface","impl","drop","distinct","type","c","extern","export","unsafe","async","reflect","inline","noinline","var","let"};
+                if(later.contains(peek().text)) s.fail("E0901","declaration feature '"+peek().text+"' is not implemented",peek().span);
+                s.fail("E0003","expected function or constant declaration",peek().span);
+            }
             need("fn"); f.name=identifier().text;
             if(at(".")||at("<")) s.fail("E0901","methods and generic functions are not implemented",peek().span);
             need("(");
@@ -209,6 +237,7 @@ public:
             need(")"); if(eat(":")) f.result=type();
             if(at("fails")) s.fail("E0901","typed errors are not implemented",peek().span);
             f.body=block(); f.span.end=f.body->span.end; m.functions.push_back(std::move(f));
+            } catch(const Stop&) { recover(origin,true); }
         }
         return m;
     }

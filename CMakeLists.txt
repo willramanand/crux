@@ -20,6 +20,8 @@ add_executable(cairn src/main.cpp src/source.cpp src/parser.cpp src/modules.cpp 
 target_include_directories(cairn PRIVATE src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_options(cairn PRIVATE -Wall -Wextra -Wconversion -Wshadow)
 if(WIN32)
+  # Recovery frames need headroom to report the parser's bounded nesting diagnostic.
+  target_link_options(cairn PRIVATE "LINKER:/STACK:8388608")
   execute_process(COMMAND "${CAIRN_CLANG}" --print-runtime-dir OUTPUT_VARIABLE CLANG_RUNTIME_DIR OUTPUT_STRIP_TRAILING_WHITESPACE)
   find_library(CAIRN_BUILTINS NAMES clang_rt.builtins-x86_64 HINTS "${CLANG_RUNTIME_DIR}" "${CLANG_RUNTIME_DIR}/../windows" REQUIRED NO_DEFAULT_PATH)
   target_link_libraries(cairn PRIVATE "${CAIRN_BUILTINS}")
