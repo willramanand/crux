@@ -119,6 +119,20 @@ struct Binding {
     std::optional<double> floating_constant = {};
     std::string link_name;
 };
+void validate_result_storage(Source& source, const Type& type, Span span) {
+    if ((type.reference() || type.form == Type::Owner) && type.element->contains_result()) {
+        source.fail("E0902",
+                    type.reference() ? "result handling through references is not implemented"
+                                     : "result obligations in owned storage are not implemented",
+                    span);
+    }
+    if (type.element) {
+        validate_result_storage(source, *type.element, span);
+    }
+    if (type.error) {
+        validate_result_storage(source, *type.error, span);
+    }
+}
 class Checker {
     Source& s;
     Module& module;
@@ -261,6 +275,15 @@ class Checker {
                                "a nested result payload must be bound and handled or explicitly "
                                "discarded",
                                arm->span);
+                    }
+                }
+                const auto& payload = enumeration.variants[arm->variant_index].fields;
+                for (size_t i = 0; i < payload.size(); ++i) {
+                    if (!fields.contains(i) && payload[i].type.contains_result()) {
+                        s.fail(
+                            "E0301",
+                            "a result-bearing payload field cannot be omitted from a match pattern",
+                            arm->span);
                     }
                 }
             }
@@ -989,6 +1012,9 @@ class Checker {
         }
         case Expr::New: {
             auto type = resolve_type(program, unit, Type{e->args[0]->text}, e->span);
+            if (type.contains_result()) {
+                s.fail("E0902", "result obligations in owned storage are not implemented", e->span);
+            }
             expression(e->args[0], type);
             e->type = Type::compose(Type::Owner, std::move(type));
             break;
@@ -1613,11 +1639,6 @@ void check(Program& program, bool executable) {
                                            field.span);
                     }
                     field.type = resolve_type(program, *unit, field.type, field.span);
-                    if (field.type.contains_result()) {
-                        unit->source->fail(
-                            "E0902", "result obligations in aggregate fields are not implemented",
-                            field.span);
-                    }
                     if (field.type.contains_borrow()) {
                         unit->source->fail("E0204",
                                            "borrowed references cannot be stored in struct fields",
@@ -1655,11 +1676,6 @@ void check(Program& program, bool executable) {
                             unit->source->fail("E0101", "duplicate enum payload field", field.span);
                         }
                         field.type = resolve_type(program, *unit, field.type, field.span);
-                        if (field.type.contains_result()) {
-                            unit->source->fail(
-                                "E0902", "result obligations in enum payloads are not implemented",
-                                field.span);
-                        }
                         if (field.type.contains_borrow()) {
                             unit->source->fail(
                                 "E0204", "borrowed references cannot be stored in enum payloads",
@@ -1833,33 +1849,60 @@ void check(Program& program, bool executable) {
             for (auto& structure : unit->module.structures) {
                 bool copyable = !structure.type.traits->destructor;
                 bool cleanup = structure.type.traits->destructor;
+                bool results = false;
                 for (const auto& field : structure.fields) {
                     copyable = copyable && field.type.copyable();
                     cleanup = cleanup || field.type.needs_cleanup();
+                    results = results || field.type.contains_result();
                 }
                 auto& traits = *structure.type.traits;
-                changed = changed || traits.copyable != copyable || traits.cleanup != cleanup;
+                changed = changed || traits.copyable != copyable || traits.cleanup != cleanup ||
+                          traits.results != results;
                 traits.copyable = copyable;
                 traits.cleanup = cleanup;
+                traits.results = results;
             }
             for (auto& enumeration : unit->module.enumerations) {
-                bool copyable = true, cleanup = false;
+                bool copyable = true, cleanup = false, results = false;
                 for (const auto& variant : enumeration.variants) {
                     for (const auto& field : variant.fields) {
                         copyable = copyable && field.type.copyable();
                         cleanup = cleanup || field.type.needs_cleanup();
+                        results = results || field.type.contains_result();
                     }
                 }
                 auto& traits = *enumeration.type.traits;
-                changed = changed || traits.copyable != copyable || traits.cleanup != cleanup;
+                changed = changed || traits.copyable != copyable || traits.cleanup != cleanup ||
+                          traits.results != results;
                 traits.copyable = copyable;
                 traits.cleanup = cleanup;
+                traits.results = results;
             }
         }
     } while (changed);
     for (size_t index : program.order) {
         auto& unit = *program.units[index];
         try {
+            // Shared nominal traits settle after every signature is resolved. Recheck
+            // wrappers here so forward declarations cannot conceal result-bearing storage.
+            for (const auto& structure : unit.module.structures) {
+                for (const auto& field : structure.fields) {
+                    validate_result_storage(*unit.source, field.type, field.span);
+                }
+            }
+            for (const auto& enumeration : unit.module.enumerations) {
+                for (const auto& variant : enumeration.variants) {
+                    for (const auto& field : variant.fields) {
+                        validate_result_storage(*unit.source, field.type, field.span);
+                    }
+                }
+            }
+            for (const auto& function : unit.module.functions) {
+                validate_result_storage(*unit.source, function.result, function.span);
+                for (const auto& parameter : function.parameters) {
+                    validate_result_storage(*unit.source, parameter.type, parameter.span);
+                }
+            }
             Checker(program, unit).run(executable && index == 0);
             for (const auto& shape : program.result_shapes) {
                 if (shape->module_name == unit.module.name) {
@@ -1882,7 +1925,8 @@ std::string interface_text(const Module& module) {
     for (const auto& enumeration : module.enumerations) {
         out << "enum " << enumeration.name << " public=" << enumeration.public_symbol
             << " copyable=" << enumeration.type.copyable()
-            << " cleanup=" << enumeration.type.needs_cleanup() << " {";
+            << " cleanup=" << enumeration.type.needs_cleanup()
+            << " results=" << enumeration.type.contains_result() << " {";
         for (const auto& variant : enumeration.variants) {
             out << variant.name << '{';
             for (const auto& field : variant.fields) {
@@ -1898,6 +1942,7 @@ std::string interface_text(const Module& module) {
         out << "struct " << structure.name << " public=" << structure.public_symbol
             << " copyable=" << structure.type.copyable()
             << " cleanup=" << structure.type.needs_cleanup()
+            << " results=" << structure.type.contains_result()
             << " destructor=" << (structure.destructor != nullptr) << " {";
         for (const auto& field : structure.fields) {
             out << field.name << ':' << field.type.name << " public=" << field.public_symbol << ';';

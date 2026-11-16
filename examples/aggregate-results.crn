@@ -1,0 +1,26 @@
+module aggregate_results;
+
+enum ReadError { invalid, }
+
+struct Readings {
+    first: Result<i32, ReadError>;
+    second: Result<i32, ReadError>;
+}
+
+fn read(value: i32): i32 fails ReadError {
+    if (value < 0) {
+        return err(.invalid);
+    }
+    return ok(value);
+}
+
+fn sum(readings: Readings): i32 {
+    let first = match readings.first { ok(n) => n, err(_) => 0, };
+    let second = match readings.second { ok(n) => n, err(_) => 0, };
+    return first + second;
+}
+
+fn main(): i32 {
+    let readings = Readings { first: read(20), second: read(22) };
+    return sum(readings);
+}

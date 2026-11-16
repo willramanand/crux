@@ -88,6 +88,17 @@ These are separate environmental observations, not comparable native compiler CP
 
 Runtime reuse validates the compiler/toolchain/target/options/runtime/environment context, runtime object content and every header recorded by Clang `-MD`. Ambient include override variables force runtime and whole-graph misses. Missing or malformed records rebuild. This follows the configured version-pinned SDK model; SDK/toolchain replacement requires reconfiguration. Fingerprints are cache identities, not a security boundary. Native unit tests cover escaped dependency paths, header/object/context changes and malformed/missing dependencies; integration tests cover graph edits, damaged object/depfile records and include-override bypass/recovery.
 
+Compiler follow-up for 0.2.11 aggregate-result tracking: five shuffled before/after Windows pairs per program mode, using the same Release host compiler settings, SDK, three-module workload and harness. Both programs executed after every timed build. Medians in milliseconds:
+
+| Mode / version | Cold | No-op | Private edit | Public edit | Link only |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| O0 / 0.2.10 | 194.605 | 21.850 | 135.191 | 139.843 | 81.334 |
+| O0 / 0.2.11 | 186.203 | 22.318 | 133.072 | 136.332 | 77.365 |
+| O2 / 0.2.10 | 184.952 | 21.367 | 136.342 | 133.224 | 74.527 |
+| O2 / 0.2.11 | 187.965 | 21.693 | 141.342 | 133.408 | 77.174 |
+
+Use the [raw comparison](../benchmarks/performance/2026-11-16/windows-aggregate-build-comparison.json) for the authoritative samples and stage medians. Type/ownership stages remain well below one millisecond on this small scalar graph; it does not measure large result-bearing graphs. Some O2 cold/link medians exceed the prior five-sample observed maximum and need repetition before attribution; no compiler-performance budget pass is claimed. These source paths and host activity differ from the earlier seven-sample dataset, so compare versions within the paired experiment. The 0.2.10 runtime kernels above were not rerun for this follow-up.
+
 ## Reproduce
 
 After building the host compiler with `scripts/build.ps1 -Configuration Release` or `bash scripts/build-linux.sh Release`:
@@ -111,4 +122,4 @@ These are the executed harness settings with fresh reproduction destinations. Ex
 
 Windows and Linux Debug/Release host builds passed all three CTest entries (type/storage, runtime-cache, conformance). Each conformance run had 87 groups with the usual two Windows/one Linux platform skips, testing Cairn O0 and O2. Both hosts passed C++ formatting and clang-tidy. [Checkpoint fingerprints and omissions](validation/native-performance.json). Original seed expectations remain unchanged: core 22 passed/4 unsupported, syntax 9/12, C interoperability 0/35.
 
-This does not validate sanitizer behavior, macOS, ARM64, cross compilation, C ABI performance, generics, arrays/buffers, text, collections, asset processing or concurrency. Those surfaces are unavailable or unimplemented, not performance passes. No idiomatic standard-library or representative application comparison has yet run. Further work must expand beyond these kernels as real features arrive, measure aggregate layout/copy costs and runtime allocation counts, and implement selective module reuse with actual optimization-body dependencies. The current enum/result representation uses separate payload records; compact representation and aggregate ABI costs remain to be measured. M2 handling obligations in aggregate storage and partial moves remain the next language work.
+This does not validate sanitizer behavior, macOS, ARM64, cross compilation, C ABI performance, generics, arrays/buffers, text, collections, asset processing or concurrency. Those surfaces are unavailable or unimplemented, not performance passes. No idiomatic standard-library or representative application comparison has yet run. Further work must expand beyond these kernels as real features arrive, measure aggregate layout/copy costs and runtime allocation counts, and implement selective module reuse with actual optimization-body dependencies. The current enum/result representation uses separate payload records; compact representation and aggregate ABI costs remain to be measured. The 0.2.11 follow-up implements by-value aggregate result fields; result-bearing indirection and partial moves remain unfinished.

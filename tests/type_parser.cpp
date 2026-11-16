@@ -101,6 +101,13 @@ void run() {
             "nested results propagate resource traits through success and error layers");
     require(Type::compose(Type::Optional, nested_result).contains_result(),
             "optional result storage retains handling obligations");
+    auto container = Type{"Container"};
+    container.traits = std::make_shared<cairn::TypeTraits>();
+    auto reference = Type::compose(Type::SharedReference, container);
+    auto owner = Type::compose(Type::Owner, container);
+    container.traits->results = true;
+    require(container.contains_result() && reference.contains_result() && owner.contains_result(),
+            "forward nominal traits must expose result storage through references and owners");
     auto error_child = Type::result(Type{"i32"}, resource);
     error_child = *error_child.error;
     require(error_child == resource && error_child.needs_cleanup(),

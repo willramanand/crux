@@ -63,6 +63,7 @@ struct TypeTraits {
     bool copyable = true, cleanup = false;
     bool destructor = false;
     bool enumeration = false;
+    bool results = false;
 };
 struct Type {
     enum Form { Named, Optional, SharedReference, MutableReference, Owner, Result } form = Named;
@@ -85,7 +86,8 @@ struct Type {
     static Type compose(Form form, Type element);
     static Type result(Type value, Type error);
     bool contains_result() const {
-        return form == Result || (element && element->contains_result());
+        return form == Result || (traits && traits->results) ||
+               (element && element->contains_result());
     }
     bool reference() const {
         return form == SharedReference || form == MutableReference;

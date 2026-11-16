@@ -72,6 +72,7 @@ $LASTEXITCODE  # 30
 .\build\cairn.exe run examples\ownership.crn --trace-resources  # returns 42
 .\build\cairn.exe run examples\cleanup.crn --trace-resources  # returns 42
 .\build\cairn.exe run examples\enums.crn  # returns 42
+.\build\cairn.exe run examples\aggregate-results.crn  # returns 42
 .\build\cairn.exe run examples\overflow.crn --release
 ```
 

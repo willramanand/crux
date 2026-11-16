@@ -594,7 +594,6 @@ class CompilerTests(unittest.TestCase):
             ("enum E{bad,} fn f():i32 fails E{return ok(1);} fn main(){defer f();}","E0303","error"),
             ("enum E{bad,} fn f():Result<&i32,E>{} fn main(){}","E0204","error"),
             ("fn f():Result<i32,void>{} fn main(){}","E0102","error"),
-            ("enum E{bad,} struct Holder{r:Result<i32,E>;} fn main(){}","E0902","unsupported"),
             ("enum E{bad,} fn f(r:&Result<i32,E>){} fn main(){}","E0902","unsupported"),
             ("enum E{bad,} fn main(){let r:Result<i32,E>=.ok{payload:1};discard r;}","E0102","error"),
         ]
@@ -604,6 +603,8 @@ class CompilerTests(unittest.TestCase):
     def test_v10_move_dependencies_across_match_and_try(self):
         self.reject("module move_match; struct Item{} enum E{value{item:own Item},} fn main(){var e=E.value{item:new Item{}};e=match move e{.value{item}=>E.value{item:move item},};}","E0205")
         self.reject("module move_try; struct Item{} enum E{bad,} fn take(x:own Item):own Item fails E{return ok(move x);} fn work() fails E{var x=new Item{};x=try take(move x);return ok();} fn main(){}","E0205")
+        self.reject("module move_member; struct Item{} struct Wrapper{n:i32;} fn take(x:own Item):Wrapper{return {n:42};} fn make(n:i32):own Item{return new Item{};} fn main(){var x=new Item{};x=make(take(move x).n);}","E0205")
+        self.reject("module move_result_member; struct Item{} enum E{bad,} struct Wrapper{r:Result<i32,E>;} fn take(x:own Item):Wrapper{return {r:ok(42)};} fn make(r:Result<i32,E>):own Item{discard r;return new Item{};} fn main(){var x=new Item{};x=make(take(move x).r);}","E0205")
 
     def test_result_modules_and_interface(self):
         source=self.module_fixture({
@@ -703,6 +704,160 @@ class CompilerTests(unittest.TestCase):
         body="module absent_argument; enum E{bad,} fn read():i32 fails E{return err(.bad);} fn take(r:Result<i32,E>?,n:i32){discard r;} fn work() fails E{take(null,try read());return ok();} fn main():i32{return match work(){ok()=>0,err(_)=>42,};}"
         for mode in ("debug","release"):
             with self.subTest(mode=mode):self.native(body,42,mode=mode)
+
+    def test_result_aggregate_fields(self):
+        prefix="module aggregate_results; enum E{bad,} struct Pair{a:Result<i32,E>;b:Result<i32,E>;} fn read(n:i32):i32 fails E{return ok(n);} fn use(r:Result<i32,E>):i32{return match r{ok(n)=>n,err(_)=>0,};} "
+        programs=[
+            "fn main():i32{let p=Pair{a:read(20),b:read(22)};return use(p.a)+use(p.b);}",
+            "fn main():i32{let p=Pair{b:read(22),a:read(20)};let a=p.a;let b=p.b;return use(a)+use(b);}",
+            "struct Outer{pair:Pair;} fn main():i32{let p=Outer{pair:Pair{a:read(20),b:read(22)}};return use(p.pair.a)+use(p.pair.b);}",
+            "fn make():Pair{return {a:read(20),b:read(22)};} fn take(p:Pair):i32{return use(p.a)+use(p.b);} fn main():i32{let p=make();let q=p;return take(q);}",
+            "fn main():i32{var p=Pair{a:read(1),b:read(22)};discard p.a;p.a=read(20);return use(p.a)+use(p.b);}",
+            "fn main():i32{var p=Pair{a:read(1),b:read(2)};discard p;p=Pair{a:read(20),b:read(22)};return use(p.a)+use(p.b);}",
+            "struct Single{r:Result<i32,E>;} fn make():Single{return {r:read(42)};} fn main():i32{return use(make().r);}",
+        ]
+        for mode in ("debug","release"):
+            for body in programs:
+                with self.subTest(body=body,mode=mode):self.native(prefix+body,42,mode=mode)
+
+    def test_v14_result_aggregate_flow_obligations(self):
+        prefix="module aggregate_bad; enum E{bad,} struct Pair{a:Result<i32,E>;b:Result<i32,E>;} fn read(n:i32):i32 fails E{return ok(n);} fn use(r:Result<i32,E>):i32{return match r{ok(n)=>n,err(_)=>0,};} "
+        cases=[
+            "fn main(){let p=Pair{a:read(1),b:read(2)};}",
+            "fn main(){let p=Pair{a:read(1),b:read(2)};discard p.a;}",
+            "fn main(){let p=Pair{a:read(1),b:read(2)};let a=use(p.a);}",
+            "fn main(){var p=Pair{a:read(1),b:read(2)};p.a=read(3);discard p;}",
+            "fn main(){var p=Pair{a:read(1),b:read(2)};p=Pair{a:read(3),b:read(4)};discard p;}",
+            "fn main(){let p=Pair{a:read(1),b:read(2)};if(true){discard p.a;}else{discard p.b;}}",
+            "fn f(flag:bool){let p=Pair{a:read(1),b:read(2)};discard p.a;if(flag){return;}discard p.b;} fn main(){}",
+            "fn main(){for(var i=0;i<2;i+=1){let p=Pair{a:read(1),b:read(2)};discard p.a;continue;}}",
+            "fn main(){while(true){let p=Pair{a:read(1),b:read(2)};discard p.a;break;}}",
+            "fn make():Pair{return {a:read(1),b:read(2)};} fn main(){discard make().a;}",
+            "struct WithScalar{r:Result<i32,E>;n:i32;} fn make():WithScalar{return {r:read(1),n:42};} fn main():i32{return make().n;}",
+            "fn work():i32 fails E{let p=Pair{a:read(20),b:read(22)};let a=try p.a;discard p.b;return ok(a);} fn main(){}",
+            "fn take(p:Pair):i32{return use(p.a);} fn main(){}",
+            "fn take(p:Pair,n:i32){discard p;} fn work() fails E{take(Pair{a:read(1),b:read(2)},try read(3));return ok();} fn main(){}",
+        ]
+        for body in cases:
+            with self.subTest(body=body):self.reject(prefix+body,"E0301")
+        accepted="fn take(p:Pair):i32{let a=use(p.a);let b=use(p.b);return a+b;} fn main():i32{let p=Pair{a:read(20),b:read(22)};return take(p);}"
+        for mode in ("debug","release"):self.native(prefix+accepted,42,mode=mode)
+
+    def test_result_aggregate_optional_enum(self):
+        prefix="module aggregate_tags; enum E{bad,} struct Box{r:Result<i32,E>?;} enum Message{empty,data{box:Box,other:Result<i32,E>?},} fn use(r:Result<i32,E>):i32{return match r{ok(n)=>n,err(_)=>0,};} "
+        programs=[
+            "fn main():i32{let b=Box{r:null};return 42;}",
+            "fn main():i32{let b=Box{r:ok(42)};return use(b.r??err(.bad));}",
+            "fn main():i32{let b=Box{r:ok(42)};if let r=b.r{return use(r);}return 0;}",
+            "fn main():i32{let b:Box?=Box{r:ok(42)};if let value=b{if let r=value.r{return use(r);}}return 0;}",
+            "fn main():i32{let m=Message.empty;match m{.empty=>{return 42;}.data{box,other}=>{discard box;discard other;return 0;}}}",
+            "fn main():i32{let m=Message.data{box:Box{r:null},other:null};match m{.empty=>{return 0;}.data{box,other}=>{return 42;}}}",
+            "fn main():i32{let m=Message.data{box:Box{r:ok(20)},other:ok(22)};match m{.empty=>{return 0;}.data{box,other}=>{return use(box.r??err(.bad))+use(other??err(.bad));}}}",
+            "fn main():i32{var b=Box{r:null};b.r=ok(42);if let r=b.r{return use(r);}return 0;}",
+            "fn main():i32{var b=Box{r:ok(1)};discard b.r;b.r=null;return 42;}",
+        ]
+        for mode in ("debug","release"):
+            for body in programs:
+                with self.subTest(body=body,mode=mode):self.native(prefix+body,42,mode=mode)
+        for body in (
+            "fn main(){let m=Message.data{box:Box{r:ok(1)},other:null};match m{.empty=>0,.data{box,other}=>0,};}",
+            "fn main(){let m=Message.data{box:Box{r:ok(1)},other:null};match m{.empty=>0,.data{box:_,other}=>0,};}",
+            "fn main(){let m=Message.empty;match m{_=>0,};}",
+        ):self.reject(prefix+body,"E0301")
+
+    def test_v14_omitted_result_payloads(self):
+        prefix="module omitted_results; enum E{bad,} struct Box{r:Result<i32,E>;} enum Message{data{box:Box,n:i32},} "
+        for pattern in (".data", ".data{}", ".data{n}"):
+            body="fn main():i32{let m=Message.data{box:Box{r:ok(1)},n:42};return match m{"+pattern+"=>42,};}"
+            with self.subTest(pattern=pattern):self.reject(prefix+body,"E0301")
+
+    def test_result_aggregate_wrapper_facts(self):
+        prefix="module wrapper_facts; enum E{bad,} struct Box{r:Result<i32,E>?;} "
+        programs=[
+            "fn main():i32{let r:Result<Box,E>=ok(Box{r:null});match r{ok(b)=>{return 42;}err(_)=>{return 0;}}}",
+            "fn main():i32{let r:Result<i32,Box>=err(Box{r:null});match r{ok(_)=>{return 0;}err(b)=>{return 42;}}}",
+            "fn main():i32{let r:Result<Result<i32,E>?,E>=ok(null);match r{ok(inner)=>{return 42;}err(_)=>{return 0;}}}",
+            "fn work() fails E{let r:Result<Box,E>=ok(Box{r:null});let b=try r;return ok();} fn main():i32{return match work(){ok()=>42,err(_)=>0,};}",
+            "enum Message{empty,data{r:Result<i32,E>},} fn main():i32{let r:Result<Message,E>=ok(Message.empty);match r{ok(m)=>{return 42;}err(_)=>{return 0;}}}",
+            "fn work():i32 fails E{let outer:Result<Result<i32,E>,E>=err(.bad);return match outer{ok(inner)=>ok(try inner),err(_)=>ok(42),};} fn main():i32{return match work(){ok(n)=>n,err(_)=>0,};}",
+        ]
+        for mode in ("debug","release"):
+            for body in programs:
+                with self.subTest(body=body,mode=mode):self.native(prefix+body,42,mode=mode)
+        self.reject(prefix+"fn main(){let r:Result<Box,E>=ok(Box{r:ok(1)});match r{ok(b)=>{}err(_)=>{}}}","E0301")
+        self.reject(prefix+"fn make():Box fails E{return ok(Box{r:null});} fn main(){match make(){ok(b)=>{}err(_)=>{}}}","E0301")
+
+    def test_result_aggregate_indirection_rejections(self):
+        declarations="enum E{bad,} struct Box{r:Result<i32,E>;} struct Outer{box:Box;} "
+        for body in (
+            "fn inspect(value:&Outer){} fn main(){}",
+            "fn inspect(value:&mut Outer){} fn main(){}",
+            "fn inspect(value:own Outer){discard move value;} fn main(){}",
+            "struct Node{next:own Node?;r:Result<i32,E>;} fn main(){}",
+            "fn main(){let value=Outer{box:Box{r:ok(1)}};let borrow=&value;}",
+            "fn main(){let value=new Outer{box:Box{r:ok(1)}};discard move value;}",
+            "drop fn Outer(self:&mut Outer){} fn main(){}",
+        ):
+            with self.subTest(body=body):self.reject("module indirect_results; "+declarations+body,"E0902","unsupported")
+        # Forward declarations must not hide the result-bearing trait.
+        self.reject("module forward_results; fn f(value:&Outer){} struct Outer{box:Box;} struct Box{r:Result<i32,E>;} enum E{bad,} fn main(){}","E0902","unsupported")
+
+    def test_result_projection_budget(self):
+        types="enum E{bad,} struct Layer0{r:Result<i32,E>;}"
+        for i in range(1,14):types+=f"struct Layer{i}{{a:Layer{i-1};b:Layer{i-1};}}"
+        self.reject("module projection_limit;"+types+"fn take(value:Layer13){discard value;} fn main(){}","E0002")
+
+    def test_result_aggregate_cleanup(self):
+        prefix="enum E{bad,} struct Item{n:i32;} struct Pack{held:own Item;r:Result<i32,E>;} struct Wrap{r:Result<own Item,E>;} "
+        cases=[
+            ("fn main():i32{let p=Pack{held:new Item{n:1},r:ok(42)};return match p.r{ok(n)=>n,err(_)=>0,};}",[1],["Pack"]),
+            ("fn main():i32{let p=Wrap{r:ok(new Item{n:42})};discard move p;return 42;}",[1],["Wrap"]),
+            ("enum Message{data{box:Wrap},} fn main():i32{let m=Message.data{box:Wrap{r:ok(new Item{n:42})}};match move m{.data{box}=>{discard move box;return 42;}}}",[1],["Wrap"]),
+            ("fn finish(p:Pack){discard move p;} fn main():i32{let p=Pack{held:new Item{n:1},r:ok(42)};defer finish(move p);return 42;}",[1],["Pack"]),
+            ("struct Bundle{a:Wrap;b:Wrap;} fn main():i32{let p=Bundle{a:Wrap{r:ok(new Item{n:1})},b:Wrap{r:ok(new Item{n:2})}};discard move p;return 42;}",[2,1],["Bundle","Wrap","Wrap"]),
+        ]
+        for mode in ("debug","release"):
+            for body,frees,drops in cases:
+                with self.subTest(body=body,mode=mode):self.resources(prefix+body,frees=frees,drops=drops,mode=mode)
+
+    def test_result_aggregate_partial_initialization(self):
+        prefix="enum E{bad,} struct Item{} struct Pack{held:own Item;r:Result<i32,E>?;} fn fail():i32 fails E{return err(.bad);} "
+        cases=[
+            ("struct Pending{item:own Item;r:Result<i32,E>?;n:i32;} fn work() fails E{let p=Pending{item:new Item{},r:null,n:try fail()};discard move p;return ok();}",[]),
+            ("fn work() fails E{let p=Pack{held:new Item{},r:null};let n=try fail();return ok();}",["Pack"]),
+            ("fn take(p:Pack,n:i32){discard move p;} fn work() fails E{take(Pack{held:new Item{},r:null},try fail());return ok();}",["Pack"]),
+            ("fn take(p:Pack,n:i32){discard move p;} fn work() fails E{defer take(Pack{held:new Item{},r:null},try fail());return ok();}",["Pack"]),
+        ]
+        ending="fn main():i32{return match work(){ok()=>0,err(_)=>42,};}"
+        for mode in ("debug","release"):
+            for body,drops in cases:
+                with self.subTest(body=body,mode=mode):self.resources(prefix+body+ending,frees=[1],drops=drops,mode=mode)
+        self.reject("module unfinished_result_field; enum E{bad,} struct P{r:Result<i32,E>;n:i32;} fn read():i32 fails E{return err(.bad);} fn f() fails E{let p=P{r:read(),n:try read()};discard p;return ok();} fn main(){}","E0301")
+
+    def test_result_aggregate_modules(self):
+        source=self.module_fixture({
+            "main.crn":"module app; import data as d; fn main():i32{let b=d.make();return match b.r{ok(n)=>n,err(_)=>0,};}",
+            "data.crn":"module data; public enum E{bad,} public struct Box{public r:Result<i32,E>;} public fn make():Box{return {r:ok(42)};}",
+        })
+        output=source.parent/("aggregate.exe" if os.name=="nt" else "aggregate")
+        def build():
+            run=self.invoke("build",source,"-o",output,"--format","json")
+            self.assertEqual(run.returncode,0,self.envelope(run))
+            self.assertEqual(subprocess.run([str(output)]).returncode,42)
+            metadata=next(json.loads(p.read_text()) for p in (WORK/".cairn/cache").glob("*/metadata.json") if json.loads(p.read_text())["output"]==str(output))
+            return next(m["public_interface_fingerprint"] for m in metadata["modules"] if m["name"]=="data")
+        original=build()
+        dependency=source.parent/"data.crn"
+        dependency.write_text(dependency.read_text().replace("ok(42)","ok(6*7)"))
+        self.assertEqual(build(),original)
+        dependency.write_text(dependency.read_text().replace("public r:Result<i32,E>;","public r:Result<i32,E>;public extra:i32;").replace("r:ok(6*7)","r:ok(6*7),extra:0"))
+        self.assertNotEqual(build(),original)
+        dependency.write_text(dependency.read_text().replace("public r:","r:"))
+        data=self.envelope(self.invoke("check",source,"--format","json"))
+        self.assertEqual(data["diagnostics"][0]["code"],"E0111")
+        source.write_text("module app; import data as d; fn inspect(x:&d.Box){} fn main(){}")
+        data=self.envelope(self.invoke("check",source,"--format","json"))
+        self.assertEqual(data["diagnostics"][0]["code"],"E0902")
 
     def test_v10_lazy_operand_move_dependencies(self):
         prefix="module lazy_moves; struct Item{} fn take(x:own Item):bool{return false;} fn make(value:bool):own Item{return new Item{};} "
