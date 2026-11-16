@@ -527,6 +527,10 @@ class Parser {
             }
             need(")");
             st->body = block();
+        } else if (eat("defer")) {
+            st->kind = Stmt::Defer;
+            st->expr = expr();
+            need(";");
         } else if (eat("return")) {
             st->kind = Stmt::Return;
             if (!at(";")) {
@@ -537,8 +541,8 @@ class Parser {
             st->kind = take().text == "break" ? Stmt::Break : Stmt::Continue;
             need(";");
         } else {
-            static const std::set<std::string> later = {"defer",   "unsafe", "tasks", "match",
-                                                        "discard", "drop",   "const"};
+            static const std::set<std::string> later = {"unsafe",  "tasks", "match",
+                                                        "discard", "drop",  "const"};
             if (later.contains(peek().text)) {
                 s.fail("E0901", "statement feature '" + peek().text + "' is not implemented",
                        peek().span);
@@ -623,6 +627,14 @@ class Parser {
                     continue;
                 }
                 if (!at("fn")) {
+                    if (eat("drop")) {
+                        if (f.public_symbol) {
+                            s.fail("E0003", "a destructor has no public modifier", f.span);
+                        }
+                        f.destructor_target = "<pending>";
+                    }
+                }
+                if (!at("fn")) {
                     static const std::set<std::string> later = {
                         "enum",   "interface", "impl",   "drop",   "distinct", "type",
                         "c",      "extern",    "export", "unsafe", "async",    "reflect",
@@ -636,6 +648,10 @@ class Parser {
                 }
                 need("fn");
                 f.name = path();
+                if (!f.destructor_target.empty()) {
+                    f.destructor_target = f.name;
+                    f.name = "$drop." + f.name;
+                }
                 if (at("<")) {
                     s.fail("E0901", "generic functions are not implemented", peek().span);
                 }
@@ -650,6 +666,10 @@ class Parser {
                     } while (eat(",") && !at(")"));
                 }
                 need(")");
+                if (!f.destructor_target.empty() && (at(":") || at("fails"))) {
+                    s.fail("E0210", "a destructor has an implicit void result and cannot fail",
+                           peek().span);
+                }
                 if (eat(":")) {
                     f.result = type();
                 }

@@ -92,6 +92,7 @@ Live liveness(Source& source, Stmt& st, Live after, const Live& breaks = {},
         add(st.place, st.op == "=");
         break;
     case Stmt::Expression:
+    case Stmt::Defer:
         add(st.expr);
         break;
     case Stmt::Return:
@@ -215,13 +216,22 @@ struct Held {
     bool certain;
     bool operator==(const Held&) const = default;
 };
+struct Deferred {
+    const Stmt* site;
+    int scope;
+    std::vector<Value> arguments;
+    bool certain = true;
+    bool operator==(const Deferred&) const = default;
+};
 struct State {
     using Locals = std::map<int, Local>;
     std::unique_ptr<Locals> storage = std::make_unique<Locals>();
     std::vector<Held> held;
+    std::vector<Deferred> deferred;
     State() = default;
     State(const State& other)
-        : storage(std::make_unique<Locals>(*other.storage)), held(other.held) {}
+        : storage(std::make_unique<Locals>(*other.storage)), held(other.held),
+          deferred(other.deferred) {}
     State(State&&) noexcept = default;
     State& operator=(const State& other) {
         State replacement(other);
@@ -236,11 +246,32 @@ struct State {
         return *storage;
     }
     bool operator==(const State& other) const {
-        return *storage == *other.storage && held == other.held;
+        return *storage == *other.storage && held == other.held && deferred == other.deferred;
     }
 };
 
 State unite(State a, const State& b) {
+    for (auto& action : a.deferred) {
+        auto found = std::find_if(b.deferred.begin(), b.deferred.end(),
+                                  [&](const Deferred& other) { return other.site == action.site; });
+        if (found == b.deferred.end()) {
+            action.certain = false;
+        }
+    }
+    for (const auto& action : b.deferred) {
+        auto found = std::find_if(a.deferred.begin(), a.deferred.end(),
+                                  [&](const Deferred& other) { return other.site == action.site; });
+        if (found == a.deferred.end()) {
+            auto conditional = action;
+            conditional.certain = false;
+            a.deferred.push_back(std::move(conditional));
+        } else {
+            found->certain = found->certain && action.certain;
+            for (size_t i = 0; i < action.arguments.size(); ++i) {
+                found->arguments[i] = unite(std::move(found->arguments[i]), action.arguments[i]);
+            }
+        }
+    }
     for (const auto& [id, local] : b.locals()) {
         auto found = a.locals().find(id);
         if (found == a.locals().end()) {
@@ -293,11 +324,21 @@ class BorrowChecker {
     std::map<const Expr*, std::map<Path, int>> identities;
     std::map<std::string, int> root_scopes;
     std::set<std::string> temporary_resources;
+    std::map<std::string, size_t> parameter_roots;
+    std::set<ReplacementCall> replacement_edges;
+    const Stmt* registering_defer = nullptr;
     int scope = 0;
     size_t steps = 0;
 
     static std::string local_root(int id) {
         return "local:" + std::to_string(id);
+    }
+    std::optional<size_t> whole_parameter(const Path& path) const {
+        auto found = parameter_roots.find(path.root);
+        if (path.fields.empty() && found != parameter_roots.end()) {
+            return found->second;
+        }
+        return {};
     }
     void budget(Span span) {
         if (++steps > 1000000) {
@@ -336,6 +377,15 @@ class BorrowChecker {
                            local.value.absences.empty() && local.value.references.size() == 1;
             for (const auto& reference : local.value.references) {
                 add(reference, certain);
+            }
+        }
+        for (const auto& action : state.deferred) {
+            for (const auto& value : action.arguments) {
+                bool certain = action.certain && value.terminal && value.absences.empty() &&
+                               value.references.size() == 1;
+                for (const auto& reference : value.references) {
+                    add(reference, certain);
+                }
             }
         }
         for (size_t i = 0; i < std::min(state.held.size(), held_limit.value_or(state.held.size()));
@@ -401,6 +451,8 @@ class BorrowChecker {
         }
     }
     void close(State& state, int level) {
+        std::erase_if(state.deferred,
+                      [&](const Deferred& action) { return action.scope >= level; });
         for (auto it = state.locals().begin(); it != state.locals().end();) {
             if (it->second.scope >= level) {
                 it = state.locals().erase(it);
@@ -606,7 +658,10 @@ class BorrowChecker {
             return unknown(e.type);
         case Expr::Call: {
             Value result = unknown(e.type);
-            for (const auto& arg : e.args) {
+            bool capture = registering_defer && registering_defer->expr.get() == &e;
+            std::vector<Value> arguments;
+            for (size_t argument_index = 0; argument_index < e.args.size(); ++argument_index) {
+                const auto& arg = e.args[argument_index];
                 size_t argument_start = state.held.size();
                 int source_local = -1;
                 Value argument;
@@ -631,6 +686,12 @@ class BorrowChecker {
                 // reference cannot bypass a still-live reborrow in the caller.
                 for (const auto& reference : argument.references) {
                     const auto& loan = loans.at(static_cast<size_t>(reference.loan));
+                    if (auto parameter = whole_parameter(loan.path)) {
+                        ReplacementCall edge{e.link_name, argument_index, *parameter, arg->span};
+                        if (replacement_edges.insert(edge).second) {
+                            function.replacement_calls.push_back(std::move(edge));
+                        }
+                    }
                     Access place{loan.path, reference.permits, loan.mut,
                                  argument.references.size() == 1 && argument.absences.empty()};
                     // Alternatives of this one argument are mutually exclusive, not
@@ -640,6 +701,25 @@ class BorrowChecker {
                     access(place, loan.mut, state, arg->span);
                 }
                 result.moves.insert(argument.moves.begin(), argument.moves.end());
+                if (capture) {
+                    for (const auto& reference : argument.references) {
+                        const auto& path = loans.at(static_cast<size_t>(reference.loan)).path;
+                        if (temporary_resources.contains(path.root)) {
+                            source.fail("E0902",
+                                        "bind the owning receiver/temporary before deferring a "
+                                        "loan into it",
+                                        arg->span);
+                        }
+                    }
+                    argument.moves.clear();
+                    arguments.push_back(std::move(argument));
+                }
+            }
+            if (capture) {
+                if (state.deferred.size() >= 4096) {
+                    source.fail("E0002", "prototype limit is 4096 live deferred calls", e.span);
+                }
+                state.deferred.push_back({registering_defer, scope, std::move(arguments)});
             }
             return result;
         }
@@ -758,6 +838,10 @@ class BorrowChecker {
                     }
                 }
                 access(place, true, state, st.span);
+                if (auto parameter = whole_parameter(place.path)) {
+                    function.replaces_parameters[*parameter] = true;
+                    function.replacement_spans[*parameter] = st.span;
+                }
             }
             if (st.place->kind == Expr::Name) {
                 int id = st.place->symbol;
@@ -773,6 +857,11 @@ class BorrowChecker {
         }
         case Stmt::Expression:
             expression(*st.expr, state);
+            break;
+        case Stmt::Defer:
+            registering_defer = &st;
+            expression(*st.expr, state);
+            registering_defer = nullptr;
             break;
         case Stmt::Return:
             if (st.expr) {
@@ -900,8 +989,13 @@ class BorrowChecker {
     BorrowChecker(Source& source, Function& function) : source(source), function(function) {}
     void run() {
         liveness(source, *function.body, {});
+        function.replaces_parameters.assign(function.parameters.size(), false);
+        function.replacement_spans.resize(function.parameters.size());
+        function.replacement_calls.clear();
         State state;
-        for (const auto& parameter : function.parameters) {
+        for (size_t index = 0; index < function.parameters.size(); ++index) {
+            const auto& parameter = function.parameters[index];
+            parameter_roots["parameter:" + std::to_string(parameter.symbol)] = index;
             auto value = unknown(parameter.type);
             if (parameter.type.contains_borrow()) {
                 if (loans.size() >= 16384) {
@@ -940,6 +1034,60 @@ void check_borrows(Program& program) {
                 auto& entry = *program.units[0]->source;
                 entry.diagnostics.insert(entry.diagnostics.end(), unit.source->diagnostics.begin(),
                                          unit.source->diagnostics.end());
+            }
+            throw;
+        }
+    }
+    struct Caller {
+        Function* function;
+        size_t parameter;
+        Span span;
+    };
+    std::map<std::pair<std::string, size_t>, std::vector<Caller>> callers;
+    std::vector<std::pair<Function*, size_t>> pending;
+    for (const auto& unit : program.units) {
+        for (auto& function : unit->module.functions) {
+            for (size_t i = 0; i < function.replaces_parameters.size(); ++i) {
+                if (function.replaces_parameters[i]) {
+                    pending.emplace_back(&function, i);
+                }
+            }
+            for (const auto& edge : function.replacement_calls) {
+                callers[{edge.callee, edge.callee_parameter}].push_back(
+                    {&function, edge.parameter, edge.span});
+            }
+        }
+    }
+    // Every parameter bit changes at most once, including through mutually recursive calls.
+    for (size_t i = 0; i < pending.size(); ++i) {
+        auto [callee, parameter] = pending[i];
+        auto found = callers.find({callee->link_name, parameter});
+        if (found == callers.end()) {
+            continue;
+        }
+        for (const auto& caller : found->second) {
+            if (!caller.function->replaces_parameters[caller.parameter]) {
+                caller.function->replaces_parameters[caller.parameter] = true;
+                caller.function->replacement_spans[caller.parameter] = caller.span;
+                pending.emplace_back(caller.function, caller.parameter);
+            }
+        }
+    }
+    for (const auto& unit : program.units) {
+        try {
+            for (const auto& function : unit->module.functions) {
+                if (!function.destructor_target.empty() && function.replaces_parameters[0]) {
+                    unit->source->fail("E0210",
+                                       "a destructor cannot replace the object being destroyed, "
+                                       "including through a helper call",
+                                       function.replacement_spans[0]);
+                }
+            }
+        } catch (const Stop&) {
+            if (unit.get() != program.units[0].get()) {
+                auto& entry = *program.units[0]->source;
+                entry.diagnostics.insert(entry.diagnostics.end(), unit->source->diagnostics.begin(),
+                                         unit->source->diagnostics.end());
             }
             throw;
         }

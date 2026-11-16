@@ -236,6 +236,140 @@ class CompilerTests(unittest.TestCase):
             data=self.envelope(self.invoke("check",source,"--format","json"))
             self.assertEqual(data["diagnostics"][0]["code"],code)
 
+    def test_custom_destructor_execution(self):
+        prefix="struct D{value:i32;} struct Marker{} drop fn D(self:&mut D){new Marker{};} "
+        programs=[
+            ("fn main():i32{var d:D={value:1};defer take(move d);d=D{value:42};return d.value;} fn take(d:D){}",[1,2],["D","D"]),
+            ("fn main():i32{let d:D={value:42};return d.value;}",[1],["D"]),
+            ("fn make():D{return {value:42};} fn take(d:D):i32{return d.value;} fn main():i32{let d=make();return take(move d);}",[1],["D"]),
+            ("fn main():i32{let d=new D{value:42};return d.value;}",[2,1],["D"]),
+            ("fn main():i32{var d:D={value:1};d=D{value:42};return d.value;}",[1,2],["D","D"]),
+            ("fn main():i32{let d:D?={value:42};if let x=move d{return x.value;}return 0;}",[1],["D"]),
+            ("fn main():i32{let d:D?=null;return 42;}",[],[]),
+            ("fn D.value_of(self:&D):i32{return self.value;} fn main():i32{return D{value:42}.value_of();}",[1],["D"]),
+        ]
+        for mode in ("debug","release"):
+            for body,frees,drops in programs:
+                with self.subTest(body=body,mode=mode):
+                    self.resources(prefix+body,frees=frees,drops=drops,mode=mode)
+            self.native("module destructor_panic; struct D{value:i32;} drop fn D(self:&mut D){let zero=self.value-self.value;let impossible=1/zero;} fn main():i32{let d:D={value:42};return 42;}",panic="P0002",mode=mode)
+
+    def test_destructor_field_order_and_helpers(self):
+        prefix="struct Child{value:i32;} struct Parent{first:own Child;second:own Child;} struct Marker{} drop fn Child(self:&mut Child){new Marker{};} drop fn Parent(self:&mut Parent){new Marker{};} "
+        for mode in ("debug","release"):
+            self.resources(prefix+"fn main():i32{let p:Parent={first:new Child{value:40},second:new Child{value:2}};return p.first.value+p.second.value;}",frees=[3,4,2,5,1],drops=["Parent","Child","Child"],mode=mode)
+            self.resources("struct D{value:i32;} struct Marker{} fn edit(x:&mut D){x.value+=1;} fn forward(x:&mut D){edit(x);} drop fn D(self:&mut D){forward(self);new Marker{};} fn main():i32{let d:D={value:42};return d.value;}",frees=[1],drops=["D"],mode=mode)
+
+    def test_destructor_rejections(self):
+        prefix="module destructor_errors; struct D{value:i32;} "
+        cases=[
+            ("drop fn D(self:&D){} fn main(){}","E0102"),
+            ("drop fn D(var self:&mut D){} fn main(){}","E0102"),
+            ("drop fn D(other:&mut D){} fn main(){}","E0102"),
+            ("drop fn D(self:&mut D,extra:i32){} fn main(){}","E0102"),
+            ("drop fn D(self:&mut D):i32{return 1;} fn main(){}","E0210"),
+            ("drop fn D(self:&mut D) fails D{} fn main(){}","E0210"),
+            ("drop fn D(self:&mut D){} drop fn D(self:&mut D){} fn main(){}","E0101"),
+            ("drop fn Missing(self:&mut D){} fn main(){}","E0111"),
+            ("drop fn D(self:&mut D){*self=D{value:1};} fn main(){}","E0210"),
+            ("fn replace(x:&mut D){*x=D{value:1};} drop fn D(self:&mut D){replace(self);} fn main(){}","E0210"),
+            ("fn replace(x:&mut D){*x=D{value:1};} fn forward(x:&mut D){let alias=move x;replace(alias);} drop fn D(self:&mut D){forward(self);} fn main(){}","E0210"),
+            ("fn left(x:&mut D,n:i32){if(n>0){right(x,n-1);}else{*x=D{value:1};}} fn right(x:&mut D,n:i32){left(x,n);} drop fn D(self:&mut D){right(self,1);} fn main(){}","E0210"),
+            ("drop fn D(self:&mut D){} fn main(){let d:D={value:1};let copy=d;}","E0205"),
+            ("drop fn D(self:&mut D){} fn main(){let d:D={value:1};let moved=move d;let seen=d.value;}","E0201"),
+            ("drop fn D(self:&D){} fn main(){}","E0102"),
+            ("drop fn D(var self:&mut D){} fn main(){}","E0102"),
+            ("drop fn D(self:&mut D,other:i32){} fn main(){}","E0102"),
+            ("drop fn D(self:&mut D){} drop fn D(self:&mut D){} fn main(){}","E0101"),
+            ("drop fn D(self:&mut D) fails i32{} fn main(){}","E0210"),
+        ]
+        for body,code in cases:
+            with self.subTest(body=body):self.reject(prefix+body,code)
+
+    def test_defer_registration_and_execution(self):
+        programs=[
+            "fn add(x:&mut i32,n:i32){*x+=n;} fn main():i32{var x=0;{defer add(&mut x,42);}return x;}",
+            "fn add(x:&mut i32,n:i32){*x+=n;} fn main():i32{var x=0;var n=42;{defer add(&mut x,n);n=99;}return x;}",
+            "fn inc(x:&mut i32):i32{*x+=1;return *x;} fn add(x:&mut i32,a:i32,b:i32){*x=a*10+b;} fn main():i32{var x=0;var n=2;{defer add(&mut x,inc(&mut n),inc(&mut n));}return x+8;}",
+            "fn add(x:&mut i32,n:i32){*x+=n;} fn main():i32{var x=41;let r=&mut x;{defer add(r,1);}return x;}",
+            "fn add(x:&mut i32,n:i32){*x+=n;} fn work():i32{var x=1;defer add(&mut x,41);return 42;} fn main():i32{return work();}",
+            "fn add(x:&mut i32,n:i32){*x+=n;} fn main():i32{var x=40;var n=2;{defer add(&mut x,n);n=100;}return x;}",
+            "struct Counter{value:i32;} fn Counter.add(self:&mut Counter,n:i32){self.value+=n;} fn main():i32{var c:Counter={value:40};{defer c.add(2);}return c.value;}",
+            "struct Pair{left:i32;right:i32;} fn add(x:&mut i32,n:i32){*x+=n;} fn main():i32{var p:Pair={left:20,right:20};{defer add(&mut p.left,1);p.right+=1;}return p.left+p.right;}",
+            "fn add(x:&mut i32,n:i32){*x+=n;} fn main():i32{var x=0;for(var i=0;i<3;i+=1){defer add(&mut x,14);}return x;}",
+        ]
+        for mode in ("debug","release"):
+            for body in programs:
+                with self.subTest(body=body,mode=mode):self.native("module deferred; "+body,42,mode=mode)
+
+    def test_defer_owned_cleanup_order(self):
+        programs=[
+            ("struct Item{value:i32;} fn consume(x:own Item){} fn main():i32{let a=new Item{value:1};defer consume(move a);let b=new Item{value:2};return 42;}",[2,1],[]),
+            ("struct Item{value:i32;} fn consume(x:own Item){} fn main():i32{defer consume(new Item{value:1});defer consume(new Item{value:2});return 42;}",[2,1],[]),
+            ("struct Item{value:i32;} fn create():own Item{return new Item{value:1};} fn main():i32{let a=new Item{value:1};defer create();let b=new Item{value:2};return 42;}",[2,3,1],[]),
+            ("struct Item{value:i32;} fn Item.consume(self:own Item){} fn main():i32{let a=new Item{value:1};defer (move a).consume();return 42;}",[1],[]),
+            ("struct Item{value:i32;} struct Marker{} fn inspect(x:&Item){new Marker{};} fn main():i32{let x=new Item{value:42};defer inspect(&x);return x.value;}",[2,1],[]),
+            ("struct D{value:i32;} struct Marker{} drop fn D(self:&mut D){defer marker();new Marker{};} fn marker(){new Marker{};} fn main():i32{let d:D={value:42};return d.value;}",[1,2],["D"]),
+            ("struct Item{value:i32;} fn consume(x:own Item){} fn main():i32{for(var i=0;i<3;i+=1){defer consume(new Item{value:i});let second=new Item{value:i};if(i==0){continue;}if(i==1){break;}}return 42;}",[2,1,4,3],[]),
+        ]
+        for mode in ("debug","release"):
+            for body,frees,drops in programs:
+                with self.subTest(body=body,mode=mode):self.resources(body,frees=frees,drops=drops,mode=mode)
+
+    def test_defer_borrow_rejections(self):
+        prefix="module deferred_errors; fn inspect(x:&i32){} fn edit(x:&mut i32){*x+=1;} "
+        cases=[
+            ("fn main(){var x=1;defer inspect(&x);x=2;}","E0202","error"),
+            ("fn main(){var x=1;defer edit(&mut x);let y=x;}","E0202","error"),
+            ("fn main(){var x=1;let r=&mut x;defer edit(r);*r=2;}","E0202","error"),
+            ("struct Item{value:i32;} fn main(){var x=new Item{value:1};defer inspect(&x.value);let y=move x;}","E0202","error"),
+            ("struct Item{value:i32;} fn main(){var x=new Item{value:1};defer inspect(&x.value);x=new Item{value:2};}","E0202","error"),
+            ("struct Item{value:i32;} fn main(){defer inspect(&(new Item{value:1}).value);}","E0902","unsupported"),
+            ("struct Item{value:i32;} fn consume(x:own Item){} fn main(){let x=new Item{value:1};defer consume(x);}","E0205","error"),
+            ("fn main(){defer 42;}","E0106","error"),
+            ("struct D{value:i32;} fn replace(x:&mut D){*x=D{value:1};} drop fn D(self:&mut D){defer replace(self);} fn main(){}","E0210","error"),
+        ]
+        for body,code,status in cases:
+            with self.subTest(body=body):self.reject(prefix+body,code,status)
+
+    def test_destructor_modules_and_effect_metadata(self):
+        source=self.module_fixture({
+            "main.crn":"module app; import data as d; fn main():i32{let v=d.make();return d.get(&v);}",
+            "data.crn":"module data; public struct Value{number:i32;} public fn make():Value{return {number:42};} public fn get(v:&Value):i32{return v.number;} drop fn Value(self:&mut Value){new Marker{};} struct Marker{}",
+        })
+        executable=source.parent/("destructor.exe" if os.name=="nt" else "destructor")
+        result=self.invoke("build",source,"-o",executable,"--trace-resources","--format","json")
+        self.assertEqual(result.returncode,0,self.envelope(result))
+        run=subprocess.run([str(executable)],capture_output=True,text=True,timeout=10)
+        self.assertEqual(run.returncode,42,run.stderr)
+        self.assertEqual(run.stderr.splitlines(),["cairn.drop data.Value","cairn.alloc 1 data.Marker","cairn.free 1 data.Marker"])
+        source.write_text("module app; import data as d; drop fn d.Value(self:&mut d.Value){} fn main(){}")
+        result=self.invoke("check",source,"--format","json")
+        self.assertEqual(self.envelope(result)["diagnostics"][0]["code"],"E0111")
+        source.write_text("module app; import data as d; fn main(){}")
+        dependency=source.parent/"data.crn"
+        dependency.write_text("module data; public struct V{n:i32;} public fn change(v:&mut V){v.n=1;}")
+        def build_metadata():
+            result=self.invoke("build",source,"-o",executable,"--format","json")
+            self.assertEqual(result.returncode,0,self.envelope(result))
+            for path in (WORK/".cairn/cache").glob("*/metadata.json"):
+                data=json.loads(path.read_text())
+                if data["output"]==str(executable):
+                    return next(m["public_interface_fingerprint"] for m in data["modules"] if m["name"]=="data")
+            self.fail("missing module metadata")
+        original=build_metadata()
+        dependency.write_text(dependency.read_text().replace("v.n=1;","v.n=2;"))
+        self.assertEqual(build_metadata(),original)
+        dependency.write_text(dependency.read_text().replace("v.n=2;","*v=V{n:2};"))
+        replacement=build_metadata();self.assertNotEqual(replacement,original)
+        dependency.write_text(dependency.read_text()+" drop fn V(self:&mut V){}")
+        self.assertNotEqual(build_metadata(),replacement)
+
+    def test_cleanup_analysis_bounds(self):
+        self.reject("module bounded_defer; fn done(){} fn main(){"+"defer done();"*4097+"}","E0002")
+        chain="".join(f"fn h{i}(v:&mut D){{h{i+1}(v);}}" for i in range(299))
+        self.reject("module bounded_effects; struct D{n:i32;} "+chain+"fn h299(v:&mut D){*v=D{n:0};} drop fn D(self:&mut D){h0(self);} fn main(){}","E0210")
+
     def test_supplied_seed_cases(self):
         capabilities = json.loads(self.invoke("capabilities", "--format", "json").stdout)
         supported = set(capabilities["supported_seed_cases"])
@@ -682,7 +816,7 @@ class CompilerTests(unittest.TestCase):
                 self.reject("module tests.bad;\n"+body, code)
 
     def test_unsupported_and_cli(self):
-        for body in ["struct X:Interface{}", "fn main(){defer cleanup();}", "fn main(){let x:u32[2]=[1,2];}", "async fn main(){}", "fn main(){let x=\"hello\";}"]:
+        for body in ["struct X:Interface{}", "fn main(){unsafe {}}", "fn main(){let x:u32[2]=[1,2];}", "async fn main(){}", "fn main(){let x=\"hello\";}"]:
             self.reject("module tests.future;\n"+body, "E0901", "unsupported")
         self.envelope(self.invoke("build", "--format", "json"))
         self.envelope(self.invoke("check", WORK/"nonexistent.crn", "--format", "json"))

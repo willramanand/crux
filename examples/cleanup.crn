@@ -1,0 +1,30 @@
+module demo.cleanup;
+
+struct Counter {
+    value: i32;
+}
+
+struct Resource {
+    counter: own Counter;
+    finished: bool;
+}
+
+drop fn Resource(self: &mut Resource) {
+    self.finished = true;
+    // The owned counter is destroyed automatically after this body.
+}
+
+fn Resource.add(self: &mut Resource, amount: i32) {
+    self.counter.value += amount;
+}
+
+fn main(): i32 {
+    var resource: Resource = {
+        counter: new Counter { value: 40 },
+        finished: false
+    };
+    {
+        defer resource.add(2);
+    }
+    return resource.counter.value;
+}

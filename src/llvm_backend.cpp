@@ -68,7 +68,18 @@ class Backend {
         std::string pointer, flag;
         Type type;
     };
-    std::vector<std::vector<ResourceSlot>> scopes;
+    struct CleanupAction {
+        ResourceSlot resource;
+        const Stmt* deferred = nullptr;
+        CleanupAction(ResourceSlot resource) : resource(std::move(resource)) {}
+        explicit CleanupAction(const Stmt* deferred) : deferred(deferred) {}
+    };
+    struct DeferredSlot {
+        std::string flag;
+        std::vector<std::string> arguments;
+    };
+    std::vector<std::vector<CleanupAction>> scopes;
+    std::map<const Stmt*, DeferredSlot> deferred_calls;
     std::vector<size_t> loop_scopes;
     std::map<const Expr*, ResourceSlot> owned_temporaries;
     std::vector<ResourceSlot> pending_temporaries;
@@ -120,9 +131,46 @@ class Backend {
     void cleanup_from(size_t depth) {
         for (size_t i = scopes.size(); i > depth; --i) {
             for (auto action = scopes[i - 1].rbegin(); action != scopes[i - 1].rend(); ++action) {
-                guarded_drop(*action);
+                if (action->deferred) {
+                    cleanup_deferred(*action->deferred);
+                } else {
+                    guarded_drop(action->resource);
+                }
             }
         }
+    }
+    void cleanup_deferred(const Stmt& st) {
+        const auto& deferred = deferred_calls.at(&st);
+        const auto& call = *st.expr;
+        auto active = instruction("load i1, ptr " + deferred.flag);
+        auto yes = label(), end = label();
+        line("br i1 " + active + ", label %" + yes + ", label %" + end);
+        begin(yes);
+        line("store i1 false, ptr " + deferred.flag);
+        std::string arguments;
+        for (size_t i = 0; i < call.args.size(); ++i) {
+            auto value =
+                instruction("load " + ty(call.args[i]->type) + ", ptr " + deferred.arguments[i]);
+            if (i) {
+                arguments += ", ";
+            }
+            arguments += ty(call.args[i]->type);
+            arguments += ' ';
+            arguments += value;
+        }
+        auto operation = "call " + ty(call.type) + " @" + call.link_name + "(" + arguments + ")";
+        if (call.type.name == "void") {
+            line(operation);
+        } else {
+            auto result = instruction(operation);
+            if (call.type.needs_cleanup()) {
+                const auto& resource = owned_temporaries.at(&call);
+                line("store " + ty(call.type) + " " + result + ", ptr " + resource.pointer);
+                drop_at(call.type, resource.pointer);
+            }
+        }
+        jump(end);
+        begin(end);
     }
     void flush_temporaries() {
         for (auto action = pending_temporaries.rbegin(); action != pending_temporaries.rend();
@@ -540,6 +588,18 @@ class Backend {
         }
     }
     void allocas(const Stmt& st) {
+        if (st.kind == Stmt::Defer) {
+            auto name = "%defer" + std::to_string(deferred_calls.size());
+            DeferredSlot deferred{name + ".live", {}};
+            line(deferred.flag + " = alloca i1");
+            line("store i1 false, ptr " + deferred.flag);
+            for (size_t i = 0; i < st.expr->args.size(); ++i) {
+                auto argument = name + ".arg" + std::to_string(i);
+                line(argument + " = alloca " + ty(st.expr->args[i]->type));
+                deferred.arguments.push_back(std::move(argument));
+            }
+            deferred_calls.emplace(&st, std::move(deferred));
+        }
         if (st.kind == Stmt::Binding || st.kind == Stmt::IfLet) {
             line(slot(st.symbol) + " = alloca " + ty(st.type));
             if (st.type.needs_cleanup()) {
@@ -614,6 +674,19 @@ class Backend {
             expression(*st.expr);
             flush_temporaries();
             break;
+        case Stmt::Defer: {
+            const auto& deferred = deferred_calls.at(&st);
+            for (size_t i = 0; i < st.expr->args.size(); ++i) {
+                const auto& argument = *st.expr->args[i];
+                auto value = expression(argument);
+                line("store " + ty(argument.type) + " " + value + ", ptr " + deferred.arguments[i]);
+                consume(argument);
+            }
+            line("store i1 true, ptr " + deferred.flag);
+            scopes.back().emplace_back(&st);
+            flush_temporaries();
+            break;
+        }
         case Stmt::Return: {
             if (st.expr) {
                 auto value = expression(*st.expr);
@@ -747,6 +820,7 @@ class Backend {
                 temporary = 0;
                 owned_temporary_id = 0;
                 owned_temporaries.clear();
+                deferred_calls.clear();
                 pending_temporaries.clear();
                 scopes = {{}};
                 code << "define internal " << ty(f.result) << " @" << f.link_name << '(';
@@ -825,6 +899,9 @@ class Backend {
                     line("call void @cairn_note_drop(ptr " + type_label(type) + ")");
                 }
                 const auto& structure = *program.structures->at(type.name);
+                if (structure.destructor) {
+                    line("call void @" + structure.destructor->link_name + "(ptr %object)");
+                }
                 for (size_t field = structure.fields.size(); field > 0; --field) {
                     const auto& member = structure.fields[field - 1];
                     if (member.type.needs_cleanup()) {

@@ -58,6 +58,7 @@ struct Token {
 std::vector<Token> lex(Source& source);
 struct TypeTraits {
     bool copyable = true, cleanup = false;
+    bool destructor = false;
 };
 struct Type {
     enum Form { Named, Optional, SharedReference, MutableReference, Owner } form = Named;
@@ -169,7 +170,8 @@ struct Stmt {
         For,
         Return,
         Break,
-        Continue
+        Continue,
+        Defer
     } kind;
     Span span;
     std::string name, op;
@@ -190,16 +192,37 @@ struct Parameter {
     bool mutable_binding;
     int symbol = -1;
 };
+struct ReplacementCall {
+    std::string callee;
+    size_t callee_parameter, parameter;
+    Span span;
+    bool operator==(const ReplacementCall& other) const {
+        return callee == other.callee && callee_parameter == other.callee_parameter &&
+               parameter == other.parameter;
+    }
+    bool operator<(const ReplacementCall& other) const {
+        if (callee != other.callee) {
+            return callee < other.callee;
+        }
+        return callee_parameter != other.callee_parameter
+                   ? callee_parameter < other.callee_parameter
+                   : parameter < other.parameter;
+    }
+};
 struct Function {
     std::string name;
     std::string link_name;
     std::string inline_hint;
+    std::string destructor_target;
     Span span;
     bool public_symbol = false;
     bool receiver = false;
     std::optional<Type> method_type;
     Type result;
     std::vector<Parameter> parameters;
+    std::vector<bool> replaces_parameters;
+    std::vector<Span> replacement_spans;
+    std::vector<ReplacementCall> replacement_calls;
     S body;
 };
 struct Constant {
@@ -225,6 +248,7 @@ struct Structure {
     Type type;
     Span span;
     bool public_symbol = false;
+    Function* destructor = nullptr;
     std::vector<Field> fields;
 };
 struct Module {

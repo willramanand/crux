@@ -1083,6 +1083,12 @@ class Checker {
         case Stmt::Expression:
             expression(st.expr);
             break;
+        case Stmt::Defer:
+            expression(st.expr);
+            if (st.expr->kind != Expr::Call) {
+                s.fail("E0106", "defer requires one call expression", st.span);
+            }
+            break;
         case Stmt::Assign: {
             expression(st.place);
             if (!st.place->is_place) {
@@ -1165,6 +1171,9 @@ class Checker {
         : s(*unit.source), module(unit.module), unit(unit), program(program) {}
     void run(bool executable) {
         for (auto& f : module.functions) {
+            if (!f.destructor_target.empty()) {
+                continue;
+            }
             if (functions.contains(f.name)) {
                 s.fail("E0101", "duplicate function '" + f.name + "'", f.span);
             }
@@ -1297,6 +1306,29 @@ void check(Program& program, bool executable) {
                     unit->source->fail("E0204", "user functions cannot return borrowed references",
                                        f.span);
                 }
+                if (!f.destructor_target.empty()) {
+                    auto found =
+                        program.structures->find(unit->module.name + '.' + f.destructor_target);
+                    if (f.destructor_target.find('.') != std::string::npos ||
+                        found == program.structures->end()) {
+                        unit->source->fail(
+                            "E0111", "destructors must name a struct in their defining module",
+                            f.span);
+                    }
+                    const auto& type = found->second->type;
+                    if (f.parameters.size() != 1 || f.parameters[0].name != "self" ||
+                        f.parameters[0].mutable_binding ||
+                        f.parameters[0].type.form != Type::MutableReference ||
+                        *f.parameters[0].type.element != type) {
+                        unit->source->fail("E0102",
+                                           "a destructor requires exactly self: &mut " +
+                                               f.destructor_target,
+                                           f.span);
+                    }
+                    found->second->destructor = &f;
+                    type.traits->destructor = true;
+                    continue;
+                }
                 auto dot = f.name.find('.');
                 if (dot != std::string::npos) {
                     auto owner = f.name.substr(0, dot), method = f.name.substr(dot + 1);
@@ -1398,7 +1430,8 @@ void check(Program& program, bool executable) {
         changed = false;
         for (auto& unit : program.units) {
             for (auto& structure : unit->module.structures) {
-                bool copyable = true, cleanup = false;
+                bool copyable = !structure.type.traits->destructor;
+                bool cleanup = structure.type.traits->destructor;
                 for (const auto& field : structure.fields) {
                     copyable = copyable && field.type.copyable();
                     cleanup = cleanup || field.type.needs_cleanup();
@@ -1431,7 +1464,8 @@ std::string interface_text(const Module& module) {
         // Private layout dependencies also affect the representation of public aggregates.
         out << "struct " << structure.name << " public=" << structure.public_symbol
             << " copyable=" << structure.type.copyable()
-            << " cleanup=" << structure.type.needs_cleanup() << " destructor=0 {";
+            << " cleanup=" << structure.type.needs_cleanup()
+            << " destructor=" << (structure.destructor != nullptr) << " {";
         for (const auto& field : structure.fields) {
             out << field.name << ':' << field.type.name << " public=" << field.public_symbol << ';';
         }
@@ -1468,7 +1502,11 @@ std::string interface_text(const Module& module) {
                 out << p.type.name << ',';
             }
             out << "):" << f.result.name << " receiver=" << f.receiver
-                << " references=non_escaping\n";
+                << " references=non_escaping replace=";
+            for (bool replaces : f.replaces_parameters) {
+                out << replaces;
+            }
+            out << '\n';
         }
     }
     return out.str();
