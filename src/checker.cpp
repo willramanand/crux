@@ -236,13 +236,8 @@ class Checker {
     void check_match(Expr& e, std::optional<Type> expected, bool statement_context) {
         e.statement_match = statement_context;
         expression(e.args[0]);
-        const auto& type = e.args[0]->type;
-        if (type.reference()) {
-            s.fail("E0902",
-                   "borrowed enum matching requires variant loan projections; use a by-value "
-                   "scrutinee",
-                   e.span);
-        }
+        const bool borrowed = e.args[0]->type.reference();
+        const auto& type = borrowed ? *e.args[0]->type.element : e.args[0]->type;
         if (!type.traits || !type.traits->enumeration) {
             s.fail("E0102", "match requires a tagged enum scrutinee", e.span);
         }
@@ -294,11 +289,13 @@ class Checker {
                         s.fail("E0101", "duplicate payload field in match pattern", arm->span);
                     }
                     arm->field_indices.push_back(index);
-                    arm->types.push_back(field->type);
+                    auto binding_type =
+                        borrowed ? Type::compose(e.args[0]->type.form, field->type) : field->type;
+                    arm->types.push_back(binding_type);
                     arm->symbols.push_back(
                         arm->bindings[i] == "_"
                             ? -1
-                            : bind(arm->bindings[i], field->type, false, arm->span));
+                            : bind(arm->bindings[i], binding_type, false, arm->span));
                     if (arm->bindings[i] == "_" && field->type.contains_result()) {
                         s.fail("E0301",
                                "a nested result payload must be bound and handled or explicitly "

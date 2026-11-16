@@ -58,6 +58,8 @@ The arithmetic example returns 30; module and aggregate-result examples return 4
 
 Borrowed results default to the sole borrowed input or borrowed receiver. Use `fn choose(a: &i32, b: &i32): &i32 from b { return b; }` to select an explicit source. The compiler verifies the function body and retains the selected input loan until the result's last dependent use. Direct and optional references are supported; references inside `Result` payloads and user-defined borrowed aggregates remain unsupported. See [the runnable example](examples/returned-borrows.coval) and [ownership amendment](docs/Coval_Ownership_Refinements.md).
 
+Borrowed enum matches use `match &event` or `match &mut event`. Payload names bind `&T` or `&mut T`, so scalar reads use `*value`. Matching preserves ownership of the enum and its fields. See [the borrowed enum example](examples/borrowed-enums.coval).
+
 ## Use local packages
 
 With the installed toolchain's `bin` on PATH:

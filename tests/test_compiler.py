@@ -496,10 +496,115 @@ class CompilerTests(unittest.TestCase):
             ("struct Item{n:i32;} enum E{a{item:own Item},} fn main(){let e=E.a{item:new Item{n:1}};let n=match e{.a{item}=>item.n,};}","E0205","error"),
             ("struct Item{n:i32;} enum E{a{item:own Item},} fn main(){let e=E.a{item:new Item{n:1}};let n=match move e{.a{item}=>item.n,};let copy=move e;}","E0201","error"),
             ("struct Item{n:i32;} enum E{a{item:own Item},} fn main(){let e=E.a{item:new Item{n:1}};let r=match move e{.a{item}=>&item.n,};let n=*r;}","E0204","error"),
-            ("enum E{a,} fn main(){let e=E.a;let n=match &e{.a=>1,};}","E0902","unsupported"),
         ]
         for body,code,status in cases:
             with self.subTest(body=body):self.reject("module enum_bad; "+body,code,status)
+
+    def test_borrowed_enum_matching_execution(self):
+        programs = [
+            "enum E{none,data{n:i32},}fn read(e:&E):i32{return match e{.none=>0,.data{n}=>*n,};}fn main():i32{let e=E.data{n:21};return read(&e)+read(&e);}",
+            "enum E{none,data{n:i32},}fn edit(e:&mut E){match e{.none=>{}.data{n}=>{*n+=1;}}match e{.none=>{}.data{n}=>{*n+=1;}}}fn main():i32{var e=E.data{n:40};edit(&mut e);return match &e{.none=>0,.data{n}=>*n,};}",
+            "enum E{pair{a:i32,b:i32},}fn main():i32{var e=E.pair{a:20,b:20};match &mut e{.pair{a,b}=>{*a+=1;*b+=1;}}return match &e{.pair{a,b}=>*a+*b,};}",
+            "enum E{data{n:i32},none,}fn main():i32{var e=E.data{n:40};match &mut e{.data{n}=>{*n+=1;e=E.data{n:42};}.none=>{}}return match &e{.data{n}=>*n,.none=>0,};}",
+            "enum E{data{n:i32},none,}fn replace(e:&mut E):i32{*e=E.none;return 42;}fn main():i32{var e=E.data{n:1};return match &e{.data{n}=>replace(&mut e),.none=>0,};}",
+            "enum E{data{n:i32},none,}fn replace(e:&mut E):i32{*e=E.none;return 42;}fn main():i32{var e=E.data{n:1};match &e{.data{n}=>replace(&mut e),.none=>0,};return 42;}",
+            "enum E{data{n:i32},none,}fn add(n:&mut i32){*n+=2;}fn main():i32{var e=E.data{n:40};match &mut e{.data{n}=>{defer add(n);}.none=>{}}return match &e{.data{n:answer}=>*answer,_=>0,};}",
+            "enum E{data{n:i32},}fn main():i32{var e=E.data{n:40};for(var i=0;i<3;i+=1){match &mut e{.data{n}=>{if(i==0){continue;}*n+=1;if(i==2){break;}}}}return match &e{.data{n}=>*n,};}",
+            "enum E{a,b,}fn main():i32{var e=E.a;return match &mut e{_=>42,};}",
+        ]
+        for body in programs:
+            for mode in ("debug", "release"):
+                with self.subTest(body=body, mode=mode):
+                    self.native("module borrowed_match; " + body, 42, mode=mode)
+        caps = json.loads(self.invoke("capabilities", "--format", "json").stdout)
+        self.assertIn("borrowed_enum_matching", caps["features"])
+        self.assertNotIn("borrowed_enum_matching", caps["unsupported"])
+
+    def test_borrowed_enum_matching_returns(self):
+        programs = [
+            "enum E{none,data{n:i32},}fn get(e:&E):&i32?{return match e{.none=>null,.data{n}=>n,};}fn main():i32{let e=E.data{n:42};if let n=get(&e){return *n;}return 0;}",
+            "enum E{none,data{n:i32},}fn get(e:&mut E):&mut i32?{match e{.none=>{return null;}.data{n}=>{return move n;}}}fn main():i32{var e=E.data{n:40};if let n=get(&mut e){*n+=2;}return match &e{.data{n}=>*n,_=>0,};}",
+            "enum E{data{n:i32},}fn get(e:&mut E):&mut i32{return match e{.data{n}=>&mut *n,};}fn main():i32{var e=E.data{n:40};let parent=&mut e;*get(parent)+=1;*get(parent)+=1;return match parent{.data{n}=>*n,};}",
+            "struct P{a:i32;b:i32;}enum E{data{p:P},}fn get(e:&mut E):&mut P{return match e{.data{p}=>move p,};}fn main():i32{var e=E.data{p:P{a:20,b:20}};let p=get(&mut e);let a=&mut p.a;let b=&mut p.b;*a+=1;*b+=1;return match &e{.data{p}=>p.a+p.b,};}",
+            "enum E{data{n:i32},}fn main():i32{var e=E.data{n:40};let r=match &e{.data{n}=>n,};let previous=*r;e=E.data{n:42};return match &e{.data{n}=>*n,};}",
+        ]
+        for body in programs:
+            for mode in ("debug", "release"):
+                with self.subTest(body=body, mode=mode):
+                    self.native("module borrowed_return_match; " + body, 42, mode=mode)
+
+    def test_borrowed_enum_matching_cleanup(self):
+        programs = [
+            "struct Item{n:i32;}enum E{none,data{item:own Item},}fn read(e:&E):i32{return match e{.data{item}=>item.n,_=>0,};}fn main():i32{let e=E.data{item:new Item{n:21}};return read(&e)+read(&e);}",
+            "struct Item{n:i32;}enum E{data{first:own Item,second:own Item},}fn main():i32{let e=E.data{first:new Item{n:40},second:new Item{n:2}};let n=match &e{.data{first}=>first.n,};match &e{_=>{}}return n+2;}",
+            "struct Item{n:i32;}enum E{data{item:own Item},}fn main():i32{var e=E.data{item:new Item{n:1}};match &mut e{.data{item}=>{*item=new Item{n:42};}}return match &e{.data{item}=>item.n,};}",
+            "struct Item{n:i32;}enum E{data{item:own Item},}fn get(e:&E):&i32{return match e{.data{item}=>&item.n,};}fn consume(e:E){}fn main():i32{let e=E.data{item:new Item{n:42}};let r=get(&e);let n=*r;consume(move e);return n;}",
+            "struct Item{n:i32;}enum E{data{item:own Item},}fn read(e:&E):i32{match e{.data{item}=>{return item.n;}}}fn main():i32{let e=E.data{item:new Item{n:42}};return read(&e);}",
+        ]
+        for body in programs:
+            for mode in ("debug", "release"):
+                with self.subTest(body=body, mode=mode):
+                    self.resources(body, mode=mode)
+
+    def test_borrowed_enum_matching_rejections(self):
+        cases = [
+            ("enum E{data{n:i32},}fn main(){let e=E.data{n:1};match &e{.data{n}=>{let value:i32=n;}}}", "E0102"),
+            ("enum E{data{n:i32},}fn main(){let e=E.data{n:1};match &e{.data{n}=>{*n=2;}}}", "E0104"),
+            ("enum E{data{n:i32},}fn main(){var e=E.data{n:1};match &mut e{.data{n}=>{let copy=n;}}}", "E0205"),
+            ("enum E{data{n:i32},}fn main(){var e=E.data{n:1};match &e{.data{n}=>{e=E.data{n:2};let x=*n;}}}", "E0202"),
+            ("enum E{data{n:i32},}fn main(){var e=E.data{n:1};let r=match &e{.data{n}=>n,};e=E.data{n:2};let x=*r;}", "E0202"),
+            ("enum E{data{n:i32},}fn edit(e:&mut E){match e{.data{n}=>{*e=E.data{n:2};*n=3;}}}fn main(){}", "E0202"),
+            ("enum E{data{n:i32},}fn read(n:&i32){}fn main(){var e=E.data{n:1};match &e{.data{n}=>{defer read(n);e=E.data{n:2};}}}", "E0202"),
+            ("enum E{data{n:i32},}fn main(){let outer=1;var escaped=&outer;{let e=E.data{n:2};escaped=match &e{.data{n}=>n,};}let x=*escaped;}", "E0204"),
+            ("enum E{data{n:i32},}fn get(e:&E):&i32{let local=E.data{n:1};return match &local{.data{n}=>n,};}fn main(){}", "E0204"),
+            ("enum E{data{n:i32},}fn get(a:&E,b:&E):&i32 from a{return match b{.data{n}=>n,};}fn main(){}", "E0204"),
+            ("enum E{a,b,}fn main(){let e=E.a;match &e{.a=>{}}}", "E0310"),
+            ("fn main(){let x=1;match &x{_=>{}}}", "E0102"),
+            ("struct Item{n:i32;}enum E{data{item:own Item},}fn main(){let e=E.data{item:new Item{n:1}};let r=match &e{.data{item}=>&item.n,};let moved=move e;let n=*r;}", "E0202"),
+            ("struct Item{n:i32;}enum E{data{item:own Item},}fn main(){var e=E.data{item:new Item{n:1}};match &mut e{.data{item}=>{let r=&item.n;*item=new Item{n:2};let n=*r;}}}", "E0202"),
+            ("enum E{a,}fn both(a:&mut i32,b:i32){}fn main(){var x=1;let e=E.a;both(&mut x,match &e{.a=>x,});}", "E0202"),
+            ("enum E{data{n:i32},}fn edit(e:&mut E){match move e{.data{n}=>{*n=1;}}match e{.data{n}=>{*n=2;}}}fn main(){}", "E0201"),
+        ]
+        for body, code in cases:
+            with self.subTest(body=body):
+                self.reject("module borrowed_bad; " + body, code)
+
+    def test_borrowed_enum_matching_modules_and_lowering(self):
+        source = self.module_fixture({
+            "main.coval": "module main;import data;fn main():i32{var e=data::make();*data::selected(&mut e)+=2;return data::read(&e);}",
+            "data.coval": "module data;pub enum E{data{n:i32},}pub fn make():E{return .data{n:40};}pub fn selected(e:&mut E):&mut i32{return match e{.data{n}=>move n,};}pub fn read(e:&E):i32{return match e{.data{n}=>*n,};}",
+        })
+        # The public API borrows private payloads internally; callers use its ordinary contract.
+        for mode in ("debug", "release"):
+            executable = source.parent / (mode + (".exe" if os.name == "nt" else ""))
+            args = ["build", source, "-o", executable, "--format", "json"]
+            if mode == "release":
+                args.append("--release")
+            result = self.invoke(*args)
+            self.assertEqual(result.returncode, 0, self.envelope(result))
+            self.assertEqual(subprocess.run([str(executable)]).returncode, 42)
+            records = [path for path in (WORK / ".coval/compiler/cache").glob("*/metadata.json")
+                       if json.loads(path.read_text())["output"] == str(executable)]
+            self.assertTrue(records, "the lowering assertion must inspect a generated artifact")
+            for path in records:
+                ir = (path.parent / "module.ll").read_text()
+                self.assertNotIn("%match", ir, "borrowed matching must not allocate an enum copy")
+        source.write_text("module main;import data;fn main(){let e=data::make();match &e{.data{n}=>{let value=*n;}}}")
+        failure = self.envelope(self.invoke("check", source, "--format", "json"))
+        self.assertEqual(failure["diagnostics"][0]["code"], "E0111")
+
+    def test_borrowed_enum_matching_nested_and_receiver_contracts(self):
+        programs = [
+            "enum Inner{n{value:i32},}enum Outer{wrapped{inner:Inner},}fn read(e:&Outer):i32{return match e{.wrapped{inner}=>match inner{.n{value}=>*value,},};}fn main():i32{let e=Outer.wrapped{inner:Inner.n{value:42}};return read(&e);}",
+            "enum Inner{n{value:i32},}enum Outer{wrapped{inner:Inner},}fn edit(e:&mut Outer){match e{.wrapped{inner}=>{match inner{.n{value}=>{*value+=2;}}}}}fn main():i32{var e=Outer.wrapped{inner:Inner.n{value:40}};edit(&mut e);return match &e{.wrapped{inner}=>match inner{.n{value}=>*value,},};}",
+            "enum E{data{n:i32},none,}struct Inventory{event:E;}fn Inventory.selected(self:&Inventory):&i32?{return match &self.event{.data{n}=>n,.none=>null,};}fn main():i32{let i=Inventory{event:E.data{n:42}};if let n=i.selected(){return *n;}return 0;}",
+            "enum E{data{n:i32},}struct Inventory{event:E;}fn Inventory.selected(self:&mut Inventory):&mut i32{return match &mut self.event{.data{n}=>move n,};}fn main():i32{var i=Inventory{event:E.data{n:40}};*i.selected()+=2;return match &i.event{.data{n}=>*n,};}",
+        ]
+        for body in programs:
+            for mode in ("debug", "release"):
+                with self.subTest(body=body, mode=mode):
+                    self.native("module nested_borrowed_match; " + body, 42, mode=mode)
+        self.reject("module borrowed_results;enum Error{bad,}enum E{data{r:Result<i32,Error>},}fn read(e:&E){match e{.data{r}=>{}}}fn main(){}", "E0902", "unsupported")
 
     def test_result_values_and_try(self):
         programs=[

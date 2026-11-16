@@ -57,6 +57,7 @@ Live expression_liveness(Source& source, Expr& e, Live live, bool address = fals
         Live branches;
         for (auto& arm : e.arms) {
             auto branch = expression_liveness(source, *arm->expr, live);
+            arm->live_before.assign(branch.begin(), branch.end());
             for (int symbol : arm->symbols) {
                 branch.erase(symbol);
             }
@@ -112,6 +113,7 @@ Live liveness(Source& source, Stmt& st, Live after, const Live& breaks = {},
         for (auto& arm : st.expr->arms) {
             auto branch = arm->body ? liveness(source, *arm->body, after, breaks, continues)
                                     : expression_liveness(source, *arm->expr, after);
+            arm->live_before.assign(branch.begin(), branch.end());
             for (int symbol : arm->symbols) {
                 branch.erase(symbol);
             }
@@ -739,6 +741,41 @@ class BorrowChecker {
             source.fail("E0902", "place provenance could not be established", e.span);
         }
     }
+    Value match_scrutinee(const Expr& e, State& state) {
+        const auto& arg = *e.args[0];
+        if (arg.kind != Expr::Name || arg.type.form != Type::MutableReference) {
+            return expression(arg, state);
+        }
+        const size_t held = state.held.size();
+        auto parent = expression(arg, state, true);
+        auto result = unknown(arg.type);
+        for (const auto& reference : parent.references) {
+            const auto loan = loans.at(static_cast<size_t>(reference.loan));
+            Access place{loan.path, reference.permits, loan.mut, parent.references.size() == 1};
+            place.ignore_local = arg.symbol;
+            place.held_limit = held;
+            result.references.insert(borrow(arg, place, true, state));
+        }
+        retain(state, result);
+        return result;
+    }
+    Value match_payload(const Expr& e, const MatchArm& arm, size_t index, const Value& scrutinee,
+                        State& state) {
+        if (!e.args[0]->type.reference()) {
+            return projection(scrutinee, {arm.variant_index, arm.field_indices[index]},
+                              arm.types[index]);
+        }
+        auto result = unknown(arm.types[index]);
+        for (const auto& reference : scrutinee.references) {
+            const auto loan = loans.at(static_cast<size_t>(reference.loan));
+            Access place{loan.path, reference.permits, loan.mut, scrutinee.references.size() == 1};
+            place.path.fields.push_back(arm.variant_index);
+            place.path.fields.push_back(arm.field_indices[index]);
+            result.references.insert(
+                borrow(*e.args[0], place, arm.types[index].form == Type::MutableReference, state));
+        }
+        return result;
+    }
     Value expression(const Expr& e, State& state, bool inspect = false) {
         budget(e.span);
         size_t held = state.held.size();
@@ -768,10 +805,12 @@ class BorrowChecker {
             return payload;
         }
         case Expr::Match: {
-            auto scrutinee = expression(*e.args[0], state);
+            const size_t outer_held = state.held.size();
+            auto scrutinee = match_scrutinee(e, state);
             if (!scrutinee.results.empty()) {
                 --state.held_results;
             }
+            state.held.resize(outer_held);
             auto held = state.held;
             auto held_results = state.held_results;
             std::optional<State> joined;
@@ -781,12 +820,12 @@ class BorrowChecker {
                 ++scope;
                 for (size_t i = 0; i < arm->symbols.size(); ++i) {
                     if (arm->symbols[i] >= 0) {
-                        auto payload = projection(
-                            scrutinee, {arm->variant_index, arm->field_indices[i]}, arm->types[i]);
+                        auto payload = match_payload(e, *arm, i, scrutinee, branch);
                         store(branch, arm->symbols[i], arm->types[i], std::move(payload), scope,
                               arm->span);
                     }
                 }
+                prune(branch, arm->live_before);
                 auto result = expression(*arm->expr, branch);
                 for (const auto& reference : result.references) {
                     auto origin =
@@ -1225,7 +1264,7 @@ class BorrowChecker {
             break;
         case Stmt::Match: {
             const auto& e = *st.expr;
-            auto scrutinee = expression(*e.args[0], state);
+            auto scrutinee = match_scrutinee(e, state);
             if (!scrutinee.results.empty()) {
                 --state.held_results;
             }
@@ -1236,12 +1275,12 @@ class BorrowChecker {
                 ++scope;
                 for (size_t i = 0; i < arm->symbols.size(); ++i) {
                     if (arm->symbols[i] >= 0) {
-                        auto payload = projection(
-                            scrutinee, {arm->variant_index, arm->field_indices[i]}, arm->types[i]);
+                        auto payload = match_payload(e, *arm, i, scrutinee, branch);
                         store(branch, arm->symbols[i], arm->types[i], std::move(payload), scope,
                               arm->span);
                     }
                 }
+                prune(branch, arm->live_before);
                 Flow flow;
                 if (arm->body) {
                     flow = block(*arm->body, std::move(branch), false);

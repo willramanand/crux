@@ -629,12 +629,21 @@ class Backend {
         }
     }
     std::string matching(const Expr& e) {
-        const auto& storage = matches.at(&e);
-        const auto& enumeration = *program.enumerations->at(e.args[0]->type.name);
+        const bool borrowed = e.args[0]->type.reference();
+        const auto& type = borrowed ? *e.args[0]->type.element : e.args[0]->type;
+        const auto* storage = borrowed ? nullptr : &matches.at(&e);
+        const auto& enumeration = *program.enumerations->at(type.name);
         auto scrutinee = expression(*e.args[0]);
-        line("store " + ty(enumeration.type) + " " + scrutinee + ", ptr " + storage.pointer);
-        consume(*e.args[0]);
-        auto tag = instruction("extractvalue " + ty(enumeration.type) + " " + scrutinee + ", 0");
+        std::string tag;
+        if (borrowed) {
+            auto pointer = instruction("getelementptr " + ty(enumeration.type) + ", ptr " +
+                                       scrutinee + ", i32 0, i32 0");
+            tag = instruction("load i32, ptr " + pointer);
+        } else {
+            line("store " + ty(enumeration.type) + " " + scrutinee + ", ptr " + storage->pointer);
+            consume(*e.args[0]);
+            tag = instruction("extractvalue " + ty(enumeration.type) + " " + scrutinee + ", 0");
+        }
         auto end = label(), invalid = label();
         std::vector<std::string> arms;
         auto fallback = invalid;
@@ -672,10 +681,10 @@ class Backend {
             pending_temporaries = outer_temporaries;
             scopes.emplace_back();
             if (arm.wildcard) {
-                if (enumeration.type.needs_cleanup()) {
-                    line("store i1 true, ptr " + storage.flag);
+                if (!borrowed && enumeration.type.needs_cleanup()) {
+                    line("store i1 true, ptr " + storage->flag);
                     scopes.back().push_back(
-                        ResourceSlot{storage.pointer, storage.flag, enumeration.type});
+                        ResourceSlot{storage->pointer, storage->flag, enumeration.type});
                 }
             } else {
                 const auto& fields = enumeration.variants[arm.variant_index].fields;
@@ -683,21 +692,28 @@ class Backend {
                     auto found = std::find(arm.field_indices.begin(), arm.field_indices.end(), i);
                     auto binding = static_cast<size_t>(found - arm.field_indices.begin());
                     if (found != arm.field_indices.end() && arm.symbols[binding] >= 0) {
-                        auto value = instruction(
-                            "extractvalue " + ty(enumeration.type) + " " + scrutinee + ", " +
-                            std::to_string(arm.variant_index + 1) + ", " + std::to_string(i));
+                        auto value = borrowed
+                                         ? instruction("getelementptr " + ty(enumeration.type) +
+                                                       ", ptr " + scrutinee + ", i32 0, i32 " +
+                                                       std::to_string(arm.variant_index + 1) +
+                                                       ", i32 " + std::to_string(i))
+                                         : instruction("extractvalue " + ty(enumeration.type) +
+                                                       " " + scrutinee + ", " +
+                                                       std::to_string(arm.variant_index + 1) +
+                                                       ", " + std::to_string(i));
                         auto symbol = arm.symbols[binding];
-                        line("store " + ty(fields[i].type) + " " + value + ", ptr " + slot(symbol));
-                        if (fields[i].type.needs_cleanup()) {
+                        line("store " + ty(arm.types[binding]) + " " + value + ", ptr " +
+                             slot(symbol));
+                        if (!borrowed && fields[i].type.needs_cleanup()) {
                             line("store i1 true, ptr " + live(symbol));
                             scopes.back().push_back(local_resource(symbol, fields[i].type));
                         }
-                    } else if (fields[i].type.needs_cleanup()) {
+                    } else if (!borrowed && fields[i].type.needs_cleanup()) {
                         auto pointer = instruction("getelementptr " + ty(enumeration.type) +
-                                                   ", ptr " + storage.pointer + ", i32 0, i32 " +
+                                                   ", ptr " + storage->pointer + ", i32 0, i32 " +
                                                    std::to_string(arm.variant_index + 1) +
                                                    ", i32 " + std::to_string(i));
-                        const auto& flag = storage.fields[arm.variant_index][i];
+                        const auto& flag = storage->fields[arm.variant_index][i];
                         line("store i1 true, ptr " + flag);
                         scopes.back().push_back(ResourceSlot{pointer, flag, fields[i].type});
                     }
@@ -751,25 +767,27 @@ class Backend {
     }
     void expression_allocas(const Expr& e) {
         if (e.kind == Expr::Match) {
-            const auto& enumeration = *program.enumerations->at(e.args[0]->type.name);
-            auto name = "%match" + std::to_string(matches.size());
-            MatchSlot storage{name, name + ".live", {}};
-            line(name + " = alloca " + ty(enumeration.type));
-            line(storage.flag + " = alloca i1");
-            line("store i1 false, ptr " + storage.flag);
-            for (size_t v = 0; v < enumeration.variants.size(); ++v) {
-                std::vector<std::string> flags;
-                for (size_t f = 0; f < enumeration.variants[v].fields.size(); ++f) {
-                    auto flag = name + ".field" + std::to_string(v) + "." + std::to_string(f);
-                    flags.push_back(flag);
-                    if (enumeration.variants[v].fields[f].type.needs_cleanup()) {
-                        line(flag + " = alloca i1");
-                        line("store i1 false, ptr " + flag);
+            if (!e.args[0]->type.reference()) {
+                const auto& enumeration = *program.enumerations->at(e.args[0]->type.name);
+                auto name = "%match" + std::to_string(matches.size());
+                MatchSlot storage{name, name + ".live", {}};
+                line(name + " = alloca " + ty(enumeration.type));
+                line(storage.flag + " = alloca i1");
+                line("store i1 false, ptr " + storage.flag);
+                for (size_t v = 0; v < enumeration.variants.size(); ++v) {
+                    std::vector<std::string> flags;
+                    for (size_t f = 0; f < enumeration.variants[v].fields.size(); ++f) {
+                        auto flag = name + ".field" + std::to_string(v) + "." + std::to_string(f);
+                        flags.push_back(flag);
+                        if (enumeration.variants[v].fields[f].type.needs_cleanup()) {
+                            line(flag + " = alloca i1");
+                            line("store i1 false, ptr " + flag);
+                        }
                     }
+                    storage.fields.push_back(std::move(flags));
                 }
-                storage.fields.push_back(std::move(flags));
+                matches.emplace(&e, std::move(storage));
             }
-            matches.emplace(&e, std::move(storage));
             for (const auto& arm : e.arms) {
                 for (size_t i = 0; i < arm->symbols.size(); ++i) {
                     if (arm->symbols[i] >= 0) {

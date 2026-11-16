@@ -256,6 +256,7 @@ struct MatchArm {
     std::vector<std::string> fields, bindings;
     std::vector<size_t> field_indices;
     std::vector<int> symbols;
+    std::vector<int> live_before;
     std::vector<Type> types;
     size_t variant_index = 0;
     bool wildcard = false, terminates = false;

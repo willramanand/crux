@@ -1,0 +1,36 @@
+module borrowed_enums;
+
+enum Event {
+    none,
+    count { value: i32 },
+}
+
+fn selected(event: &mut Event): &mut i32? {
+    match event {
+        .none => { return null; }
+        .count { value } => { return move value; }
+    }
+}
+
+fn read(event: &Event): i32 {
+    return match event {
+        .none => 0,
+        .count { value } => *value,
+    };
+}
+
+fn main(): i32 {
+    let absent = Event.none;
+    if (read(&absent) != 0) {
+        return 1;
+    }
+    var empty = Event.none;
+    if let value = selected(&mut empty) {
+        return 2;
+    }
+    var event = Event.count { value: 40 };
+    if let value = selected(&mut event) {
+        *value += 2;
+    }
+    return read(&event);
+}
