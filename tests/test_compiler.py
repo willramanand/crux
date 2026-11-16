@@ -125,6 +125,109 @@ class CompilerTests(unittest.TestCase):
                 with self.subTest(body=body, mode=mode):
                     self.native("module tests.scalars;\n" + body, expected, mode=mode)
 
+    def test_value_structs(self):
+        programs = [
+            ("struct Pair { x:i32; y:i32; } fn make(n:i32):Pair{return {y:n+1,x:n};} fn main():i32{return make(20).x+make(20).y+1;}",42),
+            ("struct Pair { x:i32; y:i32; } fn main():i32{var a=Pair{x:1,y:2}; let b=a; a.x+=10; a.y=b.x; return a.x+b.y+a.y;}",14),
+            ("struct Outer { pair:Pair; ok:bool; } struct Pair { x:i16; y:f64; } fn main():i32{var p:Outer={ok:true,pair:{y:1.5,x:20}}; p.pair.x+=2; if(p.ok){return p.pair.x as i32+(p.pair.y as i32)+19;} return 0;}",42),
+            ("struct Box { n:i32; } fn change(var value:Box):Box{value.n+=1; return value;} fn main():i32{let a=Box{n:20}; let b=change(a); return a.n+b.n+1;}",42),
+            ("struct Empty {} struct Envelope { empty:Empty; n:u8; } fn keep(e:Empty):Empty{return e;} fn main():i32{let a:Envelope={empty:keep({}),n:42}; return a.n as i32;}",42),
+            ("struct Pair{x:i32;y:i32;} fn select(a:Pair,b:Pair,flag:bool):Pair{if(flag){return a;}return b;} fn main():i32{var p=Pair{x:0,y:0}; for(var i=0;i<6;i+=1){p.x+=i;p.y=p.x;} p=select(p,{x:42,y:9},false); return p.x;}",42),
+            ("struct Inner{x:i32;} struct Outer{inner:Inner;} fn make():Outer{return {inner:{x:42}};} fn main():i32{return make().inner.x;}",42),
+        ]
+        for body,expected in programs:
+            for mode in ("debug","release"):
+                with self.subTest(body=body,mode=mode):
+                    self.native("module tests.values; "+body,expected,mode=mode)
+
+    def test_struct_rejections(self):
+        cases = [
+            ("struct Pair{x:i32;y:i32;} fn main(){let p:Pair={x:1};}","E0103"),
+            ("struct Pair{x:i32;} fn main(){let p:Pair={x:1,x:2};}","E0101"),
+            ("struct Pair{x:i32;} fn main(){let p:Pair={other:1};}","E0100"),
+            ("struct Pair{x:i32;} fn main(){let p={x:1};}","E0102"),
+            ("struct Pair{x:i32;} fn main(){let p:i32={x:1};}","E0102"),
+            ("struct A{x:i32;} struct B{x:i32;} fn main(){let a=A{x:1};let b:B=a;}","E0102"),
+            ("struct A{x:i32;} fn main(){let a=A{x:1};a.x=2;}","E0104"),
+            ("struct A{x:i32;} fn f(a:A){a.x=2;} fn main(){}","E0104"),
+            ("struct A{x:i32;} fn main(){var a=A{x:1};a.x=true;}","E0102"),
+            ("struct A{x:i32;} fn main(){let a=A{x:1};let x=a.missing;}","E0100"),
+            ("struct A{x:i32;} fn main(){let a=A{x:1};let x=a.x.y;}","E0102"),
+            ("struct A{x:i32;} fn main(){let a=A{x:1};let x=a+a;}","E0102"),
+            ("struct A{x:i32;} fn main(){let a=A{x:1};let x=a==a;}","E0102"),
+            ("struct A{x:i32;x:u32;} fn main(){}","E0101"),
+            ("struct A{x:void;} fn main(){}","E0102"),
+            ("struct i32{} fn main(){}","E0101"),
+            ("struct A{} fn A(){} fn main(){}","E0101"),
+            ("struct A{} struct A{} fn main(){}","E0101"),
+            ("struct A{b:B;} struct B{a:A;} fn main(){}","E0102"),
+            ("struct A{a:A;} fn main(){}","E0102"),
+            ("struct A{x:Missing;} fn main(){}","E0100"),
+            ("fn helper():Missing{} fn main(){}","E0100"),
+            ("fn helper(x:void){} fn main(){}","E0102"),
+            ("struct A{x:i32;} fn make():A{return {x:1};} fn main(){make().x=3;}","E0106"),
+            ("struct A{x:i32;} fn main(){var a=A{x:1}; let b=a as i32;}","E0102"),
+        ]
+        for body,code in cases:
+            with self.subTest(body=body): self.reject("module tests.bad_values; "+body,code)
+        chain="".join(f"struct T{i} {{next:T{i+1};}}" for i in range(70))+"struct T70{x:i32;} fn main(){}"
+        self.reject("module limits; "+chain,"E0002")
+        expanding="struct T0{x:i64;}"+"".join(f"struct T{i} {{a:T{i-1};b:T{i-1};}}" for i in range(1,20))+" fn main(){}"
+        self.reject("module limits; "+expanding,"E0002")
+
+    def test_struct_evaluation_and_checks(self):
+        prefix="module checked_values; struct Pair{first:u8;second:i32;} fn overflow(x:u8):u8{return x+1;} fn zero(x:i32):i32{return 1/x;} "
+        for mode in ("debug","release"):
+            self.native(prefix+"fn main(){let a=Pair{second:zero(0),first:overflow(255)};}",panic="P0002",mode=mode)
+            self.native(prefix+"fn main(){let a=Pair{first:overflow(255),second:zero(0)};}",panic="P0001",mode=mode)
+            self.native("module checked_field; struct Box{n:u8;} fn main(){var p=Box{n:255};p.n+=1;}",panic="P0001",mode=mode)
+
+    def test_struct_modules_and_privacy(self):
+        dependency="module data; public struct Value{public n:i32; secret:i32;} public fn make(n:i32):Value{return {n:n,secret:20};} public fn sum(v:Value):i32{return v.n+v.secret;} struct Hidden{x:i32;}"
+        source=self.module_fixture({"main.crn":"module app; import data as d; fn main():i32{var v:d.Value=d.make(20); v.n+=2; return d.sum(v);}","data.crn":dependency})
+        for mode in ([],["--release"]):
+            executable=source.parent/("values.exe" if os.name=="nt" else "values")
+            result=self.invoke("build",source,"-o",executable,"--format","json",*mode)
+            self.envelope(result); self.assertEqual(result.returncode,0,result.stderr)
+            self.assertEqual(subprocess.run([str(executable)]).returncode,42)
+        for body,code in [
+            ("fn main(){let v=d.make(1);let secret=v.secret;}","E0111"),
+            ("fn main(){var v=d.make(1);v.secret=2;}","E0111"),
+            ("fn main(){let v:d.Value={n:1,secret:2};}","E0111"),
+            ("fn main(){let v=d.Hidden{x:1};}","E0111"),
+            ("fn helper(v:d.Hidden){} fn main(){}","E0111"),
+            ("struct Value{n:i32;} fn main(){let v:Value=d.make(1);}","E0102"),
+        ]:
+            with self.subTest(body=body):
+                source.write_text("module app; import data as d; "+body)
+                data=self.envelope(self.invoke("check",source,"--format","json"))
+                self.assertEqual(data["diagnostics"][0]["code"],code)
+        source.write_text("module app; import data as d; fn main(){}")
+        (source.parent/"data.crn").write_text("module data; public struct Value{n:Unknown;}")
+        data=self.envelope(self.invoke("check",source,"--format","json"))
+        self.assertEqual(data["diagnostics"][0]["code"],"E0100")
+        self.assertEqual(Path(data["diagnostics"][0]["primary_span"]["file"]).name,"data.crn")
+
+    def test_struct_interface_and_cache(self):
+        source=self.module_fixture({"main.crn":"module app; import data; fn main():i32{return data.make().value;}","data.crn":"module data; public struct Value{public value:i32; padding:u8;} public fn make():Value{return {value:42,padding:1};}"})
+        dependency=source.parent/"data.crn"
+        executable=source.parent/("layout.exe" if os.name=="nt" else "layout")
+        timing=source.parent/"timing.json"
+        def build():
+            result=self.invoke("build",source,"-o",executable,"--timings",timing,"--format","json")
+            self.envelope(result); self.assertEqual(result.returncode,0,result.stderr)
+            self.assertEqual(subprocess.run([str(executable)]).returncode,42)
+            metadata=next(json.loads(p.read_text()) for p in (WORK/".cairn/cache").glob("*/metadata.json") if json.loads(p.read_text())["output"]==str(executable))
+            interface=next(m["public_interface_fingerprint"] for m in metadata["modules"] if m["name"]=="data")
+            return json.loads(timing.read_text())["cache_hit"],interface
+        hit,original=build(); self.assertFalse(hit); self.assertEqual(build(),(True,original))
+        dependency.write_text(dependency.read_text().replace("value:42","value:6*7"))
+        self.assertEqual(build(),(False,original))
+        dependency.write_text(dependency.read_text().replace("padding:u8","padding:u64"))
+        hit,resized=build(); self.assertFalse(hit); self.assertNotEqual(resized,original)
+        dependency.write_text(dependency.read_text().replace("public value:i32; padding:u64;","padding:u64; public value:i32;"))
+        hit,reordered=build(); self.assertFalse(hit); self.assertNotEqual(reordered,resized)
+
     def test_runtime_checks(self):
         bodies = [
             ("fn f(x:i8):i8{return x+1;} fn main(){let x=f(127);}", "P0001"),
@@ -178,7 +281,7 @@ class CompilerTests(unittest.TestCase):
                 self.reject("module tests.bad;\n"+body, code)
 
     def test_unsupported_and_cli(self):
-        for body in ["struct X{}", "fn f(x:&u32){}", "fn main(){let x:u32?=null;}", "async fn main(){}", "fn main(){let x=\"hello\";}"]:
+        for body in ["struct X:Interface{}", "fn f(x:&u32){}", "fn main(){let x:u32?=null;}", "async fn main(){}", "fn main(){let x=\"hello\";}"]:
             self.reject("module tests.future;\n"+body, "E0901", "unsupported")
         self.envelope(self.invoke("build", "--format", "json"))
         self.envelope(self.invoke("check", WORK/"nonexistent.crn", "--format", "json"))

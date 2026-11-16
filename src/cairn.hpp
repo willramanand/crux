@@ -81,7 +81,18 @@ double integer_to_floating(Wide value, const Type& type);
 bool floating_in_integer_range(double value, const Type& integer_type);
 std::string floating_bits(double value);
 struct Expr {
-    enum Kind { Integer, Float, Boolean, Name, Call, Unary, Binary, Cast } kind;
+    enum Kind {
+        Integer,
+        Float,
+        Boolean,
+        Name,
+        Call,
+        Unary,
+        Binary,
+        Cast,
+        Initializer,
+        Member
+    } kind;
     Span span;
     std::string text;
     std::vector<std::unique_ptr<Expr>> args;
@@ -92,6 +103,9 @@ struct Expr {
     int tree_depth = 1;
     bool parenthesized = false;
     std::string link_name;
+    std::vector<std::string> field_names;
+    std::vector<size_t> field_indices;
+    std::vector<std::pair<Type, size_t>> projection;
 };
 using E = std::unique_ptr<Expr>;
 struct Stmt {
@@ -103,6 +117,7 @@ struct Stmt {
     Type type;
     int symbol = -1;
     E expr, condition;
+    std::vector<std::pair<Type, size_t>> projection;
     std::vector<std::unique_ptr<Stmt>> statements;
     std::unique_ptr<Stmt> body, otherwise, init, increment;
 };
@@ -136,11 +151,25 @@ struct Import {
     std::string path, alias;
     Span span;
 };
+struct Field {
+    std::string name;
+    Type type;
+    Span span;
+    bool public_symbol = false;
+};
+struct Structure {
+    std::string name, module_name;
+    Type type;
+    Span span;
+    bool public_symbol = false;
+    std::vector<Field> fields;
+};
 struct Module {
     std::string name;
     std::vector<Function> functions;
     std::vector<Constant> constants;
     std::vector<Import> imports;
+    std::vector<Structure> structures;
 };
 struct Unit {
     Source* source;
@@ -151,6 +180,7 @@ struct Unit {
 struct Program {
     std::vector<std::unique_ptr<Unit>> units;
     std::vector<size_t> order;
+    std::unique_ptr<std::map<std::string, Structure*>> structures;
 };
 Module parse(Source& source, const std::vector<Token>& tokens);
 Program load_program(Source& entry, Module module, const std::filesystem::path& root);

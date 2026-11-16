@@ -154,7 +154,7 @@ class Parser {
             "let", "var", "if", "while", "for", "return", "break", "continue"};
         while (peek().kind != Token::End) {
             if (braces == 0) {
-                if (declaration && (at("fn") || at("public") || at("const"))) {
+                if (declaration && (at("fn") || at("public") || at("const") || at("struct"))) {
                     return;
                 }
                 if (!declaration && (at("}") || statement_starts.contains(peek().text))) {
@@ -208,11 +208,7 @@ class Parser {
         if (at("&") || at("own") || at("(") || at("extern")) {
             s.fail("E0901", "reference, owner and function types are not implemented", peek().span);
         }
-        auto t = identifier();
-        Type result{t.text};
-        if (result.name != "void" && !result.bits()) {
-            s.fail("E0901", "type '" + t.text + "' is not implemented", t.span);
-        }
+        Type result{path()};
         if (at("?") || at("??") || at("*") || at("[") || at("<")) {
             s.fail("E0901", "optional, pointer, array and generic types are not implemented",
                    peek().span);
@@ -261,6 +257,18 @@ class Parser {
             s.fail("E0002", "prototype expression tree limit is 256", e.span);
         }
     }
+    void initializer(Expr& e) {
+        e.kind = Expr::Initializer;
+        if (!at("}")) {
+            do {
+                e.field_names.push_back(identifier().text);
+                need(":");
+                e.args.push_back(expr());
+            } while (eat(",") && !at("}"));
+        }
+        e.span.end = need("}").span.end;
+        tree_limit(e);
+    }
     E expr(int lowest = 1) {
         Guard guard(*this);
         E left;
@@ -277,7 +285,10 @@ class Parser {
         } else {
             left = std::make_unique<Expr>();
             left->text = t.text;
-            if (t.kind == Token::Number) {
+            if (t.text == "{") {
+                left->text.clear();
+                initializer(*left);
+            } else if (t.kind == Token::Number) {
                 left->kind = Expr::Integer;
             } else if (t.kind == Token::FloatNumber) {
                 left->kind = Expr::Float;
@@ -298,6 +309,11 @@ class Parser {
         left->span = {t.span.start, ts[pos - 1].span.end};
         tree_limit(*left);
         while (true) {
+            if (at("{") && left->kind == Expr::Name && lowest <= 12) {
+                take();
+                initializer(*left);
+                continue;
+            }
             if (at("(") && lowest <= 12) {
                 if (left->kind != Expr::Name) {
                     s.fail("E0901", "indirect function calls are not implemented", left->span);
@@ -331,9 +347,19 @@ class Parser {
                 left->span.end = ts[pos - 1].span.end;
                 continue;
             }
-            if (at("??") || at(".") || at("[")) {
-                s.fail("E0901", "optional, member and index expressions are not implemented",
-                       peek().span);
+            if (at(".") && lowest <= 12) {
+                take();
+                auto member = std::make_unique<Expr>();
+                member->kind = Expr::Member;
+                member->text = identifier().text;
+                member->span = {left->span.start, ts[pos - 1].span.end};
+                member->args.push_back(std::move(left));
+                tree_limit(*member);
+                left = std::move(member);
+                continue;
+            }
+            if (at("??") || at("[")) {
+                s.fail("E0901", "optional and index expressions are not implemented", peek().span);
             }
             int p = precedence(peek().text);
             if (p < lowest || p == 0) {
@@ -518,11 +544,38 @@ class Parser {
                                            f.public_symbol});
                     continue;
                 }
+                if (eat("struct")) {
+                    Structure structure;
+                    structure.span.start = f.span.start;
+                    structure.name = identifier().text;
+                    structure.module_name = m.name;
+                    structure.public_symbol = f.public_symbol;
+                    if (at(":")) {
+                        s.fail("E0901", "interface conformance lists are not implemented",
+                               peek().span);
+                    }
+                    if (at("<")) {
+                        s.fail("E0901", "generic structs are not implemented", peek().span);
+                    }
+                    need("{");
+                    while (!at("}") && peek().kind != Token::End) {
+                        bool visible = eat("public");
+                        auto name = identifier();
+                        need(":");
+                        auto field_type = type();
+                        auto end = need(";");
+                        structure.fields.push_back(
+                            {name.text, field_type, {name.span.start, end.span.end}, visible});
+                    }
+                    structure.span.end = need("}").span.end;
+                    m.structures.push_back(std::move(structure));
+                    continue;
+                }
                 if (!at("fn")) {
                     static const std::set<std::string> later = {
-                        "struct",  "enum",   "interface", "impl",   "drop",   "distinct",
-                        "type",    "c",      "extern",    "export", "unsafe", "async",
-                        "reflect", "inline", "noinline",  "var",    "let"};
+                        "enum",   "interface", "impl",   "drop",   "distinct", "type",
+                        "c",      "extern",    "export", "unsafe", "async",    "reflect",
+                        "inline", "noinline",  "var",    "let"};
                     if (later.contains(peek().text)) {
                         s.fail("E0901",
                                "declaration feature '" + peek().text + "' is not implemented",

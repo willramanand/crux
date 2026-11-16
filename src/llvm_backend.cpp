@@ -29,7 +29,8 @@ std::string ty(const Type& t) {
     return t.name == "void"  ? "void"
            : t.name == "f32" ? "float"
            : t.name == "f64" ? "double"
-                             : "i" + std::to_string(t.bits());
+           : t.bits()        ? "i" + std::to_string(t.bits())
+                             : "%crn_" + t.name;
 }
 std::string slot(int id) {
     return "%s" + std::to_string(id);
@@ -77,6 +78,19 @@ class Backend {
         auto v = temp();
         line(v + " = " + text);
         return v;
+    }
+    std::string place(int symbol, const std::vector<std::pair<Type, size_t>>& projection) {
+        auto address = slot(symbol);
+        for (const auto& [aggregate, index] : projection) {
+            std::string operation = "getelementptr ";
+            operation += ty(aggregate);
+            operation += ", ptr ";
+            operation += address;
+            operation += ", i32 0, i32 ";
+            operation += std::to_string(index);
+            address = instruction(operation);
+        }
+        return address;
     }
     void guard(const std::string& failure, const std::string& category, Span span) {
         auto fail = label(), ok = label();
@@ -237,7 +251,30 @@ class Backend {
         }
         switch (e.kind) {
         case Expr::Name:
-            return instruction("load " + ty(e.type) + ", ptr " + slot(e.symbol));
+            return instruction("load " + ty(e.type) + ", ptr " + place(e.symbol, e.projection));
+        case Expr::Initializer: {
+            std::string aggregate = "poison";
+            for (size_t i = 0; i < e.args.size(); ++i) {
+                auto value = expression(*e.args[i]);
+                std::string operation = "insertvalue ";
+                operation += ty(e.type);
+                operation += ' ';
+                operation += aggregate;
+                operation += ", ";
+                operation += ty(e.args[i]->type);
+                operation += ' ';
+                operation += value;
+                operation += ", ";
+                operation += std::to_string(e.field_indices[i]);
+                aggregate = instruction(operation);
+            }
+            return e.args.empty() ? "zeroinitializer" : aggregate;
+        }
+        case Expr::Member: {
+            auto aggregate = expression(*e.args[0]);
+            return instruction("extractvalue " + ty(e.args[0]->type) + " " + aggregate + ", " +
+                               std::to_string(e.field_indices[0]));
+        }
         case Expr::Call: {
             std::string args;
             for (const auto& arg : e.args) {
@@ -327,7 +364,7 @@ class Backend {
         case Stmt::Binding:
         case Stmt::Assign: {
             auto value = expression(*st.expr);
-            line("store " + ty(st.type) + " " + value + ", ptr " + slot(st.symbol));
+            line("store " + ty(st.type) + " " + value + ", ptr " + place(st.symbol, st.projection));
             break;
         }
         case Stmt::Expression:
@@ -399,6 +436,15 @@ class Backend {
   public:
     explicit Backend(const Program& program) : program(program) {}
     std::string run() {
+        for (const auto& unit : program.units) {
+            for (const auto& structure : unit->module.structures) {
+                declarations << ty(structure.type) << " = type {";
+                for (size_t i = 0; i < structure.fields.size(); ++i) {
+                    declarations << (i ? ", " : "") << ty(structure.fields[i].type);
+                }
+                declarations << "}\n";
+            }
+        }
         for (size_t index : program.order) {
             const auto& unit = *program.units[index];
             source = unit.source;
@@ -445,7 +491,7 @@ class Backend {
                 code << "}\n";
             }
         }
-        return "; Cairn typed scalar lowering; runtime checks precede optimization\n" +
+        return "; Cairn typed value lowering; runtime checks precede optimization\n" +
                globals.str() + "\ndeclare void @cairn_panic(ptr, ptr, i32, i32) noreturn\n" +
                declarations.str() + "\n" + code.str();
     }

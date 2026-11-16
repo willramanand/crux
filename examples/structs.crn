@@ -1,0 +1,22 @@
+module examples.structs;
+
+struct Position {
+    x: i32;
+    y: i32;
+}
+
+struct Player {
+    position: Position;
+    health: u8;
+}
+
+fn create_player(): Player {
+    return { position: { x: 20, y: 21 }, health: 100 };
+}
+
+fn main(): i32 {
+    var player = create_player();
+    let snapshot = player;
+    player.position.x += 1;
+    return player.position.x + snapshot.position.y;
+}

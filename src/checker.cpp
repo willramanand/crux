@@ -6,6 +6,33 @@
 
 namespace cairn {
 namespace {
+Type resolve_type(Program& program, Unit& unit, const Type& type, Span span) {
+    if (type.bits() || type.name == "void") {
+        return type;
+    }
+    Module* target = &unit.module;
+    std::string member = type.name;
+    auto dot = member.find('.');
+    if (dot != std::string::npos) {
+        auto alias = member.substr(0, dot);
+        auto imported = unit.imports.find(alias);
+        if (imported == unit.imports.end()) {
+            unit.source->fail("E0110", "unknown module alias '" + alias + "'", span);
+        }
+        target = &program.units[imported->second]->module;
+        member = member.substr(dot + 1);
+    }
+    auto found = program.structures->find(target->name + "." + member);
+    if (found == program.structures->end()) {
+        unit.source->fail("E0100", "unknown type '" + type.name + "'", span);
+    }
+    if (target != &unit.module && !found->second->public_symbol) {
+        unit.source->fail("E0111", "type '" + type.name + "' is private to module " + target->name,
+                          span);
+    }
+    return found->second->type;
+}
+
 struct Binding {
     Type type;
     int id;
@@ -22,6 +49,25 @@ class Checker {
     std::vector<std::map<std::string, Binding>> scopes{1};
     int next_id = 0, loops = 0;
     Type result;
+    std::pair<const Field*, size_t> field(const Type& type, const std::string& name, Span span) {
+        auto found = program.structures->find(type.name);
+        if (found == program.structures->end()) {
+            s.fail("E0102", "type '" + type.name + "' has no fields", span);
+        }
+        const auto& structure = *found->second;
+        for (size_t i = 0; i < structure.fields.size(); ++i) {
+            const auto& f = structure.fields[i];
+            if (f.name == name) {
+                if (!f.public_symbol && structure.module_name != module.name) {
+                    s.fail("E0111",
+                           "field '" + name + "' is private to module " + structure.module_name,
+                           span);
+                }
+                return {&f, i};
+            }
+        }
+        s.fail("E0100", "unknown field '" + name + "' on " + type.name, span);
+    }
     std::pair<Module*, std::string> qualified(const std::string& name, Span span) {
         auto dot = name.find('.');
         auto alias = name.substr(0, dot), member = name.substr(dot + 1);
@@ -56,8 +102,30 @@ class Checker {
         }
         return nullptr;
     }
-    Binding lookup(const std::string& name, Span span) {
+    Binding lookup(const std::string& name, Span span,
+                   std::vector<std::pair<Type, size_t>>* projection = nullptr) {
         if (name.find('.') != std::string::npos) {
+            auto dot = name.find('.');
+            auto root = name.substr(0, dot);
+            for (auto scope = scopes.rbegin(); scope != scopes.rend(); ++scope) {
+                auto found = scope->find(root);
+                if (found == scope->end()) {
+                    continue;
+                }
+                auto b = found->second;
+                while (dot != std::string::npos) {
+                    auto begin = dot + 1;
+                    dot = name.find('.', begin);
+                    auto [f, index] = field(b.type, name.substr(begin, dot - begin), span);
+                    if (projection) {
+                        projection->emplace_back(b.type, index);
+                    }
+                    b.type = f->type;
+                    b.constant.reset();
+                    b.floating_constant.reset();
+                }
+                return b;
+            }
             auto [target, member] = qualified(name, span);
             for (const auto& c : target->constants) {
                 if (c.name == member) {
@@ -296,7 +364,16 @@ class Checker {
             }
         }
         if (e->kind == Expr::Cast) {
-            return e->cast_type;
+            return resolve_type(program, unit, e->cast_type, e->span);
+        }
+        if (e->kind == Expr::Initializer && !e->text.empty()) {
+            return resolve_type(program, unit, Type{e->text}, e->span);
+        }
+        if (e->kind == Expr::Member) {
+            auto base = hint(e->args[0]);
+            if (base) {
+                return field(*base, e->text, e->span).first->type;
+            }
         }
         if (e->kind == Expr::Unary) {
             return e->text == "!" ? std::optional<Type>{Type{"bool"}} : hint(e->args[0]);
@@ -397,11 +474,51 @@ class Checker {
             e->constant = e->text == "true";
             break;
         case Expr::Name: {
-            const auto& b = lookup(e->text, e->span);
+            const auto& b = lookup(e->text, e->span, &e->projection);
             e->type = b.type;
             e->symbol = b.id;
             e->constant = b.constant;
             e->floating_constant = b.floating_constant;
+            break;
+        }
+        case Expr::Initializer: {
+            if (!e->text.empty()) {
+                e->type = resolve_type(program, unit, Type{e->text}, e->span);
+            } else if (expected) {
+                e->type = *expected;
+            } else {
+                s.fail("E0102", "unnamed initializer requires an expected nominal struct type",
+                       e->span);
+            }
+            auto found = program.structures->find(e->type.name);
+            if (found == program.structures->end()) {
+                s.fail("E0102", "initializer requires a nominal struct type", e->span);
+            }
+            const auto& structure = *found->second;
+            std::set<size_t> seen;
+            for (size_t i = 0; i < e->args.size(); ++i) {
+                auto [f, index] = field(e->type, e->field_names[i], e->args[i]->span);
+                if (!seen.insert(index).second) {
+                    s.fail("E0101", "duplicate initializer field '" + f->name + "'",
+                           e->args[i]->span);
+                }
+                e->field_indices.push_back(index);
+                expression(e->args[i], f->type);
+            }
+            for (size_t i = 0; i < structure.fields.size(); ++i) {
+                if (!seen.contains(i)) {
+                    s.fail("E0103",
+                           "missing required initializer field '" + structure.fields[i].name + "'",
+                           e->span);
+                }
+            }
+            break;
+        }
+        case Expr::Member: {
+            expression(e->args[0]);
+            auto [f, index] = field(e->args[0]->type, e->text, e->span);
+            e->type = f->type;
+            e->field_indices.push_back(index);
             break;
         }
         case Expr::Call: {
@@ -428,7 +545,7 @@ class Checker {
         }
         case Expr::Cast: {
             expression(e->args[0]);
-            e->type = e->cast_type;
+            e->type = resolve_type(program, unit, e->cast_type, e->span);
             if (!e->type.numeric() || !e->args[0]->type.numeric()) {
                 s.fail("E0102", "'as' requires numeric types", e->span);
             }
@@ -587,6 +704,9 @@ class Checker {
             return returned;
         }
         case Stmt::Binding:
+            if (st.annotation) {
+                st.annotation = resolve_type(program, unit, *st.annotation, st.span);
+            }
             expression(st.expr, st.annotation);
             st.type = st.expr->type;
             st.symbol = bind(st.name, st.type, st.mutable_binding, st.span);
@@ -595,7 +715,7 @@ class Checker {
             expression(st.expr);
             break;
         case Stmt::Assign: {
-            auto b = lookup(st.name, st.span);
+            auto b = lookup(st.name, st.span, &st.projection);
             if (!b.mut) {
                 s.fail("E0104", "cannot assign to immutable binding '" + st.name + "'", st.span);
             }
@@ -709,14 +829,122 @@ class Checker {
 };
 } // namespace
 void check(Program& program, bool executable) {
+    // Allocate semantic lookup state after loading. Moving a Program remains allocation-free.
+    program.structures = std::make_unique<std::map<std::string, Structure*>>();
     for (auto& unit : program.units) {
+        auto& source = *unit->source;
+        std::set<std::string> names;
+        auto declare = [&](const std::string& name, Span span) {
+            if (Type{name}.bits() || name == "void" || !names.insert(name).second) {
+                source.fail("E0101", "duplicate or reserved declaration name '" + name + "'", span);
+            }
+        };
+        try {
+            for (const auto& import : unit->module.imports) {
+                declare(import.alias, import.span);
+            }
+            for (auto& structure : unit->module.structures) {
+                declare(structure.name, structure.span);
+                structure.type = Type{unit->module.name + "." + structure.name};
+                (*program.structures)[structure.type.name] = &structure;
+            }
+            for (const auto& constant : unit->module.constants) {
+                declare(constant.name, constant.span);
+            }
+            for (const auto& f : unit->module.functions) {
+                declare(f.name, f.span);
+            }
+        } catch (const Stop&) {
+            if (unit.get() != program.units[0].get()) {
+                program.units[0]->source->diagnostics.insert(
+                    program.units[0]->source->diagnostics.end(), source.diagnostics.begin(),
+                    source.diagnostics.end());
+            }
+            throw;
+        }
         for (auto& f : unit->module.functions) {
             f.link_name = "crn_" + unit->module.name + "." + f.name;
         }
     }
+    // Resolve all signatures before bodies, including forward-declared value types.
+    for (auto& unit : program.units) {
+        try {
+            for (auto& structure : unit->module.structures) {
+                std::set<std::string> fields;
+                for (auto& field : structure.fields) {
+                    if (!fields.insert(field.name).second) {
+                        unit->source->fail("E0101", "duplicate field '" + field.name + "'",
+                                           field.span);
+                    }
+                    field.type = resolve_type(program, *unit, field.type, field.span);
+                    if (field.type.name == "void") {
+                        unit->source->fail("E0102", "struct fields cannot have type void",
+                                           field.span);
+                    }
+                }
+            }
+            for (auto& constant : unit->module.constants) {
+                constant.type = resolve_type(program, *unit, constant.type, constant.span);
+            }
+            for (auto& f : unit->module.functions) {
+                f.result = resolve_type(program, *unit, f.result, f.span);
+                for (auto& parameter : f.parameters) {
+                    parameter.type = resolve_type(program, *unit, parameter.type, parameter.span);
+                    if (parameter.type.name == "void") {
+                        unit->source->fail("E0102", "parameters cannot have type void",
+                                           parameter.span);
+                    }
+                }
+            }
+        } catch (const Stop&) {
+            if (unit.get() != program.units[0].get()) {
+                program.units[0]->source->diagnostics.insert(
+                    program.units[0]->source->diagnostics.end(), unit->source->diagnostics.begin(),
+                    unit->source->diagnostics.end());
+            }
+            throw;
+        }
+    }
+    // Bound acyclic by-value layouts before LLVM sees them. Pointer/owner recursion is a later
+    // feature.
+    std::set<std::string> active;
+    std::map<std::string, std::pair<size_t, size_t>> layouts;
+    std::function<std::pair<size_t, size_t>(const Type&, Source&, Span)> layout;
+    layout = [&](const Type& type, Source& source, Span span) -> std::pair<size_t, size_t> {
+        if (type.bits()) {
+            return {8, 0};
+        }
+        if (active.contains(type.name)) {
+            source.fail("E0102", "recursive by-value struct layout involving " + type.name, span);
+        }
+        if (layouts.contains(type.name)) {
+            return layouts.at(type.name);
+        }
+        if (active.size() >= 64) {
+            source.fail("E0002", "prototype aggregate nesting limit is 64", span);
+        }
+        active.insert(type.name);
+        size_t bytes = 0, depth = 1;
+        const auto& structure = *program.structures->at(type.name);
+        for (const auto& field : structure.fields) {
+            auto [field_bytes, field_depth] = layout(field.type, source, span);
+            bytes += field_bytes;
+            depth = std::max(depth, field_depth + 1);
+            if (bytes > size_t{1024} * 1024 || depth > 64) {
+                source.fail("E0002", "prototype aggregate layout exceeds 1 MiB or 64 levels", span);
+            }
+        }
+        active.erase(type.name);
+        auto result = std::pair{std::max<size_t>(bytes, 8), depth};
+        layouts[type.name] = result;
+        return result;
+    };
     for (size_t index : program.order) {
         auto& unit = *program.units[index];
         try {
+            for (const auto& structure : unit.module.structures) {
+                layout(structure.type, *unit.source, structure.span);
+            }
             Checker(program, unit).run(executable && index == 0);
         } catch (const Stop&) {
             if (index != 0) {
@@ -731,6 +959,15 @@ void check(Program& program, bool executable) {
 std::string interface_text(const Module& module) {
     std::ostringstream out;
     out << module.name << '\n';
+    for (const auto& structure : module.structures) {
+        // Private layout dependencies also affect the representation of public aggregates.
+        out << "struct " << structure.name << " public=" << structure.public_symbol
+            << " copyable=1 destructor=0 {";
+        for (const auto& field : structure.fields) {
+            out << field.name << ':' << field.type.name << " public=" << field.public_symbol << ';';
+        }
+        out << "}\n";
+    }
     for (const auto& c : module.constants) {
         if (c.public_symbol) {
             if (c.expr->floating_constant) {

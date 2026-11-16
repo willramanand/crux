@@ -38,7 +38,7 @@ void capabilities() {
     std::cout
         << "{\"schema_version\":\"0.1\",\"compiler_version\":\"" CAIRN_COMPILER_VERSION
            "\",\"language_version\":\"" CAIRN_LANGUAGE_VERSION "\","
-           "\"stage\":\"M0/M1 partial\",\"llvm_version\":\"" CAIRN_LLVM_VERSION "\",\"host\":"
+           "\"stage\":\"M0/M1/M2 partial\",\"llvm_version\":\"" CAIRN_LLVM_VERSION "\",\"host\":"
         << json_string(host)
         << ","
            "\"commands\":[\"check\",\"build\",\"run\",\"capabilities\"],"
@@ -46,15 +46,16 @@ void capabilities() {
            "functions\",\"integer_types\",\"floating_types\",\"pointer_width_integers\",\"inline_"
            "hints\",\"bool\",\"locals\",\"scalar_constants\",\"if\",\"while\",\"for\",\"break_"
            "continue\",\"checked_arithmetic\",\"checked_numeric_casts\",\"json_diagnostics\","
-           "\"object_generation\",\"native_linking\",\"whole_source_cache\"],"
+           "\"object_generation\",\"native_linking\",\"whole_source_cache\",\"value_structs\","
+           "\"contextual_initializers\",\"field_privacy\",\"copyable_aggregates\"],"
            "\"supported_seed_cases\":[\"scalar_arithmetic\",\"constant_overflow\",\"runtime_"
-           "overflow\"],"
+           "overflow\",\"contextual_struct_literal\",\"missing_field\"],"
            "\"supported_c_interop_seed_cases\":[],\"c_interop_checkpoints\":{\"M3a\":"
            "\"unsupported\",\"M3b\":\"unsupported\",\"M3c\":\"unsupported\"},"
            "\"syntax_addendum_version\":\"" CAIRN_SYNTAX_ADDENDUM_VERSION
            "\",\"supported_syntax_seed_cases\":[\"inline_hint_preserves_overflow_checks\","
            "\"ordinary_function_also_valid_without_inline\",\"inline_hint_preserves_results\"],"
-           "\"unsupported\":[\"cyclic_imports\",\"structs\",\"interfaces\",\"ownership\","
+           "\"unsupported\":[\"cyclic_imports\",\"methods\",\"interfaces\",\"ownership\","
            "\"references\",\"optionals\",\"results\",\"cleanup_defer\",\"strings_arrays\",\"c_"
            "abi\",\"generics\",\"threads_async\",\"packages\",\"formatter\",\"queries\",\"cross_"
            "compilation\"],"

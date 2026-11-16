@@ -1,0 +1,73 @@
+{
+  "schema_version": "0.1",
+  "checkpoint": "copyable-value-structs",
+  "date": "2026-11-16",
+  "compiler_version": "0.2.2-prototype",
+  "language_version": "0.2-draft",
+  "syntax_addendum_version": "0.3-draft",
+  "configurations": [
+    {
+      "test_groups": 34,
+      "status": "passed",
+      "seconds": 54.345,
+      "llvm_version": "23.1.1",
+      "compiler_build": "Debug",
+      "host": "windows-x64",
+      "skipped_count": 2
+    },
+    {
+      "test_groups": 34,
+      "status": "passed",
+      "seconds": 43.748,
+      "llvm_version": "23.1.1",
+      "compiler_build": "Release",
+      "host": "windows-x64",
+      "skipped_count": 2
+    },
+    {
+      "test_groups": 34,
+      "status": "passed",
+      "seconds": 214.396,
+      "llvm_version": "23.1.6",
+      "compiler_build": "Debug",
+      "host": "linux-x64-wsl-ubuntu-24.04",
+      "skipped_count": 1
+    },
+    {
+      "test_groups": 34,
+      "status": "passed",
+      "seconds": 177.484,
+      "llvm_version": "23.1.6",
+      "compiler_build": "Release",
+      "host": "linux-x64-wsl-ubuntu-24.04",
+      "skipped_count": 1
+    }
+  ],
+  "seed_counts": {
+    "c_interop": {
+      "unsupported": 35
+    },
+    "syntax_adjustments": {
+      "passed": 3,
+      "unsupported": 18
+    },
+    "core": {
+      "passed": 5,
+      "unsupported": 21
+    }
+  },
+  "quality": {
+    "windows": {
+      "status": "passed",
+      "clang_tidy": "23.1.1",
+      "clang_format": "23.1.1"
+    },
+    "linux": {
+      "status": "passed",
+      "clang_tidy": "23.1.6",
+      "clang_format": "23.1.6"
+    }
+  },
+  "ownership_analysis": "unsupported",
+  "c_aggregate_abi": "unsupported"
+}
