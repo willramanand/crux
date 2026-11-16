@@ -1,4 +1,4 @@
-module examples.scalars;
+module examples::scalars;
 
 fn scale(value: f32): f64 {
     return (value * 2.0) as f64;

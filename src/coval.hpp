@@ -14,7 +14,7 @@
 #include <string>
 #include <vector>
 
-namespace cairn {
+namespace coval {
 struct Span {
     size_t start = 0, end = 0;
 };
@@ -45,11 +45,19 @@ struct Source {
 };
 std::string json_string(const std::string& value);
 std::string read_file(const std::filesystem::path& path);
+bool same_path(const std::filesystem::path& a, const std::filesystem::path& b);
 std::optional<std::string> runtime_record(const std::filesystem::path& dependencies,
                                           const std::filesystem::path& object,
                                           const std::string& context);
 void write_file(const std::filesystem::path& path, const std::string& text);
 int process(const std::vector<std::string>& arguments);
+struct ProcessOutput {
+    int exit_code;
+    std::string out, err;
+    bool truncated = false;
+};
+ProcessOutput capture_process(const std::vector<std::string>& arguments,
+                              size_t limit = size_t{4} * 1024 * 1024);
 std::string fingerprint(const std::string& text);
 std::filesystem::path executable_path();
 
@@ -201,6 +209,7 @@ struct Expr {
     int symbol = -1;
     int tree_depth = 1;
     bool parenthesized = false;
+    size_t module_segments = 0;
     std::string link_name;
     bool is_place = false, mutable_place = false;
     bool terminates = false;
@@ -344,19 +353,40 @@ struct Unit {
     std::unique_ptr<Source> storage;
     Module module;
     std::map<std::string, size_t> imports;
+    std::map<std::string, size_t> import_paths;
+    std::string package_id;
 };
+struct CompilerPackage {
+    std::filesystem::path root, source_root, entry;
+    std::map<std::string, std::string> dependencies;
+    // Tree moves allocate under the Windows debug STL. Keep these small input records copyable.
+    CompilerPackage() = default;
+    CompilerPackage(const CompilerPackage&) = default;
+    CompilerPackage& operator=(const CompilerPackage&) = default;
+};
+struct SourcePlan {
+    std::string entry_package, identity;
+    std::map<std::string, CompilerPackage> packages;
+    SourcePlan() = default;
+    SourcePlan(const SourcePlan&) = delete;
+    SourcePlan& operator=(const SourcePlan&) = delete;
+};
+std::unique_ptr<SourcePlan> read_source_plan(Source& diagnostics,
+                                             const std::filesystem::path& path);
 struct Program {
     std::vector<std::unique_ptr<Unit>> units;
     std::vector<size_t> order;
     std::unique_ptr<std::map<std::string, Structure*>> structures;
     std::unique_ptr<std::map<std::string, Enumeration*>> enumerations;
     std::vector<std::unique_ptr<Enumeration>> result_shapes;
+    std::string input_identity;
 };
 Module parse(Source& source, const std::vector<Token>& tokens);
-Program load_program(Source& entry, Module module, const std::filesystem::path& root);
+Program load_program(Source& entry, Module module, const std::filesystem::path& root,
+                     const SourcePlan* source_plan = nullptr);
 void check(Program& program, bool executable);
 void check_borrows(Program& program);
 std::string program_inputs(const Program& program);
 std::string llvm_ir(const Program& program, bool trace_resources = false);
 std::string interface_text(const Module& module);
-} // namespace cairn
+} // namespace coval

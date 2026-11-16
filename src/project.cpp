@@ -1,0 +1,911 @@
+#include "project.hpp"
+
+#include <toml.hpp>
+
+namespace coval::project {
+namespace {
+[[noreturn]] void fail(const std::string& code, const std::string& message) {
+    throw Error(code, message);
+}
+std::string text(const toml::table& table) {
+    std::ostringstream out;
+    out << table;
+    return out.str() + '\n';
+}
+toml::table document(const fs::path& path) {
+    if (!fs::is_regular_file(path)) {
+        fail("PKG0002", "missing input: " + path.string() +
+                            "; prepare declared dependencies with coval fetch");
+    }
+    if (fs::file_size(path) > size_t{1024} * 1024) {
+        fail("PKG0001", "manifest/lock input exceeds the 1 MiB prototype limit: " + path.string());
+    }
+    try {
+        return toml::parse(read_file(path), path.string());
+    } catch (const toml::parse_error& error) {
+        fail("PKG0001",
+             "invalid TOML in " + path.string() + ": " + std::string(error.description()));
+    }
+}
+std::string required(const toml::table& table, const std::string& key) {
+    auto value = table[key].value<std::string>();
+    if (!value || value->empty()) {
+        fail("PKG0001", "required nonempty string: " + key);
+    }
+    return *value;
+}
+std::string portable(const fs::path& path, const fs::path& root) {
+    auto relative = path.lexically_relative(root);
+    return relative.empty() ? path.generic_string() : relative.generic_string();
+}
+fs::path contained(const fs::path& root, const std::string& relative) {
+    if (fs::path(relative).is_absolute()) {
+        fail("PKG0001", "package source paths must be relative: " + relative);
+    }
+    auto path = fs::weakly_canonical(root / relative);
+    auto at = path.begin();
+    for (const auto& part : root) {
+        if (at == path.end() || *at++ != part) {
+            fail("PKG0001", "package source escapes its declared root: " + relative);
+        }
+    }
+    return path;
+}
+Package package_at(const fs::path& root, const fs::path& workspace,
+                   const toml::table* replacement = nullptr, bool migration = false,
+                   const std::string& migrated_extension = {}) {
+    if (!migration && fs::exists(root / "cairn.toml")) {
+        fail("PKG0003", "legacy or conflicting manifest at " + root.string() +
+                            "; run coval migrate explicitly");
+    }
+    if (migration && fs::exists(root / "cairn.toml") && fs::exists(root / "coval.toml")) {
+        fail("PKG0003", "both old and new manifests exist: " + root.string());
+    }
+    auto data =
+        replacement
+            ? *replacement
+            : document(root / (migration && fs::exists(root / "cairn.toml") ? "cairn.toml"
+                                                                            : "coval.toml"));
+    for (const auto& [key, unused] : data) {
+        (void)unused;
+        if (key.str() != "package" && key.str() != "dependencies" && key.str() != "tool" &&
+            key.str() != "native") {
+            fail("PKG0901", "unsupported manifest section: " + std::string(key.str()) +
+                                "; arbitrary hooks are not executed");
+        }
+    }
+    const auto* declaration = data["package"].as_table();
+    if (!declaration) {
+        fail("PKG0001", "coval.toml requires [package]");
+    }
+    Package package;
+    if (declaration->contains("build") || declaration->contains("hooks")) {
+        fail("PKG0901", "ordinary packages cannot execute arbitrary build hooks");
+    }
+    package.root = fs::canonical(root);
+    package.name = required(*declaration, "name");
+    package.version = required(*declaration, "version");
+    if (!std::all_of(package.name.begin(), package.name.end(), [](char c) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                   c == '_' || c == '-';
+        })) {
+        fail("PKG0001", "package names use ASCII letters, digits, '_' or '-'; import aliases are "
+                        "explicit dependency keys");
+    }
+    package.source_root =
+        contained(root, (*declaration)["source_root"].value_or(std::string{"src"}));
+    std::string entry = (*declaration)["entry"].value_or(std::string{});
+    if (entry.empty()) {
+        if (fs::is_regular_file(root / "src/main.coval")) {
+            entry = "src/main.coval";
+        } else if (migration && fs::is_regular_file(root / "src/main.crn")) {
+            entry = "src/main.crn";
+        } else {
+            entry = migration && fs::is_regular_file(root / "src/lib.crn") ? "src/lib.crn"
+                                                                           : "src/lib.coval";
+        }
+    }
+    if (!migrated_extension.empty()) {
+        auto selected = fs::path(entry);
+        selected.replace_extension(migrated_extension);
+        entry = selected.generic_string();
+    }
+    package.entry = contained(root, entry);
+    auto counterpart = package.entry;
+    counterpart.replace_extension(package.entry.extension() == ".crn" ? ".coval" : ".crn");
+    if (migration && fs::exists(package.entry) && fs::exists(counterpart)) {
+        fail("PKG0003", "duplicate old/new entry sources: " + package.entry.string());
+    }
+    if (!fs::is_regular_file(package.entry) && !(migration && fs::is_regular_file(counterpart))) {
+        fail("PKG0002", "missing package entry: " + package.entry.string());
+    }
+    if (package.entry.extension() != ".coval" &&
+        !(migration && package.entry.extension() == ".crn")) {
+        fail("PKG0003", "package entries require .coval sources; run coval migrate explicitly");
+    }
+    if (data.contains("native")) {
+        fail("PKG0901", "native recipes are being integrated; foreign-call/binding execution "
+                        "remains unsupported");
+    }
+    toml::table resolution{{"name", package.name},
+                           {"version", package.version},
+                           {"source_root", portable(package.source_root, root)},
+                           {"entry", portable(package.entry, root)}};
+    toml::table requirements;
+    if (const auto* dependencies = data["dependencies"].as_table()) {
+        for (const auto& [key, node] : *dependencies) {
+            std::string alias{key.str()};
+            const auto* requirement = node.as_table();
+            if (!valid_alias(alias) || !requirement) {
+                fail("PKG0004", "dependency keys must be explicit source identifiers with a local "
+                                "path table: " +
+                                    alias);
+            }
+            for (const auto& [field, unused] : *requirement) {
+                (void)unused;
+                if (field.str() != "path" && field.str() != "version") {
+                    fail("PKG0901", "only local/path sources with optional exact versions are "
+                                    "supported; unsupported field: " +
+                                        std::string(field.str()));
+                }
+            }
+            auto path = required(*requirement, "path");
+            auto version = (*requirement)["version"].value_or(std::string{});
+            const auto selected = fs::weakly_canonical(root / path);
+            if (!fs::is_directory(selected)) {
+                fail("PKG0002", "local dependency is unavailable: " + selected.string());
+            }
+            package.requirements.emplace(alias, Dependency{selected, version});
+            requirements.insert(
+                alias, toml::table{{"path", portable(selected, root)}, {"version", version}});
+        }
+    }
+    resolution.insert("dependencies", std::move(requirements));
+    package.declaration = fingerprint(text(resolution));
+    package.id = "p_" + fingerprint(package.name + '\n' + package.version + '\n' +
+                                    portable(package.root, workspace));
+    return package;
+}
+toml::table locked_graph(const Graph& graph) {
+    toml::array nodes;
+    for (const auto& [id, package] : graph.packages) {
+        toml::table dependencies;
+        for (const auto& [alias, target] : package.dependencies) {
+            dependencies.insert(alias, target);
+        }
+        nodes.push_back(toml::table{{"id", id},
+                                    {"name", package.name},
+                                    {"version", package.version},
+                                    {"source", "path"},
+                                    {"path", portable(package.root, graph.root)},
+                                    {"declaration", package.declaration},
+                                    {"dependencies", std::move(dependencies)}});
+    }
+    return toml::table{
+        {"format_version", 1}, {"root", graph.entry}, {"packages", std::move(nodes)}};
+}
+void writable_metadata(const fs::path& path) {
+    if (fs::is_symlink(path) || (fs::is_regular_file(path) && fs::hard_link_count(path) > 1)) {
+        fail("PKG0003",
+             "linked project metadata requires an explicit manual update: " + path.string());
+    }
+    if (fs::exists(path) && !fs::is_regular_file(path)) {
+        fail("PKG0003", "project metadata path is not a regular file: " + path.string());
+    }
+}
+void write_changed(const fs::path& path, const std::string& value) {
+    writable_metadata(path);
+    if (!fs::is_regular_file(path) || read_file(path) != value) {
+        write_file(path, value);
+    }
+}
+std::string migrate_visibility(const std::string& input) {
+    std::string output;
+    auto word = [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+               c == '_';
+    };
+    for (size_t i = 0; i < input.size();) {
+        const size_t start = i;
+        if (input.compare(i, 2, "//") == 0) {
+            const auto end = input.find('\n', i);
+            i = end == std::string::npos ? input.size() : end;
+        } else if (input.compare(i, 2, "/*") == 0) {
+            const auto end = input.find("*/", i + 2);
+            if (end == std::string::npos) {
+                fail("PKG0003", "unterminated source comment; fix it before migration");
+            }
+            i = end + 2;
+        } else if (input[i] == '"' || input[i] == '\'') {
+            const char quote = input[i++];
+            bool closed = false;
+            while (i < input.size()) {
+                if (input[i] == '\\') {
+                    i += std::min(size_t{2}, input.size() - i);
+                } else if (input[i++] == quote) {
+                    closed = true;
+                    break;
+                }
+            }
+            if (!closed) {
+                fail("PKG0003", "unterminated source literal; fix it before migration");
+            }
+        } else if (word(input[i])) {
+            while (i < input.size() && word(input[i])) {
+                ++i;
+            }
+            if (input.compare(start, i - start, "public") == 0) {
+                output += "pub";
+                continue;
+            }
+        } else {
+            ++i;
+        }
+        output.append(input, start, i - start);
+    }
+    return output;
+}
+std::string migrate_module_paths(const std::string& input, const fs::path& path) {
+    Source masked{path.string(), input, {}};
+    for (size_t i = 0; i < input.size();) {
+        if (input.compare(i, 2, "//") == 0) {
+            const auto end = input.find('\n', i);
+            i = end == std::string::npos ? input.size() : end;
+        } else if (input.compare(i, 2, "/*") == 0) {
+            const auto end = input.find("*/", i + 2);
+            if (end == std::string::npos) {
+                fail("PKG0003", "unterminated source comment before module migration");
+            }
+            i = end + 2;
+        } else if (input[i] == '"' || input[i] == '\'') {
+            const auto start = i;
+            const char quote = input[i++];
+            while (i < input.size()) {
+                if (input[i] == '\\') {
+                    i += std::min(size_t{2}, input.size() - i);
+                } else if (input[i++] == quote) {
+                    break;
+                }
+            }
+            std::fill(masked.text.begin() + static_cast<std::ptrdiff_t>(start),
+                      masked.text.begin() + static_cast<std::ptrdiff_t>(i), ' ');
+        } else {
+            ++i;
+        }
+    }
+    std::vector<Token> tokens;
+    try {
+        tokens = lex(masked);
+    } catch (const Stop&) {
+        fail("PKG0003", "cannot safely tokenize source for migration: " + path.string() +
+                            "; migrate unsupported syntax manually");
+    }
+    std::set<std::vector<std::string>> prefixes;
+    std::set<size_t> declarations;
+    std::map<size_t, size_t> replacements;
+    auto separator = [](const Token& token) { return token.text == "." || token.text == "::"; };
+    for (size_t i = 0; i + 1 < tokens.size(); ++i) {
+        if (tokens[i].text != "module" && tokens[i].text != "import") {
+            continue;
+        }
+        const auto start = i;
+        const bool imported = tokens[i].text == "import";
+        size_t at = i + 1;
+        std::vector<std::string> parts;
+        if (tokens[at].kind != Token::Word) {
+            fail("PKG0003", "invalid module/import path before migration: " + path.string());
+        }
+        parts.push_back(tokens[at++].text);
+        while (at + 1 < tokens.size() && separator(tokens[at]) &&
+               tokens[at + 1].kind == Token::Word) {
+            if (tokens[at].text == ".") {
+                replacements[tokens[at].span.start] = tokens[at].span.end;
+            }
+            parts.push_back(tokens[at + 1].text);
+            at += 2;
+        }
+        auto alias = parts.back();
+        if (tokens[at].text == "as" && at + 2 < tokens.size() &&
+            tokens[at + 1].kind == Token::Word) {
+            alias = tokens[at + 1].text;
+            at += 2;
+        }
+        if (at >= tokens.size() || tokens[at].text != ";") {
+            fail("PKG0003", "invalid module/import declaration before migration: " + path.string());
+        }
+        prefixes.insert(parts);
+        if (imported) {
+            prefixes.insert({alias});
+        }
+        for (size_t index = start; index <= at; ++index) {
+            declarations.insert(index);
+        }
+        i = at;
+    }
+    std::set<std::string> shadowed;
+    std::set<std::string> local_types;
+    size_t parentheses = 0;
+    for (size_t i = 0; i + 1 < tokens.size(); ++i) {
+        if (tokens[i].text == "(") {
+            ++parentheses;
+        } else if (tokens[i].text == ")" && parentheses) {
+            --parentheses;
+        }
+        if ((tokens[i].text == "let" || tokens[i].text == "var") &&
+            tokens[i + 1].kind == Token::Word) {
+            shadowed.insert(tokens[i + 1].text);
+        }
+        if ((tokens[i].text == "struct" || tokens[i].text == "enum") &&
+            tokens[i + 1].kind == Token::Word) {
+            local_types.insert(tokens[i + 1].text);
+        }
+        if (parentheses && tokens[i].kind == Token::Word && tokens[i + 1].text == ":" && i &&
+            (tokens[i - 1].text == "(" || tokens[i - 1].text == ",")) {
+            shadowed.insert(tokens[i].text);
+        }
+    }
+    for (size_t i = 0; i < tokens.size(); ++i) {
+        if (declarations.contains(i) || tokens[i].kind != Token::Word ||
+            (i && (separator(tokens[i - 1]) || tokens[i - 1].text == "fn"))) {
+            continue;
+        }
+        for (const auto& prefix : prefixes) {
+            if (prefix.size() == 1 && local_types.contains(prefix.front())) {
+                continue;
+            }
+            size_t at = i;
+            std::vector<size_t> dots;
+            bool match = true;
+            for (size_t part = 0; part < prefix.size(); ++part) {
+                if (at >= tokens.size() || tokens[at].text != prefix[part]) {
+                    match = false;
+                    break;
+                }
+                ++at;
+                if (at + 1 >= tokens.size() || !separator(tokens[at]) ||
+                    tokens[at + 1].kind != Token::Word) {
+                    match = false;
+                    break;
+                }
+                if (tokens[at].text == ".") {
+                    dots.push_back(at);
+                }
+                ++at;
+            }
+            if (!match || dots.empty()) {
+                continue;
+            }
+            if (shadowed.contains(prefix.front())) {
+                fail("PKG0003", "ambiguous dotted qualification of shadowed name '" +
+                                    prefix.front() + "' in " + path.string() +
+                                    "; migrate that access explicitly before retrying");
+            }
+            for (auto dot : dots) {
+                replacements[tokens[dot].span.start] = tokens[dot].span.end;
+            }
+        }
+    }
+    auto result = input;
+    for (auto at = replacements.rbegin(); at != replacements.rend(); ++at) {
+        result.replace(at->first, at->second - at->first, "::");
+    }
+    return result;
+}
+void validate_cycle(const Graph& graph) {
+    std::set<std::string> active, complete;
+    std::vector<std::string> chain;
+    std::function<void(const std::string&)> visit = [&](const std::string& id) {
+        if (complete.contains(id)) {
+            return;
+        }
+        const auto& package = graph.packages.at(id);
+        if (active.contains(id)) {
+            std::string paths;
+            for (const auto& name : chain) {
+                paths += graph.packages.at(name).root.string() + " -> ";
+            }
+            fail("PKG0005", "dependency cycle: " + paths + package.root.string());
+        }
+        if (chain.size() >= 64) {
+            fail("PKG0001", "dependency depth exceeds the prototype limit of 64");
+        }
+        active.insert(id);
+        chain.push_back(id);
+        for (const auto& [alias, target] : package.dependencies) {
+            (void)alias;
+            if (!graph.packages.contains(target)) {
+                fail("PKG0001", "lock refers to an unavailable package identity: " + target);
+            }
+            visit(target);
+        }
+        chain.pop_back();
+        active.erase(id);
+        complete.insert(id);
+    };
+    visit(graph.entry);
+    if (complete.size() != graph.packages.size()) {
+        fail("PKG0001", "lock contains packages unreachable from its root");
+    }
+}
+Graph fresh_graph(const fs::path& root, const toml::table* replacement = nullptr) {
+    Graph graph;
+    graph.root = root;
+    std::map<fs::path, std::string> loaded;
+    std::function<std::string(const fs::path&)> visit = [&](const fs::path& path) {
+        const auto canonical = fs::canonical(path);
+        if (loaded.contains(canonical)) {
+            return loaded.at(canonical);
+        }
+        if (graph.packages.size() >= 128) {
+            fail("PKG0001", "package count exceeds the prototype limit of 128");
+        }
+        auto package = package_at(canonical, root, canonical == root ? replacement : nullptr);
+        const auto id = package.id;
+        loaded[canonical] = id;
+        if (!graph.packages.emplace(id, package).second) {
+            fail(
+                "PKG0001",
+                "distinct package sources produced a colliding identity; no aliasing is permitted");
+        }
+        for (const auto& [alias, requirement] : graph.packages.at(id).requirements) {
+            const auto target = visit(requirement.path);
+            if (!requirement.version.empty() &&
+                graph.packages.at(target).version != requirement.version) {
+                fail("PKG0006", "local dependency requires exact version " + requirement.version +
+                                    ": " + requirement.path.string());
+            }
+            graph.packages.at(id).dependencies.emplace(alias, target);
+        }
+        return id;
+    };
+    graph.entry = visit(root);
+    validate_cycle(graph);
+    return graph;
+}
+std::optional<Graph> locked_selection(const fs::path& root, const toml::table& data,
+                                      bool migration = false) {
+    const auto* nodes = data["packages"].as_array();
+    if (!nodes || nodes->empty() || nodes->size() > 128) {
+        fail("PKG0007", "lock requires 1..128 package selections");
+    }
+    for (const auto& [key, unused] : data) {
+        (void)unused;
+        if (key.str() != "format_version" && key.str() != "root" && key.str() != "packages") {
+            fail("PKG0007", "unsupported lock metadata must be migrated explicitly: " +
+                                std::string(key.str()));
+        }
+    }
+    Graph graph;
+    graph.root = root;
+    graph.entry = required(data, "root");
+    std::set<fs::path> paths;
+    for (const auto& node : *nodes) {
+        const auto* selection = node.as_table();
+        if (!selection || (*selection)["source"].value_or(std::string{}) != "path") {
+            fail("PKG0901", "only locked local/path sources are implemented");
+        }
+        static const std::set<std::string_view> fields = {
+            "id", "name", "version", "source", "path", "declaration", "dependencies"};
+        for (const auto& [key, unused] : *selection) {
+            (void)unused;
+            if (!fields.contains(key.str())) {
+                fail("PKG0007",
+                     "unsupported locked package metadata requires an explicit migration");
+            }
+        }
+        const auto selected_path = fs::weakly_canonical(root / required(*selection, "path"));
+        if (!paths.insert(selected_path).second) {
+            fail("PKG0007", "the lock duplicates one local package source");
+        }
+        auto package = package_at(selected_path, root, nullptr, migration);
+        const auto id = required(*selection, "id");
+        if (migration) {
+            const auto legacy = package_at(selected_path, root, nullptr, true, ".crn");
+            const auto declaration = required(*selection, "declaration");
+            if (declaration == package.declaration || declaration == legacy.declaration) {
+                package.declaration = declaration;
+            }
+        }
+        if (package.id != id || package.name != required(*selection, "name") ||
+            package.version != required(*selection, "version") ||
+            package.declaration != required(*selection, "declaration")) {
+            return {};
+        }
+        const auto* dependencies = (*selection)["dependencies"].as_table();
+        if (!dependencies) {
+            fail("PKG0007", "locked dependency edges must be a table");
+        }
+        for (const auto& [alias, target] : *dependencies) {
+            auto selected = target.value<std::string>();
+            if (!valid_alias(std::string(alias.str())) || !selected) {
+                fail("PKG0007", "invalid locked dependency edge");
+            }
+            package.dependencies.emplace(alias.str(), *selected);
+        }
+        if (!graph.packages.emplace(id, package).second) {
+            fail("PKG0007", "duplicate locked package identity");
+        }
+    }
+    if (!graph.packages.contains(graph.entry) || graph.packages.at(graph.entry).root != root) {
+        fail("PKG0007", "lock root does not select the current project");
+    }
+    for (const auto& [id, package] : graph.packages) {
+        (void)id;
+        if (package.requirements.size() != package.dependencies.size()) {
+            return {};
+        }
+        for (const auto& [alias, requirement] : package.requirements) {
+            auto edge = package.dependencies.find(alias);
+            if (edge == package.dependencies.end() || !graph.packages.contains(edge->second)) {
+                return {};
+            }
+            const auto& target = graph.packages.at(edge->second);
+            if (target.root != requirement.path ||
+                (!requirement.version.empty() && target.version != requirement.version)) {
+                return {};
+            }
+        }
+    }
+    validate_cycle(graph);
+    if (data != locked_graph(graph)) {
+        fail("PKG0007", "locked metadata is inconsistent with its declared selections");
+    }
+    graph.reused_lock = true;
+    return graph;
+}
+} // namespace
+
+bool valid_alias(const std::string& value) {
+    if (value.empty() || !((value[0] >= 'a' && value[0] <= 'z') ||
+                           (value[0] >= 'A' && value[0] <= 'Z') || value[0] == '_')) {
+        return false;
+    }
+    static const std::set<std::string> reserved = {
+        "module",   "import", "as",        "fn",   "struct", "enum",  "let",
+        "var",      "return", "if",        "else", "while",  "for",   "break",
+        "continue", "move",   "own",       "new",  "drop",   "defer", "discard",
+        "try",      "fails",  "match",     "pub",  "public", "true",  "false",
+        "null",     "unsafe", "interface", "impl", "const"};
+    return !reserved.contains(value) && std::all_of(value.begin(), value.end(), [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+               c == '_';
+    });
+}
+fs::path discover(const fs::path& start) {
+    auto root = fs::absolute(start).lexically_normal();
+    if (!fs::exists(root)) {
+        fail("PKG0002", "requested manifest/directory does not exist: " + root.string());
+    }
+    if (fs::is_regular_file(root)) {
+        if (root.filename() != "coval.toml" && root.filename() != "cairn.toml") {
+            fail("PKG0001", "--manifest-path must name coval.toml or its containing directory");
+        }
+        root = root.parent_path();
+    }
+    for (;;) {
+        if (fs::exists(root / "cairn.toml")) {
+            fail("PKG0003", "legacy/conflicting project manifest at " + root.string() +
+                                "; run coval migrate explicitly");
+        }
+        if (fs::is_regular_file(root / "coval.toml")) {
+            return fs::canonical(root);
+        }
+        if (root == root.parent_path()) {
+            fail("PKG0002", "no coval.toml found; create a project with coval new NAME");
+        }
+        root = root.parent_path();
+    }
+}
+Graph resolve(const fs::path& root, bool locked, bool prepare) {
+    const auto lock = root / "coval.lock";
+    if (fs::exists(root / "cairn.lock")) {
+        fail("PKG0003", "legacy/conflicting lockfile; run coval migrate explicitly");
+    }
+    if (fs::is_regular_file(lock)) {
+        auto data = document(lock);
+        if (data["format_version"].value_or(int64_t{0}) != 1) {
+            fail("PKG0007", "unsupported lock format; preserve the lock and use a compatible "
+                            "explicit migration");
+        }
+        if (auto graph = locked_selection(root, data)) {
+            return *graph;
+        }
+        if (locked || !prepare) {
+            fail("PKG0007", "lockfile is stale; run coval fetch without --locked to resolve the "
+                            "declaration change");
+        }
+        auto graph = fresh_graph(root);
+        write_changed(lock, text(locked_graph(graph)));
+        return graph;
+    }
+    if (locked) {
+        fail("PKG0007", "missing coval.lock; run coval fetch before using --locked");
+    }
+    auto graph = fresh_graph(root);
+    if (!prepare && graph.packages.size() > 1) {
+        fail("PKG0007",
+             "dependencies are not prepared; run coval fetch explicitly before checking");
+    }
+    if (prepare) {
+        write_changed(lock, text(locked_graph(graph)));
+    }
+    return graph;
+}
+void add_dependency(const fs::path& root, const std::string& alias, const fs::path& path,
+                    bool locked) {
+    if (!valid_alias(alias)) {
+        fail("PKG0004", "dependency alias must be an explicit source identifier: " + alias);
+    }
+    const auto selected = fs::weakly_canonical(fs::absolute(path));
+    if (!fs::is_directory(selected)) {
+        fail("PKG0002", "local dependency is unavailable: " + selected.string());
+    }
+    auto manifest = document(root / "coval.toml");
+    auto* dependencies = manifest["dependencies"].as_table();
+    if (!dependencies) {
+        manifest.insert("dependencies", toml::table{});
+        dependencies = manifest["dependencies"].as_table();
+    }
+    if (const auto* existing = (*dependencies)[alias].as_table()) {
+        const auto old_path = (*existing)["path"].value<std::string>();
+        if (old_path && fs::weakly_canonical(root / *old_path) == selected) {
+            resolve(root, locked, true);
+            return;
+        }
+    }
+    if (locked) {
+        fail("PKG0007",
+             "add would change dependency resolution under --locked; no files were modified");
+    }
+    if (fs::exists(root / "cairn.lock")) {
+        fail("PKG0003",
+             "legacy/conflicting lockfile; migrate it explicitly before adding dependencies");
+    }
+    if (fs::is_regular_file(root / "coval.lock") &&
+        document(root / "coval.lock")["format_version"].value_or(int64_t{0}) != 1) {
+        fail("PKG0007", "unsupported lock format; a compatible explicit migration is required");
+    }
+    dependencies->insert_or_assign(alias, toml::table{{"path", portable(selected, root)}});
+    auto candidate = fresh_graph(root, &manifest);
+    writable_metadata(root / "coval.toml");
+    writable_metadata(root / "coval.lock");
+    write_changed(root / "coval.toml", text(manifest));
+    write_changed(root / "coval.lock", text(locked_graph(candidate)));
+}
+std::string source_plan(const Graph& graph) {
+    toml::array nodes;
+    for (const auto& [id, package] : graph.packages) {
+        toml::table dependencies;
+        for (const auto& [alias, target] : package.dependencies) {
+            dependencies.insert(alias, target);
+        }
+        nodes.push_back(toml::table{{"id", id},
+                                    {"root", package.root.generic_string()},
+                                    {"source_root", portable(package.source_root, package.root)},
+                                    {"entry", portable(package.entry, package.root)},
+                                    {"dependencies", std::move(dependencies)}});
+    }
+    return text(toml::table{
+        {"schema_version", 1}, {"entry_package", graph.entry}, {"packages", std::move(nodes)}});
+}
+std::string graph_json(const Graph& graph) {
+    std::string result = "[";
+    for (const auto& [id, package] : graph.packages) {
+        if (result.size() > 1) {
+            result += ',';
+        }
+        result +=
+            "{\"id\":" + json_string(id) + ",\"name\":" + json_string(package.name) +
+            ",\"version\":" + json_string(package.version) +
+            ",\"source\":\"path\",\"path\":" + json_string(portable(package.root, graph.root)) +
+            '}';
+    }
+    return result + ']';
+}
+void create(const fs::path& destination, bool library) {
+    if (fs::exists(destination)) {
+        fail("PKG0003", "new project destination already exists: " + destination.string());
+    }
+    const auto name = destination.filename().string();
+    if (name.empty() || !std::all_of(name.begin(), name.end(), [](char c) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                   c == '_' || c == '-';
+        })) {
+        fail("PKG0001", "new project requires a directory name");
+    }
+    const auto entry = library ? "src/lib.coval" : "src/main.coval";
+    const auto manifest = text(toml::table{
+        {"package", toml::table{{"name", name}, {"version", "0.1.0"}, {"entry", entry}}}});
+    write_file(destination / "coval.toml", manifest);
+    write_file(destination / entry, library ? "module lib;\n\npub fn value(): i32 { return 42; }\n"
+                                            : "module main;\n\nfn main(): i32 { return 0; }\n");
+    write_file(destination / ".gitignore", "/.coval/\n");
+    resolve(fs::canonical(destination), false, true);
+}
+size_t migrate(const fs::path& root) {
+    auto directory = fs::canonical(root);
+    for (auto parent = directory;; parent = parent.parent_path()) {
+        if (fs::exists(parent / "cairn.toml") || fs::exists(parent / "coval.toml")) {
+            directory = parent;
+            break;
+        }
+        if (parent == parent.parent_path()) {
+            break;
+        }
+    }
+    const auto old_manifest = directory / "cairn.toml", new_manifest = directory / "coval.toml";
+    const auto old_lock = directory / "cairn.lock", new_lock = directory / "coval.lock";
+    if ((fs::exists(old_manifest) && fs::exists(new_manifest)) ||
+        (fs::exists(old_lock) && fs::exists(new_lock))) {
+        fail("PKG0003",
+             "both legacy and Coval manifest/lock paths exist; resolve conflicts before migration");
+    }
+    const auto manifest_path = fs::exists(old_manifest) ? old_manifest : new_manifest;
+    const auto lock_path = fs::exists(old_lock) ? old_lock : new_lock;
+    writable_metadata(manifest_path);
+    writable_metadata(lock_path);
+    std::optional<toml::table> manifest;
+    std::string manifest_before, manifest_after, lock_before, lock_after;
+    std::set<fs::path> sources;
+    std::vector<fs::path> roots;
+    if (fs::is_regular_file(manifest_path)) {
+        manifest_before = read_file(manifest_path);
+        manifest = document(manifest_path);
+        auto package = package_at(directory, directory, &*manifest, true);
+        roots = {package.source_root, directory / "tests", directory / "examples"};
+        if (fs::is_regular_file(package.entry)) {
+            sources.insert(package.entry);
+        }
+        auto* declaration = (*manifest)["package"].as_table();
+        const auto entry = (*declaration)["entry"].value<std::string>();
+        if (entry && fs::path(*entry).extension() == ".crn") {
+            auto converted = fs::path(*entry);
+            converted.replace_extension(".coval");
+            declaration->insert_or_assign("entry", converted.generic_string());
+            manifest_after = text(*manifest);
+        } else {
+            manifest_after = manifest_before;
+        }
+    } else {
+        if (fs::exists(lock_path)) {
+            fail("PKG0007", "a lockfile without its manifest cannot be migrated safely");
+        }
+        roots = {directory};
+    }
+    static const std::set<std::string> ignored = {
+        ".git",   ".cairn", ".coval",        ".codex-attachments", "third_party",
+        "vendor", "build",  "build-release", "build-linux",        "build-linux-release"};
+    for (const auto& source_root : roots) {
+        if (!fs::is_directory(source_root)) {
+            continue;
+        }
+        for (auto iterator = fs::recursive_directory_iterator(source_root);
+             iterator != fs::recursive_directory_iterator(); ++iterator) {
+            const auto& entry = *iterator;
+            if (entry.is_directory() &&
+                (entry.is_symlink() || ignored.contains(entry.path().filename().string()) ||
+                 (entry.path() != directory && (fs::exists(entry.path() / "cairn.toml") ||
+                                                fs::exists(entry.path() / "coval.toml"))))) {
+                iterator.disable_recursion_pending();
+                continue;
+            }
+            if ((entry.path().extension() == ".crn" || entry.path().extension() == ".coval") &&
+                entry.is_regular_file()) {
+                if (entry.is_symlink()) {
+                    fail("PKG0003", "symlinked legacy source requires explicit manual migration: " +
+                                        entry.path().string());
+                }
+                sources.insert(entry.path());
+            }
+        }
+    }
+    std::vector<std::pair<fs::path, fs::path>> moves;
+    struct SourceEdit {
+        fs::path path;
+        std::string before, after;
+    };
+    std::vector<SourceEdit> edits;
+    for (const auto& source : sources) {
+        auto destination = source;
+        const bool rename = source.extension() == ".crn";
+        if (rename) {
+            destination.replace_extension(".coval");
+        }
+        contained(directory, portable(source, directory));
+        contained(directory, portable(destination, directory));
+        writable_metadata(source);
+        if (rename && fs::exists(destination)) {
+            fail("PKG0003", "duplicate migrated source: " + destination.string());
+        }
+        if (rename) {
+            moves.emplace_back(source, destination);
+        }
+        const auto before = read_file(source);
+        const auto after = migrate_module_paths(migrate_visibility(before), source);
+        if (before != after) {
+            edits.push_back({destination, before, after});
+        }
+    }
+    if (fs::is_regular_file(lock_path)) {
+        lock_before = read_file(lock_path);
+        auto data = document(lock_path);
+        if (data["format_version"].value_or(int64_t{0}) != 1 || !data["packages"].is_array()) {
+            fail("PKG0007", "unsupported legacy lock format; preserve it and use a compatible "
+                            "explicit migration");
+        }
+        // Validate every selection, edge and root before mutating any project file.
+        if (!locked_selection(directory, data, true)) {
+            fail("PKG0007", "legacy lock is stale; migration will not re-resolve selections");
+        }
+        auto* nodes = data["packages"].as_array();
+        for (auto& node : *nodes) {
+            auto* selected = node.as_table();
+            if (!selected || (*selected)["source"].value_or(std::string{}) != "path") {
+                fail("PKG0007", "migration supports only the declared local-path lock format 1");
+            }
+            const auto selected_root = fs::canonical(directory / required(*selected, "path"));
+            auto old_package = package_at(selected_root, directory, nullptr, true);
+            auto legacy_package = package_at(selected_root, directory, nullptr, true, ".crn");
+            auto new_package = package_at(selected_root, directory, nullptr, true, ".coval");
+            if (required(*selected, "id") != old_package.id ||
+                required(*selected, "name") != old_package.name ||
+                required(*selected, "version") != old_package.version ||
+                (required(*selected, "declaration") != old_package.declaration &&
+                 required(*selected, "declaration") != legacy_package.declaration)) {
+                fail("PKG0007", "legacy lock selections do not match their declarations; migration "
+                                "will not re-resolve them");
+            }
+            if (selected_root == directory) {
+                if (selected_root == directory) {
+                    selected->insert_or_assign("declaration", new_package.declaration);
+                }
+            }
+        }
+        lock_after = text(data);
+    }
+    if (fs::is_regular_file(old_manifest)) {
+        moves.emplace_back(old_manifest, new_manifest);
+    }
+    if (fs::is_regular_file(old_lock)) {
+        moves.emplace_back(old_lock, new_lock);
+    }
+    size_t completed = 0;
+    try {
+        for (const auto& [from, to] : moves) {
+            if (fs::exists(to)) {
+                fail("PKG0003", "migration destination appeared during preflight: " + to.string());
+            }
+            fs::rename(from, to);
+            ++completed;
+        }
+        if (manifest) {
+            write_changed(new_manifest, manifest_after);
+        }
+        if (!lock_before.empty()) {
+            write_changed(new_lock, lock_after);
+        }
+        for (const auto& edit : edits) {
+            write_changed(edit.path, edit.after);
+        }
+    } catch (...) {
+        // Per-file moves are reversible; this is not a crash-atomic filesystem transaction.
+        if (manifest && fs::exists(new_manifest)) {
+            write_file(new_manifest, manifest_before);
+        }
+        if (!lock_before.empty() && fs::exists(new_lock)) {
+            write_file(new_lock, lock_before);
+        }
+        for (const auto& edit : edits) {
+            if (fs::exists(edit.path)) {
+                write_file(edit.path, edit.before);
+            }
+        }
+        while (completed) {
+            const auto& [from, to] = moves[--completed];
+            fs::rename(to, from);
+        }
+        throw;
+    }
+    return moves.size() + edits.size();
+}
+} // namespace coval::project

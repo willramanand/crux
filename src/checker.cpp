@@ -1,11 +1,38 @@
-#include "cairn.hpp"
+#include "coval.hpp"
 
 #include <charconv>
 #include <cmath>
 #include <limits>
 
-namespace cairn {
+namespace coval {
 namespace {
+Module* exact_module(Program& program, Unit& unit, const std::string& prefix) {
+    auto logical = unit.module.name;
+    if (!unit.package_id.empty()) {
+        logical.erase(0, unit.package_id.size() + 1);
+    }
+    if (prefix == logical) {
+        return &unit.module;
+    }
+    if (auto found = unit.imports.find(prefix); found != unit.imports.end()) {
+        return &program.units[found->second]->module;
+    }
+    if (auto found = unit.import_paths.find(prefix); found != unit.import_paths.end()) {
+        return &program.units[found->second]->module;
+    }
+    return nullptr;
+}
+std::optional<std::pair<Module*, std::string>> module_member(Program& program, Unit& unit,
+                                                             const std::string& name) {
+    auto boundary = name.find_last_of('.');
+    while (boundary != std::string::npos) {
+        if (auto* target = exact_module(program, unit, name.substr(0, boundary))) {
+            return std::pair{target, name.substr(boundary + 1)};
+        }
+        boundary = boundary == 0 ? std::string::npos : name.find_last_of('.', boundary - 1);
+    }
+    return {};
+}
 Type resolve_type(Program& program, Unit& unit, const Type& type, Span span) {
     if (type.form == Type::Result) {
         auto value = resolve_type(program, unit, *type.element, span);
@@ -81,13 +108,15 @@ Type resolve_type(Program& program, Unit& unit, const Type& type, Span span) {
     std::string member = type.name;
     auto dot = member.find('.');
     if (dot != std::string::npos) {
-        auto alias = member.substr(0, dot);
-        auto imported = unit.imports.find(alias);
-        if (imported == unit.imports.end()) {
-            unit.source->fail("E0110", "unknown module alias '" + alias + "'", span);
+        auto selected = module_member(program, unit, member);
+        if (!selected) {
+            unit.source->fail("E0110",
+                              "unknown module qualification '" + member +
+                                  "'; '::' selects modules and '.' selects type members",
+                              span);
         }
-        target = &program.units[imported->second]->module;
-        member = member.substr(dot + 1);
+        target = selected->first;
+        member = selected->second;
     }
     auto found = program.structures->find(target->name + "." + member);
     auto enumeration = program.enumerations->find(target->name + "." + member);
@@ -147,12 +176,12 @@ class Checker {
         auto member = name;
         auto dot = name.find('.');
         if (dot != std::string::npos) {
-            auto imported = unit.imports.find(name.substr(0, dot));
-            if (imported == unit.imports.end()) {
+            auto selected = module_member(program, unit, name);
+            if (!selected) {
                 return nullptr;
             }
-            target = &program.units[imported->second]->module;
-            member = name.substr(dot + 1);
+            target = selected->first;
+            member = selected->second;
         }
         auto found = program.enumerations->find(target->name + '.' + member);
         if (found == program.enumerations->end()) {
@@ -348,6 +377,44 @@ class Checker {
         }
         e = std::move(base);
     }
+    void validate_qualification(const E& e) {
+        if (e->kind != Expr::Name && e->kind != Expr::Call && e->kind != Expr::Initializer) {
+            return;
+        }
+        const auto dot = e->text.find('.');
+        if (dot == std::string::npos) {
+            return;
+        }
+        const auto root = e->text.substr(0, dot);
+        const bool local = local_root(e->text);
+        if (e->module_segments) {
+            size_t boundary = dot;
+            for (size_t i = 1; i < e->module_segments; ++i) {
+                boundary = e->text.find('.', boundary + 1);
+            }
+            if (local) {
+                s.fail("E0003", "use '.' for value members; '::' qualifies modules", e->span);
+            }
+            const auto prefix = e->text.substr(0, boundary);
+            if (!exact_module(program, unit, prefix)) {
+                if (exact_module(program, unit, root) ||
+                    program.structures->contains(module.name + '.' + root) ||
+                    program.enumerations->contains(module.name + '.' + root)) {
+                    s.fail("E0003", "use '.' for type members; '::' qualifies imported modules",
+                           e->span);
+                }
+                s.fail("E0110", "unknown or unimported module path '" + prefix + "'", e->span);
+            }
+        } else if (!local && !program.structures->contains(module.name + '.' + root) &&
+                   !program.enumerations->contains(module.name + '.' + root) &&
+                   module_import(e->text)) {
+            s.fail("E0003", "module access uses '::', not '.'; migrate this qualified expression",
+                   e->span);
+        }
+    }
+    bool module_import(const std::string& name) {
+        return module_member(program, unit, name).has_value();
+    }
     void dereference_one(E& e) {
         if (e->type.form == Type::Owner && !e->is_place) {
             auto temporary = std::make_unique<Expr>();
@@ -380,6 +447,9 @@ class Checker {
             s.fail("E0102", "type '" + type.name + "' has no fields", span);
         }
         const auto& structure = *found->second;
+        if (structure.module_name != module.name && !structure.public_symbol) {
+            s.fail("E0111", "containing type is private to module " + structure.module_name, span);
+        }
         for (size_t i = 0; i < structure.fields.size(); ++i) {
             const auto& f = structure.fields[i];
             if (f.name == name) {
@@ -395,17 +465,17 @@ class Checker {
     }
     std::pair<Module*, std::string> qualified(const std::string& name, Span span) {
         auto dot = name.find('.');
-        auto alias = name.substr(0, dot), member = name.substr(dot + 1);
+        auto alias = name.substr(0, dot);
         for (auto i = scopes.rbegin(); i != scopes.rend(); ++i) {
             if (i->contains(alias)) {
                 s.fail("E0102", "binding '" + alias + "' is not a module", span);
             }
         }
-        auto import = unit.imports.find(alias);
-        if (import == unit.imports.end()) {
+        auto imported = module_member(program, unit, name);
+        if (!imported) {
             s.fail("E0110", "unknown module alias '" + alias + "'", span);
         }
-        return {&program.units[import->second]->module, member};
+        return *imported;
     }
     Function* find_function(const std::string& name, Span span) {
         if (functions.contains(name)) {
@@ -416,9 +486,12 @@ class Checker {
             return it == functions.end() ? nullptr : it->second;
         }
         auto [target, member] = qualified(name, span);
+        if (member.find('.') != std::string::npos) {
+            resolve_type(program, unit, Type{name.substr(0, name.find_last_of('.'))}, span);
+        }
         for (auto& f : target->functions) {
             if (f.name == member) {
-                if (!f.public_symbol) {
+                if (target != &module && !f.public_symbol) {
                     s.fail("E0111", "function '" + name + "' is private to module " + target->name,
                            span);
                 }
@@ -434,6 +507,10 @@ class Checker {
         auto structure = program.structures->find(type.name);
         if (structure == program.structures->end()) {
             s.fail("E0102", "type '" + type.name + "' has no methods", span);
+        }
+        if (structure->second->module_name != module.name && !structure->second->public_symbol) {
+            s.fail("E0111",
+                   "containing type is private to module " + structure->second->module_name, span);
         }
         for (const auto& target : program.units) {
             if (target->module.name != structure->second->module_name) {
@@ -529,7 +606,7 @@ class Checker {
             auto [target, member] = qualified(name, span);
             for (const auto& c : target->constants) {
                 if (c.name == member) {
-                    if (!c.public_symbol) {
+                    if (target != &module && !c.public_symbol) {
                         s.fail("E0111",
                                "constant '" + name + "' is private to module " + target->name,
                                span);
@@ -756,6 +833,7 @@ class Checker {
         return value;
     }
     std::optional<Type> hint(const E& e) {
+        validate_qualification(e);
         if (e->kind == Expr::Try) {
             auto inner = hint(e->args[0]);
             return inner && inner->form == Type::Result ? std::optional<Type>{*inner->element}
@@ -917,6 +995,7 @@ class Checker {
         return v;
     }
     void expression(E& e, std::optional<Type> expected = {}) {
+        validate_qualification(e);
         expand_name(e);
         const Type* constructor_context = expected ? &*expected : nullptr;
         while (constructor_context && constructor_context->form == Type::Optional) {
@@ -1596,12 +1675,14 @@ void check(Program& program, bool executable) {
             }
             for (auto& structure : unit->module.structures) {
                 declare(structure.name, structure.span);
+                structure.module_name = unit->module.name;
                 structure.type = Type{unit->module.name + "." + structure.name};
                 structure.type.traits = std::make_shared<TypeTraits>();
                 (*program.structures)[structure.type.name] = &structure;
             }
             for (auto& enumeration : unit->module.enumerations) {
                 declare(enumeration.name, enumeration.span);
+                enumeration.module_name = unit->module.name;
                 enumeration.type = Type{unit->module.name + '.' + enumeration.name};
                 enumeration.type.traits = std::make_shared<TypeTraits>();
                 enumeration.type.traits->enumeration = true;
@@ -1622,10 +1703,10 @@ void check(Program& program, bool executable) {
             throw;
         }
         for (auto& f : unit->module.functions) {
-            f.link_name = "crn_" + unit->module.name + "." + f.name;
+            f.link_name = "coval_fn_" + unit->module.name + '$' + f.name;
         }
         for (auto& c : unit->module.constants) {
-            c.link_name = "crn_const_" + unit->module.name + '.' + c.name;
+            c.link_name = "coval_const_" + unit->module.name + '$' + c.name;
         }
     }
     // Resolve all signatures before bodies, including forward-declared value types.
@@ -1989,4 +2070,4 @@ std::string interface_text(const Module& module) {
     }
     return out.str();
 }
-} // namespace cairn
+} // namespace coval

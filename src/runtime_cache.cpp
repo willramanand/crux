@@ -1,8 +1,8 @@
-#include "cairn.hpp"
+#include "coval.hpp"
 
 #include <cctype>
 
-namespace cairn {
+namespace coval {
 namespace fs = std::filesystem;
 // Clang's Make dependency output preserves native Windows separators and escapes spaces.
 // If a cache record cannot be validated, rebuild rather than guessing dependencies.
@@ -65,4 +65,4 @@ std::optional<std::string> runtime_record(const fs::path& dependencies, const fs
         return {};
     }
 }
-} // namespace cairn
+} // namespace coval

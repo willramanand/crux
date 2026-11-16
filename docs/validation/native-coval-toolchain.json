@@ -1,0 +1,248 @@
+{
+  "schema_version": "0.1",
+  "checkpoint": "coval-toolchain-local-packages",
+  "date": "2026-11-16",
+  "compiler_version": "0.3.0-prototype",
+  "language_version": "0.2-draft",
+  "configurations": [
+    {
+      "host": "windows-x64",
+      "compiler_build": "Debug",
+      "llvm_version": "23.1.1",
+      "status": "passed",
+      "ctest_tests": 4,
+      "compiler_groups": 104,
+      "compiler_platform_skips": 2,
+      "project_groups": 16,
+      "project_skips": 1,
+      "conformance_seconds": 323.24,
+      "project_seconds": 6.89,
+      "compiler_sha256": "e047bc4b778985df31143d238e410ab973827a4eb5b3752ad774834e15612cc7",
+      "project_tool_sha256": "a3e1fd0da57ed8daffcae756f76ecc94a92d1fd6f671ca623bd04f7cbaba0376",
+      "test_log_sha256": "41e3eda17187049cc4bfac11e9fc7a3e07f98c6c5c58efeb9fddf11c5df32669",
+      "full_log_sha256": "3e4176bba1277d0a4fd50eaa873f7e8c588fb4c8b0255a0f2c70af679e5a0434"
+    },
+    {
+      "host": "windows-x64",
+      "compiler_build": "Release",
+      "llvm_version": "23.1.1",
+      "status": "passed",
+      "ctest_tests": 4,
+      "compiler_groups": 104,
+      "compiler_platform_skips": 2,
+      "project_groups": 16,
+      "project_skips": 1,
+      "conformance_seconds": 248.73,
+      "project_seconds": 6.38,
+      "compiler_sha256": "60b2c702cc9ffaa1c4fc3681c84b77c909a33d4a8e2019b78ecf5fcf8dc8cdcd",
+      "project_tool_sha256": "2a06769936dfdb30e30ab984720112ab03925588ee7a2f679861b6a22cf4796c",
+      "test_log_sha256": "1b8c0c4edf039b6f3662e0bf7b0d8157869c64f234913197b726eaefaefd0d69",
+      "full_log_sha256": "21baf36b5169a19151f369fd52c0fcd47aa0e5b7f39a6099d315868686c91551"
+    },
+    {
+      "host": "linux-x64",
+      "compiler_build": "Debug",
+      "llvm_version": "23.1.6",
+      "status": "passed",
+      "ctest_tests": 4,
+      "compiler_groups": 104,
+      "compiler_platform_skips": 1,
+      "project_groups": 16,
+      "project_skips": 1,
+      "conformance_seconds": 593.76,
+      "project_seconds": 32.05,
+      "compiler_sha256": "03a30480d81eb3f1fa86faff2f80aa83ab48f3215e94228dfda5a11bf4826e4c",
+      "project_tool_sha256": "16ab487a9a1ec60d119487fcf7ea2296cd5d2d15dd793d4bf12f390967fd547c",
+      "test_log_sha256": "dc32440b7a8433e695da88b4fc8d01418b5facde08e7f829e96b561b5c0d4a47",
+      "full_log_sha256": "88d81b4c331aefc5c3eda48fcf953eae8a467138842c4427406b8bb399d24632"
+    },
+    {
+      "host": "linux-x64",
+      "compiler_build": "Release",
+      "llvm_version": "23.1.6",
+      "status": "passed",
+      "ctest_tests": 4,
+      "compiler_groups": 104,
+      "compiler_platform_skips": 1,
+      "project_groups": 16,
+      "project_skips": 1,
+      "conformance_seconds": 298.26,
+      "project_seconds": 11.42,
+      "compiler_sha256": "61dd7943c76efea85366be914a6a529eecb28c40397b7a941b8183115701f073",
+      "project_tool_sha256": "a6618838b3a9b15f438e00d6bfe8c57889c3d8d319498a9d45de4cb11697edc6",
+      "test_log_sha256": "e96ca13a6c8217498e053df6ffd2c34a1898efaab5e83eca552effb42149a034",
+      "full_log_sha256": "f3ada8eced335a53f082b158d91f8ef5a8954607ab34e97295e57c4be046f502"
+    }
+  ],
+  "quality": {
+    "windows": {
+      "status": "passed",
+      "log_sha256": "98172888a529a85ea7f10f1ad3d31c7cb766f9f10e674fab7c23784bc00cd76b"
+    },
+    "linux": {
+      "status": "passed",
+      "log_sha256": "8f68333ee3d297000812f562ef5441c0d65b16da165154a8e460970932e731c1"
+    }
+  },
+  "quality_configuration_sha256": {
+    ".clang-format": "91899a12067cc55b3367a45b4eb2de8ced9c65254627893736cfe0aea33e73d0",
+    ".clang-tidy": "a92b865bb82d406df11821f4e9f863bfa097f66791170e94fbcb037571e3d052"
+  },
+  "source_hash_encoding": "Repository text bytes with CRLF normalized to LF",
+  "source_sha256": {
+    "scripts/benchmark.py": "fd22c2dd9915e649c969742daf5773a7cf988e9a360c13327185b838dbd3ed5f",
+    "scripts/benchmark_runtime.py": "78753706959a94a952dd9ffa3a058c7bc6ee6a8f56b1bea3067b2c89703ca469",
+    "scripts/build-linux.sh": "774c428881c311b025fcf533c002b669b56ab2ef8a0ee47d69d5dc0448f8a097",
+    "scripts/build.ps1": "0abaf81cc27da297c24ad7ce3773f22b6e1edba26fab49120626970b7e5279c3",
+    "scripts/check-cpp.ps1": "b797394a5ae4593e28aa8bb11179a31c5c853d613d737494de5feea22add5347",
+    "scripts/check_cpp.py": "6c140b3c8adab02b776e473381324a143808959fac3db98c18bce3097beda324",
+    "scripts/setup-linux-quality.sh": "2a10cc04120a3d679e8f60892f02f65eda42de3e7df6c593324f5a68caeeea2c",
+    "src/borrowing.cpp": "fc4a9ff1cc4134e16d11bae0f51235bfd40a41c42cd63aa75b908351de6eb4db",
+    "src/checker.cpp": "bc790d8e66585c2d45b38ac4930515ea9d319976c502b52937faf6816d7a9239",
+    "src/config.hpp.in": "6c49eece1b5ff621b56fbb3fd4bfd19ae36635b0f7d777c31d4e8e3341faaa7b",
+    "src/coval.hpp": "9ba952f6ef6dbf9c66ab4dab8c3a47c7f46b46f9533215aab3d62c9d7448778a",
+    "src/llvm_backend.cpp": "5c6456a2e306b225621be6b05d74dfa87bae984883ea5b365782adeff41e63fb",
+    "src/main.cpp": "73b835ef58c7bd2191e03158052894c3b112fbb469331434b40f3adb4c82f70c",
+    "src/modules.cpp": "ce846b71ce4114337c032f7eaaad047e15d6aa1cbf2bd2bbd27c5ec47bd3f7fb",
+    "src/parser.cpp": "d92ded9ad1a3edb01351b3930df2c931ab4fc0be66a6e985a90ff370a0da5221",
+    "src/process_capture.cpp": "200e74bcdcd08f8120f0fe1c08f36cc63f294a12e817f69e8b4fa841465e6dd0",
+    "src/project.cpp": "64a7d5d2942520200c5d98495d1dd698613566df40e46c85f232442f3a16bea7",
+    "src/project.hpp": "03f8fb0aaac2d19c41f565f8d9dfc18012e509fa0d415419a32c9387b10a7352",
+    "src/project_main.cpp": "f230e68d114a44c6aaea0eb7dd3aea001bb913efd65a60361ea4af3e8d08d963",
+    "src/runtime_cache.cpp": "5919035b023b37f24e0eb43a4d618fa4e3825e3e1fa24f68a0b8b15c539f134d",
+    "src/source.cpp": "18afd69ba5297cad6b46263119c9f260230a8fd43905f8aa18326a0d979f261a",
+    "src/source_plan.cpp": "a1ed61dbd4d4e2f01c83972cb57b78807f665ffc672c266dab54169b73ab1ca5",
+    "tests/legacy_syntax.py": "4e924d0e3004726d8dd986113d479820047399c20631c94dda7d41cedf63e05b",
+    "tests/runtime_cache.cpp": "04846e6491a09376e9b6b7394d7d426e97908c83c8a4798d9e86075835159d7d",
+    "tests/schema_check.py": "dd5237acaf74648bc844fa42a78f328595aa1b1f0a4f2a00885f4170bcfe3708",
+    "tests/test_compiler.py": "49841dac0afe9c3499ae6fec0528c0cbd3c0ce0ed53906c921bd01d0832189eb",
+    "tests/test_project.py": "ccf5eb49d0f7665413d4a3a91f6e1b3970fd878a50caae7ce399deaf54b6356b",
+    "tests/type_parser.cpp": "3726e0b166118d7a5c69491706d4c96043ad06908a2d9f3130491b3117d91048"
+  },
+  "coverage": [
+    "native covalc/coval separation and shared frontend",
+    "explicit source-plan schema 1",
+    "pub-only visibility; functions/methods/constants/types/fields private by default",
+    "visibility migration preserves comments/literals/C symbol names",
+    "module :: paths distinct from value/type member dots and fully qualified privacy",
+    "explicit syntax migration is idempotent and preserves locks/literals/member dots",
+    "annotations and closures recorded as future design and rejected explicitly",
+    "two local packages through normal offline/locked workflow",
+    "no-op object reuse and dependency body invalidation without lock writes",
+    "serial standalone test programs in O0 and O2",
+    "check is non-executing and non-mutating; fetch does not invoke compiler",
+    "manifest and recognized lock/source migration; conflict/unknown/stale preflight",
+    "input/metadata overwrite protection",
+    "injective module/function linkage and alias order",
+    "all existing ownership/result/arithmetic/cleanup regressions"
+  ],
+  "supplied_seeds": {
+    "core": {
+      "passed": 22,
+      "unsupported": 4
+    },
+    "syntax": {
+      "passed": 9,
+      "unsupported": 12
+    },
+    "c_interop": {
+      "passed": 0,
+      "unsupported": 35
+    }
+  },
+  "unsupported": [
+    "native recipes and native/binding caches",
+    "C ABI execution and bindings",
+    "Git/registry sources",
+    "upstream adapters/system/prebuilt providers",
+    "cross compilation",
+    "complete M2/v0 conformance",
+    "sanitizer verification",
+    "source formatter, semantic/API/symbol queries and LSP",
+    "annotations and annotation generation (future design only)",
+    "anonymous functions, closures and owned callbacks (future design only)"
+  ],
+  "planned_features": [
+    "typed namespaced annotation metadata/validation before explicit derivation",
+    "noncapturing functions, then borrowed closures, then owned captures/callbacks"
+  ],
+  "limitations": [
+    "C ABI project acceptance case is explicitly skipped; no foreign call counted passed",
+    "durations include concurrent local verification and are not performance comparisons",
+    "historical Cairn runtime measurements remain unchanged"
+  ],
+  "installed_toolchains": {
+    "windows-x64": {
+      "compiler_build": "Debug",
+      "path_with_spaces": true,
+      "binaries": {
+        "coval": "a3e1fd0da57ed8daffcae756f76ecc94a92d1fd6f671ca623bd04f7cbaba0376",
+        "covalc": "e047bc4b778985df31143d238e410ab973827a4eb5b3752ad774834e15612cc7"
+      },
+      "integration": {
+        "check": {
+          "status": "success",
+          "exit_code": 0,
+          "packages": 2,
+          "report_sha256": "6d07d05b72981ae363c412d924b0877d59c1204b7e726fce65ceb421147f2daa"
+        },
+        "run": {
+          "status": "success",
+          "exit_code": 0,
+          "packages": 2,
+          "report_sha256": "1294b73f9afb9c6093387df5a301e87a56e3e13066f4cd3d2d77f2877432366a"
+        },
+        "test": {
+          "status": "success",
+          "exit_code": 0,
+          "packages": 2,
+          "report_sha256": "2fc8abce18243789aa98d4524c1be5994a538b1cac2d443fb8952fe409b721ea"
+        }
+      }
+    },
+    "linux-x64": {
+      "compiler_build": "Release",
+      "path_with_spaces": true,
+      "binaries": {
+        "coval": "a6618838b3a9b15f438e00d6bfe8c57889c3d8d319498a9d45de4cb11697edc6",
+        "covalc": "61dd7943c76efea85366be914a6a529eecb28c40397b7a941b8183115701f073"
+      },
+      "integration": {
+        "check": {
+          "status": "success",
+          "exit_code": 0,
+          "packages": 2,
+          "report_sha256": "f1decd39e1ea305f13f25bc39b3b591a95ca60859a2df947e35e1cd051ad57bd"
+        },
+        "run": {
+          "status": "success",
+          "exit_code": 0,
+          "packages": 2,
+          "report_sha256": "eee3478abaab099317faddab1946d35022ab6b89b49abfa52a268a5b0d5a91de"
+        },
+        "test": {
+          "status": "success",
+          "exit_code": 0,
+          "packages": 2,
+          "report_sha256": "d0ec27dda60c3d10724d6183503a04ac073fa93dfdb2d645f9c06cca7990ba93"
+        }
+      }
+    }
+  },
+  "performance_observation": "benchmarks/performance/2026-11-16/windows-coval-local-packages.json",
+  "source_provenance": {
+    "active_spec_sha256": "bf68f89b6fb1d8459da25109ed4d0860a57d99bd67d0af3c3c59dc506292febe",
+    "extensions_manifest_sha256": "5ee579ba1452940499f9892fe5751a0b31848513080eded20a502757020fd8bf"
+  },
+  "commands": {
+    "windows_debug": "scripts/build.ps1 -SkipTests; ctest --test-dir build --output-on-failure",
+    "windows_release": "scripts/build.ps1 -Configuration Release -SkipTests; ctest --test-dir build-release --output-on-failure",
+    "linux_builds": "cmake --build build-linux --parallel 4; cmake --build build-linux-release --parallel 4",
+    "linux_debug": "ctest --test-dir build-linux --output-on-failure",
+    "linux_release": "ctest --test-dir build-linux-release --output-on-failure",
+    "windows_quality": "scripts/check-cpp.ps1",
+    "linux_quality": "python3 scripts/check_cpp.py --build-dir build-linux",
+    "installed_example": "coval check|run|test --manifest-path examples/packages/vortex-packer/coval.toml --offline --locked --format json (run/test also --release)",
+    "installed_windows_migration": "tests/test_project.py INSTALLED_COVAL INSTALLED_COVALC WORK ProjectTests.test_local_dependencies_offline_locked ProjectTests.test_v19_module_punctuation_migration_and_idempotence ProjectTests.test_punctuation_migration_preserves_lock_and_rejects_ambiguity"
+  }
+}

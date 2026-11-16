@@ -1,4 +1,4 @@
-module demo.enums;
+module demo::enums;
 
 enum Event {
     quit,

@@ -99,7 +99,7 @@ def sources(kind, count):
     crn += f"fn main():i32{{if(kernel({count})=={literal}){{return 0;}}return 1;}}\n"
     c += f"int main(void){{return kernel({count}u)=={literal} ? 0 : 1;}}\n"
     rust += f"fn main(){{std::process::exit(if kernel({count})=={literal} {{0}} else {{1}});}}\n"
-    return {"cairn": crn, "c": c, "cpp": c, "rust": rust}, expected
+    return {"coval": crn, "c": c, "cpp": c, "rust": rust}, expected
 
 
 def retained_kernel(objdump, obj, folder, env):
@@ -222,9 +222,9 @@ def main():
     cache = cache_values(compiler.parent)
     env = dict(os.environ)
     for variable in ("INCLUDE", "LIB"):
-        if cache.get("CAIRN_HOST_" + variable):
-            env[variable] = cache["CAIRN_HOST_" + variable]
-    clang = Path(cache["CAIRN_CLANG"])
+        if cache.get("COVAL_HOST_" + variable):
+            env[variable] = cache["COVAL_HOST_" + variable]
+    clang = Path(cache["COVAL_CLANG"])
     cpp = clang.with_name("clang++.exe" if os.name == "nt" else "clang++-23")
     objdump = clang.with_name("llvm-objdump.exe" if os.name == "nt" else "llvm-objdump-23")
     rust = shutil.which("rustc")
@@ -234,7 +234,7 @@ def main():
     capabilities = json.loads(execute([compiler, "capabilities", "--format", "json"], work, env))
     tools = {"clang": execute([clang, "--version"], work, env),
              "rust": execute([rust, "--version", "--verbose"], work, env) if rust else None}
-    selected_lld=cache.get("CAIRN_SELECTED_LLD")
+    selected_lld=cache.get("COVAL_SELECTED_LLD")
     tools["linker"]=execute([selected_lld or clang.with_name("lld-link.exe"),"--version"],work,env) if selected_lld or os.name=="nt" else "system default"
     result = {"schema_version": "0.1", "compiler": capabilities,
               "started_utc": datetime.now(timezone.utc).isoformat(),
@@ -248,7 +248,7 @@ def main():
               "samples": args.samples, "warmup": args.warmup, "schedule_seed": 1729,
               "unavailable": [] if rust else ["Rust compiler"], "workloads": {}}
     result["harness_sha256"]=hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
-    result["toolchain_environment"]={name:cache.get("CAIRN_HOST_"+name,"") for name in ("INCLUDE","LIB")}
+    result["toolchain_environment"]={name:cache.get("COVAL_HOST_"+name,"") for name in ("INCLUDE","LIB")}
     if os.name == "nt":
         import winreg
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as cpu:
@@ -264,21 +264,21 @@ def main():
         print(f"Preparing {kind} ({count} iterations)", flush=True)
         texts, expected = sources(kind, count)
         data = {"iterations": count, "expected": expected, "variants": {}}
-        for language in ("cairn", "c", "cpp", "rust"):
+        for language in ("coval", "c", "cpp", "rust"):
             if language == "rust" and not rust:
                 continue
-            modes=[(True,False)] if language=="cairn" else [(False,False),(True,False)]
+            modes=[(True,False)] if language=="coval" else [(False,False),(True,False)]
             if language=="rust" and os.name=="nt":modes += [(False,True),(True,True)]
             for checked,static_crt in modes:
                 name = language + ("_checked" if checked else "_ordinary") + ("_static_crt" if static_crt else "")
                 folder = work / kind / name
                 folder.mkdir(parents=True, exist_ok=True)
-                source = folder / ("main." + {"cairn": "crn", "c": "c", "cpp": "cpp", "rust": "rs"}[language])
+                source = folder / ("main." + {"coval": "crn", "c": "c", "cpp": "cpp", "rust": "rs"}[language])
                 source.write_text(texts[language], encoding="utf-8")
                 binary = folder / ("program.exe" if os.name == "nt" else "program")
                 obj = folder / "kernel.o"
                 commands = []
-                if language == "cairn":
+                if language == "coval":
                     commands.append([compiler, "build", source, "-o", binary, "--release", "--format", "json"])
                 elif language in ("c", "cpp"):
                     driver = clang if language == "c" else cpp
@@ -291,8 +291,8 @@ def main():
                                      *(["-C", "target-feature=+crt-static"] if static_crt else []),
                                      *(["-C", "linker=" + str(clang.with_name("lld-link.exe"))] if os.name == "nt" else (["-C","linker="+str(clang),"-C","link-arg=--ld-path="+selected_lld] if selected_lld else []))])
                 logs = [execute(command, work, env) for command in commands]
-                if language == "cairn":
-                    metadata = next(path for path in (work / ".cairn/cache").glob("*/metadata.json") if json.loads(path.read_text())["output"] == str(binary))
+                if language == "coval":
+                    metadata = next(path for path in (work / ".coval/compiler/cache").glob("*/metadata.json") if json.loads(path.read_text())["output"] == str(binary))
                     shutil.copyfile(metadata.parent / "module.o", obj)
                 evidence = retained_kernel(objdump, obj, folder, env)
                 execute([binary], work, env)
@@ -317,8 +317,8 @@ def main():
         for variant in data["variants"].values():
             variant["summary"] = summarize(variant["trials"])
             variant["summary"]["iterations_per_second"]=count*1000/variant["summary"]["median_ms"]
-        cairn = data["variants"]["cairn_checked"]["summary"]["median_ms"]
-        data["cairn_over_baseline_median_ratios"] = {name: cairn / variant["summary"]["median_ms"] for name, variant in data["variants"].items() if name != "cairn_checked"}
+        coval = data["variants"]["coval_checked"]["summary"]["median_ms"]
+        data["coval_over_baseline_median_ratios"] = {name: coval / variant["summary"]["median_ms"] for name, variant in data["variants"].items() if name != "coval_checked"}
         if args.baseline:
             baseline=json.loads(args.baseline.read_text())
             if any(baseline.get(key) != result.get(key) for key in ("cpu_model", "host", "cpu_isa", "affinity", "optimization")) or baseline["workloads"][kind]["iterations"] != count:

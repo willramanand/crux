@@ -1,17 +1,21 @@
 {
-  "schema_version": "1.0",
+  "schema_version": "1.1",
   "base_language_version": "0.2-draft",
   "syntax_addendum_version": "0.3-draft",
   "normative_order": [
-    "Cairn_Language_Spec_v0.md",
+    "Coval_Language_Spec_v0.md",
     "Cairn_C_Interop_Addendum.md",
-    "Cairn_Syntax_Addendum.md"
+    "Cairn_Syntax_Addendum.md",
+    "Coval_Module_Syntax_Agent_Update.md"
   ],
   "agent_instructions": [
     "Cairn_Code_Agent_Prompt.md",
     "Cairn_C_Interop_Agent_Update.md",
     "Cairn_Syntax_Addendum.md section 6",
-    "Cairn_Performance_Agent_Update.md"
+    "Cairn_Performance_Agent_Update.md",
+    "Coval_Rename_and_Toolchain_Update.md",
+    "Coval_Package_Management_Agent_Update.md",
+    "Coval_Module_Syntax_Agent_Update.md"
   ],
   "case_counts": {
     "core": 26,
@@ -48,19 +52,61 @@
       "name": "Cairn_Performance_Agent_Update.md",
       "bytes": 6547,
       "sha256": "e6d3d0e002b5e0e440ac5829095a2cc6d4b6b6cd6a0b8c75847af2a0f2a848d5"
+    },
+    {
+      "name": "Coval_Rename_and_Toolchain_Update.md",
+      "bytes": 8533,
+      "sha256": "df73812a3cbd69be6adc1bd0e633143a75e61bff3da41eb996a9faa5929e521d"
+    },
+    {
+      "name": "Coval_Package_Management_Agent_Update.md",
+      "bytes": 12762,
+      "sha256": "9d55945d4cc050d4ee748ef575286fde5d207c95d1e62ecf854f00519fc40cc5"
+    },
+    {
+      "name": "Coval_Module_Syntax_Agent_Update.md",
+      "bytes": 7448,
+      "sha256": "fe58ff4e60da20801f7c08882c10c2edc9d9d3cc06d999bdac40ffdc41f44514"
     }
   ],
   "approved_amendments": [
     {
-      "name": "Cairn_Language_Spec_v0.md",
+      "name": "Coval_Language_Spec_v0.md",
       "original_path": "original/Cairn_Language_Spec_v0.md",
-      "bytes": 57016,
-      "sha256": "6ca48ab6b9eee0a2fc104b62a73e147bde069f14f8615b7664f089c9cba4328c",
-      "authority": "Cairn_Performance_Agent_Update.md",
+      "bytes": 71266,
+      "sha256": "bf68f89b6fb1d8459da25109ed4d0860a57d99bd67d0af3c3c59dc506292febe",
+      "authority": "Coval_Module_Syntax_Agent_Update.md",
       "sections": [
         "design goals",
         "1",
-        "21"
+        "17",
+        "18",
+        "21",
+        "owned terminology and source spelling",
+        "6: module visibility",
+        "20: pub modifier grammar",
+        "4: module qualification",
+        "6: qualification and visibility",
+        "20: distinct module/member grammar",
+        "13: future namespaced annotation design",
+        "13: future anonymous functions and closures"
+      ],
+      "original_name": "Cairn_Language_Spec_v0.md",
+      "prior_authorities": [
+        "Cairn_Performance_Agent_Update.md",
+        "Coval_Rename_and_Toolchain_Update.md",
+        "Coval_Package_Management_Agent_Update.md",
+        "User instruction, 2026-11-16: private by default; expose with pub, not public"
+      ],
+      "user_amendments": [
+        {
+          "date": "2026-11-16",
+          "scope": "future annotations; metadata and validation precede generation; no generation in current milestones"
+        },
+        {
+          "date": "2026-11-16",
+          "scope": "future callable/closure design; staged ownership-safe support; no implementation in current milestones"
+        }
       ]
     }
   ]

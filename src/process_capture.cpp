@@ -1,0 +1,127 @@
+#include "coval.hpp"
+
+#include <array>
+#include <cstdio>
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
+
+namespace coval {
+namespace {
+using File = std::unique_ptr<FILE, decltype(&std::fclose)>;
+File temporary() {
+    FILE* file = nullptr;
+#ifdef _WIN32
+    if (::tmpfile_s(&file)) {
+        throw std::runtime_error("cannot create a temporary tool-output stream");
+    }
+#else
+    file = std::tmpfile();
+#endif
+    if (!file) {
+        throw std::runtime_error("cannot create a temporary tool-output stream");
+    }
+    return File(file, &std::fclose);
+}
+int descriptor(FILE* file) {
+#ifdef _WIN32
+    return _fileno(file);
+#else
+    return fileno(file);
+#endif
+}
+int duplicate(int fd) {
+#ifdef _WIN32
+    return _dup(fd);
+#else
+    return dup(fd);
+#endif
+}
+int redirect(int from, int to) {
+#ifdef _WIN32
+    return _dup2(from, to);
+#else
+    return dup2(from, to);
+#endif
+}
+void close_descriptor(int fd) {
+#ifdef _WIN32
+    _close(fd);
+#else
+    close(fd);
+#endif
+}
+class Restore {
+    int output, error;
+
+  public:
+    Restore() : output(duplicate(1)), error(duplicate(2)) {
+        if (output < 0 || error < 0) {
+            if (output >= 0) {
+                close_descriptor(output);
+            }
+            if (error >= 0) {
+                close_descriptor(error);
+            }
+            throw std::runtime_error("cannot preserve tool output descriptors");
+        }
+    }
+    Restore(const Restore&) = delete;
+    Restore& operator=(const Restore&) = delete;
+    Restore(Restore&&) = delete;
+    Restore& operator=(Restore&&) = delete;
+    ~Restore() {
+        std::fflush(nullptr);
+        redirect(output, 1);
+        redirect(error, 2);
+        close_descriptor(output);
+        close_descriptor(error);
+    }
+};
+std::string contents(FILE* file, size_t limit, bool& truncated) {
+    if (std::fseek(file, 0, SEEK_SET) != 0) {
+        throw std::runtime_error("cannot seek captured tool output");
+    }
+    std::array<char, 4096> buffer{};
+    std::string result;
+    while (!std::feof(file) && !std::ferror(file)) {
+        const auto count = std::fread(buffer.data(), 1, buffer.size(), file);
+        const auto available = limit - result.size();
+        result.append(buffer.data(), std::min(count, available));
+        if (count > available) {
+            truncated = true;
+            break;
+        }
+        if (count == 0) {
+            break;
+        }
+    }
+    if (std::ferror(file)) {
+        throw std::runtime_error("cannot read captured tool output");
+    }
+    return result;
+}
+} // namespace
+ProcessOutput capture_process(const std::vector<std::string>& arguments, size_t limit) {
+    // The project driver is serial. Parallel scheduling needs child-local redirection,
+    // rather than changing this process's descriptors while other threads may write.
+    auto output = temporary(), error = temporary();
+    std::cout.flush();
+    std::cerr.flush();
+    std::fflush(nullptr);
+    int status;
+    {
+        Restore restore;
+        if (redirect(descriptor(output.get()), 1) < 0 || redirect(descriptor(error.get()), 2) < 0) {
+            throw std::runtime_error("cannot redirect tool output");
+        }
+        status = process(arguments);
+    }
+    ProcessOutput result{status, {}, {}};
+    result.out = contents(output.get(), limit, result.truncated);
+    result.err = contents(error.get(), limit, result.truncated);
+    return result;
+}
+} // namespace coval

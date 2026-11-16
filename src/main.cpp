@@ -1,5 +1,5 @@
-#include "cairn.hpp"
 #include "config.hpp"
+#include "coval.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -7,7 +7,7 @@
 #include <string_view>
 
 namespace fs = std::filesystem;
-using namespace cairn;
+using namespace coval;
 namespace {
 #if defined(_WIN32) && defined(_M_X64)
 constexpr char host[] = "windows-x64", triple[] = "x86_64-pc-windows-msvc";
@@ -20,7 +20,7 @@ constexpr char runtime[] = R"C(#include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <stddef.h>
-_Noreturn void cairn_panic(const char* category, const char* file, unsigned line, unsigned column) {
+_Noreturn void coval_panic(const char* category, const char* file, unsigned line, unsigned column) {
     fprintf(stderr, "%s:%u:%u: %s\n", file, line, column, category);
     fflush(stderr);
 #ifdef _WIN32
@@ -28,64 +28,65 @@ _Noreturn void cairn_panic(const char* category, const char* file, unsigned line
 #endif
     abort();
 }
-#if CAIRN_TRACE_RESOURCES
+#if COVAL_TRACE_RESOURCES
 typedef union {
     long double alignment;
     void* pointer_alignment;
     struct { uint64_t id; } info;
-} CairnHeader;
+} CovalHeader;
 static uint64_t next_resource;
 #endif
-void* cairn_allocate(size_t bytes, const char* type, const char* file, unsigned line, unsigned column) {
+void* coval_allocate(size_t bytes, const char* type, const char* file, unsigned line, unsigned column) {
     if (!bytes) { bytes = 1; }
-#if CAIRN_TRACE_RESOURCES
-    if (bytes > SIZE_MAX - sizeof(CairnHeader) || next_resource == UINT64_MAX) {
-        cairn_panic("P0005: allocation failed", file, line, column);
+#if COVAL_TRACE_RESOURCES
+    if (bytes > SIZE_MAX - sizeof(CovalHeader) || next_resource == UINT64_MAX) {
+        coval_panic("P0005: allocation failed", file, line, column);
     }
-    CairnHeader* header = malloc(sizeof(CairnHeader) + bytes);
-    if (!header) { cairn_panic("P0005: allocation failed", file, line, column); }
+    CovalHeader* header = malloc(sizeof(CovalHeader) + bytes);
+    if (!header) { coval_panic("P0005: allocation failed", file, line, column); }
     header->info.id = ++next_resource;
-    fprintf(stderr, "cairn.alloc %llu %s\n", (unsigned long long)header->info.id, type);
+    fprintf(stderr, "coval.alloc %llu %s\n", (unsigned long long)header->info.id, type);
     return header + 1;
 #else
     (void)type;
     void* pointer = malloc(bytes);
-    if (!pointer) { cairn_panic("P0005: allocation failed", file, line, column); }
+    if (!pointer) { coval_panic("P0005: allocation failed", file, line, column); }
     return pointer;
 #endif
 }
-void cairn_deallocate(void* pointer, const char* type) {
-#if CAIRN_TRACE_RESOURCES
-    CairnHeader* header = (CairnHeader*)pointer - 1;
-    fprintf(stderr, "cairn.free %llu %s\n", (unsigned long long)header->info.id, type);
+void coval_deallocate(void* pointer, const char* type) {
+#if COVAL_TRACE_RESOURCES
+    CovalHeader* header = (CovalHeader*)pointer - 1;
+    fprintf(stderr, "coval.free %llu %s\n", (unsigned long long)header->info.id, type);
     free(header);
 #else
     (void)type;
     free(pointer);
 #endif
 }
-void cairn_note_drop(const char* type) {
-#if CAIRN_TRACE_RESOURCES
-    fprintf(stderr, "cairn.drop %s\n", type);
+void coval_note_drop(const char* type) {
+#if COVAL_TRACE_RESOURCES
+    fprintf(stderr, "coval.drop %s\n", type);
 #else
     (void)type;
 #endif
 }
 )C";
 void help() {
-    std::cout << "Cairn " CAIRN_COMPILER_VERSION " (LLVM " CAIRN_LLVM_VERSION ")\n"
-                 "  cairn check FILE.crn [--format json]\n"
-                 "  cairn build FILE.crn [-o PATH] [--release] [--format json]\n"
-                 "  cairn run FILE.crn [--release]\n"
-                 "  cairn capabilities [--format json]\n"
-                 "Options: --module-root DIRECTORY, --target "
+    std::cout << "Coval " COVAL_COMPILER_VERSION " (LLVM " COVAL_LLVM_VERSION ")\n"
+                 "  covalc check FILE.coval [--format json]\n"
+                 "  covalc build FILE.coval [-o PATH] [--release] [--format json]\n"
+                 "  covalc run FILE.coval [--release]\n"
+                 "  covalc capabilities [--format json]\n"
+                 "Options: --module-root DIRECTORY or --source-plan INPUTS.toml, --cache-root "
+                 "DIRECTORY, --target "
               << host << ", --timings PATH.json, --trace-resources\n";
 }
 void capabilities() {
     std::cout
-        << "{\"schema_version\":\"0.1\",\"compiler_version\":\"" CAIRN_COMPILER_VERSION
-           "\",\"language_version\":\"" CAIRN_LANGUAGE_VERSION "\","
-           "\"stage\":\"M0/M1/M2 partial\",\"llvm_version\":\"" CAIRN_LLVM_VERSION "\",\"host\":"
+        << "{\"schema_version\":\"0.1\",\"compiler_version\":\"" COVAL_COMPILER_VERSION
+           "\",\"language_version\":\"" COVAL_LANGUAGE_VERSION "\","
+           "\"stage\":\"M0/M1/M2 partial\",\"llvm_version\":\"" COVAL_LLVM_VERSION "\",\"host\":"
         << json_string(host)
         << ","
            "\"commands\":[\"check\",\"build\",\"run\",\"capabilities\"],"
@@ -104,7 +105,9 @@ void capabilities() {
            "\"deferred_calls\",\"destructor_replacement_effects\",\"tagged_enums\",\"enum_"
            "payloads\",\"exhaustive_enum_matching\",\"typed_results\",\"fails_sugar\","
            "\"try_propagation\",\"result_obligations\",\"partial_construction_cleanup\","
-           "\"nested_results\",\"optional_results\",\"result_aggregate_fields\"],"
+           "\"nested_results\",\"optional_results\",\"result_aggregate_fields\","
+           "\"explicit_source_plans\",\"configurable_compiler_cache\",\"pub_visibility\","
+           "\"module_qualification\"],"
            "\"supported_seed_cases\":[\"scalar_arithmetic\",\"constant_overflow\",\"runtime_"
            "overflow\",\"contextual_struct_literal\",\"missing_field\",\"null_requires_optional\","
            "\"optional_default\",\"exclusive_borrow\",\"conflicting_borrows\",\"borrowed_return_"
@@ -116,7 +119,7 @@ void capabilities() {
            ","
            "\"supported_c_interop_seed_cases\":[],\"c_interop_checkpoints\":{\"M3a\":"
            "\"unsupported\",\"M3b\":\"unsupported\",\"M3c\":\"unsupported\"},"
-           "\"syntax_addendum_version\":\"" CAIRN_SYNTAX_ADDENDUM_VERSION
+           "\"syntax_addendum_version\":\"" COVAL_SYNTAX_ADDENDUM_VERSION
            "\",\"supported_syntax_seed_cases\":[\"inline_hint_preserves_overflow_checks\","
            "\"ordinary_function_also_valid_without_inline\",\"inline_hint_preserves_results\","
            "\"named_assignment_requires_move\",\"named_argument_requires_move\","
@@ -130,7 +133,8 @@ void capabilities() {
            "\"value_match_block_arms\",\"enum_methods\","
            "\"strings_arrays\",\"c_"
            "abi\",\"generics\",\"threads_async\",\"packages\",\"formatter\",\"queries\",\"cross_"
-           "compilation\"],"
+           "compilation\",\"annotations\",\"annotation_generation\",\"anonymous_functions\","
+           "\"closures\",\"owned_callbacks\"],"
            "\"targets\":[{\"name\":"
         << json_string(host) << ",\"triple\":" << json_string(triple)
         << ",\"code_generation\":\"host_only\",\"native_execution\":\"available_requires_host_C_"
@@ -206,7 +210,8 @@ struct Timings {
 static int run_compiler(int argc, char** argv) {
     bool json = false, release = false, trace_resources = false;
     std::string command = argc > 1 ? argv[1] : "help", target = host;
-    fs::path input, output, timings_path, module_root;
+    fs::path input, output, timings_path, module_root, source_plan_path;
+    fs::path cache_root = fs::path(".coval") / "compiler";
     Source source{"<command>", "", {}};
     std::map<std::string, std::string> checks = {
         {"syntax", "not_run"}, {"types", "not_run"}, {"ownership", "not_run"}};
@@ -249,6 +254,10 @@ static int run_compiler(int argc, char** argv) {
                 timings_path = value();
             } else if (arg == "--module-root") {
                 module_root = value();
+            } else if (arg == "--source-plan") {
+                source_plan_path = value();
+            } else if (arg == "--cache-root") {
+                cache_root = value();
             } else if (arg == "--target") {
                 target = value();
             } else if (arg.starts_with('-')) {
@@ -264,7 +273,7 @@ static int run_compiler(int argc, char** argv) {
             return 0;
         }
         if (command == "--version") {
-            std::cout << "cairn " CAIRN_COMPILER_VERSION "\n";
+            std::cout << "covalc " COVAL_COMPILER_VERSION "\n";
             return 0;
         }
         if (command == "capabilities") {
@@ -285,7 +294,7 @@ static int run_compiler(int argc, char** argv) {
                 {0, 0});
         }
         if (input.empty()) {
-            source.fail("E0005", "provide a .crn source file (manifest builds are not implemented)",
+            source.fail("E0005", "provide a .coval source file; use coval for manifest builds",
                         {0, 0});
         }
         source.path = fs::absolute(input).lexically_normal().string();
@@ -303,21 +312,34 @@ static int run_compiler(int argc, char** argv) {
         if (!source.diagnostics.empty()) {
             throw Stop{};
         }
+        std::unique_ptr<SourcePlan> source_plan;
+        if (!source_plan_path.empty()) {
+            if (!module_root.empty()) {
+                source.fail("E0005", "--source-plan and --module-root cannot be combined", {0, 0});
+            }
+            source_plan = read_source_plan(source, source_plan_path);
+        }
         if (module_root.empty()) {
             module_root = fs::path(source.path).parent_path();
         }
-        auto program = timings.measure(
-            "load_modules", [&] { return load_program(source, std::move(module), module_root); });
+        auto program = timings.measure("load_modules", [&] {
+            return load_program(source, std::move(module), module_root,
+                                source_plan ? &*source_plan : nullptr);
+        });
         checks[active] = "passed";
         const auto& entry_module = program.units[0]->module;
-        auto same_path = [](const fs::path& a, const fs::path& b) {
-            std::error_code error;
-            if (fs::exists(a) && fs::exists(b) && fs::equivalent(a, b, error) && !error) {
+        auto protects_input = [&](const fs::path& destination) {
+            if (!source_plan_path.empty() && same_path(destination, source_plan_path)) {
                 return true;
             }
-            return fs::weakly_canonical(a) == fs::weakly_canonical(b);
-        };
-        auto protects_input = [&](const fs::path& destination) {
+            if (source_plan) {
+                for (const auto& [id, package] : source_plan->packages) {
+                    (void)id;
+                    if (!package.entry.empty() && same_path(destination, package.entry)) {
+                        return true;
+                    }
+                }
+            }
             for (const auto& unit : program.units) {
                 if (same_path(destination, unit->source->path)) {
                     return true;
@@ -345,7 +367,7 @@ static int run_compiler(int argc, char** argv) {
         checks["code_generation"] = "not_run";
         checks["link"] = "not_run";
         if (output.empty()) {
-            output = fs::path(".cairn") / "build" /
+            output = fs::path(".coval") / "build" /
                      (entry_module.name +
 #ifdef _WIN32
                       ".exe"
@@ -365,14 +387,14 @@ static int run_compiler(int argc, char** argv) {
             fs::create_directories(output.parent_path());
         }
         std::string option = release ? "-O2" : "-O0";
-        fs::path clang_path = CAIRN_CLANG_PATH;
+        fs::path clang_path = COVAL_CLANG_PATH;
         if (!fs::exists(clang_path)) {
             source.fail("E9000",
-                        "pinned Clang is missing; reconfigure Cairn with LLVM " CAIRN_LLVM_VERSION,
+                        "pinned Clang is missing; reconfigure Coval with LLVM " COVAL_LLVM_VERSION,
                         {0, 0});
         }
         std::string toolchain =
-            std::string(CAIRN_LLVM_VERSION) + "\n" + clang_path.string() + "\n" +
+            std::string(COVAL_LLVM_VERSION) + "\n" + clang_path.string() + "\n" +
             std::to_string(fs::last_write_time(clang_path).time_since_epoch().count()) + "\n" +
             fingerprint(read_file(executable_path()));
         std::string environment;
@@ -390,7 +412,7 @@ static int run_compiler(int argc, char** argv) {
             }
         }
         toolchain += "\nenvironment=" + fingerprint(environment);
-        const fs::path linker_path = CAIRN_LLD_PATH;
+        const fs::path linker_path = COVAL_LLD_PATH;
         if (!linker_path.empty()) {
             if (!fs::is_regular_file(linker_path)) {
                 source.fail("E9000", "configured LLD is missing; reconfigure the compiler", {0, 0});
@@ -399,18 +421,18 @@ static int run_compiler(int argc, char** argv) {
                 "\nlinker=" + linker_path.string() + '\n' +
                 std::to_string(fs::last_write_time(linker_path).time_since_epoch().count());
         }
-        std::string key = "cairn-cache-2\n" + toolchain + "\n" + triple + "\n" + option + "\n" +
+        std::string key = "coval-cache-2\n" + toolchain + "\n" + triple + "\n" + option + "\n" +
                           fs::canonical(module_root).string() + "\n" + output.string() + "\n" +
                           program_inputs(program) + "\n" + runtime +
                           "\ntrace=" + (trace_resources ? "1" : "0");
-        auto cache = fs::absolute(fs::path(".cairn") / "cache" /
+        auto cache = fs::absolute(cache_root / "cache" /
                                   fingerprint(source.path + output.string() + option));
         fs::create_directories(cache);
         auto ir = cache / "module.ll", object = cache / "module.o",
              runtime_source = cache / "panic.c", runtime_object = cache / "panic.o",
              key_file = cache / "inputs", artifact_file = cache / "artifacts";
         auto runtime_dependencies = cache / "panic.d", runtime_inputs = cache / "runtime-inputs";
-        auto runtime_context = "cairn-runtime-1\n" + toolchain + '\n' + triple + '\n' + option +
+        auto runtime_context = "coval-runtime-1\n" + toolchain + '\n' + triple + '\n' + option +
                                '\n' + runtime + "\ntrace=" + (trace_resources ? "1" : "0");
         timings.runtime_hit = timings.measure("runtime_cache_validation", [&] {
             if (ambient_includes || !fs::is_regular_file(runtime_inputs)) {
@@ -455,8 +477,8 @@ static int run_compiler(int argc, char** argv) {
                                                          runtime_dependencies.string(),
                                                          "-o",
                                                          runtime_object.string()};
-                host_paths(runtime_args, CAIRN_HOST_INCLUDE, "-isystem");
-                runtime_args.push_back(std::string("-DCAIRN_TRACE_RESOURCES=") +
+                host_paths(runtime_args, COVAL_HOST_INCLUDE, "-isystem");
+                runtime_args.push_back(std::string("-DCOVAL_TRACE_RESOURCES=") +
                                        (trace_resources ? "1" : "0"));
                 status =
                     timings.measure("runtime_compilation", [&] { return process(runtime_args); });
@@ -484,7 +506,7 @@ static int run_compiler(int argc, char** argv) {
             }
             link_args.push_back("-Wl,--gc-sections");
 #endif
-            host_paths(link_args, CAIRN_HOST_LIB, "-L");
+            host_paths(link_args, COVAL_HOST_LIB, "-L");
             status = timings.measure("link", [&] { return process(link_args); });
             if (status) {
                 source.fail("E9002",
@@ -507,7 +529,7 @@ static int run_compiler(int argc, char** argv) {
                  << json_string(fingerprint(interface_text(entry_module)))
                  << ",\"target\":" << json_string(triple)
                  << ",\"optimization\":" << json_string(option)
-                 << ",\"llvm_version\":\"" CAIRN_LLVM_VERSION "\",\"output\":"
+                 << ",\"llvm_version\":\"" COVAL_LLVM_VERSION "\",\"output\":"
                  << json_string(output.string()) << ",\"modules\":[";
         for (size_t i = 0; i < program.units.size(); ++i) {
             const auto& unit = *program.units[i];
@@ -552,9 +574,9 @@ int main(int argc, char** argv) {
     try {
         return run_compiler(argc, argv);
     } catch (const std::exception& error) {
-        std::fprintf(stderr, "cairn: fatal error: %s\n", error.what());
+        std::fprintf(stderr, "covalc: fatal error: %s\n", error.what());
     } catch (...) {
-        std::fputs("cairn: unknown fatal error\n", stderr);
+        std::fputs("covalc: unknown fatal error\n", stderr);
     }
     return 1;
 }

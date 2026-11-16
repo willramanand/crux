@@ -1,0 +1,7 @@
+module examples::modules::app;
+
+import demo::math as numbers;
+
+fn main(): i32 {
+    return numbers::twice(20) + numbers::offset;
+}

@@ -27,7 +27,7 @@ def find_tool(name, override, cache):
         if resolved: return resolved
         raise RuntimeError(f"tool not found: {override}")
     candidates=[]
-    configured=cache.get("CAIRN_CLANG")
+    configured=cache.get("COVAL_CLANG") or cache.get("CAIRN_CLANG")
     if configured:
         directory=Path(configured).parent
         candidates.extend((directory/(name+".exe"), directory/(name+"-23"), directory/name))
@@ -84,8 +84,8 @@ def main():
         tidy=find_tool("clang-tidy",args.clang_tidy,cache)
         run([tidy,"--version"])
         env=dict(os.environ)
-        if os.name=="nt" and cache.get("CAIRN_HOST_INCLUDE"):
-            env["INCLUDE"]=cache["CAIRN_HOST_INCLUDE"]
+        if os.name=="nt" and cache.get("COVAL_HOST_INCLUDE"):
+            env["INCLUDE"]=cache["COVAL_HOST_INCLUDE"]
         for source in sources:
             print(f"Checking {source.relative_to(ROOT)}",flush=True)
             run([tidy,str(source),"-p",str(build),"--quiet"],env=env)

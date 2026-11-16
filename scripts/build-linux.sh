@@ -9,8 +9,8 @@ case "$configuration" in
 esac
 cmake -S "$repo_dir" -B "$build_dir" -G Ninja \
   -DCMAKE_BUILD_TYPE="$configuration" \
-  -DCMAKE_CXX_COMPILER="${CAIRN_CXX:-/usr/bin/clang++-23}" \
-  -DCAIRN_CLANG="${CAIRN_CLANG:-/usr/bin/clang-23}" \
-  -DCAIRN_LLVM_VERSION="${CAIRN_LLVM_VERSION:-23.1.6}"
-cmake --build "$build_dir" --parallel "${CAIRN_BUILD_JOBS:-4}"
+  -DCMAKE_CXX_COMPILER="${COVAL_CXX:-${CAIRN_CXX:-/usr/bin/clang++-23}}" \
+  -DCOVAL_CLANG="${COVAL_CLANG:-${CAIRN_CLANG:-/usr/bin/clang-23}}" \
+  -DCOVAL_LLVM_VERSION="${COVAL_LLVM_VERSION:-${CAIRN_LLVM_VERSION:-23.1.6}}"
+cmake --build "$build_dir" --parallel "${COVAL_BUILD_JOBS:-${CAIRN_BUILD_JOBS:-4}}"
 ctest --test-dir "$build_dir" --output-on-failure

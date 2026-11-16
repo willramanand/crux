@@ -16,7 +16,7 @@ def main():
     parser.add_argument("--work", type=Path, default=Path("build/benchmark"))
     parser.add_argument("--samples", type=int, default=7)
     parser.add_argument("--compiler-build", default="unknown; supply --compiler-build")
-    parser.add_argument("--release", action="store_true", help="measure Cairn release optimization separately")
+    parser.add_argument("--release", action="store_true", help="measure Coval release optimization separately")
     parser.add_argument("--legacy-link",action="store_true",help="control experiment: retain the prior driver's link-only flags")
     args = parser.parse_args()
     if args.samples<1: parser.error("--samples must be positive")
@@ -28,22 +28,22 @@ def main():
             cache_values[line.split(":",1)[0]]=line.split("=",1)[1]
     environment=dict(os.environ)
     for variable in ("INCLUDE","LIB"):
-        if cache_values.get("CAIRN_HOST_"+variable):environment[variable]=cache_values["CAIRN_HOST_"+variable]
+        if cache_values.get("COVAL_HOST_"+variable):environment[variable]=cache_values["COVAL_HOST_"+variable]
     capabilities=json.loads(subprocess.check_output([str(compiler),"capabilities","--format","json"],text=True))
     target=capabilities["targets"][0]["triple"]
     measurements = {key: [] for key in ("cold", "no_op", "private_body_edit", "public_signature_edit", "link_only")}
     stages = {key: [] for key in measurements}
     chain = "\n".join(f"fn step_{i}(x:i32):i32{{return " + (f"step_{i+1}(x)+1;}}" if i<31 else "x+1;}") for i in range(32))
-    core_text="module bench.core;\n"+chain.replace("fn step_0(","public fn step_0(")
-    api_text="module bench.api; import bench.core; public fn value(x:i32):i32{return core.step_0(x);}\n"
-    base="module bench.main; import bench.api; fn main():i32{return api.value(1) as i32;}\n"
+    core_text="module bench::core;\n"+chain.replace("fn step_0(","pub fn step_0(")
+    api_text="module bench::api; import bench::core; pub fn value(x:i32):i32{return core::step_0(x);}\n"
+    base="module bench::main; import bench::api; fn main():i32{return api::value(1) as i32;}\n"
     for sample in range(args.samples):
         folder = work / f"sample-{time.time_ns()}-{sample}"
         folder.mkdir()
-        source, output, timing = folder/"main.crn", folder/("app.exe" if os.name=="nt" else "app"), folder/"timings.json"
+        source, output, timing = folder/"main.coval", folder/("app.exe" if os.name=="nt" else "app"), folder/"timings.json"
         source.write_text(base)
         (folder/"bench").mkdir()
-        core=folder/"bench/core.crn"; api=folder/"bench/api.crn"
+        core=folder/"bench/core.coval"; api=folder/"bench/api.coval"
         core.write_text(core_text); api.write_text(api_text)
         def build(kind):
             start = time.perf_counter()
@@ -63,13 +63,13 @@ def main():
         core.write_text(core_text)
         api.write_text(api_text.replace("value(x:i32):i32","value(x:i32):i64"))
         build("public_signature_edit")
-        metadata_path = next(p for p in (work/".cairn/cache").glob("*/metadata.json") if json.loads(p.read_text())["output"] == str(output))
+        metadata_path = next(p for p in (work/".coval/compiler/cache").glob("*/metadata.json") if json.loads(p.read_text())["output"] == str(output))
         cache = metadata_path.parent
         # Use the configured pinned backend, without assuming clang is on PATH.
         toolchain = (cache/"inputs").read_text().splitlines()
         clang = toolchain[2]
         start = time.perf_counter()
-        linker_options=["-fuse-ld=lld","-Wl,/OPT:REF"] if os.name=="nt" else ["-Wl,--gc-sections",*(["--ld-path="+cache_values["CAIRN_SELECTED_LLD"]] if cache_values.get("CAIRN_SELECTED_LLD") else [])]
+        linker_options=["-fuse-ld=lld","-Wl,/OPT:REF"] if os.name=="nt" else ["-Wl,--gc-sections",*(["--ld-path="+cache_values["COVAL_SELECTED_LLD"]] if cache_values.get("COVAL_SELECTED_LLD") else [])]
         if args.legacy_link:linker_options=["-fuse-ld=lld"] if os.name=="nt" else []
         run = subprocess.run([clang, "-target", target, str(cache/"module.o"), str(cache/"panic.o"), "-o", str(folder/("link-only.exe" if os.name=="nt" else "link-only")),*linker_options],env=environment,capture_output=True, text=True, timeout=30)
         if run.returncode: raise RuntimeError(run.stderr)
@@ -81,7 +81,7 @@ def main():
     result = {"schema_version": "0.1", "host": platform.platform(), "processor": platform.processor(), "logical_cpus": os.cpu_count(), "compiler": str(compiler), "compiler_build": args.compiler_build, "language_optimization": "-O2" if args.release else "-O0", "llvm_version": capabilities["llvm_version"], "target":target, "workload": "3 local modules: main, public API and 32 chained integer helpers; edits change an imported private body or public return type", "measurements": summary, "stage_samples": stages, "unsupported": {"generic_addition": "generics unsupported", "selective_dependency_rebuild": "all loaded modules currently share one object"}, "notes": "Cold means compiler artifact cache miss, not cold OS filesystem cache. Small sample count; p95 is a rough observed tail. No C/Rust comparison."}
     result["compiler_version"]=capabilities["compiler_version"]
     result["harness_sha256"]=hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
-    result["selected_lld"]=cache_values.get("CAIRN_SELECTED_LLD") or ("bundled lld-link" if os.name=="nt" else "system default")
+    result["selected_lld"]=cache_values.get("COVAL_SELECTED_LLD") or ("bundled lld-link" if os.name=="nt" else "system default")
     result["compiler_sha256"]=hashlib.sha256(compiler.read_bytes()).hexdigest()
     result["toolchain_environment"]={key:environment.get(key) for key in ("INCLUDE","LIB")}
     result["output_validation"]="every timed build executed and checked after the timing interval"

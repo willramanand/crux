@@ -1,0 +1,9 @@
+module answer;
+import vortex_common;
+
+fn main(): i32 {
+    if (vortex_common::value() == 6 * 7) {
+        return 0;
+    }
+    return 1;
+}

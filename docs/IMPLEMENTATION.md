@@ -1,7 +1,11 @@
-# Cairn implementation status
+# Coval implementation status
 
-16 November 2026. Effective language contract: `Cairn_Language_Spec_v0.md`, normative `Cairn_C_Interop_Addendum.md` (draft 0.2), and `Cairn_Syntax_Addendum.md` (addendum 0.3). The C addendum completes section 14; the syntax addendum replaces section 11's implementation-block spelling and clarifies sections 5–6/13. The original agent prompt is supplemented by the C agent update and syntax addendum section 6.
-The active specification includes the authorized performance requirements in its goals, governing rules and acceptance criteria. The original spec is preserved byte-for-byte at `original/Cairn_Language_Spec_v0.md`; the other original design-package files and seed expectations are unchanged. All six extension files are preserved byte-for-byte with hashes and precedence in `design_extensions_manifest.json`, which also records the amended spec's hash and authority. The older generated C-only manifest has been consolidated into it.
+16 November 2026. Effective language contract: `Coval_Language_Spec_v0.md`, normative `Cairn_C_Interop_Addendum.md` (draft 0.2), and `Cairn_Syntax_Addendum.md` (addendum 0.3). The C addendum completes section 14; the syntax addendum replaces section 11's implementation-block spelling and clarifies sections 5–6/13. The original agent prompt is supplemented by the C agent update and syntax addendum section 6.
+The active specification includes the authorized performance requirements in its goals, governing rules and acceptance criteria. The original spec is preserved byte-for-byte at `original/Cairn_Language_Spec_v0.md`; the other original design-package files and seed expectations are unchanged. All nine extension files are preserved byte-for-byte with hashes and precedence in `design_extensions_manifest.json`, which also records the amended spec's hash and authority. The older generated C-only manifest has been consolidated into it.
+
+The user's 16 November visibility amendment selects pub as the sole exposure keyword; declarations and fields remain module-private by default. Original attached examples retain their historical public spelling and are adapted only when materialized by tests.
+
+The Coval naming/toolchain update precedes the package-management update; both are preserved exactly alongside the earlier addenda. The new active specification incorporates their approved requirements. Historical validation and measurements below retain their original tool/version names.
 
 ## Current scope
 
@@ -9,7 +13,10 @@ Partial M0/M1/M2 native compiler, bootstrapped in C++20 with CMake/Ninja. Tested
 
 Implemented:
 
-- Local source graphs with required dotted `module` declarations, imports and aliases, public/private checks, per-module constant scopes and deterministic qualified function symbols. Functions are visible throughout their defining module, including recursion and forward calls. Only explicitly imported public declarations are visible across modules.
+- Native compiler/project split: installed `covalc` and `coval` share the existing frontend. Explicit versioned compiler source plans carry resolved local inputs; the compiler does not resolve/fetch packages or execute native recipes.
+- Project `new/add --path/fetch/check/build/run/test/plan/migrate`, TOML manifests, versioned relative locks, cycle/alias/identity checks and offline/locked behavior. Two local packages compile and execute through the ordinary CLI. Read-only checking does not prepare locks or execute project code. See `TOOLCHAIN.md` for actual command/protocol/migration support.
+
+- Local source graphs with required `::` module declarations and namespace qualification, imports and aliases, public/private checks, per-module constant scopes and deterministic qualified function symbols. Functions are visible throughout their defining module, including recursion and forward calls. Only explicitly imported public declarations are visible across modules.
 - `bool`, signed/unsigned 8/16/32/64-bit integers, `usize`/`isize` (64-bit on supported targets), `f32`/`f64`, and void function results. Contextual numeric literals, default `i32`/`f64`, decimal/hex/binary integers, decimal floats/exponents, separators, and signed minimum literals.
 - Immutable/mutable locals and parameters, nested lexical scopes, duplicate checks, explicit scalar top-level constants, direct calls, and return checking. Constants currently refer only to previously declared constants.
 - Nominal value structs containing scalars, other structs, owners and optional fields, with optional custom destructors. Named and contextual initialization, nested/return/argument initializers, required-field and duplicate checks, module-level field privacy, by-value parameters/returns, independent implicit copies, field reads, and checked mutable field assignment. Shared nominal traits propagate copyability and cleanup through fields; structs containing owners are noncopyable.
@@ -26,23 +33,26 @@ Implemented:
 - Braced blocks, boolean `if`/`else`, `while`, C-style `for`, `break`, `continue`, and early returns.
 - Checked arithmetic, division/remainder, negation, shift counts, integer conversions, bitwise operations, comparisons, and short-circuit boolean operations. Constant violations are diagnosed. Runtime failures report source path/line/column and panic category before aborting.
 - Implicit lossless same-signedness integer widening; explicit checked numeric `as`. Integer/float conversions and floating narrowing are implemented. Runtime checks remain at `-O0` and `-O2`; floating operations do not use fast-math flags.
-- `check`, `build`, `run`, `capabilities`; human and schema 1.0 JSON checking/build diagnostics. `check` accepts library modules without an entry; `build` requires `main(): void/i32` with no parameters.
+- `covalc check`, `build`, `run`, `capabilities`; human and schema 1.0 JSON checking/build diagnostics. `check` accepts library modules without an entry; `build` requires `main(): void/i32` with no parameters.
 - Serial whole-graph object/executable cache, per-module interface/source fingerprints, artifact validation, and optional stage timings. Dependency edits and removals invalidate or reject a build. The same checked typed representation feeds LLVM lowering. All loaded modules currently share one object.
 - Fixed runtime object reuse across source edits, guarded by compiler/toolchain/options/environment context, object content and recorded transitive header content. Ambient include overrides force misses. Matching optional Linux LLD selection and unused runtime section removal reduce measured link/size costs.
 
-Not implemented: cyclic imports, partial moves, nested reference-containing storage, cyclic loop-carried reborrows, general optional matching/equality, optional constants, borrowed enum matching, enum methods/destructors, value-match block arms, result-bearing storage behind owning handles/references, custom destructors of result-bearing structs, arrays/text, standard libraries, C ABI exports/imports, general generics, threads/async, manifests/package resolution, Cairn source formatting, symbol/API/ABI queries, fix edits, debugger metadata, or an LSP. Unsupported features use E0901; conservative analysis limitations use E0902. `capabilities` enumerates the actual subset.
+Not implemented: cyclic imports, partial moves, nested reference-containing storage, cyclic loop-carried reborrows, general optional matching/equality, optional constants, borrowed enum matching, enum methods/destructors, value-match block arms, result-bearing storage behind owning handles/references, custom destructors of result-bearing structs, arrays/text, standard libraries, C ABI exports/imports, general generics, threads/async, Git/registry/native package routes, Coval source formatting, symbol/API/ABI queries, fix edits, debugger metadata, or an LSP. Unsupported features use E0901; conservative analysis limitations use E0902. `capabilities` enumerates the actual subset.
 
 The schema-compatible `ownership` stage now runs intraprocedural reference loan/resource move/result obligation analysis after type checking and before cache/code generation. A passed stage describes the accepted subset; partial moves, result handling through references and retained loans into owning temporaries remain unsupported. Conservative inability to establish a permitted pattern reports E0902/unsupported. No complete v0 ownership conformance or language soundness proof is claimed.
 
 ## Parser contract
 
+The latest module syntax amendment requires `::` for namespaces, `.` for members and `pub` for exposure. Imported full paths and aliases share resolved identities; neither bypasses privacy. Native migration tokenizes source and refuses ambiguous shadowed qualifiers, preserving comments/literals/member dots and lock selections. Formatter/query/LSP surfaces remain explicitly unsupported.
+
 The executable precedence table lives in `src/parser.cpp`. Supported grammar:
 
 ```ebnf
-module      = "module" path ";" {import} { ["public"] (function | constant | structure | destructor | enumeration) } ;
-import      = "import" path ["as" name] ";" ;
-structure   = "struct" name "{" { ["public"] name ":" value_type ";" } "}" ;
-function    = ["inline" | "noinline"] "fn" path "(" [parameter {"," parameter} [","]] ")"
+module      = "module" module_path ";" {import} { ["pub"] (function | constant | structure | destructor | enumeration) } ;
+import      = "import" module_path ["as" name] ";" ;
+module_path = name {"::" name} ;
+structure   = "struct" name "{" { ["pub"] name ":" value_type ";" } "}" ;
+function    = ["inline" | "noinline"] "fn" name ["." name] "(" [parameter {"," parameter} [","]] ")"
               [":" value_type_or_void] ["fails" value_type] block ;
 parameter   = ["var"] name ":" value_type ;
 constant    = "const" name ":" scalar "=" expression ";" ;
@@ -51,7 +61,7 @@ binding     = ("let" | "var") name [":" value_type] "=" expression ;
 simple      = binding | expression | place assignment_op expression ;
 enumeration = "enum" name "{" variant {"," variant} [","] "}" ;
 variant     = name ["{" [field {"," field} [","]] "}"] ;
-field       = ["public"] name ":" value_type ;
+field       = ["pub"] name ":" value_type ;
 destructor  = "drop" "fn" name "(" "self" ":" "&mut" name ")" block ;
 statement   = block | simple ";" | "return" [expression] ";"
             | "if" "(" expression ")" block ["else" (block | statement_if)]
@@ -61,7 +71,7 @@ statement   = block | simple ";" | "return" [expression] ";"
             | ("break" | "continue") ";" ;
 initializer = [path] "{" [name ":" expression {"," name ":" expression} [","]] "}" ;
 value_type  = type_head ["?"] ;
-type_head   = scalar | path | "(" value_type ")" | "&" ["mut"] type_head | "own" type_head
+type_head   = scalar | module_path | "(" value_type ")" | "&" ["mut"] type_head | "own" type_head
             | "Result" "<" value_type_or_void "," value_type ">" ;
 allocation  = "new" path "{" [name ":" expression {"," name ":" expression} [","]] "}" ;
 if_let      = "if" "let" name "=" expression block ["else" (block | statement_if)] ;
@@ -172,6 +182,21 @@ Backprop B18 / V10 (2026-11-16): field selection from a computed aggregate dropp
 
 Backprop B19 / V14 (2026-11-16): preserving known inactive payloads exposed an unconditional temporary-result decrement in `try`. An unreachable success arm of a constructor-known error could have no active inner result, so decrementing zero produced a phantom E0301. `try` now retires/checks a held obligation only when the operand has an active result path. The wrapper-facts regression first reproduced rejection and now exercises both optimization modes. Actual active results still check every pending local and earlier argument before error propagation.
 
+Backprop B20 / V15 (2026-11-16): output protection originally covered loaded source files only. Project output could overwrite a manifest, and the explicit compiler source-plan input also needed protection. V15: executable/timing destinations cannot alias project metadata, compiler input plans or declared/loaded entry sources. Project and compiler regression groups exercise the protected destinations. Linked project metadata is rejected before writes.
+
+Backprop B21 / V16 (2026-11-16): importing a package entry first through its submodule path created a second identity when later imported through its root alias. Earlier private symbol mangling also did not separate module/function boundaries injectively. V16: one resolved package source has one semantic entry identity independent of import order/alias; distinct module/function paths have distinct native symbols. Native tests exercise two aliases in reversed order, shared nominal types and formerly colliding method/module spellings. Package-id collisions fail instead of aliasing sources.
+
+Backprop B22 (2026-11-16): mechanical renaming changed fixture-adapter lookups to main.coval while supplied seed maps correctly retained main.crn. Core and syntax adapters now read their original keys and generate current-format test inputs. Full initial verification exposed both errors; failed runs are excluded. Existing original-artifact integrity and seed execution checks cover recurrence; no language invariant changed.
+
+Backprop B23 (2026-11-16): clang-tidy exposed an implicit source-plan tree-container move that can allocate under MSVC. Keeping source plans behind unique ownership avoids that move without adding exception-check suppressions. An unnecessary string temporary in module identity construction was also removed. These are host implementation/quality corrections, not language guarantees.
+
+
+Backprop B24 / V17 (2026-11-16): the extension rename left the C fixture loop selecting only .coval while original fixture files retain .crn. V17: every reported unsupported C source case must actually invoke checking on at least one language source. The adapter recognizes both suffixes, translates legacy visibility tokens only in materialized Coval sources, and asserts a nonempty checked set. No original C/syntax/core fixture bytes change.
+
+Backprop B25 / V18 (2026-11-16): the new rejection of namespace-qualified function definitions used a declaration span whose end had not been initialized. V18: all diagnostics, including migration hints on malformed declarations, remain bounded by their actual source bytes. Function declaration spans now start from a complete token span and qualified-definition errors cover the consumed name. `test_v18_module_syntax_migration_diagnostics` checks invalid module/type/value punctuation, byte spans and parser recovery. One unknown-module fixture used the reserved word `module` as a segment; it now uses `namespace` so it reaches resolution rather than correctly failing syntax.
+
+Backprop B26 / V19 (2026-11-16): explicit package namespaces updated module identities but left struct/enum defining-module metadata at the unqualified name. Method lookup could fail, and private fields were incorrectly inaccessible within the defining package module. V19: every semantic declaration uses the resolved module identity for privacy, methods and enum payloads. Registration now normalizes struct/enum ownership from the loaded unit. `test_v19_module_punctuation_migration_and_idempotence` builds a migrated package with private fields, private enum payloads and native methods through the real driver. Namespace tests also reject private containing types and full-path visibility escapes.
+
 ## Validation and measurements
 
 See the repository root README for exact build and test commands. The harness materializes every supplied seed, runs the supported subset, and checks later-stage rejection without counting it as feature conformance. It validates every JSON constraint used by the supplied diagnostics schema; this small dependency-free validator is not advertised as a general JSON Schema engine. It also verifies the original package SHA-256 hashes.
@@ -248,6 +273,15 @@ Performance checkpoint (0.2.10): all 87 compiler groups plus the native type/sto
 
 Aggregate-result checkpoint (0.2.11): all 97 compiler groups plus the native type/storage and runtime-cache tests passed on Windows Debug/Release (268.21/189.15 seconds) and WSL Ubuntu Debug/Release (483.60/245.17 seconds), with the usual two Windows/one Linux platform skips. Every suite runs Cairn O0 and O2 programs. Both native hosts passed C++ formatting and clang-tidy without new suppression. The aggregate-result example returns 42 on all four compiler configurations in both language modes. Core/syntax/C seed counts remain 22/9/0 passed and 4/12/35 unsupported. `validation/native-aggregate-results.json` records compiler/test-log fingerprints, source hashes, coverage and omissions, the example runs and the old/new member-move regression. A five-pair Windows build comparison is linked from `PERFORMANCE.md`; it is not a new runtime-parity result. The previous partial/failed intermediate runs are excluded from this checkpoint. M2 remains incomplete.
 
+
+Coval toolchain/package/syntax checkpoint (0.3.0): all four CTests passed in native Windows and Linux Debug/Release. Each configuration ran 104 compiler groups (two Windows/one Linux platform skips) and 16 project groups (one explicit C-ABI integration skip). Both Coval optimization modes remain covered. windows-x64 Debug: 323.24s compiler / 6.89s project; windows-x64 Release: 248.73s compiler / 6.38s project; linux-x64 Debug: 593.76s compiler / 32.05s project; linux-x64 Release: 298.26s compiler / 11.42s project. Both hosts passed formatting/clang-tidy without new suppression. Installed sibling tools in paths with spaces checked, built, ran and tested the same two-package example with offline/locked policy; the Windows-generated lock also validated on Linux. New namespace/visibility behavior, explicit migration, input protection and defining-module identities are covered; original attachments/seed bytes remain unchanged. Annotations and closures are future design, with explicit unsupported diagnostics. `validation/native-coval-toolchain.json` records source/tool/log fingerprints, commands, support and limits. `PERFORMANCE.md` links actual local-package timings without claiming a budget or runtime-parity pass. Earlier failed/intermediate runs are excluded. Full M2, native recipes/bindings/C ABI, format/query/LSP surfaces and sanitizers remain unfinished.
+
 ## Next concrete task
+
+Future design item (user instruction, 2026-11-16): anonymous functions use `fn(value: i32): i32 { return value * 2; }`; preserve proposed `fn [move resource]() { ... }`. Captures obey copy/move/borrow rules, borrowed captures cannot escape, creation does not imply heap allocation and capturing closures never implicitly become C function pointers. First specify callable parameter/storage types, mutable captures, repeated/consuming invocation and explicit owned-callback conversion. Stage noncapturing expressions, scoped borrowing closures, then owned captures/stored callbacks with ownership rejection tests. Current milestones continue; no closure implementation, silent resource cloning or weakened checks are authorized.
+
+Future design item (user instruction, 2026-11-16): stacked namespaced annotations such as `@json::object` and `@json::member("full_name")` require typed compile-time arguments, declared attachment targets, order independence and diagnostics for unknown/conflicting/improper repetition. Metadata/validation must precede explicit derivation and generation. `using derive_object` and `meta::AdapterPlan` remain exploratory. Generated adapters must preserve ownership, module privacy and ordinary checking without arbitrary syntax rewriting or hidden public methods. Generation is deferred while current compiler/asset-packer milestones continue. The current compiler explicitly rejects annotations; no annotation implementation is claimed.
+
+Continue staged package work with declarative native C recipes, native ABI/provider conflict validation and independent native/header/configuration caches. C ABI/binding integration remains explicitly unsupported until M3 can prove a real Coval-to-C call; the project suite reports this as a skip, not a pass. Pinned Git, registries, upstream adapters and cross builds follow independently. The shared frontend, direct compiler CLI, original safety requirements and performance obligations remain in force.
 
 Next M2 work: extend handling obligations through owned storage and references; implement borrowed/optional matching, partial moves and retained loans into owning temporaries. Improve conservative loan and conditional-presence cases as the reference model expands. Conformance lists must use `struct Type: Interface`; interface method checks remain M4 work. Module-level object emission/selective caller reuse remain separate incremental-compilation work. M3a/M3b/M3c follow the normative C addendum; in-process LLVM integration remains deferred until needed. The active autonomous goal continues beyond routine checkpoints.

@@ -11,6 +11,7 @@ import time
 import unittest
 
 from schema_check import validate
+from legacy_syntax import canonical_source
 
 COMPILER = Path(sys.argv[1]).resolve()
 WORK = Path(sys.argv[2]).resolve()
@@ -26,6 +27,10 @@ RUN = Path(tempfile.mkdtemp(prefix="run-",dir=WORK))
 WORK = RUN
 sys.argv[1:] = sys.argv[3:]
 
+def adapt_legacy_source(text):
+    """Materialize archived language syntax without changing original artifacts or foreign files."""
+    return canonical_source(text)
+
 
 class CompilerTests(unittest.TestCase):
     count = 0
@@ -34,7 +39,7 @@ class CompilerTests(unittest.TestCase):
         CompilerTests.count += 1
         folder = RUN / (name or f"case_{self.count}")
         folder.mkdir(exist_ok=True)
-        source = folder / "main.crn"
+        source = folder / "main.coval"
         source.write_bytes(text.encode() if isinstance(text, str) else text)
         return source
 
@@ -83,7 +88,7 @@ class CompilerTests(unittest.TestCase):
         if panic:
             self.assertNotEqual(run.returncode, 0)
             self.assertIn(panic, run.stderr)
-            self.assertIn("main.crn:", run.stderr)
+            self.assertIn("main.coval:", run.stderr)
         else:
             self.assertEqual(run.returncode, exit_code, run.stderr)
 
@@ -100,11 +105,11 @@ class CompilerTests(unittest.TestCase):
         allocated, released, destroyed = [], [], []
         for event in run.stderr.splitlines():
             parts = event.split()
-            if parts[0] == "cairn.alloc":
+            if parts[0] == "coval.alloc":
                 allocated.append((int(parts[1]), parts[2]))
-            elif parts[0] == "cairn.free":
+            elif parts[0] == "coval.free":
                 released.append((int(parts[1]), parts[2]))
-            elif parts[0] == "cairn.drop":
+            elif parts[0] == "coval.drop":
                 destroyed.append(parts[1])
             else:
                 self.fail(event)
@@ -220,21 +225,21 @@ class CompilerTests(unittest.TestCase):
                 self.assertEqual(json.loads(timing.read_text())["cache_hit"],hit)
                 run=subprocess.run([str(executable)],capture_output=True,text=True,timeout=10)
                 self.assertEqual(run.returncode,42,run.stderr)
-                self.assertEqual("cairn.alloc" in run.stderr,traced)
-                self.assertEqual("cairn.free" in run.stderr,traced)
+                self.assertEqual("coval.alloc" in run.stderr,traced)
+                self.assertEqual("coval.free" in run.stderr,traced)
                 if not traced: self.assertEqual(run.stderr,"")
 
     def test_owned_modules_and_traits(self):
         source=self.module_fixture({
-            "main.crn":"module app; import data as d; fn main():i32{let item=d.make();return d.take(move item);}",
-            "data.crn":"module data; public struct Wrap{value:Value;} struct Value{item:own Item;} struct Item{number:i32;} public fn make():Wrap{return {value:{item:new Item{number:42}}};} public fn take(x:Wrap):i32{return x.value.item.number;}",
+            "main.coval":'module app; import data as d; fn main():i32{let item=d::make();return d::take(move item);}',
+            "data.coval":"module data; pub struct Wrap{value:Value;} struct Value{item:own Item;} struct Item{number:i32;} pub fn make():Wrap{return {value:{item:new Item{number:42}}};} pub fn take(x:Wrap):i32{return x.value.item.number;}",
         })
         executable=source.parent/("owned.exe" if os.name=="nt" else "owned")
         for flags in ([],["--release"]):
             result=self.invoke("build",source,"-o",executable,"--format","json",*flags)
             self.assertEqual(result.returncode,0,self.envelope(result))
             self.assertEqual(subprocess.run([str(executable)]).returncode,42)
-        for text,code in (("let item=d.make();d.take(item);","E0205"),("let item=d.make();let number=item.value;","E0111")):
+        for text,code in (('let item=d::make();d::take(item);',"E0205"),('let item=d::make();let number=item.value;',"E0111")):
             source.write_text("module app; import data as d; fn main(){"+text+"}")
             data=self.envelope(self.invoke("check",source,"--format","json"))
             self.assertEqual(data["diagnostics"][0]["code"],code)
@@ -337,25 +342,25 @@ class CompilerTests(unittest.TestCase):
 
     def test_destructor_modules_and_effect_metadata(self):
         source=self.module_fixture({
-            "main.crn":"module app; import data as d; fn main():i32{let v=d.make();return d.get(&v);}",
-            "data.crn":"module data; public struct Value{number:i32;} public fn make():Value{return {number:42};} public fn get(v:&Value):i32{return v.number;} drop fn Value(self:&mut Value){new Marker{};} struct Marker{}",
+            "main.coval":'module app; import data as d; fn main():i32{let v=d::make();return d::get(&v);}',
+            "data.coval":"module data; pub struct Value{number:i32;} pub fn make():Value{return {number:42};} pub fn get(v:&Value):i32{return v.number;} drop fn Value(self:&mut Value){new Marker{};} struct Marker{}",
         })
         executable=source.parent/("destructor.exe" if os.name=="nt" else "destructor")
         result=self.invoke("build",source,"-o",executable,"--trace-resources","--format","json")
         self.assertEqual(result.returncode,0,self.envelope(result))
         run=subprocess.run([str(executable)],capture_output=True,text=True,timeout=10)
         self.assertEqual(run.returncode,42,run.stderr)
-        self.assertEqual(run.stderr.splitlines(),["cairn.drop data.Value","cairn.alloc 1 data.Marker","cairn.free 1 data.Marker"])
-        source.write_text("module app; import data as d; drop fn d.Value(self:&mut d.Value){} fn main(){}")
+        self.assertEqual(run.stderr.splitlines(),["coval.drop data.Value","coval.alloc 1 data.Marker","coval.free 1 data.Marker"])
+        source.write_text('module app; import data as d; drop fn d.Value(self:&mut d::Value){} fn main(){}')
         result=self.invoke("check",source,"--format","json")
         self.assertEqual(self.envelope(result)["diagnostics"][0]["code"],"E0111")
         source.write_text("module app; import data as d; fn main(){}")
-        dependency=source.parent/"data.crn"
-        dependency.write_text("module data; public struct V{n:i32;} public fn change(v:&mut V){v.n=1;}")
+        dependency=source.parent/"data.coval"
+        dependency.write_text("module data; pub struct V{n:i32;} pub fn change(v:&mut V){v.n=1;}")
         def build_metadata():
             result=self.invoke("build",source,"-o",executable,"--format","json")
             self.assertEqual(result.returncode,0,self.envelope(result))
-            for path in (WORK/".cairn/cache").glob("*/metadata.json"):
+            for path in (WORK/".coval/compiler/cache").glob("*/metadata.json"):
                 data=json.loads(path.read_text())
                 if data["output"]==str(executable):
                     return next(m["public_interface_fingerprint"] for m in data["modules"] if m["name"]=="data")
@@ -434,31 +439,31 @@ class CompilerTests(unittest.TestCase):
 
     def test_enum_modules_and_interface(self):
         source=self.module_fixture({
-            "main.crn":"module app; import data as d; fn main():i32{let e=d.make();return match e{.number{value}=>value,_=>0,};}",
-            "data.crn":"module data; public enum Event{none,number{public value:i32},} public fn make():Event{return .number{value:42};}",
+            "main.coval":'module app; import data as d; fn main():i32{let e=d::make();return match e{.number{value}=>value,_=>0,};}',
+            "data.coval":"module data; pub enum Event{none,number{pub value:i32},} pub fn make():Event{return .number{value:42};}",
         })
         executable=source.parent/("enum.exe" if os.name=="nt" else "enum")
         def build():
             result=self.invoke("build",source,"-o",executable,"--format","json")
             self.assertEqual(result.returncode,0,self.envelope(result))
             self.assertEqual(subprocess.run([str(executable)]).returncode,42)
-            for path in (WORK/".cairn/cache").glob("*/metadata.json"):
+            for path in (WORK/".coval/compiler/cache").glob("*/metadata.json"):
                 data=json.loads(path.read_text())
                 if data["output"]==str(executable):
                     return next(m["public_interface_fingerprint"] for m in data["modules"] if m["name"]=="data")
             self.fail("missing enum interface")
         original=build()
-        dependency=source.parent/"data.crn"
+        dependency=source.parent/"data.coval"
         dependency.write_text(dependency.read_text().replace("value:42","value:6*7"))
         self.assertEqual(build(),original)
-        dependency.write_text(dependency.read_text().replace("none,number","number").replace("public value:i32},","public value:i32},none,"))
+        dependency.write_text(dependency.read_text().replace("none,number","number").replace("pub value:i32},","pub value:i32},none,"))
         reordered=build();self.assertNotEqual(original,reordered)
-        dependency.write_text(dependency.read_text().replace("public value:i32","value:i32"))
+        dependency.write_text(dependency.read_text().replace("pub value:i32","value:i32"))
         result=self.invoke("check",source,"--format","json")
         self.assertEqual(self.envelope(result)["diagnostics"][0]["code"],"E0111")
-        source.write_text("module app; import data as d; fn main():i32{let e:d.Event=d.Event.none;return match e{.none=>42,_=>0,};}")
+        source.write_text('module app; import data as d; fn main():i32{let e:d::Event=d::Event.none;return match e{.none=>42,_=>0,};}')
         self.assertEqual(self.invoke("check",source,"--format","json").returncode,0)
-        dependency.write_text(dependency.read_text().replace("public enum Event","enum Event"))
+        dependency.write_text(dependency.read_text().replace("pub enum Event","enum Event"))
         result=self.invoke("check",source,"--format","json")
         self.assertEqual(self.envelope(result)["diagnostics"][0]["code"],"E0111")
 
@@ -608,25 +613,25 @@ class CompilerTests(unittest.TestCase):
 
     def test_result_modules_and_interface(self):
         source=self.module_fixture({
-            "main.crn":"module app; import data as d; fn forward():i32 fails d.Error{let n=try d.read();return ok(n);} fn main():i32{return match forward(){ok(n)=>n,err(e)=>0,};}",
-            "data.crn":"module data; public enum Error{bad,} public fn read():i32 fails Error{return ok(42);}",
+            "main.coval":'module app; import data as d; fn forward():i32 fails d::Error{let n=try d::read();return ok(n);} fn main():i32{return match forward(){ok(n)=>n,err(e)=>0,};}',
+            "data.coval":"module data; pub enum Error{bad,} pub fn read():i32 fails Error{return ok(42);}",
         })
         executable=source.parent/("result.exe" if os.name=="nt" else "result")
         def build():
             result=self.invoke("build",source,"-o",executable,"--format","json")
             self.assertEqual(result.returncode,0,self.envelope(result))
             self.assertEqual(subprocess.run([str(executable)]).returncode,42)
-            for path in (WORK/".cairn/cache").glob("*/metadata.json"):
+            for path in (WORK/".coval/compiler/cache").glob("*/metadata.json"):
                 data=json.loads(path.read_text())
                 if data["output"]==str(executable):
                     return next(m["public_interface_fingerprint"] for m in data["modules"] if m["name"]=="data")
             self.fail("missing result interface")
         original=build()
-        dependency=source.parent/"data.crn"
+        dependency=source.parent/"data.coval"
         dependency.write_text(dependency.read_text().replace("ok(42)","ok(6*7)"))
         self.assertEqual(build(),original)
         dependency.write_text(dependency.read_text().replace("i32 fails","u32 fails"))
-        source.write_text(source.read_text().replace("let n=try d.read();return ok(n);","let n=try d.read();return ok(n as i32);"))
+        source.write_text(source.read_text().replace('let n=try d::read();return ok(n);','let n=try d::read();return ok(n as i32);'))
         self.assertNotEqual(build(),original)
 
     def test_nested_result_values(self):
@@ -836,26 +841,26 @@ class CompilerTests(unittest.TestCase):
 
     def test_result_aggregate_modules(self):
         source=self.module_fixture({
-            "main.crn":"module app; import data as d; fn main():i32{let b=d.make();return match b.r{ok(n)=>n,err(_)=>0,};}",
-            "data.crn":"module data; public enum E{bad,} public struct Box{public r:Result<i32,E>;} public fn make():Box{return {r:ok(42)};}",
+            "main.coval":'module app; import data as d; fn main():i32{let b=d::make();return match b.r{ok(n)=>n,err(_)=>0,};}',
+            "data.coval":"module data; pub enum E{bad,} pub struct Box{pub r:Result<i32,E>;} pub fn make():Box{return {r:ok(42)};}",
         })
         output=source.parent/("aggregate.exe" if os.name=="nt" else "aggregate")
         def build():
             run=self.invoke("build",source,"-o",output,"--format","json")
             self.assertEqual(run.returncode,0,self.envelope(run))
             self.assertEqual(subprocess.run([str(output)]).returncode,42)
-            metadata=next(json.loads(p.read_text()) for p in (WORK/".cairn/cache").glob("*/metadata.json") if json.loads(p.read_text())["output"]==str(output))
+            metadata=next(json.loads(p.read_text()) for p in (WORK/".coval/compiler/cache").glob("*/metadata.json") if json.loads(p.read_text())["output"]==str(output))
             return next(m["public_interface_fingerprint"] for m in metadata["modules"] if m["name"]=="data")
         original=build()
-        dependency=source.parent/"data.crn"
+        dependency=source.parent/"data.coval"
         dependency.write_text(dependency.read_text().replace("ok(42)","ok(6*7)"))
         self.assertEqual(build(),original)
-        dependency.write_text(dependency.read_text().replace("public r:Result<i32,E>;","public r:Result<i32,E>;public extra:i32;").replace("r:ok(6*7)","r:ok(6*7),extra:0"))
+        dependency.write_text(dependency.read_text().replace("pub r:Result<i32,E>;","pub r:Result<i32,E>;pub extra:i32;").replace("r:ok(6*7)","r:ok(6*7),extra:0"))
         self.assertNotEqual(build(),original)
-        dependency.write_text(dependency.read_text().replace("public r:","r:"))
+        dependency.write_text(dependency.read_text().replace("pub r:","r:"))
         data=self.envelope(self.invoke("check",source,"--format","json"))
         self.assertEqual(data["diagnostics"][0]["code"],"E0111")
-        source.write_text("module app; import data as d; fn inspect(x:&d.Box){} fn main(){}")
+        source.write_text('module app; import data as d; fn inspect(x:&d::Box){} fn main(){}')
         data=self.envelope(self.invoke("check",source,"--format","json"))
         self.assertEqual(data["diagnostics"][0]["code"],"E0902")
 
@@ -867,13 +872,40 @@ class CompilerTests(unittest.TestCase):
             for expression in ("true||take(move x)","false&&take(move x)"):
                 with self.subTest(expression=expression,mode=mode):self.resources("struct Item{} fn take(x:own Item):bool{return false;} fn make(value:bool):own Item{return new Item{};} fn main():i32{var x=new Item{};x=make("+expression+");return 42;}",frees=[1,2],drops=[],mode=mode)
 
+    def test_v15_explicit_source_plan_contract(self):
+        source=self.fixture("module main; fn main():i32{return 42;}")
+        plan=source.parent/"inputs.toml"
+        original=('schema_version=1\nentry_package="p_main"\n[[packages]]\n'
+                  'id="p_main"\nroot='+json.dumps(source.parent.as_posix())+
+                  '\nsource_root="."\nentry="main.coval"\n')
+        plan.write_text(original)
+        self.envelope(self.invoke("check",source,"--source-plan",plan,"--format","json"))
+        before=source.read_bytes()
+        for option in ("-o","--timings"):
+            result=self.envelope(self.invoke("build",source,"--source-plan",plan,option,plan,"--format","json"))
+            self.assertEqual(result["diagnostics"][0]["code"],"E0005")
+            self.assertEqual(plan.read_text(),original)
+            self.assertEqual(source.read_bytes(),before)
+        for invalid in (original.replace("schema_version=1","schema_version=99"),
+                        original.replace('source_root="."','source_root=".."'),
+                        original+'\nunknown_field=true\n',
+                        original+'\n[packages.dependencies]\nmissing="unknown"\n',
+                        original+original[original.index("[[packages]]"):]):
+            plan.write_text(invalid)
+            result=self.envelope(self.invoke("check",source,"--source-plan",plan,"--format","json"))
+            self.assertEqual(result["diagnostics"][0]["code"],"E0005")
+        plan.write_text(original)
+        result=self.envelope(self.invoke("check",source,"--source-plan",plan,"--module-root",source.parent,"--format","json"))
+        self.assertEqual(result["diagnostics"][0]["code"],"E0005")
+
     def test_supplied_seed_cases(self):
         capabilities = json.loads(self.invoke("capabilities", "--format", "json").stdout)
         supported = set(capabilities["supported_seed_cases"])
         passed, unsupported = [], []
         for case in SEEDS["cases"]:
             with self.subTest(case=case["id"]):
-                text = case["files"]["main.crn"]
+                # The supplied design fixture is archived byte-for-byte under its original name.
+                text = adapt_legacy_source(case["files"]["main.crn"])
                 if case["id"] not in supported:
                     self.reject(text, "E0901", "unsupported")
                     unsupported.append({"id": case["id"], "status": "unsupported", "reason": "outside advertised subset"})
@@ -912,7 +944,7 @@ class CompilerTests(unittest.TestCase):
         for body, expected in programs:
             for mode in ("debug", "release"):
                 with self.subTest(body=body, mode=mode):
-                    self.native("module tests.scalars;\n" + body, expected, mode=mode)
+                    self.native('module tests::scalars;\n' + body, expected, mode=mode)
 
     def test_value_structs(self):
         programs = [
@@ -927,7 +959,7 @@ class CompilerTests(unittest.TestCase):
         for body,expected in programs:
             for mode in ("debug","release"):
                 with self.subTest(body=body,mode=mode):
-                    self.native("module tests.values; "+body,expected,mode=mode)
+                    self.native('module tests::values; '+body,expected,mode=mode)
 
     def test_struct_rejections(self):
         cases = [
@@ -958,7 +990,7 @@ class CompilerTests(unittest.TestCase):
             ("struct A{x:i32;} fn main(){var a=A{x:1}; let b=a as i32;}","E0102"),
         ]
         for body,code in cases:
-            with self.subTest(body=body): self.reject("module tests.bad_values; "+body,code)
+            with self.subTest(body=body): self.reject('module tests::bad_values; '+body,code)
         chain="".join(f"struct T{i} {{next:T{i+1};}}" for i in range(70))+"struct T70{x:i32;} fn main(){}"
         self.reject("module limits; "+chain,"E0002")
         expanding="struct T0{x:i64;}"+"".join(f"struct T{i} {{a:T{i-1};b:T{i-1};}}" for i in range(1,20))+" fn main(){}"
@@ -972,41 +1004,41 @@ class CompilerTests(unittest.TestCase):
             self.native("module checked_field; struct Box{n:u8;} fn main(){var p=Box{n:255};p.n+=1;}",panic="P0001",mode=mode)
 
     def test_struct_modules_and_privacy(self):
-        dependency="module data; public struct Value{public n:i32; secret:i32;} public fn make(n:i32):Value{return {n:n,secret:20};} public fn sum(v:Value):i32{return v.n+v.secret;} struct Hidden{x:i32;}"
-        source=self.module_fixture({"main.crn":"module app; import data as d; fn main():i32{var v:d.Value=d.make(20); v.n+=2; return d.sum(v);}","data.crn":dependency})
+        dependency="module data; pub struct Value{pub n:i32; secret:i32;} pub fn make(n:i32):Value{return {n:n,secret:20};} pub fn sum(v:Value):i32{return v.n+v.secret;} struct Hidden{x:i32;}"
+        source=self.module_fixture({"main.coval":'module app; import data as d; fn main():i32{var v:d::Value=d::make(20); v.n+=2; return d::sum(v);}',"data.coval":dependency})
         for mode in ([],["--release"]):
             executable=source.parent/("values.exe" if os.name=="nt" else "values")
             result=self.invoke("build",source,"-o",executable,"--format","json",*mode)
             self.envelope(result); self.assertEqual(result.returncode,0,result.stderr)
             self.assertEqual(subprocess.run([str(executable)]).returncode,42)
         for body,code in [
-            ("fn main(){let v=d.make(1);let secret=v.secret;}","E0111"),
-            ("fn main(){var v=d.make(1);v.secret=2;}","E0111"),
-            ("fn main(){let v:d.Value={n:1,secret:2};}","E0111"),
-            ("fn main(){let v=d.Hidden{x:1};}","E0111"),
-            ("fn helper(v:d.Hidden){} fn main(){}","E0111"),
-            ("struct Value{n:i32;} fn main(){let v:Value=d.make(1);}","E0102"),
+            ('fn main(){let v=d::make(1);let secret=v.secret;}',"E0111"),
+            ('fn main(){var v=d::make(1);v.secret=2;}',"E0111"),
+            ('fn main(){let v:d::Value={n:1,secret:2};}',"E0111"),
+            ('fn main(){let v=d::Hidden{x:1};}',"E0111"),
+            ('fn helper(v:d::Hidden){} fn main(){}',"E0111"),
+            ('struct Value{n:i32;} fn main(){let v:Value=d::make(1);}',"E0102"),
         ]:
             with self.subTest(body=body):
                 source.write_text("module app; import data as d; "+body)
                 data=self.envelope(self.invoke("check",source,"--format","json"))
                 self.assertEqual(data["diagnostics"][0]["code"],code)
         source.write_text("module app; import data as d; fn main(){}")
-        (source.parent/"data.crn").write_text("module data; public struct Value{n:Unknown;}")
+        (source.parent/"data.coval").write_text("module data; pub struct Value{n:Unknown;}")
         data=self.envelope(self.invoke("check",source,"--format","json"))
         self.assertEqual(data["diagnostics"][0]["code"],"E0100")
-        self.assertEqual(Path(data["diagnostics"][0]["primary_span"]["file"]).name,"data.crn")
+        self.assertEqual(Path(data["diagnostics"][0]["primary_span"]["file"]).name,"data.coval")
 
     def test_struct_interface_and_cache(self):
-        source=self.module_fixture({"main.crn":"module app; import data; fn main():i32{return data.make().value;}","data.crn":"module data; public struct Value{public value:i32; padding:u8;} public fn make():Value{return {value:42,padding:1};}"})
-        dependency=source.parent/"data.crn"
+        source=self.module_fixture({"main.coval":'module app; import data; fn main():i32{return data::make().value;}',"data.coval":"module data; pub struct Value{pub value:i32; padding:u8;} pub fn make():Value{return {value:42,padding:1};}"})
+        dependency=source.parent/"data.coval"
         executable=source.parent/("layout.exe" if os.name=="nt" else "layout")
         timing=source.parent/"timing.json"
         def build():
             result=self.invoke("build",source,"-o",executable,"--timings",timing,"--format","json")
             self.envelope(result); self.assertEqual(result.returncode,0,result.stderr)
             self.assertEqual(subprocess.run([str(executable)]).returncode,42)
-            metadata=next(json.loads(p.read_text()) for p in (WORK/".cairn/cache").glob("*/metadata.json") if json.loads(p.read_text())["output"]==str(executable))
+            metadata=next(json.loads(p.read_text()) for p in (WORK/".coval/compiler/cache").glob("*/metadata.json") if json.loads(p.read_text())["output"]==str(executable))
             interface=next(m["public_interface_fingerprint"] for m in metadata["modules"] if m["name"]=="data")
             return json.loads(timing.read_text())["cache_hit"],interface
         hit,original=build(); self.assertFalse(hit); self.assertEqual(build(),(True,original))
@@ -1014,7 +1046,7 @@ class CompilerTests(unittest.TestCase):
         self.assertEqual(build(),(False,original))
         dependency.write_text(dependency.read_text().replace("padding:u8","padding:u64"))
         hit,resized=build(); self.assertFalse(hit); self.assertNotEqual(resized,original)
-        dependency.write_text(dependency.read_text().replace("public value:i32; padding:u64;","padding:u64; public value:i32;"))
+        dependency.write_text(dependency.read_text().replace("pub value:i32; padding:u64;","padding:u64; pub value:i32;"))
         hit,reordered=build(); self.assertFalse(hit); self.assertNotEqual(reordered,resized)
 
     def test_optional_values(self):
@@ -1048,7 +1080,7 @@ class CompilerTests(unittest.TestCase):
         ]
         for body,expected in programs:
             for mode in ("debug","release"):
-                with self.subTest(body=body,mode=mode): self.native("module tests.optionals; "+body,expected,mode=mode)
+                with self.subTest(body=body,mode=mode): self.native('module tests::optionals; '+body,expected,mode=mode)
 
     def test_optional_short_circuit_and_safety(self):
         prefix="module optional_checks; fn bad(x:i32):i32{return 1/x;} fn overflow(x:u8):u8{return x+1;} "
@@ -1090,10 +1122,10 @@ class CompilerTests(unittest.TestCase):
             ("fn main(){let v:i32?=1;let n=v==v;}","E0102"),
         ]
         for body,code in cases:
-            with self.subTest(body=body): self.reject("module tests.bad_optional; "+body,code)
+            with self.subTest(body=body): self.reject('module tests::bad_optional; '+body,code)
 
     def test_optional_modules(self):
-        source=self.module_fixture({"main.crn":"module app; import data; fn main():i32{let value:data.Value?=data.make(true);if let v=value{return v.n;}return 1;}","data.crn":"module data;public struct Value{public n:i32;} public fn make(flag:bool):Value?{if(flag){return {n:42};}return null;}"})
+        source=self.module_fixture({"main.coval":'module app; import data; fn main():i32{let value:data::Value?=data::make(true);if let v=value{return v.n;}return 1;}',"data.coval":"module data;pub struct Value{pub n:i32;} pub fn make(flag:bool):Value?{if(flag){return {n:42};}return null;}"})
         for mode in ([],["--release"]):
             executable=source.parent/("optional.exe" if os.name=="nt" else "optional")
             result=self.invoke("build",source,"-o",executable,"--format","json",*mode)
@@ -1187,18 +1219,18 @@ class CompilerTests(unittest.TestCase):
             with self.subTest(body=body): self.reject("module bad_methods; "+body,code)
 
     def test_imported_methods_and_reference_privacy(self):
-        dependency="module model; public struct Counter{value:i32;}public fn Counter.create(n:i32):Counter{return {value:n};}public fn Counter.add(self:&mut Counter,n:i32){self.value+=n;}public fn Counter.get(self:&Counter):i32{return self.value;}fn Counter.hidden(self:&Counter):i32{return self.value;}"
-        source=self.module_fixture({"main.crn":"module app;import model as data;fn main():i32{var c=data.Counter.create(40);c.add(2);return c.get();}","model.crn":dependency})
+        dependency="module model; pub struct Counter{value:i32;}pub fn Counter.create(n:i32):Counter{return {value:n};}pub fn Counter.add(self:&mut Counter,n:i32){self.value+=n;}pub fn Counter.get(self:&Counter):i32{return self.value;}fn Counter.hidden(self:&Counter):i32{return self.value;}"
+        source=self.module_fixture({"main.coval":'module app;import model as data;fn main():i32{var c=data::Counter.create(40);c.add(2);return c.get();}',"model.coval":dependency})
         for mode in ([],["--release"]):
             executable=source.parent/("methods.exe" if os.name=="nt" else "methods")
             result=self.invoke("build",source,"-o",executable,"--format","json",*mode)
             self.envelope(result);self.assertEqual(result.returncode,0,result.stderr)
             self.assertEqual(subprocess.run([str(executable)]).returncode,42)
         for body,code in [
-            ("fn main(){let c=data.Counter.create(1);let x=c.hidden();}","E0111"),
-            ("fn main(){let c=data.Counter.create(1);let x=data.Counter.hidden(&c);}","E0111"),
-            ("fn main(){let c=data.Counter.create(1);let p=&c;let x=p.value;}","E0111"),
-            ("fn data.Counter.extra(){}fn main(){}","E0111"),
+            ('fn main(){let c=data::Counter.create(1);let x=c.hidden();}',"E0111"),
+            ('fn main(){let c=data::Counter.create(1);let x=data::Counter.hidden(&c);}',"E0111"),
+            ('fn main(){let c=data::Counter.create(1);let p=&c;let x=p.value;}',"E0111"),
+            ("fn data::Counter.extra(){}fn main(){}","E0003"),
         ]:
             with self.subTest(body=body):
                 source.write_text("module app;import model as data;"+body)
@@ -1225,12 +1257,12 @@ class CompilerTests(unittest.TestCase):
                                 self.assertEqual(result.returncode,0,data)
 
     def test_method_interface_metadata(self):
-        source=self.fixture("module method_metadata;public struct Value{n:i32;}public fn Value.get(self:&Value):i32{return self.n;}fn main():i32{return 42;}")
+        source=self.fixture("module method_metadata;pub struct Value{n:i32;}pub fn Value.get(self:&Value):i32{return self.n;}fn main():i32{return 42;}")
         executable=source.parent/("metadata.exe" if os.name=="nt" else "metadata")
         def fingerprint():
             result=self.invoke("build",source,"-o",executable,"--format","json")
             self.envelope(result);self.assertEqual(result.returncode,0,result.stderr)
-            return next(json.loads(path.read_text())["public_interface_fingerprint"] for path in (WORK/".cairn/cache").glob("*/metadata.json") if json.loads(path.read_text())["output"]==str(executable))
+            return next(json.loads(path.read_text())["public_interface_fingerprint"] for path in (WORK/".coval/compiler/cache").glob("*/metadata.json") if json.loads(path.read_text())["output"]==str(executable))
         receiver=fingerprint()
         source.write_text(source.read_text().replace("self:&Value","value:&Value").replace("self.n","value.n"))
         self.assertNotEqual(fingerprint(),receiver,"receiver role is part of the published method interface")
@@ -1278,7 +1310,7 @@ class CompilerTests(unittest.TestCase):
         for body, panic in bodies:
             for mode in ("debug", "release"):
                 with self.subTest(body=body, mode=mode):
-                    self.native("module tests.panic;\n" + body, panic=panic, mode=mode)
+                    self.native('module tests::panic;\n' + body, panic=panic, mode=mode)
 
     def test_negative_cases(self):
         cases = [
@@ -1310,13 +1342,13 @@ class CompilerTests(unittest.TestCase):
         ]
         for body, code in cases:
             with self.subTest(body=body):
-                self.reject("module tests.bad;\n"+body, code)
+                self.reject('module tests::bad;\n'+body, code)
 
     def test_unsupported_and_cli(self):
         for body in ["struct X:Interface{}", "fn main(){unsafe {}}", "fn main(){let x:u32[2]=[1,2];}", "async fn main(){}", "fn main(){let x=\"hello\";}"]:
-            self.reject("module tests.future;\n"+body, "E0901", "unsupported")
+            self.reject('module tests::future;\n'+body, "E0901", "unsupported")
         self.envelope(self.invoke("build", "--format", "json"))
-        self.envelope(self.invoke("check", WORK/"nonexistent.crn", "--format", "json"))
+        self.envelope(self.invoke("check", WORK/"nonexistent.coval", "--format", "json"))
         source = self.fixture("module x; fn main(){}")
         self.envelope(self.invoke("build", source, "--target", "macos-arm64", "--format", "json"))
         data=self.envelope(self.invoke("build", source, "-o", source, "--format", "json"))
@@ -1326,8 +1358,8 @@ class CompilerTests(unittest.TestCase):
         self.assertEqual(self.envelope(self.invoke("build",invalid,"--format","json"))["diagnostics"][0]["code"],"E0107")
 
     def test_utf8_spans_and_determinism(self):
-        text="module x; // ☃\nfn main(){ /* café */ @ }"
-        data=self.reject(text,"E0100")
+        text="module x; // â˜ƒ\nfn main(){ /* cafÃ© */ @ }"
+        data=self.reject(text,"E0901","unsupported")
         span=data["diagnostics"][0]["primary_span"]
         self.assertEqual(span["start_byte"],text.encode().index(b"@"))
         self.assertEqual(span["start_column"],text.splitlines()[1].index("@")+1)
@@ -1359,10 +1391,121 @@ class CompilerTests(unittest.TestCase):
             invalid=copy.deepcopy(example); mutation(invalid)
             with self.assertRaises(AssertionError): validate(invalid,SCHEMA)
 
+    def test_v16_module_and_method_linkage_boundaries(self):
+        source=self.module_fixture({
+            "main.coval":'module app; import base as a; import base::Kind as b; fn main():i32{return a::Kind.read(20)+b::read(22);}',
+            "base.coval":"module base; pub struct Kind{} pub fn Kind.read(n:i32):i32{return n;}",
+            "base/Kind.coval":'module base::Kind; pub fn read(n:i32):i32{return n;}',
+        })
+        for mode in ("debug","release"):
+            executable=source.parent/("namespace-"+mode+(".exe" if os.name=="nt" else ""))
+            result=self.invoke("build",source,"-o",executable,"--format","json",*(["--release"] if mode=="release" else []))
+            self.assertEqual(result.returncode,0,self.envelope(result))
+            self.assertEqual(subprocess.run([str(executable)]).returncode,42)
+
+    def test_pub_visibility_contract(self):
+        dependency=("module data; pub const offset:i32=2; const hidden:i32=0; "
+                    "pub struct Value{pub n:i32; secret:i32;} struct Hidden{} enum Secret{one,} "
+                    "pub fn make():Value{return {n:40,secret:0};} fn helper():i32{return 0;} "
+                    "pub fn Value.get(self:&Value):i32{return self.n+offset;} "
+                    "fn Value.hidden(self:&Value):i32{return self.secret;}")
+        source=self.module_fixture({"main.coval":'module main; import data; fn main():i32{let v=data::make();return v.get();}',"data.coval":dependency})
+        for mode in ([],["--release"]):
+            output=source.parent/("visible.exe" if os.name=="nt" else "visible")
+            self.envelope(self.invoke("build",source,"-o",output,"--format","json",*mode))
+            self.assertEqual(subprocess.run([str(output)]).returncode,42)
+        for body in ('return data::helper();','return data::hidden;',
+                     'let x:data::Hidden={}; return 0;','let x:data::Secret=.one; return 0;',
+                     'let v=data::make();return v.secret;','let v=data::make();return v.hidden();'):
+            source.write_text("module main; import data; fn main():i32{"+body+"}")
+            result=self.envelope(self.invoke("check",source,"--format","json"))
+            self.assertEqual(result["diagnostics"][0]["code"],"E0111",body)
+        for text in ("module old; public fn main(){}",
+                     "module old; pub struct Value{public n:i32;} fn main(){}"):
+            result=self.envelope(self.invoke("check",self.fixture(text),"--format","json"))
+            self.assertEqual(result["diagnostics"][0]["code"],"E0003")
+            self.assertIn("'pub'",result["diagnostics"][0]["message"])
+        self.reject("module reserved; fn main(){let pub=1;}","E0003")
+
+    def test_module_namespace_and_member_punctuation(self):
+        graphics=('module graphics; pub struct Texture{pub width:i32; handle:i32;} '
+                  'fn validate(w:i32):i32{return w;} '
+                  'pub fn Texture.create(w:i32):Texture{return {width:validate(w),handle:7};} '
+                  'pub fn Texture.resize(self:&mut Texture,w:i32){self.width=validate(w);} '
+                  'fn Texture.private_handle(self:&Texture):i32{return self.handle;} '
+                  'fn secret():i32{return 7;} struct Hidden{pub n:i32;} '
+                  'pub fn Hidden.create():Hidden{return {n:0};} pub fn hidden():Hidden{return Hidden.create();}')
+        source=self.module_fixture({
+            'main.coval':'module app::tools; import graphics; import std::numeric as n; fn main():i32{var t:graphics::Texture=graphics::Texture.create(20);t.resize(n::value()+std::numeric::value());return t.width;}',
+            'graphics.coval':graphics,
+            'std/numeric.coval':'module std::numeric; fn private_value():i32{return 21;} pub fn value():i32{return std::numeric::private_value();}'})
+        for mode in ([],['--release']):
+            output=source.parent/('namespaces.exe' if os.name=='nt' else 'namespaces')
+            self.envelope(self.invoke('build',source,'-o',output,'--format','json',*mode))
+            self.assertEqual(subprocess.run([str(output)]).returncode,42)
+        for expression in ('graphics::secret()','graphics::Texture.create(1).handle',
+                           'graphics::Texture.create(1).private_handle()',
+                           'graphics::Hidden.create().n','graphics::hidden().n'):
+            source.write_text('module graphics::consumer; import graphics; fn main():i32{return '+expression+';}')
+            result=self.envelope(self.invoke('check',source,'--format','json'))
+            self.assertEqual(result['diagnostics'][0]['code'],'E0111',expression)
+        caps=json.loads(self.invoke('capabilities','--format','json').stdout)
+        self.assertIn('module_qualification',caps['features'])
+        self.assertIn('formatter',caps['unsupported'])
+        self.assertIn('queries',caps['unsupported'])
+
+    def test_v18_module_syntax_migration_diagnostics(self):
+        for text in ('module old.path; fn main(){}',
+                     'module old; import old.path; fn main(){}',
+                     'module old; struct Texture{} fn Texture::create(){} fn main(){}',
+                     'module old; struct Texture{} fn main(){Texture::create();}',
+                     'module old; struct Value{n:i32;} fn main(){let value=Value{n:1};let n=value::n;}',
+                     'module old; import ::graphics; fn main(){}'):
+            result=self.envelope(self.invoke('check',self.fixture(text),'--format','json'))
+            self.assertEqual(result['diagnostics'][0]['code'],'E0003',text)
+        source=self.module_fixture({'main.coval':'module app; import data; fn main():i32{return data.answer();}',
+                                    'data.coval':'module data; pub fn answer():i32{return 42;}'})
+        result=self.envelope(self.invoke('check',source,'--format','json'))
+        self.assertEqual(result['diagnostics'][0]['code'],'E0003')
+        self.assertIn("'::'",result['diagnostics'][0]['message'])
+        span=result['diagnostics'][0]['primary_span']
+        self.assertIn('data.answer',source.read_bytes()[span['start_byte']:span['end_byte']].decode())
+        source.write_text('module app; fn main():i32{return undeclared::namespace::answer();}')
+        result=self.envelope(self.invoke('check',source,'--format','json'))
+        self.assertEqual(result['diagnostics'][0]['code'],'E0110')
+        source.write_text('module app; import data; fn one(){data::;} fn two(){let x=;}')
+        result=self.envelope(self.invoke('check',source,'--format','json'))
+        self.assertGreaterEqual(len(result['diagnostics']),2)
+        self.assertEqual(result['checks']['types'],'not_run')
+
+    def test_future_annotations_are_explicitly_unsupported(self):
+        source=self.fixture('module metadata; @json::object @json::member("full_name") struct Item{} fn main(){}')
+        result=self.envelope(self.invoke('check',source,'--format','json'))
+        self.assertEqual(result['status'],'unsupported')
+        self.assertEqual(result['diagnostics'][0]['code'],'E0901')
+        self.assertIn('annotations',result['diagnostics'][0]['message'])
+        self.assertEqual(result['checks']['types'],'not_run')
+        caps=json.loads(self.invoke('capabilities','--format','json').stdout)
+        self.assertIn('annotations',caps['unsupported'])
+        self.assertIn('annotation_generation',caps['unsupported'])
+
+    def test_future_function_expressions_are_explicitly_unsupported(self):
+        for expression in ('fn(value:i32):i32{return value*2;}',
+                           'fn [move resource](){}'):
+            source=self.fixture('module callbacks; struct Resource{} fn main(){let resource=new Resource{};let callback='+expression+';}')
+            result=self.envelope(self.invoke('check',source,'--format','json'))
+            self.assertEqual(result['status'],'unsupported')
+            self.assertEqual(result['diagnostics'][0]['code'],'E0901')
+            self.assertIn('closures',result['diagnostics'][0]['message'])
+            self.assertEqual(result['checks']['ownership'],'not_run')
+        caps=json.loads(self.invoke('capabilities','--format','json').stdout)
+        self.assertIn('anonymous_functions',caps['unsupported'])
+        self.assertIn('closures',caps['unsupported'])
+
     def test_package_integrity(self):
         manifest=json.loads((ROOT/"docs/design_manifest.json").read_text())
         supplement=json.loads((ROOT/"docs/design_extensions_manifest.json").read_text())
-        amendments={entry["name"]:entry for entry in supplement.get("approved_amendments",[])}
+        amendments={entry.get("original_name",entry["name"]):entry for entry in supplement.get("approved_amendments",[])}
         for entry in manifest["files"]:
             amendment=amendments.get(entry["name"])
             raw=(ROOT/"docs"/(amendment["original_path"] if amendment else entry["name"])).read_bytes()
@@ -1378,7 +1521,7 @@ class CompilerTests(unittest.TestCase):
             self.assertEqual(hashlib.sha256(raw).hexdigest(),entry["sha256"])
 
     def test_cache_invalidation(self):
-        source=self.fixture("module cache; public fn f():i32{return 1;} fn main():i32{return f();}","cache with spaces & characters")
+        source=self.fixture("module cache; pub fn f():i32{return 1;} fn main():i32{return f();}","cache with spaces & characters")
         output=source.parent/"program with spaces.exe"
         timing=source.parent/"timings.json"
         def build():
@@ -1394,9 +1537,9 @@ class CompilerTests(unittest.TestCase):
         self.assertEqual(subprocess.run([str(output)]).returncode,2)
         self.assertTrue(build()["cache_hit"])
         # check performs no build and does not execute project code.
-        before={p:p.stat().st_mtime_ns for p in (WORK/".cairn").rglob("*") if p.is_file()}
+        before={p:p.stat().st_mtime_ns for p in (WORK/".coval").rglob("*") if p.is_file()}
         self.envelope(self.invoke("check",source,"--format","json"))
-        after={p:p.stat().st_mtime_ns for p in (WORK/".cairn").rglob("*") if p.is_file()}
+        after={p:p.stat().st_mtime_ns for p in (WORK/".coval").rglob("*") if p.is_file()}
         self.assertEqual(before,after)
 
     def test_runtime_object_cache(self):
@@ -1413,7 +1556,7 @@ class CompilerTests(unittest.TestCase):
         edited=build();self.assertFalse(edited["cache_hit"]);self.assertTrue(edited["runtime_cache_hit"])
         self.assertNotIn("runtime_compilation",edited["milliseconds"])
         self.assertTrue(build()["cache_hit"])
-        metadata=next(path for path in (WORK/".cairn/cache").glob("*/metadata.json") if json.loads(path.read_text())["output"]==str(output))
+        metadata=next(path for path in (WORK/".coval/compiler/cache").glob("*/metadata.json") if json.loads(path.read_text())["output"]==str(output))
         cache=metadata.parent
         (cache/"panic.o").write_bytes(b"damaged runtime")
         damaged=build();self.assertFalse(damaged["cache_hit"]);self.assertFalse(damaged["runtime_cache_hit"])
@@ -1427,11 +1570,11 @@ class CompilerTests(unittest.TestCase):
         self.assertTrue(build()["runtime_cache_hit"])
 
     def test_public_interface_metadata(self):
-        source=self.fixture("module api; public const answer:i32=1+1; fn hidden():i32{return 0;} fn main():i32{return answer;}")
+        source=self.fixture("module api; pub const answer:i32=1+1; fn hidden():i32{return 0;} fn main():i32{return answer;}")
         output=source.parent/"metadata.exe"
         def interface():
             self.envelope(self.invoke("build",source,"-o",output,"--format","json"))
-            matches=[json.loads(p.read_text()) for p in (WORK/".cairn/cache").glob("*/metadata.json")]
+            matches=[json.loads(p.read_text()) for p in (WORK/".coval/compiler/cache").glob("*/metadata.json")]
             return next(m["public_interface_fingerprint"] for m in matches if m["output"]==str(output))
         original=interface()
         source.write_text(source.read_text().replace("return 0;","return 1;"))
@@ -1461,11 +1604,11 @@ class CompilerTests(unittest.TestCase):
         self.assertEqual(subprocess.run([str(executable)]).returncode,9)
 
     def test_interface_metadata(self):
-        source=self.fixture("module metadata; public const answer:i32=1+1; fn hidden():i32{return 0;} fn main():i32{return answer;}")
+        source=self.fixture("module metadata; pub const answer:i32=1+1; fn hidden():i32{return 0;} fn main():i32{return answer;}")
         output=source.parent/"metadata.exe"
         def build():
             self.envelope(self.invoke("build",source,"-o",output,"--format","json"))
-            for path in (WORK/".cairn/cache").glob("*/metadata.json"):
+            for path in (WORK/".coval/compiler/cache").glob("*/metadata.json"):
                 data=json.loads(path.read_text())
                 if data["output"]==str(output): return data
             self.fail("missing build metadata")
@@ -1479,7 +1622,7 @@ class CompilerTests(unittest.TestCase):
         self.assertNotEqual(private["public_interface_fingerprint"],public["public_interface_fingerprint"])
 
     def module_fixture(self, files):
-        source=self.fixture(files["main.crn"])
+        source=self.fixture(files["main.coval"])
         for name,text in files.items():
             path=source.parent/name
             path.parent.mkdir(parents=True,exist_ok=True)
@@ -1488,10 +1631,10 @@ class CompilerTests(unittest.TestCase):
 
     def test_local_module_execution(self):
         source=self.module_fixture({
-            "main.crn":"module app; import game.math; import game.other as more; fn main():i32{return math.twice(more.value)+math.bias;}",
-            "game/math.crn":"module game.math; import game.shared as common; public const bias:i32=common.bias; fn helper(x:i32):i32{return x*2;} public fn twice(x:i32):i32{return helper(x);}",
-            "game/other.crn":"module game.other; import game.shared; public const value:i32=shared.bias+17; fn helper():i32{return 99;}",
-            "game/shared.crn":"module game.shared; public const bias:i32=2;",
+            "main.coval":'module app; import game::math; import game::other as more; fn main():i32{return math::twice(more::value)+math::bias;}',
+            "game/math.coval":'module game::math; import game::shared as common; pub const bias:i32=common::bias; fn helper(x:i32):i32{return x*2;} pub fn twice(x:i32):i32{return helper(x);}',
+            "game/other.coval":'module game::other; import game::shared; pub const value:i32=shared::bias+17; fn helper():i32{return 99;}',
+            "game/shared.coval":'module game::shared; pub const bias:i32=2;',
         })
         for release in (False,True):
             executable=source.parent/("module.exe" if os.name=="nt" else "module")
@@ -1499,23 +1642,23 @@ class CompilerTests(unittest.TestCase):
             result=self.invoke(*args); self.envelope(result); self.assertEqual(result.returncode,0,result.stderr)
             self.assertEqual(subprocess.run([str(executable)]).returncode,40)
         # An explicit module root can differ from the entry source directory.
-        nested=source.parent/"entry/main.crn"; nested.parent.mkdir(); nested.write_text(source.read_text())
+        nested=source.parent/"entry/main.coval"; nested.parent.mkdir(); nested.write_text(source.read_text())
         result=self.invoke("check",nested,"--module-root",source.parent,"--format","json")
         self.envelope(result); self.assertEqual(result.returncode,0)
 
     def test_module_diagnostics(self):
         cases=[
-            ({"main.crn":"module app; import dep as main; fn main(){}","dep.crn":"module dep;"},"E0101","main.crn"),
-            ({"main.crn":"module app; import dep; fn main(){let x=dep.hidden;}","dep.crn":"module dep; const hidden:i32=1;"},"E0111","main.crn"),
-            ({"main.crn":"module app; import missing; fn main(){}"},"E0110","main.crn"),
-            ({"main.crn":"module app; import dep; fn main(){dep.hidden();}","dep.crn":"module dep; fn hidden(){}"},"E0111","main.crn"),
-            ({"main.crn":"module app; import dep; fn main(){}","dep.crn":"module wrong;"},"E0112","main.crn"),
-            ({"main.crn":"module app; import dep; fn main(){}","dep.crn":"module dep; fn broken(){let x:bool=3;}"},"E0102","dep.crn"),
-            ({"main.crn":"module app; import dep; fn main(){}","dep.crn":"module dep; fn broken(}"},"E0003","dep.crn"),
-            ({"main.crn":"module app; import dep; import dep; fn main(){}","dep.crn":"module dep;"},"E0101","main.crn"),
-            ({"main.crn":"module app; import dep; fn dep(){}","dep.crn":"module dep;"},"E0101","main.crn"),
-            ({"main.crn":"module app; import dep; fn main(){let dep=1; dep.f();}","dep.crn":"module dep; public fn f(){}"},"E0102","main.crn"),
-            ({"main.crn":"module app; import dep; fn main(){let x=unknown.f();}","dep.crn":"module dep;"},"E0110","main.crn"),
+            ({"main.coval":"module app; import dep as main; fn main(){}","dep.coval":"module dep;"},"E0101","main.coval"),
+            ({"main.coval":'module app; import dep; fn main(){let x=dep::hidden;}',"dep.coval":"module dep; const hidden:i32=1;"},"E0111","main.coval"),
+            ({"main.coval":"module app; import missing; fn main(){}"},"E0110","main.coval"),
+            ({"main.coval":'module app; import dep; fn main(){dep::hidden();}',"dep.coval":"module dep; fn hidden(){}"},"E0111","main.coval"),
+            ({"main.coval":"module app; import dep; fn main(){}","dep.coval":"module wrong;"},"E0112","main.coval"),
+            ({"main.coval":"module app; import dep; fn main(){}","dep.coval":"module dep; fn broken(){let x:bool=3;}"},"E0102","dep.coval"),
+            ({"main.coval":"module app; import dep; fn main(){}","dep.coval":"module dep; fn broken(}"},"E0003","dep.coval"),
+            ({"main.coval":"module app; import dep; import dep; fn main(){}","dep.coval":"module dep;"},"E0101","main.coval"),
+            ({"main.coval":"module app; import dep; fn dep(){}","dep.coval":"module dep;"},"E0101","main.coval"),
+            ({"main.coval":"module app; import dep; fn main(){let dep=1; dep.f();}","dep.coval":"module dep; pub fn f(){}"},"E0102","main.coval"),
+            ({"main.coval":"module app; import dep; fn main(){let x=unknown.f();}","dep.coval":"module dep;"},"E0110","main.coval"),
         ]
         for files,code,file in cases:
             with self.subTest(code=code,files=files):
@@ -1524,28 +1667,28 @@ class CompilerTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode,0)
                 d=data["diagnostics"][0]; self.assertEqual(d["code"],code,data)
                 self.assertEqual(Path(d["primary_span"]["file"]).name,file)
-                if code=="E0102" and file=="dep.crn":
+                if code=="E0102" and file=="dep.coval":
                     text=files[file]; span=d["primary_span"]
                     self.assertEqual(text.encode()[span["start_byte"]:span["end_byte"]],b"3")
                     human=self.invoke("check",source)
-                    self.assertIn(str(source.parent/"dep.crn"),human.stderr)
-        source=self.module_fixture({"main.crn":"module app; import dep; fn main(){}","dep.crn":"module dep; import app;"})
+                    self.assertIn(str(source.parent/"dep.coval"),human.stderr)
+        source=self.module_fixture({"main.coval":"module app; import dep; fn main(){}","dep.coval":"module dep; import app;"})
         data=self.envelope(self.invoke("check",source,"--format","json"))
         self.assertEqual(data["status"],"unsupported")
         self.assertEqual(data["diagnostics"][0]["code"],"E0901")
 
     def test_imported_panic_location(self):
-        source=self.module_fixture({"main.crn":"module app; import dep; fn main(){let x=dep.inc(255);}","dep.crn":"module dep;\npublic fn inc(x:u8):u8 {return x+1;}"})
+        source=self.module_fixture({"main.coval":'module app; import dep; fn main(){let x=dep::inc(255);}',"dep.coval":"module dep;\npub fn inc(x:u8):u8 {return x+1;}"})
         for mode in ([],["--release"]):
             executable=source.parent/("panic.exe" if os.name=="nt" else "panic")
             result=self.invoke("build",source,"-o",executable,"--format","json",*mode)
             self.envelope(result); self.assertEqual(result.returncode,0,result.stderr)
             run=subprocess.run([str(executable)],capture_output=True,text=True)
-            self.assertNotEqual(run.returncode,0); self.assertIn("dep.crn:2:",run.stderr); self.assertIn("P0001",run.stderr)
+            self.assertNotEqual(run.returncode,0); self.assertIn("dep.coval:2:",run.stderr); self.assertIn("P0001",run.stderr)
 
     def test_module_cache_and_output_protection(self):
-        source=self.module_fixture({"main.crn":"module app; import dep; fn main():i32{return dep.value();}","dep.crn":"module dep; public fn value():i32{return hidden();} fn hidden():i32{return 1;}"})
-        dep=source.parent/"dep.crn"; executable=source.parent/"cache.exe"; timing=source.parent/"timing.json"
+        source=self.module_fixture({"main.coval":'module app; import dep; fn main():i32{return dep::value();}',"dep.coval":"module dep; pub fn value():i32{return hidden();} fn hidden():i32{return 1;}"})
+        dep=source.parent/"dep.coval"; executable=source.parent/"cache.exe"; timing=source.parent/"timing.json"
         def build():
             result=self.invoke("build",source,"-o",executable,"--timings",timing,"--format","json")
             self.envelope(result); self.assertEqual(result.returncode,0,result.stderr)
@@ -1652,19 +1795,23 @@ class CompilerTests(unittest.TestCase):
             with self.subTest(case=case["id"]):
                 folder=self.fixture("module probe; fn main(){}").parent
                 for name,content in case["files"].items():
-                    path=folder/name; path.parent.mkdir(parents=True,exist_ok=True); path.write_text(content,encoding="utf-8")
+                    path=folder/name; path.parent.mkdir(parents=True,exist_ok=True)
+                    path.write_text(adapt_legacy_source(content) if name.endswith((".crn",".coval")) else content,encoding="utf-8")
                 if case["kind"]=="header_binding":
                     result=self.invoke("bind-c","--header",folder/case["binding_request"]["header"],"--module",case["binding_request"]["module"],"--format","json")
                     data=self.envelope(result)
                     self.assertEqual(data["status"],"unsupported"); self.assertEqual(data["diagnostics"][0]["code"],"E0901")
                 else:
+                    checked=0
                     for name in case["files"]:
-                        if name.endswith(".crn"):
+                        if name.endswith((".crn",".coval")):
+                            checked+=1
                             data=self.envelope(self.invoke("check",folder/name,"--format","json"))
                             self.assertEqual(data["status"],"unsupported"); self.assertEqual(data["diagnostics"][0]["code"],"E0901")
+                    self.assertGreater(checked,0,"every C source case must actually be checked")
                 results.append({"id":case["id"],"minimum_checkpoint":case["minimum_checkpoint"],"status":"unsupported","reason":"entire C extension absent; intended ABI/importer assertions not executed"})
         (REPORT_WORK/"c-interop-seed-results.json").write_text(json.dumps({"schema_version":"0.1","cases":results},indent=2))
-        missing=self.envelope(self.invoke("check",WORK/"missing-again.crn","--format","json"))
+        missing=self.envelope(self.invoke("check",WORK/"missing-again.coval","--format","json"))
         self.assertEqual(missing["diagnostics"][0]["code"],"E9000")
 
     def test_parser_recovery_never_generates_code(self):
@@ -1683,10 +1830,10 @@ class CompilerTests(unittest.TestCase):
         data=self.envelope(self.invoke("check",limited,"--format","json"))
         self.assertEqual(data["diagnostics"][-1]["code"],"E0002")
         self.assertLessEqual(len(data["diagnostics"]),33)
-        imported=self.module_fixture({"main.crn":"module app; import dep; fn main(){}","dep.crn":"module dep; fn f(){let x=; let y=;}"})
+        imported=self.module_fixture({"main.coval":"module app; import dep; fn main(){}","dep.coval":"module dep; fn f(){let x=; let y=;}"})
         data=self.envelope(self.invoke("check",imported,"--format","json"))
         self.assertEqual(len(data["diagnostics"]),2)
-        self.assertTrue(all(Path(d["primary_span"]["file"]).name=="dep.crn" for d in data["diagnostics"]))
+        self.assertTrue(all(Path(d["primary_span"]["file"]).name=="dep.coval" for d in data["diagnostics"]))
 
     def test_syntax_addendum_seeds(self):
         capabilities=json.loads(self.invoke("capabilities","--format","json").stdout)
@@ -1694,7 +1841,7 @@ class CompilerTests(unittest.TestCase):
         supported=set(capabilities["supported_syntax_seed_cases"])
         results=[]
         for case in SYNTAX["cases"]:
-            text=case["files"]["main.crn"]
+            text=adapt_legacy_source(case["files"]["main.crn"])
             with self.subTest(case=case["id"]):
                 if case["id"] not in supported:
                     self.reject(text,"E0901","unsupported")

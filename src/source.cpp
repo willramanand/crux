@@ -1,5 +1,5 @@
-#include "cairn.hpp"
 #include "config.hpp"
+#include "coval.hpp"
 
 #include <bit>
 #include <cmath>
@@ -13,7 +13,7 @@
 #include <unistd.h>
 #endif
 
-namespace cairn {
+namespace coval {
 [[noreturn]] void Source::fail(std::string code, std::string message, Span span) {
     diagnostics.push_back({std::move(code), std::move(message), span, locate(span)});
     throw Stop{};
@@ -112,8 +112,8 @@ void Source::report(bool json, const std::map<std::string, std::string>& checks,
     bool unsupported = std::any_of(diagnostics.begin(), diagnostics.end(), [](const auto& d) {
         return d.code == "E0901" || d.code == "E0902";
     });
-    std::cout << "{\"schema_version\":\"1.0\",\"language_version\":\"" CAIRN_LANGUAGE_VERSION
-                 "\",\"compiler_version\":\"" CAIRN_COMPILER_VERSION "\",\"command\":"
+    std::cout << "{\"schema_version\":\"1.0\",\"language_version\":\"" COVAL_LANGUAGE_VERSION
+                 "\",\"compiler_version\":\"" COVAL_COMPILER_VERSION "\",\"command\":"
               << json_string(command) << ",\"status\":"
               << json_string(diagnostics.empty() ? "success"
                              : unsupported       ? "unsupported"
@@ -145,6 +145,14 @@ std::string read_file(const std::filesystem::path& path) {
         throw std::runtime_error("cannot read " + path.string());
     }
     return {std::istreambuf_iterator<char>(in), {}};
+}
+bool same_path(const std::filesystem::path& a, const std::filesystem::path& b) {
+    std::error_code error;
+    if (std::filesystem::exists(a) && std::filesystem::exists(b) &&
+        std::filesystem::equivalent(a, b, error) && !error) {
+        return true;
+    }
+    return std::filesystem::weakly_canonical(a) == std::filesystem::weakly_canonical(b);
 }
 void write_file(const std::filesystem::path& path, const std::string& text) {
     if (!path.parent_path().empty()) {
@@ -324,4 +332,4 @@ std::string floating_bits(double value) {
         << std::bit_cast<uint64_t>(value);
     return out.str();
 }
-} // namespace cairn
+} // namespace coval

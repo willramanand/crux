@@ -1,4 +1,4 @@
-module examples.optionals;
+module examples::optionals;
 
 struct Score {
     points: i32;

@@ -1,4 +1,4 @@
-module demo.cleanup;
+module demo::cleanup;
 
 struct Counter {
     value: i32;

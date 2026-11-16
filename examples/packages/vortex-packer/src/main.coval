@@ -1,0 +1,9 @@
+module main;
+import vortex_common;
+
+fn main(): i32 {
+    if (vortex_common::value() == 42) {
+        return 0;
+    }
+    return 1;
+}

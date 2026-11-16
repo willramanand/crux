@@ -1,0 +1,88 @@
+# Coval toolchain contracts
+
+The two native C++20 executables build and install together. `coval_frontend` shares the existing parser, semantic checks, ownership analysis, module loading and backend. `covalc` supplies the standalone compiler CLI; `coval` handles TOML declarations, graph/lock validation and serial orchestration. The project driver invokes the adjacent compiler through argument vectors and an explicit versioned input file.
+
+Module declaration/import paths and module qualification use `::`; fields, instance methods and associated factories retain `.`. Fully qualified module paths require declared imports and preserve privacy. Migration converts recognized module paths while preserving literals, file paths and member dots; ambiguous shadowed names require an explicit edit.
+
+## Actual command inventory
+
+| Tool | Implemented commands | Behavior |
+| --- | --- | --- |
+| covalc | check, build, run, capabilities, --version | explicit source inputs; build emits/links; run explicitly executes |
+| coval | new, add --path, fetch | writes project declarations/resolution; fetch never compiles or executes |
+| coval | check, plan, capabilities, --version | reads prepared local metadata; no fetching or project execution |
+| coval | build, run, test | reuses a compatible lock or resolves changed local declarations; run/test execute explicitly requested programs |
+| coval | migrate [DIRECTORY] | preflights and explicitly migrates legacy formats |
+
+Compiler options retain the actual subcommand spelling: `covalc check FILE`, `covalc build FILE -o OUTPUT`, `--release`, `--format human|json`, `--timings FILE`, `--module-root DIRECTORY`, `--trace-resources`, `--source-plan FILE`, `--cache-root DIRECTORY`. Illustrative `--check`/emit flags in the design are not extra implemented options. Source-plan and module-root modes are mutually exclusive. The compiler does not read manifests, resolve/fetch packages or execute native recipes.
+
+Project commands accept `--manifest-path PATH` (an existing manifest or directory), `--locked`, `--offline`, and `--format human|json` as applicable. `build`/`run` accept `-o`; `build`/`run`/`test` accept `--release`. Tests are sorted standalone root-package `tests/*.coval` programs compiled separately against the same dependencies. Zero exit means success; compilation/nonzero execution stops with failure. An empty set reports an empty list. Attribute-based language test discovery is future work.
+
+Git/registry sources, download/prebuilt caches, native recipes/adapters/system providers, binding generation, C ABI execution, source formatting, API/ABI/symbol queries, standalone library artifacts, publishing and cross compilation are explicitly unsupported. Reserved routes never silently dispatch to another provider.
+
+## Manifest and lock
+
+~~~toml
+[package]
+name = "vortex-packer"
+version = "0.1.0"
+entry = "src/main.coval"
+
+[dependencies]
+vortex_common = { path = "../vortex-common", version = "0.1.0" }
+~~~
+
+Defaults are `source_root="src"` and an existing `src/main.coval` or `src/lib.coval` entry. Versions currently mean optional exact local-package versions. Dependency keys are explicit source identifiers; package hyphens are not converted. Paths canonicalize for containment and deduplication. Cycles, conflicting aliases, missing sources, version mismatches, duplicate/colliding identities and unsupported provider/source fields fail explicitly. Limits: 128 packages, depth 64, 1 MiB per manifest/lock.
+
+Lock TOML format version 1 records root identity and each package's id/name/version, local source path, declaration fingerprint and dependency edges. Paths are relative to the project root where possible. Declaration fingerprints cover source mappings and dependency requirements; bodies remain editable. Local fingerprints are cache identities, not cryptographic supply-chain verification. Remote integrity/provenance is future work.
+
+A compatible lock is validated and reused without fresh selection or rewriting. `--locked` rejects missing/stale selections. `--offline` requires available local inputs; implemented sources use no network. `check`/`plan` reject absent/stale preparation with a `coval fetch` remedy. Body edits remain valid with `--offline --locked`.
+
+## Explicit compiler input protocol
+
+Source-plan TOML schema version 1 is separate from manifests and locks:
+
+~~~toml
+schema_version = 1
+entry_package = "p_application"
+[[packages]]
+id = "p_application"
+root = "/absolute/local/project"
+source_root = "src"
+entry = "src/main.coval"
+[packages.dependencies]
+numbers = "p_numbers"
+[[packages]]
+id = "p_numbers"
+root = "/absolute/local/numbers"
+source_root = "src"
+entry = "src/lib.coval"
+~~~
+
+Ids are valid source identifiers; roots must exist. Relative entry/source-root paths must remain inside canonical package roots. Unknown fields/types, duplicate ids, undefined dependencies and unsupported versions report compiler E0005. The CLI entry must match its selected package entry. Empty entries reserve explicit non-Coval inputs; importing one reports unsupported bindings. Limits: 128 packages, 1 MiB.
+
+Packages have distinct semantic namespaces. Multiple aliases and entry-submodule imports share an entry's nominal types regardless of import order. Generated private symbols separate module/function boundaries with a character unavailable in source identifiers. Migration never rewrites public C symbols.
+
+Visibility uses `pub` exclusively. Functions, methods, constants, types and fields remain module-private without it; exposing a type does not expose all members. Legacy `public` declarations receive a migration hint. This user amendment supersedes the spelling in preserved original documents.
+
+## Reports, caches and execution
+
+Compiler diagnostics retain schema 1.0; compiler capabilities retain schema 0.1 with additive features. Project JSON has its own schema 1.0 with `component:"coval"`: command/status/exit_code, offline/locked, packages, diagnostics, phase timings and optional compiler/program output. `compiler_report_json` contains the exact compiler JSON string; no human prose is parsed. `tests` lists paths, exit codes, compiler JSON and program output. Capture is bounded; compiler truncation is reported.
+
+Graph validation reports actual lock reuse. Compiler/execution phase `cache_hit:null` means unmeasured. Compiler `--timings` provides its finer stages and cache decisions. A cache directory alone is not evidence of a hit.
+
+Compiler caches default to `.coval/compiler/cache`. The project driver explicitly roots these in the project, independently of invocation directory. Source-plan identity, loaded sources, interfaces, compiler/toolchain, options, target, runtime and relevant environment affect reuse. Fixed runtime objects validate transitive header/object content independently. Whole-graph object emission remains; selective module emission and native/binding/download caches are future work.
+
+Orchestration/capture is serial and uses structured argv, including paths with spaces/shell metacharacters. Parallel scheduling requires child-specific redirection. Execution is not sandboxed or hermetic. The configured native Clang/host SDK is the current selected provider; missing compiler/unsupported targets fail explicitly.
+
+## Migration and compatibility
+
+Compiler compatibility is limited to accepting `.crn` filenames. Both extensions require canonical `pub`/`::` syntax; the compiler does not silently accept the old visibility or module spellings. Use explicit migration for those edits.
+
+`coval migrate DIRECTORY` accepts `cairn.toml`, `cairn.lock` and `.crn` sources. It preserves parsed TOML settings, updating entry suffixes and necessary lock declaration fingerprints. Recognized draft local-path lock format 1 must validate every identity/edge/root. Unknown/stale locks fail instead of re-resolving selections. Packages migrate individually; a root migration does not rewrite other packages. Migration also converts legacy visibility tokens from public to pub, preserving comments, literals and C symbol names.
+
+Preflight diagnoses old/new metadata conflicts, duplicate source destinations and linked metadata. Source-root, tests and examples are migrated; nested packages, vendor/third-party data, attachments, caches and build trees are excluded. Source-only directories are supported. Ordinary I/O failures reverse completed per-file renames; this is not a crash-atomic transaction. Existing `.gitignore` settings remain; add `/.coval/` when migrating a project lacking that entry. Old caches are retained without reuse under the new context.
+
+Current CMake names: `COVAL_CLANG`, `COVAL_LLVM_VERSION`, `COVAL_HOST_INCLUDE`, `COVAL_HOST_LIB`, `COVAL_LLD`. Corresponding legacy `CAIRN_*` cache settings migrate only when a new value is absent. Linux scripts also accept legacy CXX/BUILD_JOBS environment names as fallback. New names win. LLVM installation names, checkout paths, the private remote, supplied artifacts, historical measurements and third-party identities are preserved.
+
+toml++ 3.4.0 is vendored with license/provenance under `third_party/tomlplusplus`. Builds need no network/bootstrap package manager. Python 3.11+ is required by verification only; both installed tools run without Python.

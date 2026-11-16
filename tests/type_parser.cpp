@@ -1,13 +1,13 @@
-#include "cairn.hpp"
+#include "coval.hpp"
 
 #include <cstddef>
 #include <cstdio>
 
-static_assert(alignof(decltype(cairn::Expr::constant)) >= 16,
+static_assert(alignof(decltype(coval::Expr::constant)) >= 16,
               "compiler constant storage must retain the alignment of its 128-bit value");
 
 namespace {
-using cairn::Type;
+using coval::Type;
 
 void require(bool value, const char* message) {
     if (!value) {
@@ -16,8 +16,8 @@ void require(bool value, const char* message) {
 }
 
 Type parameter(const std::string& spelling) {
-    cairn::Source source{"type-test.crn", "module types; fn f(value:" + spelling + "){}", {}};
-    auto module = cairn::parse(source, cairn::lex(source));
+    coval::Source source{"type-test.coval", "module types; fn f(value:" + spelling + "){}", {}};
+    auto module = coval::parse(source, coval::lex(source));
     require(source.diagnostics.empty(), "unexpected type parse error");
     return module.functions.at(0).parameters.at(0).type;
 }
@@ -25,12 +25,12 @@ Type parameter(const std::string& spelling) {
 void run() {
     struct PaddedConstant {
         char prefix = 0;
-        cairn::WideConstant constant;
+        coval::WideConstant constant;
     };
     static_assert(offsetof(PaddedConstant, constant) % 16 == 0);
     static_assert(sizeof(PaddedConstant) % 16 == 0);
     std::vector<PaddedConstant> constants(32);
-    const auto large = cairn::Wide{1} << 100;
+    const auto large = coval::Wide{1} << 100;
     for (size_t i = 0; i < constants.size(); ++i) {
         constants[i].constant = i % 2 ? large : -large;
     }
@@ -42,7 +42,7 @@ void run() {
         require(!constants[i].constant, "wide constant reset must clear presence");
     }
     auto resource = Type{"Resource"};
-    resource.traits = std::make_shared<cairn::TypeTraits>();
+    resource.traits = std::make_shared<coval::TypeTraits>();
     resource.traits->copyable = false;
     resource.traits->cleanup = true;
     auto unwrapped = Type::compose(Type::Owner, resource);
@@ -79,7 +79,8 @@ void run() {
             "own (T?) must own optional storage");
     require(owner_of_optional != optional_owner, "owner/optional grouping differs");
     require(parameter("(((i32)))") == Type{"i32"}, "grouping must preserve scalar identity");
-    require(parameter("(game.Value)?") == parameter("game.Value?"), "qualified optional identity");
+    require(parameter("(game::Value)?") == parameter("game::Value?"),
+            "qualified optional identity");
     auto nested = parameter("(i32?)?");
     require(nested.form == Type::Optional && nested.element->form == Type::Optional,
             "explicit grouping preserves nested optional layers");
@@ -102,7 +103,7 @@ void run() {
     require(Type::compose(Type::Optional, nested_result).contains_result(),
             "optional result storage retains handling obligations");
     auto container = Type{"Container"};
-    container.traits = std::make_shared<cairn::TypeTraits>();
+    container.traits = std::make_shared<coval::TypeTraits>();
     auto reference = Type::compose(Type::SharedReference, container);
     auto owner = Type::compose(Type::Owner, container);
     container.traits->results = true;
@@ -116,9 +117,9 @@ void run() {
                 .contains_borrow(),
             "Result exposes borrowed payload storage to escape checking");
     for (const auto& spelling : {"i32??", "i32? ?", "(i32?)??"}) {
-        cairn::Source source{
-            "type-test.crn", "module types; fn f(value:" + std::string(spelling) + "){}", {}};
-        auto module = cairn::parse(source, cairn::lex(source));
+        coval::Source source{
+            "type-test.coval", "module types; fn f(value:" + std::string(spelling) + "){}", {}};
+        auto module = coval::parse(source, coval::lex(source));
         require(!source.diagnostics.empty() && source.diagnostics[0].code == "E0003",
                 "repeated optional suffixes must be diagnosed");
     }

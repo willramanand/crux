@@ -1,4 +1,4 @@
-module demo.ownership;
+module demo::ownership;
 
 struct Counter {
     value: i32;

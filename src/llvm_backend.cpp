@@ -1,10 +1,10 @@
-#include "cairn.hpp"
+#include "coval.hpp"
 
 #include <cmath>
 #include <iomanip>
 #include <limits>
 
-namespace cairn {
+namespace coval {
 namespace {
 std::string number(Wide n) {
     if (n == 0) {
@@ -43,7 +43,7 @@ std::string ty(const Type& t) {
            : t.name == "f32" ? "float"
            : t.name == "f64" ? "double"
            : t.bits()        ? "i" + std::to_string(t.bits())
-                             : "%crn_" + t.name;
+                             : "%coval_user_" + t.name;
 }
 std::string slot(int id) {
     return "%s" + std::to_string(id);
@@ -118,7 +118,7 @@ class Backend {
         if (found != drop_names.end()) {
             return found->second;
         }
-        auto name = "crn_drop_" + std::to_string(drop_types.size());
+        auto name = "coval_user_drop_" + std::to_string(drop_types.size());
         drop_names[type.name] = name;
         drop_types.push_back(type);
         return name;
@@ -262,7 +262,7 @@ class Backend {
                 << " x i8] c\"" << llvm_bytes(message) << "\"\n";
         line("br i1 " + failure + ", label %" + fail + ", label %" + ok);
         begin(fail);
-        line("call void @cairn_panic(ptr " + name + ", ptr " + source_global + ", i32 " +
+        line("call void @coval_panic(ptr " + name + ", ptr " + source_global + ", i32 " +
              std::to_string(ln) + ", i32 " + std::to_string(col) + ")");
         line("unreachable");
         begin(ok);
@@ -477,7 +477,7 @@ class Backend {
             auto [ln, col] = source->position(e.span.start);
             auto size =
                 "ptrtoint (ptr getelementptr (" + ty(payload) + ", ptr null, i32 1) to i64)";
-            auto pointer = instruction("call ptr @cairn_allocate(i64 " + size + ", ptr " +
+            auto pointer = instruction("call ptr @coval_allocate(i64 " + size + ", ptr " +
                                        type_label(payload) + ", ptr " + source_global + ", i32 " +
                                        std::to_string(ln) + ", i32 " + std::to_string(col) + ")");
             line("store " + ty(payload) + " " + value + ", ptr " + pointer);
@@ -1117,7 +1117,7 @@ class Backend {
             if (type.form == Type::Owner) {
                 auto payload = instruction("load ptr, ptr %object");
                 drop_at(*type.element, payload);
-                line("call void @cairn_deallocate(ptr " + payload + ", ptr " +
+                line("call void @coval_deallocate(ptr " + payload + ", ptr " +
                      type_label(*type.element) + ")");
             } else if (type.form == Type::Optional) {
                 auto tag = instruction("getelementptr " + ty(type) + ", ptr %object, i32 0, i32 0");
@@ -1138,7 +1138,7 @@ class Backend {
                 begin(end);
             } else if (type.traits && type.traits->enumeration) {
                 if (trace_resources && type.form != Type::Result) {
-                    line("call void @cairn_note_drop(ptr " + type_label(type) + ")");
+                    line("call void @coval_note_drop(ptr " + type_label(type) + ")");
                 }
                 const auto& enumeration = *program.enumerations->at(type.name);
                 auto tag_pointer =
@@ -1175,7 +1175,7 @@ class Backend {
                 begin(end);
             } else {
                 if (trace_resources) {
-                    line("call void @cairn_note_drop(ptr " + type_label(type) + ")");
+                    line("call void @coval_note_drop(ptr " + type_label(type) + ")");
                 }
                 const auto& structure = *program.structures->at(type.name);
                 if (structure.destructor) {
@@ -1194,11 +1194,11 @@ class Backend {
             line("ret void");
             code << "}\n\n";
         }
-        return "; Cairn typed value lowering; runtime checks precede optimization\n" +
-               globals.str() + "\ndeclare void @cairn_panic(ptr, ptr, i32, i32) noreturn\n" +
-               "declare ptr @cairn_allocate(i64, ptr, ptr, i32, i32)\n"
-               "declare void @cairn_deallocate(ptr, ptr)\n"
-               "declare void @cairn_note_drop(ptr)\n" +
+        return "; Coval typed value lowering; runtime checks precede optimization\n" +
+               globals.str() + "\ndeclare void @coval_panic(ptr, ptr, i32, i32) noreturn\n" +
+               "declare ptr @coval_allocate(i64, ptr, ptr, i32, i32)\n"
+               "declare void @coval_deallocate(ptr, ptr)\n"
+               "declare void @coval_note_drop(ptr)\n" +
                declarations.str() + "\n" + code.str();
     }
 };
@@ -1206,4 +1206,4 @@ class Backend {
 std::string llvm_ir(const Program& program, bool trace_resources) {
     return Backend(program, trace_resources).run();
 }
-} // namespace cairn
+} // namespace coval

@@ -5,3 +5,4 @@
 *.o
 *.exe
 __pycache__/
+/.coval/

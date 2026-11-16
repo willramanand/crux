@@ -1,6 +1,6 @@
-#include "cairn.hpp"
+#include "coval.hpp"
 
-namespace cairn {
+namespace coval {
 namespace {
 using Live = std::set<int>;
 
@@ -1448,4 +1448,4 @@ void check_borrows(Program& program) {
         }
     }
 }
-} // namespace cairn
+} // namespace coval

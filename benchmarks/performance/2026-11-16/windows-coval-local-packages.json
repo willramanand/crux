@@ -1,0 +1,313 @@
+{
+  "schema_version": "0.1",
+  "date": "2026-11-16",
+  "checkpoint": "coval-toolchain-local-packages",
+  "host": "Windows-11-10.0.26300-SP0",
+  "processor": "Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",
+  "tool_version": "0.3.0-prototype",
+  "compiler_build": "Debug",
+  "language_optimization": "-O0",
+  "llvm_version": "23.1.1",
+  "project_tool_sha256": "a3e1fd0da57ed8daffcae756f76ecc94a92d1fd6f671ca623bd04f7cbaba0376",
+  "compiler_sha256": "e047bc4b778985df31143d238e410ab973827a4eb5b3752ad774834e15612cc7",
+  "workload": "two local numeric packages through installed coval build --offline --locked",
+  "samples": [
+    {
+      "sample": 0,
+      "case": "cold_artifact_cache",
+      "wall_ms": 528.974399989238,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 2.735,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 502.667,
+          "cache_hit": null
+        }
+      ],
+      "objects_reused": false,
+      "lock_unchanged": true
+    },
+    {
+      "sample": 0,
+      "case": "no_op",
+      "wall_ms": 173.75330001232214,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 2.8954,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 154.075,
+          "cache_hit": null
+        }
+      ],
+      "objects_reused": true,
+      "lock_unchanged": true
+    },
+    {
+      "sample": 0,
+      "case": "dependency_body_edit",
+      "wall_ms": 404.45039999030996,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 2.9261,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 383.558,
+          "cache_hit": null
+        }
+      ],
+      "objects_reused": false,
+      "lock_unchanged": true
+    },
+    {
+      "sample": 1,
+      "case": "cold_artifact_cache",
+      "wall_ms": 576.0941999906208,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 3.0878,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 538.705,
+          "cache_hit": null
+        }
+      ],
+      "objects_reused": false,
+      "lock_unchanged": true
+    },
+    {
+      "sample": 1,
+      "case": "no_op",
+      "wall_ms": 178.1462999933865,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 3.2105,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 156.849,
+          "cache_hit": null
+        }
+      ],
+      "objects_reused": true,
+      "lock_unchanged": true
+    },
+    {
+      "sample": 1,
+      "case": "dependency_body_edit",
+      "wall_ms": 483.16309999790974,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 3.229,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 442.832,
+          "cache_hit": null
+        }
+      ],
+      "objects_reused": false,
+      "lock_unchanged": true
+    },
+    {
+      "sample": 2,
+      "case": "cold_artifact_cache",
+      "wall_ms": 505.48110000090674,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 3.0387,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 474.386,
+          "cache_hit": null
+        }
+      ],
+      "objects_reused": false,
+      "lock_unchanged": true
+    },
+    {
+      "sample": 2,
+      "case": "no_op",
+      "wall_ms": 202.9982999956701,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 3.0805,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 159.237,
+          "cache_hit": null
+        }
+      ],
+      "objects_reused": true,
+      "lock_unchanged": true
+    },
+    {
+      "sample": 2,
+      "case": "dependency_body_edit",
+      "wall_ms": 432.97310000343714,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 2.9244,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 409.713,
+          "cache_hit": null
+        }
+      ],
+      "objects_reused": false,
+      "lock_unchanged": true
+    },
+    {
+      "sample": 3,
+      "case": "cold_artifact_cache",
+      "wall_ms": 499.0715000021737,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 4.812,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 465.09,
+          "cache_hit": null
+        }
+      ],
+      "objects_reused": false,
+      "lock_unchanged": true
+    },
+    {
+      "sample": 3,
+      "case": "no_op",
+      "wall_ms": 184.78619999950752,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 3.3634,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 161.392,
+          "cache_hit": null
+        }
+      ],
+      "objects_reused": true,
+      "lock_unchanged": true
+    },
+    {
+      "sample": 3,
+      "case": "dependency_body_edit",
+      "wall_ms": 458.5577999969246,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 3.5209,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 433.761,
+          "cache_hit": null
+        }
+      ],
+      "objects_reused": false,
+      "lock_unchanged": true
+    },
+    {
+      "sample": 4,
+      "case": "cold_artifact_cache",
+      "wall_ms": 495.8948999992572,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 4.1195,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 460.988,
+          "cache_hit": null
+        }
+      ],
+      "objects_reused": false,
+      "lock_unchanged": true
+    },
+    {
+      "sample": 4,
+      "case": "no_op",
+      "wall_ms": 181.62869999650866,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 2.7929,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 161.625,
+          "cache_hit": null
+        }
+      ],
+      "objects_reused": true,
+      "lock_unchanged": true
+    },
+    {
+      "sample": 4,
+      "case": "dependency_body_edit",
+      "wall_ms": 453.30350000585895,
+      "phases": [
+        {
+          "name": "locked_graph_validation",
+          "milliseconds": 3.7926,
+          "cache_hit": true
+        },
+        {
+          "name": "compiler_build_and_link",
+          "milliseconds": 424.74,
+          "cache_hit": null
+        }
+      ],
+      "objects_reused": false,
+      "lock_unchanged": true
+    }
+  ],
+  "median_ms": {
+    "cold_artifact_cache": 505.48110000090674,
+    "no_op": 181.62869999650866,
+    "dependency_body_edit": 453.30350000585895
+  },
+  "notes": [
+    "Five independent copied workspaces; cold means compiler artifact cache, not OS cache.",
+    "Graph lock selection was reused on every measured build; no resolution writes.",
+    "Compiler reuse is verified by object mtimes, not inferred from directory presence.",
+    "Concurrent native verification affected these local wall-clock observations.",
+    "No native C recipes/binding caches or runtime parity/budget success is claimed."
+  ]
+}

@@ -1,8 +1,22 @@
-# Cairn performance status
+# Coval performance status
+
+Current naming: Coval uses `covalc` for direct compilation and `coval` for project orchestration. The measurements below are historical Cairn checkpoints and retain their original labels, hashes and raw data. Current reproduction scripts accept `covalc`/`.coval` inputs; no new runtime-parity claim follows from the rename. See [toolchain contracts](TOOLCHAIN.md) for current cache/CLI boundaries.
 
 16 November 2026, compiler 0.2.10-prototype. The authoritative requirement is in the specification's goals, governing rules and section 21. This record reports executed measurements; it does not establish broad runtime parity or completion of v0.
 
 Two supported kernels currently run near the optimized C/C++ baselines on Windows and Linux. Fixed-runtime object reuse reduces Windows edit builds; matching LLD substantially reduces native Linux link time. Checked arithmetic, ownership analysis and panic behavior remain enabled. No LLVM assumptions, floating-point relaxations or language semantics were changed for these results.
+
+## Coval local-package observations (0.3.0)
+
+Five independent copied two-package workspaces were built through installed native tools using Windows Debug bootstrap, LLVM 23.1.1, Coval O0 and offline/locked mode. Each workspace had one artifact-cold build, one no-op and one dependency-body edit. Native correctness suites were running concurrently. Cold means artifact cache, not OS cache. All measured builds reused locked selections without rewriting the lock. Object mtimes proved no-op reuse and invalidation after the dependency edit.
+
+| Case | Wall median (ms) | Lock validation median (ms) | Compiler process median (ms) |
+| --- | ---: | ---: | ---: |
+| cold artifact cache | 505.481 | 3.088 | 474.386 |
+| no op | 181.629 | 3.080 | 159.237 |
+| dependency body edit | 453.304 | 3.229 | 424.740 |
+
+[Raw samples and tool fingerprints](../benchmarks/performance/2026-11-16/windows-coval-local-packages.json). These are observations, not a regression-budget pass or a controlled comparison with older Cairn workloads. The compiler-process portion includes startup and work outside its measured frontend stages; its remaining no-op cost needs profiling. The larger compiler binary and current byte-at-a-time input helper are possible contributors, not measured attribution. No native recipe/binding cache or new runtime parity is claimed.
 
 ## Runtime measurements
 

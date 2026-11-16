@@ -1,8 +1,8 @@
-#include "cairn.hpp"
+#include "coval.hpp"
 
 #include <cctype>
 
-namespace cairn {
+namespace coval {
 static bool alpha(char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
 }
@@ -18,6 +18,10 @@ std::vector<Token> lex(Source& s) {
     while (i < s.text.size()) {
         char c = s.text[i];
         size_t start = i;
+        if (c == '@') {
+            s.fail("E0901", "annotations are planned but not implemented; no annotation is ignored",
+                   {i, i + 1});
+        }
         if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
             ++i;
             continue;
@@ -76,7 +80,7 @@ std::vector<Token> lex(Source& s) {
             }
         } else {
             static const std::vector<std::string> pairs = {
-                "<<=", ">>=", "==", "!=", "<=", ">=", "&&", "||", "<<", ">>",
+                "<<=", ">>=", "::", "==", "!=", "<=", ">=", "&&", "||", "<<", ">>",
                 "+=",  "-=",  "*=", "/=", "%=", "&=", "|=", "^=", "??", "=>"};
             bool found = false;
             for (const auto& op : pairs) {
@@ -140,6 +144,13 @@ class Parser {
         take();
         return true;
     }
+    bool visibility() {
+        if (at("public")) {
+            s.fail("E0003", "use 'pub' to expose a declaration; migrate legacy projects explicitly",
+                   peek().span);
+        }
+        return eat("pub");
+    }
     void recover(size_t origin, bool declaration) {
         const auto& code = s.diagnostics.back().code;
         if (code != "E0003" && code != "E0004" && code != "E0106") {
@@ -157,8 +168,8 @@ class Parser {
             "break", "continue", "match", "defer", "discard"};
         while (peek().kind != Token::End) {
             if (braces == 0) {
-                if (declaration && (at("fn") || at("public") || at("const") || at("struct") ||
-                                    at("enum") || at("drop"))) {
+                if (declaration && (at("fn") || at("pub") || at("public") || at("const") ||
+                                    at("struct") || at("enum") || at("drop"))) {
                     return;
                 }
                 if (!declaration && (at("}") || statement_starts.contains(peek().text))) {
@@ -189,22 +200,25 @@ class Parser {
     }
     Token identifier() {
         static const std::set<std::string> reserved = {
-            "fn",       "public",  "module",    "import", "let",      "var",     "const",
-            "type",     "if",      "else",      "while",  "for",      "return",  "break",
-            "continue", "true",    "false",     "null",   "as",       "mut",     "own",
-            "move",     "new",     "struct",    "enum",   "match",    "fails",   "try",
-            "defer",    "drop",    "unsafe",    "extern", "export",   "async",   "await",
-            "spawn",    "tasks",   "interface", "impl",   "distinct", "discard", "reflect",
-            "inline",   "noinline"};
+            "fn",      "pub",      "public",  "module",    "import", "let",      "var",
+            "const",   "type",     "if",      "else",      "while",  "for",      "return",
+            "break",   "continue", "true",    "false",     "null",   "as",       "mut",
+            "own",     "move",     "new",     "struct",    "enum",   "match",    "fails",
+            "try",     "defer",    "drop",    "unsafe",    "extern", "export",   "async",
+            "await",   "spawn",    "tasks",   "interface", "impl",   "distinct", "discard",
+            "reflect", "inline",   "noinline"};
         if (peek().kind != Token::Word || reserved.contains(peek().text)) {
             s.fail("E0003", "expected identifier", peek().span);
         }
         return take();
     }
-    std::string path() {
+    std::string path(size_t* qualifiers = nullptr) {
         auto name = identifier().text;
-        while (eat(".")) {
+        while (eat("::")) {
             name += '.' + identifier().text;
+            if (qualifiers) {
+                ++*qualifiers;
+            }
         }
         return name;
     }
@@ -226,6 +240,9 @@ class Parser {
             s.fail("E0901", "function types are not implemented", peek().span);
         }
         auto name = path();
+        if (at(".")) {
+            s.fail("E0003", "module-qualified types use '::', not '.'", peek().span);
+        }
         if (name == "Result") {
             need("<");
             auto value = type();
@@ -324,6 +341,10 @@ class Parser {
         Guard guard(*this);
         E left;
         auto t = take();
+        if (t.text == "fn") {
+            s.fail("E0901", "anonymous functions and closures are planned but not implemented",
+                   t.span);
+        }
         if (t.text == "match") {
             left = std::make_unique<Expr>();
             left->kind = Expr::Match;
@@ -385,7 +406,7 @@ class Parser {
             left = std::make_unique<Expr>();
             left->kind = Expr::New;
             auto value = std::make_unique<Expr>();
-            value->text = path();
+            value->text = path(&value->module_segments);
             value->span.start = t.span.start;
             if (at("<")) {
                 s.fail("E0901", "generic allocating constructors are not implemented", peek().span);
@@ -430,6 +451,10 @@ class Parser {
                 --pos;
                 identifier();
                 left->kind = Expr::Name;
+                while (eat("::")) {
+                    left->text += '.' + identifier().text;
+                    ++left->module_segments;
+                }
             } else {
                 s.fail("E0003", "expected expression", t.span);
             }
@@ -437,6 +462,10 @@ class Parser {
         left->span = {t.span.start, ts[pos - 1].span.end};
         tree_limit(*left);
         while (true) {
+            if (at("::")) {
+                s.fail("E0003", "'::' qualifies modules; use '.' for type/value members",
+                       peek().span);
+            }
             if (named_initializer && at("{") && left->kind == Expr::Name && lowest <= 13) {
                 take();
                 initializer(*left);
@@ -655,10 +684,17 @@ class Parser {
         Module m;
         need("module");
         m.name = path();
+        if (at(".")) {
+            s.fail("E0003", "module paths use '::'; migrate dotted module declarations",
+                   peek().span);
+        }
         need(";");
         while (eat("import")) {
             auto start = ts[pos - 1].span.start;
             auto name = path();
+            if (at(".")) {
+                s.fail("E0003", "imports use '::'; migrate dotted module paths", peek().span);
+            }
             auto alias = name.substr(
                 name.find_last_of('.') == std::string::npos ? 0 : name.find_last_of('.') + 1);
             if (eat("as")) {
@@ -671,8 +707,8 @@ class Parser {
             auto origin = pos;
             try {
                 Function f;
-                f.span.start = peek().span.start;
-                f.public_symbol = eat("public");
+                f.span = peek().span;
+                f.public_symbol = visibility();
                 if (at("inline") || at("noinline")) {
                     f.inline_hint = take().text;
                     if (!at("fn")) {
@@ -708,7 +744,7 @@ class Parser {
                         if (eat("{")) {
                             if (!at("}")) {
                                 do {
-                                    bool visible = eat("public");
+                                    bool visible = visibility();
                                     auto field = identifier();
                                     need(":");
                                     auto field_type = type();
@@ -742,7 +778,7 @@ class Parser {
                     }
                     need("{");
                     while (!at("}") && peek().kind != Token::End) {
-                        bool visible = eat("public");
+                        bool visible = visibility();
                         auto name = identifier();
                         need(":");
                         auto field_type = type();
@@ -757,7 +793,7 @@ class Parser {
                 if (!at("fn")) {
                     if (eat("drop")) {
                         if (f.public_symbol) {
-                            s.fail("E0003", "a destructor has no public modifier", f.span);
+                            s.fail("E0003", "a destructor has no 'pub' modifier", f.span);
                         }
                         f.destructor_target = "<pending>";
                     }
@@ -775,7 +811,20 @@ class Parser {
                     s.fail("E0003", "expected function or constant declaration", peek().span);
                 }
                 need("fn");
-                f.name = path();
+                size_t definition_qualifiers = 0;
+                f.name = path(&definition_qualifiers);
+                if (definition_qualifiers) {
+                    s.fail("E0003",
+                           "define functions inside their module; members use 'Type.member'",
+                           {f.span.start, ts[pos - 1].span.end});
+                }
+                if (eat(".")) {
+                    f.name += '.' + identifier().text;
+                }
+                if (at(".") || at("::")) {
+                    s.fail("E0003", "define a member with 'fn Type.member', inside its module",
+                           peek().span);
+                }
                 if (!f.destructor_target.empty()) {
                     f.destructor_target = f.name;
                     f.name = "$drop." + f.name;
@@ -818,4 +867,4 @@ class Parser {
 Module parse(Source& source, const std::vector<Token>& tokens) {
     return Parser(source, tokens).module();
 }
-} // namespace cairn
+} // namespace coval

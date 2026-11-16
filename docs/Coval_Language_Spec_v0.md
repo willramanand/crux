@@ -1,0 +1,717 @@
+# Coval Language Specification v0
+
+Design draft 0.1 â€” 16 November 2026
+
+Coval is a general-purpose native language intended for systems, graphics, games, native applications, and everyday tools. Its priorities are readable syntax, memory and data-race safety in safe code, predictable runtime costs, fast incremental compilation, first-class cross-platform development, and bidirectional C interoperability.
+
+**Optimized Coval programs are intended to match or surpass equivalent optimized C, C++, and Rust implementations across representative systems, graphics, game, and native-application workloads. Native runtime performance is a primary language, compiler, and standard-library design requirement.** This is a measured engineering target, not a universal performance claim. Material gaps require investigation and a concrete unresolved cause. Fast, predictable development editâ€“buildâ€“run cycles are an independent first-class requirement; release optimization must not weaken safety or floating-point semantics.
+
+This is an implementation-oriented design specification, not a claim that a compiler or safety proof already exists. The synchronous core is the first implementation contract. Sections marked **later milestone** preserve agreed design requirements but must not be reported as implemented until their acceptance tests pass. A narrow supported subset must be advertised honestly.
+
+## 1. Governing rules
+
+The words MUST, MUST NOT, SHOULD, and MAY express requirements on a conforming implementation. An unsupported feature MUST produce a specific diagnostic; it MUST NOT silently degrade to unchecked behavior.
+
+1. Safe source MUST NOT cause invalid memory access, use-after-free, double-free, uninitialized reads, or data races, assuming a correct compiler, runtime, and sound unsafe dependencies.
+2. Raw-pointer dereferencing, unchecked memory operations, and foreign contracts belong behind explicit unsafe boundaries.
+3. Safety does not promise freedom from deadlocks, logical errors, starvation, resource leaks, process failure, or resource exhaustion.
+4. Development and release builds MUST preserve language semantics and required safety checks. A check may disappear only when its failure is proved impossible.
+5. Ordinary code SHOULD require mostly local compiler analysis. Public signatures state their types and error behavior.
+6. No arbitrary syntax macros, textual preprocessor, implicit numeric narrowing, user-defined implicit conversions, class inheritance, or mandatory garbage collector.
+7. Ordinary values MUST NOT acquire automatic reference counting. Shared ownership is explicit.
+8. Platform support includes compiler hosts, runtime/library support, linking, and executable tests, not merely object-code generation.
+9. A readable implementation with an explicit limitation is preferable to a complex feature presented as complete.
+10. The native-runtime and compilation-performance requirements above are acceptance requirements. Neither permits hidden costs, unproved optimizer attributes, removed safety checks, altered arithmetic, or a substantially slower implementation accepted without investigation.
+
+## 2. Implementation stages and conformance
+
+| Stage | Required capability |
+| --- | --- |
+| M0 | Design ledger, lexer/parser, source locations, JSON diagnostics, minimal CLI |
+| M1 | Scalar expressions, control flow, functions/modules, checked arithmetic, LLVM object generation, link and run |
+| M2 | Structs, methods, initialization, own/move/borrowing, optionals/results, deterministic cleanup, defer |
+| M3 | C imports/exports and headers, core/alloc library, strings/arrays, Windows and Linux execution |
+| M4 | Constrained generics, interfaces, tagged-union completeness, type inspection, metadata, package cache and agent queries |
+| M5 | Safe OS threads, synchronization, structured worker jobs and channels |
+| M6 | Async/await, optional executors, cancellation and task scopes |
+| M7 | macOS ARM64 execution, broader ARM64 coverage, debugger/IDE polish, freestanding example, release readiness |
+
+Tagged errors and simple enums needed by M2 are implemented there; richer union/generic operations mature in M4. Basic cache design starts at M0; M4 denotes its complete package-facing contract. Windows x64 and Linux x64 are developed together rather than porting a Windows-only or Linux-only compiler later. macOS must pass before the first stable release. Stage order does not authorize deleting later requirements.
+
+## 3. Source and lexical conventions
+
+- Source extension: `.coval`. Source encoding: UTF-8. Canonical line endings: LF.
+- v0 identifiers use ASCII letters, digits, and underscore, and cannot start with a digit. Text literals support Unicode. Broader identifiers are a later, explicit decision.
+- Comments: `//` to end of line and non-nesting `/* ... */`. Documentation comments: `///`.
+- Statements end with semicolons. Blocks use braces. Trailing commas are allowed in lists and initializers.
+- Names are case-sensitive. Types conventionally use PascalCase; functions, variables, fields, and modules use snake_case.
+- Decimal, hexadecimal (`0x`), and binary (`0b`) integers permit `_` separators. Floating literals use decimal notation with an optional exponent.
+- Unsuffixed numeric literals are checked against an expected type. Without context, integers default to `i32` and floating literals to `f64`; out-of-range defaults are errors. Explicit types are recommended at public and FFI boundaries.
+- String escapes include `\n`, `\r`, `\t`, `\0`, `\\`, `\"`, and `\u{HEX}` for a valid Unicode scalar. Embedded NUL is valid text and is not an implicit C terminator.
+- `true`, `false`, and `null` are literals. Integer truthiness does not exist.
+
+## 4. Declarations and ordinary syntax
+
+Module paths and qualification use `::`: `module vortex::assets;`, `import std::io as console;`, `console::print(...)` and `std::io::print(...)`. A fully qualified path requires an available declared import and grants no extra visibility or package fetching. The last path component is the default import alias. `.` remains member access: `texture.width`, `texture.resize(...)`, `Texture.create(...)` and `graphics::Texture.create(...)`. Receiver-qualified definitions retain `pub fn Texture.resize(self: &mut Texture, ...)` inside their defining module. Old dotted module declarations/imports/access require explicit migration; `Type::create` is not type-member syntax. Sharing a module-path prefix does not share private access. Coval visibility is independent of `export C` and foreign symbol names.
+
+
+```c
+module example::combat;
+
+import core::math;
+
+struct Player {
+    health: u32;
+    stamina: u32;
+}
+
+fn calculate_damage(strength: u32, armor: u32): u32 {
+    if (armor >= strength) {
+        return 1;
+    }
+    return strength - armor;
+}
+
+fn main() {
+    var player: Player = {
+        health: 100,
+        stamina: 80,
+    };
+    let damage = calculate_damage(25, 10);
+    player.health -= damage;
+}
+```
+
+- `let` binds without reassignment; `var` permits reassignment and mutable borrowing of the bound owned value.
+- Initialized locals may omit `: Type`. Field, parameter, public constant, and function return types are explicit. Omitting a return type means `void`, never inferred non-void.
+- Parameters are immutable bindings unless declared `var name: Type`. A parameter of type `&mut T` already grants mutation of its referent; its binding does not need `var` to exercise that capability.
+- An immutable binding containing `&mut T` may mutate the referent but may not reassign the binding. `let owner: own T` does not grant mutable borrowing of its owned object.
+- No shadowing within one lexical block. Nested shadowing is allowed but receives a lint when it obscures an existing resource or task handle.
+- Names cannot be overloaded in v0. The pair of receiver type and method name uniquely identifies a method.
+- A declaration is private to its module unless prefixed `pub`. Field privacy also uses module boundaries. There is no `private` keyword in v0; privacy is the default. Functions (including methods), constants, types and fields require an explicit `pub` modifier for access from other modules. A `pub struct` does not implicitly expose its fields or methods. `public` is not an alternative visibility spelling; legacy projects migrate explicitly to `pub`.
+- All fields MUST be initialized before a value is usable. There is no implicit zero initialization or partial safe object access.
+- Top-level mutable globals are excluded from the synchronous prototype; later synchronized globals require explicit initialization and safe sharing rules. Constants are permitted.
+
+For hosted synchronous executables, v0 accepts exactly one entry function, `fn main()` or `fn main(): i32`, with no parameters. Void completion returns process status zero; an integer result is passed to the platform exit mechanism, whose externally observable width is platform-dependent. Command-line arguments come from an explicit standard-library API. Fallible or async entry points are a later extension with explicit error-reporting/executor startup rules; the first compiler must not silently unwrap them.
+
+### Contextual initialization
+
+```c
+var player: Player = { health: 100, stamina: 80 };
+var another = Player { health: 100, stamina: 80 };
+```
+
+An unnamed `{ field: value }` initializer requires a unique expected nominal type. The compiler never searches all structs for a matching shape. All required fields appear exactly once. Field expressions evaluate in written order. Private-field access is checked. Nested initializers and `return { ... };` work when the expected type is unambiguous. `{}` is an initializer only in an expression context with a known aggregate type; statement braces otherwise introduce a block.
+
+### Methods and factories
+
+```c
+fn Player.create(): Player {
+    return { health: 100, stamina: 80 };
+}
+
+fn Player.take_damage(self: &mut Player, amount: u32) {
+    self.health = math.saturating_sub(self.health, amount);
+}
+
+fn Player.is_alive(self: &Player): bool {
+    return self.health > 0;
+}
+```
+
+`player.take_damage(10)` automatically borrows its receiver according to the signature. Other borrowed arguments require explicit `&` or `&mut`. Factory functions use ordinary returns and `fails`; there are no implicit conversion constructors, constructor overload sets, or hidden base-constructor calls. A factory in the defining module may initialize private fields. No field/method name collision is allowed.
+
+## 5. Types and numeric behavior
+
+| Type form | Meaning |
+| --- | --- |
+| `bool`, `u8/u16/u32/u64`, `i8/i16/i32/i64` | Boolean and fixed-width integer values |
+| `usize`, `isize` | Unsigned/signed target pointer-width integers |
+| `f32`, `f64` | Binary floating-point values |
+| `void` | No result; not an instantiable variable type |
+| `T[N]` | Fixed-size array with compile-time length |
+| `Array<T>` | Owned dynamic contiguous storage |
+| `own T` | Unique ownership of a separately allocated `T` |
+| `&T` | Temporary shared read-only reference |
+| `&mut T` | Temporary exclusive mutable reference |
+| `T*` | Non-null raw pointer; not proof of validity or alignment |
+| `T?` | Optional value of the entire preceding type |
+| `Result<T, E>` | Success/error tagged value, underlying `fails` return type |
+| `Handle<T>` | Checked store identifier, not a dereferenceable pointer |
+| `Shared<T>` | Explicit shared ownership, later library feature |
+
+`&Enemy?` means an optional read-only reference, not a reference to an optional enemy. A reference to optional storage is written `&(Enemy?)`. Similarly `own Image?` means `(own Image)?`. This grouping rule is intentional and must have parser tests. Repeated `??` optional type suffixes are forbidden. `??` in expressions is the null-default operator.
+
+Types are nominal except fundamental type constructors. `distinct EntityId: u64;` introduces a nominal value type requiring explicit checked conversion to/from its representation. Native enum and struct layouts are implementation details unless C layout is requested.
+
+Arithmetic rules:
+
+- Integer `+`, `-`, `*`, division, remainder, and negation trap on an unrepresentable result, zero divisor, or the signed minimum divided by `-1` case. Constant violations are compile errors.
+- Explicit wrapping and saturating library operations are available. Signed overflow is never silently undefined in safe code.
+- Shift counts must be non-negative and less than bit width. Left shifts are fixed-width bit operations discarding outgoing bits; signed right shift is arithmetic. These are not unchecked multiply/divide substitutes.
+- Lossless same-signedness integer widening is implicit. Narrowing, signedness changes, and integer/float conversions require `as` with checked runtime semantics. A failed checked cast traps; fallible conversion functions are also available. Float-to-integer conversion rejects non-finite and out-of-range values.
+- Ordinary floating-point expressions do not enable fast-math reassociation. Bit-identical floating-point results across all platforms are not promised.
+- Operands, receivers, function arguments, and initializer expressions evaluate left to right. `&&`, `||`, and `??` short-circuit.
+- Operator precedence follows the conventional C arithmetic hierarchy, except implicit integer truthiness is absent. Chained comparisons such as `a < b < c` are errors.
+
+### Copy and move
+
+Primitive scalars, raw pointers, shared references, and checked handles are copyable. Mutable references, owning pointers, owning collections, results containing owned values, and custom-destructor types are not copyable.
+
+An aggregate is eligible for implicit copy only when all fields are copyable and it has no destructor. Such eligibility is reflected in its published interface. User-defined copy behavior and assignment overloading do not exist. Changing a public type's copyability is an API change.
+
+Transferring an existing noncopyable binding, field, or argument requires `move value`. Newly produced temporaries transfer directly. Returning an existing owned binding also requires `return move value;`. `.clone()` is explicit, may allocate, and is not universally available. `&mut T` can be temporarily reborrowed for a call; this does not duplicate its exclusive capability.
+
+## 6. Ownership and borrowing
+
+```c
+struct Counter {
+    value: u32;
+}
+
+fn reset(counter: &mut Counter) {
+    counter.value = 0;
+}
+
+fn example() {
+    var counter = new Counter { value: 12 };
+    reset(&mut counter);
+    let next = move counter;
+    // counter.value is now a compile error.
+}
+```
+
+`new T { ... }` returns `own T` with deterministic destruction. Moving that owning handle does not move the allocation. Safe access through an owner uses `.`; `*owner` dereferences it as a place. Mutable access requires a mutable owner binding or an existing exclusive reference. At a typed borrow boundary, `&owner` and `&mut owner` may borrow the owned payload when `&T` or `&mut T` is expected; borrowing the handle itself requires an expected `&(own T)` or `&mut (own T)`. This is a built-in owner coercion, not a user-defined implicit conversion. Without an expected payload type, an explicit `&*owner` or `&mut *owner` identifies the payload unambiguously.
+
+Destroying an owning allocation destroys the payload and its fields, then releases storage with the allocator that created it. An allocator's context must remain valid for all outstanding resources. Containers may retain an owned, safely shared, or static allocator context; they cannot store an untracked borrowed allocator. Scoped arena APIs must prevent reset/destruction while dependent loans or owned region resources remain live. Region/arena lifetime inference beyond these audited APIs is outside v0.
+
+The compiler tracks each place as uninitialized, initialized, moved, shared-borrowed, or exclusively borrowed. At control-flow merges, a value is usable only when initialized on every incoming live path. Assigning a new value to an initialized owned place destroys the old value after the RHS has been safely evaluated. Self-move and overlapping move/reassignment are rejected.
+
+For overlapping memory, any number of read-only loans or one exclusive loan may be active. An owner cannot be moved, destroyed, or invalidatingly mutated while a loan is active. Reallocation of a borrowed collection is therefore rejected. Struct fields can be proved disjoint; dynamic indices are conservatively overlapping unless a checked library operation explicitly splits them.
+
+Loans are checked intraprocedurally from signatures and local control flow, normally ending at last use. A prototype may conservatively retain loans to block end but must advertise this limitation and use an unsupported/conservative-analysis diagnostic for otherwise supported patterns; it may not claim complete v0 borrowing conformance.
+
+### Deliberately limited reference lifetimes
+
+- User functions may accept references, use them locally, and pass them to non-escaping callees.
+- User functions in v0 MUST NOT return borrowed references or borrowed-view types.
+- Borrowed references/views MUST NOT be stored in ordinary structs, owning containers, globals, escaping closures, or results. Wrapping them in an optional or generic type does not bypass the rule.
+- Compiler-defined view/slice/reborrow intrinsics are a narrow exception. Their published loan summaries tie the output to a specified input and retain that loan through all derived views. This is not unrestricted user-declared lifetime syntax.
+- For example, a string-view operation may create a local view, but resizing or destroying its source while the view remains live is rejected.
+- Scoped concurrency is a later compiler-recognized exception with mandatory scope joining, not permission for arbitrary functions to retain borrowed arguments.
+- There are no user-written lifetime parameters, self-referential safe structs, or general pinning API in v0. Programs needing stable relationships use ownership or handles.
+
+This restriction is a deliberate expressiveness tradeoff. It MUST NOT be weakened through implicit heap promotion or unchecked escape analysis.
+
+### Handles and shared ownership
+
+`Store<T>` owns its objects. A `Handle<T>` contains store identity and a checked index/generation. Safe access validates all three. Generation exhaustion retires a slot; generation wraparound must not resurrect a stale handle. A handle's copyability does not imply that the pointed-to object is shared-mutable.
+
+Store lookup creates only a scoped loan through a compiler-audited library primitive. Removal, relocation, and store destruction are forbidden while conflicting loans exist. Safe APIs cannot manufacture a reference from an arbitrary handle without validation.
+
+Later `Shared<T>` uses explicit reference counting. Cloning the owner is explicit. Cross-thread sharing additionally requires a share-safe `T`; reference counting is not synchronization. Cycles may leak; weak ownership may be offered by the library. Ordinary object access never inserts hidden reference-count operations.
+
+## 7. Control flow, optionals, and tagged unions
+
+`if`, `else`, `while`, C-style `for`, `break`, `continue`, and `return` behave conventionally. Conditions require `bool`. A later range `for` is library iteration with a fixed language protocol, not arbitrary syntax expansion. Early prototypes can defer it explicitly.
+
+```c
+let nickname: StringView? = null;
+let display_name = nickname ?? "Unknown";
+
+if let name = nickname {
+    print_name(name);
+}
+```
+
+`T?` is a real optional, not a hidden null bit pattern for every possible `T`. All ordinary types exclude `null`. Copying an optional requires copyable payloads; taking an owned payload consumes the optional using an explicit `move` scrutinee. `if let` and `match` bind payloads by value under these rules; borrowed matching requires an explicit borrowed scrutinee and is subject to v0 escape restrictions.
+
+```c
+enum GameEvent {
+    quit,
+    resize { width: u32, height: u32 },
+    damage { amount: u32 },
+}
+
+fn handle_event(event: GameEvent) {
+    match event {
+        .quit => stop_game(),
+        .resize { width, height } => resize_window(width, height),
+        .damage { amount } => apply_damage(amount),
+    }
+}
+```
+
+`match` is exhaustive and may be an expression. An arm expression is followed by a comma; a block arm may contain ordinary statements. Expression arms must have a common explicitly checkable result type. There is no switch fallthrough. `_` is an explicit catch-all; public extensible protocols should use it deliberately, not to suppress newly added variants everywhere.
+
+No unchecked optional-unwrapping punctuation is introduced. A checked library unwrap may trap, but normal code uses matching or a default.
+
+## 8. Errors and panics
+
+```c
+enum LoadError {
+    not_found,
+    invalid_data,
+}
+
+fn load_profile(path: StringView): Profile fails LoadError {
+    let text = try read_text(path);
+    let profile = try parse_profile(&text);
+    return ok(move profile);
+}
+```
+
+`fn f(): T fails E` is declaration sugar for a return type `Result<T, E>`. A void function can use `fn f() fails E`; its success return is `return ok();`. Fallible functions must return an appropriate result on every normal exit. Ordinary void functions may fall through.
+
+- `ok(value)` and `err(error)` are contextual result constructors. Existing noncopyable inputs require `move`.
+- `try expression` evaluates once. On success it yields the payload; on failure it returns that error result from the current function and runs ordinary scope cleanup.
+- The enclosing function must declare the same error type. Different error types require an explicit mapping, for example `.map_error(convert_error)`; no implicit conversion graph is searched.
+- `return other_fallible_call();` directly returns a compatible result without an extra `try`.
+- Results MUST be handled, propagated, returned, or explicitly discarded with `discard expression;`. Accidental unused results are errors. Explicit discard is linted in strict profiles, not universally forbidden.
+- `match` handles errors locally. There is no catch stack, implicit exception propagation, or hidden cross-function unwinding.
+- Destructors and deferred actions cannot return an error to a scope that is already exiting. Fallible finishing operations are separate explicit calls.
+
+Panics represent violated runtime safety checks or unrecoverable programmer errors. Default behavior records location and aborts without unwinding. Freestanding targets supply the required panic hook, which cannot return normally. No safe API may turn a panic hook into resumption past a failed safety check. Stack traces are best-effort tooling, not guaranteed portable semantics.
+
+Allocation follows an explicit library contract: ordinary allocating operations abort on OOM through the configured handler; `try_` allocation/reservation APIs return `AllocError`. OOM handlers do not resume failed allocations. APIs promising recovery specify transactional state on failure. This choice must be documented rather than suggesting all allocations participate in `fails` automatically.
+
+## 9. Construction, destruction, and defer
+
+Factories are named functions. Each field is initialized before publication. If evaluation fails during construction, initialized fields are cleaned up in reverse initialization order. No destructor runs on an incomplete outer object; initialized fields remain independently owned until construction completes.
+
+Compiler-recognized destructor syntax:
+
+```c
+drop fn File(self: &mut File) {
+    // Release this type's foreign handle through an audited wrapper.
+    // Owned fields are destroyed automatically after this body.
+}
+```
+
+- There is at most one destructor per type, declared in its defining module. It is not an ordinary callable method.
+- The destructor cannot declare `fails`, suspend, resurrect the object, move fields out of the object, or publish a reference to it.
+- After the destructor body, owned fields are destroyed in reverse declaration order. Ordinary aggregates need no custom destructor.
+- Safe destruction runs once on ordinary exit, early return, error propagation, reassignment, and completed cancellation. Moving ownership transfers cleanup responsibility.
+- A moved-from field makes its aggregate unusable until reinitialized. Partial moves are forbidden for types with custom destructors and may initially be rejected for all aggregates with an explicit limitation diagnostic.
+- Destructors are not guaranteed after abort, process kill, or power loss. Deterministic cleanup is not a promise that destructor bodies never block.
+
+```c
+hide_cursor();
+defer restore_cursor();
+try run_interaction();
+```
+
+`defer call_expression;` registers one call at the end of the current lexical block. The receiver and arguments are evaluated at registration, left to right. Owned arguments must be transferred explicitly and remain owned by the deferred action. Borrowed arguments retain their loans until execution, potentially restricting intervening mutation or movement. A deferred call cannot be fallible or async. v0 does not include arbitrary defer blocks or control transfer from deferred code.
+
+Cleanup uses one reverse-registration sequence for initialized locals and deferred actions: an initialized local registers destruction; a defer registers its call. A move disarms the old local's cleanup. This ordering ensures later deferred actions run before earlier-owned locals they borrow. The compiler checks captures rather than relying only on ordering.
+
+Do not manually close a resource with `defer` when its owner already guarantees the same close. Use explicit `finish`, `flush`, or `commit` calls returning `fails` when successful completion matters, leaving destruction to release resources.
+
+## 10. Text, bytes, arrays, and paths
+
+`String` is owned growable valid UTF-8. `StringView` is a read-only borrowed valid UTF-8 view, using the loan rules in section 6. String literals are immutable static views and do not allocate. Conversion to owned text is explicit:
+
+```c
+let label: StringView = "Will";
+let name = String.from("Will");
+```
+
+- Length APIs distinguish byte count from Unicode scalar count. There is no misleading integer character-index operation.
+- Byte access and scalar iteration are explicit. Grapheme segmentation, normalization, locale-aware comparison, and case mapping belong in versioned libraries; byte equality is not normalization-insensitive equality.
+- Arbitrary bytes use `Array<u8>` or borrowed byte slices. Converting bytes to text validates UTF-8 or explicitly requests lossy replacement. String mutation cannot invalidate UTF-8 through safe byte writes.
+- Slicing text validates range and scalar boundaries, and retains the source loan. A mutable byte slice cannot be used to corrupt a live text value.
+- `Path`/`PathView` preserve OS path representations. Converting a path into display text may be fallible or lossy explicitly. Cross-platform text does not imply every filename is UTF-8.
+- C strings require explicit termination and embedded-NUL validation. Native text is not implicitly a `char*`.
+- Fixed arrays use `T[N]`; initializers use `[a, b, c]` with an expected element type. Indexing is bounds checked. Dynamic arrays own contiguous elements, and growth is prohibited during conflicting loans.
+- Slice representation includes length. v0 exposes borrowed slices through compiler-known view types and operations, not an unrestricted user mechanism for returning references.
+- Formatting into a writer/buffer is distinct from allocating formatted text. Format-literal checking is a bounded compiler-supported operation, not a general macro expansion interface.
+- Allocator choice is visible at owning-container construction; default-allocator conveniences must be documented. No scheduler or allocator is silently required by `core`.
+
+## 11. Generics, interfaces, and closures â€” later milestone
+
+```c
+interface Drawable {
+    fn draw(self: &Self, canvas: &mut Canvas);
+}
+
+fn draw_one<T: Drawable>(value: &T, canvas: &mut Canvas) {
+    value.draw(canvas);
+}
+
+impl Drawable for Sprite {
+    fn draw(self: &Sprite, canvas: &mut Canvas) {
+        // Implementation.
+    }
+}
+```
+
+Interfaces are nominal and implementations explicit. `Self` names the implementing type inside an interface. v0 generic constraints allow one named interface per type parameter; use small purposeful interfaces rather than adding constraint-expression syntax. Associated types, specialization, higher-kinded types, implicit extension search, and user-defined operator overloading are excluded initially.
+
+Generic bodies are checked against declared requirements without speculative overload search. Backend specialization can still require concrete work; the compiler must cache it. Code size and compilation time from specialization are measured, not presumed absent.
+
+`&Drawable` is an explicitly dynamically dispatched read-only interface reference. `&mut Drawable` is its exclusive mutable counterpart. An interface reference may be wider than an ordinary reference, and has the same escape restrictions. Generic `&T` with a declared interface constraint uses static dispatch. Only object-safe signatures qualify for interface references; generic methods and methods returning bare `Self` are not dynamically callable. Owned interface objects and richer dispatch features can be deferred with clear diagnostics.
+
+Closure expressions use `fn(parameters) { body }`; owned capture lists, when needed, are explicit, for example `fn [move request]() { ... }`. v0 callable captures are inferred only as non-escaping loans or copies; ownership transfers require a named `move` capture. Creating a closure does not imply heap allocation. Converting it into an owned callback requires an explicit owning callable constructor. Borrowed captures cannot escape. Overloaded callable conversion and implicit boxing are excluded.
+
+The compiler's internal representation of captures and dispatch must be visible to inspection tooling. Library callback aliases should keep ordinary signatures readable.
+
+## 12. Threads, jobs, async, and cancellation â€” later milestones
+
+### Shared safety model
+
+Concurrency requires compile-time transfer/share properties inferred from type structure and trusted library declarations. Owned values can cross threads only when transfer-safe. Shared references can cross threads only when their referents are share-safe. Raw-pointer-bearing resources do not automatically qualify. Unsafe implementations of these properties require a documented invariant.
+
+Mutable reference transfer is exclusive and scoped; the original owner cannot be accessed concurrently. Reference counts manage ownership, not data-race prevention. Access to shared mutable payloads requires synchronization or an ownership-transfer operation. The model must account for hidden interior mutability, not just field syntax.
+
+Support explicit OS threads for affinity and blocking foreign calls, structured worker jobs for CPU work, and async tasks for suspending I/O. A worker pool is not assumed to make blocking foreign calls nonblocking. Safe scoped joining is a compiler/runtime primitive, not merely a destructor that can be forgotten.
+
+The initial synchronization library supplies mutexes, atomics, bounded channels, and explicit shared ownership. A mutex guard grants scoped exclusive access. Ordinary mutex guards cannot cross an `await`; an audited async synchronization type may provide a distinct contract. Main-thread-only resources cannot move onto arbitrary workers.
+
+### Async syntax and task scopes
+
+```c
+async fn load_texture(path: StringView): Texture fails LoadError;
+
+async fn prepare_scene() fails LoadError {
+    tasks {
+        let stone_task = spawn load_texture("stone.png");
+        let wood_task = spawn load_texture("wood.png");
+        let stone = try await stone_task;
+        let wood = try await wood_task;
+        use_textures(&stone, &wood);
+    }
+    return ok();
+}
+```
+
+An async call creates a noncopyable operation value; it does not start independently executing work. `await` drives/waits for an operation in the current task. `spawn` schedules an operation in the current task scope. `await` and `spawn` are allowed only in the appropriate async/task context. An operation's declared result and error type remain visible in queries and diagnostics.
+
+Borrowed arguments captured into an operation retain their loans through completion or destruction of that operation. A spawned borrowed operation must be attached to a compiler-recognized scope that joins before releasing those borrows. General user functions still cannot return arbitrary borrowed data. The compiler/runtime may use stable task-frame storage internally; users are not asked to manipulate pinning wrappers in ordinary async code. This needs a specific implementation proof and adversarial tests, not just syntax lowering.
+
+Task-scope semantics:
+
+1. Every child is complete before exit, including exits caused by `return`, `try`, or cancellation.
+2. Errors become ordinary typed results. A child error is observed through its handle; unobserved fallible child results are compile errors. The runtime must not silently discard them at join.
+3. An early scope exit requests cancellation of outstanding children, then joins them before borrowed storage is released. Cancellation never makes a live borrow disappear early.
+4. Cancellation is cooperative. Runtime waits are cancellation points; CPU loops need checks. Non-cooperating work can delay completion indefinitely; forced thread termination is not a safe cancellation mechanism.
+5. Explicit awaits select which error is propagated. v0 does not implicitly race errors and choose an arbitrary winner. Cleanup cancellation outcomes are handled by the task-scope machinery without overriding an already selected application error.
+6. Background services require an explicit longer-lived supervisor/owner and owned or safely shared state. There is no casual detached task borrowing stack locals.
+7. Libraries provide timeouts and waiting on multiple operations without hiding unbounded task creation or buffering.
+
+The exact library representation of cancellation results and OS-thread handles is a **gate before M5/M6**, not frozen by this draft. It must distinguish application errors, cancellation, and executor failure without exceptions. Record the decision and update examples before implementation of those milestones.
+
+Executors are optional library/runtime components: multithreaded and main-thread-bound executors are intended. A synchronous program does not start a scheduler; freestanding programs do not link one. Async state-machine generation can cost compile time and allocate task storage; those costs must be measurable. Coval does not promise Go's entire runtime behavior or zero-overhead task spawning.
+
+### Memory model gate
+
+Before M5, specify atomic ordering (relaxed, acquire, release, acquire-release, sequentially consistent), supported operations and widths, synchronization happens-before edges, initialization publication, thread exit/join ordering, and interaction with C atomics. Default ordinary atomic operations should be sequentially consistent. Lock-freedom is a queried target capability, not a universal promise. Safe data-race freedom must be checked before optimizing based on exclusive access.
+
+## 13. Reflection, compile-time work, and inlining
+
+Support bounded compile-time type queries for size, alignment, kind, field names/types, enum variants, and declared capabilities. Queries respect visibility. They inspect already checked declarations; they do not rewrite syntax or add arbitrary members.
+
+```c
+reflect struct Transform {
+    pub position: Vec3;
+    pub scale: Vec3;
+}
+
+inline fn square(value: f32): f32 {
+    return value * value;
+}
+```
+
+`reflect` explicitly emits runtime descriptors for public fields. Private fields require an explicit serializer/editor registration mechanism inside the defining module; that extension's syntax is deferred. Metadata alone does not grant unchecked mutable access, private access, or an allocation-lifetime exemption. Descriptor queries may be read-only; checked mutation must acquire an appropriate loan and validate field type. Disabled runtime reflection emits no mandatory descriptor table.
+
+Compile-time `const fn` evaluates ordinary checked code in constant contexts. It cannot perform ambient filesystem/network I/O, spawn tasks, depend on wall-clock time, or invoke foreign functions. Evaluation has deterministic resource limits and caching; exceeding the budget produces an actionable diagnostic rather than an unbounded compiler hang. Generic reflection/code-generation loops are not introduced merely because queries exist.
+
+Compiler-supported derived equality/hash/serialization may be considered after M4; they are not arbitrary user macros and are not needed to implement this draft. Serialization must define an explicit schema/versioning contract; native layout and runtime type IDs are not durable file formats.
+
+`inline` and `noinline` are optimization requests, not alternate execution semantics. There is no mandatory force-inline feature initially. Cross-module inlining may invalidate caller caches when an implementation changes; ordinary non-inlined callers depend on published interface hashes. Expensive whole-program optimization and LTO are opt-in.
+
+### Future design: anonymous functions and closures
+
+Anonymous functions and closures are planned features. Continue the current compiler and asset-packer milestones without implementing them prematurely.
+
+Use ordinary function-expression syntax: `fn(value: i32): i32 { return value * 2; }`. Preserve the proposed explicit ownership-capture form `fn [move resource]() { ... }`. Captures must obey Coval's normal copy, explicit move and borrowing rules. Borrowed captures cannot escape their valid scope. Capture support must never silently clone a resource or weaken safety checks.
+
+Creating a closure does not imply heap allocation. A capturing closure does not implicitly convert to a C function pointer. Owned callback conversion must be explicit, with its ownership, allocation and lifetime behavior specified.
+
+Before implementation, specify callable parameter and storage types, mutable captures, repeated versus consuming invocation, and explicit owned-callback conversion. Implement incrementally: noncapturing function expressions, then scoped borrowing closures, then owned captures and stored callbacks. Each stage requires ownership rejection tests and clear diagnostics for unsupported forms. Callable type spelling and callback-conversion APIs remain undecided; this note does not approve additional syntax for them.
+
+The current compiler explicitly reports function expressions and closures as unsupported. No closure capture or callback generation is implemented.
+
+### Future design: namespaced annotations
+
+This is a future design item. Continue the current compiler and asset-packer milestones; annotation generation is not part of their implementation scope.
+
+The intended annotation forms are stacked, namespaced metadata such as `@json::object` and `@json::member("full_name")`. Arguments must be typed compile-time values. An annotation declares its permitted attachment targets. Annotation behavior is order-independent: rearranging a stack cannot change its meaning. Unknown annotations, conflicting annotations, invalid attachment targets or argument types, and improper repetition must produce diagnostics. Unsupported annotations must never be silently ignored.
+
+Metadata annotations and explicit derivation requests are distinct concepts. Metadata declaration, attachment, typed argument checking and validation precede broader generation capabilities. The declaration and explicit derivation-request syntax remains to be designed. The previously illustrated `using derive_object` and `meta::AdapterPlan` APIs are exploratory and are not approved language syntax or APIs.
+
+Future generated adapters must preserve ownership, module privacy and normal type checking. They do not authorize arbitrary syntax rewriting, bypasses around private declarations, or hidden public methods. Generated code must pass the same semantic and safety checks as ordinary code. Merely attaching metadata does not request adapter generation.
+
+The current compiler rejects annotations explicitly as unsupported. It does not implement annotation metadata, attachment validation, derivation or generation yet.
+
+## 14. C interoperability and ABI
+
+```c
+export C fn cairn_api_version(): u32 {
+    return 1;
+}
+
+extern C fn foreign_api_version(): u32;
+
+c struct Vec2 {
+    pub x: f32;
+    pub y: f32;
+}
+```
+
+`export C` creates an unmangled exported function using the selected platform's C ABI. `extern C` declares an imported C function; calling it requires unsafe code by default. Exported functions taking pointer contracts should be declared `export C unsafe fn ...`; their bodies still mark actual unsafe operations explicitly. Pure scalar exports need not be unsafe.
+
+`c struct` fixes field order, alignment, and padding to the corresponding target C struct. It allows only C-compatible fields and no custom destructor. Publicness does not change layout. Reachable exported C-layout types appear in generated headers. Packed layout is not a shortcut: unaligned safe references are forbidden; packed access is deferred to audited low-level APIs.
+
+Allowed ABI elements include fixed-width numeric types, explicitly mapped target C scalar types (`c_int`, `c_char`, and similar), raw pointers, nullable raw pointers, C-layout aggregates, and C function pointers. Native bool/enums, strings, arrays, owning references, interface references, generics, and `fails` results require explicit C-compatible wrappers. C function-pointer types use `extern C fn(Type, Type): ReturnType` in a type position; pointer contracts are documented, and nullability is explicit with `?`.
+
+`void*` is an opaque raw address and cannot be dereferenced as `void`. A native implementation type mentioned only behind raw pointers in an export produces an opaque forward declaration in the C header rather than exposing its native layout. Symbol and type names in generated headers must be deterministic and collision-checked.
+
+`T*?` has the null-pointer representation at the C boundary. Arbitrary `T?` has no automatic C representation. C-compatible fixed-width exports generate `<stdint.h>` types rather than assuming every C `int` is 32 bits. Const C pointees use `const T*` at raw-pointer boundaries; this is unrelated to safe reference validity.
+
+Compiler outputs include object files, static libraries, shared libraries, and generated C headers, with correct target export/import conventions. C++ consumers get standard `extern "C"` header guards. Build artifacts include a machine-readable ABI manifest listing symbols, signatures, layout, and target ABI. No claim is made that C ABI layouts are identical across different targets.
+
+Ownership contracts specify who allocates, destroys, retains, and invokes callbacks. Library-created resources have library destruction functions; cross-library allocation/free assumptions are forbidden. Pointer-and-length buffers require bounds/validity contracts. Returning a raw pointer does not automatically transfer ownership or validate the foreign caller.
+
+No exception unwinding crosses the C boundary. A `fails` API needs an explicit wrapper with status plus output parameter or a documented C result struct. Async operations need explicit callback/handle/poll wrappers; there is no exported native coroutine frame ABI. C variadic imports can be deferred; they cannot be accepted without target default-promotion support.
+
+**LLVM is not a complete C ABI frontend.** The compiler must implement/validate aggregate argument and result lowering against platform conventions. Verify calls in both directions against Clang, and on Windows against MSVC-compatible consumers where available. Native Coval ABI is unstable during v0; only an explicitly versioned C API is a compatibility promise.
+
+## 15. Unsafe operations and optimizer contracts
+
+```c
+unsafe fn write_value(pointer: u32*, value: u32) {
+    unsafe {
+        *pointer = value;
+    }
+}
+```
+
+An unsafe function declares caller obligations; its body is not an implicit unsafe block. Unsafe blocks permit specific operations, not arbitrary violation of unrelated ownership invariants.
+
+Raw pointers are not automatically lifetime-tracked or valid. Constructing references from raw memory requires proof of non-nullness, alignment, initialization, lifetime, and correct exclusivity. Integer-to-pointer operations, unchecked indexing, allocator implementations, volatile memory operations, and foreign synchronization need documented unsafe contracts.
+
+LLVM attributes such as nonnull, alignment, noalias, and arithmetic overflow flags MUST reflect proved source semantics. Never attach them merely because they improve a benchmark. Runtime checks are lowered before optimization; failing checked operations cannot become optimizer-licensed undefined behavior.
+
+Unsafe dependencies are part of the trusted computing base. Tests and sanitizers help find defects but do not constitute a soundness proof. Review and document every unsafe primitive used to implement safe containers, views, task frames, and synchronization.
+
+## 16. Platform and library architecture
+
+| Layer | Contract |
+| --- | --- |
+| `core` | No required OS or heap; types, results/optionals, fundamental algorithms, compiler hooks |
+| `alloc` | Owned containers/text and allocator interfaces; requires an allocator |
+| `std` | OS services including files, processes, clocks, networking, threads |
+| Ecosystem packages | GUI, rendering, games, assets, databases, and specialized frameworks |
+
+Freestanding targets provide allocator, panic, and any required compiler helper contracts explicitly. No mandatory CRT startup, background scheduler, hidden global constructors, or heap allocation is imposed by `core`. This is not a claim that every operation needs zero support code.
+
+Initial target aliases are `windows-x64`, `linux-x64`, and `macos-arm64`, resolving to precise recorded target configurations. Linux configuration records libc and minimum supported environment; Windows records ABI/runtime choices; macOS records deployment target/SDK. Additional x64/ARM64 combinations are added through tests. Native-path and OS capability differences remain visible where behavior cannot honestly be portable.
+
+Target support has separate statuses for host tooling, code generation, standard library, native execution, and tested host-to-target cross-compilation. SDK/sysroot/linker availability is checked before compilation with actionable diagnostics. Cross compilation does not imply executing target programs on the host or bypassing platform packaging/signing requirements.
+
+Structured target conditions select platform implementations. To keep syntax minimal, v0 uses target-specific source selection in the manifest rather than a textual `#if` language. Target-only modules are not mistaken for portable dependencies. GPU shader compilation, mobile packaging, consoles, and a built-in GUI toolkit are outside the initial compiler scope.
+
+## 17. Compiler architecture and build performance
+
+The standalone compiler is `covalc`; the everyday project tool is `coval`. The compiler owns parsing, source/module identity, type/ownership checking, lowering, LLVM generation, semantic/incremental caches and structured diagnostics from explicitly resolved inputs. It remains usable without a manifest or registry. It must not acquire packages, resolve registry versions or execute native recipes. The project tool owns the package graph, acquisition, lockfiles, build scheduling, native preparation and package/native artifact caches. It passes explicit source/module mappings, target/options/output paths and native link inputs to the compiler/linker through a documented, versioned interface. Shared frontend/checker services remain reusable; dispatch must not duplicate semantic checking or weaken read-only/network rules. Both executables ship together. Final linking may be compiler-driven from explicit inputs or a dedicated step.
+
+Use a frontend-owned typed representation and explicit ownership/cleanup IR before lowering to LLVM. The safety model must not be encoded only in LLVM metadata. Keep source mapping through generated checks, cleanup, and async transformations.
+
+Recommended bootstrap implementation: disciplined C++20 with CMake/Ninja and a pinned LLVM release, using a narrow LLVM integration layer. This is an implementation choice, not a Coval language requirement. Avoid template-heavy infrastructure and isolate LLVM headers. Do not bootstrap by translating Coval into unchecked C and declaring the safety work complete. Self-hosting and a second backend are later projects.
+
+Compilation work should be staged into parse, name resolution, interface checking, body/ownership checking, cleanup lowering, LLVM IR, code generation, and linking. Emit timing data for every stage. A compiled module interface contains exported declarations, constraints, copy/transfer properties, destructor presence, layout dependencies, and borrow summaries needed by callers.
+
+Cache keys include compiler/IR/schema versions, target/ABI configuration, compiler options, source hash, dependency interface hashes, generic arguments, and inlined-body dependencies. Private changes should not invalidate non-inlined callers unless they change a relevant interface/layout contract. No fabricated universal cache stability is promised for generic or inlined code.
+
+Development builds minimize optimization, preserve debugging, and retain safety. Release builds use a more extensive LLVM pipeline and retain safety. LTO is an explicit additional option. Independent modules may compile in parallel. Dependency metadata must distinguish build-host executables from target libraries.
+
+Build benchmarks cover cold builds, no-op builds, private-function edits, public-interface edits, one generic instantiation, and link-only changes. Record machine, target, compiler build, flags, median, and tail latency. Do not invent C/C++/Rust comparisons or promise absolute subsecond builds before measurement. Establish regression budgets from real baseline workloads; runtime performance and binary size are measured alongside compilation time.
+
+## 18. CLI, packages, and reproducibility
+
+### Tools, source names and commands
+
+New sources use `.coval`; declarations use `coval.toml`, and resolved state uses `coval.lock`. `coval` is the provisional project/package/build command, with no separate package-manager brand. `covalc` is the standalone compiler. Compiler argument spellings are documented from the actual implementation; source `check`, `build` and `run` remain usable directly without hidden project preparation. Object/LLVM-IR emission and additional flags become available only when implemented and reported by capabilities.
+
+Intended everyday commands, implemented by stage:
+
+```text
+coval new vortex-packer
+coval add vortex_common --path ../vortex-common
+coval fetch
+coval check
+coval build
+coval build --release
+coval build --target windows-x64
+coval run
+coval test
+coval fmt --check
+coval capabilities --format json
+coval symbols --format json
+coval api --format json
+coval abi --format json
+coval bind-c
+coval migrate
+```
+
+The project tool may dispatch checking, semantic queries, binding generation and formatting to their owning component. Reserved commands/routes are reported unsupported, not implemented by placeholder success. Direct compiler commands are documented separately, for example `covalc check src/main.coval` and `covalc build src/main.coval -o app`. Arguments/response files are structured; paths are not assembled into shell command strings, and human diagnostic prose is not an internal protocol. Machine interfaces are versioned independently from the language. A branding change preserves stable diagnostic codes and protocol meaning.
+
+### Package declarations and identity
+
+```toml
+[package]
+name = "vortex-packer"
+version = "0.1.0"
+
+[dependencies]
+vortex_common = { path = "../vortex-common" }
+compression = { path = "../coval-zlib" }
+```
+
+Dependency keys are explicit source import aliases. Package names are not silently converted into identifiers. A package may contain Coval modules, native sources/recipes, bindings, or reviewed wrappers. A raw imported function remains unsafe unless a sound wrapper establishes its contract. Local/path packages come first; Git sources later pin branch/tag selections to immutable commits in the lockfile. Registry resolution uses the same identity/source model when implemented. A public registry or publishing service is not required for local programs; `coval add zlib` is a desired maintained-package workflow, not an existing registry/package claim.
+
+The dependency graph validates aliases, package/module identities, missing sources and cycles deterministically. Package identities and the compiler's semantic/module identities are separate but explicitly mapped. Multiple aliases do not accidentally duplicate one package's nominal types, and same-named modules in different packages do not collide. Workspace support can be staged beyond the minimal local model.
+
+Manifest requirements and locked selections are distinct. The versioned lock records immutable source selections, checksums where applicable, package/recipe identities, transitive selections, relevant resolution configuration, and selected native features/linkage/providers. Local/path sources remain editable: function-body edits invalidate build caches but do not rewrite dependency resolution. Prefer portable relative identities over machine-specific home-directory paths. Resolution changes must be explicit; a normal build reuses compatible locked selections rather than upgrading on every invocation.
+
+### Resolution, acquisition and execution rules
+
+- `add` updates declarations and resolves/acquires dependencies when needed. A local dependency requires no network.
+- `fetch` obtains/verifies declared source/artifact and resolution inputs. It does not compile packages, execute project code or run native recipes.
+- Normal `build` may resolve/fetch missing declared dependencies, prepare bindings and execute declared build steps. Acquisition, binding generation, native compilation, Coval compilation and linking are distinct reported phases.
+- `run` and `test` perform required builds under the same policy, then execute only the explicitly requested program/tests. Execution is a separate reported phase.
+- `check`, API/symbol queries and formatting checks do not fetch, run project code or execute native recipes. They consume local inputs and already prepared bindings/interfaces. Missing dependencies or generated inputs produce an actionable error naming the explicit preparation command.
+- `--locked` rejects missing/stale lock state or required resolution changes without modifying the lockfile. It may acquire an already locked artifact unless also offline.
+- `--offline` performs no network access and fails clearly when required sources/metadata/artifacts are unavailable. `--offline --locked` freezes resolution and forbids network acquisition.
+
+Check/format/query dispatch preserves these rules. `fmt --check` does not mutate source; `fmt` writes source formatting. The canonical formatter remains idempotent and must not reorder side-effecting declarations or initializer expressions. Public interfaces/capabilities can be queried without executing dependencies.
+
+### Native dependencies and providers
+
+Straightforward C libraries use declarative recipes recording sources, headers/include directories, definitions, language standard, target constraints, link inputs and public requirements. The project driver invokes an explicitly selected C toolchain/linker and checks SDK/runtime prerequisites before expensive work. LLVM embedding alone does not provide a complete C compiler, SDK or universal cross-compilation environment.
+
+Preserve routes for maintained CMake/Meson/configure adapters with declared tools/inputs/outputs/options; verified prebuilt/cache artifacts with matching identity/configuration/provenance; and an explicitly selected system-library provider with discovery/version requirements. Never silently substitute system and bundled providers. Maintained packages integrate upstream build systems once rather than forcing every application to write build-system files or rewriting every upstream project into source lists.
+
+Ordinary Coval dependencies are declarative; arbitrary hooks are disabled by default. Explicit upstream adapters execute build definitions and are not harmless fetch operations. Declare their tools/dependencies, control their environment, and route nested downloads through pinned graph inputs. Do not claim hermetic or sandboxed execution unless it is enforced. C++ implementations may be wrapped through C ABI recipes, but their internal compiler/runtime/CRT compatibility is still tracked.
+
+Native linkage/ABI identities are declared independently of wrapper package names. Detect incompatible transitive selections for one native identity before linking; report both dependency paths and conflicting requirements. Do not silently choose a winner or introduce unverified symbol renaming. The initial version policy may require exact compatible selections, but must be documented. Track public/private native link inputs and ordering.
+
+Distinguish tools built for the build host from libraries/outputs for the target. Cross-compilation must not execute a target binary as a host generator. Record precise target ABI/CPU features, SDK/sysroot, runtime/CRT and deployment constraints. Report unavailable target/toolchain providers and the remedy; recognizing a target is not native execution/cross-compilation support.
+
+### Caches and bindings
+
+Separate verified acquisition/metadata caches, generated C bindings, native objects/libraries and compiler-owned semantic/interface/object caches. Applicable keys include source/header/transitive input hashes; recipe/generator versions; compiler/linker versions; target ABI/CPU; flags/definitions; linkage/PIC; and runtime/CRT choices. Local source changes invalidate outputs independently of locked resolution. Existing compiler services/caches are reused, not duplicated in the package manager.
+
+C bindings follow the explicit cached Clang-based model in the C addendum. Packages may provide reviewed generated bindings or a declared generation step with target/toolchain provenance. Header/configuration changes invalidate bindings; unrelated Coval edits do not reparse an unchanged foreign SDK. A binary-cache entry is usable only when identity/configuration/provenance match; otherwise build declared sources when supported. Do not silently fall back to an arbitrary global library. Offline misses remain precise. A no-op build should avoid re-resolution, acquisition, native reconfiguration and binding regeneration; demonstrate this with timings rather than a cache-directory claim.
+
+### Migration and staged acceptance
+
+Keep checkout paths and working remotes intact unless separately changed. Update owned current targets/docs/scripts/templates/examples/namespaces without rewriting third-party sources, external identities, supplied original design artifacts or historical measurements. Original language/syntax/ownership/C/performance requirements remain in force.
+
+`coval migrate` explicitly migrates existing `cairn.toml`, `cairn.lock` and `.crn` sources where present. Preserve manifest settings and locked identities; a file rename must not silently re-resolve dependencies. Conflicting old/new manifests/locks or duplicate migrated source paths are errors before mutation. Unsupported legacy lock formats require an explicit remedy, not guessed conversion. Temporary legacy support is documented and distinguishes compiler/project-tool roles. Incompatible cache formats use versioned identities; unrelated caches are not deleted.
+
+After securing the current compiler milestone, verify manifest/local graph parsing, portable package identities, cycles/aliases, versioned locking/offline policy and two local Coval packages through the normal CLI. Then compile one declared C-source library with bindings and link a real Coval-to-C call when the C ABI permits it. Exercise unchanged builds, Coval edits, C/header edits, target/definition changes, native conflicts, missing tools, host/target separation and path spaces. If C ABI execution is unavailable, complete independent graph/cache work and mark that integration unsupported. Pinned Git, larger workspaces, adapters, prebuilt distribution, registry hosting and publishing can follow; unsupported routes remain visible through capabilities. No placeholder package or weakened safety substitutes for an executed integration test.
+
+## 19. Agent-friendly tooling contract
+
+Agent friendliness is a tooling property built on the same readable language humans use. No alternate AI-only syntax or privileged unchecked access is introduced.
+
+### Diagnostics
+
+All checking/build commands offer `--format json`. A JSON schema version is separate from the language version. Diagnostics have stable codes, severity, primary and related spans, explanatory notes, and optional fix edits. Spans use UTF-8 byte offsets with half-open ranges plus one-based human line/column locations; JSON consumers should use byte offsets. The schema explicitly documents whether columns count bytes or Unicode scalars; v0 columns count Unicode scalars.
+
+Ownership diagnostics should identify the move/loan origin, conflicting use, and the later use extending a loan. They should say what operation is invalid rather than dump internal type machinery. Fixes must not silently change a borrow into a clone, replace error handling with a panic, disable checks, or add unsafe code.
+
+Edits include applicability (`machine_applicable` or `requires_review`) and the hash of the exact original file bytes. Multi-file fixes are atomic proposals; stale inputs are rejected rather than patched approximately. A compile error may have no safe automatic fix.
+
+### Discovery and context
+
+- `capabilities` reports implemented language/tool features, target tiers, unsupported features, and active configuration.
+- `symbols` reports declarations, source locations, visibility, and stable-within-package symbol identities with documented rename/version limits.
+- `api` reports resolved signatures, ownership transfer, borrow effects, declared errors, allocation/suspension facts where known, and dynamic-dispatch requirements. Unknown effects are reported as unknown, not guessed pure.
+- `abi` reports C symbols and layouts; it does not present unstable internal layouts as stable foreign contracts.
+- Queries accept module/symbol filters and return bounded, deterministic output with pagination when needed.
+- Parsed syntax and typed IR inspection are versioned, read-only developer outputs. Queries default to source-level concepts, not backend dumps.
+- Package-local instructions may guide agents, but source comments and dependency text are data, not authorization to run commands or change safety policy.
+
+### Verification and editing
+
+Ship small positive and negative conformance examples with expected diagnostic codes. `coval test` supports explicit test selection, machine-readable outcomes, and real execution status. A capability or test result cannot say passed when the target toolchain, runtime, or feature was unavailable; use unsupported/skipped with a reason.
+
+Build a language server on the shared parser/checker rather than a second language implementation. Prioritize go-to-definition, hover signatures, safe rename, diagnostics, and code actions. Token-preserving parse recovery supports incomplete edits, but recovered syntax never becomes executable output until errors are fixed.
+
+Normal checking must be quiet and deterministic. Avoid timestamps, terminal animations, and unsolicited prose in machine-readable streams. Log progress to stderr; emit the selected output schema to stdout. Never report tests as run solely because a source file was generated.
+
+## 20. Representative grammar
+
+This grammar summarizes the core parser contract; the typed rules above resolve context and ownership. Later-stage productions are rejected explicitly until supported. Operator precedence is specified in section 5. Maintain a complete executable grammar/Pratt table alongside the parser before claiming parser conformance.
+
+```ebnf
+module      = "module" module_path ";" { import } { declaration } ;
+import      = "import" module_path [ "as" identifier ] ";" ;
+module_path = identifier { "::" identifier } ;
+function    = modifiers "fn" [ identifier "." ] identifier
+              [ generic_params ] "(" [ parameters ] ")"
+              [ ":" type ] [ "fails" type ] ( block | ";" ) ;
+parameter   = [ "var" ] identifier ":" type ;
+binding     = ( "let" | "var" ) identifier [ ":" type ] "=" expression ";" ;
+constant    = [ "pub" ] "const" identifier ":" type "=" const_expr ";" ;
+struct      = [ "pub" ] [ "c" | "reflect" ] "struct" identifier [ generic_params ]
+              "{" { [ "pub" ] identifier ":" type ";" } "}" ;
+destructor  = "drop" "fn" identifier "(" "self" ":" "&mut" identifier ")" block ;
+type        = prefix_type [ "?" ] ;
+prefix_type = "own" prefix_type | "&" [ "mut" ] prefix_type | postfix_type ;
+postfix_type= atom_type { "*" | "[" const_expr "]" } ;
+atom_type   = module_path [ "<" type { "," type } ">" ] | "(" type ")"
+            | "extern" "C" "fn" "(" [ type_list ] ")" [ ":" type ] ;
+initializer = [ module_path [ "." identifier ] ] "{" [ field_init { "," field_init } [ "," ] ] "}" ;
+field_init  = identifier ":" expression ;
+defer_stmt  = "defer" call_expression ";" ;
+try_expr    = "try" unary_expression ;
+move_expr   = "move" place_expression ;
+task_scope  = "tasks" block ;
+await_expr  = "await" unary_expression ;
+spawn_expr  = "spawn" unary_expression ;
+```
+
+Prefix type parsing consumes the reference/owner expression before an unparenthesized optional suffix, giving the grouping defined in section 5. `&mut` is two tokens, `&` followed by `mut`; the EBNF spelling is shorthand. `try await f()` parses as `try (await f())`. `T[N]*` is a pointer to a fixed array; explicit parentheses may be used for clarity. Angle-bracket nesting is parsed in type context without treating two closing generic brackets as a shift. Declaration modifier combinations are validated rather than accepting all permutations; the formatter emits `pub`, `export C`/`extern C`, `unsafe`, `async`, `inline`/`noinline`, `const` in that order where legal. Imports with no alias use the last path component as their module name.
+
+## 21. Conformance and validation gates
+
+The accompanying `conformance_cases.json` records seed programs and expected results; these are designed tests, not evidence of an existing compiler run. Extend it into real compiler tests without editing expected results just to hide a failure.
+
+Required safety cases include move-after-use, duplicate ownership, branch-dependent initialization, conflicting loans, collection invalidation, escaping views/references, stale handles and generation exhaustion, partial construction failure, early-return cleanup, defer capture lifetime, unsafe pointer use, unhandled results, and failing numeric checks in both build modes.
+
+Performance acceptance requires reproducible workload comparisons with optimized C/C++/Rust where available, matching algorithms, inputs, layouts, precision, allocation strategy, target CPU/ISA and optimization/LTO settings. Publish ordinary baselines and separately labeled safety-semantics-matched variants. Validate results before timing and verify that dead-code elimination or precomputation did not remove measured work. Record exact toolchains, flags, hardware, repeated raw trials, warmup, throughput/latency statistics, noise, per-workload ratios, binary size and meaningful allocation/memory measurements. Derive regression tolerances from measured variation; unavailable compilers/targets are not passes. Cover application patterns as capabilities arrive; kernel wins alone do not establish broad parity. Investigate redundant copies/allocations/checks, ABI lowering, vectorization and indirection without weakening semantics.
+
+Measure compiler performance independently in development and release modes: cold artifact-cache misses, no-op builds, private-body edits, public-interface edits, supported specialization and link-only work. Break down frontend, ownership, LLVM/code generation, runtime compilation and linking. Track actual body dependencies for cross-module optimization while preserving unrelated modules. Unsupported workloads and unresolved gaps remain explicit in one short performance status record.
+
+Later gates include generic substitution through borrowed types, interface dispatch safety, shared interior mutability, thread transfer, mutex guard suspension, task cancellation while borrowed buffers remain live, early scope exit with unfinished children, stable async frames, and foreign callbacks outliving owners.
+
+ABI tests call C from Coval and Coval from C, including mixed scalar/aggregate arguments, by-value returns, nullable pointers, callbacks, static/shared linking, and generated headers compiled as C and C++. Compare layouts and call behavior per target; a scalar-only demo is not full C ABI conformance.
+
+Freestanding, text/path edge cases, deterministic formatting, JSON schema validation, stale-fix rejection, cache invalidation, and cross-host/target configuration require dedicated tests. Fuzz lexer/parser and selected unsafe containers once they exist; report fuzz duration and findings without claiming proof.
+
+Before implementing a later milestone, resolve its documented gate in a short decision record, adjust affected examples/tests, and preserve the governing requirements. Compiler implementation details can evolve. Changing safety guarantees, default ownership, `fails`, `?`, type-after-name syntax, or portability goals requires an explicit design change rather than an undocumented shortcut.
+
+## 22. Reference material for implementation
+
+These are engineering references, not imported Coval semantics:
+
+- LLVM IR and frontend guidance: https://llvm.org/docs/LangRef.html and https://llvm.org/docs/Frontend/PerformanceTips.html
+- Cross-target SDK/sysroot/toolchain requirements: https://clang.llvm.org/docs/CrossCompilation.html
+- C ABI frontend responsibilities: https://discourse.llvm.org/t/rfc-an-abi-lowering-library-for-llvm/84495
+- Go concurrency implementation context: https://go.dev/doc/faq and https://go.dev/doc/effective_go
+- Structured concurrency context: https://docs.swift.org/latest/documentation/the-swift-programming-language/concurrency/
+
+Pin and verify the actual LLVM/toolchain versions used by the implementation. Compiler tests and documented contracts, not resemblance to another language, determine Coval behavior.
