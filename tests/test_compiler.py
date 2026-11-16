@@ -6,6 +6,7 @@ from pathlib import Path
 import random
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 
@@ -17,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = json.loads((ROOT / "docs/diagnostics.schema.json").read_text())
 SEEDS = json.loads((ROOT / "docs/conformance_cases.json").read_text())
 WORK.mkdir(parents=True, exist_ok=True)
+RUN = Path(tempfile.mkdtemp(prefix="run-",dir=WORK))
 sys.argv[1:] = []
 
 
@@ -25,7 +27,7 @@ class CompilerTests(unittest.TestCase):
 
     def fixture(self, text, name=None):
         CompilerTests.count += 1
-        folder = WORK / (name or f"case_{self.count}")
+        folder = RUN / (name or f"case_{self.count}")
         folder.mkdir(exist_ok=True)
         source = folder / "main.crn"
         source.write_bytes(text.encode() if isinstance(text, str) else text)
@@ -174,7 +176,7 @@ class CompilerTests(unittest.TestCase):
                 self.reject("module tests.bad;\n"+body, code)
 
     def test_unsupported_and_cli(self):
-        for body in ["struct X{}", "import core.math;", "fn f(x:&u32){}", "fn main(){let x:u32?=null;}", "async fn main(){}", "fn main(){let x=\"hello\";}", "fn main(){let x:f64=1;}"]:
+        for body in ["struct X{}", "fn f(x:&u32){}", "fn main(){let x:u32?=null;}", "async fn main(){}", "fn main(){let x=\"hello\";}", "fn main(){let x:f64=1;}"]:
             self.reject("module tests.future;\n"+body, "E0901", "unsupported")
         self.envelope(self.invoke("build", "--format", "json"))
         self.envelope(self.invoke("check", WORK/"nonexistent.crn", "--format", "json"))
@@ -298,6 +300,111 @@ class CompilerTests(unittest.TestCase):
         source.write_text(source.read_text().replace("=1+1;","=1+2;"))
         public=build()
         self.assertNotEqual(private["public_interface_fingerprint"],public["public_interface_fingerprint"])
+
+    def module_fixture(self, files):
+        source=self.fixture(files["main.crn"])
+        for name,text in files.items():
+            path=source.parent/name
+            path.parent.mkdir(parents=True,exist_ok=True)
+            path.write_text(text,encoding="utf-8")
+        return source
+
+    def test_local_module_execution(self):
+        source=self.module_fixture({
+            "main.crn":"module app; import game.math; import game.other as more; fn main():i32{return math.twice(more.value)+math.bias;}",
+            "game/math.crn":"module game.math; import game.shared as common; public const bias:i32=common.bias; fn helper(x:i32):i32{return x*2;} public fn twice(x:i32):i32{return helper(x);}",
+            "game/other.crn":"module game.other; import game.shared; public const value:i32=shared.bias+17; fn helper():i32{return 99;}",
+            "game/shared.crn":"module game.shared; public const bias:i32=2;",
+        })
+        for release in (False,True):
+            executable=source.parent/("module.exe" if os.name=="nt" else "module")
+            args=["build",source,"-o",executable,"--format","json"]+(["--release"] if release else [])
+            result=self.invoke(*args); self.envelope(result); self.assertEqual(result.returncode,0,result.stderr)
+            self.assertEqual(subprocess.run([str(executable)]).returncode,40)
+        # An explicit module root can differ from the entry source directory.
+        nested=source.parent/"entry/main.crn"; nested.parent.mkdir(); nested.write_text(source.read_text())
+        result=self.invoke("check",nested,"--module-root",source.parent,"--format","json")
+        self.envelope(result); self.assertEqual(result.returncode,0)
+
+    def test_module_diagnostics(self):
+        cases=[
+            ({"main.crn":"module app; import dep as main; fn main(){}","dep.crn":"module dep;"},"E0101","main.crn"),
+            ({"main.crn":"module app; import dep; fn main(){let x=dep.hidden;}","dep.crn":"module dep; const hidden:i32=1;"},"E0111","main.crn"),
+            ({"main.crn":"module app; import missing; fn main(){}"},"E0110","main.crn"),
+            ({"main.crn":"module app; import dep; fn main(){dep.hidden();}","dep.crn":"module dep; fn hidden(){}"},"E0111","main.crn"),
+            ({"main.crn":"module app; import dep; fn main(){}","dep.crn":"module wrong;"},"E0112","main.crn"),
+            ({"main.crn":"module app; import dep; fn main(){}","dep.crn":"module dep; fn broken(){let x:bool=3;}"},"E0102","dep.crn"),
+            ({"main.crn":"module app; import dep; fn main(){}","dep.crn":"module dep; fn broken(}"},"E0003","dep.crn"),
+            ({"main.crn":"module app; import dep; import dep; fn main(){}","dep.crn":"module dep;"},"E0101","main.crn"),
+            ({"main.crn":"module app; import dep; fn dep(){}","dep.crn":"module dep;"},"E0101","main.crn"),
+            ({"main.crn":"module app; import dep; fn main(){let dep=1; dep.f();}","dep.crn":"module dep; public fn f(){}"},"E0102","main.crn"),
+            ({"main.crn":"module app; import dep; fn main(){let x=unknown.f();}","dep.crn":"module dep;"},"E0110","main.crn"),
+        ]
+        for files,code,file in cases:
+            with self.subTest(code=code,files=files):
+                source=self.module_fixture(files)
+                result=self.invoke("check",source,"--format","json"); data=self.envelope(result)
+                self.assertNotEqual(result.returncode,0)
+                d=data["diagnostics"][0]; self.assertEqual(d["code"],code,data)
+                self.assertEqual(Path(d["primary_span"]["file"]).name,file)
+                if code=="E0102" and file=="dep.crn":
+                    text=files[file]; span=d["primary_span"]
+                    self.assertEqual(text.encode()[span["start_byte"]:span["end_byte"]],b"3")
+                    human=self.invoke("check",source)
+                    self.assertIn(str(source.parent/"dep.crn"),human.stderr)
+        source=self.module_fixture({"main.crn":"module app; import dep; fn main(){}","dep.crn":"module dep; import app;"})
+        data=self.envelope(self.invoke("check",source,"--format","json"))
+        self.assertEqual(data["status"],"unsupported")
+        self.assertEqual(data["diagnostics"][0]["code"],"E0901")
+
+    def test_imported_panic_location(self):
+        source=self.module_fixture({"main.crn":"module app; import dep; fn main(){let x=dep.inc(255);}","dep.crn":"module dep;\npublic fn inc(x:u8):u8 {return x+1;}"})
+        for mode in ([],["--release"]):
+            executable=source.parent/("panic.exe" if os.name=="nt" else "panic")
+            result=self.invoke("build",source,"-o",executable,"--format","json",*mode)
+            self.envelope(result); self.assertEqual(result.returncode,0,result.stderr)
+            run=subprocess.run([str(executable)],capture_output=True,text=True)
+            self.assertNotEqual(run.returncode,0); self.assertIn("dep.crn:2:",run.stderr); self.assertIn("P0001",run.stderr)
+
+    def test_module_cache_and_output_protection(self):
+        source=self.module_fixture({"main.crn":"module app; import dep; fn main():i32{return dep.value();}","dep.crn":"module dep; public fn value():i32{return hidden();} fn hidden():i32{return 1;}"})
+        dep=source.parent/"dep.crn"; executable=source.parent/"cache.exe"; timing=source.parent/"timing.json"
+        def build():
+            result=self.invoke("build",source,"-o",executable,"--timings",timing,"--format","json")
+            self.envelope(result); self.assertEqual(result.returncode,0,result.stderr)
+            return json.loads(timing.read_text())
+        self.assertFalse(build()["cache_hit"]); self.assertTrue(build()["cache_hit"])
+        dep.write_text(dep.read_text().replace("return 1;","return 2;"))
+        self.assertFalse(build()["cache_hit"])
+        self.assertEqual(subprocess.run([str(executable)]).returncode,2)
+        raw=dep.read_bytes()
+        data=self.envelope(self.invoke("build",source,"-o",dep,"--format","json"))
+        self.assertEqual(data["diagnostics"][0]["code"],"E0005"); self.assertEqual(dep.read_bytes(),raw)
+        for command in ("check","build"):
+            data=self.envelope(self.invoke(command,source,"--timings",dep,"--format","json"))
+            self.assertEqual(data["diagnostics"][0]["code"],"E0005"); self.assertEqual(dep.read_bytes(),raw)
+        data=self.envelope(self.invoke("build",source,"-o",executable,"--timings",executable,"--format","json"))
+        self.assertEqual(data["diagnostics"][0]["code"],"E0005")
+        dep.unlink()
+        data=self.envelope(self.invoke("build",source,"-o",executable,"--format","json"))
+        self.assertEqual(data["diagnostics"][0]["code"],"E0110")
+
+    def test_output_hardlink_protection(self):
+        source=self.fixture("module protect; fn main(){}")
+        alias=source.parent/"linked-source.exe"
+        try: os.link(source,alias)
+        except OSError as error: self.skipTest("filesystem denied hard-link creation: "+str(error))
+        original=source.read_bytes()
+        data=self.envelope(self.invoke("build",source,"-o",alias,"--format","json"))
+        self.assertEqual(data["diagnostics"][0]["code"],"E0005")
+        self.assertEqual(source.read_bytes(),original)
+
+    @unittest.skipIf(os.name=="nt","POSIX PATH lookup regression")
+    def test_invocation_through_path(self):
+        source=self.fixture("module path_lookup; fn main():i32{return 7;}")
+        env=dict(os.environ); env["PATH"]=str(COMPILER.parent)+os.pathsep+env.get("PATH","")
+        result=subprocess.run([COMPILER.name,"run",str(source)],cwd=WORK,env=env,capture_output=True,text=True,timeout=30)
+        self.assertEqual(result.returncode,7,result.stdout+result.stderr)
 
 
 if __name__ == "__main__":

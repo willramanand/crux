@@ -1,0 +1,11 @@
+module demo.math;
+
+public const offset: i32 = 2;
+
+fn multiply(value: i32, factor: i32): i32 {
+    return value * factor;
+}
+
+public fn twice(value: i32): i32 {
+    return multiply(value, 2);
+}

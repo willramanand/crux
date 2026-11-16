@@ -1,5 +1,6 @@
 #include "cairn.hpp"
 #include <iomanip>
+#include <cstdlib>
 #ifdef _WIN32
 #include <process.h>
 #else
@@ -9,7 +10,7 @@
 
 namespace cairn {
 [[noreturn]] void Source::fail(std::string code, std::string message, Span span) {
-    diagnostics.push_back({std::move(code), std::move(message), span});
+    diagnostics.push_back({std::move(code), std::move(message), span, locate(span)});
     throw Stop{};
 }
 std::pair<size_t,size_t> Source::position(size_t byte) const {
@@ -21,6 +22,7 @@ std::pair<size_t,size_t> Source::position(size_t byte) const {
     }
     return {line, column};
 }
+Location Source::locate(Span span) const { return {path,span,position(span.start),position(span.end)}; }
 void Source::validate() {
     if (text.size() > 4 * 1024 * 1024) fail("E0002", "prototype source limit is 4 MiB", {0,0});
     for (size_t i = 0; i < text.size();) {
@@ -57,8 +59,8 @@ std::string json_string(const std::string& value) {
 }
 void Source::report(bool json, const std::map<std::string,std::string>& checks, const std::string& command, const std::string& target) const {
     if (!json) {
-        for (const auto& d : diagnostics) { auto [line,col]=position(d.span.start);
-            std::cerr << path << ':' << line << ':' << col << ": error " << d.code << ": " << d.message << '\n'; }
+        for (const auto& d : diagnostics) { auto location=d.location.value_or(locate(d.span)); auto [line,col]=location.start;
+            std::cerr << location.file << ':' << line << ':' << col << ": error " << d.code << ": " << d.message << '\n'; }
         return;
     }
     bool unsupported=std::any_of(diagnostics.begin(),diagnostics.end(),[](const auto& d){ return d.code=="E0901"; });
@@ -68,9 +70,9 @@ void Source::report(bool json, const std::map<std::string,std::string>& checks, 
     size_t count=0; for(const auto& [name,status]:checks) std::cout << (count++?",":"") << json_string(name) << ':' << json_string(status);
     std::cout << "},\"diagnostics\":[";
     for (size_t i=0;i<diagnostics.size();++i) {
-        const auto& d=diagnostics[i]; auto [line,col]=position(d.span.start); auto [endline,endcol]=position(d.span.end);
+        const auto& d=diagnostics[i]; auto location=d.location.value_or(locate(d.span)); auto [line,col]=location.start; auto [endline,endcol]=location.end;
         std::cout << (i?",":"") << "{\"code\":" << json_string(d.code) << ",\"severity\":\"error\",\"message\":" << json_string(d.message)
-          << ",\"primary_span\":{\"file\":" << json_string(path) << ",\"start_byte\":" << d.span.start << ",\"end_byte\":" << d.span.end
+          << ",\"primary_span\":{\"file\":" << json_string(location.file) << ",\"start_byte\":" << d.span.start << ",\"end_byte\":" << d.span.end
           << ",\"start_line\":" << line << ",\"start_column\":" << col << ",\"end_line\":" << endline << ",\"end_column\":" << endcol
           << "},\"related\":[],\"notes\":[],\"fixes\":[]}";
     }
@@ -120,6 +122,15 @@ std::string fingerprint(const std::string& text) {
     uint64_t a=14695981039346656037ull,b=7809847782465536322ull;
     for(char raw:text) { auto c=static_cast<unsigned char>(raw); a=(a^c)*1099511628211ull; b=(b^c)*14029467366897019727ull; }
     std::ostringstream s; s<<std::hex<<a<<b; return s.str();
+}
+std::filesystem::path executable_path() {
+#ifdef _WIN32
+    char* path=nullptr;
+    if(_get_pgmptr(&path)||!path) throw std::runtime_error("cannot locate compiler executable");
+    return std::filesystem::absolute(path);
+#else
+    return std::filesystem::read_symlink("/proc/self/exe");
+#endif
 }
 int Type::bits() const {
     if(name=="bool") return 1;

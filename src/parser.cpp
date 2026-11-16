@@ -110,6 +110,9 @@ class Parser {
                 cast->span.start=left->span.start; cast->cast_type=type(); cast->span.end=ts[pos-1].span.end;
                 cast->args.push_back(std::move(left)); tree_limit(*cast); left=std::move(cast); continue;
             }
+            if(at(".")&&left->kind==Expr::Name) {
+                take(); left->text+='.'+identifier().text; left->span.end=ts[pos-1].span.end; continue;
+            }
             if(at("??")||at(".")||at("[")) s.fail("E0901","optional, member and index expressions are not implemented",peek().span);
             int p=precedence(peek().text); if(p<lowest||p==0) break;
             auto op=take(); auto right=expr(p+1);
@@ -170,6 +173,12 @@ public:
     Parser(Source& s,const std::vector<Token>& ts):s(s),ts(ts) {}
     Module module() {
         Module m; need("module"); m.name=path(); need(";");
+        while(eat("import")) {
+            auto start=ts[pos-1].span.start; auto name=path();
+            auto alias=name.substr(name.find_last_of('.')==std::string::npos?0:name.find_last_of('.')+1);
+            if(eat("as")) alias=identifier().text;
+            auto end=need(";").span.end; m.imports.push_back({name,alias,{start,end}});
+        }
         while(peek().kind!=Token::End) {
             Function f; f.span.start=peek().span.start; f.public_symbol=eat("public");
             if(eat("const")) {

@@ -17,7 +17,8 @@ std::string llvm_bytes(const std::string& bytes) {
     out<<"\\00"; return out.str();
 }
 class Backend {
-    Source& source; const Module& module;
+    Source* source=nullptr; const Program& program;
+    std::string source_global;
     std::ostringstream globals, declarations, code;
     std::set<std::string> intrinsics;
     int temporary=0,label_id=0,message_id=0;
@@ -31,11 +32,11 @@ class Backend {
     std::string instruction(const std::string& text) { auto v=temp(); line(v+" = "+text); return v; }
     void guard(const std::string& failure,const std::string& category,Span span) {
         auto fail=label(),ok=label();
-        auto [ln,col]=source.position(span.start);
+        auto [ln,col]=source->position(span.start);
         std::string message=category+": runtime safety check failed",name="@.msg"+std::to_string(message_id++);
         globals<<name<<" = private unnamed_addr constant ["<<message.size()+1<<" x i8] c\""<<llvm_bytes(message)<<"\"\n";
         line("br i1 "+failure+", label %"+fail+", label %"+ok); begin(fail);
-        line("call void @cairn_panic(ptr "+name+", ptr @.source, i32 "+std::to_string(ln)+", i32 "+std::to_string(col)+")");
+        line("call void @cairn_panic(ptr "+name+", ptr "+source_global+", i32 "+std::to_string(ln)+", i32 "+std::to_string(col)+")");
         line("unreachable"); begin(ok);
     }
     std::string cast(const std::string& value,Type from,Type to,Span span) {
@@ -88,7 +89,7 @@ class Backend {
         case Expr::Call: {
             std::string args;
             for(const auto& arg:e.args) { auto value=expression(*arg); if(!args.empty()) args+=", "; args+=ty(arg->type)+" "+value; }
-            auto call="call "+ty(e.type)+" @crn_"+e.text+"("+args+")";
+            auto call="call "+ty(e.type)+" @"+e.link_name+"("+args+")";
             if(e.type.name=="void") { line(call); return {}; } return instruction(call);
         }
         case Expr::Cast: return cast(expression(*e.args[0]),e.args[0]->type,e.type,e.span);
@@ -151,11 +152,13 @@ class Backend {
         }
     }
 public:
-    Backend(Source& source,const Module& module):source(source),module(module) {}
+    explicit Backend(const Program& program):program(program) {}
     std::string run() {
-        globals<<"@.source = private unnamed_addr constant ["<<source.path.size()+1<<" x i8] c\""<<llvm_bytes(source.path)<<"\"\n";
-        for(const auto& f:module.functions) {
-            temporary=0; code<<"define internal "<<ty(f.result)<<" @crn_"<<f.name<<'(';
+        for(size_t index:program.order) {
+        const auto& unit=*program.units[index]; source=unit.source; source_global="@.source."+std::to_string(index);
+        globals<<source_global<<" = private unnamed_addr constant ["<<source->path.size()+1<<" x i8] c\""<<llvm_bytes(source->path)<<"\"\n";
+        for(const auto& f:unit.module.functions) {
+            temporary=0; code<<"define internal "<<ty(f.result)<<" @"<<f.link_name<<'(';
             for(size_t i=0;i<f.parameters.size();++i) code<<(i?", ":"")<<ty(f.parameters[i].type)<<" %arg"<<i;
             code<<") {\n"; begin("entry");
             for(size_t i=0;i<f.parameters.size();++i) {
@@ -165,15 +168,16 @@ public:
             allocas(*f.body); statement(*f.body);
             if(!ended) line(f.result.name=="void"?"ret void":"unreachable"); code<<"}\n\n";
         }
-        for(const auto& f:module.functions) if(f.name=="main") {
+        }
+        for(const auto& f:program.units[0]->module.functions) if(f.name=="main") {
             code<<"define i32 @main() {\nentry:\n";
-            if(f.result.name=="void") code<<"  call void @crn_main()\n  ret i32 0\n";
-            else code<<"  %status = call i32 @crn_main()\n  ret i32 %status\n";
+            if(f.result.name=="void") code<<"  call void @"<<f.link_name<<"()\n  ret i32 0\n";
+            else code<<"  %status = call i32 @"<<f.link_name<<"()\n  ret i32 %status\n";
             code<<"}\n";
         }
         return "; Cairn typed scalar lowering; runtime checks precede optimization\n"+globals.str()+"\ndeclare void @cairn_panic(ptr, ptr, i32, i32) noreturn\n"+declarations.str()+"\n"+code.str();
     }
 };
 }
-std::string llvm_ir(Source& source,const Module& module) { return Backend(source,module).run(); }
+std::string llvm_ir(const Program& program) { return Backend(program).run(); }
 }

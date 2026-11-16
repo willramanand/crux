@@ -5,11 +5,39 @@ namespace {
 struct Binding { Type type; int id; bool mut; std::optional<Wide> constant; };
 class Checker {
     Source& s; Module& module;
+    Unit& unit; Program& program;
     std::map<std::string,Function*> functions;
     std::vector<std::map<std::string,Binding>> scopes{1};
     int next_id=0, loops=0;
     Type result;
-    Binding& lookup(const std::string& name,Span span) {
+    std::pair<Module*,std::string> qualified(const std::string& name,Span span) {
+        auto dot=name.find('.'); auto alias=name.substr(0,dot),member=name.substr(dot+1);
+        for(auto i=scopes.rbegin();i!=scopes.rend();++i) if(i->contains(alias)) s.fail("E0102","binding '"+alias+"' is not a module",span);
+        auto import=unit.imports.find(alias);
+        if(import==unit.imports.end()) s.fail("E0110","unknown module alias '"+alias+"'",span);
+        if(member.find('.')!=std::string::npos) s.fail("E0110","module access requires alias.symbol",span);
+        return {&program.units[import->second]->module,member};
+    }
+    Function* find_function(const std::string& name,Span span) {
+        if(name.find('.')==std::string::npos) {
+            auto it=functions.find(name); return it==functions.end()?nullptr:it->second;
+        }
+        auto [target,member]=qualified(name,span);
+        for(auto& f:target->functions) if(f.name==member) {
+            if(!f.public_symbol) s.fail("E0111","function '"+name+"' is private to module "+target->name,span);
+            return &f;
+        }
+        return nullptr;
+    }
+    Binding lookup(const std::string& name,Span span) {
+        if(name.find('.')!=std::string::npos) {
+            auto [target,member]=qualified(name,span);
+            for(const auto& c:target->constants) if(c.name==member) {
+                if(!c.public_symbol) s.fail("E0111","constant '"+name+"' is private to module "+target->name,span);
+                return {c.type,c.symbol,false,c.expr->constant};
+            }
+            s.fail("E0100","unknown constant '"+name+"'",span);
+        }
         for(auto i=scopes.rbegin();i!=scopes.rend();++i) if(i->contains(name)) return i->at(name);
         s.fail("E0100","unknown binding '"+name+"'",span);
     }
@@ -48,7 +76,7 @@ class Checker {
     std::optional<Type> hint(const E& e) {
         if(e->kind==Expr::Boolean) return Type{"bool"};
         if(e->kind==Expr::Name) return lookup(e->text,e->span).type;
-        if(e->kind==Expr::Call) { auto it=functions.find(e->text); if(it!=functions.end()) return it->second->result; }
+        if(e->kind==Expr::Call) { auto f=find_function(e->text,e->span); if(f) return f->result; }
         if(e->kind==Expr::Cast) return e->cast_type;
         if(e->kind==Expr::Unary) return e->text=="!"?std::optional<Type>{Type{"bool"}}:hint(e->args[0]);
         if(e->kind==Expr::Binary) {
@@ -103,8 +131,8 @@ class Checker {
         case Expr::Call: {
             // A local with this name shadows the module function, but is not callable.
             for(auto i=scopes.rbegin();i!=scopes.rend();++i) if(i->contains(e->text)) s.fail("E0102","binding '"+e->text+"' is not callable",e->span);
-            auto it=functions.find(e->text); if(it==functions.end()) s.fail("E0100","unknown function '"+e->text+"'",e->span);
-            auto& f=*it->second;
+            auto function=find_function(e->text,e->span); if(!function) s.fail("E0100","unknown function '"+e->text+"'",e->span);
+            auto& f=*function; e->link_name=f.link_name;
             if(e->args.size()!=f.parameters.size()) s.fail("E0102","wrong argument count for '"+e->text+"'",e->span);
             for(size_t i=0;i<e->args.size();++i) expression(e->args[i],f.parameters[i].type);
             e->type=f.result; break;
@@ -197,7 +225,7 @@ class Checker {
         return false;
     }
 public:
-    Checker(Source& s,Module& module):s(s),module(module) {}
+    Checker(Program& program,Unit& unit):s(*unit.source),module(unit.module),unit(unit),program(program) {}
     void run(bool executable) {
         for(auto& f:module.functions) {
             if(functions.contains(f.name)) s.fail("E0101","duplicate function '"+f.name+"'",f.span);
@@ -224,7 +252,17 @@ public:
     }
 };
 }
-void check(Source& source,Module& module,bool executable) { Checker(source,module).run(executable); }
+void check(Program& program,bool executable) {
+    for(auto& unit:program.units) for(auto& f:unit->module.functions) f.link_name="crn_"+unit->module.name+"."+f.name;
+    for(size_t index:program.order) {
+        auto& unit=*program.units[index];
+        try { Checker(program,unit).run(executable&&index==0); }
+        catch(const Stop&) {
+            if(index!=0) program.units[0]->source->diagnostics.insert(program.units[0]->source->diagnostics.end(),unit.source->diagnostics.begin(),unit.source->diagnostics.end());
+            throw;
+        }
+    }
+}
 std::string interface_text(const Module& module) {
     std::ostringstream out; out<<module.name<<'\n';
     for(const auto& c:module.constants) if(c.public_symbol) {

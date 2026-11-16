@@ -16,13 +16,15 @@
 
 namespace cairn {
 struct Span { size_t start = 0, end = 0; };
-struct Diagnostic { std::string code, message; Span span; };
+struct Location { std::string file; Span bytes; std::pair<size_t,size_t> start, end; };
+struct Diagnostic { std::string code, message; Span span; std::optional<Location> location; };
 struct Stop {};
 struct Source {
     std::string path, text;
     std::vector<Diagnostic> diagnostics;
     [[noreturn]] void fail(std::string code, std::string message, Span span);
     std::pair<size_t,size_t> position(size_t byte) const;
+    Location locate(Span span) const;
     void validate();
     void report(bool json, const std::map<std::string,std::string>& checks, const std::string& command, const std::string& target) const;
 };
@@ -31,6 +33,7 @@ std::string read_file(const std::filesystem::path& path);
 void write_file(const std::filesystem::path& path, const std::string& text);
 int process(const std::vector<std::string>& arguments);
 std::string fingerprint(const std::string& text);
+std::filesystem::path executable_path();
 
 struct Token { std::string text; Span span; enum Kind { Word, Number, Symbol, End } kind; };
 std::vector<Token> lex(Source& source);
@@ -54,6 +57,7 @@ struct Expr {
     int symbol = -1;
     int tree_depth = 1;
     bool parenthesized = false;
+    std::string link_name;
 };
 using E = std::unique_ptr<Expr>;
 struct Stmt {
@@ -72,6 +76,7 @@ using S = std::unique_ptr<Stmt>;
 struct Parameter { std::string name; Type type; Span span; bool mutable_binding; int symbol = -1; };
 struct Function {
     std::string name;
+    std::string link_name;
     Span span;
     bool public_symbol = false;
     Type result;
@@ -79,9 +84,19 @@ struct Function {
     S body;
 };
 struct Constant { std::string name; Type type; E expr; Span span; bool public_symbol; int symbol = -1; };
-struct Module { std::string name; std::vector<Function> functions; std::vector<Constant> constants; };
+struct Import { std::string path, alias; Span span; };
+struct Module { std::string name; std::vector<Function> functions; std::vector<Constant> constants; std::vector<Import> imports; };
+struct Unit {
+    Source* source;
+    std::unique_ptr<Source> storage;
+    Module module;
+    std::map<std::string,size_t> imports;
+};
+struct Program { std::vector<std::unique_ptr<Unit>> units; std::vector<size_t> order; };
 Module parse(Source& source, const std::vector<Token>& tokens);
-void check(Source& source, Module& module, bool executable);
-std::string llvm_ir(Source& source, const Module& module);
+Program load_program(Source& entry, Module module, const std::filesystem::path& root);
+void check(Program& program, bool executable);
+std::string program_inputs(const Program& program);
+std::string llvm_ir(const Program& program);
 std::string interface_text(const Module& module);
 }

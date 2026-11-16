@@ -1,8 +1,8 @@
 # Cairn
 
-A C++20 compiler prototype for the [Cairn language design](docs/Cairn_Language_Spec_v0.md), using LLVM/Clang 23.1.1 for native object generation and linking.
+A C++20 compiler prototype for the [Cairn language design](docs/Cairn_Language_Spec_v0.md), using LLVM/Clang 23 for native object generation and linking. Tested host pins: Windows 23.1.1; Ubuntu 23.1.6.
 
-The first executable slice supports one source module, integer and boolean functions, local bindings, scalar constants, branches, loops, checked arithmetic, and checked integer casts. It implements `check`, `build`, `run`, and `capabilities`, including schema-valid JSON diagnostics. This is a partial M0/M1 implementation, not a complete safe-language implementation.
+The current executable slice supports local module imports and aliases, module privacy, integer and boolean functions, local bindings, scalar constants, branches, loops, checked arithmetic, and checked integer casts. It implements `check`, `build`, `run`, and `capabilities`, including schema-valid JSON diagnostics. This is a partial M0/M1 implementation, not a complete safe-language implementation.
 
 ## Build on Windows x64
 
@@ -26,6 +26,17 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
+## Build on Linux x64
+
+On the tested Ubuntu 24.04 WSL host: Clang **23.1.6** (`clang-23` and `clang++-23`), CMake 3.25+, Ninja, Python 3, GCC/libc headers and the native linker.
+
+```bash
+bash scripts/build-linux.sh
+bash scripts/build-linux.sh Release
+```
+
+The script uses exact configured version checking. `CAIRN_LLVM_VERSION`, `CAIRN_CLANG`, and `CAIRN_CXX` may select another explicitly tested installation. Windows and Linux are separate native-host tests; cross compilation remains unsupported. The compiler currently invokes installed Clang, so a full LLVM source build is optional.
+
 ## Try Cairn
 
 ```powershell
@@ -35,6 +46,7 @@ ctest --test-dir build --output-on-failure
 .\build\arithmetic.exe
 $LASTEXITCODE  # 30
 .\build\cairn.exe run examples\arithmetic.crn
+.\build\cairn.exe run examples\modules\main.crn  # returns 42
 .\build\cairn.exe run examples\overflow.crn --release
 ```
 
@@ -42,7 +54,9 @@ $LASTEXITCODE  # 30
 
 `build --release` uses LLVM `-O2`; ordinary builds use `-O0`. Both retain runtime safety checks. Native linking requires the configured host C toolchain. The Windows build records its SDK include and library paths so the resulting compiler also works from ordinary shells. Reconfigure after moving or replacing the SDK.
 
-Build artifacts, LLVM IR, cache inputs, and metadata are under `.cairn/`. Add `--timings build/timings.json` to collect measured stage durations. `-o` chooses the executable location. The cache supports serial whole-source builds and validates artifact fingerprints. It does not yet provide package dependency or private-caller invalidation.
+Build artifacts, LLVM IR, cache inputs, and metadata are under `.cairn/`. Add `--timings build/timings.json` to collect measured stage durations. `-o` chooses the executable location. The cache validates every loaded module and output artifact. Any source edit rebuilds the graph's shared object; selective caller reuse and package resolution are not implemented.
+
+`import demo.math as numbers;` loads `demo/math.crn` relative to the entry file's directory. Override that directory with `--module-root DIRECTORY`. The loaded file must declare `module demo.math;`. Calls and constants use the alias (`numbers.twice(20)`, `numbers.offset`); declarations are private unless marked `public`. Only direct imports are visible. Cyclic imports are explicitly unsupported. Diagnostics and runtime panics name the originating source file.
 
 ## Design and validation
 
@@ -50,4 +64,4 @@ The seven supplied design-package files are preserved byte-for-byte in [docs](do
 
 See [implementation status and decisions](docs/IMPLEMENTATION.md) for supported grammar, limitations, trusted runtime code, validation results, and the next task. The tests execute supported seeds and report later-stage seeds as unsupported, never as passed. The diagnostic validator checks every constraint used by the supplied schema without requiring Python packages.
 
-Linux has a conditional build/driver path but has not been compiled or executed here. macOS and cross compilation are unsupported. Ownership, borrowing, structs, errors, collections, C interoperability, concurrency, and the standard library are not yet implemented.
+Windows x64 and Ubuntu Linux x64 have native compilation and execution tests in Debug and Release compiler configurations. macOS and cross compilation are unsupported. Floats, pointer-width integers, ownership, borrowing, structs, errors, collections, C interoperability, concurrency, and the standard library are not yet implemented.
