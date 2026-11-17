@@ -48,7 +48,8 @@ void run_stage(coval::Source& source) {
 
 namespace {
 // Inputs that ended in a diagnosis rather than running every stage (reported by the replay main).
-size_t diagnosed_inputs = 0;
+// Only the replay main reads it; libFuzzer builds just count.
+[[maybe_unused]] size_t diagnosed_inputs = 0;
 } // namespace
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
