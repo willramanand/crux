@@ -3978,7 +3978,7 @@ fn main(): i32 {
                 self.reject("module main; " + declarations + " fn main() {}", code)
 
     def test_array_slice_method(self):
-        # Frontend only until lowering lands (R1c-2): `check` must accept these programs.
+        # Every accepted form also builds and runs (test_subslice_lowering checks values).
         helpers = ("fn head(s: Slice<u8>): Slice<u8> from s { return s.slice(0, 1); } "
                    "fn front(m: SliceMut<u8>): SliceMut<u8> from m { return (move m).slice(0, 1); } "
                    "fn tail(m: SliceMut<u8>): Slice<u8> from m { return m.slice(1, m.len()); } "
@@ -4009,9 +4009,7 @@ fn main(): i32 {
         ]
         for body in accepted:
             with self.subTest(body=body):
-                source = self.fixture("module main; " + helpers + "fn main() { " + body + " }")
-                data = self.envelope(self.invoke("check", source, "--format", "json"))
-                self.assertEqual(data["status"], "success", data)
+                self.native("module main; " + helpers + "fn main() { " + body + " }", 0)
         cases = [
             # Statically bad ranges on fixed arrays.
             (fixed + "let s = a.slice(0, 5);", "E0501"),
@@ -4071,6 +4069,68 @@ fn main(): i32 {
         for declarations, code in modules:
             with self.subTest(declarations=declarations):
                 self.reject("module main; " + declarations + " fn main() {}", code)
+
+    SUBSLICES = """module main;
+fn copy(dst: SliceMut<u8>, src: Slice<u8>) {
+    var i: usize = 0;
+    while (i < dst.len()) { dst[i] = src[i]; i = i + 1; }
+}
+fn sum(s: Slice<u8>): i32 {
+    var t: i32 = 0; var i: usize = 0;
+    while (i < s.len()) { t = t + (s[i] as i32); i = i + 1; }
+    return t;
+}
+fn set(m: SliceMut<u8>, v: u8) { m[0] = v; }
+fn tail(m: SliceMut<u8>): SliceMut<u8> from m { let n = m.len(); return (move m).slice(1, n); }
+fn main(): i32 {
+    var a: u8[6] = [1, 2, 3, 4, 5, 6];
+    let b: u8[6] = [10, 20, 30, 40, 50, 60];
+    copy(a.slice(1, 3), b.slice(4, 6));
+    if (a[0] != 1 || a[1] != 50 || a[2] != 60 || a[3] != 4) { return 1; }
+    let s = b.slice(1, 5);
+    let t = s.slice(1, 3);
+    if (t.len() != 2 || t[0] != 30 || t[1] != 40) { return 2; }
+    let n: usize = 3;
+    if (b.slice(n, n).len() != 0 || s.slice(4, 4).len() != 0 || b.slice(6, 6).len() != 0) {
+        return 3;
+    }
+    let m: SliceMut<u8> = &mut a;
+    let u: SliceMut<u8> = m.slice(2, 6);
+    set(u.slice(1, 2), 99);
+    if (sum(m.slice(3, 4)) != 99) { return 4; }
+    let r = tail(m);
+    r[0] = 7;
+    if (a[1] != 7 || a[3] != 99) { return 5; }
+    if (a.slice(0, 6)[5] != 6 || sum(b.slice(0, 6)) != 210) { return 6; }
+    var c: u8[3] = [0, 0, 0];
+    copy(&mut c, b.slice(0, 3));
+    if (sum(&c) != 60 || c[2] != 30) { return 7; }
+    return 42;
+}
+"""
+
+    def test_subslice_lowering(self):
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(self.SUBSLICES, 42, mode=mode)
+        # Bounds: start > end, end > len and a start that would wrap when subtracted.
+        helpers = ("fn view(s: Slice<u8>, start: usize, end: usize): usize "
+                   "{ return s.slice(start, end).len(); } ")
+        bad = [
+            "let a: u8[4] = [1, 2, 3, 4]; var i: usize = 3; let n = a.slice(i, 2).len();",
+            "let a: u8[4] = [1, 2, 3, 4]; var e: usize = 5; let n = a.slice(0, e).len();",
+            "let a: u8[4] = [1, 2, 3, 4]; let n = view(&a, 2, 1);",
+            "let a: u8[4] = [1, 2, 3, 4]; let n = view(&a, 0, 5);",
+            "let a: u8[4] = [1, 2, 3, 4]; let n = view(&a, 18446744073709551615, 2);",
+            "let a: u8[4] = [1, 2, 3, 4]; let n = view(&a, 18446744073709551615, "
+            "18446744073709551615);",
+            "let a: u8[4] = [1, 2, 3, 4]; let s = a.slice(1, 3); let n = view(s, 0, 3);",
+        ]
+        for body in bad:
+            for mode in ("debug", "release"):
+                with self.subTest(body=body, mode=mode):
+                    self.native("module main; " + helpers + "fn main() { " + body + " }",
+                                panic="P0006", mode=mode)
 
     def test_slice_bound_reservations_nest(self):
         # A subview's bound reservations must release only their own stack entries: an outer

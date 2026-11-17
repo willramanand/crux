@@ -161,6 +161,7 @@ class Backend {
     std::optional<std::string> constant_text(const Expr& e);
     Addr address(const Expr& e);
     std::pair<Addr, Value> array_storage(const Expr& base);
+    Value subslice(const Expr& e);
     // Producers return the value with the IR type of the instruction that made it; expression()
     // checks it against the Crux type (void: no value).
     Value cast(const Value& value, const Type& from, const Type& to, Span span);

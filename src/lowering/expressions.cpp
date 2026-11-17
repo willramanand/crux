@@ -487,6 +487,8 @@ Value Backend::expression_value(const Expr& e) {
         return fn.load(address(e));
     case Expr::Length:
         return array_storage(*e.args[0]).second;
+    case Expr::Subslice:
+        return subslice(e);
     case Expr::Initializer:
     case Expr::ArrayLiteral:
     case Expr::ArrayRepeat:
@@ -562,6 +564,25 @@ Value Backend::expression_value(const Expr& e) {
     default:
         throw std::runtime_error("internal error: unchecked literal reached LLVM lowering");
     }
+}
+// `x.slice(start, end)`: base storage, then start, then end; `start > end` or `end > len`
+// (unsigned, compared before subtracting) panics P0006. The view is `{ data + start, end -
+// start }`, the representation shared by Slice and SliceMut.
+Value Backend::subslice(const Expr& e) {
+    const auto& base = *e.args[0];
+    auto [pointer, length] = array_storage(base);
+    const auto start = expression(*e.args[1]);
+    const auto end = expression(*e.args[2]);
+    const auto reversed = fn.icmp(Pred::Ugt, start, end);
+    const auto beyond = fn.icmp(Pred::Ugt, end, length);
+    const auto outside = fn.binary(BinOp::Or, reversed, beyond);
+    guard(outside, "P0006", e.span);
+    const auto count = fn.binary(BinOp::Sub, end, start);
+    const auto data = base.type.length == Type::unsized ? fn.offset(pointer, start)
+                                                         : fn.element(pointer, start, true);
+    const auto empty = fn.poison(ir(e.type));
+    const auto view = fn.insert(empty, data.value(types), 0);
+    return fn.insert(view, count, 1);
 }
 // `a ?? b`: the payload is copied on the present edge, the fallback built on the other.
 Value Backend::coalesce(const Expr& e, const Addr& dest) {
