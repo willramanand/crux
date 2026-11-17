@@ -216,6 +216,17 @@ class LspTests(unittest.TestCase):
         other=self.client(encodings=['utf-32'])
         other.stop()
 
+    def test_capabilities_and_options(self):
+        report=json.loads(subprocess.run([str(TOOL),'capabilities','--format','json'],check=True,
+                                         capture_output=True,timeout=30).stdout)
+        self.assertIn('lsp',report['commands'])
+        self.assertEqual(report['language_server']['transport'],'stdio')
+        self.assertFalse(report['language_server']['code_generation'])
+        rejected=subprocess.run([str(TOOL),'lsp','--tcp'],capture_output=True,timeout=30,
+                                stdin=subprocess.DEVNULL)
+        self.assertEqual(rejected.returncode,1)
+        self.assertIn(b'unsupported option',rejected.stderr)
+
     def test_end_of_input_exits(self):
         client=self.client()
         client.process.stdin.close()
