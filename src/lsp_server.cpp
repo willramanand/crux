@@ -247,8 +247,8 @@ class LineIndex {
     }
     Json position(size_t byte, bool utf8) const {
         byte = std::min(byte, text.size());
-        const auto line = static_cast<size_t>(
-            std::upper_bound(starts.begin(), starts.end(), byte) - starts.begin() - 1);
+        const auto line = static_cast<size_t>(std::upper_bound(starts.begin(), starts.end(), byte) -
+                                              starts.begin() - 1);
         const auto end = std::min(byte, content_end(line));
         size_t units = 0;
         for (size_t at = starts[line]; at < end;) {
@@ -405,6 +405,7 @@ struct Analysis {
     bool depends_on_everything = true;
     std::string context_note;
     std::string target;
+    bool complete = false; // every stage ran; otherwise checking stopped at the first error
 };
 struct Document {
     std::string uri, key;
@@ -498,7 +499,19 @@ std::shared_ptr<Analysis> analyze(const Document& document, const SourceProvider
     auto result = std::make_shared<Analysis>();
     result->version = document.version;
     result->target = target.name;
-    result->source = std::make_unique<Source>(Source{document.path.string(), document.text, {}});
+    try {
+        result->source =
+            std::make_unique<Source>(Source{document.path.string(), document.text, {}});
+    } catch (const std::exception& error) {
+        // The narrow path form can be unrepresentable (Windows code page); report, never crash.
+        result->source = std::make_unique<Source>(Source{"<document>", document.text, {}});
+        result->source->diagnostics.push_back(
+            {"E9000",
+             std::string("cannot analyze this document path: ") + error.what(),
+             {0, 0},
+             std::nullopt});
+        return result;
+    }
     auto& source = *result->source;
     try {
         source.validate();
@@ -524,7 +537,9 @@ std::shared_ptr<Analysis> analyze(const Document& document, const SourceProvider
         program.resolutions = &result->index;
         check(program, false);
         check_borrows(program);
+        result->complete = true;
     } catch (const Stop&) {
+        result->complete = false; // first error already recorded in source.diagnostics
     } catch (const std::exception& error) {
         source.diagnostics.push_back({"E9000", error.what(), {0, 0}, std::nullopt});
     }
@@ -541,9 +556,8 @@ Json error_response(const Json& id, int code, const std::string& message) {
     return Json::object()
         .set("jsonrpc", Json::string("2.0"))
         .set("id", id)
-        .set("error", Json::object()
-                          .set("code", Json::number(code))
-                          .set("message", Json::string(message)));
+        .set("error",
+             Json::object().set("code", Json::number(code)).set("message", Json::string(message)));
 }
 Json result_response(const Json& id, Json result) {
     return Json::object()
@@ -558,9 +572,9 @@ Json notification(const std::string& method, Json params) {
         .set("params", std::move(params));
 }
 void show_message(int type, const std::string& message) {
-    send(notification("window/showMessage", Json::object()
-                                                .set("type", Json::number(type))
-                                                .set("message", Json::string(message))));
+    send(notification(
+        "window/showMessage",
+        Json::object().set("type", Json::number(type)).set("message", Json::string(message))));
 }
 enum : int {
     ParseError = -32700,
@@ -710,18 +724,25 @@ class Server {
         document.stale = true;
         show_message(1, document.uri + ": " + reason);
     }
+    // A refused document still shadows its disk file: importers see an empty module and the
+    // resulting diagnostic is rewritten to name the refusal; open files are never read from disk.
     void collect_overlays(Overlays& result) const {
+        static const std::string withheld;
         for (const auto& [key, document] : documents) {
-            if (document.refused.empty()) {
-                result.texts.emplace(key, &document.text);
-            }
+            result.texts.emplace(key, document.refused.empty() ? &document.text : &withheld);
         }
     }
-    const Analysis* current(Document& document) {
+    const std::string* refusal(const std::string& file) const {
+        auto found = documents.find(path_key(file));
+        return found == documents.end() || found->second.refused.empty() ? nullptr
+                                                                         : &found->second.refused;
+    }
+    Analysis* current(Document& document) {
         if (!document.refused.empty()) {
             return nullptr;
         }
-        if (document.stale || !document.analysis || document.analysis->version != document.version) {
+        if (document.stale || !document.analysis ||
+            document.analysis->version != document.version) {
             run_analysis(document);
         }
         return document.analysis.get();
@@ -818,8 +839,19 @@ class Server {
                 item.set("range", lines.range(diagnostic.span, utf8));
             } else {
                 item.set("range", lines.range(foreign_anchor(analysis, where.file), utf8));
-                message = "in " + where.file + ":" + std::to_string(where.start.first) + ":" +
-                          std::to_string(where.start.second) + ": " + message;
+                if (const auto* reason = refusal(where.file)) {
+                    message = "imported module " + where.file +
+                              " is open with editor analysis disabled: " + *reason;
+                } else {
+                    std::string prefix = "in ";
+                    prefix += where.file;
+                    prefix += ':';
+                    prefix += std::to_string(where.start.first);
+                    prefix += ':';
+                    prefix += std::to_string(where.start.second);
+                    prefix += ": ";
+                    message.insert(0, prefix);
+                }
                 related.push(Json::object()
                                  .set("location", location(analysis, where))
                                  .set("message", Json::string(diagnostic.message)));
@@ -936,8 +968,8 @@ class Server {
             return;
         }
         if (*version <= document->version) {
-            log("didChange ignored: version " + std::to_string(*version) +
-                " is not newer than " + std::to_string(document->version));
+            log("didChange ignored: version " + std::to_string(*version) + " is not newer than " +
+                std::to_string(document->version));
             return;
         }
         document->version = *version;
@@ -994,10 +1026,9 @@ class Server {
         const auto key = document->key;
         documents.erase(key);
         mark_dependents_stale(key);
-        send(notification("textDocument/publishDiagnostics",
-                          Json::object()
-                              .set("uri", Json::string(uri))
-                              .set("diagnostics", Json::array())));
+        send(notification(
+            "textDocument/publishDiagnostics",
+            Json::object().set("uri", Json::string(uri)).set("diagnostics", Json::array())));
     }
     void did_change_configuration(const Json& params) {
         const auto* name = target_setting(params.get("settings"));
@@ -1020,7 +1051,8 @@ class Server {
             if (const auto* general = capabilities->get("general")) {
                 if (const auto* encodings = general->get("positionEncodings")) {
                     for (const auto& encoding : encodings->items()) {
-                        offers_utf8 = offers_utf8 || (encoding.is_string() && encoding.text() == "utf-8");
+                        offers_utf8 =
+                            offers_utf8 || (encoding.is_string() && encoding.text() == "utf-8");
                     }
                 }
             }
@@ -1158,15 +1190,15 @@ class Server {
         return Json::array().push(std::move(root));
     }
     // The checker-recorded link under `offset`, else a type path resolved by the checker.
-    std::optional<SymbolReference> resolve_at(const Analysis& analysis, size_t offset) const {
+    static std::optional<SymbolReference> resolve_at(Analysis& analysis, size_t offset) {
         const SymbolReference* best = nullptr;
         for (const auto& reference : analysis.index.references) {
             if (reference.file != analysis.source->path || offset < reference.span.start ||
                 offset > reference.span.end) {
                 continue;
             }
-            if (!best || reference.span.end - reference.span.start <
-                             best->span.end - best->span.start) {
+            if (!best ||
+                reference.span.end - reference.span.start < best->span.end - best->span.start) {
                 best = &reference;
             }
         }
@@ -1192,8 +1224,7 @@ class Server {
                 std::optional<SymbolReference> found;
                 const auto& unit = *analysis.program->units[0];
                 if (i + 1 == segments.size()) {
-                    found = resolve_type_reference(const_cast<Program&>(*analysis.program), 0,
-                                                   name);
+                    found = resolve_type_reference(*analysis.program, 0, name);
                 } else if (auto module = unit.imports.find(name); module != unit.imports.end()) {
                     found = describe_module(*analysis.program->units.at(module->second));
                 }
@@ -1207,7 +1238,7 @@ class Server {
         return {};
     }
     Json hover(Document& document, const Json& params) {
-        const auto* analysis = current(document);
+        auto* analysis = current(document);
         if (!analysis) {
             return {};
         }
@@ -1221,13 +1252,14 @@ class Server {
             return {};
         }
         return Json::object()
-            .set("contents", Json::object()
-                                 .set("kind", Json::string("markdown"))
-                                 .set("value", Json::string("```crux\n" + found->detail + "\n```")))
+            .set("contents",
+                 Json::object()
+                     .set("kind", Json::string("markdown"))
+                     .set("value", Json::string("```crux\n" + found->detail + "\n```")))
             .set("range", lines.range(found->span, utf8));
     }
     Json definition(Document& document, const Json& params) {
-        const auto* analysis = current(document);
+        auto* analysis = current(document);
         if (!analysis) {
             return {};
         }
@@ -1472,7 +1504,12 @@ class Server {
             if (pending.empty()) {
                 if (initialized && !shutting_down) {
                     if (auto* document = next_stale()) {
-                        run_analysis(*document);
+                        try {
+                            run_analysis(*document);
+                        } catch (const std::exception& error) {
+                            document->stale = false;
+                            log(std::string("analysis failed: ") + error.what());
+                        }
                         continue;
                     }
                 }
@@ -1487,7 +1524,8 @@ class Server {
                 log(std::string("internal error: ") + error.what());
                 const auto* id = item.message.is_object() ? item.message.get("id") : nullptr;
                 if (id && item.message.get("method")) {
-                    send(error_response(*id, -32603, std::string("internal error: ") + error.what()));
+                    send(error_response(*id, -32603,
+                                        std::string("internal error: ") + error.what()));
                 }
             }
         }
