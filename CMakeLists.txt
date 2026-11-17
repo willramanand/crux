@@ -58,6 +58,7 @@ configure_file(src/config.hpp.in generated/config.hpp @ONLY)
 file(GLOB COVAL_IDENTITY_INPUTS CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/*.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/*.h" "${CMAKE_CURRENT_SOURCE_DIR}/src/*.in"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/lowering/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/lowering/*.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/third_party/tomlplusplus/*.hpp")
 list(APPEND COVAL_IDENTITY_INPUTS "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt")
 list(SORT COVAL_IDENTITY_INPUTS)
@@ -85,7 +86,7 @@ add_custom_command(
           "${CMAKE_CURRENT_BINARY_DIR}/generated/identity-context.txt"
   COMMENT "Computing compiler build identity"
   VERBATIM)
-add_library(coval_frontend STATIC src/source.cpp src/file_system.cpp src/process_capture.cpp src/source_plan.cpp src/runtime_cache.cpp src/parser.cpp src/modules.cpp src/checker.cpp src/borrowing.cpp src/llvm_backend.cpp src/formatter.cpp src/formatter_config.cpp src/target.cpp)
+add_library(coval_frontend STATIC src/source.cpp src/file_system.cpp src/process_capture.cpp src/source_plan.cpp src/runtime_cache.cpp src/parser.cpp src/modules.cpp src/checker.cpp src/borrowing.cpp src/lowering/ir.cpp src/lowering/types.cpp src/lowering/abi.cpp src/lowering/expressions.cpp src/lowering/statements.cpp src/lowering/module.cpp src/formatter.cpp src/formatter_config.cpp src/target.cpp)
 target_include_directories(coval_frontend PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_include_directories(coval_frontend SYSTEM PRIVATE third_party/tomlplusplus)
 target_compile_options(coval_frontend PRIVATE -Wall -Wextra -Wconversion -Wshadow)
