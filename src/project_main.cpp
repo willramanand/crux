@@ -6,8 +6,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
-#include <string_view>
 #include <random>
+#include <string_view>
 
 namespace cp = crux::project;
 namespace fs = std::filesystem;
