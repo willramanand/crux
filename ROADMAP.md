@@ -109,18 +109,31 @@ every build; frontend fast (52 ms). Data: `docs/PERFORMANCE.md`, `benchmarks/per
 
 ## R6 OS layer (C interop M3a-c first)
 
-- [ ] `P0007 stack overflow` runtime handler (Windows vectored handler, Linux sigaltstack), best-effort location
+- [ ] Embeddable libraries (design `docs/architecture/embeddable-libraries.md` + spec amendment first; lesson from
+      Rhift + C3 stdlib: load-time dbghelp, process-wide crash hooks, two stdlib copies in one host):
+      layered std (`core` no OS/alloc, `alloc`, `os`); no global side effects in library code (no static ctors,
+      no handlers); panic/alloc/log as host hooks; static/dynamic lib for C hosts with hidden std symbols (no
+      clashes between two Crux libs + Crux host); Crux-to-Crux = one std copy at final link; gate links 2 libs +
+      host into C and Crux programs, checks imports, symbols, handlers untouched
+- [ ] `P0007 stack overflow` runtime handler (Windows vectored handler, Linux sigaltstack), best-effort location;
+      executables only, opt-in; never installed by a library
 - [ ] Lock entries validated (reachable) before loading (audit #13)
 - [ ] C ABI imports/exports (M3), `std::io` errors, `std::fs::file_size_utf8` + conformance + fault injection
 - [ ] Path/PathView, files, buffered I/O, env, args, time
 
 - [ ] C header import tool (SDL3, Vulkan, OpenGL, platform APIs), C callbacks, explicit struct layout/alignment
 
-## G Games + graphics track (after R6 C interop; design doc first)
+## G Games + graphics track: Rhift flagship (after R6 C interop; design doc first)
 
+Rhift (`C:/repos/rhift`, C3 GPU layer D3D12 + Vulkan, C ABI, hosts Ptah + ProjectVortex) stays C3 until ported.
+Ships as standalone first-party Crux package, not in std.
 - [ ] SIMD vector types (`f32x4` etc.), math lib (vec/mat/quat), float semantics + fast-math stance per spec
-- [ ] Sample: window + GPU triangle via C interop (Vulkan/GL), Windows + Linux
-- [ ] Small game loop demo (input, timing, arena/frame allocators); runtime perf vs C on game-like workload
+- [ ] G1 Crux uses C3 Rhift via `rhift.h` + header import tool: window + triangle sample, Windows + Linux
+- [ ] G2 Rhift generators (bindings D3D12/DXGI/Vulkan, shader-tool host code) gain Crux output
+- [ ] G3 Port Rhift module by module behind same C ABI (needs R4 unsafe/generics + atomics); Rhift tests run vs
+      both builds; perf vs C3 build; Ptah/Vortex unchanged
+- [ ] G4 Publish Rhift Crux package + native Crux API next to C ABI
+- [ ] Small game loop demo on Rhift (input, timing, arena/frame allocators); perf vs C on game-like workload
 - [ ] Hot reload of game module (shared library swap) for fast iteration
 
 ## R7 Applications
@@ -130,7 +143,8 @@ every build; frontend fast (52 ms). Data: `docs/PERFORMANCE.md`, `benchmarks/per
 
 ## R8 Concurrency
 
-- [ ] Threads, synchronization, structured tasks, networking
+- [ ] Atomics + explicit memory ordering early (needed by G3 Rhift port), then threads, sync, structured tasks,
+      networking
 
 ## Open design questions (do not invent; ask user / amend spec)
 
