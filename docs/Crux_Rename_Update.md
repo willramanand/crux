@@ -54,7 +54,7 @@ The user set these defaults, and the rename applies each one:
 
 ## 4. Applying the rename to other branches
 
-`scripts/rename_to_crux.py` is idempotent. A branch that predates the rename first takes the script with `git checkout rename-crux -- scripts/rename_to_crux.py` (or from `main` once merged). Lines carrying `rename-crux:keep`, plus this amendment, third-party code, pinned originals and dated benchmark JSON, are never rewritten, so a second run changes nothing. On a branch that predates the rename:
+`scripts/rename_to_crux.py` is idempotent. A branch that predates the rename first takes the script with `git checkout rename-crux-2 -- scripts/rename_to_crux.py` (or from `main` once merged). Lines carrying `rename-crux:keep`, plus this amendment, third-party code, pinned originals and dated benchmark JSON, are never rewritten, so a second run changes nothing. On a branch that predates the rename:
 
 ```text
 python -I scripts/rename_to_crux.py                # rewrite files, git mv renamed paths
