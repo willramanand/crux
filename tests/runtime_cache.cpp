@@ -78,6 +78,12 @@ int main(int argc, char** argv) {
                 "a file over the limit must be refused before reading");
         require(coval::read_bounded(input, 0).status == coval::BoundedRead::TooLarge,
                 "a zero limit admits only empty files");
+#ifdef __linux__
+        // /proc files report st_size 0 whatever they hold: the cap must come from the bytes
+        // read (limit + 1), not from the stat size.
+        require(coval::read_bounded("/proc/self/maps", 10).status == coval::BoundedRead::TooLarge,
+                "a file whose stat size understates its content must still be capped");
+#endif
         require(coval::read_bounded(directory, 1 << 20).status == coval::BoundedRead::NotRegular,
                 "directories must be refused");
         require(coval::read_bounded(directory / "missing", 1 << 20).status ==

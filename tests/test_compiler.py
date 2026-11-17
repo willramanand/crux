@@ -2367,7 +2367,9 @@ class CompilerTests(unittest.TestCase):
         data=self.envelope(self.invoke("check",source,"--format","json"))
         self.assertEqual(data["diagnostics"][0]["code"],"E0002",data)
         self.assertEqual(Path(data["diagnostics"][0]["primary_span"]["file"]),source,data)
-        # An import resolving to a directory is not a module.
+        # An import resolving to a directory is not a module. Not a regression guard: the base
+        # before bounded reads already reported E0110 here (is_regular_file check); kept as a
+        # contract check.
         source=self.module_fixture({"main.coval":"module app; import dep; fn main(){}"})
         (source.parent/"dep.coval").mkdir()
         self.assertEqual(self.envelope(self.invoke("check",source,"--format","json"))["diagnostics"][0]["code"],"E0110")
@@ -2385,6 +2387,8 @@ class CompilerTests(unittest.TestCase):
             source=folder/"main.coval"
             source.write_text("module app; import dep; fn main(){}",encoding="utf-8")
             os.mkfifo(folder/"dep.coval")
+            # Not a regression guard: the base already refused a FIFO import with E0110 (its
+            # is_regular_file check). The entry-file FIFO above is the guard.
             self.assertEqual(self.envelope(self.invoke("check",source,"--format","json"))["diagnostics"][0]["code"],"E0110")
 
     def test_symbol_import_missing_modules_and_cycles(self):
