@@ -4114,6 +4114,63 @@ fn main(): i32 {
                                                                + "fn main() {}"), "--format", "json"))
         self.assertEqual(data["status"], "success", data)
 
+    def test_divergent_while_true(self):
+        program = """module main;
+fn find(limit: i32): i32 {
+    var i: i32 = 0;
+    while (true) {
+        i = i + 1;
+        if (i * i > limit) { return i; }
+    }
+}
+fn nested(): i32 {
+    var n: i32 = 0;
+    while ((true)) {
+        while (true) { n = n + 1; if (n > 2) { break; } }
+        return n;
+    }
+}
+fn checked(x: i32): Result<i32, u8> {
+    while (true) {
+        if (x > 0) { return ok(x); }
+        return err(1);
+    }
+}
+fn spin(): i32 { while (true) { } }
+fn after(): i32 { while (true) { return 0; } let dead: i32 = 1; }
+fn main(): i32 {
+    if (after() != 0) { return spin(); }
+    let r = checked(30);
+    let value = match r { ok(v) => v, err(e) => 0, };
+    return find(50) + nested() + value;
+}"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 41, mode=mode)
+        accepted = [
+            "fn f(): i32 { while (true) { } }",
+            "fn f(): i32 { while (true) { continue; } }",
+            "fn f(): i32 { while (true) { return 1; } let x: i32 = 2; }",
+            "fn f(): i32 { if (true) { while (true) {} } else { return 1; } }",
+            "fn f(): i32 { while (true) { while (true) { break; } } }",
+        ]
+        for declarations in accepted:
+            with self.subTest(declarations=declarations):
+                source = self.fixture("module main; " + declarations + " fn main() {}")
+                data = self.envelope(self.invoke("check", source, "--format", "json"))
+                self.assertEqual(data["status"], "success", data)
+        rejected = [
+            "fn f(): i32 { while (true) { break; } }",
+            "fn f(): i32 { while (true) { if (true) { break; } } }",
+            "fn f(): i32 { while (1 == 1) { return 1; } }",
+            "fn f(): i32 { for (;;) { return 1; } }",
+            "fn f(): i32 { while (false) { return 1; } }",
+            "fn f(): i32 { while (true) { while (true) { return 1; } break; } }",
+        ]
+        for declarations in rejected:
+            with self.subTest(declarations=declarations):
+                self.reject("module main; " + declarations + " fn main() {}", "E0108")
+
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.
 

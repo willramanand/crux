@@ -587,7 +587,9 @@ class Checker {
     Program& program;
     std::map<std::string, Function*> functions;
     std::vector<std::map<std::string, Binding>> scopes{1};
-    int next_id = 0, loops = 0;
+    int next_id = 0;
+    // One entry per enclosing loop: whether a `break` targets it.
+    std::vector<bool> loop_breaks;
     bool constant_initializer = false;
     Type result;
     Enumeration* enum_named(const std::string& name, Span span) {
@@ -2252,7 +2254,7 @@ class Checker {
             return a && b;
         }
         case Stmt::While:
-        case Stmt::For:
+        case Stmt::For: {
             scopes.emplace_back();
             if (st.init) {
                 statement(*st.init);
@@ -2260,18 +2262,26 @@ class Checker {
             if (st.condition) {
                 expression(st.condition, Type{"bool"});
             }
-            ++loops;
+            loop_breaks.push_back(false);
             statement(*st.body);
             if (st.increment) {
                 statement(*st.increment);
             }
-            --loops;
+            const bool broke = loop_breaks.back();
+            loop_breaks.pop_back();
             scopes.pop_back();
-            break;
+            // Only a literal `while (true)` (parentheses allowed) without a break targeting it
+            // never completes normally; other constant conditions are not inferred.
+            return st.kind == Stmt::While && st.condition && st.condition->kind == Expr::Boolean &&
+                   st.condition->text == "true" && !broke;
+        }
         case Stmt::Break:
         case Stmt::Continue:
-            if (!loops) {
+            if (loop_breaks.empty()) {
                 s.fail("E0105", "break/continue requires an enclosing loop", st.span);
+            }
+            if (st.kind == Stmt::Break) {
+                loop_breaks.back() = true;
             }
             break;
         }
@@ -2340,8 +2350,8 @@ class Checker {
             bool returns = statement(*f.body, false);
             if (f.result.name != "void" && !returns) {
                 s.fail("E0108",
-                       "non-void function must return on every path (loop termination is not "
-                       "inferred)",
+                       "non-void function must return on every path (only a literal while "
+                       "(true) without break never completes)",
                        f.span);
             }
             scopes.pop_back();
