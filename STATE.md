@@ -11,7 +11,7 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
   wrong path; :892/:968 dangling symlink `.cx` replaced silently (use `symlink_status`).
 - R1c: merged (9efb6c0, 0.3.10), review PASS + fixes verified. Linux Release not re-run after rename replay
   (green before). Backups `r1c-phase2-pre-crux`, `r1c-pre-step9-rebase`, `r1c-pre-squash` -> delete.
-- P1: design doc `docs/architecture/fast-builds.md` (22 steps, P1a-P1e). Planner scratch `C:p1` -> delete.
+- P1: design doc `docs/architecture/fast-builds.md` (22 steps, P1a-P1e). Planner scratch `C:\p1` -> delete.
 - R3 editors: branch `worktree-agent-a444167fd8d926c81` done, unreviewed. Bump Zed grammar `rev` if 350116e rewritten.
 - R3 LSP: branch `worktree-agent-a414fa39c8e133a83` (54c0b72) done, unreviewed. Merge note: `Program` gains both
   `resolutions` and `traits_final`; add `case Type::Array` to `display_type` in `src/resolution.cpp`; then fix
