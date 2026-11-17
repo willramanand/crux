@@ -9,7 +9,8 @@
     "Coval_Module_Syntax_Agent_Update.md",
     "Coval_Ownership_Refinements.md",
     "Coval_Editor_Tooling_Requirements.md",
-    "Coval_Std_Imports_Amendment.md"
+    "Coval_Std_Imports_Amendment.md",
+    "Coval_Target_Platform_Requirements.md"
   ],
   "agent_instructions": [
     "Cairn_Code_Agent_Prompt.md",
@@ -76,9 +77,9 @@
     {
       "name": "Coval_Language_Spec_v0.md",
       "original_path": "original/Cairn_Language_Spec_v0.md",
-      "bytes": 78879,
-      "sha256": "f3f8cae4c6e699149f6174e9cad87c4eef240fea2a6003a22ad85fc769d7e1cc",
-      "authority": "User std namespace and explicit-symbol-import amendment, 2026-11-16",
+      "bytes": 82626,
+      "sha256": "1c57f7e7c69192cc21ba221c5b57d0410f414627864c00f751baa7b1afa5d16c",
+      "authority": "User compile-time target selection and platform API contracts, 2026-11-16",
       "sections": [
         "design goals",
         "1",
@@ -101,7 +102,11 @@
         "4: explicit symbol imports and collisions",
         "10: allocation-free std",
         "16: unified std public root",
-        "19: imported-symbol editor identity"
+        "19: imported-symbol editor identity",
+        "13: independent built-in target annotations",
+        "16: configured targets and portable platform API contracts",
+        "19: target-aware editor analysis",
+        "20: target annotation prefix grammar"
       ],
       "original_name": "Cairn_Language_Spec_v0.md",
       "prior_authorities": [
@@ -111,7 +116,8 @@
         "User instruction, 2026-11-16: private by default; expose with pub, not public",
         "Coval_Module_Syntax_Agent_Update.md",
         "User ownership refinements, 2026-11-16",
-        "User early editor-tooling milestone, 2026-11-16"
+        "User early editor-tooling milestone, 2026-11-16",
+        "User std namespace and explicit-symbol-import amendment, 2026-11-16"
       ],
       "user_amendments": [
         {
@@ -133,8 +139,8 @@
           "date": "2026-11-16",
           "scope": "Early Zed/VS Code support, shared C++ formatter/frontend-backed LSP, staged editor acceptance and eventual Coval migration backlog",
           "record": "Coval_Editor_Tooling_Requirements.md",
-          "bytes": 6955,
-          "sha256": "a774b9d724db8f05580f0945c0bd24e3ea68ee99c53af4b29c49ef8bd6f98792"
+          "bytes": 7429,
+          "sha256": "3e913917ab5bd7e8261df21c1acbe9a09ea033a2974daeeaa3d369411b003a52"
         },
         {
           "date": "2026-11-16",
@@ -142,6 +148,13 @@
           "record": "Coval_Std_Imports_Amendment.md",
           "bytes": 4209,
           "sha256": "d3be393d45dbb195e81c3860bc731eee532d83c7f9afda7b6066acd3e5b53fce"
+        },
+        {
+          "date": "2026-11-16",
+          "scope": "Compile-time target selection, conditional imports/declarations, shared profiles, portable API/error contracts and real-backend conformance; first milestone includes one real filesystem operation",
+          "record": "Coval_Target_Platform_Requirements.md",
+          "bytes": 7385,
+          "sha256": "8779bb2d24a03e20a45a1b543796962c6e6d6eedb924f8b867a3a40fad8652b6"
         }
       ]
     }

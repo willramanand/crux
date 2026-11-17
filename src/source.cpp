@@ -99,6 +99,77 @@ std::string json_string(const std::string& value) {
     }
     return out.str() + '"';
 }
+std::string decode_text(Source& source, const Token& token) {
+    if (token.kind != Token::Text || token.text.size() < 2 || token.text.front() != '"' ||
+        token.text.back() != '"') {
+        source.fail("E0007", "expected a complete text literal", token.span);
+    }
+    std::string result;
+    for (size_t i = 1; i + 1 < token.text.size(); ++i) {
+        char c = token.text[i];
+        if (c != '\\') {
+            result += c;
+            continue;
+        }
+        if (++i + 1 >= token.text.size()) {
+            source.fail("E0007", "incomplete text escape", token.span);
+        }
+        c = token.text[i];
+        if (c == 'n') {
+            result += '\n';
+        } else if (c == 'r') {
+            result += '\r';
+        } else if (c == 't') {
+            result += '\t';
+        } else if (c == '0') {
+            result += '\0';
+        } else if (c == '\\' || c == '"') {
+            result += c;
+        } else if (c == 'u') {
+            ++i;
+            if (i + 1 >= token.text.size() || token.text[i] != '{') {
+                source.fail("E0007", "Unicode escapes require \\u{HEX}", token.span);
+            }
+            uint32_t point = 0;
+            size_t digits = 0;
+            ++i;
+            while (i + 1 < token.text.size() && token.text[i] != '}') {
+                c = token.text[i];
+                uint32_t digit = c >= '0' && c <= '9'   ? static_cast<uint32_t>(c - '0')
+                                 : c >= 'a' && c <= 'f' ? static_cast<uint32_t>(c - 'a' + 10)
+                                 : c >= 'A' && c <= 'F' ? static_cast<uint32_t>(c - 'A' + 10)
+                                                        : 16;
+                if (digit == 16 || ++digits > 6) {
+                    source.fail("E0007", "invalid Unicode escape", token.span);
+                }
+                point = point * 16 + digit;
+                ++i;
+            }
+            if (!digits || i + 1 >= token.text.size() || point > 0x10ffff ||
+                (point >= 0xd800 && point <= 0xdfff)) {
+                source.fail("E0007", "Unicode escape must contain a valid scalar", token.span);
+            }
+            if (point < 0x80) {
+                result += static_cast<char>(point);
+            } else if (point < 0x800) {
+                result += static_cast<char>(0xc0 | (point >> 6));
+                result += static_cast<char>(0x80 | (point & 63));
+            } else if (point < 0x10000) {
+                result += static_cast<char>(0xe0 | (point >> 12));
+                result += static_cast<char>(0x80 | ((point >> 6) & 63));
+                result += static_cast<char>(0x80 | (point & 63));
+            } else {
+                result += static_cast<char>(0xf0 | (point >> 18));
+                result += static_cast<char>(0x80 | ((point >> 12) & 63));
+                result += static_cast<char>(0x80 | ((point >> 6) & 63));
+                result += static_cast<char>(0x80 | (point & 63));
+            }
+        } else {
+            source.fail("E0007", "unknown text escape", token.span);
+        }
+    }
+    return result;
+}
 void Source::report(bool json, const std::map<std::string, std::string>& checks,
                     const std::string& command, const std::string& target) const {
     if (!json) {

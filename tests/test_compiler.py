@@ -1602,7 +1602,7 @@ class CompilerTests(unittest.TestCase):
 
     def test_utf8_spans_and_determinism(self):
         text="module x; // â˜ƒ\nfn main(){ /* cafÃ© */ @ }"
-        data=self.reject(text,"E0901","unsupported")
+        data=self.reject(text,"E0122")
         span=data["diagnostics"][0]["primary_span"]
         self.assertEqual(span["start_byte"],text.encode().index(b"@"))
         self.assertEqual(span["start_column"],text.splitlines()[1].index("@")+1)
@@ -2211,6 +2211,139 @@ class CompilerTests(unittest.TestCase):
             source=self.module_fixture({'main.coval':f'module app; {imports} pub const value:i32=1; fn main(){{}}',**extra})
             data=self.envelope(self.invoke('check',source,'--format','json'))
             self.assertEqual(data['diagnostics'][0]['code'],code,data)
+
+    def test_target_os_selection_native(self):
+        expected=1 if os.name=='nt' else 2
+        self.native(f'''module targets;
+            @target::os("windows") fn selected():i32{{return 1;}}
+            @target::os("linux") fn selected():i32{{return 2;}}
+            @target::os("macos") fn selected():i32{{return 3;}}
+            fn main():i32{{if(selected()=={expected}){{return 42;}}return 1;}}''',42)
+        self.native(f'''module targets;
+            @target::os("windows") fn selected():i32{{return 1;}}
+            @target::os("linux") fn selected():i32{{return 2;}}
+            @target::os("macos") fn selected():i32{{return 3;}}
+            fn main():i32{{if(selected()=={expected}){{return 42;}}return 1;}}''',42,mode='release')
+
+    def test_target_cross_os_and_arch_analysis(self):
+        profiles=json.loads(self.invoke('capabilities').stdout)['targets']
+        for target in profiles:
+            name=target['name']; architecture=target['arch']; operating=target['os']
+            with self.subTest(target=name):
+                types={'windows':'bool','linux':'i32','macos':'u32'}
+                source=self.fixture(f'''module target_check;
+                    @target::os("windows") const value:bool=true;
+                    @target::os("linux") const value:i32=1;
+                    @target::os("macos") const value:u32=1;
+                    @target::arch("x86_64") fn choose(x:i32){{}}
+                    @target::arch("aarch64") fn choose(x:bool){{}}
+                    fn check(){{let actual:{types[operating]}=value;choose({'1' if architecture=='x86_64' else 'true'});}}''')
+                data=self.envelope(self.invoke('check',source,'--target',name,'--format','json'))
+                self.assertEqual(data['status'],'success',data)
+                self.assertEqual(data['target'],name)
+                self.assertNotIn('code_generation',data['checks'])
+
+    def test_target_stacked_and_conditions(self):
+        targets=json.loads(self.invoke('capabilities').stdout)['targets']
+        alternatives=[]
+        for target in targets:
+            field=target['name'].replace('-','_')
+            alternatives.append(f'@target::os("{target["os"]}") @target::arch("{target["arch"]}") pub struct Selected{{pub {field}:i32;}}')
+        for target in targets:
+            source=self.fixture('module targets;'+''.join(alternatives)+f'fn check(){{let value:Selected={{{target["name"].replace("-","_")}:42}};}}')
+            data=self.envelope(self.invoke('check',source,'--target',target['name'],'--format','json'))
+            self.assertEqual(data['status'],'success',data)
+
+    def test_target_family_is_not_os(self):
+        source=self.fixture('''module family;
+            @target::family("posix") fn selected(x:bool){}
+            @target::family("windows") fn selected(x:i32){}
+            fn check(){selected(true);}''')
+        for target in ('linux-x64','linux-arm64','macos-x64','macos-arm64'):
+            data=self.envelope(self.invoke('check',source,'--target',target,'--format','json'))
+            self.assertEqual(data['status'],'success',data)
+        data=self.envelope(self.invoke('check',source,'--target','windows-x64','--format','json'))
+        self.assertEqual(data['diagnostics'][0]['code'],'E0102',data)
+
+    def test_target_conditional_import_aliases(self):
+        self.import_program({'main.coval':'''module app;
+            @target::os("windows") import platform::windows as backend;
+            @target::os("linux") import platform::posix as backend;
+            @target::os("macos") import platform::posix as backend;
+            fn main():i32{return backend::value();}''',
+            'platform/windows.coval':'module platform::windows; pub fn value():i32{return 42;}',
+            'platform/posix.coval':'module platform::posix; pub fn value():i32{return 42;}'})
+        for target in ('windows-x64','linux-x64','macos-arm64'):
+            chosen='win' if target.startswith('windows') else 'posix'
+            inactive='posix' if chosen=='win' else 'win'
+            source=self.module_fixture({'main.coval':f'''module app;
+                @target::os("windows") import win::value as selected;
+                @target::family("posix") import posix::value as selected;
+                fn check(){{let n:i32=selected();}}''',f'{chosen}.coval':f'module {chosen}; pub fn value():i32{{return 42;}}',
+                f'{inactive}.coval':'deliberately invalid SDK source'})
+            data=self.envelope(self.invoke('check',source,'--target',target,'--format','json'))
+            self.assertEqual(data['status'],'success',data)
+
+    def test_target_inactive_declarations_and_globals(self):
+        native='windows' if os.name=='nt' else 'linux'
+        other='linux' if native=='windows' else 'windows'
+        self.import_program({'main.coval':f'''module app;
+            @target::os("{other}") import missing::sdk;
+            @target::os("{other}") fn broken(x:Missing):Unknown{{return unavailable;}}
+            @target::os("{other}") struct Hidden{{field:Missing;}}
+            @target::os("{other}") enum State{{Value{{field:Missing}}}}
+            @target::os("{other}") const bad:Missing=unknown;
+            @target::os("{other}") var bad_global:Missing=Unknown{{}};
+            @target::os("{other}") let other_global:Missing=Unknown{{}};
+            fn main():i32{{return 42;}}'''})
+        source=self.fixture('module active_global;@target::os("'+native+'") var value:i32=1;fn main(){}')
+        data=self.envelope(self.invoke('check',source,'--format','json'))
+        self.assertEqual(data['diagnostics'][0]['code'],'E0901',data)
+        self.assertIn('global',data['diagnostics'][0]['message'])
+
+    def test_target_invalid_predicates_values_and_syntax(self):
+        for annotation,code in [('@target::cpu("fast")','E0120'),('@target::os("posix")','E0121'),
+                                ('@target::os("win64")','E0121'),('@target::arch("guess")','E0121'),
+                                ('@target::family("guess")','E0121'),('@target::os(1)','E0122'),
+                                ('@target::os("linux", "windows")','E0003'),('@json::object','E0901')]:
+            with self.subTest(annotation=annotation):
+                source=self.fixture('module invalid;@target::os("macos")'+annotation+' fn missing(){}')
+                data=self.envelope(self.invoke('check',source,'--target','windows-x64','--format','json'))
+                self.assertEqual(data['diagnostics'][0]['code'],code,data)
+        source=self.fixture('module invalid;@target::os("macos") fn bad(){let x=;}fn main(){}')
+        data=self.envelope(self.invoke('check',source,'--target','windows-x64','--format','json'))
+        self.assertEqual(data['diagnostics'][0]['code'],'E0003',data)
+
+    def test_target_overlapping_definitions_have_no_precedence(self):
+        for first,second,target in [('family("posix")','os("linux")','linux-x64'),
+                                    ('os("macos")','family("posix")','macos-arm64'),
+                                    ('arch("x86_64")','os("windows")','windows-x64')]:
+            for conditions in ((first,second),(second,first)):
+                source=self.fixture(f'module overlap;@target::{conditions[0]} fn selected(){{}}@target::{conditions[1]} fn selected(){{}}')
+                data=self.envelope(self.invoke('check',source,'--target',target,'--format','json'))
+                diagnostic=data['diagnostics'][0]
+                self.assertEqual(diagnostic['code'],'E0123',data)
+                self.assertEqual(len(diagnostic['related']),1)
+                self.assertIn('no precedence',diagnostic['message'])
+        source=self.module_fixture({'main.coval':'module overlap;@target::family("posix") import a as backend;@target::os("linux") import b as backend;',
+            'a.coval':'module a;','b.coval':'module b;'})
+        data=self.envelope(self.invoke('check',source,'--target','linux-x64','--format','json'))
+        self.assertEqual(data['diagnostics'][0]['code'],'E0123',data)
+
+    def test_target_metadata_and_llvm_settings(self):
+        native='windows' if os.name=='nt' else 'linux';other='linux' if native=='windows' else 'windows'
+        source=self.fixture(f'module metadata;@target::os("{other}") fn unused():Missing{{return bad;}}fn main():i32{{return 42;}}')
+        cache=source.parent/'cache';output=source.parent/('target.exe' if os.name=='nt' else 'target')
+        data=self.envelope(self.invoke('build',source,'-o',output,'--cache-root',cache,'--format','json'))
+        self.assertEqual(data['status'],'success',data)
+        path=next((cache/'cache').glob('*/metadata.json'));metadata=json.loads(path.read_text())
+        self.assertEqual(metadata['target_model']['os'],native)
+        self.assertIn(f'target triple = "{metadata["target_model"]["llvm_triple"]}"',(path.parent/'module.ll').read_text())
+        spans=metadata['modules'][0]['inactive_spans'];self.assertEqual(len(spans),1)
+        self.assertEqual(source.read_bytes()[spans[0]['start_byte']:spans[0]['end_byte']],f'@target::os("{other}") fn unused():Missing{{return bad;}}'.encode())
+        caps=json.loads(self.invoke('capabilities','--target','macos-arm64').stdout)
+        self.assertEqual(caps['target_model']['os'],'macos');self.assertIn('posix',caps['target_model']['families'])
+        self.assertTrue(all(target['native_execution']=='unavailable' for target in caps['targets'] if target['name']!=caps['host']))
 
     def test_local_module_execution(self):
         source=self.module_fixture({

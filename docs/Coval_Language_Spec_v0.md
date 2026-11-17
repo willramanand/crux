@@ -449,6 +449,8 @@ The current compiler explicitly reports function expressions and closures as uns
 
 ### Future design: namespaced annotations
 
+Compiler-built-in `target::os`, `target::arch` and `target::family` conditions are an approved independent feature described in section 16. They do not enable general user-defined annotations, reflection or adapter generation.
+
 This is a future design item. Continue the current compiler and asset-packer milestones; annotation generation is not part of their implementation scope.
 
 The intended annotation forms are stacked, namespaced metadata such as `@json::object` and `@json::member("full_name")`. Arguments must be typed compile-time values. An annotation declares its permitted attachment targets. Annotation behavior is order-independent: rearranging a stack cannot change its meaning. Unknown annotations, conflicting annotations, invalid attachment targets or argument types, and improper repetition must produce diagnostics. Unsupported annotations must never be silently ignored.
@@ -527,7 +529,13 @@ Initial target aliases are `windows-x64`, `linux-x64`, and `macos-arm64`, resolv
 
 Target support has separate statuses for host tooling, code generation, standard library, native execution, and tested host-to-target cross-compilation. SDK/sysroot/linker availability is checked before compilation with actionable diagnostics. Cross compilation does not imply executing target programs on the host or bypassing platform packaging/signing requirements.
 
-Structured target conditions select platform implementations. To keep syntax minimal, v0 uses target-specific source selection in the manifest rather than a textual `#if` language. Target-only modules are not mistaken for portable dependencies. GPU shader compilation, mobile packaging, consoles, and a built-in GUI toolkit are outside the initial compiler scope.
+Compile-time target conditions use the compiler built-ins `@target::os("windows")`, `@target::arch("x86_64")` and `@target::family("posix")`, independently of general annotations/reflection. A shared target description covers OS, architecture, ABI/environment and platform families across the compiler, build tool and language server. Conditions use the compilation target, never the host executing build tools. `windows` names the OS independently of pointer width. POSIX is a documented profile including Linux and macOS, not a mutually exclusive OS; its members retain distinct native API/error/path guarantees.
+
+Stacked conditions combine with AND semantics and apply to imports and declarations, including functions, types, constants and globals. Matching definitions are alternatives, not overloads or runtime dispatch. Parse inactive code for syntax, then exclude it before import/name/type resolution and lowering. Inactive imports must not require their SDKs, bindings or libraries. Diagnose unknown predicates/invalid values, overlapping active definitions and unsupported backend selections; do not invent precedence. Conditional aliases may select compatible platform backends through ordinary imports and checked delegation. Native dependency choices and LLVM target settings use the same target. Manifest-based source selection can complement these built-ins; target-only modules are not portable dependencies. `Coval_Target_Platform_Requirements.md` records the approved amendment and first real-operation milestone. GPU shader compilation, mobile packaging, consoles, and a built-in GUI toolkit are outside the initial compiler scope.
+
+Before implementing a platform-dependent public API, document its portable inputs/preconditions, successful results/side effects, error categories, ownership/cleanup and partial-operation behavior, concurrent-change guarantees and platform differences/unsupported capabilities. Matching signatures alone is insufficient. Keep native operations and error translation narrow and share buffering, bounds/size checks, loops and portable policy. Stable public error categories retain native domain/code details without requiring identical codes/messages or misclassifying unrelated errors. Define primary/cleanup failure precedence; unsupported operations cannot succeed as no-ops. Preserve existing panic/allocation-failure policies and use ordinary error returns for expected OS failures.
+
+For the proposed filesystem read operation: return bytes without text conversion, produce an empty array for an empty file, handle short native reads, never convert read failures into successful truncated output, and release owned resources on success and ordinary errors. Specify file kinds and concurrent-change behavior without implying an atomic snapshot. Shared public-API conformance covers real platform backends, binary/empty/larger contents, controlled access/missing cases, resources, injected short operations/mid-operation failures, mappings and documented platform differences. Environment skips have reasons. A backend is supported only after applicable shared/platform tests pass there; cross-checking, cross-compilation and fixtures are not runtime validation. The first milestone combines target selection with one small real filesystem operation, a written contract and conformance tests.
 
 ## 17. Compiler architecture and build performance
 
@@ -666,6 +674,8 @@ Deliver incrementally: (1) Zed Tree-sitter support and a VS Code syntax grammar 
 
 Formatting and editor grammars preserve explicit module/symbol imports and aliases. Completion, hover, navigation and rename resolve imported names and aliases through the defining symbol's identity in the shared frontend, preserving visibility and lexical shadowing. An alias is a local binding, not a second declaration or an automatic re-export.
 
+Editor analysis uses the configured compilation target through the shared target description and identifies inactive source ranges. Target changes invalidate dependent analysis/interfaces. Formatting preserves target annotations and inactive alternatives rather than deleting code for the editor's host platform.
+
 Support unsaved documents and incomplete text through shared source overlays and parse recovery; recovered syntax never becomes executable output until errors are fixed. Handle cancellation and document versions so stale diagnostics cannot overwrite newer analysis, and reuse analysis where possible. Normal editor requests must not invoke LLVM code generation, a full project rebuild, dependency downloads or native recipes. Translate compiler UTF-8 spans explicitly to the negotiated LSP position encoding. Add formatter fixtures and language-server integration tests covering comments, Unicode positions, incomplete syntax and cross-module symbols.
 
 Normal checking must be quiet and deterministic. Avoid timestamps, terminal animations, and unsolicited prose in machine-readable streams. Log progress to stderr; emit the selected output schema to stdout. Never report tests as run solely because a source file was generated.
@@ -687,6 +697,7 @@ constant    = [ "pub" ] "const" identifier ":" type "=" const_expr ";" ;
 struct      = [ "pub" ] [ "c" | "reflect" ] "struct" identifier [ generic_params ]
               "{" { [ "pub" ] identifier ":" type ";" } "}" ;
 destructor  = "drop" "fn" identifier "(" "self" ":" "&mut" identifier ")" block ;
+target_annotation = "@" "target" "::" ( "os" | "arch" | "family" ) "(" string_literal ")" ;
 type        = prefix_type [ "?" ] ;
 prefix_type = "own" prefix_type | "&" [ "mut" ] prefix_type | postfix_type ;
 postfix_type= atom_type { "*" | "[" const_expr "]" } ;
@@ -702,7 +713,7 @@ await_expr  = "await" unary_expression ;
 spawn_expr  = "spawn" unary_expression ;
 ```
 
-Prefix type parsing consumes the reference/owner expression before an unparenthesized optional suffix, giving the grouping defined in section 5. `&mut` is two tokens, `&` followed by `mut`; the EBNF spelling is shorthand. `try await f()` parses as `try (await f())`. `T[N]*` is a pointer to a fixed array; explicit parentheses may be used for clarity. Angle-bracket nesting is parsed in type context without treating two closing generic brackets as a shift. Declaration modifier combinations are validated rather than accepting all permutations; the formatter emits `pub`, `export C`/`extern C`, `unsafe`, `async`, `inline`/`noinline`, `const` in that order where legal. Imports with no alias use the last path component as their module name.
+Prefix type parsing consumes the reference/owner expression before an unparenthesized optional suffix, giving the grouping defined in section 5. `&mut` is two tokens, `&` followed by `mut`; the EBNF spelling is shorthand. `try await f()` parses as `try (await f())`. `T[N]*` is a pointer to a fixed array; explicit parentheses may be used for clarity. Angle-bracket nesting is parsed in type context without treating two closing generic brackets as a shift. Declaration modifier combinations are validated rather than accepting all permutations; the formatter emits `pub`, `export C`/`extern C`, `unsafe`, `async`, `inline`/`noinline`, `const` in that order where legal. Zero or more target annotations may precede an import/declaration and combine with AND semantics. Imports with no alias introduce the last path component as their module binding or selected symbol name.
 
 ## 21. Conformance and validation gates
 

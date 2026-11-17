@@ -87,6 +87,42 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(compiler['diagnostics'][0]['code'],'E0110')
         self.assertEqual(self.snapshot(app),before)
 
+    def test_target_cross_check_uses_configured_profile(self):
+        app=self.new('target-check')
+        (app/'src/main.coval').write_text('''module main;
+            @target::arch("x86_64") fn choose(value:i32){}
+            @target::arch("aarch64") fn choose(value:bool){}
+            fn check(){choose(true);}''')
+        before=self.snapshot(app)
+        report=self.invoke('check','--manifest-path',app/'coval.toml','--offline','--locked','--target','macos-arm64')
+        self.assertEqual(report['target_model']['os'],'macos')
+        self.assertEqual(report['target_model']['arch'],'aarch64')
+        self.assertEqual(json.loads(report['compiler_report_json'])['target'],'macos-arm64')
+        self.assertEqual(self.snapshot(app),before)
+        caps=self.invoke('capabilities','--target','linux-arm64')
+        self.assertEqual(caps['target_model']['os'],'linux');self.assertTrue(caps['cross_target_checking'])
+
+    def test_target_dependency_filtering_precedes_import_resolution(self):
+        app=self.new('target-app');library=self.new('target-library',True)
+        self.invoke('add','library','--path',library,'--manifest-path',app/'coval.toml')
+        (library/'src/lib.coval').write_text('''module lib;
+            @target::os("windows") import unavailable::windows_sdk;
+            @target::family("posix") pub struct Value{pub n:bool;}
+            @target::os("windows") pub struct Value{pub n:i32;}''')
+        (app/'src/main.coval').write_text('module main;import library::Value;fn check(){let value:Value={n:true};}')
+        before=self.snapshot(app)
+        for target in ('linux-x64','macos-arm64'):
+            self.invoke('check','--manifest-path',app/'coval.toml','--offline','--locked','--target',target)
+        self.assertEqual(self.snapshot(app),before)
+
+    def test_target_nonhost_build_does_not_execute_host_backend(self):
+        app=self.new('target-app')
+        before=self.snapshot(app)
+        failed=self.invoke('build','--manifest-path',app/'coval.toml','--target','macos-arm64',expected=1)
+        self.assertEqual(failed['diagnostics'][0]['code'],'PKG0901')
+        self.assertNotIn('compiler_report_json',failed)
+        self.assertEqual(self.snapshot(app),before)
+
     def test_check_and_fetch_do_not_execute_or_mutate_sources(self):
         app=self.new('app')
         before=self.snapshot(app)

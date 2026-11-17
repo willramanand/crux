@@ -19,12 +19,13 @@ The current file loader first resolves an exact module path; otherwise it resolv
 | coval | check, plan, capabilities, --version | reads prepared local metadata; no fetching or project execution |
 | coval | build, run, test | reuses a compatible lock or resolves changed local declarations; run/test execute explicitly requested programs |
 | coval | migrate [DIRECTORY] | preflights and explicitly migrates legacy formats |
+| coval | fmt FILE..., fmt --stdin --stdin-filepath PATH | shared syntax formatter; optional --check/configuration; no semantic/build work |
 
 Compiler options retain the actual subcommand spelling: `covalc check FILE`, `covalc build FILE -o OUTPUT`, `--release`, `--format human|json`, `--timings FILE`, `--module-root DIRECTORY`, `--trace-resources`, `--source-plan FILE`, `--cache-root DIRECTORY`. Illustrative `--check`/emit flags in the design are not extra implemented options. Source-plan and module-root modes are mutually exclusive. The compiler does not read manifests, resolve/fetch packages or execute native recipes.
 
 Project commands accept `--manifest-path PATH` (an existing manifest or directory), `--locked`, `--offline`, and `--format human|json` as applicable. `build`/`run` accept `-o`; `build`/`run`/`test` accept `--release`. Tests are sorted standalone root-package `tests/*.coval` programs compiled separately against the same dependencies. Zero exit means success; compilation/nonzero execution stops with failure. An empty set reports an empty list. Attribute-based language test discovery is future work.
 
-Git/registry sources, download/prebuilt caches, native recipes/adapters/system providers, binding generation, C ABI execution, source formatting, API/ABI/symbol queries, standalone library artifacts, publishing and cross compilation are explicitly unsupported. Reserved routes never silently dispatch to another provider.
+Git/registry sources, download/prebuilt caches, native recipes/adapters/system providers, binding generation, C ABI execution, API/ABI/symbol queries, standalone library artifacts, publishing and cross compilation are explicitly unsupported. Reserved routes never silently dispatch to another provider. Configured-target checking is supported independently of native cross compilation; `TARGETS.md` documents profiles, built-in conditions and host separation. Both tools accept `--target PROFILE`, and the project tool forwards that exact profile to compiler checking. `FORMATTING.md` documents the implemented formatter separately.
 
 ## Manifest and lock
 

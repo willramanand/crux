@@ -64,6 +64,22 @@ Syntax syntax(Source& source) {
     for (const auto& constant : module.constants) {
         expression_ends(*constant.expr, result.statement_ends);
     }
+    auto annotation_ends = [&](const auto& declarations) {
+        for (const auto& declaration : declarations) {
+            for (const auto& condition : declaration.target_conditions) {
+                result.statement_ends.push_back(condition.span.end);
+            }
+        }
+    };
+    annotation_ends(module.imports);
+    annotation_ends(module.functions);
+    annotation_ends(module.structures);
+    annotation_ends(module.enumerations);
+    annotation_ends(module.constants);
+    annotation_ends(module.globals);
+    for (const auto& global : module.globals) {
+        expression_ends(*global.initializer, result.statement_ends);
+    }
     std::sort(result.statement_ends.begin(), result.statement_ends.end());
     return result;
 }

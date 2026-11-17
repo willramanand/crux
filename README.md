@@ -19,6 +19,10 @@ Module declaration/import paths and module qualification use `::`; fields, insta
 
 Explicit public symbol imports introduce short names: `import library::Value;` and `import library::read as read_value;`. Module imports retain qualification and never add their members' short names automatically. Collisions are errors even for unused imports; aliases preserve defining-symbol identity and do not re-export symbols. The standard library uses the public `std` root with allocation/target layers retained internally. Its proposed APIs remain future work; [executable import fixtures](examples/imports/README.md) demonstrate the implemented resolution behavior.
 
+Built-in [target conditions](docs/TARGETS.md) select declarations and imports with `@target::os`, `@target::arch` and `@target::family`. Stacked conditions use AND; inactive source still parses but does not resolve imports or types. `covalc check --target PROFILE` and project checking use one shared target model, including six Windows/Linux/macOS x64/ARM64 analysis profiles. Native execution is validated on Windows/Linux x64 only. The first real filesystem API/conformance milestone remains unfinished.
+
+The next [standard-library foundation](docs/STANDARD_LIBRARY.md) starts with UTF-8 literals, views and owned strings before filesystem integration. The document records portable error/API contracts and the distinction between planned operations and tested backends.
+
 ## Build the toolchain
 
 Windows x64 prerequisites: LLVM **23.1.1**, CMake 3.25+, Ninja, Python **3.11+** for tests, Visual Studio C++ x64 Build Tools and a Windows SDK.

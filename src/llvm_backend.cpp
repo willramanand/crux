@@ -1213,6 +1213,7 @@ class Backend {
             code << "}\n\n";
         }
         return "; Coval typed value lowering; runtime checks precede optimization\n" +
+               std::string("target triple = \"") + program.target->llvm_triple + "\"\n" +
                globals.str() + "\ndeclare void @coval_panic(ptr, ptr, i32, i32) noreturn\n" +
                "declare ptr @coval_allocate(i64, ptr, ptr, i32, i32)\n"
                "declare void @coval_deallocate(ptr, ptr)\n"

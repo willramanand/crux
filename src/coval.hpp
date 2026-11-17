@@ -1,4 +1,6 @@
 #pragma once
+#include "target.hpp"
+
 #include <algorithm>
 #include <cstdint>
 #include <filesystem>
@@ -65,7 +67,12 @@ std::filesystem::path executable_path();
 struct Token {
     std::string text;
     Span span;
-    enum Kind { Word, Number, FloatNumber, Symbol, End } kind;
+    enum Kind { Word, Number, FloatNumber, Symbol, End, Text } kind;
+};
+std::string decode_text(Source& source, const Token& token);
+struct TargetPredicate {
+    std::string predicate, value;
+    Span span;
 };
 struct Trivia {
     enum Kind { Whitespace, LineComment, BlockComment, ByteOrderMark } kind;
@@ -353,6 +360,7 @@ struct Function {
     std::vector<Span> replacement_spans;
     std::vector<ReplacementCall> replacement_calls;
     S body;
+    std::vector<TargetPredicate> target_conditions = {};
 };
 struct Constant {
     std::string name, link_name;
@@ -361,10 +369,12 @@ struct Constant {
     Span span;
     bool public_symbol;
     int symbol = -1;
+    std::vector<TargetPredicate> target_conditions = {};
 };
 struct Import {
     std::string path, alias;
     Span span;
+    std::vector<TargetPredicate> target_conditions = {};
 };
 struct Field {
     std::string name;
@@ -379,6 +389,7 @@ struct Structure {
     bool public_symbol = false;
     Function* destructor = nullptr;
     std::vector<Field> fields;
+    std::vector<TargetPredicate> target_conditions = {};
 };
 struct Variant {
     std::string name;
@@ -391,6 +402,15 @@ struct Enumeration {
     Span span;
     bool public_symbol = false;
     std::vector<Variant> variants;
+    std::vector<TargetPredicate> target_conditions = {};
+};
+struct GlobalDeclaration {
+    std::string name;
+    Span span;
+    std::optional<Type> annotation;
+    E initializer;
+    bool mutable_binding = false, public_symbol = false;
+    std::vector<TargetPredicate> target_conditions = {};
 };
 struct Module {
     std::string name;
@@ -399,6 +419,7 @@ struct Module {
     std::vector<Import> imports;
     std::vector<Structure> structures;
     std::vector<Enumeration> enumerations;
+    std::vector<GlobalDeclaration> globals;
 };
 struct Unit {
     Source* source;
@@ -415,6 +436,7 @@ struct Unit {
     std::map<std::string, ImportedSymbol> imported_symbols;
     std::map<std::string, ImportedSymbol> symbol_paths;
     std::string package_id;
+    std::vector<Span> inactive_spans;
 };
 struct CompilerPackage {
     std::filesystem::path root, source_root, entry;
@@ -434,6 +456,7 @@ struct SourcePlan {
 std::unique_ptr<SourcePlan> read_source_plan(Source& diagnostics,
                                              const std::filesystem::path& path);
 struct Program {
+    const TargetDescription* target = &host_target();
     std::vector<std::unique_ptr<Unit>> units;
     std::vector<size_t> order;
     std::unique_ptr<std::map<std::string, Structure*>> structures;
@@ -443,7 +466,10 @@ struct Program {
 };
 Module parse(Source& source, const std::vector<Token>& tokens, SyntaxLayout* layout = nullptr);
 Program load_program(Source& entry, Module module, const std::filesystem::path& root,
-                     const SourcePlan* source_plan = nullptr);
+                     const SourcePlan* source_plan = nullptr,
+                     const TargetDescription& target = host_target());
+void select_target(Source& source, Module& module, const TargetDescription& target,
+                   std::vector<Span>& inactive_spans);
 void check(Program& program, bool executable);
 void check_borrows(Program& program);
 std::string program_inputs(const Program& program);

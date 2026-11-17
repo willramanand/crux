@@ -21,10 +21,6 @@ std::vector<Token> lex(Source& s, std::vector<Trivia>* trivia) {
     while (i < s.text.size()) {
         char c = s.text[i];
         size_t start = i;
-        if (c == '@') {
-            s.fail("E0901", "annotations are planned but not implemented; no annotation is ignored",
-                   {i, i + 1});
-        }
         if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
             ++i;
             while (i < s.text.size() && (s.text[i] == ' ' || s.text[i] == '\t' ||
@@ -58,7 +54,31 @@ std::vector<Token> lex(Source& s, std::vector<Trivia>* trivia) {
             continue;
         }
         Token::Kind kind = Token::Symbol;
-        if (alpha(c)) {
+        if (c == '"') {
+            kind = Token::Text;
+            ++i;
+            while (i < s.text.size() && s.text[i] != '"') {
+                if (s.text[i] == '\r' || s.text[i] == '\n') {
+                    s.fail("E0007", "a text literal cannot contain an unescaped newline",
+                           {start, i});
+                }
+                if (s.text[i] == '\\') {
+                    if (++i >= s.text.size()) {
+                        break;
+                    }
+                    if (s.text[i] == '\r' || s.text[i] == '\n') {
+                        s.fail("E0007", "a text escape cannot continue across a newline",
+                               {start, i});
+                    }
+                }
+                ++i;
+            }
+            if (i == s.text.size()) {
+                s.fail("E0007", "unterminated text literal", {start, i});
+            }
+            ++i;
+            decode_text(s, Token{s.text.substr(start, i - start), {start, i}, kind});
+        } else if (alpha(c)) {
             kind = Token::Word;
             while (i < s.text.size() && (alpha(s.text[i]) || digit(s.text[i]))) {
                 ++i;
@@ -107,7 +127,7 @@ std::vector<Token> lex(Source& s, std::vector<Trivia>* trivia) {
                 }
             }
             if (!found) {
-                if (std::string("{}();,:.+-*/%<>=!~&|^?[]").find(c) == std::string::npos) {
+                if (std::string("{}();,:.+-*/%<>=!~&|^?[]@").find(c) == std::string::npos) {
                     s.fail(c == '"' ? "E0901" : "E0100",
                            c == '"' ? "text literals are not implemented in this scalar slice"
                                     : "unexpected source character",
@@ -242,6 +262,42 @@ class Parser {
     Token identifier() {
         validate_identifier(peek());
         return take();
+    }
+    std::vector<TargetPredicate> target_annotations() {
+        std::vector<TargetPredicate> result;
+        while (eat("@")) {
+            auto start = ts[pos - 1];
+            mark(start, SyntaxLayout::Prefix);
+            auto space = identifier();
+            if (space.text != "target") {
+                s.fail("E0901",
+                       "user-defined annotations remain unsupported; no annotation is ignored",
+                       start.span);
+            }
+            need("::");
+            auto predicate = identifier();
+            if (predicate.text != "os" && predicate.text != "arch" && predicate.text != "family") {
+                s.fail("E0120", "unknown built-in target predicate '" + predicate.text + "'",
+                       predicate.span);
+            }
+            mark(need("("), SyntaxLayout::Tight);
+            if (peek().kind != Token::Text) {
+                s.fail("E0122", "target predicates require one compile-time string literal",
+                       peek().span);
+            }
+            auto argument = take();
+            auto value = decode_text(s, argument);
+            auto end = need(")");
+            if (!target_predicate_value(predicate.text, value)) {
+                s.fail("E0121", "invalid value '" + value + "' for @target::" + predicate.text,
+                       argument.span);
+            }
+            result.push_back({predicate.text, std::move(value), {start.span.start, end.span.end}});
+            if (result.size() > 64) {
+                s.fail("E0002", "a declaration supports at most 64 target predicates", start.span);
+            }
+        }
+        return result;
     }
     std::string path(size_t* qualifiers = nullptr) {
         auto name = identifier().text;
@@ -384,6 +440,15 @@ class Parser {
         auto t = take();
         if (t.text == "fn") {
             s.fail("E0901", "anonymous functions and closures are planned but not implemented",
+                   t.span);
+        }
+        if (t.kind == Token::Text) {
+            s.fail("E0901",
+                   "text expressions are not implemented; target predicate strings are supported",
+                   t.span);
+        }
+        if (t.text == "@") {
+            s.fail("E0122", "target annotations attach to top-level imports and declarations",
                    t.span);
         }
         if (t.text == "match") {
@@ -742,25 +807,39 @@ class Parser {
                    peek().span);
         }
         need(";");
-        while (eat("import")) {
-            auto start = ts[pos - 1].span.start;
-            auto name = path();
-            if (at(".")) {
-                s.fail("E0003", "imports use '::'; migrate dotted module paths", peek().span);
-            }
-            auto alias = name.substr(
-                name.find_last_of('.') == std::string::npos ? 0 : name.find_last_of('.') + 1);
-            if (eat("as")) {
-                alias = identifier().text;
-            }
-            auto end = need(";").span.end;
-            m.imports.push_back({name, alias, {start, end}});
-        }
+        bool declarations_started = false;
         while (peek().kind != Token::End) {
             auto origin = pos;
             try {
+                auto conditions = target_annotations();
+                auto declaration_start =
+                    conditions.empty() ? peek().span.start : conditions.front().span.start;
+                if (eat("import")) {
+                    if (declarations_started) {
+                        s.fail("E0003", "imports must precede other declarations",
+                               {declaration_start, peek().span.start});
+                    }
+                    auto name = path();
+                    if (at(".")) {
+                        s.fail("E0003", "imports use '::'; migrate dotted module paths",
+                               peek().span);
+                    }
+                    auto alias = name.substr(name.find_last_of('.') == std::string::npos
+                                                 ? 0
+                                                 : name.find_last_of('.') + 1);
+                    if (eat("as")) {
+                        alias = identifier().text;
+                    }
+                    auto end = need(";").span.end;
+                    m.imports.push_back(
+                        {name, alias, {declaration_start, end}, std::move(conditions)});
+                    continue;
+                }
+                declarations_started = true;
                 Function f;
                 f.span = peek().span;
+                f.span.start = declaration_start;
+                f.target_conditions = std::move(conditions);
                 f.public_symbol = visibility();
                 if (at("inline") || at("noinline")) {
                     f.inline_hint = take().text;
@@ -782,6 +861,7 @@ class Parser {
                                            std::move(value),
                                            {f.span.start, end.span.end},
                                            f.public_symbol});
+                    m.constants.back().target_conditions = std::move(f.target_conditions);
                     continue;
                 }
                 if (eat("enum")) {
@@ -790,6 +870,7 @@ class Parser {
                     enumeration.name = identifier().text;
                     enumeration.module_name = m.name;
                     enumeration.public_symbol = f.public_symbol;
+                    enumeration.target_conditions = std::move(f.target_conditions);
                     mark(need("{"), SyntaxLayout::Enum);
                     while (!at("}") && peek().kind != Token::End) {
                         auto name = identifier();
@@ -823,6 +904,7 @@ class Parser {
                     structure.name = identifier().text;
                     structure.module_name = m.name;
                     structure.public_symbol = f.public_symbol;
+                    structure.target_conditions = std::move(f.target_conditions);
                     if (at(":")) {
                         s.fail("E0901", "interface conformance lists are not implemented",
                                peek().span);
@@ -845,6 +927,22 @@ class Parser {
                     continue;
                 }
                 if (!at("fn")) {
+                    if (at("var") || at("let")) {
+                        GlobalDeclaration global;
+                        global.span.start = declaration_start;
+                        global.mutable_binding = take().text == "var";
+                        global.public_symbol = f.public_symbol;
+                        global.target_conditions = std::move(f.target_conditions);
+                        global.name = identifier().text;
+                        if (eat(":")) {
+                            global.annotation = type();
+                        }
+                        need("=");
+                        global.initializer = expr();
+                        global.span.end = need(";").span.end;
+                        m.globals.push_back(std::move(global));
+                        continue;
+                    }
                     if (eat("drop")) {
                         if (f.public_symbol) {
                             s.fail("E0003", "a destructor has no 'pub' modifier", f.span);

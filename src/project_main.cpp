@@ -10,12 +10,11 @@ namespace cp = coval::project;
 namespace fs = std::filesystem;
 namespace {
 #ifdef _WIN32
-constexpr const char* host = "windows-x64";
 constexpr const char* executable_suffix = ".exe";
 #else
-constexpr const char* host = "linux-x64";
 constexpr const char* executable_suffix = "";
 #endif
+const char* const host = coval::host_target().name;
 class PlanFile {
     fs::path directory;
 
@@ -57,6 +56,7 @@ struct TestResult {
 struct Report {
     std::string command;
     bool json = false, locked = false, offline = false;
+    const coval::TargetDescription* target = &coval::host_target();
     std::vector<Phase> phases;
     std::optional<cp::Graph> graph;
     std::optional<coval::ProcessOutput> compiler, program;
@@ -81,6 +81,7 @@ struct Report {
                   << coval::json_string(command)
                   << ",\"status\":" << coval::json_string(code == 0 ? "success" : "error")
                   << ",\"exit_code\":" << code << ",\"offline\":" << (offline ? "true" : "false")
+                  << ",\"target_model\":" << coval::target_description_json(*target)
                   << ",\"locked\":" << (locked ? "true" : "false") << ",\"phases\":[";
         bool first = true;
         for (const auto& phase : phases) {
@@ -205,6 +206,11 @@ int run_project(int argc, char** argv) {
             std::cout << "coval " COVAL_COMPILER_VERSION "\n";
             return 0;
         }
+        const auto* selected = coval::find_target(target);
+        if (!selected) {
+            throw cp::Error("PKG0901", "unknown target profile: " + target);
+        }
+        report.target = selected;
         if (report.command == "capabilities") {
             std::cout
                 << "{\"schema_version\":\"1.0\",\"component\":\"coval\",\"tool_version\":"
@@ -219,10 +225,14 @@ int run_project(int argc, char** argv) {
                    "\"standalone_library_artifacts\"],"
                    "\"formatter\":{\"engine\":\"shared_frontend\",\"syntax\":\"implemented_parser_"
                    "subset\",\"semantic_checking\":false},"
-                   "\"scheduler\":\"serial\",\"cross_compilation\":\"unsupported\"}\n";
+                   "\"scheduler\":\"serial\",\"target_model\":"
+                << coval::target_description_json(*selected)
+                << ",\"cross_target_checking\":true,\"cross_compilation\":\"native_builds_"
+                   "unsupported\"}\n";
             return 0;
         }
-        if (target != host) {
+        if ((report.command == "build" || report.command == "run" || report.command == "test") &&
+            !coval::native_target_available(*selected)) {
             throw cp::Error("PKG0901",
                             "target is unavailable in this native host toolchain: " + target);
         }
@@ -294,7 +304,9 @@ int run_project(int argc, char** argv) {
                                              "--source-plan",
                                              plan.path.string(),
                                              "--cache-root",
-                                             (root / ".coval/compiler").string()};
+                                             (root / ".coval/compiler").string(),
+                                             "--target",
+                                             selected->name};
             if (report.json) {
                 command.insert(command.end(), {"--format", "json"});
             }

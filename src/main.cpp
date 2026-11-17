@@ -9,13 +9,7 @@
 namespace fs = std::filesystem;
 using namespace coval;
 namespace {
-#if defined(_WIN32) && defined(_M_X64)
-constexpr char host[] = "windows-x64", triple[] = "x86_64-pc-windows-msvc";
-#elif defined(__linux__) && defined(__x86_64__)
-constexpr char host[] = "linux-x64", triple[] = "x86_64-unknown-linux-gnu";
-#else
-constexpr char host[] = "unsupported", triple[] = "unsupported";
-#endif
+const char* const host = host_target().name;
 constexpr char runtime[] = R"C(#include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -82,7 +76,32 @@ void help() {
                  "DIRECTORY, --target "
               << host << ", --timings PATH.json, --trace-resources\n";
 }
-void capabilities() {
+std::string target_capabilities() {
+    std::string result = "[";
+    std::vector<const TargetDescription*> ordered{&host_target()};
+    for (const auto& target : target_descriptions()) {
+        if (std::string_view(target.name) != host) {
+            ordered.push_back(&target);
+        }
+    }
+    for (size_t i = 0; i < ordered.size(); ++i) {
+        auto description = target_description_json(*ordered[i]);
+        description.pop_back();
+        if (i) {
+            result += ',';
+        }
+        result +=
+            description + ",\"triple\":" + json_string(ordered[i]->llvm_triple) +
+            ",\"code_generation\":" +
+            json_string(native_target_available(*ordered[i]) ? "host_only" : "analysis_only") +
+            ",\"native_execution\":" +
+            json_string(native_target_available(*ordered[i]) ? "available_requires_host_C_toolchain"
+                                                             : "unavailable") +
+            ",\"standard_library\":\"none\"}";
+    }
+    return result + ']';
+}
+void capabilities(const TargetDescription& selected) {
     std::cout
         << "{\"schema_version\":\"0.1\",\"compiler_version\":\"" COVAL_COMPILER_VERSION
            "\",\"language_version\":\"" COVAL_LANGUAGE_VERSION "\","
@@ -111,7 +130,8 @@ void capabilities() {
            "\"optional_returned_borrows\",\"borrowed_enum_matching\","
            "\"borrowed_enum_payload_references\",\"borrowed_result_payloads\","
            "\"borrowed_result_parameters\",\"borrowed_error_propagation\",\"symbol_imports\","
-           "\"symbol_import_aliases\"],"
+           "\"symbol_import_aliases\",\"target_conditions\",\"conditional_imports\",\"cross_target_"
+           "checking\"],"
            "\"supported_seed_cases\":[\"scalar_arithmetic\",\"constant_overflow\",\"runtime_"
            "overflow\",\"contextual_struct_literal\",\"missing_field\",\"null_requires_optional\","
            "\"optional_default\",\"exclusive_borrow\",\"conflicting_borrows\",\"borrowed_return_"
@@ -142,13 +162,18 @@ void capabilities() {
            "\"closures\",\"owned_callbacks\"],"
            "\"unsupported_details\":{\"borrowed_result_handling\":\"Borrowing Result storage "
            "itself (&Result) remains unsupported; references carried by value in Result are "
-           "supported.\"},"
+           "supported.\",\"annotations\":\"General user-defined annotations remain unsupported; "
+           "built-in target annotations are supported.\","
+           "\"cross_compilation\":\"Cross-target checking is available; nonhost native builds "
+           "remain unsupported.\"},"
            "\"formatter\":{\"command\":\"coval "
            "fmt\",\"engine\":\"shared_frontend\",\"syntax\":\"implemented_parser_subset\"},"
-           "\"targets\":[{\"name\":"
-        << json_string(host) << ",\"triple\":" << json_string(triple)
-        << ",\"code_generation\":\"host_only\",\"native_execution\":\"available_requires_host_C_"
-           "toolchain\",\"standard_library\":\"none\"}],"
+           "\"target_model\":"
+        << target_description_json(selected)
+        << ",\"builtin_annotations\":[\"target::os\",\"target::arch\",\"target::family\"],"
+           "\"targets\":"
+        << target_capabilities()
+        << ","
            "\"ownership_analysis\":\"intraprocedural_loans_resource_moves_and_cleanup\","
            "\"conservative_analysis_diagnostic\":\"E0902\",\"parser_recovery\":\"statements_and_"
            "declarations\",\"cache_scope\":\"whole_local_module_graph\"}\n";
@@ -290,7 +315,11 @@ static int run_compiler(int argc, char** argv) {
             if (!input.empty()) {
                 source.fail("E0005", "capabilities takes no source input", {0, 0});
             }
-            capabilities();
+            const auto* selected = find_target(target);
+            if (!selected) {
+                source.fail("E0901", "unknown target profile '" + target + "'", {0, 0});
+            }
+            capabilities(*selected);
             return 0;
         }
         if (command != "check" && command != "build" && command != "run") {
@@ -308,10 +337,17 @@ static int run_compiler(int argc, char** argv) {
                         {0, 0});
         }
         source.path = fs::absolute(input).lexically_normal().string();
-        if (target != host || target == "unsupported") {
-            source.fail("E0901", "target '" + target + "' is not supported by this host build",
+        const auto* selected = find_target(target);
+        if (!selected) {
+            source.fail("E0901", "unknown target profile '" + target + "'", {0, 0});
+        }
+        if (command != "check" && !native_target_available(*selected)) {
+            source.fail("E0901",
+                        "native build backend for target '" + target +
+                            "' is unavailable; use check for cross-target analysis",
                         {0, 0});
         }
+        const char* const triple = selected->llvm_triple;
         timings.measure("read", [&] { source.text = read_file(input); });
         active = "syntax";
         auto tokens = timings.measure("lex", [&] {
@@ -334,7 +370,7 @@ static int run_compiler(int argc, char** argv) {
         }
         auto program = timings.measure("load_modules", [&] {
             return load_program(source, std::move(module), module_root,
-                                source_plan ? &*source_plan : nullptr);
+                                source_plan ? &*source_plan : nullptr, *selected);
         });
         checks[active] = "passed";
         const auto& entry_module = program.units[0]->module;
@@ -542,6 +578,7 @@ static int run_compiler(int argc, char** argv) {
                  << json_string(fingerprint(source.text)) << ",\"public_interface_fingerprint\":"
                  << json_string(fingerprint(interface_text(entry_module)))
                  << ",\"target\":" << json_string(triple)
+                 << ",\"target_model\":" << target_description_json(*selected)
                  << ",\"optimization\":" << json_string(option)
                  << ",\"llvm_version\":\"" COVAL_LLVM_VERSION "\",\"output\":"
                  << json_string(output.string()) << ",\"modules\":[";
@@ -551,7 +588,13 @@ static int run_compiler(int argc, char** argv) {
                      << ",\"file\":" << json_string(unit.source->path)
                      << ",\"source_fingerprint\":" << json_string(fingerprint(unit.source->text))
                      << ",\"public_interface_fingerprint\":"
-                     << json_string(fingerprint(interface_text(unit.module))) << "}";
+                     << json_string(fingerprint(interface_text(unit.module)))
+                     << ",\"inactive_spans\":[";
+            for (size_t j = 0; j < unit.inactive_spans.size(); ++j) {
+                metadata << (j ? "," : "") << "{\"start_byte\":" << unit.inactive_spans[j].start
+                         << ",\"end_byte\":" << unit.inactive_spans[j].end << '}';
+            }
+            metadata << "]}";
         }
         metadata << "]}\n";
         write_file(cache / "metadata.json", metadata.str());

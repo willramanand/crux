@@ -140,6 +140,7 @@ class Loader {
         if (!target.source->diagnostics.empty()) {
             throw Stop{};
         }
+        select_target(*target.source, target.module, *program.target, target.inactive_spans);
         if (!requested.package_entry && target.module.name != requested.logical_name) {
             unit.source->fail("E0112",
                               "import '" + import_spelling(import.path) +
@@ -272,9 +273,11 @@ class Loader {
     }
 
   public:
-    Loader(Source& entry, Module module, const fs::path& root, const SourcePlan* plan)
+    Loader(Source& entry, Module module, const fs::path& root, const SourcePlan* plan,
+           const TargetDescription& target)
         : entry(entry), root(fs::canonical(root)), source_plan(plan),
           extension(fs::path(entry.path).extension() == ".crn" ? ".crn" : ".coval") {
+        program.target = &target;
         auto counterpart = fs::path(entry.path);
         counterpart.replace_extension(extension == ".crn" ? ".coval" : ".crn");
         if (fs::exists(counterpart) && counterpart != fs::path(entry.path)) {
@@ -286,6 +289,7 @@ class Loader {
         auto unit = std::make_unique<Unit>();
         unit->source = &entry;
         unit->module = std::move(module);
+        select_target(entry, unit->module, target, unit->inactive_spans);
         if (source_plan) {
             const auto& package = source_plan->packages.at(source_plan->entry_package);
             if (package.entry.empty() || !fs::is_regular_file(package.entry) ||
@@ -321,12 +325,12 @@ class Loader {
 };
 } // namespace
 Program load_program(Source& entry, Module module, const fs::path& root,
-                     const SourcePlan* source_plan) {
-    return Loader(entry, std::move(module), root, source_plan).run();
+                     const SourcePlan* source_plan, const TargetDescription& target) {
+    return Loader(entry, std::move(module), root, source_plan, target).run();
 }
 std::string program_inputs(const Program& program) {
     std::ostringstream out;
-    out << program.input_identity << '\n';
+    out << program.input_identity << '\n' << target_description_json(*program.target) << '\n';
     for (const auto& unit : program.units) {
         const auto& source = *unit->source;
         out << source.path.size() << ':' << source.path << source.text.size() << ':' << source.text;

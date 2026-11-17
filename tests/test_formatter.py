@@ -56,6 +56,26 @@ class FormatterTests(unittest.TestCase):
         self.assertIn(b'    }\n    *pointer += 1;',formatted)
         self.assertIn(b'    } + 2;',formatted)
 
+    def test_target_annotations_preserve_all_alternatives(self):
+        source=r'''module targets;
+            @target::os("\u{77}indows") @target::arch("x86_64") import windows::sdk as backend;
+            @target::family("posix") import posix::sdk as backend;
+            @target::os("windows") fn value():i32{return 1;}
+            @target::os("linux") fn value():i32{return 2;}
+            @target::os("macos") var unavailable:Missing=Nothing{};'''
+        formatted=self.stable(source,'wrap="always"\ntrailing_commas="multiline"\n')
+        self.assertIn(b'@target::os("\\u{77}indows")\n@target::arch("x86_64")\nimport',formatted)
+        self.assertIn(b'@target::family("posix")\nimport',formatted)
+        self.assertEqual(formatted.count(b'fn value'),2)
+        self.assertIn(b'@target::os("macos")\nvar unavailable',formatted)
+
+    def test_invalid_target_annotations_refuse_edits(self):
+        for annotation in ('@target::os("guess")','@target::family("guess")','@target::unknown("linux")','@target::os(false)'):
+            path=self.root/'invalid-target.coval';content=f'module test;{annotation} fn f(){{}}'.encode();path.write_bytes(content)
+            report=json.loads(self.invoke(path,'--format','json',expected=2).stdout)
+            self.assertEqual(report['diagnostics'][0]['code'],'FMT0003')
+            self.assertEqual(path.read_bytes(),content)
+
     def test_golden_fixtures(self):
         for path in sorted((ROOT/'tests/formatter').glob('*.input.coval')):
             with self.subTest(path=path.name):
