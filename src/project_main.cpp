@@ -4,7 +4,10 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <memory>
 #include <random>
+#include <string_view>
 
 namespace cp = crux::project;
 namespace fs = std::filesystem;
@@ -15,6 +18,24 @@ constexpr const char* executable_suffix = ".exe";
 constexpr const char* executable_suffix = "";
 #endif
 const char* const host = crux::host_target().name;
+// CRUX_INTERNAL_MIGRATE_FAULT (src/project.hpp): only the exact value `restore` injects a fault.
+// Unlike the driver's environment_value (src/main.cpp), an unreadable environment is not an
+// error here: the hook is test-only, so failing to read it must leave migrate uninjected.
+cp::MigrateFault migrate_fault() {
+#ifdef _WIN32
+    char* value = nullptr;
+    size_t size = 0;
+    const auto status = _dupenv_s(&value, &size, "CRUX_INTERNAL_MIGRATE_FAULT");
+    std::unique_ptr<char, decltype(&std::free)> storage(value, &std::free);
+    if (status) {
+        return cp::MigrateFault::None;
+    }
+#else
+    const char* value = std::getenv("CRUX_INTERNAL_MIGRATE_FAULT");
+#endif
+    return value && std::string_view(value) == "restore" ? cp::MigrateFault::Restore
+                                                         : cp::MigrateFault::None;
+}
 class PlanFile {
     fs::path directory;
 
@@ -257,7 +278,7 @@ int run_project(int argc, char** argv) {
             }
             const auto root =
                 positional.empty() ? fs::current_path() : fs::absolute(positional.at(0));
-            cp::migrate(root);
+            cp::migrate(root, migrate_fault());
             report.emit(0);
             return 0;
         }

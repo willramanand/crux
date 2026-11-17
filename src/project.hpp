@@ -56,5 +56,11 @@ void add_dependency(const fs::path& root, const std::string& alias, const fs::pa
 std::string source_plan(const Graph& graph);
 std::string graph_json(const Graph& graph);
 void create(const fs::path& destination, bool library);
-size_t migrate(const fs::path& root);
+// Test-only fault injection (CRUX_INTERNAL_MIGRATE_FAULT=restore, read by the CLI): the run fails
+// once every rename and rewrite is done, and the first rollback restore then fails, so the
+// incomplete-rollback report is testable in every build type. It deliberately discards one
+// file's original contents (that file keeps the migrated text), so never set it on real
+// projects. Any other value injects nothing.
+enum class MigrateFault { None, Restore };
+size_t migrate(const fs::path& root, MigrateFault fault = MigrateFault::None);
 } // namespace crux::project

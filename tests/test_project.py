@@ -23,8 +23,8 @@ class ProjectTests(unittest.TestCase):
     def setUp(self):
         self.root=Path(tempfile.mkdtemp(prefix='packages $ & with spaces-',dir=WORK))
 
-    def invoke(self,*args,expected=0,tool=TOOL):
-        run=subprocess.run([str(tool),*map(str,args),'--format','json'],cwd=self.root,capture_output=True,text=True,timeout=45)
+    def invoke(self,*args,expected=0,tool=TOOL,env=None):
+        run=subprocess.run([str(tool),*map(str,args),'--format','json'],cwd=self.root,capture_output=True,text=True,timeout=45,env=env)
         self.assertEqual(run.returncode,expected,run.stdout+run.stderr)
         data=json.loads(run.stdout)
         self.assertEqual(data['schema_version'],'1.0')
@@ -499,6 +499,184 @@ class ProjectTests(unittest.TestCase):
         finally:
             os.chmod(locked,0o644)
 
+    def test_incomplete_rollback_names_the_file_left_changed(self):
+        # A restore that fails before its rename is reversed leaves the migrated text under the
+        # legacy name; the report used to name the migrated path, which no longer exists.
+        app=self.case_project('restore-fault')
+        legacy=app/('tests/x'+INTERIM_EXT)
+        legacy.write_text('module x; public fn f(){}\n')
+        manifest=(app/('%s.toml'%INTERIM)).read_bytes()
+        entry=(app/('src/main'+INTERIM_EXT)).read_bytes()
+        env={k:v for k,v in os.environ.items() if k!='CRUX_INTERNAL_MIGRATE_FAULT'}
+        env['CRUX_INTERNAL_MIGRATE_FAULT']='restore'
+        failed=self.invoke('migrate',app,expected=1,env=env)
+        message=failed['diagnostics'][0]['message']
+        self.assertEqual(failed['diagnostics'][0]['code'],'PKG0003',failed)
+        self.assertIn('rollback is incomplete',message)
+        # Only the injected restore failed: every rename was reversed and the rest restored.
+        self.assertFalse((app/'tests/x.cx').exists())
+        self.assertEqual(legacy.read_text(),'module x; pub fn f(){}\n')
+        self.assertEqual((app/('%s.toml'%INTERIM)).read_bytes(),manifest)
+        self.assertEqual((app/('src/main'+INTERIM_EXT)).read_bytes(),entry)
+        self.assertFalse((app/'crux.toml').exists())
+        self.assertIn(str(legacy)+': contents not restored (it may hold the migrated text or be '
+                      'partly written); restore its original contents',message)
+        self.assertNotIn(str(app/'tests/x.cx'),message)
+
+    def test_migrate_refuses_dangling_symlink_destinations(self):
+        # fs::exists follows symlinks, so a dangling one at a destination read as free and the
+        # rename replaced it silently; any entry at a destination must be a collision.
+        missing=self.root/'missing-target'
+        probe=self.root/'symlink-probe'
+        try:
+            os.symlink(missing,probe)
+        except OSError as error:
+            self.skipTest('cannot create symlinks here (Windows needs Developer Mode or '
+                          'elevation): %s'%error)
+        probe.unlink()
+        # A source destination is also a source name, so the source scan refuses the link first.
+        cases=[('source','tests/x.cx','symlinked source requires explicit manual migration'),
+               ('manifest','crux.toml','both legacy and Crux manifest/lock paths exist'),
+               ('lock','crux.lock','both legacy and Crux manifest/lock paths exist')]
+        for kind,destination,message in cases:
+            with self.subTest(kind=kind):
+                app,_=self.interim_project('dangling-'+kind)
+                (app/'tests').mkdir()
+                (app/('tests/x'+INTERIM_EXT)).write_text('module x; public fn f(){}\n')
+                link=app/destination
+                os.symlink(missing,link)
+                target=os.readlink(link)
+                before=self.snapshot(app)
+                failed=self.invoke('migrate',app,expected=1)
+                self.assertEqual(failed['diagnostics'][0]['code'],'PKG0003',failed)
+                self.assertIn(message,failed['diagnostics'][0]['message'])
+                self.assertTrue(os.path.islink(link))
+                self.assertEqual(os.readlink(link),target)
+                self.assertEqual(self.snapshot(app),before)
+        # An entry outside the scanned roots: only the destination check sees its .cx name.
+        with self.subTest(kind='entry'):
+            app,_=self.interim_project('dangling-entry',lock=False)
+            manifest=app/('%s.toml'%INTERIM)
+            manifest.write_text(manifest.read_text().replace('src/main'+INTERIM_EXT,'main'+INTERIM_EXT))
+            (app/('src/main'+INTERIM_EXT)).rename(app/('main'+INTERIM_EXT))
+            link=app/'main.cx'
+            os.symlink(missing,link)
+            before=self.snapshot(app)
+            failed=self.invoke('migrate',app,expected=1)
+            self.assertEqual(failed['diagnostics'][0]['code'],'PKG0003',failed)
+            self.assertIn('duplicate migrated source',failed['diagnostics'][0]['message'])
+            self.assertTrue(os.path.islink(link))
+            self.assertEqual(self.snapshot(app),before)
+
+    def test_migrate_refuses_directories_it_cannot_inspect(self):
+        # An unreadable status inside the scan used to count as a nested project, so the
+        # directory was pruned and its legacy sources were silently left unmigrated.
+        if sys.platform=='win32':
+            self.skipTest('POSIX permissions: a mode-0 directory still allows lookups on Windows')
+        if os.geteuid()==0:
+            self.skipTest('root bypasses directory permissions')
+        app=self.case_project('uninspectable')
+        locked=app/'tests/locked'
+        locked.mkdir()
+        (locked/('y'+INTERIM_EXT)).write_text('module y; public fn f(){}\n')
+        before=self.snapshot(app)
+        os.chmod(locked,0)
+        try:
+            failed=self.invoke('migrate',app,expected=1)
+        finally:
+            os.chmod(locked,0o755)
+        self.assertEqual(failed['diagnostics'][0]['code'],'PKG0003',failed)
+        self.assertIn('cannot inspect '+str(locked),failed['diagnostics'][0]['message'])
+        self.assertEqual(self.snapshot(app),before)
+
+    def test_migrate_does_not_skip_dangling_symlinks(self):
+        # The source scan, the legacy-manifest conflict check and the nested-project boundary
+        # followed symlinks too, so a dangling one read as absent: a symlinked source was skipped,
+        # a second legacy manifest went unnoticed and a nested project's sources were migrated.
+        missing=self.root/'missing-target'
+        probe=self.root/'symlink-probe'
+        try:
+            os.symlink(missing,probe)
+        except OSError as error:
+            self.skipTest('cannot create symlinks here (Windows needs Developer Mode or '
+                          'elevation): %s'%error)
+        probe.unlink()
+        # (kind, interim lock?, dangling link, expected diagnostic). With a lock the manifest
+        # declares src/main.cx, so a dangling one there beside main.coval is a duplicate entry.
+        refused=[('source',False,'tests/y'+INTERIM_EXT,
+                  'symlinked source requires explicit manual migration'),
+                 ('manifest',False,'cairn.toml','multiple legacy manifests'),
+                 ('lock',True,'cairn.lock','multiple legacy lockfiles'),
+                 ('entry',True,'src/main.cx','duplicate old/new entry sources')]
+        for kind,lock,name,message in refused:
+            with self.subTest(kind=kind):
+                app,_=self.interim_project('skipped-'+kind,lock=lock)
+                (app/'tests').mkdir()
+                (app/('tests/x'+INTERIM_EXT)).write_text('module x; public fn f(){}\n')
+                os.symlink(missing,app/name)
+                before=self.snapshot(app)
+                failed=self.invoke('migrate',app,expected=1)
+                self.assertEqual(failed['diagnostics'][0]['code'],'PKG0003',failed)
+                self.assertIn(message,failed['diagnostics'][0]['message'])
+                self.assertTrue(os.path.islink(app/name))
+                self.assertEqual(self.snapshot(app),before)
+        for manifest in ('crux.toml','cairn.toml'):
+            with self.subTest(kind='nested '+manifest):
+                app,_=self.interim_project('skipped-nested-'+Path(manifest).stem,lock=False)
+                nested=app/'tests/nested'
+                nested.mkdir(parents=True)
+                os.symlink(missing,nested/manifest)
+                (nested/('z'+INTERIM_EXT)).write_text('module z; public fn f(){}\n')
+                self.invoke('migrate',app)
+                self.assertTrue((app/'crux.toml').is_file())
+                self.assertEqual((nested/('z'+INTERIM_EXT)).read_text(),
+                                 'module z; public fn f(){}\n')
+                self.assertFalse((nested/'z.cx').exists())
+
+    def test_build_refuses_dangling_legacy_metadata(self):
+        # Discovery and resolve share the legacy-file check: a dangling legacy manifest or lock
+        # beside crux.toml is a conflict to resolve, not an absence.
+        missing=self.root/'missing-target'
+        probe=self.root/'symlink-probe'
+        try:
+            os.symlink(missing,probe)
+        except OSError as error:
+            self.skipTest('cannot create symlinks here (Windows needs Developer Mode or '
+                          'elevation): %s'%error)
+        probe.unlink()
+        for name,message in (('cairn.toml','legacy/conflicting project manifest'),
+                             ('cairn.lock','legacy/conflicting lockfile')):
+            with self.subTest(name=name):
+                app=self.new('dangling-'+Path(name).suffix[1:])
+                link=app/name
+                os.symlink(missing,link)
+                before=self.snapshot(app)
+                failed=self.invoke('build','--manifest-path',app,'--offline',expected=1)
+                self.assertEqual(failed['diagnostics'][0]['code'],'PKG0003',failed)
+                self.assertIn(message,failed['diagnostics'][0]['message'])
+                self.assertTrue(os.path.islink(link))
+                self.assertEqual(self.snapshot(app),before)
+
+    def test_migrate_refuses_dangling_junction_sources(self):
+        # A junction is not a symlink to the standard library, so a dangling one named like a
+        # source was neither refused as a link nor seen as a file, and was silently skipped.
+        if sys.platform!='win32':
+            self.skipTest('junctions are a Windows reparse point')
+        import _winapi
+        app=self.case_project('dangling-junction')
+        target=self.root/'junction-target'
+        target.mkdir()
+        link=app/('tests/y'+INTERIM_EXT)
+        _winapi.CreateJunction(str(target),str(link))
+        target.rmdir()
+        before=self.snapshot(app)
+        failed=self.invoke('migrate',app,expected=1)
+        self.assertEqual(failed['diagnostics'][0]['code'],'PKG0003',failed)
+        self.assertIn('linked or special source requires explicit manual migration',
+                      failed['diagnostics'][0]['message'])
+        self.assertTrue(os.path.isjunction(link))
+        self.assertEqual(self.snapshot(app),before)
+
     def test_legacy_lock_beside_crux_manifest_is_refused(self):
         app=self.new('app')
         library=self.new('common',True)
@@ -582,7 +760,7 @@ class ProjectTests(unittest.TestCase):
         links=[('hard link','linked',os.link)]
         try:
             os.symlink(outside/('x'+INTERIM_EXT),self.root/'file-probe')
-            links.append(('symlink','symlinked legacy source',os.symlink))
+            links.append(('symlink','symlinked source requires explicit manual migration',os.symlink))
         except OSError:
             pass
         for kind,message,make in links:

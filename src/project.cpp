@@ -7,12 +7,28 @@ namespace {
 [[noreturn]] void fail(const std::string& code, const std::string& message) {
     throw Error(code, message);
 }
+// Whether any entry occupies `path`. Unlike fs::exists this does not follow symlinks, so a
+// dangling one counts. A status that cannot be read (say, a directory without search
+// permission) is an error, never an answer: either answer would let migration skip sources or
+// misreport a conflict.
+bool occupied(const fs::path& path) {
+    std::error_code error;
+    const auto status = fs::symlink_status(path, error);
+    if (status.type() == fs::file_type::not_found) {
+        return false;
+    }
+    if (error) {
+        fail("PKG0003", "cannot inspect " + path.string() + "; check its permissions");
+    }
+    return true;
+}
 // The pre-rename manifest (or lock) in a directory; two legacy generations at once conflict.
+// Any entry counts, a dangling symlink included: it is a conflict to resolve, not an absence.
 std::optional<fs::path> legacy_file(const fs::path& directory, bool lock) {
     std::optional<fs::path> found;
     for (const auto& format : legacy_formats) {
         auto path = directory / (lock ? format.lock : format.manifest);
-        if (fs::exists(path)) {
+        if (occupied(path)) {
             if (found) {
                 fail("PKG0003", "multiple legacy " + std::string(lock ? "lockfiles" : "manifests") +
                                     " at " + directory.string() + "; keep one and migrate it");
@@ -22,10 +38,12 @@ std::optional<fs::path> legacy_file(const fs::path& directory, bool lock) {
     }
     return found;
 }
+// Migration's project boundary: a directory holding any manifest entry, a dangling symlink
+// included, is its own project, so its sources are never migrated as the parent's.
 bool has_manifest(const fs::path& directory) {
-    return fs::exists(directory / "crux.toml") ||
+    return occupied(directory / "crux.toml") ||
            std::any_of(legacy_formats.begin(), legacy_formats.end(),
-                       [&](const auto& format) { return fs::exists(directory / format.manifest); });
+                       [&](const auto& format) { return occupied(directory / format.manifest); });
 }
 std::string text(const toml::table& table) {
     std::ostringstream out;
@@ -91,7 +109,7 @@ Package package_at(const fs::path& root, const fs::path& workspace,
         fail("PKG0003", "legacy or conflicting manifest at " + root.string() +
                             "; run crux migrate explicitly");
     }
-    if (migration && legacy && fs::exists(root / "crux.toml")) {
+    if (migration && legacy && occupied(root / "crux.toml")) {
         fail("PKG0003", "both old and new manifests exist: " + root.string());
     }
     auto data =
@@ -160,7 +178,7 @@ Package package_at(const fs::path& root, const fs::path& workspace,
         other.replace_extension(extension);
         counterpart = counterpart || (other != package.entry && fs::is_regular_file(other));
     }
-    if (migration && fs::exists(package.entry) && counterpart) {
+    if (migration && occupied(package.entry) && counterpart) {
         fail("PKG0003", "duplicate old/new entry sources: " + package.entry.string());
     }
     if (!fs::is_regular_file(package.entry) && !(migration && counterpart)) {
@@ -784,7 +802,7 @@ void create(const fs::path& destination, bool library) {
     write_file(destination / ".gitignore", "/.crux/\n");
     resolve(fs::canonical(destination), false, true);
 }
-size_t migrate(const fs::path& root) {
+size_t migrate(const fs::path& root, MigrateFault fault) {
     auto directory = fs::canonical(root);
     for (auto parent = directory;; parent = parent.parent_path()) {
         if (has_manifest(parent)) {
@@ -798,7 +816,7 @@ size_t migrate(const fs::path& root) {
     const auto old_manifest = legacy_file(directory, false),
                old_lock = legacy_file(directory, true);
     const auto new_manifest = directory / "crux.toml", new_lock = directory / "crux.lock";
-    if ((old_manifest && fs::exists(new_manifest)) || (old_lock && fs::exists(new_lock))) {
+    if ((old_manifest && occupied(new_manifest)) || (old_lock && occupied(new_lock))) {
         fail("PKG0003",
              "both legacy and Crux manifest/lock paths exist; resolve conflicts before migration");
     }
@@ -829,7 +847,7 @@ size_t migrate(const fs::path& root) {
             manifest_after = manifest_before;
         }
     } else {
-        if (fs::exists(lock_path)) {
+        if (occupied(lock_path)) {
             fail("PKG0007", "a lockfile without its manifest cannot be migrated safely");
         }
         roots = {directory};
@@ -853,11 +871,22 @@ size_t migrate(const fs::path& root) {
                 iterator.disable_recursion_pending();
                 continue;
             }
-            if ((legacy_source(entry.path()) || entry.path().extension() == ".cx") &&
-                entry.is_regular_file()) {
+            if (legacy_source(entry.path()) || entry.path().extension() == ".cx") {
+                // Checked on the entry itself, before the followed file type: a dangling
+                // symlink, or a Windows junction (not a symlink to the standard library), must
+                // not be skipped as if absent. Only plain files and directories pass.
+                const auto own = entry.symlink_status().type();
                 if (entry.is_symlink()) {
-                    fail("PKG0003", "symlinked legacy source requires explicit manual migration: " +
+                    fail("PKG0003", "symlinked source requires explicit manual migration: " +
                                         entry.path().string());
+                }
+                if (own != fs::file_type::regular && own != fs::file_type::directory) {
+                    fail("PKG0003", "linked or special source requires explicit manual "
+                                    "migration: " +
+                                        entry.path().string());
+                }
+                if (own != fs::file_type::regular) {
+                    continue;
                 }
                 sources.insert(entry.path());
                 if (sources.size() > migrate_source_limit) {
@@ -891,7 +920,7 @@ size_t migrate(const fs::path& root) {
         std::transform(folded.begin(), folded.end(), folded.begin(), [](char c) {
             return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
         });
-        if ((rename && fs::exists(destination)) || !destinations.insert(folded).second) {
+        if ((rename && occupied(destination)) || !destinations.insert(folded).second) {
             fail("PKG0003", "duplicate migrated source: " + destination.string());
         }
         if (rename) {
@@ -967,7 +996,7 @@ size_t migrate(const fs::path& root) {
     };
     try {
         for (const auto& [from, to] : moves) {
-            if (fs::exists(to)) {
+            if (occupied(to)) {
                 fail("PKG0003", "migration destination appeared during preflight: " + to.string());
             }
             fs::rename(from, to);
@@ -982,16 +1011,26 @@ size_t migrate(const fs::path& root) {
         for (const auto& edit : edits) {
             rewrite(edit.path, edit.before, edit.after);
         }
+        if (fault == MigrateFault::Restore) {
+            fail("PKG0003", "injected migration fault");
+        }
     } catch (...) {
         // Per-file moves are reversible; this is not a crash-atomic filesystem transaction.
         // Every step is attempted even when an earlier one fails, and failures are reported.
         const auto original = std::current_exception();
+        // A file whose contents could not be restored is still renamed back, so it is reported
+        // under the name it ends up with, not the one it had when the restore failed.
+        std::vector<fs::path> unwritten;
         std::vector<std::string> unrestored;
+        bool inject_restore_fault = fault == MigrateFault::Restore;
         for (auto step = written.rbegin(); step != written.rend(); ++step) {
             try {
+                if (std::exchange(inject_restore_fault, false)) {
+                    throw std::runtime_error("injected restore fault");
+                }
                 write_changed(step->first, *step->second);
             } catch (const std::exception&) {
-                unrestored.push_back(step->first.string());
+                unwritten.push_back(step->first);
             }
         }
         while (completed) {
@@ -999,8 +1038,17 @@ size_t migrate(const fs::path& root) {
             std::error_code error;
             fs::rename(to, from, error);
             if (error) {
-                unrestored.push_back(to.string() + " -> " + from.string());
+                unrestored.push_back(to.string() + ": not renamed back; rename it to " +
+                                     from.string());
+            } else {
+                std::replace(unwritten.begin(), unwritten.end(), to, from);
             }
+        }
+        for (const auto& path : unwritten) {
+            unrestored.push_back(path.string() +
+                                 ": contents not restored (it may hold the migrated text or be "
+                                 "partly written); "
+                                 "restore its original contents, e.g. from version control");
         }
         if (unrestored.empty()) {
             std::rethrow_exception(original);
@@ -1014,11 +1062,11 @@ size_t migrate(const fs::path& root) {
             reason = "unknown error";
         }
         std::string list;
-        for (const auto& path : unrestored) {
-            list += (list.empty() ? "" : ", ") + path;
+        for (const auto& item : unrestored) {
+            list += (list.empty() ? "" : "; ") + item;
         }
         fail("PKG0003", "migration failed (" + reason +
-                            ") and its rollback is incomplete; restore by hand: " + list);
+                            ") and its rollback is incomplete; fix by hand: " + list);
     }
     return moves.size() + edits.size();
 }
