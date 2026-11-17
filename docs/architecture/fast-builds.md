@@ -386,9 +386,12 @@ Step 1 (generator): `scripts/gen_project.py --size 10k|100k|1M --seed N --out DI
 - Feature set = what R1c compiles (from tests + `lowering_mix`): u64/u32/usize/bool, structs, payload enums +
   `match`, `[v; N]` arrays, `.slice()` / `Slice<u64>`, `for` / `while`, casts, modules, path deps. No text.
 - Shape: levels = depth (8-12 from seed), chain edge per level, every lower module imported, preferential extra
-  edges (cap 6), plus one level-0 hub imported by ~5% of upper modules (preferential alone peaks ~sqrt(n): 34 of 2000
-  at 1M, too low for `public`). At 1M `public` and `leaf` both pick the hub (unit16, 101 importers). Packages = contiguous index ranges -> package DAG; app depends on every package
-  holding a root.
+  edges (cap 6 (+ hub): the hub edge skips the cap, 2 modules have 7 imports at 1M), plus one level-0 hub imported
+  by ~5% of upper modules (preferential alone peaks ~sqrt(n): 34 of 2000 at 1M, too low for `public`). At 1M
+  `public` and `leaf` both pick the hub (unit16, 101 importers). Packages = contiguous index ranges -> package DAG;
+  app depends on every package holding a root. Every module gets >= 2 fns (1 pub + 1 private) whatever the budget.
+- Determinism: seed-1 10k tree digest pinned in the test. Rule: output bytes change -> bump `FORMAT_VERSION` +
+  re-pin the digest.
 - Coverage: each module's `pub fn run{k}` calls all its fns once + `run` of modules it owns (owner = lowest-index
   importer); main runs the roots. All fns execute, calls linear (10k ~2.0k, 1M ~200k); guarded cross-module calls give
   the fan-in. The pre-fix draft reached 2 of 322 fns -> equal exits proved nothing; `functions_reached ==
@@ -403,10 +406,11 @@ Step 1 (generator): `scripts/gen_project.py --size 10k|100k|1M --seed N --out DI
   sizes (1M also with `public` / `body` applied); the test checks fmt after every op.
 - Test also covers multi-package: `--lines 3000 --modules 32 --packages 16` puts roots in 2 packages; base +
   `public` (call sites across packages) build, twins exit-equal.
-- **Blocker for step 2:** main caps a program at 128 modules and 16 MiB module source (`src/modules.cpp` `load`;
-  `crux fmt` takes <= 128 files). 100k / 1M Crux builds fail `E0002 module count exceeds prototype limit of 128`.
-  Variant `--size 100k --modules 120` (4 packages, 101,933 lines) builds in 4.3-5.9 s (cache hit 0.7 s), all ops
-  exit-equal with C. Raising the limits needs its own step before step-2 baselines.
+- **Blocker for step 2 (removed by step 1b):** at step 1 cruxc caps a program at 128 modules and 16 MiB module
+  source (`src/modules.cpp` `load`; `crux fmt` takes <= 128 files). 100k / 1M Crux builds failed
+  `E0002 module count exceeds prototype limit of 128`. Step 1b removes the caps (no arbitrary limits). Interim
+  multi-package evidence only: `--size 100k --modules 120` (4 packages, 101,933 lines) built in 4.3-5.9 s (cache
+  hit 0.7 s), all ops exit-equal with C.
 - C twin links with plain clang; the ctest passes the configured `CRUX_HOST_INCLUDE` / `CRUX_HOST_LIB` as
   `include=` / `lib=` args (never empty, so CMake 3.25 keeps them on Linux) and runs without a vcvars shell.
 - Not done here: `lowering_fanin` in `benchmark_compile.py` (file map) - read as outside step 1.
