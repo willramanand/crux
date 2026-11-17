@@ -246,6 +246,8 @@ class LspTests(unittest.TestCase):
             'string':json.dumps({'jsonrpc':'2.0','method':'x','params':{'s':'a'*(8*1024*1024+1)}}).encode(),
             'utf8':b'{"jsonrpc":"2.0","method":"\xff"}',
             'surrogate':b'{"s":"\\ud800"}',
+            'values':b'['+b','.join([b'['+b','.join([b'0']*99999)+b']']*11)+b']',
+            'number':b'{"n":1'+b'0'*64+b'}',
         }
         for name,body in cases.items():
             with self.subTest(name):
@@ -290,6 +292,19 @@ class LspTests(unittest.TestCase):
         client.notify('textDocument/didChange',{'textDocument':{'uri':uri(big),'version':5},
                                                 'contentChanges':[grow]})
         self.assertEqual(client.diagnostics(big,5)['diagnostics'][0]['code'],'E0002')
+        self.assertEqual(client.stop(),0)
+
+    def test_total_open_text_limit(self):
+        client=self.client()
+        size=4*1024*1024-64
+        for i in range(16):
+            client.open(self.root/f'big{i}.cx',f'module big{i};\n//'+'x'*(size-20)+'\n')
+        last=self.root/'last.cx'
+        client.open(last,'module last;\n//'+'x'*(size-20)+'\n')
+        message=client.wait(lambda m: m.get('method')=='window/showMessage')
+        self.assertIn('64 MiB',message['params']['message'])
+        self.assertEqual(client.diagnostics(last)['diagnostics'][0]['code'],'E0002')
+        client.alive()
         self.assertEqual(client.stop(),0)
 
     def test_open_document_limit(self):
@@ -425,7 +440,9 @@ class LspTests(unittest.TestCase):
                                        'module main;\nstruct S { a: i32\nfn',
                                        'module',
                                        '\x00\x01',
-                                       'module main; fn f() { '+'('*5000+' }'),start=1):
+                                       'module main; fn f() { '+'('*5000+' }',
+                                       'module main; fn f(): i32 { return 0'+'+1'*200000+'; }',
+                                       'module main; fn f(): i32 { return '+'-'*200000+'1; }'),start=1):
             if version==1: client.open(path,text)
             else:
                 client.notify('textDocument/didChange',{'textDocument':{'uri':uri(path),'version':version},
@@ -690,6 +707,12 @@ class LspTests(unittest.TestCase):
             self.assertIn('cannot analyze this document path',published[0]['message'])
         else:
             self.assertIn('fn main',hover['contents']['value'])
+        symbols=client.result('textDocument/documentSymbol',{'textDocument':{'uri':uri(path)}})
+        self.assertEqual([s['name'] for s in symbols[0]['children']],['main'])
+        edits=client.result('textDocument/formatting',{'textDocument':{'uri':uri(path)},
+                            'options':{'tabSize':4,'insertSpaces':True}})
+        self.assertEqual(len(edits),1)
+        self.assertIn('    return 0;\n',edits[0]['newText'])
         client.alive()
         self.assertEqual(client.stop(),0)
 
