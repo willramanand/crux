@@ -37,9 +37,9 @@ bool label_part(const std::string& value, std::string_view extra) {
 std::unique_ptr<SourcePlan> read_source_plan(Source& diagnostics, const fs::path& path) {
     Source input{path.string(), {}, {}};
     try {
-        auto read = read_bounded(path, size_t{1024} * 1024);
+        auto read = read_bounded(path, metadata_size_limit());
         if (read.status == BoundedRead::TooLarge) {
-            throw std::runtime_error("compiler source plan exceeds 1 MiB");
+            throw std::runtime_error("compiler source plan exceeds " + metadata_size_limit_text());
         }
         if (read.status != BoundedRead::Ok) {
             throw std::runtime_error("cannot read compiler source plan " + path.string());

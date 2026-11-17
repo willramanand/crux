@@ -50,8 +50,9 @@ std::string text(const toml::table& table) {
     out << table;
     return out.str() + '\n';
 }
-// Manifest and lock inputs (prototype limit).
-constexpr size_t manifest_limit = size_t{1024} * 1024;
+// Legacy manifest and lock inputs of a migration (prototype bound, unchanged; current metadata
+// uses metadata_size_limit()).
+constexpr size_t migrate_metadata_limit = size_t{1024} * 1024;
 // Per-file bound of a migration read (kept from the prototype: migration rewrites legacy trees
 // in place, so its bounds stay fixed independent of the compiler's source_size_limit()).
 constexpr size_t migrate_file_limit = size_t{4} * 1024 * 1024;
@@ -59,16 +60,20 @@ constexpr size_t migrate_file_limit = size_t{4} * 1024 * 1024;
 constexpr size_t migrate_source_limit = 10000;
 // Total source bytes one migration holds in memory (twice, for edited sources) before writing.
 constexpr size_t migrate_bytes_limit = size_t{256} * 1024 * 1024;
-toml::table document(const fs::path& path) {
+// `legacy`: a migration input, held to the unchanged prototype bound.
+toml::table document(const fs::path& path, bool legacy = false) {
     if (!fs::is_regular_file(path)) {
         fail("PKG0002",
              "missing input: " + path.string() + "; prepare declared dependencies with crux fetch");
     }
     // The limit is enforced on the bytes read, not the stat size, which can understate a
     // growing file or a /proc-style file that reports 0.
-    auto input = read_bounded(path, manifest_limit);
+    auto input = read_bounded(path, legacy ? migrate_metadata_limit : metadata_size_limit());
     if (input.status == BoundedRead::TooLarge) {
-        fail("PKG0001", "manifest/lock input exceeds the 1 MiB prototype limit: " + path.string());
+        fail("PKG0001", "manifest/lock input exceeds " +
+                            (legacy ? std::string("the 1 MiB legacy migration limit")
+                                    : metadata_size_limit_text()) +
+                            ": " + path.string());
     }
     if (input.status != BoundedRead::Ok) {
         fail("PKG0002", "cannot read input: " + path.string());
@@ -268,6 +273,17 @@ void write_changed(const fs::path& path, const std::string& value) {
     if (current.status != BoundedRead::Ok || current.text != value) {
         write_file(path, value);
     }
+}
+// Current manifest / lock: refuse to write what the next read would refuse.
+void check_metadata_size(const fs::path& path, const std::string& value) {
+    if (value.size() > metadata_size_limit()) {
+        fail("PKG0001", "generated metadata (" + std::to_string(value.size()) + " bytes) exceeds " +
+                            metadata_size_limit_text() + "; nothing was written: " + path.string());
+    }
+}
+void write_metadata(const fs::path& path, const std::string& value) {
+    check_metadata_size(path, value);
+    write_changed(path, value);
 }
 std::string migrate_visibility(const std::string& input) {
     std::string output;
@@ -547,7 +563,8 @@ Graph fresh_graph(const fs::path& root, const toml::table* replacement = nullptr
     };
     graph.entry = load(root).first;
     std::vector<Frame> stack;
-    stack.push_back({graph.entry, graph.packages.at(graph.entry).requirements.begin(), nullptr, {}});
+    stack.push_back(
+        {graph.entry, graph.packages.at(graph.entry).requirements.begin(), nullptr, {}});
     while (!stack.empty()) {
         auto& frame = stack.back();
         if (frame.pending) {
@@ -584,8 +601,8 @@ bool legacy_declaration(const fs::path& root, const fs::path& workspace,
 std::optional<Graph> locked_selection(const fs::path& root, const toml::table& data,
                                       bool migration = false) {
     const auto* nodes = data["packages"].as_array();
-    // No count cap for current locks: the lock is bounded by manifest_limit bytes (it is read as
-    // metadata), and the package graph it records has no size limit. Migration keeps its
+    // No count cap for current locks: the lock is bounded by metadata_size_limit() bytes (on
+    // read and write), and the package graph it records has no size limit. Migration keeps its
     // prototype bound: a legacy lock was written by a tool that refused more than 128 packages.
     if (!nodes || nodes->empty()) {
         fail("PKG0007", "lock requires at least one package selection");
@@ -743,7 +760,7 @@ Graph resolve(const fs::path& root, bool locked, bool prepare) {
                             "declaration change");
         }
         auto graph = fresh_graph(root);
-        write_changed(lock, text(locked_graph(graph)));
+        write_metadata(lock, text(locked_graph(graph)));
         return graph;
     }
     if (locked) {
@@ -754,7 +771,7 @@ Graph resolve(const fs::path& root, bool locked, bool prepare) {
         fail("PKG0007", "dependencies are not prepared; run crux fetch explicitly before checking");
     }
     if (prepare) {
-        write_changed(lock, text(locked_graph(graph)));
+        write_metadata(lock, text(locked_graph(graph)));
     }
     return graph;
 }
@@ -796,8 +813,13 @@ void add_dependency(const fs::path& root, const std::string& alias, const fs::pa
     auto candidate = fresh_graph(root, &manifest);
     writable_metadata(root / "crux.toml");
     writable_metadata(root / "crux.lock");
-    write_changed(root / "crux.toml", text(manifest));
-    write_changed(root / "crux.lock", text(locked_graph(candidate)));
+    // Check both sizes before writing either, so a refusal leaves the pair consistent.
+    const auto manifest_text = text(manifest);
+    const auto lock_text = text(locked_graph(candidate));
+    check_metadata_size(root / "crux.toml", manifest_text);
+    check_metadata_size(root / "crux.lock", lock_text);
+    write_metadata(root / "crux.toml", manifest_text);
+    write_metadata(root / "crux.lock", lock_text);
 }
 std::string source_plan(const Graph& graph) {
     toml::array nodes;
@@ -814,8 +836,14 @@ std::string source_plan(const Graph& graph) {
                                     {"entry", portable(package.entry, package.root)},
                                     {"dependencies", std::move(dependencies)}});
     }
-    return text(toml::table{
+    auto plan = text(toml::table{
         {"schema_version", 1}, {"entry_package", graph.entry}, {"packages", std::move(nodes)}});
+    // cruxc reads the plan under the same bound: refuse here rather than hand it an unreadable one.
+    if (plan.size() > metadata_size_limit()) {
+        fail("PKG0001", "compiler source plan (" + std::to_string(plan.size()) +
+                            " bytes) exceeds " + metadata_size_limit_text());
+    }
+    return plan;
 }
 std::string graph_json(const Graph& graph) {
     std::string result = "[";
@@ -878,8 +906,8 @@ size_t migrate(const fs::path& root, MigrateFault fault) {
     std::set<fs::path> sources;
     std::vector<fs::path> roots;
     if (fs::is_regular_file(manifest_path)) {
-        manifest = document(manifest_path);
-        manifest_before = read_file(manifest_path, manifest_limit);
+        manifest = document(manifest_path, true);
+        manifest_before = read_file(manifest_path, migrate_metadata_limit);
         auto package = package_at(directory, directory, &*manifest, true);
         roots = {package.source_root, directory / "tests", directory / "examples"};
         if (fs::is_regular_file(package.entry)) {
@@ -994,8 +1022,8 @@ size_t migrate(const fs::path& root, MigrateFault fault) {
         }
     }
     if (fs::is_regular_file(lock_path)) {
-        auto data = document(lock_path);
-        lock_before = read_file(lock_path, manifest_limit);
+        auto data = document(lock_path, true);
+        lock_before = read_file(lock_path, migrate_metadata_limit);
         if (data["format_version"].value_or(int64_t{0}) != 1 || !data["packages"].is_array()) {
             fail("PKG0007", "unsupported legacy lock format; preserve it and use a compatible "
                             "explicit migration");

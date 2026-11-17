@@ -244,20 +244,6 @@ struct RemoveOnExit {
     RemoveOnExit(const RemoveOnExit&) = delete;
     RemoveOnExit& operator=(const RemoveOnExit&) = delete;
 };
-std::optional<std::string> environment_value(const char* name) {
-#ifdef _WIN32
-    char* value = nullptr;
-    size_t size = 0;
-    auto status = _dupenv_s(&value, &size, name);
-    std::unique_ptr<char, decltype(&std::free)> storage(value, &std::free);
-    if (status) {
-        throw std::runtime_error("cannot inspect compiler environment");
-    }
-#else
-    const char* value = std::getenv(name);
-#endif
-    return value ? std::optional<std::string>{value} : std::nullopt;
-}
 struct Timings {
     std::map<std::string, double> stages;
     bool hit = false;

@@ -39,20 +39,37 @@ std::pair<size_t, size_t> scanned_position(const std::string& text, size_t byte)
     return {line, column};
 }
 
+void require_scanned(const crux::Source& source, const char* message) {
+    // Every byte, including one just after each '\n' and positions past the end.
+    for (size_t byte = 0; byte <= source.text.size() + 3; ++byte) {
+        require(source.position(byte) == scanned_position(source.text, byte), message);
+    }
+}
+
 void source_positions() {
     const std::string first = "\n\nmodule caf\xc3\xa9;\r\n// \xe2\x82\xac x\n\nfn f(){}\n";
     crux::Source source{"positions.cx", first, {}};
-    // Every byte, including one just after each '\n' and positions past the end.
-    for (size_t byte = 0; byte <= first.size() + 3; ++byte)
-        require(source.position(byte) == scanned_position(first, byte),
-                "indexed position must match a scan from the start of the file");
+    require_scanned(source, "unvalidated position must match a scan from the file start");
+    source.validate();
+    require(source.line_starts.size() == 7, "validate must index every line start");
+    require_scanned(source, "indexed position must match a scan from the file start");
     require(source.position(first.size() + 100) == source.position(first.size()),
             "positions past the end must clamp to the end");
-    // Replacing the text after a first lookup (as `main` does for the entry) must re-index.
+    const crux::Source copy = source;
+    require_scanned(copy, "a copied source must keep a valid index");
+    // Same-size replacement before validation (the entry's text is assigned, then validated):
+    // the unindexed scan reads the current text, and re-validation re-indexes it.
+    crux::Source swapped{"swap.cx", "ab\ncd\nef", {}};
+    require_scanned(swapped, "unvalidated position must scan the current text");
+    swapped.text = "a\nbcd\nef";
+    require_scanned(swapped, "a same-size replacement must be scanned as it stands");
+    swapped.validate();
+    swapped.text = "abcd\ne\nf";
+    swapped.validate();
+    require_scanned(swapped, "re-validation must re-index a same-size replacement");
+    // A size change after validation is detected and falls back to the scan.
     source.text = "module x;\nfn g(){}";
-    for (size_t byte = 0; byte <= source.text.size() + 1; ++byte)
-        require(source.position(byte) == scanned_position(source.text, byte),
-                "position must re-index after the text is replaced");
+    require_scanned(source, "position must not use an index built for other text");
     source.text.clear();
     require(source.position(5) == std::pair<size_t, size_t>{1, 1}, "empty text is line 1 column 1");
 }

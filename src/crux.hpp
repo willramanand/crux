@@ -45,13 +45,17 @@ struct Source {
     void validate();
     void report(bool json, const std::map<std::string, std::string>& checks,
                 const std::string& command, const std::string& target) const;
-    // Line-start index for position(): built on first use, rebuilt if text is replaced, so a
-    // lookup costs O(log lines + column) instead of a scan from the start of the file. Staleness
-    // is detected by data pointer + size; callers replace text wholesale, never edit it in place.
-    mutable std::vector<size_t> line_starts = {};
-    mutable const char* indexed_data = nullptr;
-    mutable size_t indexed_size = 0;
+    // Line-start index for position(), built eagerly by validate() (text is final from then on;
+    // re-validate after replacing it), so position() is a const read, safe to share across
+    // threads, costing O(log lines + column). Offsets fit u32: validate() bounds text to
+    // source_size_limit() first. Without an index (unvalidated source, or a text-size change),
+    // position() scans from the file start - diagnostics only, never on a hot path.
+    std::vector<uint32_t> line_starts = {};
+    size_t indexed_size = 0;
+    void index_lines();
 };
+// Value of an environment variable, or nullopt when unset; throws if it cannot be inspected.
+std::optional<std::string> environment_value(const char* name);
 std::string json_string(const std::string& value);
 // Per-file source bound (entry file, every imported module, `crux fmt` input and output). Not a
 // size policy - a program may hold any number of files - but a representation limit: runtime
@@ -65,6 +69,14 @@ constexpr size_t source_size_representation_limit = size_t{INT32_MAX} - 1;
 size_t source_size_limit();
 // "the per-file source limit of N bytes", for diagnostics.
 std::string source_size_limit_text();
+// Bound on project metadata: crux.toml, crux.lock and the compiler source plan. The lock and plan
+// are written by `crux` and grow with the package count (~250 B per package), so the bound sits
+// far above any real graph and is checked on write too: crux never writes what it would refuse.
+constexpr size_t metadata_size_ceiling = size_t{256} * 1024 * 1024;
+// metadata_size_ceiling, unless the test-only CRUX_INTERNAL_METADATA_LIMIT lowers it.
+size_t metadata_size_limit();
+// "the N-byte metadata limit", for diagnostics.
+std::string metadata_size_limit_text();
 struct BoundedRead {
     enum Status { Ok, TooLarge, NotRegular, Unreadable } status = Unreadable;
     std::string text;

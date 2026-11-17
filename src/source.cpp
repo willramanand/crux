@@ -24,53 +24,87 @@ namespace crux {
     throw Stop{};
 }
 std::pair<size_t, size_t> Source::position(size_t byte) const {
-    if (line_starts.empty() || indexed_data != text.data() || indexed_size != text.size()) {
-        line_starts.assign(1, 0);
-        for (size_t i = 0; i < text.size(); ++i)
-            if (text[i] == '\n')
-                line_starts.push_back(i + 1);
-        indexed_data = text.data();
-        indexed_size = text.size();
-    }
     const size_t end = std::min(byte, text.size());
-    // Last line start <= end; a '\n' at end - 1 starts the line at end, as the old scan did.
-    auto it = std::upper_bound(line_starts.begin(), line_starts.end(), end);
-    const size_t line = static_cast<size_t>(it - line_starts.begin());
+    size_t line = 1;
+    size_t start = 0;
+    if (!line_starts.empty() && indexed_size == text.size()) {
+        // Last line start <= end; a '\n' at end - 1 starts the line at end, as the scan below does.
+        auto it = std::upper_bound(line_starts.begin(), line_starts.end(), end);
+        line = static_cast<size_t>(it - line_starts.begin());
+        start = *(it - 1);
+    } else {
+        // Not validated (or text replaced since): diagnostics-only path, scan from the start.
+        for (size_t i = 0; i < end; ++i) {
+            if (text[i] == '\n') {
+                ++line;
+                start = i + 1;
+            }
+        }
+    }
     size_t column = 1;
-    for (size_t i = *(it - 1); i < end; ++i)
-        if ((static_cast<unsigned char>(text[i]) & 0xc0) != 0x80)
+    for (size_t i = start; i < end; ++i) {
+        if ((static_cast<unsigned char>(text[i]) & 0xc0) != 0x80) {
             ++column;
+        }
+    }
     return {line, column};
+}
+void Source::index_lines() {
+    line_starts.assign(1, 0);
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == '\n') {
+            line_starts.push_back(static_cast<uint32_t>(i + 1));
+        }
+    }
+    indexed_size = text.size();
+}
+std::optional<std::string> environment_value(const char* name) {
+#ifdef _WIN32
+    char* value = nullptr;
+    size_t size = 0;
+    auto status = _dupenv_s(&value, &size, name);
+    std::unique_ptr<char, decltype(&std::free)> storage(value, &std::free);
+    if (status) {
+        throw std::runtime_error("cannot inspect compiler environment");
+    }
+#else
+    const char* value = std::getenv(name);
+#endif
+    return value ? std::optional<std::string>{value} : std::nullopt;
 }
 Location Source::locate(Span span) const {
     return {path, span, position(span.start), position(span.end)};
 }
+namespace {
+// `ceiling`, or a lower decimal byte count from the test-only variable `name`; garbage, empty or
+// larger values leave `ceiling`, so the override can only tighten a bound.
+size_t lowered_limit(const char* name, size_t ceiling) {
+    const auto raw = environment_value(name);
+    if (!raw || raw->empty()) {
+        return ceiling;
+    }
+    size_t value = 0;
+    for (char c : *raw) {
+        if (c < '0' || c > '9' || value > ceiling / 10) {
+            return ceiling;
+        }
+        value = value * 10 + static_cast<size_t>(c - '0');
+    }
+    return std::min(value, ceiling);
+}
+} // namespace
 size_t source_size_limit() {
-    static const size_t limit = [] {
-#ifdef _WIN32
-        char* buffer = nullptr;
-        size_t size = 0;
-        if (_dupenv_s(&buffer, &size, "CRUX_INTERNAL_SOURCE_LIMIT") != 0) {
-            buffer = nullptr;
-        }
-        std::unique_ptr<char, decltype(&std::free)> storage(buffer, &std::free);
-        const char* raw = buffer;
-#else
-        const char* raw = std::getenv("CRUX_INTERNAL_SOURCE_LIMIT");
-#endif
-        if (!raw || !*raw) {
-            return source_size_representation_limit;
-        }
-        size_t value = 0;
-        for (const char* c = raw; *c; ++c) {
-            if (*c < '0' || *c > '9' || value > source_size_representation_limit / 10) {
-                return source_size_representation_limit;
-            }
-            value = value * 10 + static_cast<size_t>(*c - '0');
-        }
-        return std::min(value, source_size_representation_limit);
-    }();
+    static const size_t limit =
+        lowered_limit("CRUX_INTERNAL_SOURCE_LIMIT", source_size_representation_limit);
     return limit;
+}
+size_t metadata_size_limit() {
+    static const size_t limit =
+        lowered_limit("CRUX_INTERNAL_METADATA_LIMIT", metadata_size_ceiling);
+    return limit;
+}
+std::string metadata_size_limit_text() {
+    return "the " + std::to_string(metadata_size_limit()) + "-byte metadata limit";
 }
 std::string source_size_limit_text() {
     return "the per-file source limit of " + std::to_string(source_size_limit()) +
@@ -86,6 +120,7 @@ void Source::validate() {
         fail("E0001", "source is not valid UTF-8",
              {validation.error_offset, validation.error_offset + 1});
     }
+    index_lines();
 }
 std::string json_string(const std::string& value) {
     std::ostringstream out;
