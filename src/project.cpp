@@ -870,7 +870,9 @@ size_t migrate(const fs::path& root) {
         std::string before, after;
     };
     std::vector<SourceEdit> edits;
-    std::set<fs::path> destinations;
+    // Destinations compare case-folded: on a case-insensitive filesystem `A.crn` and `a.cx` name
+    // one file, and a project must stay portable to such filesystems anyway.
+    std::set<std::string> destinations;
     for (const auto& source : sources) {
         auto destination = source;
         const bool rename = legacy_source(source);
@@ -880,7 +882,11 @@ size_t migrate(const fs::path& root) {
         contained(directory, portable(source, directory));
         contained(directory, portable(destination, directory));
         writable_metadata(source);
-        if ((rename && fs::exists(destination)) || !destinations.insert(destination).second) {
+        auto folded = destination.generic_string();
+        std::transform(folded.begin(), folded.end(), folded.begin(), [](char c) {
+            return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+        });
+        if ((rename && fs::exists(destination)) || !destinations.insert(folded).second) {
             fail("PKG0003", "duplicate migrated source: " + destination.string());
         }
         if (rename) {
@@ -940,7 +946,15 @@ size_t migrate(const fs::path& root) {
     if (old_lock && fs::is_regular_file(*old_lock)) {
         moves.emplace_back(*old_lock, new_lock);
     }
+    // Rollback undoes only what this run did: each rewrite is recorded before it starts (so a
+    // partial write is restored) and each rename once it completed. Paths are never chosen by
+    // what happens to exist afterwards.
     size_t completed = 0;
+    std::vector<std::pair<fs::path, const std::string*>> written;
+    auto rewrite = [&](const fs::path& path, const std::string& before, const std::string& after) {
+        written.emplace_back(path, &before);
+        write_changed(path, after);
+    };
     try {
         for (const auto& [from, to] : moves) {
             if (fs::exists(to)) {
@@ -950,32 +964,51 @@ size_t migrate(const fs::path& root) {
             ++completed;
         }
         if (manifest) {
-            write_changed(new_manifest, manifest_after);
+            rewrite(new_manifest, manifest_before, manifest_after);
         }
         if (!lock_before.empty()) {
-            write_changed(new_lock, lock_after);
+            rewrite(new_lock, lock_before, lock_after);
         }
         for (const auto& edit : edits) {
-            write_changed(edit.path, edit.after);
+            rewrite(edit.path, edit.before, edit.after);
         }
     } catch (...) {
         // Per-file moves are reversible; this is not a crash-atomic filesystem transaction.
-        if (manifest && fs::exists(new_manifest)) {
-            write_file(new_manifest, manifest_before);
-        }
-        if (!lock_before.empty() && fs::exists(new_lock)) {
-            write_file(new_lock, lock_before);
-        }
-        for (const auto& edit : edits) {
-            if (fs::exists(edit.path)) {
-                write_file(edit.path, edit.before);
+        // Every step is attempted even when an earlier one fails, and failures are reported.
+        const auto original = std::current_exception();
+        std::vector<std::string> unrestored;
+        for (auto step = written.rbegin(); step != written.rend(); ++step) {
+            try {
+                write_changed(step->first, *step->second);
+            } catch (const std::exception&) {
+                unrestored.push_back(step->first.string());
             }
         }
         while (completed) {
             const auto& [from, to] = moves[--completed];
-            fs::rename(to, from);
+            std::error_code error;
+            fs::rename(to, from, error);
+            if (error) {
+                unrestored.push_back(to.string() + " -> " + from.string());
+            }
         }
-        throw;
+        if (unrestored.empty()) {
+            std::rethrow_exception(original);
+        }
+        std::string reason;
+        try {
+            std::rethrow_exception(original);
+        } catch (const std::exception& error) {
+            reason = error.what();
+        } catch (...) {
+            reason = "unknown error";
+        }
+        std::string list;
+        for (const auto& path : unrestored) {
+            list += (list.empty() ? "" : ", ") + path;
+        }
+        fail("PKG0003", "migration failed (" + reason +
+                            ") and its rollback is incomplete; restore by hand: " + list);
     }
     return moves.size() + edits.size();
 }

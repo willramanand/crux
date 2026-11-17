@@ -400,6 +400,53 @@ class ProjectTests(unittest.TestCase):
         self.assertIn('10000 source files',failed['diagnostics'][0]['message'])
         self.assertEqual(self.snapshot(app),before)
 
+    def case_project(self,name):
+        app,_=self.interim_project(name,lock=False)
+        (app/'tests').mkdir()
+        return app
+
+    def test_migrate_refuses_case_colliding_destinations(self):
+        # Two sources whose migrated names differ only in case are one file on a case-insensitive
+        # filesystem; migrating them used to overwrite one with the other there.
+        app=self.case_project('case-collision')
+        (app/('tests/A'+INTERIM_EXT)).write_text('module a; public fn f(){}\n')
+        (app/'tests/a.crn').write_text('module b; public fn g(){}\n')
+        before=self.snapshot(app)
+        failed=self.invoke('migrate',app,expected=1)
+        self.assertEqual(failed['diagnostics'][0]['code'],'PKG0003',failed)
+        self.assertIn('duplicate migrated source',failed['diagnostics'][0]['message'])
+        self.assertEqual(self.snapshot(app),before)
+
+    def test_failed_migration_restores_only_what_it_changed(self):
+        # Non-ASCII case folding is left to the filesystem: on a case-insensitive one the second
+        # rename fails mid-run, and rollback must not write one source's text over the other.
+        probe=self.root/'Ä-probe'
+        probe.touch()
+        if not (self.root/'ä-probe').exists():
+            self.skipTest('filesystem distinguishes case; nothing collides')
+        app=self.case_project('unicode-collision')
+        (app/('tests/Ä'+INTERIM_EXT)).write_text('module a; public fn f(){}\n')
+        (app/'tests/ä.crn').write_text('module b; public fn g(){}\n')
+        before=self.snapshot(app)
+        failed=self.invoke('migrate',app,expected=1)
+        self.assertEqual(failed['diagnostics'][0]['code'],'PKG0003',failed)
+        self.assertEqual(self.snapshot(app),before)
+
+    @unittest.skipIf(hasattr(os,'geteuid') and os.geteuid()==0,'root writes read-only files')
+    def test_failed_rewrite_still_reverses_renames(self):
+        # A rewrite that fails after the renames (here a read-only source) must leave the project
+        # as it was; a failing restore used to skip reversing the renames.
+        app=self.case_project('readonly-source')
+        locked=app/'tests/locked.cx'
+        locked.write_text('module locked; public fn f(){}\n')
+        os.chmod(locked,0o444)
+        try:
+            before={path:content for path,(content,_) in self.snapshot(app).items()}
+            self.invoke('migrate',app,expected=1)
+            self.assertEqual({path:content for path,(content,_) in self.snapshot(app).items()},before)
+        finally:
+            os.chmod(locked,0o644)
+
     def test_mixed_legacy_generations_are_nonmutating_conflicts(self):
         app,_=self.interim_project('mixed')
         (app/'cairn.toml').write_text((app/('%s.toml'%INTERIM)).read_text())
