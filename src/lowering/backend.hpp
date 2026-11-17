@@ -157,6 +157,7 @@ class Backend {
     Addr field(const Expr& e);
     void into(const Expr& e, const Addr& dest);
     void construct(const Expr& e, const Addr& dest);
+    void repeat(const Expr& e, const Addr& dest);
     std::optional<std::string> constant_text(const Expr& e);
     Addr address(const Expr& e);
     std::pair<Addr, Value> array_storage(const Expr& base);

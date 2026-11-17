@@ -236,6 +236,18 @@ std::optional<std::string> Backend::constant_text(const Expr& e) {
     if (e.floating_constant) {
         return floating_bits(*e.floating_constant);
     }
+    // +0.0 is all-zero bits; -0.0 (0x8000...) is not and keeps its global.
+    static const auto positive_zero = floating_bits(0.0);
+    if (e.kind == Expr::ArrayRepeat) {
+        // Only an all-zero repeat is constant: spelling out N elements would make the IR
+        // grow with N.
+        auto element = constant_text(*e.args[0]);
+        if (element &&
+            (*element == "0" || *element == "zeroinitializer" || *element == positive_zero)) {
+            return "zeroinitializer";
+        }
+        return std::nullopt;
+    }
     if (e.kind != Expr::ArrayLiteral) {
         return std::nullopt;
     }
@@ -243,8 +255,6 @@ std::optional<std::string> Backend::constant_text(const Expr& e) {
         return "zeroinitializer";
     }
     const auto element_type = ty(*e.type.element);
-    // +0.0 is all-zero bits; -0.0 (0x8000...) is not and keeps its global.
-    static const auto positive_zero = floating_bits(0.0);
     std::string aggregate = "[";
     bool all_zero = true;
     for (size_t i = 0; i < e.args.size(); ++i) {
@@ -303,6 +313,9 @@ void Backend::construct(const Expr& e, const Addr& dest) {
         }
         return;
     }
+    case Expr::ArrayRepeat:
+        repeat(e, dest);
+        return;
     case Expr::Move:
         into(*e.args[0], dest);
         if (e.type.needs_cleanup()) {
@@ -350,6 +363,47 @@ void Backend::construct(const Expr& e, const Addr& dest) {
     default:
         throw std::logic_error("internal error: memory value without a constructor");
     }
+}
+// `[v; N]`: `v` is evaluated once, also when N is 0, then copied N times by a counted loop, so
+// the IR does not grow with N. An all-zero repeat is one memset.
+void Backend::repeat(const Expr& e, const Addr& dest) {
+    const auto& value = *e.args[0];
+    const auto& element = *e.type.element;
+    const uint64_t count = e.type.length;
+    if (constant_text(e)) {
+        zero(dest);
+        return;
+    }
+    if (count == 0) {
+        // No element to write into: evaluate `v` into a scratch slot (or as a value) instead.
+        if (memory(element)) {
+            into(value, scratch(element));
+        } else {
+            expression(value);
+        }
+        return;
+    }
+    const auto i64 = types.i64();
+    if (!memory(element)) {
+        const auto scalar = expression(value);
+        if (count == 1) {
+            fn.store(scalar, fn.element(dest, fn.integer(i64, "0"), true));
+            return;
+        }
+        fn.counter_loop(fn.integer(i64, std::to_string(count)), [&](const Value& index) {
+            fn.store(scalar, fn.element(dest, index, true));
+        });
+        return;
+    }
+    const auto first = fn.element(dest, fn.integer(i64, "0"), true);
+    into(value, first);
+    if (count == 1) {
+        return;
+    }
+    fn.counter_loop(fn.integer(i64, std::to_string(count - 1)), [&](const Value& index) {
+        const auto next = fn.binary(BinOp::Add, index, fn.integer(i64, "1"));
+        copy(fn.element(dest, next, true), first);
+    });
 }
 Value Backend::expression(const Expr& e) {
     if (memory(e.type)) {
@@ -435,6 +489,7 @@ Value Backend::expression_value(const Expr& e) {
         return array_storage(*e.args[0]).second;
     case Expr::Initializer:
     case Expr::ArrayLiteral:
+    case Expr::ArrayRepeat:
     case Expr::Variant:
     case Expr::Present:
     case Expr::Null:

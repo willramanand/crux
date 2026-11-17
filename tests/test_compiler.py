@@ -3737,7 +3737,7 @@ fn main(): i32 {
         self.assertIn("E0111", [d["code"] for d in data["diagnostics"]], data)
 
     def test_array_repeat_literal(self):
-        # Frontend only until lowering lands (R1c-2): `check` must accept these programs.
+        # `check` accepts these (test_array_repeat_lowering runs repeats natively).
         accepted = [
             "fn main() { let a: u8[4] = [7; 4]; }",
             "const N: usize = 3; fn main() { let a: u8[4][N] = [[0; 4]; N]; }",
@@ -3771,6 +3771,60 @@ fn main(): i32 {
             with self.subTest(body=body):
                 self.reject("module main; " + body, code,
                             "unsupported" if code == "E0901" else "error")
+
+    ARRAY_REPEATS = """module main;
+struct P { x: i32; y: u8; }
+fn next(c: &mut i32): i32 { *c = *c + 1; return *c; }
+fn total(a: u8[3][2]): i32 { return a[0][0] as i32 + a[1][2] as i32; }
+fn main(): i32 {
+    var c: i32 = 0;
+    let a: i32[4] = [next(&mut c); 4];
+    if (c != 1 || a[0] != 1 || a[3] != 1) { return 1; }
+    let z: i32[0] = [next(&mut c); 0];
+    if (c != 2) { return 2; }
+    let p: P[5] = [P { x: next(&mut c), y: 4 }; 5];
+    if (c != 3 || p[0].x != 3 || p[4].x != 3 || p[2].y != 4) { return 3; }
+    let none: P[0] = [P { x: next(&mut c), y: 1 }; 0];
+    if (c != 4) { return 4; }
+    let nested: u8[3][2] = [[9; 3]; 2];
+    if (nested[0][0] != 9 || nested[1][2] != 9 || total([[5; 3]; 2]) != 10) { return 5; }
+    let rows: u8[2][3] = [[1, 2]; 3];
+    if (rows[0][0] != 1 || rows[2][1] != 2) { return 6; }
+    let one: u8[1] = [5; 1];
+    let zero: u8[4][4] = [[0; 4]; 4];
+    let negative: f64[2] = [-0.0; 2];
+    if (one[0] != 5 || zero[3][3] != 0 || negative[1] != 0.0) { return 7; }
+    var counts: i32[3][2] = [[next(&mut c); 3]; 2];
+    counts[0][1] = 0;
+    if (c != 5 || counts[0][1] != 0 || counts[1][1] != 5) { return 8; }
+    return 42;
+}
+"""
+
+    def test_array_repeat_lowering(self):
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(self.ARRAY_REPEATS, 42, mode=mode)
+        # The IR does not grow with the count: one counted loop copies the first element.
+        big = """module main;
+fn main(): i32 {
+    var big: u8[1048576] = [7; 1048576];
+    big[3] = 1;
+    return (big[0] + big[1048575] + big[3]) as i32;
+}
+"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode, size="1 MiB"):
+                started = time.monotonic()
+                self.native(big, 15, mode=mode)
+                self.assertLess(time.monotonic() - started, 5.0)
+        for ir in self.generated_ir(big):
+            self.assertLess(len(ir), 64 << 10, "a repeat literal must not spell out its elements")
+        for ir in self.generated_ir("module main; fn main(): i32 { "
+                                    "let a: u8[1024][1024] = [[0; 1024]; 1024]; "
+                                    "return a[1023][1023] as i32; }"):
+            self.assertIn("llvm.memset", ir)
+            self.assertNotIn("counter", ir)
 
     def test_array_and_slice_rejections(self):
         cases = [
