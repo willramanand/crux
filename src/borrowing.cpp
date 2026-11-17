@@ -995,8 +995,19 @@ class BorrowChecker {
         }
         case Expr::Index: {
             // Element writes and reads conservatively access the whole array or slice referent.
+            // The base address is computed before the index, so the base must stay unchanged
+            // while the index runs: hold a shared reservation on every base path meanwhile.
             auto result = places(*e.args[0], state);
+            std::vector<Held> reservations;
+            for (const auto& path : result) {
+                reservations.push_back({borrow(e, path, false, state), path.certain});
+                state.held.push_back(reservations.back());
+            }
             expression(*e.args[1], state);
+            std::erase_if(state.held, [&](const Held& entry) {
+                return std::find(reservations.begin(), reservations.end(), entry) !=
+                       reservations.end();
+            });
             for (auto& path : result) {
                 path.mut = path.mut && e.mutable_place;
             }

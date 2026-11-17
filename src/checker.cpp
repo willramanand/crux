@@ -56,7 +56,8 @@ std::optional<std::pair<Module*, std::string>> module_member(Program& program, U
     return {};
 }
 void validate_array_storage(const Program& program, Source& source, const Type& type, Span span);
-Type resolve_type(Program& program, Unit& unit, const Type& type, Span span) {
+Type resolve_type(Program& program, Unit& unit, const Type& type, Span span);
+Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span span) {
     if (type.form == Type::Result) {
         auto value = resolve_type(program, unit, *type.element, span);
         auto error = resolve_type(program, unit, *type.error, span);
@@ -94,21 +95,10 @@ Type resolve_type(Program& program, Unit& unit, const Type& type, Span span) {
             unit.source->fail("E0901", "arrays of borrowed elements are not implemented", span);
         }
         if (type.length == Type::unsized) {
-            auto unsized = Type::array(std::move(element), Type::unsized);
-            if (program.traits_final) {
-                validate_array_storage(program, *unit.source, unsized, span);
-            }
-            return unsized;
+            return Type::array(std::move(element), Type::unsized);
         }
         auto text = type.length_text;
         std::erase(text, '_');
-        const auto finish = [&](uint64_t length) {
-            auto sized = Type::array(std::move(element), length);
-            if (program.traits_final) {
-                validate_array_storage(program, *unit.source, sized, span);
-            }
-            return sized;
-        };
         uint64_t length = 0;
         int base = 10;
         size_t at = 0;
@@ -116,7 +106,9 @@ Type resolve_type(Program& program, Unit& unit, const Type& type, Span span) {
             base = text[1] == 'x' ? 16 : 2;
             at = 2;
         }
-        if (text.empty() || !std::isdigit(static_cast<unsigned char>(text[0]))) {
+        // Decide literal vs constant name from the raw token: `_4` is a name, not `4`.
+        if (text.empty() || type.length_text.empty() ||
+            !std::isdigit(static_cast<unsigned char>(type.length_text[0]))) {
             unit.source->fail("E0901",
                               "array lengths must currently be integer literals; constant lengths "
                               "are not implemented",
@@ -135,7 +127,7 @@ Type resolve_type(Program& program, Unit& unit, const Type& type, Span span) {
                 unit.source->fail("E0002", "prototype array length limit is 2^31 elements", span);
             }
         }
-        return finish(length);
+        return Type::array(std::move(element), length);
     }
     if (type.form == Type::Optional) {
         auto element = resolve_type(program, unit, *type.element, span);
@@ -207,6 +199,15 @@ Type resolve_type(Program& program, Unit& unit, const Type& type, Span span) {
                           span);
     }
     return found->second->type;
+}
+// Once nominal traits are final, every resolved type (including optional/result wrappers) is
+// checked against array element rules and the prototype value-size bound.
+Type resolve_type(Program& program, Unit& unit, const Type& type, Span span) {
+    auto resolved = resolve_type_shape(program, unit, type, span);
+    if (program.traits_final) {
+        validate_array_storage(program, *unit.source, resolved, span);
+    }
+    return resolved;
 }
 
 struct Binding {
@@ -1946,7 +1947,7 @@ void check(Program& program, bool executable) {
         std::set<std::string> names;
         auto declare = [&](const std::string& name, Span span) {
             if (Type{name}.bits() || name == "void" || name == "Result" || name == "Slice" ||
-                !names.insert(name).second) {
+                name == "SliceMut" || !names.insert(name).second) {
                 source.fail("E0101", "duplicate or reserved declaration name '" + name + "'", span);
             }
         };

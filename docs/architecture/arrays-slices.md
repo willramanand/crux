@@ -31,8 +31,9 @@ Expressions:
   Index of array place is a place: assignable when base mutable (`var` local, `&mut` deref). Through `Slice<T>`: read only.
 - `.len()`: compiler-known method on arrays (constant `usize`) and slices (runtime length). No other hidden methods.
 - Slice creation: explicit borrow `&a` / `&mut`-free shared borrow of fixed array has type `&T[N]`; where the expected
-  type is `Slice<T>` the borrow expression is retyped to `&T[]` (unsizing). Only a direct `&place` or an existing
-  `&T[N]` value converts; loans are identical to the borrow. No other implicit conversions.
+  type is `Slice<T>` the borrow expression is retyped to `&T[]` (unsizing). Only a direct `&place` converts
+  (shipped: an existing `&T[N]` value does not; write `&*r`); loans are identical to the borrow. No other implicit
+  conversions.
 - No subslicing, mutable slices, or slice methods beyond `len` in R1 (spelling open; ROADMAP open questions).
 
 Ownership: array place paths = whole array (indexing does not split loans; `a[i]` write conflicts with any live loan of
@@ -76,5 +77,10 @@ mutation while slice live, `Slice<own T>` / owner elements (E0901). Full conform
 - Non-Windows functions carry `"probe-stack"="inline-asm"` so large frames touch guard pages (Windows: __chkstk).
 - Runtime OOB = `P0006` with source location; constant OOB on fixed arrays = E0501.
 - Formatter: `[` after type/operand = Tight (no space), literal `[` = List (wraps like call arguments).
+- Milestone review fixes: index expressions run under a shared reservation of the base paths (an index that
+  replaced the base's owner was a use-after-free); each `[N]` suffix counts toward the 256 nesting limit (deep
+  suffixes overflowed the checker stack); every resolved type, including optional/result wrappers in bodies, is
+  checked against the 4096-byte bound; `_4` is a constant name, not a literal; `SliceMut` reserved (E0901).
+  References/slices to arrays > 4096 bytes stay rejected (a deref copy could otherwise bypass the bound) until R1b.
 - Not done: mutable slices, subslicing, iteration sugar, arrays of owners/results, constant lengths, grammar
   support in editors (R3).

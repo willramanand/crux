@@ -1,6 +1,7 @@
 #include "coval.hpp"
 
 #include <cctype>
+#include <deque>
 
 namespace coval {
 static bool alpha(char c) {
@@ -321,7 +322,10 @@ class Parser {
         }
         auto result = type_atom();
         // Postfix array suffixes apply left to right: `T[2][3]` is three `T[2]` arrays.
+        // Each suffix is one nesting level for the shared limit: later passes recurse per level.
+        std::deque<Guard> suffix_levels;
         while (at("[")) {
+            suffix_levels.emplace_back(*this);
             auto opening = take();
             mark(opening, SyntaxLayout::Tight);
             if (at("]")) {
@@ -372,6 +376,7 @@ class Parser {
         if (at("extern")) {
             s.fail("E0901", "function types are not implemented", peek().span);
         }
+        const auto name_span = peek().span;
         auto name = path();
         if (at(".")) {
             s.fail("E0003", "module-qualified types use '::', not '.'", peek().span);
@@ -391,6 +396,9 @@ class Parser {
             close_angle();
             return Type::compose(Type::SharedReference,
                                  Type::array(std::move(element), Type::unsized));
+        }
+        if (name == "SliceMut") {
+            s.fail("E0901", "mutable slices are not implemented", name_span);
         }
         return Type{name};
     }

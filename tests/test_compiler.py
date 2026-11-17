@@ -2726,8 +2726,27 @@ fn main(): i32 { var a: u8[2] = [1, 2]; var i: usize = 2; a[i] = 0; return 0; }
     def test_large_constant_array_literal_compiles_quickly(self):
         # A 4096-element insertvalue chain took 20 s in LLVM -O0; constant literals stay constant.
         values = ", ".join(["1"] * 4096)
+        started = time.monotonic()
         self.native("module main; fn main(): i32 { var a: u8[4096] = [" + values +
                     "]; a[5] = 2; return a[5] as i32; }", 2)
+        self.assertLess(time.monotonic() - started, 8.0)
+
+    def test_index_cannot_invalidate_its_base(self):
+        # The base address is computed before the index; an index that frees or replaces the
+        # owner of the base must be rejected (was a use-after-free).
+        prefix = """module main;
+struct Buffer { data: u8[4]; used: usize; }
+struct Holder { inner: own Buffer; }
+fn swap(h: &mut Holder): usize { h.inner = new Buffer { data: [0, 0, 0, 0], used: 0 }; return 0; }
+fn main(): i32 { var h = Holder { inner: new Buffer { data: [1, 2, 3, 4], used: 0 } }; """
+        for body in ("h.inner.data[swap(&mut h)] = 9; return h.inner.data[0] as i32; }",
+                     "let x = h.inner.data[swap(&mut h)]; return x as i32; }",
+                     "let r = &h.inner.data[swap(&mut h)]; let x = *r; return x as i32; }"):
+            with self.subTest(body=body):
+                self.reject(prefix + body, "E0202")
+        self.native("""module main;
+fn main(): i32 { var a: u8[3] = [1, 2, 0]; a[a[2]] = 7; let s: Slice<u8> = &a; return s[s[2]] as i32; }
+""", 7)
 
     def test_array_and_slice_rejections(self):
         cases = [
@@ -2739,10 +2758,15 @@ fn main(): i32 { var a: u8[2] = [1, 2]; var i: usize = 2; a[i] = 0; return 0; }
             ("let a: u8[1] = [300];", "E0501"),
             ("var a: u8[2] = [1, 2]; let s: Slice<u8> = &a; a[0] = 3; let y = s[0];", "E0202"),
             ("var a: u8[1] = [1]; g(&mut a);", "E0102"),
+            ("let a: u8[2] = [1, 2]; let r = &a[0]; a[1] = 3; let y = *r;", "E0104"),
+            ("var a: u8[2] = [1, 2]; let r = &a[0]; a[1] = 3; let y = *r;", "E0202"),
+            ("var a: u8[2] = [1, 2]; a[bump(&mut a)] = 3;", "E0202"),
         ]
         for body, code in cases:
             with self.subTest(body=body):
-                self.reject("module main; fn g(s: Slice<u8>) {} fn main() { " + body + " }", code)
+                self.reject("module main; fn g(s: Slice<u8>) {} "
+                            "fn bump(a: &mut u8[2]): usize { a[0] = 9; return 0; } "
+                            "fn main() { " + body + " }", code)
         modules = [
             ("fn f(a: &u8[2]) { a[0] = 1; }", "E0104"),
             ("fn f(a: Slice<u8>) { a[0] = 1; }", "E0104"),
@@ -2757,6 +2781,16 @@ fn main(): i32 { var a: u8[2] = [1, 2]; var i: usize = 2; a[i] = 0; return 0; }
             ("fn f(a: u8[4097]) {}", "E0002"),
             ("struct H { a: u8[4000]; b: u8[100]; }", "E0002"),
             ("fn f() { let a: u32[2048]? = null; }", "E0002"),
+            ("fn f() { let o: (u8[4089])? = null; }", "E0002"),
+            ("fn f() { let o: (Result<u8[2048], u8[2049]>)? = null; }",
+             "E0002"),
+            ("const _4: usize = 8; fn f() { let a: u8[_4] = [1, 2, 3, 4]; }", "E0901"),
+            ("struct SliceMut { x: i32; }", "E0101"),
+            ("fn f(a: SliceMut<u8>) {}", "E0901"),
+            ("fn f(): &u8 { let a: u8[1] = [1]; return &a[0]; }", "E0204"),
+            ("fn f(xs: E[2]) {} enum E { a { o: own i32 }, b }", "E0901"),
+            ("fn f(a: u8" + "[1]" * 257 + ") {}", "E0002"),
+            ("fn f(a: u8" + "[1]" * 10000 + ") {}", "E0002"),
         ]
         for declarations, code in modules:
             with self.subTest(declarations=declarations):
