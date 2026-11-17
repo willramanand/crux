@@ -57,6 +57,22 @@ void write_file(const std::filesystem::path& path, const std::string& text);
 void replace_file(const std::filesystem::path& path, const std::string& text);
 // Renames a fully written staging file over `destination` (same directory/volume).
 void publish_file(const std::filesystem::path& staged, const std::filesystem::path& destination);
+// Exclusive OS advisory lock (LockFileEx / flock) on a persistent lock file, held until
+// destruction; the OS releases it if the process dies. Lock files are never deleted.
+class FileLock {
+  public:
+    explicit FileLock(const std::filesystem::path& path);
+    ~FileLock();
+    FileLock(const FileLock&) = delete;
+    FileLock& operator=(const FileLock&) = delete;
+
+  private:
+#ifdef _WIN32
+    void* handle = nullptr; // HANDLE
+#else
+    int handle = -1;
+#endif
+};
 int process(const std::vector<std::string>& arguments);
 struct ProcessOutput {
     int exit_code;

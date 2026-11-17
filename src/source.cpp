@@ -224,6 +224,8 @@ void write_file(const std::filesystem::path& path, const std::string& text) {
     }
     std::ofstream out(path, std::ios::binary);
     out << text;
+    // Buffered data reaches the file only at close; a failed flush must not pass silently.
+    out.close();
     if (!out) {
         throw std::runtime_error("cannot write " + path.string());
     }

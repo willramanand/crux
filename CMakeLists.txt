@@ -69,7 +69,7 @@ add_custom_command(
           "${CMAKE_CURRENT_BINARY_DIR}/generated/identity-context.txt"
   COMMENT "Computing compiler build identity"
   VERBATIM)
-add_library(coval_frontend STATIC src/source.cpp src/process_capture.cpp src/source_plan.cpp src/runtime_cache.cpp src/parser.cpp src/modules.cpp src/checker.cpp src/borrowing.cpp src/llvm_backend.cpp src/formatter.cpp src/formatter_config.cpp src/target.cpp)
+add_library(coval_frontend STATIC src/source.cpp src/file_system.cpp src/process_capture.cpp src/source_plan.cpp src/runtime_cache.cpp src/parser.cpp src/modules.cpp src/checker.cpp src/borrowing.cpp src/llvm_backend.cpp src/formatter.cpp src/formatter_config.cpp src/target.cpp)
 target_include_directories(coval_frontend PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_include_directories(coval_frontend SYSTEM PRIVATE third_party/tomlplusplus)
 target_compile_options(coval_frontend PRIVATE -Wall -Wextra -Wconversion -Wshadow)

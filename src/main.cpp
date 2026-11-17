@@ -197,6 +197,50 @@ void host_paths(std::vector<std::string>& arguments, const std::string& paths,
     (void)flag;
 #endif
 }
+// Emptied on creation (a crashed run may have left files) and removed on scope exit.
+struct ScratchDirectory {
+    fs::path path;
+    explicit ScratchDirectory(fs::path directory) : path(std::move(directory)) {
+        fs::remove_all(path);
+        fs::create_directories(path);
+    }
+    ~ScratchDirectory() {
+        try {
+            std::error_code ignored;
+            fs::remove_all(path, ignored);
+        } catch (...) {
+            // Best-effort cleanup; the next lock holder empties the directory again.
+            std::fputs("covalc: warning: could not remove cache staging directory\n", stderr);
+        }
+    }
+    ScratchDirectory(const ScratchDirectory&) = delete;
+    ScratchDirectory& operator=(const ScratchDirectory&) = delete;
+};
+// Removes a staged file unless it was already renamed into place.
+struct RemoveOnExit {
+    fs::path path;
+    explicit RemoveOnExit(fs::path file) : path(std::move(file)) {
+        fs::remove(path);
+    }
+    ~RemoveOnExit() {
+        std::error_code ignored;
+        fs::remove(path, ignored);
+    }
+    RemoveOnExit(const RemoveOnExit&) = delete;
+    RemoveOnExit& operator=(const RemoveOnExit&) = delete;
+};
+// Lock identity of an output path; Windows paths compare case-insensitively.
+std::string output_identity(const fs::path& output) {
+    auto text = output.lexically_normal().string();
+#ifdef _WIN32
+    for (auto& c : text) {
+        if (c >= 'A' && c <= 'Z') {
+            c = static_cast<char>(c - 'A' + 'a');
+        }
+    }
+#endif
+    return text;
+}
 std::optional<std::string> environment_value(const char* name) {
 #ifdef _WIN32
     char* value = nullptr;
@@ -475,53 +519,57 @@ static int run_compiler(int argc, char** argv) {
                           fs::canonical(module_root).string() + "\n" + output.string() + "\n" +
                           program_inputs(program) + "\n" + runtime +
                           "\ntrace=" + (trace_resources ? "1" : "0");
+        // Concurrency protocol: every build writing `output` holds that output's lock while it
+        // validates, builds and publishes, so its per-output cache directories are never shared
+        // with a concurrent writer. Locks are always taken output first, then runtime slot.
+        const auto lock_directory = fs::absolute(cache_root / "locks");
+        std::optional<FileLock> output_lock;
+        output_lock.emplace(lock_directory /
+                            ("output-" + fingerprint(output_identity(output)) + ".lock"));
         auto cache = fs::absolute(cache_root / "cache" /
-                                  fingerprint(source.path + output.string() + option));
+                                  fingerprint(source.path + '\n' + output.string() + '\n' + option +
+                                              "\ntrace=" + (trace_resources ? "1" : "0")));
         fs::create_directories(cache);
         auto ir = cache / "module.ll", object = cache / "module.o", key_file = cache / "inputs",
              artifact_file = cache / "artifacts";
+        // Per-run scratch space: everything is produced here (or beside the output) and renamed
+        // into place, so an interrupted build leaves no partially written artifact behind.
+        std::optional<ScratchDirectory> staging_scope;
+        staging_scope.emplace(cache / "staging");
+        const auto& staging = *staging_scope;
         auto runtime_context = "coval-runtime-2\n" + toolchain + '\n' + triple + '\n' + option +
                                '\n' + runtime + "\ntrace=" + (trace_resources ? "1" : "0");
+        const auto runtime_id = fingerprint(runtime_context);
         // The panic runtime depends only on its context, so builds share one slot per context
         // under the cache root. Ambient include overrides are never cached: they compile into
         // the per-build directory and leave the shared slot untouched.
         const auto runtime_slot =
-            ambient_includes ? cache
-                             : fs::absolute(cache_root / "runtime" / fingerprint(runtime_context));
-        fs::create_directories(runtime_slot);
+            ambient_includes ? cache : fs::absolute(cache_root / "runtime" / runtime_id);
         auto runtime_source = runtime_slot / "panic.c", runtime_object = runtime_slot / "panic.o",
              runtime_dependencies = runtime_slot / "panic.d",
              runtime_inputs = runtime_slot / "runtime-inputs";
-        timings.runtime_hit = timings.measure("runtime_cache_validation", [&] {
-            if (ambient_includes || !fs::is_regular_file(runtime_inputs)) {
-                return false;
+        // Links and fingerprints use a private copy, so a concurrent slot refresh can never
+        // swap the object between validation and link (or block a rename on Windows).
+        const auto runtime_copy = staging.path / "panic.o";
+        int status = 0;
+        {
+            std::optional<FileLock> runtime_lock;
+            if (!ambient_includes) {
+                runtime_lock.emplace(lock_directory / ("runtime-" + runtime_id + ".lock"));
             }
-            auto record = runtime_record(runtime_dependencies, runtime_object, runtime_context);
-            return record && read_file(runtime_inputs) == *record;
-        });
-        const bool hit = timings.measure("artifact_validation", [&] {
-            if (!fs::exists(key_file) || !fs::exists(artifact_file) || !fs::exists(output) ||
-                !fs::exists(object) || !fs::exists(runtime_object) || !fs::exists(ir)) {
-                return false;
-            }
-            return timings.runtime_hit && read_file(key_file) == key &&
-                   read_file(artifact_file) ==
-                       fingerprint(read_file(output)) + fingerprint(read_file(object)) +
-                           fingerprint(read_file(runtime_object)) + fingerprint(read_file(ir));
-        });
-        if (!hit) {
-            active = "code_generation";
-            timings.measure("llvm_ir", [&] { write_file(ir, llvm_ir(program, trace_resources)); });
-            int status = timings.measure("object_generation", [&] {
-                return process({clang_path.string(), "-Wno-override-module", "-target", triple,
-                                option, "-x", "ir", "-c", ir.string(), "-o", object.string()});
+            fs::create_directories(runtime_slot);
+            timings.runtime_hit = timings.measure("runtime_cache_validation", [&] {
+                if (ambient_includes || !fs::is_regular_file(runtime_inputs)) {
+                    return false;
+                }
+                auto record = runtime_record(runtime_dependencies, runtime_object, runtime_context);
+                return record && read_file(runtime_inputs) == *record;
             });
-            if (status) {
-                source.fail("E9001", "LLVM object generation failed; see toolchain diagnostics",
-                            {0, 0});
-            }
             if (!timings.runtime_hit) {
-                // Staged outputs are renamed into the slot so readers never see partial files.
+                active = "code_generation";
+                // Invalidate the record before replacing the files it describes; staged outputs
+                // are renamed into the slot so no reader ever sees a partial file.
+                fs::remove(runtime_inputs);
                 auto staged_object = runtime_object, staged_dependencies = runtime_dependencies;
                 staged_object += ".staged";
                 staged_dependencies += ".staged";
@@ -549,8 +597,6 @@ static int run_compiler(int argc, char** argv) {
                                 "panic runtime compilation failed; check host C headers/toolchain",
                                 {0, 0});
                 }
-                // Invalidate the record before replacing the files it describes.
-                fs::remove(runtime_inputs);
                 publish_file(staged_object, runtime_object);
                 publish_file(staged_dependencies, runtime_dependencies);
                 auto record = runtime_record(runtime_dependencies, runtime_object, runtime_context);
@@ -558,11 +604,50 @@ static int run_compiler(int argc, char** argv) {
                     replace_file(runtime_inputs, *record);
                 }
             }
+            fs::copy_file(runtime_object, runtime_copy, fs::copy_options::overwrite_existing);
+        }
+        auto artifacts = [&] {
+            return fingerprint(read_file(output)) + fingerprint(read_file(object)) +
+                   fingerprint(read_file(runtime_copy)) + fingerprint(read_file(ir));
+        };
+        const bool hit = timings.measure("artifact_validation", [&] {
+            if (!timings.runtime_hit || !fs::is_regular_file(key_file) ||
+                !fs::is_regular_file(artifact_file) || !fs::is_regular_file(output) ||
+                !fs::is_regular_file(object) || !fs::is_regular_file(ir)) {
+                return false;
+            }
+            return read_file(key_file) == key && read_file(artifact_file) == artifacts();
+        });
+        if (!hit) {
+            active = "code_generation";
+            // Invalidate the key before touching anything it vouches for; it is written last.
+            fs::remove(key_file);
+            const auto staged_ir = staging.path / "module.ll",
+                       staged_object = staging.path / "module.o";
+            // Linked beside the output so the final rename stays on one volume.
+            const RemoveOnExit staged_output(
+                output.parent_path() /
+                ("." + output.stem().string() + ".coval-staged" + output.extension().string()));
+            timings.measure("llvm_ir",
+                            [&] { write_file(staged_ir, llvm_ir(program, trace_resources)); });
+            status = timings.measure("object_generation", [&] {
+                return process({clang_path.string(), "-Wno-override-module", "-target", triple,
+                                option, "-x", "ir", "-c", staged_ir.string(), "-o",
+                                staged_object.string()});
+            });
+            if (status) {
+                source.fail("E9001", "LLVM object generation failed; see toolchain diagnostics",
+                            {0, 0});
+            }
             checks[active] = "passed";
             active = "link";
-            std::vector<std::string> link_args = {
-                clang_path.string(),     "-target", triple,         object.string(),
-                runtime_object.string(), "-o",      output.string()};
+            std::vector<std::string> link_args = {clang_path.string(),
+                                                  "-target",
+                                                  triple,
+                                                  staged_object.string(),
+                                                  runtime_copy.string(),
+                                                  "-o",
+                                                  staged_output.path.string()};
 #ifdef _WIN32
             link_args.push_back("-fuse-ld=lld");
             link_args.push_back("-Wl,/OPT:REF");
@@ -579,10 +664,10 @@ static int run_compiler(int argc, char** argv) {
                             "native link failed; install/configure the host C SDK and linker",
                             {0, 0});
             }
-            write_file(key_file, key);
-            write_file(artifact_file,
-                       fingerprint(read_file(output)) + fingerprint(read_file(object)) +
-                           fingerprint(read_file(runtime_object)) + fingerprint(read_file(ir)));
+            publish_file(staged_ir, ir);
+            publish_file(staged_object, object);
+            publish_file(staged_output.path, output);
+            replace_file(artifact_file, artifacts());
         } else {
             timings.hit = true;
         }
@@ -613,7 +698,13 @@ static int run_compiler(int argc, char** argv) {
             metadata << "]}";
         }
         metadata << "]}\n";
-        write_file(cache / "metadata.json", metadata.str());
+        replace_file(cache / "metadata.json", metadata.str());
+        if (!hit) {
+            replace_file(key_file, key);
+        }
+        // Scratch space belongs to the lock holder: remove it before releasing the lock.
+        staging_scope.reset();
+        output_lock.reset();
         if (!timings_path.empty()) {
             write_file(timings_path, timings.json());
         }

@@ -1972,6 +1972,41 @@ class CompilerTests(unittest.TestCase):
         self.assertEqual((slot/"panic.o").read_bytes(),before)
         self.assertTrue(build()["runtime_cache_hit"])
 
+    def test_concurrent_builds(self):
+        """Simultaneous builds must serialize per output and never record a stale binary."""
+        source=self.fixture("module racing; fn main():i32{return 1;}","concurrent builds")
+        suffix=".exe" if os.name=="nt" else ""
+        shared=source.parent/("shared"+suffix)
+        cache_root=source.parent/"cache"
+        def start(target):
+            return subprocess.Popen([str(COMPILER),"build",str(source),"-o",str(target),"--cache-root",str(cache_root),"--format","json"],
+                                    cwd=WORK,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+        def finish(process):
+            out,err=process.communicate(timeout=60)
+            self.assertEqual(process.returncode,0,out+err)
+        for round in range(8):
+            # Same source path and output, different content: the cache directory, key and
+            # output are contended; the final cached result must match the final source.
+            first,second=10+2*round,11+2*round
+            source.write_text(f"module racing; fn main():i32{{return {first};}}")
+            a=start(shared)
+            time.sleep(0.05*(round%4))
+            source.write_text(f"module racing; fn main():i32{{return {second};}}")
+            b=start(shared)
+            finish(a);finish(b)
+            self.envelope(self.invoke("build",source,"-o",shared,"--cache-root",cache_root,"--format","json"))
+            self.assertEqual(subprocess.run([str(shared)],timeout=10).returncode,second,f"round {round}")
+            # Same content, distinct outputs: the shared runtime slot is contended (cold on
+            # round 0, refreshed after damage on later rounds).
+            if round:
+                for slot in (cache_root/"runtime").glob("*/panic.o"):
+                    slot.write_bytes(b"damaged runtime")
+            outputs=[source.parent/f"copy{round}_{i}{suffix}" for i in range(3)]
+            for process in [start(target) for target in outputs]:
+                finish(process)
+            for target in outputs:
+                self.assertEqual(subprocess.run([str(target)],timeout=10).returncode,second,f"round {round}")
+
     def test_public_interface_metadata(self):
         source=self.fixture("module api; pub const answer:i32=1+1; fn hidden():i32{return 0;} fn main():i32{return answer;}")
         output=source.parent/"metadata.exe"
