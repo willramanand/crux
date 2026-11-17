@@ -2039,6 +2039,21 @@ class CompilerTests(unittest.TestCase):
             finish(build(b_source,"rb"))
             self.assertEqual(subprocess.run([str(shared)],timeout=10).returncode,2,f"round {round}: root rb")
 
+    def test_staged_output_names_are_unique(self):
+        """A foreign entry at a predictable staging name must not break the build."""
+        source=self.fixture("module staged; fn main():i32{return 7;}","staged names")
+        suffix=".exe" if os.name=="nt" else ""
+        output=source.parent/("program"+suffix)
+        # The pre-fix fixed staging name, occupied by a non-empty directory (a stale or hostile
+        # entry, or another writer's link in progress).
+        blocker=source.parent/(".program.coval-staged"+suffix)
+        blocker.mkdir()
+        (blocker/"keep").write_text("x")
+        self.envelope(self.invoke("build",source,"-o",output,"--cache-root",source.parent/"cache","--format","json"))
+        self.assertEqual(subprocess.run([str(output)],timeout=10).returncode,7)
+        self.assertTrue((blocker/"keep").is_file())
+        self.assertEqual(sorted(p.name for p in source.parent.glob(".program.coval-staged*")),[blocker.name])
+
     def test_public_interface_metadata(self):
         source=self.fixture("module api; pub const answer:i32=1+1; fn hidden():i32{return 0;} fn main():i32{return answer;}")
         output=source.parent/"metadata.exe"

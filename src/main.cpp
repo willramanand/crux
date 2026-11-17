@@ -6,6 +6,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string_view>
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace fs = std::filesystem;
 using namespace coval;
@@ -216,6 +221,16 @@ struct ScratchDirectory {
     ScratchDirectory(const ScratchDirectory&) = delete;
     ScratchDirectory& operator=(const ScratchDirectory&) = delete;
 };
+// "<pid>-<counter>": unique among live processes and among one process's staged files.
+std::string unique_suffix() {
+    static unsigned long long counter = 0;
+#ifdef _WIN32
+    const auto pid = static_cast<unsigned long long>(_getpid());
+#else
+    const auto pid = static_cast<unsigned long long>(getpid());
+#endif
+    return std::to_string(pid) + "-" + std::to_string(++counter);
+}
 // Removes a staged file unless it was already renamed into place.
 struct RemoveOnExit {
     fs::path path;
@@ -627,10 +642,11 @@ static int run_compiler(int argc, char** argv) {
             fs::remove(key_file);
             const auto staged_ir = staging.path / "module.ll",
                        staged_object = staging.path / "module.o";
-            // Linked beside the output so the final rename stays on one volume.
-            const RemoveOnExit staged_output(
-                output.parent_path() /
-                ("." + output.stem().string() + ".coval-staged" + output.extension().string()));
+            // Linked beside the output so the final rename stays on one volume. The name is
+            // unique per process and build, so no other writer (or a leftover entry) can collide.
+            const RemoveOnExit staged_output(output.parent_path() /
+                                             ("." + output.stem().string() + ".coval-staged-" +
+                                              unique_suffix() + output.extension().string()));
             timings.measure("llvm_ir",
                             [&] { write_file(staged_ir, llvm_ir(program, trace_resources)); });
             status = timings.measure("object_generation", [&] {
