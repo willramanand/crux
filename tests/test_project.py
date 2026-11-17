@@ -316,5 +316,28 @@ class ProjectTests(unittest.TestCase):
         self.assertIn('ambiguous',result['diagnostics'][0]['message'])
         self.assertEqual(self.snapshot(app),before)
 
+    def manifest_limit(self,app,expected=1):
+        failed=self.invoke('check','--manifest-path',app/'coval.toml','--offline',expected=expected)
+        self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
+        self.assertIn('1 MiB',failed['diagnostics'][0]['message'])
+
+    def test_manifest_over_limit_is_refused(self):
+        app=self.new('large-manifest')
+        manifest=app/'coval.toml'
+        manifest.write_bytes(manifest.read_bytes()+b'#'*(1024*1024))
+        self.manifest_limit(app)
+
+    @unittest.skipUnless(sys.platform.startswith('linux'),'needs a /proc file that reports size 0')
+    def test_manifest_limit_counts_bytes_read(self):
+        # /proc/kallsyms reports st_size 0 but holds megabytes: the stat-based check passed it,
+        # so the whole file was read before the limit applied.
+        with open('/proc/kallsyms','rb') as kallsyms:
+            if len(kallsyms.read(1024*1024+1))<=1024*1024:
+                self.skipTest('/proc/kallsyms is under 1 MiB here')
+        app=self.new('proc-manifest')
+        (app/'coval.toml').unlink()
+        os.symlink('/proc/kallsyms',app/'coval.toml')
+        self.manifest_limit(app)
+
 if __name__=='__main__':
     unittest.main(verbosity=2,failfast=True)

@@ -35,13 +35,19 @@ FormatConfiguration format_configuration(const fs::path& logical_file,
     if (result.path.empty()) {
         return result;
     }
-    if (fs::file_size(result.path) > 65536) {
+    // Bounded by the bytes read, not the stat size (a /proc-style file reports 0).
+    const auto input = read_bounded(result.path, 65536);
+    if (input.status == BoundedRead::TooLarge) {
         throw FormatError("FMT0001",
                           "formatter configuration exceeds 64 KiB: " + result.path.string());
     }
+    if (input.status != BoundedRead::Ok) {
+        throw FormatError("FMT0001",
+                          "cannot read formatter configuration: " + result.path.string());
+    }
     toml::table table;
     try {
-        table = toml::parse(read_file(result.path), result.path.string());
+        table = toml::parse(input.text, result.path.string());
     } catch (const toml::parse_error& error) {
         throw FormatError("FMT0001", "invalid formatter TOML: " + std::string(error.description()));
     }

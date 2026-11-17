@@ -12,16 +12,24 @@ std::string text(const toml::table& table) {
     out << table;
     return out.str() + '\n';
 }
+// Manifest and lock inputs (prototype limit).
+constexpr size_t manifest_limit = size_t{1024} * 1024;
 toml::table document(const fs::path& path) {
     if (!fs::is_regular_file(path)) {
         fail("PKG0002", "missing input: " + path.string() +
                             "; prepare declared dependencies with coval fetch");
     }
-    if (fs::file_size(path) > size_t{1024} * 1024) {
+    // The limit is enforced on the bytes read, not the stat size, which can understate a
+    // growing file or a /proc-style file that reports 0.
+    auto input = read_bounded(path, manifest_limit);
+    if (input.status == BoundedRead::TooLarge) {
         fail("PKG0001", "manifest/lock input exceeds the 1 MiB prototype limit: " + path.string());
     }
+    if (input.status != BoundedRead::Ok) {
+        fail("PKG0002", "cannot read input: " + path.string());
+    }
     try {
-        return toml::parse(read_file(path), path.string());
+        return toml::parse(input.text, path.string());
     } catch (const toml::parse_error& error) {
         fail("PKG0001",
              "invalid TOML in " + path.string() + ": " + std::string(error.description()));
@@ -196,7 +204,9 @@ void writable_metadata(const fs::path& path) {
 }
 void write_changed(const fs::path& path, const std::string& value) {
     writable_metadata(path);
-    if (!fs::is_regular_file(path) || read_file(path) != value) {
+    // Reading one byte past the expected size is enough to tell whether the file differs.
+    const auto current = read_bounded(path, value.size());
+    if (current.status != BoundedRead::Ok || current.text != value) {
         write_file(path, value);
     }
 }
@@ -750,8 +760,8 @@ size_t migrate(const fs::path& root) {
     std::set<fs::path> sources;
     std::vector<fs::path> roots;
     if (fs::is_regular_file(manifest_path)) {
-        manifest_before = read_file(manifest_path);
         manifest = document(manifest_path);
+        manifest_before = read_file(manifest_path, manifest_limit);
         auto package = package_at(directory, directory, &*manifest, true);
         roots = {package.source_root, directory / "tests", directory / "examples"};
         if (fs::is_regular_file(package.entry)) {
@@ -821,15 +831,15 @@ size_t migrate(const fs::path& root) {
         if (rename) {
             moves.emplace_back(source, destination);
         }
-        const auto before = read_file(source);
+        const auto before = read_file(source, source_size_limit);
         const auto after = migrate_module_paths(migrate_visibility(before), source);
         if (before != after) {
             edits.push_back({destination, before, after});
         }
     }
     if (fs::is_regular_file(lock_path)) {
-        lock_before = read_file(lock_path);
         auto data = document(lock_path);
+        lock_before = read_file(lock_path, manifest_limit);
         if (data["format_version"].value_or(int64_t{0}) != 1 || !data["packages"].is_array()) {
             fail("PKG0007", "unsupported legacy lock format; preserve it and use a compatible "
                             "explicit migration");

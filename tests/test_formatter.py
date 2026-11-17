@@ -259,6 +259,31 @@ class FormatterTests(unittest.TestCase):
         self.assertIn('4 MiB',report['diagnostics'][0]['message'])
         self.assertEqual(path.read_bytes(),source)
 
+    def refused(self,path,text,*arguments):
+        report=json.loads(self.invoke(path,*arguments,'--format','json',expected=2).stdout)
+        self.assertEqual(report['diagnostics'][0]['code'],'FMT0001',report)
+        self.assertIn(text,report['diagnostics'][0]['message'])
+
+    def test_source_and_configuration_over_limit_are_refused(self):
+        source=self.root/'main.coval';source.write_text('module test;\n')
+        config=self.root/'large.toml';config.write_bytes(b'#'*65536+b'\n')
+        self.refused(source,'64 KiB','--config',config)
+        large=self.root/'large.coval';large.write_bytes(b' '*(4*1024*1024+1))
+        self.refused(large,'4 MiB')
+
+    @unittest.skipUnless(sys.platform.startswith('linux'),'needs /proc files that report size 0')
+    def test_limits_count_bytes_read_not_stat_size(self):
+        # /proc files report st_size 0 whatever they hold, so a stat-based check passes them and
+        # the whole file used to be read before any limit applied. (No readable /proc file is
+        # reliably over the 4 MiB source limit, so only the configuration limit is covered here.)
+        with open('/proc/kallsyms','rb') as kallsyms:
+            if len(kallsyms.read(65537))<=65536:
+                self.skipTest('/proc/kallsyms is under 64 KiB here')
+        nested=self.root/'proc';nested.mkdir()
+        source=nested/'main.coval';source.write_text('module test;\n')
+        os.symlink('/proc/kallsyms',nested/'coval-fmt.toml')
+        self.refused(source,'64 KiB')
+
     def test_import_order_and_numeric_spelling_are_preserved(self):
         source='module test;import z::Value;import a::Value as Other;fn f(){let x=1_000u32;let y=1.00e+02f64;discard x;discard y;}'
         formatted=self.stable(source)

@@ -19,6 +19,23 @@ struct FileEdit {
         return original != formatted;
     }
 };
+// Source reads are bounded by the bytes read, not the stat size, which a growing file or a
+// /proc-style file (size 0) understates.
+std::string source_text(const FileEdit& edit) {
+    auto source = read_bounded(edit.target, source_size_limit);
+    if (source.status == BoundedRead::TooLarge) {
+        throw FormatError("FMT0001", "source exceeds 4 MiB: " + edit.logical.string());
+    }
+    if (source.status != BoundedRead::Ok) {
+        throw FormatError("FMT0002", "cannot read source: " + edit.logical.string());
+    }
+    return std::move(source.text);
+}
+// The target still holds exactly the bytes that were formatted (no larger read than that).
+bool unchanged(const FileEdit& edit) {
+    const auto current = read_bounded(edit.target, edit.original.size());
+    return current.status == BoundedRead::Ok && current.text == edit.original;
+}
 void replace(FileEdit& edit) {
     fs::path directory, temporary;
     std::random_device random;
@@ -44,7 +61,7 @@ void replace(FileEdit& edit) {
                               "cannot completely write formatted source: " + edit.logical.string());
         }
         fs::permissions(temporary, fs::status(edit.target).permissions());
-        if (read_file(edit.target) != edit.original) {
+        if (!unchanged(edit)) {
             throw FormatError("FMT0002",
                               "source changed during formatting; retry: " + edit.logical.string());
         }
@@ -190,9 +207,6 @@ int run_formatter(int argc, char** argv) {
                 if (!fs::is_regular_file(edit.logical)) {
                     throw FormatError("FMT0002", "source is not a file: " + edit.logical.string());
                 }
-                if (fs::file_size(edit.logical) > size_t{4} * 1024 * 1024) {
-                    throw FormatError("FMT0001", "source exceeds 4 MiB: " + edit.logical.string());
-                }
                 edit.target = fs::canonical(edit.logical);
                 if (std::any_of(edits.begin(), edits.end(), [&](const auto& previous) {
                         return previous.target == edit.target;
@@ -203,7 +217,7 @@ int run_formatter(int argc, char** argv) {
             }
             auto configuration = format_configuration(edit.logical, config);
             edit.config = configuration.path;
-            edit.original = stdin_mode ? input() : read_file(edit.target);
+            edit.original = stdin_mode ? input() : source_text(edit);
             Source source{edit.logical.string(), edit.original, {}};
             try {
                 edit.formatted = format_source(source, configuration.options);
@@ -218,7 +232,7 @@ int run_formatter(int argc, char** argv) {
         const int code = check && changed ? 1 : 0;
         if (!check && !stdin_mode) {
             for (const auto& edit : edits) {
-                if (read_file(edit.target) != edit.original) {
+                if (!unchanged(edit)) {
                     throw FormatError("FMT0002", "source changed during formatting; retry: " +
                                                      edit.logical.string());
                 }
