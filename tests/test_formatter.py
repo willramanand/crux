@@ -298,7 +298,7 @@ class FormatterTests(unittest.TestCase):
     def test_limits_count_bytes_read_not_stat_size(self):
         # /proc files report st_size 0 whatever they hold, so a stat-based check passes them and
         # the whole file used to be read before any limit applied. (No readable /proc file is
-        # reliably over the 4 MiB source limit, so only the configuration limit is covered here.)
+        # reliably over the ~2 GiB per-file source limit, so only the configuration limit is covered here.)
         with open('/proc/kallsyms','rb') as kallsyms:
             if len(kallsyms.read(65537))<=65536:
                 self.skipTest('/proc/kallsyms is under 64 KiB here')

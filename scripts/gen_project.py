@@ -24,8 +24,8 @@ output directory rewrites only the files whose bytes change (mtimes of the rest 
   layout  field order of a mid-DAG module's pub struct            (one .cx + one .h)
   leaf    `+ 1` in a pub fn body of the most-imported leaf        (one .cx + one .c)
 
-As of step 1, cruxc caps a program at 128 modules and 16 MiB of module source (src/modules.cpp);
-step 1b removes those caps, after which 100k / 1M build as Crux too.
+Step 1b removed cruxc's program-size caps (128 modules, 16 MiB of module source), so 100k / 1M
+build as Crux too.
 
 Usage: python -I scripts/gen_project.py --size 10k --seed 1 --out DIR [--edit OP]
 """

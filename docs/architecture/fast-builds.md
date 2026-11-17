@@ -415,3 +415,58 @@ Step 1 (generator): `scripts/gen_project.py --size 10k|100k|1M --seed N --out DI
 - C twin links with plain clang; the ctest passes the configured `CRUX_HOST_INCLUDE` / `CRUX_HOST_LIB` as
   `include=` / `lib=` args (never empty, so CMake 3.25 keeps them on Linux) and runs without a vcvars shell.
 - Not done here: `lowering_fanin` in `benchmark_compile.py` (file map) - read as outside step 1.
+
+Step 1b (program-size limits): rule = no arbitrary caps on a source tree (trusted input; OOM / Ctrl-C acceptable).
+Keep only representation limits (checked, diagnosed), recursion-depth guards (crash protection) and bounds on
+external metadata / `crux migrate`.
+
+| Limit (old) | Now | Reason |
+| --- | --- | --- |
+| 128 modules per program (`modules.cpp`) | removed | arbitrary |
+| 16 MiB total module source (`modules.cpp`) | removed | arbitrary |
+| import depth 64 (`modules.cpp` `visit`) | removed | walk is an explicit stack, no native recursion |
+| 4 MiB per source file (`source_size_limit`) | INT32_MAX - 1 bytes, E0002 | representation: panic line / column are i32, both <= bytes + 1 |
+| `crux fmt` 1..128 files; `crux test` 128 files | removed | arbitrary (callers batch only for OS command-line length) |
+| 128 packages, dependency depth 64 (fresh graph + lock cycle walk, `project.cpp`) | removed | arbitrary; both walks are explicit stacks |
+| 128 lock selections (`project.cpp` `locked_selection`) | removed; kept only for legacy-lock migration | migrate bounds unchanged |
+| 128 packages per source plan (`source_plan.cpp`) | removed | arbitrary |
+| checker binding ids (`int`, per module) | checked `fresh_id`, E0002 at 2^31 - 1 | representation; no boundary test (2^31 bindings infeasible) |
+| lowering temporaries / labels / counters (`int`, program-wide) | `uint64_t` | representation; program-wide count could pass 2^31 |
+| type alias expansion 64 MiB per program (`checker.cpp`) | max(64 MiB, 16 B per source byte) | blow-up guard must scale with program size |
+| cache-hit key read via `read_file` (256 MiB default) | `read_bounded(key, key.size())` | key embeds every source byte; longer record = miss |
+| manifest / lock 1 MiB; source plan 1 MiB; formatter config 64 KiB | kept | external metadata bounds |
+| `crux migrate`: 4 MiB per file, 10000 files, 256 MiB total | kept (`project.cpp:39-43`) | migrate bounds unchanged by policy |
+
+- Boundary tests: test-only `CRUX_INTERNAL_SOURCE_LIMIT` (decimal bytes, may only lower the bound; garbage or
+  larger ignored) gives exactly-limit accepted / limit+1 rejected at 64 KiB for entry, import, `fmt` file + stdin.
+  New guards, each failing on the pre-1b binary: 300 modules, 200-module import chain, 20 MiB over 5 files
+  (`test_program_size_is_not_capped`), 300-file `fmt --check`, 130-package path-dep chain + `--locked` re-run.
+- Frontend `Span` is `size_t`: no program-wide 32-bit offset exists.
+- Measured (seed 1, Release `cruxc` / `crux`, Win, O0, cold cache):
+  - 100k (200 modules / 4 packages): `crux run` 3.8 s, exit 30 = evaluator. `--timings` ms: load_modules 270,
+    resolve_and_typecheck 128, reference_loans 141, llvm_ir 428, object_generation 2436, link 90, runtime 44.
+    `fmt --check` 204 files 0.7 s.
+  - 1M (2000 / 16, 36.5 MB): `crux run` 37.1 s, exit 23 = evaluator. ms: load_modules 2753, resolve_and_typecheck
+    1368, reference_loans 1356, llvm_ir 5067 (8603 before the position fix), object_generation 24608, link 172.
+    `fmt --check` 2016 files in 2 command lines 5.4 s.
+- Scaling sweep (200k lines fixed, 4 packages, modules 50 / 200 / 800 / 2000): before the fix llvm_ir was
+  6541 / 2302 / 1312 / 1395 ms - `Source::position` rescanned the file from byte 0 per runtime guard ->
+  O(guards x file bytes) per file. Now a lazy line-start index (binary search + in-line column scan): llvm_ir
+  872 / 883 / 967 / 990. resolve_and_typecheck (254-313) and reference_loans (275-303) flat -> suspected linear
+  scans (`owner_unit`, `symbol()`) not quadratic at this scale. load_modules 465 -> 972: linear, ~0.26 ms/module
+  (per-file IO + canonicalization). object_generation ~4.9 s flat (bytes-bound; steps 6+).
+- Deferred (follow-ups): large-stack frontend / lowering thread (64-256 MiB) with depth guards derived from it;
+  today's depth guards stay fixed: parser nesting 256 (`parser.cpp:164`), expression tree depth 256 (`:474`,
+  also hit by a 300-term left-assoc sum), type nesting 512 / alias chain 64 (`checker.cpp:230-231`), aggregate
+  nesting 64 (`checker.cpp:2682`, `:2710`). Language-level count caps still to audit for removal or derivation:
+  array length 2^31 (`checker.cpp:219`), type name 64 KiB (`:229`), enum variants + payload fields 4096
+  (`:2532`), value storage 1 MiB (`crux.hpp:585`), parser diagnostics 32 (`parser.cpp:209`), target predicates
+  64 (`:297`), array literal 65536 elements (`:611`); borrow checker per function: liveness 4096 bindings
+  (`borrowing.cpp:75`, `:151`, `:169`), projections 4096 / 128 components (`:508`, `:580`, `:631`, `:639`),
+  analysis steps 1e6 (`:767`), loans 16384 (`:862`, `:1899`), deferred calls 4096 (`:1437`), returned origins
+  16384 (`:1443`), loop fixpoint 256 iterations (`:1807`). Tool bounds: runtime cache 4096 paths
+  (`runtime_cache.cpp:52`), `capture_process` 4 MiB output (`crux.hpp:115`), failed IR dump 32 MiB
+  (`crux.hpp:651`), source plan 1 MiB (`source_plan.cpp:42`; generated by `crux`, so it indirectly caps package
+  count - should scale with packages). Host bounds stay: over-long import paths (`modules.cpp:91`).
+- Untested by design: `fresh_id` 2^31 (infeasible); a cache-key record longer than the key is a miss (no dedicated
+  test).
