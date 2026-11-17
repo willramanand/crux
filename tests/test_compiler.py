@@ -2084,14 +2084,23 @@ class CompilerTests(unittest.TestCase):
             build=subprocess.Popen([str(COMPILER),"build",str(source),"-o",str(output),"--cache-root",
                                     str(source.parent/"cache"),"--format","json"],
                                    stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
-            time.sleep(3.5)
+            # Event-driven: hold the lock until the notice appears (or a generous timeout), so a
+            # slow start under parallel tests cannot release it before the 2 s notice is due.
+            lines=[];noticed=threading.Event()
+            def drain():
+                for line in build.stderr:
+                    lines.append(line)
+                    if "waiting for lock" in line: noticed.set()
+            reader=threading.Thread(target=drain,daemon=True);reader.start()
+            noticed.wait(60)
             self.assertIsNone(build.poll(),"the build must wait for the held lock")
         finally:
             if os.name=="nt":
                 holder.seek(0)
                 msvcrt.locking(holder.fileno(),msvcrt.LK_UNLCK,1)
             holder.close()
-        stdout,stderr=build.communicate(timeout=120)
+        stdout=build.stdout.read();build.wait(timeout=120);reader.join(timeout=10)
+        stderr="".join(lines)
         self.assertEqual(json.loads(stdout)["status"],"success",stdout)
         self.assertIn("waiting for lock",stderr)
         self.assertIn(lock.name,stderr)
