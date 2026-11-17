@@ -277,15 +277,15 @@ compare unsigned before subtracting. Each mitigation tested.
 
 ### Phase R1c-1 (steps 1-7, frontend)
 
-Commits (rebased onto main b79172a): 9089832 lengths, 618f1be repeat, f73f5b9 SliceMut, 8fcc33e slice(), 3c2f17e
-aliases, 218fc54 while (true), ad02f21 formatter. No `src/lowering/*` / `llvm_backend.cpp` edits.
+Commits (rebased onto main 697bfb5 for phase 2): 5f9c46c lengths, 618f6da repeat, 4e1a51b SliceMut, 13d5094
+slice(), af0b8bd aliases, 812c3b6 while (true), 6b02c1a formatter. No `src/lowering/*` / `llvm_backend.cpp` edits.
 
 - Lengths: `Type::length_expr` keeps the parsed expression; `fold_length` (checked u64, + - * /, consts any integer
   type) runs in `resolve_type`. Const pass hoisted before signatures (`Checker::constants()`, `program.order`), so const
   diagnostics now precede signature diagnostics. Const initializer call: unknown callee E0100, known callee E0901
   (Calls #11).
 - Repeat `[v; N]`: `Expr::ArrayRepeat` + `count`; needs an expected fixed `T[N]` (else E0102), copyable T. Borrow
-  checker evaluates `v` once. Building one -> E9000 "unchecked literal reached LLVM lowering" until R1c-2.
+  checker evaluates `v` once. Building one gave E9000 "unchecked literal reached LLVM lowering" until step 8.
 - SliceMut: `Type::slice()` = any reference to an unsized array. SliceMut -> Slice coercion = `&*e` shared reborrow, so
   the borrow checker freezes the mutable view while the shared one lives. Native SliceMut needed no backend change.
 - `x.slice(s, e)`: `Expr::Subslice`. Result inherits the operand's loans when the base is a view (deref of a
@@ -315,3 +315,36 @@ aliases, 218fc54 while (true), ad02f21 formatter. No `src/lowering/*` / `llvm_ba
   maps for constants and aliases (30k aliases 16 s -> ~1 s Debug; scaling test compares against a baseline
   program). Module-import lookups in modules.cpp still scan per imported name (pre-existing).
 - Not validated: grammars + LSP (R3 merge checklist); `R.ok(..)` through a Result alias (E0110, Calls #13).
+
+### Phase R1c-2 (steps 8-11, lowering)
+
+Commits (on 697bfb5, typed IR builder; pre-rebase backup branch `r1c-pre-step9-rebase` = bb881c6): d9603fd repeat
+lowering, 642f98b subslice, 23c7c0f float casts + panic text, then the step-11 phase-end commit. No new builder
+escapes (`check_lowering_escapes.py`: assume 5, constant 0, raw 0, value 4, unchanged).
+
+- Repeat `[v; N]` (`Backend::repeat`, `construct` beside ArrayLiteral): an all-zero constant element folds to
+  `zeroinitializer` / `zero(dest)` (memset); otherwise `v` is evaluated once, then a scalar is stored by
+  `counter_loop(N)` (N = 1 stores directly), and a memory element is built into element 0 and copied to 1..N-1 by
+  `counter_loop(N - 1)`. N = 0 still evaluates `v` once (memory elements into a scratch slot). IR O(1) in N: 1 MiB
+  `[7; 1048576]` builds well under 5 s, `module.ll` < 64 KiB (tested).
+- `x.slice(start, end)` (`Backend::subslice`): base storage via `array_storage` (fixed arrays and Slice/SliceMut
+  share `{ptr, i64}`); guard `start > end || end > len` (unsigned, before subtracting) -> P0006; data = `offset` /
+  `element` at `start`, length `end - start`. SliceMut needed no further backend change. O2 alias test (copy between
+  two arrays via SliceMut/Slice, caller reads after callee write) passes against R1b step 7 attributes.
+- Float casts: constant (`floating_in_integer_range`, source.cpp) and runtime checks now truncate first:
+  `trunc(v) >= min` and `trunc(v) < 2^bits`. Runtime lower bound = `v <= min - 1` when `min - 1` is exact in the
+  source float type, else `v < min` (e.g. i64 from f64: `min - 1` rounds to `min`). `-128.5 as i8` = -128 is a value
+  row; `-129.0 as i8` traps. The plan's `-0.5 as u8` constant and the `255.5`/`-0.5` flips are value rows.
+- Panic text: `@.panic.<code>` (`P0001` overflow, `P0002` division by zero, `P0003` shift count, `P0004`
+  conversion, `P0006` index out of bounds) is created once per LLVM module on first use; unknown categories are
+  a `logic_error`. All loaded units share one module, so "per module" = per program today.
+- Runtime paths: `Unit::runtime_path` = path relative to the package `source_root` (other packages prefixed
+  `package_id/`), else relative to the root module dir; fallback to the file name when relativizing fails or would
+  leave the root (`..`). The binary contains no absolute fixture dir (both slash spellings tested).
+- IR snapshot gate (1890 frozen fixtures, 3780 builds, debug + release): step 8: 2114 IR files byte-identical, 12
+  fixtures E9000 -> ok (repeat programs); step 9: 2126 identical, 40 E9000 -> ok (subslice programs); step 10: all
+  2166 differ raw (source path + panic globals) and all are equal after masking those globals, panic operands and
+  float-cast bound constants (52 files change bounds).
+- Every new test shown failing on the previous step's binary (private copies, not `build/cruxc.exe`).
+- Capabilities gain `repeat_literals`, `constant_lengths`, `mutable_slices`, `subslicing`, `type_aliases`; CMake
+  0.3.10.

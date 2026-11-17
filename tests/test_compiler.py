@@ -3111,7 +3111,9 @@ fn main(): i32 {
 
     def test_fixed_arrays_and_slices_execute(self):
         caps = json.loads(self.invoke("capabilities", "--format", "json").stdout)
-        for feature in ("fixed_arrays", "array_literals", "checked_indexing", "shared_slices"):
+        for feature in ("fixed_arrays", "array_literals", "checked_indexing", "shared_slices",
+                        "repeat_literals", "constant_lengths", "mutable_slices", "subslicing",
+                        "type_aliases"):
             self.assertIn(feature, caps["features"])
         for mode in ("debug", "release"):
             with self.subTest(mode=mode):
