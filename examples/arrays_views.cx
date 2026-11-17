@@ -1,0 +1,46 @@
+module arrays_views;
+
+// Constant array lengths, repeat literals, mutable views, subviews and type aliases.
+const ROWS: usize = 2;
+const WIDTH: usize = ROWS * 4;
+
+type Byte = u8;
+type Row = Byte[WIDTH];
+type View = Slice<Byte>;
+type Edit = SliceMut<Byte>;
+
+fn fill(view: Edit, value: Byte) {
+    var i: usize = 0;
+    while (i < view.len()) {
+        view[i] = value;
+        i += 1;
+    }
+}
+
+fn sum(view: View): u32 {
+    var total: u32 = 0;
+    var i: usize = 0;
+    while (i < view.len()) {
+        total += view[i] as u32;
+        i += 1;
+    }
+    return total;
+}
+
+fn first_above(view: View, limit: Byte): usize {
+    var i: usize = 0;
+    while (true) {
+        if (i == view.len() || view[i] > limit) {
+            return i;
+        }
+        i += 1;
+    }
+}
+
+fn main(): i32 {
+    var row: Row = [0; WIDTH];
+    fill(row.slice(2, WIDTH), 3);
+    let head: View = row.slice(0, 4);
+    let total = sum(head) + sum(&row);
+    return (total as i32) + (first_above(&row, 1) as i32);
+}

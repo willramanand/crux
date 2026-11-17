@@ -27,3 +27,30 @@ fn main(): i32 {
     ];
     return (sum(&bytes) + first_values_with_a_long_name[0]) as i32;
 }
+
+const ROWS: usize = 2;
+const WIDTH: usize = ROWS * 4;
+
+fn fill(view: SliceMut<u8>, value: u8) {
+    var i: usize = 0;
+    while (i < view.len()) {
+        view[i] = value;
+        i += 1;
+    }
+}
+
+fn spin(): i32 {
+    while (true) {}
+}
+
+fn views(): u8 {
+    var table: u8[WIDTH] = [0; WIDTH];
+    var rows: u8[ROWS * 2][ROWS] = [[1; ROWS * 2]; ROWS];
+    let zeros: u32[WIDTH / 2 + 1] = [
+        first_values_with_a_long_name_and_more_text_to_force_wrapping(); WIDTH / 2 + 1
+    ];
+    fill(table.slice(1, WIDTH), 3);
+    let middle: Slice<u8> = table.slice(2, 4);
+    let tail = table.slice(4, WIDTH);
+    return middle[0] + tail[0] + rows[0][0];
+}

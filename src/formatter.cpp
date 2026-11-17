@@ -256,6 +256,17 @@ class Formatter {
         }
         return !out.fits(*width);
     }
+    // `[value; count]` takes no trailing comma: its top level holds a `;`.
+    bool repeat_literal(size_t begin, size_t end) const {
+        for (size_t i = begin + 1; i < end; ++i) {
+            if (opening(items[i])) {
+                i = closing[i];
+            } else if (!items[i].comment && items[i].text == ";") {
+                return true;
+            }
+        }
+        return false;
+    }
     void suffix(size_t index, bool multi) {
         if (extra_commas.contains(index)) {
             out.tight();
@@ -309,7 +320,7 @@ class Formatter {
                         while (tail > i && items[tail].comment) {
                             --tail;
                         }
-                        if (tail > i && items[tail].text != ",") {
+                        if (tail > i && items[tail].text != "," && !repeat_literal(i, last)) {
                             extra_commas.insert(tail);
                         }
                     }
@@ -342,7 +353,9 @@ class Formatter {
             out.write(item.text);
             suffix(i, multi);
             if (item.text == ";") {
-                if (context == SyntaxLayout::Control) {
+                // `for (init; condition; step)` and repeat literals `[value; count]` stay on a
+                // line.
+                if (context == SyntaxLayout::Control || context == SyntaxLayout::List) {
                     out.space();
                 } else {
                     out.line();
@@ -410,7 +423,8 @@ std::vector<std::string> signature(const Source& source, const Syntax& syntax) {
     for (size_t i = 0; i < syntax.layout.tokens.size(); ++i) {
         const auto& token = syntax.layout.tokens[i];
         if (token.text == "," && i + 1 < syntax.layout.tokens.size() &&
-            (syntax.layout.tokens[i + 1].text == ")" || syntax.layout.tokens[i + 1].text == "}")) {
+            (syntax.layout.tokens[i + 1].text == ")" || syntax.layout.tokens[i + 1].text == "}" ||
+             syntax.layout.tokens[i + 1].text == "]")) {
             continue;
         }
         pieces.push_back({token.span.start, std::to_string(token.kind) + ':' + token.text});
