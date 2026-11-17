@@ -3,6 +3,8 @@
 Dependency order, not a promise of simultaneous work. Authority: `docs/Coval_Language_Spec_v0.md` + addenda +
 `docs/design_extensions_manifest.json`. Status detail: `docs/IMPLEMENTATION.md`. Current step: `STATE.md`.
 Checkbox = verified (build + tests + rejection tests; user-visible = live run). Sign-off lists name manual parts.
+North star: simplicity of C + features/safety of Rust, balanced. Targets: libraries, games, graphics, native apps.
+Every feature: does it keep the language small and readable? Does it build fast?
 
 ## R0 Baseline (done before 2026-11-16)
 
@@ -111,6 +113,15 @@ every build; frontend fast (52 ms). Data: `docs/PERFORMANCE.md`, `benchmarks/per
 - [ ] Lock entries validated (reachable) before loading (audit #13)
 - [ ] C ABI imports/exports (M3), `std::io` errors, `std::fs::file_size_utf8` + conformance + fault injection
 - [ ] Path/PathView, files, buffered I/O, env, args, time
+
+- [ ] C header import tool (SDL3, Vulkan, OpenGL, platform APIs), C callbacks, explicit struct layout/alignment
+
+## G Games + graphics track (after R6 C interop; design doc first)
+
+- [ ] SIMD vector types (`f32x4` etc.), math lib (vec/mat/quat), float semantics + fast-math stance per spec
+- [ ] Sample: window + GPU triangle via C interop (Vulkan/GL), Windows + Linux
+- [ ] Small game loop demo (input, timing, arena/frame allocators); runtime perf vs C on game-like workload
+- [ ] Hot reload of game module (shared library swap) for fast iteration
 
 ## R7 Applications
 
