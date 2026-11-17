@@ -138,6 +138,25 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
         self.assertIn('compiler source plan',failed['diagnostics'][0]['message'])
 
+    def test_failed_metadata_write_leaves_the_pair_intact(self):
+        # add stages lock and manifest beside their targets and renames only after both writes
+        # succeed. A directory squatting on the manifest's staging name makes the second write
+        # fail: neither file may change and the lock's staged copy must be gone.
+        app=self.new('atomic-app')
+        library=self.new('atomic-lib',True)
+        blocker=app/'crux.toml.staged'
+        blocker.mkdir()
+        before=self.snapshot(app)
+        self.invoke('add','atomic_lib','--path',library,'--manifest-path',app/'crux.toml','--offline',expected=1)
+        self.assertEqual(self.snapshot(app),before)
+        self.assertFalse((app/'crux.lock.staged').exists())
+        self.assertTrue(blocker.is_dir())
+        blocker.rmdir()
+        self.invoke('add','atomic_lib','--path',library,'--manifest-path',app/'crux.toml','--offline')
+        self.assertIn('atomic_lib',(app/'crux.toml').read_text())
+        self.assertIn('atomic-lib',(app/'crux.lock').read_text())
+        self.assertEqual(sorted(p.name for p in app.glob('*.staged')),[])
+
     def test_dependency_panic_paths_name_the_package(self):
         # A panic inside a dependency prints `<package>/<path>`: the name, `name@version` when two
         # packages share a name, and never the absolute directory the build ran in.

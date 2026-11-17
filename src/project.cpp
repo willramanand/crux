@@ -266,13 +266,48 @@ void writable_metadata(const fs::path& path) {
         fail("PKG0003", "project metadata path is not a regular file: " + path.string());
     }
 }
-void write_changed(const fs::path& path, const std::string& value) {
-    writable_metadata(path);
-    // Reading one byte past the expected size is enough to tell whether the file differs.
-    const auto current = read_bounded(path, value.size());
-    if (current.status != BoundedRead::Ok || current.text != value) {
-        write_file(path, value);
+// Each changed file is written to `<name>.staged` beside its target and renamed over it, so an
+// I/O failure never leaves a truncated file. Every file is staged before any is published: a
+// failed write leaves all targets untouched and removes the staged copies. Files publish in the
+// order given (callers put the lock before the manifest), each by an atomic rename.
+void write_changed(const std::vector<std::pair<fs::path, std::string>>& files) {
+    std::vector<std::pair<fs::path, fs::path>> staged;
+    auto discard = [&](size_t from) {
+        for (size_t i = from; i < staged.size(); ++i) {
+            std::error_code ignored;
+            if (fs::is_regular_file(staged[i].first, ignored)) {
+                fs::remove(staged[i].first, ignored);
+            }
+        }
+    };
+    try {
+        for (const auto& [path, value] : files) {
+            writable_metadata(path);
+            // Reading one byte past the expected size is enough to tell whether the file differs.
+            const auto current = read_bounded(path, value.size());
+            if (current.status == BoundedRead::Ok && current.text == value) {
+                continue;
+            }
+            auto temporary = path;
+            temporary += ".staged";
+            staged.emplace_back(temporary, path);
+            write_file(temporary, value);
+        }
+    } catch (...) {
+        discard(0);
+        throw;
     }
+    for (size_t i = 0; i < staged.size(); ++i) {
+        try {
+            publish_file(staged[i].first, staged[i].second);
+        } catch (...) {
+            discard(i + 1);
+            throw;
+        }
+    }
+}
+void write_changed(const fs::path& path, const std::string& value) {
+    write_changed({{path, value}});
 }
 // Current manifest / lock: refuse to write what the next read would refuse.
 void check_metadata_size(const fs::path& path, const std::string& value) {
@@ -818,8 +853,9 @@ void add_dependency(const fs::path& root, const std::string& alias, const fs::pa
     const auto lock_text = text(locked_graph(candidate));
     check_metadata_size(root / "crux.toml", manifest_text);
     check_metadata_size(root / "crux.lock", lock_text);
-    write_metadata(root / "crux.toml", manifest_text);
-    write_metadata(root / "crux.lock", lock_text);
+    // Both are staged before either is published; lock first, so a failed second rename leaves
+    // the user-authored manifest exactly as it was.
+    write_changed({{root / "crux.lock", lock_text}, {root / "crux.toml", manifest_text}});
 }
 std::string source_plan(const Graph& graph) {
     toml::array nodes;
