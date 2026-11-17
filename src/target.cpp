@@ -120,6 +120,7 @@ void select_target(Source& source, Module& module, const TargetDescription& targ
     filter(module.enumerations);
     filter(module.constants);
     filter(module.globals);
+    filter(module.aliases);
     struct Definition {
         Span span;
         bool conditional;
@@ -151,6 +152,7 @@ void select_target(Source& source, Module& module, const TargetDescription& targ
     declarations(module.enumerations);
     declarations(module.constants);
     declarations(module.globals);
+    declarations(module.aliases);
     if (!module.globals.empty()) {
         source.fail(
             "E0901",

@@ -3972,6 +3972,148 @@ fn main(): i32 {
             with self.subTest(declarations=declarations):
                 self.reject("module main; " + declarations + " fn main() {}", code)
 
+    def test_type_aliases(self):
+        program = """module main;
+type Byte = u8;
+type Size = usize;
+const N: Size = 4;
+type Bytes = Byte[N];
+type View = Slice<Byte>;
+type Edit = SliceMut<u8>;
+struct P { x: i32; }
+type Q = P;
+enum C { red, blue }
+type K = C;
+type Late = Early;
+type Early = i32;
+fn sum(v: View): i32 {
+    var t: i32 = 0; var i: Size = 0;
+    while (i < v.len()) { t = t + (v[i] as i32); i = i + 1; }
+    return t;
+}
+fn bump(e: Edit) { e[0] = e[0] + 1; }
+fn pick(k: K): Late { return match k { .red => 1, .blue => 2, }; }
+fn main(): i32 {
+    var b: Bytes = [1, 2, 3, 4];
+    bump(&mut b);
+    let q: Q = Q { x: 20 };
+    let p: P = q;
+    let k: K = K.blue;
+    return sum(&b) + p.x + pick(k) + (N as i32) + (b.len() as i32);
+}"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 41, mode=mode)
+        accepted = [
+            "type R = Result<i32, u8>; fn f(): R { return ok(1); }",
+            "type B = u8[2]; fn f(): u8[2] { let b: B = [1, 2]; return b; }",
+            "type A = i32; type B = A; fn f(x: B): A { return x; }",
+            "type Late = u8[M]; const M: usize = 2; fn f(x: Late): u8[2] { return x; }",
+            '@target::os("windows") type W = u8; @target::os("linux") type W = u16; '
+            '@target::os("macos") type W = u32; fn f(): W { return 1; }',
+            "pub type X = Hidden; struct Hidden { x: i32; }",
+        ]
+        for declarations in accepted:
+            with self.subTest(declarations=declarations):
+                source = self.fixture("module main; " + declarations + " fn main() {}")
+                data = self.envelope(self.invoke("check", source, "--format", "json"))
+                self.assertEqual(data["status"], "success", data)
+        cases = [
+            ("type A = B; type B = A;", "E0102"),
+            ("type A = A[2];", "E0102"),
+            ("type A = own A;", "E0102"),
+            ("type A = A?;", "E0102"),
+            ("struct P { x: i32; } type P = i32;", "E0101"),
+            ("type P = i32; fn P() {}", "E0101"),
+            ("type P = i32; const P: i32 = 1;", "E0101"),
+            ("type A = i32; type A = u8;", "E0101"),            ("type Slice = i32;", "E0101"),
+            ("type u8 = i32;", "E0101"),
+            ("type A = i32; fn A.m() {}", "E0111"),
+            ("struct P { x: i32; } type Q = P; fn Q.m() {}", "E0111"),
+            ("struct P { x: i32; } type Q = P; drop fn Q(self: &mut P) {}", "E0111"),
+            ("type A = Nope;", "E0100"),
+            ("type A = u8[M];", "E0100"),
+            ("type B = u8[4]; fn f(x: B): u8[3] { return x; }", "E0102"),
+        ]
+        for declarations, code in cases:
+            with self.subTest(declarations=declarations):
+                self.reject("module main; " + declarations + " fn main() {}", code)
+        # Both spellings appear in mismatch diagnostics.
+        data = self.reject("module main; type Bytes = u8[4]; fn f(x: Bytes): u8[3] { return x; } "
+                           "fn main() {}", "E0102")
+        self.assertIn("expected u8[3], found Bytes (= u8[4])", data["diagnostics"][0]["message"])
+        # Modules: pub aliases import like other items; private ones do not.
+        files = {
+            "main.cx": "module app; import data; import data::Word; "
+                          "fn main(): i32 { let w: Word = 40; let v: data::Pair = data::Pair { a: 2 }; "
+                          "return (w as i32) + v.a; }",
+            "data.cx": "module data; pub type Word = u16; struct Hidden { a: i32; } "
+                          "pub struct Inner { pub a: i32; } pub type Pair = Inner; type Secret = i32;",
+        }
+        self.import_program(files, 42)
+        private = [
+            "module app; import data::Secret; fn main() {}",
+            "module app; import data; fn main() { let s: data::Secret = 1; }",
+        ]
+        for text in private:
+            with self.subTest(text=text):
+                files["main.cx"] = text
+                source = self.module_fixture(files)
+                data = self.envelope(self.invoke("check", source, "--format", "json"))
+                self.assertIn("E0111", [d["code"] for d in data["diagnostics"]], data)
+        # Public interface: a pub alias records its canonical target.
+        source = self.module_fixture({
+            "main.cx": "module app; import data; fn main(): i32 { let w: data::Word = 42; "
+                          "return w as i32; }",
+            "data.cx": "module data; pub type Word = u16;",
+        })
+        executable = source.parent / ("alias.exe" if os.name == "nt" else "alias")
+
+        def build():
+            result = self.invoke("build", source, "-o", executable, "--format", "json")
+            self.assertEqual(result.returncode, 0, self.envelope(result))
+            self.assertEqual(subprocess.run([str(executable)]).returncode, 42)
+            for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json"):
+                metadata = json.loads(path.read_text())
+                if metadata["output"] == str(executable):
+                    return next(m["public_interface_fingerprint"] for m in metadata["modules"]
+                                if m["name"] == "data")
+            self.fail("missing alias interface")
+        original = build()
+        dependency = source.parent / "data.cx"
+        dependency.write_text("module data; pub type Word = u32;")
+        self.assertNotEqual(build(), original)
+        # Bounds: untrusted source cannot expand aliases without limit.
+        chain = "type A0 = u8; " + "".join(f"type A{i} = A{i - 1}; " for i in range(1, 64))
+        data = self.envelope(self.invoke("check", self.fixture("module main; " + chain
+                                                               + "fn main() {}"), "--format", "json"))
+        self.assertEqual(data["status"], "success", data)
+        deep = "[1]" * 200
+        bounds = {
+            "chain": chain + "type A64 = A63; ",
+            "reverse chain": "".join(f"type A{i} = A{i - 1}; " for i in range(70, 0, -1))
+                             + "type A0 = u8; ",
+            "doubling": "type R0 = Result<u8, u8>; "
+                        + "".join(f"type R{i} = Result<R{i - 1}, R{i - 1}>; " for i in range(1, 40)),
+            "depth": f"type A0 = u8{deep}; type A1 = A0{deep}; type A2 = A1{deep}; ",
+            "use depth": f"type A0 = u8{deep}; type A1 = A0{deep}; fn f(x: A1{deep}) {{}} ",
+            "lazy depth": "".join(f"type A{i} = A{i - 1}{deep}; " for i in range(60, 0, -1))
+                          + "type A0 = u8; ",
+            "expansion": "type R0 = Result<u8, u8>; "
+                         + "".join(f"type R{i} = Result<R{i - 1}, R{i - 1}>; " for i in range(1, 12))
+                         + "".join(f"fn g{i}(a: R11, b: R11, c: R11, d: R11) {{}} "
+                                   for i in range(2000)),
+        }
+        for name, declarations in bounds.items():
+            with self.subTest(bound=name):
+                started = time.monotonic()
+                self.reject("module main; " + declarations + "fn main() {}", "E0002")
+                self.assertLess(time.monotonic() - started, 5)
+        accepted_depth = f"type A0 = u8{deep}; type A1 = A0{deep}; fn f(x: A1) {{}} "
+        data = self.envelope(self.invoke("check", self.fixture("module main; " + accepted_depth
+                                                               + "fn main() {}"), "--format", "json"))
+        self.assertEqual(data["status"], "success", data)
+
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.
 

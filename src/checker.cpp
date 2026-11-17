@@ -4,6 +4,7 @@
 #include <charconv>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 namespace crux {
 namespace {
@@ -19,7 +20,8 @@ const Unit::ImportedSymbol* imported_symbol(const Unit& unit, const std::string&
 bool imported_type(const Unit& unit, const std::string& name) {
     const auto* symbol = imported_symbol(unit, name);
     return symbol && (symbol->kind == Unit::ImportedSymbol::Structure ||
-                      symbol->kind == Unit::ImportedSymbol::Enumeration);
+                      symbol->kind == Unit::ImportedSymbol::Enumeration ||
+                      symbol->kind == Unit::ImportedSymbol::Alias);
 }
 Module* exact_module(Program& program, Unit& unit, const std::string& prefix) {
     auto logical = unit.module.name;
@@ -209,6 +211,64 @@ uint64_t fold_length(Program& program, Unit& unit, const Expr& e, const LocalNam
 }
 Type resolve_type(Program& program, Unit& unit, const Type& type, Span span,
                   const LocalNames* locals = nullptr);
+// Aliases make short source expand to large types, so resolved types are bounded: names (which
+// spell out the whole tree, e.g. doubling `type B = Result<A, A>` chains), structural depth and
+// resolve_type recursion (lazy alias chains nest resolutions), and alias chain length.
+constexpr size_t type_name_limit = 65536;
+constexpr size_t type_nesting_limit = 512;
+constexpr size_t alias_level_limit = 64;
+// Each alias use copies and walks its expansion: 2^26 bytes total (16x the 4 MiB source limit)
+// keeps the worst case near a second while ordinary aliases never approach it.
+constexpr size_t alias_expansion_limit = size_t{1} << 26;
+constexpr const char* type_nesting_message =
+    "prototype type nesting limit is 512 levels, including expanded type aliases";
+Unit& owner_unit(Program& program, const Module& module) {
+    for (auto& unit : program.units) {
+        if (&unit->module == &module) {
+            return *unit;
+        }
+    }
+    throw std::logic_error("type alias module has no unit");
+}
+// Diagnostics show both spellings of an aliased type (top level only): `Bytes (= u8[4])`.
+std::string display(const Type& type) {
+    return type.spelling.empty() ? type.name : type.spelling + " (= " + type.name + ")";
+}
+size_t type_depth(const Type& type) {
+    size_t depth = 0;
+    if (type.element) {
+        depth = type_depth(*type.element);
+    }
+    if (type.error) {
+        depth = std::max(depth, type_depth(*type.error));
+    }
+    return depth + 1;
+}
+// Resolves an alias target once, in its declaring unit (imports and constants are the
+// declaring module's). Diagnostics point at the declaration.
+void resolve_alias(Program& program, Unit& owner, TypeAlias& alias) {
+    if (alias.resolved) {
+        return;
+    }
+    if (alias.active) {
+        owner.source->fail("E0102", "cyclic type alias '" + alias.name + "'", alias.span);
+    }
+    alias.active = true;
+    const auto outer_level = std::exchange(program.alias_level, 0);
+    auto resolved = resolve_type(program, owner, alias.target, alias.span);
+    alias.level = program.alias_level + 1;
+    program.alias_level = outer_level;
+    if (alias.level > alias_level_limit) {
+        owner.source->fail("E0002", "prototype type alias chain limit is 64", alias.span);
+    }
+    alias.depth = type_depth(resolved);
+    if (alias.depth > type_nesting_limit) {
+        owner.source->fail("E0002", type_nesting_message, alias.span);
+    }
+    resolved.spelling.clear();
+    alias.resolved = std::move(resolved);
+    alias.active = false;
+}
 Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span span,
                         const LocalNames* locals) {
     if (type.form == Type::Result) {
@@ -305,6 +365,29 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
                               "'; '::' selects modules and '.' selects type members",
                           span);
     }
+    for (auto& alias : target->aliases) {
+        if (alias.name != member) {
+            continue;
+        }
+        if (target != &unit.module && !alias.public_symbol) {
+            unit.source->fail("E0111",
+                              "type alias '" + type.name + "' is private to module " + target->name,
+                              span);
+        }
+        resolve_alias(program, owner_unit(program, *target), alias);
+        program.alias_level = std::max(program.alias_level, alias.level);
+        if (program.type_nesting + alias.depth > type_nesting_limit) {
+            unit.source->fail("E0002", type_nesting_message, span);
+        }
+        program.alias_expansion_bytes += alias.resolved->name.size();
+        if (program.alias_expansion_bytes > alias_expansion_limit) {
+            unit.source->fail("E0002",
+                              "prototype type alias expansion limit is 64 MiB of type text", span);
+        }
+        auto resolved = *alias.resolved;
+        resolved.spelling = type.name;
+        return resolved;
+    }
     auto found = program.structures->find(target->name + "." + member);
     auto enumeration = program.enumerations->find(target->name + "." + member);
     if (enumeration != program.enumerations->end()) {
@@ -330,7 +413,25 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
 // checked against array element rules and the prototype value-size bound.
 Type resolve_type(Program& program, Unit& unit, const Type& type, Span span,
                   const LocalNames* locals) {
+    if (program.type_nesting >= type_nesting_limit) {
+        unit.source->fail("E0002", type_nesting_message, span);
+    }
+    struct Nesting {
+        size_t& depth;
+        explicit Nesting(size_t& value) : depth(++value) {}
+        Nesting(const Nesting&) = delete;
+        Nesting& operator=(const Nesting&) = delete;
+        ~Nesting() {
+            --depth;
+        }
+    } nesting{program.type_nesting};
     auto resolved = resolve_type_shape(program, unit, type, span, locals);
+    if (resolved.name.size() > type_name_limit) {
+        unit.source->fail("E0002",
+                          "prototype type name limit is 64 KiB, including expanded type "
+                          "aliases",
+                          span);
+    }
     if (program.traits_final) {
         validate_array_storage(program, *unit.source, resolved, span);
     }
@@ -497,6 +598,14 @@ class Checker {
             member = selected->second;
         } else if (name.find('.') != std::string::npos) {
             return nullptr;
+        }
+        for (const auto& alias : target->aliases) {
+            if (alias.name == member) {
+                // `Alias.variant` qualifies through the alias like any other type use.
+                auto type = resolve_type(program, unit, Type{name}, span);
+                auto aliased = program.enumerations->find(type.name);
+                return aliased == program.enumerations->end() ? nullptr : aliased->second;
+            }
         }
         auto found = program.enumerations->find(target->name + '.' + member);
         if (found == program.enumerations->end()) {
@@ -1027,7 +1136,8 @@ class Checker {
         } else if (e->type.form == Type::Optional && target.form != Type::Optional) {
             advice = "; access the optional payload with if let or the null-default operator";
         }
-        s.fail("E0102", "expected " + target.name + ", found " + e->type.name + advice, e->span);
+        s.fail("E0102", "expected " + display(target) + ", found " + display(e->type) + advice,
+               e->span);
     }
     Wide integer(const Expr& e, const Type& t, bool negative = false) {
         std::string digits = e.text;
@@ -2205,6 +2315,10 @@ class Checker {
                 bind(c.name, c.type, false, c.span, c.expr->constant, c.expr->floating_constant);
             scopes.back()[c.name].link_name = c.link_name;
         }
+        // Unused aliases still report cycles and bounds; importers find them resolved.
+        for (auto& alias : module.aliases) {
+            resolve_alias(program, unit, alias);
+        }
     }
     void run(bool executable) {
         if (executable) {
@@ -2269,6 +2383,9 @@ void check(Program& program, bool executable) {
             }
             for (const auto& constant : unit->module.constants) {
                 declare(constant.name, constant.span);
+            }
+            for (const auto& alias : unit->module.aliases) {
+                declare(alias.name, alias.span);
             }
             for (const auto& f : unit->module.functions) {
                 declare(f.name, f.span);
@@ -2716,6 +2833,11 @@ std::string interface_text(const Module& module) {
             }
             std::reverse(digits.begin(), digits.end());
             out << "const " << c.name << ':' << c.type.name << '=' << digits << '\n';
+        }
+    }
+    for (const auto& alias : module.aliases) {
+        if (alias.public_symbol && alias.resolved) {
+            out << "type " << alias.name << '=' << alias.resolved->name << '\n';
         }
     }
     for (const auto& f : module.functions) {

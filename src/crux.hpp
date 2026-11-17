@@ -183,6 +183,8 @@ struct Type {
     std::string length_text;
     // Unresolved array length: a constant expression folded during type resolution.
     std::shared_ptr<const Expr> length_expr;
+    // Type alias spelling of this (top-level) type, display only; identity is `name`.
+    std::string spelling;
     std::shared_ptr<const Type> element;
     std::shared_ptr<const Type> error;
     std::shared_ptr<TypeTraits> traits;
@@ -196,6 +198,7 @@ struct Type {
         std::swap(length, value.length);
         length_text.swap(value.length_text);
         length_expr.swap(value.length_expr);
+        spelling.swap(value.spelling);
         element.swap(value.element);
         error.swap(value.error);
         traits.swap(value.traits);
@@ -492,10 +495,25 @@ struct GlobalDeclaration {
     bool mutable_binding = false, public_symbol = false;
     std::vector<TargetPredicate> target_conditions = {};
 };
+// `[pub] type Name = Target;`: a transparent name for Target, resolved on first use in the
+// declaring unit and memoized; `active` detects cycles.
+struct TypeAlias {
+    std::string name;
+    Type target;
+    Span span;
+    bool public_symbol = false;
+    std::vector<TargetPredicate> target_conditions = {};
+    std::optional<Type> resolved = {};
+    bool active = false;
+    // After resolution: 1 + deepest alias chain the target names; structural depth of `resolved`.
+    size_t level = 0;
+    size_t depth = 0;
+};
 struct Module {
     std::string name;
     std::vector<Function> functions;
     std::vector<Constant> constants;
+    std::vector<TypeAlias> aliases;
     std::vector<Import> imports;
     std::vector<Structure> structures;
     std::vector<Enumeration> enumerations;
@@ -508,7 +526,7 @@ struct Unit {
     std::map<std::string, size_t> imports;
     std::map<std::string, size_t> import_paths;
     struct ImportedSymbol {
-        enum Kind { Structure, Enumeration, Function, Constant } kind;
+        enum Kind { Structure, Enumeration, Function, Constant, Alias } kind;
         size_t unit;
         std::string name;
         Span declaration_span, import_span;
@@ -556,6 +574,12 @@ struct Program {
     // structs would otherwise be re-walked exponentially.
     std::unique_ptr<std::map<std::string, StorageLayout>> nominal_layouts;
     std::unique_ptr<std::map<std::string, bool>> nominal_contains_array;
+    // Bounds for untrusted source (see resolve_type): resolve_type frames in progress, and the
+    // deepest alias chain referenced by the alias being resolved.
+    size_t type_nesting = 0;
+    size_t alias_level = 0;
+    // Total name bytes produced by alias uses; caps work amplified from short alias spellings.
+    size_t alias_expansion_bytes = 0;
 };
 // Natural storage of a checked value type, as lowering lays it out (64-bit targets). Sizes
 // saturate just above `storage_limit`, so oversized nested arrays cannot overflow.

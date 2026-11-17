@@ -77,6 +77,7 @@ Syntax syntax(Source& source) {
     annotation_ends(module.enumerations);
     annotation_ends(module.constants);
     annotation_ends(module.globals);
+    annotation_ends(module.aliases);
     for (const auto& global : module.globals) {
         expression_ends(*global.initializer, result.statement_ends);
     }

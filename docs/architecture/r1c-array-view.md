@@ -247,6 +247,15 @@ compare unsigned before subtracting. Each mitigation tested.
 8. `Type::slice()` broadened to cover SliceMut, not a new predicate.
 9. Grammars + LSP deferred to R3 merge, not edited on their unmerged branches.
 10. SliceMut loop re-slice `m = (move m).slice(..)`: support via inherit; if still E0902, document + move to R4.
+11. (builder, step 1) Const initializer call: unknown callee -> E0100 first; resolvable callee -> E0901 (const fn).
+    Const diagnostics now precede signature diagnostics (hoisted pass).
+12. (builder, step 5) Alias bounds, all E0002: chain level > 64 (order independent: level = 1 + deepest alias the
+    target names), resolved type name > 64 KiB (checked every `resolve_type` level), structural depth / resolve
+    recursion > 512 levels (alias depth checked at each use site too), total alias expansion > 64 MiB of type text
+    per program. Last one added after measuring: 2000 fns x 4 params of a 49 KiB alias took 18.7 s / 381 MB
+    Debug; with the budget it stops in 0.25 s.
+13. (builder, step 5) `Alias.variant` works for enum aliases (`enum_named` resolves aliases). Result alias
+    `R.ok(..)` not supported (E0110); bare `ok(..)` with expected `R` works.
 
 ## R3 merge checklist (grammars + LSP)
 

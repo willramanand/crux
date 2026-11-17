@@ -235,6 +235,7 @@ class Loader {
         find(target.enumerations, Unit::ImportedSymbol::Enumeration);
         find(target.functions, Unit::ImportedSymbol::Function);
         find(target.constants, Unit::ImportedSymbol::Constant);
+        find(target.aliases, Unit::ImportedSymbol::Alias);
         if (!result) {
             unit.source->fail("E0110",
                               "module '" + target.name + "' declares no symbol '" + name +
@@ -264,6 +265,7 @@ class Loader {
         declarations(unit.module.enumerations);
         declarations(unit.module.structures);
         declarations(unit.module.constants);
+        declarations(unit.module.aliases);
         for (const auto& import : unit.module.imports) {
             if (auto previous = introduced.find(import.alias); previous != introduced.end()) {
                 Diagnostic diagnostic{"E0101",

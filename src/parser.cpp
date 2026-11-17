@@ -946,6 +946,17 @@ class Parser {
                     m.constants.back().target_conditions = std::move(f.target_conditions);
                     continue;
                 }
+                if (eat("type")) {
+                    auto name = identifier();
+                    need("=");
+                    auto target = type();
+                    auto end = need(";");
+                    TypeAlias alias{
+                        name.text, target, {f.span.start, end.span.end}, f.public_symbol};
+                    alias.target_conditions = std::move(f.target_conditions);
+                    m.aliases.push_back(std::move(alias));
+                    continue;
+                }
                 if (eat("enum")) {
                     Enumeration enumeration;
                     enumeration.span.start = f.span.start;
@@ -1034,9 +1045,9 @@ class Parser {
                 }
                 if (!at("fn")) {
                     static const std::set<std::string> later = {
-                        "enum",   "interface", "impl",   "drop",   "distinct", "type",
-                        "c",      "extern",    "export", "unsafe", "async",    "reflect",
-                        "inline", "noinline",  "var",    "let"};
+                        "enum",    "interface", "impl",     "drop",   "distinct",
+                        "c",       "extern",    "export",   "unsafe", "async",
+                        "reflect", "inline",    "noinline", "var",    "let"};
                     if (later.contains(peek().text)) {
                         s.fail("E0901",
                                "declaration feature '" + peek().text + "' is not implemented",
