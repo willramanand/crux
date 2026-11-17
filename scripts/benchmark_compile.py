@@ -222,7 +222,7 @@ def frames(clang, ir, level, triple, folder, env, timeout):
     else:
         obj = folder / "frames.o"
         code, _, err, _, _ = bounded_run([clang, "-Wno-override-module", "-target", triple, level, "-c", ir,
-                                          "-mllvm", "-stack-size-section", "-o", obj], folder, env, timeout, None)
+                                          "-fstack-size-section", "-o", obj], folder, env, timeout, None)
         if code != 0:
             return {"error": (err or "")[-500:]}
         reader = Path(clang).with_name("llvm-readobj-23")
@@ -311,7 +311,7 @@ def main():
               "harness_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
               "clang": clang, "host": platform.platform(), "logical_cpus": os.cpu_count(),
               "method": "serial builds, fresh cache root per sample, process-tree wall time; stage times from "
-                        "--timings; frames from clang -S (.seh_stackalloc) or -stack-size-section",
+                        "--timings; frames from clang -S (.seh_stackalloc) or -fstack-size-section",
               "value": f"struct Big {{ tag: u64; data: {args.element}[(size - 24) / {ELEMENTS[args.element]}]; }} "
                        f"(data split into fields of <= {LITERAL_LIMIT - 1} elements)",
               "settings": {"samples": args.samples, "large_samples": args.large_samples,

@@ -3187,6 +3187,27 @@ fn main(): i32 {
                 result = self.invoke("check", source, "--format", "json")
                 self.assertEqual(result.returncode, 0, self.envelope(result))
 
+    def test_benchmark_frame_probe(self):
+        # benchmark_compile.py's frame reader (.seh_stackalloc on Windows, -fstack-size-section +
+        # llvm-readobj elsewhere) must report a frame, not record an error and keep going.
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import benchmark_compile
+        clang = benchmark_compile.cache_values(COMPILER.parent).get("COVAL_CLANG")
+        if not clang:
+            self.skipTest("compiler build has no CMakeCache.txt naming COVAL_CLANG")
+        text, _, value_bytes = benchmark_compile.program("binding", 64 << 10)
+        ir = self.generated_ir(text)[0]
+        triple = re.search(r'target triple = "([^"]+)"', ir).group(1)
+        folder = RUN / "frame_probe"
+        folder.mkdir(exist_ok=True)
+        (folder / "module.ll").write_text(ir)
+        for level in ("-O0", "-O2"):
+            with self.subTest(level=level):
+                frames = benchmark_compile.frames(clang, folder / "module.ll", level, triple, folder,
+                                                  dict(os.environ), 120)
+                self.assertNotIn("error", frames, frames)
+                self.assertGreaterEqual(frames["max_bytes"], value_bytes, frames)
+
     def test_aggregate_ir_gate(self):
         # Memory values cross calls Direct (at most 32 bytes, no array: first-class SSA at the
         # boundary only) or Indirect (a fresh `ptr noalias` copy, readonly and not captured when

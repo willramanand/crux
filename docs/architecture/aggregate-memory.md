@@ -149,7 +149,7 @@ IR size stays O(source), never O(array length): no per-element unrolled copies o
      zero literal, const literal. Values = struct of `u64[k]` fields. Sizes 1, 4, 16, 64, 256, 1024 KiB; O0 / O2;
      3 samples; timeout 300 s. Records `--timings` llvm_ir / object_generation, exit kind (ok / E0002 / crash /
      timeout), IR bytes, run result. Max frame: clang `-S` on cached `module.ll`, parse `.seh_stackalloc` (Windows) or
-     `-mllvm -stack-size-section` + `llvm-readobj --stack-sizes` (Linux).
+     `-fstack-size-section` + `llvm-readobj --stack-sizes` (Linux).
    - `ir_snapshot.py`: build every `case_*` fixture left by a suite run, copy `module.ll` via cache metadata, diff mode
      with `--normalize-prologue`.
    - Runtime kernels: noinline struct-by-value step fn, Result+try loop, optional `??` loop, enum match loop, array
