@@ -108,7 +108,7 @@ cmake --build build --target quality
 git config --local core.hooksPath .githooks
 ~~~
 
-On Ubuntu, `bash scripts/setup-linux-quality.sh` stages matching tools under ignored `build-linux-tools/`; run `python3 scripts/check_cpp.py --build-dir build-linux`. Vendor code and original attachments are excluded from source formatting. The pre-push hook checks committed source without modifying it, then builds incrementally and runs `ctest -L fast` (about 10 s; `COVAL_PREPUSH_TESTS=0` skips the build and tests).
+On Ubuntu, `bash scripts/setup-linux-quality.sh` stages matching tools under ignored `build-linux-tools/`; run `python3 scripts/check_cpp.py --build-dir build-linux`. Vendor code and original attachments are excluded from source formatting. The pre-push hook checks committed source without modifying it, then builds incrementally and runs `ctest -L fast` (about 10 s).
 
 Sanitizers and fuzzing (Linux Clang): `bash scripts/build-linux.sh --sanitize` builds `build-linux-asan` with ASan + UBSan and runs the whole suite; `bash scripts/build-linux.sh --fuzz` builds libFuzzer harnesses `build-linux-fuzz/coval-fuzz-{lexer,parser,checker,borrow,formatter}`. Run one with a writable corpus first and `examples/` as seed, e.g. `coval-fuzz-parser corpus/ examples/ -max_total_time=60`. Other builds replay `examples/` through the same harnesses as `fuzz-replay-*` tests.
 

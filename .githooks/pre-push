@@ -1,23 +1,17 @@
 #!/bin/sh
 # Pre-push: C++ quality checks, then an incremental build and the fast ctest subset
 # (ctest -L fast: unit tests, fuzz replays, formatter, project tool, conformance smoke).
-# COVAL_PREPUSH_TESTS=0 skips the build + tests and keeps only the quality checks.
 set -eu
 root=$(git rev-parse --show-toplevel)
-run_tests=${COVAL_PREPUSH_TESTS:-1}
 case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*)
     powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$root/scripts/check-cpp.ps1")" -RequireCommitted
-    if [ "$run_tests" != 0 ]; then
-      powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$root/scripts/build.ps1")" -SkipTests
-      ctest --test-dir "$root/build" -L fast -j 4 --output-on-failure
-    fi
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$root/scripts/build.ps1")" -SkipTests
+    ctest --test-dir "$root/build" -L fast -j 4 --output-on-failure
     ;;
   *)
     python3 "$root/scripts/check_cpp.py" --build-dir "$root/build-linux" --require-committed
-    if [ "$run_tests" != 0 ]; then
-      cmake --build "$root/build-linux"
-      ctest --test-dir "$root/build-linux" -L fast -j 4 --output-on-failure
-    fi
+    cmake --build "$root/build-linux"
+    ctest --test-dir "$root/build-linux" -L fast -j 4 --output-on-failure
     ;;
 esac
