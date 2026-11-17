@@ -1,8 +1,8 @@
 """scripts/gen_project.py acceptance (fast-builds P1 step 1): determinism, shape, format
 stability, and the 10k Crux project + C twin building and exiting identically, base and per edit op.
 
-Usage: test_gen_project.py CRUX CLANG WORK HOST_INCLUDE HOST_LIB [unittest args]
-HOST_INCLUDE / HOST_LIB: configured SDK paths joined by "|" (may be empty) for the C twin's clang.
+Usage: test_gen_project.py CRUX CLANG WORK [include=PATHS] [lib=PATHS] [unittest args]
+PATHS: configured SDK paths joined by "|" (may be empty), set as INCLUDE / LIB for the C twin's clang.
 """
 import hashlib
 import json
@@ -20,10 +20,13 @@ TOOL = Path(sys.argv[1]).resolve()
 CLANG = Path(sys.argv[2]).resolve()
 WORK = Path(sys.argv[3]).resolve()
 CLANG_ENV = dict(os.environ)
-for name, value in (("INCLUDE", sys.argv[4]), ("LIB", sys.argv[5])):
-    if value:
-        CLANG_ENV[name] = value.replace("|", os.pathsep)
-sys.argv[1:] = sys.argv[6:]
+REST = sys.argv[4:]
+for prefix, name in (("include=", "INCLUDE"), ("lib=", "LIB")):
+    for arg in [a for a in REST if a.startswith(prefix)]:
+        REST.remove(arg)
+        if arg[len(prefix):]:
+            CLANG_ENV[name] = arg[len(prefix):].replace("|", os.pathsep)
+sys.argv[1:] = REST
 EXE = ".exe" if os.name == "nt" else ""
 
 def generate(out, *args, edit="none"):
@@ -94,10 +97,15 @@ class GeneratorTests(unittest.TestCase):
         callers = [o for o, text in sources.items() if "unit0::process0_" in text]
         self.assertGreaterEqual(len(callers), 2)
 
+    def assert_formatted(self, root):
+        files = sorted(str(p) for p in root.rglob("*.cx") if "/.crux/" not in p.as_posix())
+        for start in range(0, len(files), 100):  # `crux fmt` takes at most 128 files
+            run = subprocess.run([str(TOOL), "fmt", "--check", *files[start:start + 100]],
+                                 capture_output=True, text=True, timeout=120)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
     def test_format_stable(self):
-        files = sorted(str(p) for p in self.base.rglob("*.cx"))
-        run = subprocess.run([str(TOOL), "fmt", "--check", *files], capture_output=True, text=True, timeout=120)
-        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assert_formatted(self.base)
 
     def build_and_run(self, project, label):
         crux_exe = WORK / f"{label}-crux{EXE}"
@@ -148,9 +156,28 @@ class GeneratorTests(unittest.TestCase):
                 else:
                     self.assertNotEqual(reported["expected_total"], self.info["expected_total"])
                 self.assertEqual(reported["functions_reached"], self.info["functions_reached"])
+                self.assert_formatted(project)
                 self.build_and_run(project, op)
                 generate(project, "--size", "10k", "--seed", "1")  # restore
                 self.assertEqual(generated(project), base_files)
+
+    def test_multi_package(self):
+        # 16 packages over 32 modules: the DAG roots main imports sit in more than one package,
+        # and `public` changes call sites across package boundaries (path dependencies).
+        shape = ("--size", "10k", "--seed", "1", "--lines", "3000", "--modules", "32", "--packages", "16")
+        project = fresh("multi")
+        generate(project, *shape)
+        info = json.loads((project / "project.json").read_text())
+        self.assertEqual(info["functions_reached"], info["shape"]["functions"])
+        main = (project / "crux/app/src/main.cx").read_text()
+        self.assertRegex(main, r"(?m)^import pkg\d+::unit\d+;$", "a root outside the app package")
+        self.assert_formatted(project)
+        self.build_and_run(project, "multi-none")
+        reported = generate(project, *shape, edit="public")
+        packages = {path.split("/")[1] for path in reported["changed"] if path.startswith("c/")}
+        self.assertGreater(len(packages), 1, reported["changed"])
+        self.assert_formatted(project)
+        self.build_and_run(project, "multi-public")
 
 
 if __name__ == "__main__":

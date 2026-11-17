@@ -202,10 +202,11 @@ if(BUILD_TESTING)
   add_test(NAME formatter COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_formatter.py" "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-formatter-work")
   # Benchmark project generator (docs/architecture/fast-builds.md step 1): 10 builds, so not "fast".
   # The C twin links with plain clang, so it gets the configured SDK paths ("|"-joined: a CMake
-  # list would split into separate arguments) and passes without a vcvars shell.
+  # list would split into separate arguments; prefixed so an empty value is never dropped) and
+  # passes without a vcvars shell.
   string(REPLACE ";" "|" CRUX_GEN_TEST_INCLUDE "${CRUX_HOST_INCLUDE}")
   string(REPLACE ";" "|" CRUX_GEN_TEST_LIB "${CRUX_HOST_LIB}")
-  add_test(NAME gen-project COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gen_project.py" "$<TARGET_FILE:crux>" "${CRUX_CLANG}" "${CMAKE_CURRENT_BINARY_DIR}/test-gen-work" "${CRUX_GEN_TEST_INCLUDE}" "${CRUX_GEN_TEST_LIB}")
+  add_test(NAME gen-project COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gen_project.py" "$<TARGET_FILE:crux>" "${CRUX_CLANG}" "${CMAKE_CURRENT_BINARY_DIR}/test-gen-work" "include=${CRUX_GEN_TEST_INCLUDE}" "lib=${CRUX_GEN_TEST_LIB}")
   # A few end-to-end compiles (codegen, link, run, diagnostics, cache) for the pre-push subset.
   # CONFIGURATIONS Fast keeps it out of a plain ctest run (conformance already covers these);
   # only `ctest -C Fast -L fast` (.githooks/pre-push) runs it.
