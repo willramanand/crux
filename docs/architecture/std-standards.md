@@ -3,9 +3,20 @@
 User 2026-11-17: std must be performant, standards-compliant and safe from the developer's view. Where a
 related RFC (or other normative standard) exists, follow it closely. Applies to every `std` module (R2, R5-R8, G).
 
+## Scope: batteries included (user 2026-11-17)
+
+Language = C-simple; std = Go-style batteries included. Std covers what most libraries, tools, servers, games and
+native apps need without third-party packages: collections, text/unicode, formatting, encoding (base64, hex,
+JSON, CSV), compression, hashing + crypto + TLS, time/tz, files/paths/processes/env, networking + HTTP client and
+server, URI, threads/sync/tasks, testing + benchmarking, logging, flags. Ecosystem packages (spec §16): GUI,
+rendering (Rhift), games, assets, databases, specialized frameworks.
+Breadth never costs small programs: spec §16 layers hold (allocation-free / allocating / OS-dependent); using one
+facility pulls in nothing else; embeddable-library rules (R6) apply to all of std.
+
 ## Rules per module (gate before a module's checkbox ticks)
 
-1. **Spec mapping:** module doc names the governing standard(s) + version, lists each MUST/SHOULD it implements,
+1. **Spec mapping:** module doc names the governing standard(s) + exact version + errata state (Unicode version
+   pinned; upgrades = deliberate step with re-run conformance, never silent), lists each MUST/SHOULD it implements,
    and any deliberate deviation with reason. No deviation without a written reason.
 2. **Compliance tests:** official/known conformance vectors where they exist (table below), run O0 + O2,
    Windows + Linux. Edge cases from the standard's text become named tests.
@@ -14,10 +25,15 @@ related RFC (or other normative standard) exists, follow it closely. Applies to 
    limits explicit and configurable. Constant-time where the standard or threat model requires (crypto compares).
 4. **Fuzzing:** every parser/decoder fuzzed (round-trip + differential vs a reference implementation); crashes and
    limit breaches are bugs.
-5. **Performance:** benchmark vs best-in-class C/C++/Rust implementation of the same standard (matching inputs,
-   validation level); target parity or better; regression gate in the perf suite (P1). No allocation the caller
+5. **Performance:** benchmark vs mainstream C/C++/Rust/Go implementations of the same standard (matching inputs,
+   validation level); gate = parity or better; gap to best-in-class (simdjson, simdutf, ...) tracked with a
+   named cause (SIMD arrives in G track); regression gate in the perf suite (P1). No allocation the caller
    didn't ask for; allocator explicit.
-6. **Developer ergonomics:** misuse hard: types encode validated states (e.g. `StringView` = valid UTF-8), errors
+6. **Strict by default:** parse/emit exactly per standard; real-world leniency (e.g. WHATWG URLs, JSON duplicate
+   keys, unpadded base64) only via explicitly named options, documented in the spec mapping.
+7. **Crypto/TLS extra bar:** standard primitives only (no own designs), constant-time verified, Wycheproof +
+   CAVP + tlsfuzzer, differential vs BoringSSL/Go, external security review before marked stable.
+8. **Developer ergonomics:** misuse hard: types encode validated states (e.g. `StringView` = valid UTF-8), errors
    are specific enums, no silent lossy conversion (lossy = explicit function).
 
 ## Standards map (extend as modules arrive)
