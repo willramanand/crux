@@ -6,6 +6,8 @@ Sources: `src/lsp_server.cpp` (transport, documents, analysis, requests), `src/l
 
 ## Capabilities
 
+`crux capabilities --format json` lists `lsp` under `commands` and describes the server under `language_server`.
+
 | Feature | Behavior |
 | --- | --- |
 | Lifecycle | `initialize`, `initialized`, `shutdown`, `exit`. Exit code 0 after `shutdown`, 1 otherwise. Requests before `initialize` get -32002. A second `initialize` and requests after `shutdown` get -32600. |
@@ -102,13 +104,14 @@ All client input is untrusted. A framing error is fatal: the server logs to stde
 | Queued unread input | 64 MiB | the reader thread blocks (backpressure) |
 | Remembered cancellations | 4096 | oldest forgotten |
 
-A refused document gets one error diagnostic (`E0002`) and a type 1 `showMessage`, and its requests return `null`. A full-text `didChange` within the limits restores it; incremental edits cannot. The frontend's own limits (16 MiB of loaded modules per program, parser nesting) apply unchanged.
+A refused document gets one error diagnostic (`E0002`) and a type 1 `showMessage`, and its requests return `null`. A full-text `didChange` within the limits restores it; incremental edits cannot. The frontend's own limits (16 MiB of loaded modules per program, nesting and expression-tree depth 256) apply unchanged and surface as `E0002` diagnostics.
 
 ## Limitations
 
 - Semantic checking reports only the first error per analysis. The parser recovers at statement level, so several syntax errors can appear together.
 - Analysis is synchronous on one thread. A long analysis delays request handling. The reader thread keeps framing input meanwhile, and cancellations take effect when the analysis returns.
 - No completion, signature help, references, rename, semantic tokens or code actions. Those are stages E2/E3.
+- Validated on Windows x64 only so far; the Linux build links `Threads::Threads` but has not been run.
 - Only `file:` URIs are supported. On Windows the frontend keeps narrow (code-page) paths, so a path containing characters outside the active code page gets an `E9000` diagnostic instead of analysis.
 - No last-good-analysis fallback: hover and definition on text that fails early return `null`.
 - Requirements for the editor packages (`editors/`) and acceptance in real editors are tracked separately. Protocol tests alone do not pass the E1a/E1b milestone.
