@@ -565,9 +565,9 @@ std::string Backend::attempt(const Expr& e, const std::string& dest) {
 // is a pooled statement slot: arms copy bindings out of it, and every drop that reads it (the
 // wildcard's whole value, unbound fields) runs on the arm's exits, inside the statement.
 const Backend::MatchSlot& Backend::match_slot(const Expr& e, const Enumeration& enumeration) {
-    auto found = matches.find(&e);
-    if (found != matches.end()) {
-        return found->second;
+    // Each match is lowered once; a second lowering could find its pooled slot handed back.
+    if (matches.count(&e) != 0) {
+        throw std::logic_error("internal error: match lowered twice");
     }
     auto name = "%match" + std::to_string(matches.size());
     MatchSlot storage{statement_slot(enumeration.type), frame.flag(name + ".live"), {}};

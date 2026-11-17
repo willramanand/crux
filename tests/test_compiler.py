@@ -3358,6 +3358,67 @@ fn main(): i32 { let w = Wide { a: 1, b: 2, c: 3, d: 4, e: 5 };
             self.assertNotRegex(body, r"alloca %coval_user_main\.Big\b")
             self.assertRegex(ir, r"%defer0\.result = alloca %coval_user_main\.Big\b")
 
+    # Statement slots are reused only once their statement ends: two references into two receiver
+    # temporaries stay distinct within one call (freeing them at scalar end would alias them), and
+    # owned scrutinees, bindings and temporaries keep their values and drops across continue,
+    # break, return, try and defer edges.
+    def test_statement_slot_lifetimes(self):
+        zeros = "[" + ", ".join(["0"] * 64) + "]"
+        references = """module main;
+struct P { a: u64; d: u64[64]; }
+noinline fn mk(t: u64): P { var p = P { a: t, d: ZEROS }; p.d[63] = t * 10; return p; }
+fn P.first(self: &P): &u64 from self { return &self.d[63]; }
+noinline fn pick(x: &u64, y: &u64): u64 { return *x * 100 + *y; }
+fn main(): i32 {
+    let s = *mk(3).first() + *mk(4).first();
+    let t = pick(mk(1).first(), mk(2).first());
+    return ((s + t) % 251) as i32;
+}
+""".replace("ZEROS", zeros)
+        pad = "[" + ", ".join(["t"] * 40) + "]"
+        flow = """struct Item { value: u64; }
+struct Pay { tag: u64; item: own Item; pad: u64[40]; }
+enum Box { empty, full { v: Pay }, pair { a: Pay, b: Pay }, }
+noinline fn pay(t: u64): Pay { return Pay { tag: t, item: new Item { value: t * 3 }, pad: PAD }; }
+noinline fn boxed(t: u64): Box {
+    if (t % 3 == 0) { return Box.empty; }
+    if (t % 3 == 1) { return Box.full { v: pay(t) }; }
+    return Box.pair { a: pay(t), b: pay(t + 100) };
+}
+noinline fn maybe(t: u64): Pay? { if (t % 2 == 0) { return null; } return pay(t); }
+noinline fn fallible(t: u64): Result<Pay, u64> { if (t == 7) { return err(t); } return ok(pay(t)); }
+fn Pay.sum(self: &Pay): u64 { return self.tag + self.item.value + self.pad[39]; }
+noinline fn walk(limit: u64): Result<u64, u64> {
+    var s: u64 = 0;
+    defer pay(99);
+    for (var i: u64 = 0; i < limit; i += 1) {
+        s += match boxed(i) { .empty => 1, .full { v } => v.sum(), _ => 5, };
+        match boxed(i + 1) {
+            .empty => { continue; }
+            .full { v } => { if (v.tag > 20) { break; } s += v.item.value; }
+            .pair { a, b } => { if (a.tag == 11) { return ok(s + b.tag); } s += a.sum(); }
+        }
+        if let p = maybe(i) { s += p.sum(); if (p.tag == 9) { continue; } }
+        let q = try fallible(i);
+        s += q.tag + pay(i).sum() + match boxed(i) { .pair { a, b } => a.tag + b.tag, _ => 0, };
+    }
+    return ok(s);
+}
+fn main(): i32 {
+    var total: u64 = 0;
+    for (var n: u64 = 0; n < 14; n += 1) {
+        let r = walk(n);
+        match r { ok(v) => { total += v; } err(e) => { total += e * 1000; } }
+    }
+    return (total % 200) as i32;
+}
+""".replace("PAD", pad)
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(references, 86, mode=mode)
+                # Every allocation is freed exactly once on every path.
+                self.resources(flow, 68, mode=mode)
+
     # An all-zero literal is a memset, not a global as large as the value: float +0.0 is all-zero
     # bits too, but -0.0 is not and must keep its sign.
     def test_float_zero_literals(self):
