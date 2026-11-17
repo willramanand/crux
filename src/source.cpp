@@ -1,5 +1,5 @@
 #include "config.hpp"
-#include "coval.hpp"
+#include "crux.hpp"
 #include "utf8.h"
 
 #include <array>
@@ -17,7 +17,7 @@
 #include <unistd.h>
 #endif
 
-namespace coval {
+namespace crux {
 [[noreturn]] void Source::fail(std::string code, std::string message, Span span) {
     diagnostics.push_back({std::move(code), std::move(message), span, locate(span)});
     throw Stop{};
@@ -43,7 +43,7 @@ void Source::validate() {
         fail("E0002", "prototype source limit is 4 MiB", {0, 0});
     }
     const auto validation =
-        coval_utf8_validate(reinterpret_cast<const unsigned char*>(text.data()), text.size());
+        crux_utf8_validate(reinterpret_cast<const unsigned char*>(text.data()), text.size());
     if (!validation.valid) {
         fail("E0001", "source is not valid UTF-8",
              {validation.error_offset, validation.error_offset + 1});
@@ -128,7 +128,7 @@ std::string decode_text(Source& source, const Token& token) {
                 ++i;
             }
             std::array<unsigned char, 4> encoded{};
-            const auto width = coval_utf8_encode(point, encoded.data());
+            const auto width = crux_utf8_encode(point, encoded.data());
             if (!digits || i + 1 >= token.text.size() || width == 0) {
                 source.fail("E0007", "Unicode escape must contain a valid scalar", token.span);
             }
@@ -157,8 +157,8 @@ void Source::report(bool json, const std::map<std::string, std::string>& checks,
     bool unsupported = std::any_of(diagnostics.begin(), diagnostics.end(), [](const auto& d) {
         return d.code == "E0901" || d.code == "E0902";
     });
-    std::cout << "{\"schema_version\":\"1.0\",\"language_version\":\"" COVAL_LANGUAGE_VERSION
-                 "\",\"compiler_version\":\"" COVAL_COMPILER_VERSION "\",\"command\":"
+    std::cout << "{\"schema_version\":\"1.0\",\"language_version\":\"" CRUX_LANGUAGE_VERSION
+                 "\",\"compiler_version\":\"" CRUX_COMPILER_VERSION "\",\"command\":"
               << json_string(command) << ",\"status\":"
               << json_string(diagnostics.empty() ? "success"
                              : unsupported       ? "unsupported"
@@ -343,7 +343,7 @@ std::string file_fingerprint(const std::filesystem::path& path) {
     return fixed_width(a, b);
 }
 std::string lock_fingerprint(const std::string& text) {
-    // Unpadded legacy spelling, frozen by coval.lock format_version 1 package ids/declarations.
+    // Unpadded legacy spelling, frozen by crux.lock format_version 1 package ids/declarations.
     const auto [a, b] = fnv_pair(text);
     std::ostringstream s;
     s << std::hex << a << b;
@@ -464,4 +464,4 @@ std::string floating_bits(double value) {
         << std::bit_cast<uint64_t>(value);
     return out.str();
 }
-} // namespace coval
+} // namespace crux

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:cairn:diagnostics:1.0",
-  "title": "Cairn checking and build diagnostics envelope",
+  "$id": "urn:crux:diagnostics:1.0",
+  "title": "Crux checking and build diagnostics envelope",
   "description": "Versioned output for check/build. Capability, query, and test outputs have separate future schemas. Additional semantic validation must check ordered in-range spans, source hashes, non-overlapping atomic edits, and consistency between status and errors.",
   "type": "object",
   "additionalProperties": false,

@@ -5,4 +5,7 @@
 *.o
 *.exe
 __pycache__/
-**/.coval/
+**/.crux/
+# Interim-name caches kept by projects migrated across the Crux rename (the glob keeps the
+# rename script from rewriting the name).
+**/.[c]oval/

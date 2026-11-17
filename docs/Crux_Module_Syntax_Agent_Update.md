@@ -1,6 +1,6 @@
-# Coval module qualification and visibility update
+# Crux module qualification and visibility update
 
-Continue the existing Coval implementation. Preserve completed work, approved language semantics, and the separation between the `covalc` compiler and the provisional `coval` project tool.
+Continue the existing Crux implementation. Preserve completed work, approved language semantics, and the separation between the `cruxc` compiler and the provisional `crux` project tool.
 
 Adopt `::` for module qualification and retain `.` for type/value members. Also incorporate the user's visibility decision: declarations are module-private by default, and exposure outside the defining module uses `pub`, replacing the earlier `public` spelling.
 
@@ -72,7 +72,7 @@ All code in the defining module may access its module-private declarations and f
 
 Use `pub` consistently on supported public functions, methods, fields, types, interfaces, aliases, and constants. Method/type members are module-private by default rather than class-private. Public interface conformance retains its visibility requirements, now spelled with `pub`. Do not infer publicness from a matching method name or full module path.
 
-`pub` controls Coval visibility. `export C` controls the foreign ABI and exported symbol contract. A `pub fn` alone is not a C export. Preserve the established C import/export, layout, pointer, and callback rules; module punctuation must not appear accidentally in C symbol names or alter an existing foreign ABI.
+`pub` controls Crux visibility. `export C` controls the foreign ABI and exported symbol contract. A `pub fn` alone is not a C export. Preserve the established C import/export, layout, pointer, and callback rules; module punctuation must not appear accidentally in C symbol names or alter an existing foreign ABI.
 
 ## 4. Implementation and migration
 

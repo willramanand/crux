@@ -33,7 +33,7 @@ def main():
     parser.add_argument("--after", type=Path, required=True)
     parser.add_argument("--samples", type=int, default=5)
     parser.add_argument("--compiler-build", default="unknown; supply --compiler-build")
-    parser.add_argument("--release", action="store_true", help="use Coval O2 for both tools")
+    parser.add_argument("--release", action="store_true", help="use Crux O2 for both tools")
     parser.add_argument("--work", type=Path, default=ROOT / "build/project-benchmark")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
@@ -45,7 +45,7 @@ def main():
     suffix = ".exe" if os.name == "nt" else ""
     metadata = {}
     for variant, tool in tools.items():
-        compiler = tool.with_name("covalc" + suffix)
+        compiler = tool.with_name("cruxc" + suffix)
         project = invoke(tool, "capabilities", "--format", "json")
         capabilities = invoke(compiler, "capabilities", "--format", "json")
         metadata[variant] = {
@@ -64,17 +64,17 @@ def main():
         randomizer.shuffle(order)
         for variant in order:
             target = work / f"{pair}-{variant}"
-            shutil.copytree(fixture, target, ignore=shutil.ignore_patterns(".coval"))
+            shutil.copytree(fixture, target, ignore=shutil.ignore_patterns(".crux"))
             app = target / "vortex-packer"
-            lock = app / "coval.lock"
+            lock = app / "crux.lock"
             original_lock = lock.read_bytes()
-            command = [str(tools[variant]), "build", "--manifest-path", str(app / "coval.toml"),
+            command = [str(tools[variant]), "build", "--manifest-path", str(app / "crux.toml"),
                        "--offline", "--locked", "--format", "json"]
             if args.release:
                 command.append("--release")
 
             def objects():
-                return {p: p.stat().st_mtime_ns for p in (app / ".coval/compiler/cache").glob("*/module.o")}
+                return {p: p.stat().st_mtime_ns for p in (app / ".crux/compiler/cache").glob("*/module.o")}
 
             def build(case):
                 start = time.perf_counter()
@@ -98,7 +98,7 @@ def main():
             if not previous or previous != objects():
                 raise RuntimeError("no-op rebuilt compiler objects")
             samples[-1]["objects_reused"] = True
-            library = target / "vortex-common/src/lib.coval"
+            library = target / "vortex-common/src/lib.cx"
             body = library.read_bytes()
             if b"return 42;" not in body:
                 raise RuntimeError("unexpected numeric fixture")
@@ -107,7 +107,7 @@ def main():
             if previous == objects():
                 raise RuntimeError("dependency edit did not invalidate compiler objects")
             samples[-1]["objects_reused"] = False
-            executable = app / ".coval/build" / ("release" if args.release else "dev") / ("vortex-packer" + suffix)
+            executable = app / ".crux/build" / ("release" if args.release else "dev") / ("vortex-packer" + suffix)
             if subprocess.run([str(executable)], timeout=10).returncode:
                 raise RuntimeError("native numeric fixture failed")
     data = {
@@ -115,7 +115,7 @@ def main():
         "compiler_build": args.compiler_build, "language_optimization": "-O2" if args.release else "-O0",
         "random_seed": 1729, "tools": metadata, "harness_sha256": digest(Path(__file__)),
         "fixture_sha256": {p.relative_to(fixture).as_posix(): digest(p) for p in fixture.rglob("*")
-                           if p.is_file() and ".coval" not in p.relative_to(fixture).parts},
+                           if p.is_file() and ".crux" not in p.relative_to(fixture).parts},
         "samples": samples,
         "median_ms": {
             variant: {case: statistics.median(s["wall_ms"] for s in samples

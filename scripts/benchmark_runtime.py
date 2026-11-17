@@ -95,7 +95,7 @@ def linear_reference(step, count, seed=0x12345678):
 
 AGGREGATE_KINDS = ("struct_step", "result_try", "optional", "enum_match", "array_param")
 C_MIX = "static uint32_t mix(uint32_t x){x^=x<<13;x^=x>>17;x^=x<<5;return x;}\n"
-COVAL_MIX = "y ^= y << 13; y ^= y >> 17; y ^= y << 5;"
+CRUX_MIX = "y ^= y << 13; y ^= y >> 17; y ^= y << 5;"
 
 
 def aggregate_sources(kind, count):
@@ -120,7 +120,7 @@ def aggregate_sources(kind, count):
         c += "__attribute__((noinline)) static uint32_t kernel(uint32_t n){struct State s={0x12345678,0,1,2};for(uint32_t i=0;i<n;i=advance(i)){s=step(s);}return s.x;}\n"
     elif kind == "result_try":
         crn += "enum StepError { zero, }\n"
-        crn += f"noinline fn step(x: u32): u32 fails StepError {{ if (x == 0) {{ return err(.zero); }} var y: u32 = x; {COVAL_MIX} return ok(y); }}\n"
+        crn += f"noinline fn step(x: u32): u32 fails StepError {{ if (x == 0) {{ return err(.zero); }} var y: u32 = x; {CRUX_MIX} return ok(y); }}\n"
         crn += f"noinline fn kernel(n: u32): u32 fails StepError {{ var x: u32 = 0x12345678; {loop} {{ x = try step(x); }} return ok(x); }}\n"
         check = f"let r: u32 = match kernel({count}) {{ ok(v) => v, err(_) => 0, }}; if (r == {expected}) {{ return 0; }} return 1;"
         c += "struct StepResult{int32_t tag;uint32_t value;};\n"
@@ -128,28 +128,28 @@ def aggregate_sources(kind, count):
         c += "__attribute__((noinline)) static struct StepResult kernel(uint32_t n){uint32_t x=0x12345678;for(uint32_t i=0;i<n;i=advance(i)){struct StepResult r=step(x);if(r.tag){return r;}x=r.value;}struct StepResult done={0,x};return done;}\n"
         c_main = f"int main(void){{struct StepResult r=kernel({count}u);return r.tag==0&&r.value=={expected}u ? 0 : 1;}}\n"
     elif kind == "optional":
-        crn += f"noinline fn step(x: u32): u32? {{ if (x == 0) {{ return null; }} var y: u32 = x; {COVAL_MIX} return y; }}\n"
+        crn += f"noinline fn step(x: u32): u32? {{ if (x == 0) {{ return null; }} var y: u32 = x; {CRUX_MIX} return y; }}\n"
         crn += f"noinline fn kernel(n: u32): u32 {{ var x: u32 = 0x12345678; {loop} {{ x = step(x) ?? 1; }} return x; }}\n"
         c += "struct Opt{bool present;uint32_t value;};\n"
         c += "__attribute__((noinline)) static struct Opt step(uint32_t x){struct Opt o={false,0};if(x==0){return o;}o.present=true;o.value=mix(x);return o;}\n"
         c += "__attribute__((noinline)) static uint32_t kernel(uint32_t n){uint32_t x=0x12345678;for(uint32_t i=0;i<n;i=advance(i)){struct Opt o=step(x);x=o.present?o.value:1u;}return x;}\n"
     elif kind == "enum_match":
         crn += "enum Parity { even { v: u32 }, odd { v: u32 }, }\n"
-        crn += f"noinline fn step(x: u32): Parity {{ var y: u32 = x; {COVAL_MIX} if ((y & 1) == 0) {{ return Parity.even {{ v: y }}; }} return Parity.odd {{ v: y }}; }}\n"
+        crn += f"noinline fn step(x: u32): Parity {{ var y: u32 = x; {CRUX_MIX} if ((y & 1) == 0) {{ return Parity.even {{ v: y }}; }} return Parity.odd {{ v: y }}; }}\n"
         crn += f"noinline fn kernel(n: u32): u32 {{ var x: u32 = 0x12345678; {loop} {{ x = match step(x) {{ .even {{ v }} => v, .odd {{ v }} => v, }}; }} return x; }}\n"
         c += "struct Parity{int32_t tag;uint32_t v;};\n"
         c += "__attribute__((noinline)) static struct Parity step(uint32_t x){uint32_t y=mix(x);struct Parity p={(int32_t)(y&1u),y};return p;}\n"
         c += "__attribute__((noinline)) static uint32_t kernel(uint32_t n){uint32_t x=0x12345678;for(uint32_t i=0;i<n;i=advance(i)){struct Parity p=step(x);switch(p.tag){case 0:x=p.v;break;case 1:x=p.v;break;default:__builtin_unreachable();}}return x;}\n"
     else:
         table = ", ".join(str(k) for k in range(64))
-        crn += f"noinline fn step(table: u8[64], x: u32): u32 {{ var y: u32 = x; {COVAL_MIX} return y ^ (table[(x & 63) as usize] as u32); }}\n"
+        crn += f"noinline fn step(table: u8[64], x: u32): u32 {{ var y: u32 = x; {CRUX_MIX} return y ^ (table[(x & 63) as usize] as u32); }}\n"
         crn += f"noinline fn kernel(n: u32): u32 {{ let table: u8[64] = [{table}]; var x: u32 = 0x12345678; {loop} {{ x = step(table, x); }} return x; }}\n"
         c += "struct Table{uint8_t t[64];};\n"
         c += "__attribute__((noinline)) static uint32_t step(struct Table table,uint32_t x){return mix(x)^table.t[x&63u];}\n"
         c += f"__attribute__((noinline)) static uint32_t kernel(uint32_t n){{struct Table table={{{{{table}}}}};uint32_t x=0x12345678;for(uint32_t i=0;i<n;i=advance(i)){{x=step(table,x);}}return x;}}\n"
     crn += f"fn main(): i32 {{ {check} }}\n"
     c += c_main
-    return {"coval": crn, "c": c, "cpp": None, "rust": None}, expected
+    return {"crux": crn, "c": c, "cpp": None, "rust": None}, expected
 
 
 def particle_reference(count):
@@ -181,7 +181,7 @@ def sources(kind, count):
     crn += f"fn main():i32{{if(kernel({count})=={literal}){{return 0;}}return 1;}}\n"
     c += f"int main(void){{return kernel({count}u)=={literal} ? 0 : 1;}}\n"
     rust += f"fn main(){{std::process::exit(if kernel({count})=={literal} {{0}} else {{1}});}}\n"
-    return {"coval": crn, "c": c, "cpp": c, "rust": rust}, expected
+    return {"crux": crn, "c": c, "cpp": c, "rust": rust}, expected
 
 
 def retained_kernel(objdump, obj, folder, env):
@@ -306,9 +306,9 @@ def main():
     cache = cache_values(compiler.parent)
     env = dict(os.environ)
     for variable in ("INCLUDE", "LIB"):
-        if cache.get("COVAL_HOST_" + variable):
-            env[variable] = cache["COVAL_HOST_" + variable]
-    clang = Path(cache["COVAL_CLANG"])
+        if cache.get("CRUX_HOST_" + variable):
+            env[variable] = cache["CRUX_HOST_" + variable]
+    clang = Path(cache["CRUX_CLANG"])
     cpp = clang.with_name("clang++.exe" if os.name == "nt" else "clang++-23")
     objdump = clang.with_name("llvm-objdump.exe" if os.name == "nt" else "llvm-objdump-23")
     rust = shutil.which("rustc")
@@ -318,7 +318,7 @@ def main():
     capabilities = json.loads(execute([compiler, "capabilities", "--format", "json"], work, env))
     tools = {"clang": execute([clang, "--version"], work, env),
              "rust": execute([rust, "--version", "--verbose"], work, env) if rust else None}
-    selected_lld=cache.get("COVAL_SELECTED_LLD")
+    selected_lld=cache.get("CRUX_SELECTED_LLD")
     tools["linker"]=execute([selected_lld or clang.with_name("lld-link.exe"),"--version"],work,env) if selected_lld or os.name=="nt" else "system default"
     result = {"schema_version": "0.1", "compiler": capabilities,
               "started_utc": datetime.now(timezone.utc).isoformat(),
@@ -332,7 +332,7 @@ def main():
               "samples": args.samples, "warmup": args.warmup, "schedule_seed": 1729,
               "unavailable": [] if rust else ["Rust compiler"], "workloads": {}}
     result["harness_sha256"]=hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
-    result["toolchain_environment"]={name:cache.get("COVAL_HOST_"+name,"") for name in ("INCLUDE","LIB")}
+    result["toolchain_environment"]={name:cache.get("CRUX_HOST_"+name,"") for name in ("INCLUDE","LIB")}
     if os.name == "nt":
         import winreg
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as cpu:
@@ -351,21 +351,21 @@ def main():
         print(f"Preparing {kind} ({count} iterations)", flush=True)
         texts, expected = aggregate_sources(kind, count) if kind in AGGREGATE_KINDS else sources(kind, count)
         data = {"iterations": count, "expected": expected, "variants": {}}
-        for language in ("coval", "c", "cpp", "rust"):
+        for language in ("crux", "c", "cpp", "rust"):
             if texts[language] is None or (language == "rust" and not rust):
                 continue
-            modes=[(True,False)] if language=="coval" else [(False,False),(True,False)]
+            modes=[(True,False)] if language=="crux" else [(False,False),(True,False)]
             if language=="rust" and os.name=="nt":modes += [(False,True),(True,True)]
             for checked,static_crt in modes:
                 name = language + ("_checked" if checked else "_ordinary") + ("_static_crt" if static_crt else "")
                 folder = work / kind / name
                 folder.mkdir(parents=True, exist_ok=True)
-                source = folder / ("main." + {"coval": "crn", "c": "c", "cpp": "cpp", "rust": "rs"}[language])
+                source = folder / ("main." + {"crux": "crn", "c": "c", "cpp": "cpp", "rust": "rs"}[language])
                 source.write_text(texts[language], encoding="utf-8")
                 binary = folder / ("program.exe" if os.name == "nt" else "program")
                 obj = folder / "kernel.o"
                 commands = []
-                if language == "coval":
+                if language == "crux":
                     commands.append([compiler, "build", source, "-o", binary, "--release", "--format", "json"])
                 elif language in ("c", "cpp"):
                     driver = clang if language == "c" else cpp
@@ -378,8 +378,8 @@ def main():
                                      *(["-C", "target-feature=+crt-static"] if static_crt else []),
                                      *(["-C", "linker=" + str(clang.with_name("lld-link.exe"))] if os.name == "nt" else (["-C","linker="+str(clang),"-C","link-arg=--ld-path="+selected_lld] if selected_lld else []))])
                 logs = [execute(command, work, env) for command in commands]
-                if language == "coval":
-                    metadata = next(path for path in (work / ".coval/compiler/cache").glob("*/metadata.json") if json.loads(path.read_text())["output"] == str(binary))
+                if language == "crux":
+                    metadata = next(path for path in (work / ".crux/compiler/cache").glob("*/metadata.json") if json.loads(path.read_text())["output"] == str(binary))
                     shutil.copyfile(metadata.parent / "module.o", obj)
                 evidence = retained_kernel(objdump, obj, folder, env)
                 execute([binary], work, env)
@@ -404,15 +404,17 @@ def main():
         for variant in data["variants"].values():
             variant["summary"] = summarize(variant["trials"])
             variant["summary"]["iterations_per_second"]=count*1000/variant["summary"]["median_ms"]
-        coval = data["variants"]["coval_checked"]["summary"]["median_ms"]
-        data["coval_over_baseline_median_ratios"] = {name: coval / variant["summary"]["median_ms"] for name, variant in data["variants"].items() if name != "coval_checked"}
+        crux = data["variants"]["crux_checked"]["summary"]["median_ms"]
+        data["crux_over_baseline_median_ratios"] = {name: crux / variant["summary"]["median_ms"] for name, variant in data["variants"].items() if name != "crux_checked"}
         if args.baseline:
             baseline=json.loads(args.baseline.read_text())
             if any(baseline.get(key) != result.get(key) for key in ("cpu_model", "host", "cpu_isa", "affinity", "optimization")) or baseline["workloads"][kind]["iterations"] != count:
                 raise RuntimeError("baseline hardware/settings/work count differ")
             data["baseline_review"]={}
             for name,variant in data["variants"].items():
-                historical=baseline["workloads"][kind]["variants"].get(name)
+                recorded=baseline["workloads"][kind]["variants"]
+                # Baselines measured before the Crux rename name the checked variant coval_checked.  # rename-crux:keep
+                historical=recorded.get(name) or recorded.get(name.replace("crux", "coval"))  # rename-crux:keep
                 if historical:
                     limit=historical["summary"]["max_ms"]
                     data["baseline_review"][name]={"observed_limit_ms":limit,"status":"needs_repeat" if variant["summary"]["median_ms"]>limit else "within_observed_band"}

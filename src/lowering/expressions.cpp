@@ -3,7 +3,7 @@
 #include <cmath>
 #include <limits>
 
-namespace coval::lowering {
+namespace crux::lowering {
 Addr Backend::address(const Expr& e) {
     switch (e.kind) {
     case Expr::Name:
@@ -363,7 +363,7 @@ Value Backend::expression(const Expr& e) {
     const auto mark = taken_scratch.size();
     auto value = expression_value(e);
     release_scratch(mark);
-    // The producer's own result type against the Coval type: a producer that emitted the wrong
+    // The producer's own result type against the Crux type: a producer that emitted the wrong
     // width is a lowering bug, caught here rather than by every consumer.
     if (e.type.name == "void") {
         if (value.type || !value.text.empty()) {
@@ -407,7 +407,7 @@ Value Backend::expression_value(const Expr& e) {
         }
         auto [ln, col] = source->position(e.span.start);
         const Value label{types.ptr(), type_label(payload)};
-        auto allocated = fn.call(module.callee("coval_allocate"),
+        auto allocated = fn.call(module.callee("crux_allocate"),
                                  {fn.size_of(ir(payload)), label, source_global.value(types),
                                   fn.integer(types.i32(), std::to_string(ln)),
                                   fn.integer(types.i32(), std::to_string(col))});
@@ -724,4 +724,4 @@ Value Backend::matching(const Expr& e, const Addr& dest) {
     }
     return result;
 }
-} // namespace coval::lowering
+} // namespace crux::lowering

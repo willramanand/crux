@@ -1,8 +1,8 @@
-// Frontend fuzz harness. COVAL_FUZZ_STAGE selects how far one input travels:
+// Frontend fuzz harness. CRUX_FUZZ_STAGE selects how far one input travels:
 // 0 lexer, 1 parser, 2 checker, 3 borrow checker, 4 formatter.
-// With COVAL_LIBFUZZER the libFuzzer runtime supplies main(); otherwise a replay main runs the
+// With CRUX_LIBFUZZER the libFuzzer runtime supplies main(); otherwise a replay main runs the
 // harness over files and directories so the corpus doubles as a portable regression test.
-#include "coval.hpp"
+#include "crux.hpp"
 #include "formatter.hpp"
 
 #include <cstddef>
@@ -10,15 +10,15 @@
 #include <cstdio>
 #include <cstdlib>
 
-#ifndef COVAL_FUZZ_STAGE
-#error "define COVAL_FUZZ_STAGE"
+#ifndef CRUX_FUZZ_STAGE
+#error "define CRUX_FUZZ_STAGE"
 #endif
 
 namespace {
 const std::filesystem::path& empty_module_root() {
     // Imports must resolve nowhere: the harness never reads files named by fuzz input.
     static const std::filesystem::path root = [] {
-        auto path = std::filesystem::temp_directory_path() / "coval-fuzz-empty-root";
+        auto path = std::filesystem::temp_directory_path() / "crux-fuzz-empty-root";
         std::filesystem::create_directories(path);
         return path;
     }();
@@ -28,19 +28,19 @@ const std::filesystem::path& empty_module_root() {
 // exits non-zero instead, which never opens a Windows abort dialog under ctest. Only the
 // formatter stage uses it.
 [[noreturn, maybe_unused]] void crash() {
-#ifdef COVAL_LIBFUZZER
+#ifdef CRUX_LIBFUZZER
     std::abort();
 #else
     std::fflush(stderr);
     std::_Exit(3);
 #endif
 }
-void run_stage(coval::Source& source) {
-    using namespace coval;
+void run_stage(crux::Source& source) {
+    using namespace crux;
     source.validate();
-    if constexpr (COVAL_FUZZ_STAGE == 4) {
+    if constexpr (CRUX_FUZZ_STAGE == 4) {
         try {
-#ifdef COVAL_FUZZ_INJECT_E0902
+#ifdef CRUX_FUZZ_INJECT_E0902
             // Self-test build: proves a self-check failure fails the harness.
             source.fail("E0902", "injected formatter self-check failure", {0, 0});
 #else
@@ -61,16 +61,16 @@ void run_stage(coval::Source& source) {
         return;
     }
     auto tokens = lex(source);
-    if constexpr (COVAL_FUZZ_STAGE == 0) {
+    if constexpr (CRUX_FUZZ_STAGE == 0) {
         return;
     }
     auto module = parse(source, tokens);
-    if (COVAL_FUZZ_STAGE == 1 || !source.diagnostics.empty()) {
+    if (CRUX_FUZZ_STAGE == 1 || !source.diagnostics.empty()) {
         return;
     }
     auto program = load_program(source, std::move(module), empty_module_root());
     check(program, false);
-    if constexpr (COVAL_FUZZ_STAGE == 3) {
+    if constexpr (CRUX_FUZZ_STAGE == 3) {
         check_borrows(program);
     }
 }
@@ -83,13 +83,13 @@ namespace {
 } // namespace
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
-    coval::Source source{"fuzz.coval", std::string(reinterpret_cast<const char*>(data), size), {}};
+    crux::Source source{"fuzz.cx", std::string(reinterpret_cast<const char*>(data), size), {}};
     try {
         run_stage(source);
-    } catch (const coval::Stop&) {
+    } catch (const crux::Stop&) {
         // Diagnosed input: the expected outcome for most mutations.
         ++diagnosed_inputs;
-    } catch (const coval::FormatError&) {
+    } catch (const crux::FormatError&) {
         // Formatter refusal (syntax errors, unsupported layout) is a diagnosed outcome too.
         ++diagnosed_inputs;
     }
@@ -97,11 +97,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     return 0;
 }
 
-#ifndef COVAL_LIBFUZZER
+#ifndef CRUX_LIBFUZZER
 int main(int argc, char** argv) {
     size_t inputs = 0;
     auto replay = [&](const std::filesystem::path& path) {
-        auto text = coval::read_file(path);
+        auto text = crux::read_file(path);
         LLVMFuzzerTestOneInput(reinterpret_cast<const uint8_t*>(text.data()), text.size());
         ++inputs;
     };

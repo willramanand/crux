@@ -1,10 +1,10 @@
 #include "target.hpp"
 
-#include "coval.hpp"
+#include "crux.hpp"
 
 #include <array>
 
-namespace coval {
+namespace crux {
 namespace {
 constexpr std::array targets = {TargetDescription{"windows-x64", "windows", "x86_64", "msvc",
                                                   "msvc", "x86_64-pc-windows-msvc", 64},
@@ -160,4 +160,4 @@ void select_target(Source& source, Module& module, const TargetDescription& targ
     std::sort(inactive_spans.begin(), inactive_spans.end(),
               [](auto left, auto right) { return left.start < right.start; });
 }
-} // namespace coval
+} // namespace crux

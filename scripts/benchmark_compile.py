@@ -141,7 +141,7 @@ def program(shape, size_bytes, element="u64"):
 
 
 class Job:
-    """Windows job object: kills the whole tree (covalc + clang + lld) and tracks peak memory."""
+    """Windows job object: kills the whole tree (cruxc + clang + lld) and tracks peak memory."""
 
     class Basic(ctypes.Structure):
         _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
@@ -331,9 +331,9 @@ def main():
     cache = cache_values(compiler.parent)
     env = dict(os.environ)
     for variable in ("INCLUDE", "LIB"):
-        if cache.get("COVAL_HOST_" + variable):
-            env[variable] = cache["COVAL_HOST_" + variable]
-    clang = cache.get("COVAL_CLANG") or shutil.which("clang")
+        if cache.get("CRUX_HOST_" + variable):
+            env[variable] = cache["CRUX_HOST_" + variable]
+    clang = cache.get("CRUX_CLANG") or shutil.which("clang")
     memory_limit = args.memory_limit_mib * 1024 * 1024
     capabilities = subprocess.run([str(compiler), "capabilities", "--format", "json"], capture_output=True,
                                   text=True, env=env).stdout
@@ -368,7 +368,7 @@ def main():
                 text, expected, value_bytes = program(shape, kib * 1024, args.element)
                 folder = work / shape / f"{kib}k"
                 folder.mkdir(parents=True, exist_ok=True)
-                source = folder / "main.coval"
+                source = folder / "main.cx"
                 source.write_text(text, encoding="utf-8")
                 entry = {"shape": shape, "size_kib": kib, "value_bytes": value_bytes, "level": level,
                          "source_bytes": len(text.encode()), "expected_exit": expected, "samples": []}

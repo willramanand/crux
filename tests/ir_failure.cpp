@@ -1,5 +1,5 @@
 // Unit tests for the rejected-IR report (src/ir_failure.cpp): verdict, excerpt, bounded dump.
-#include "coval.hpp"
+#include "crux.hpp"
 
 #include <cstdio>
 #include <filesystem>
@@ -25,8 +25,8 @@ void write(const fs::path& path, const std::string& text) {
 }
 
 void verdict() {
-    using coval::llvm_rejected_ir;
-    using coval::ProcessOutput;
+    using crux::llvm_rejected_ir;
+    using crux::ProcessOutput;
     const std::string verifier =
         "error: invalid LLVM IR input: Instruction does not dominate all uses!\n";
     require(llvm_rejected_ir(ProcessOutput{1, "", verifier}), "verifier error is a rejection");
@@ -57,7 +57,7 @@ void verdict() {
 }
 
 void excerpt() {
-    using coval::ir_error_excerpt;
+    using crux::ir_error_excerpt;
     const std::string staged = "C:\\cache\\slot\\staging\\module.ll";
     auto text = ir_error_excerpt("note: first\n" + staged +
                                      ":3:1: error: expected top-level entity\nnext error: line\n",
@@ -82,8 +82,8 @@ void excerpt() {
 }
 
 void dump(const fs::path& root) {
-    using coval::failed_ir_path;
-    using coval::save_failed_ir;
+    using crux::failed_ir_path;
+    using crux::save_failed_ir;
     fs::remove_all(root);
     const auto slot = root / "slot", staging = slot / "staging";
     fs::create_directories(staging);
@@ -102,7 +102,7 @@ void dump(const fs::path& root) {
     const std::string big(100, 'x');
     write(staged, big);
     save_failed_ir(staged, target, 40);
-    require(read(target) == std::string(40, 'x') + "\n; coval: IR truncated at 40 of 100 bytes\n",
+    require(read(target) == std::string(40, 'x') + "\n; crux: IR truncated at 40 of 100 bytes\n",
             "large module truncated with a marker: " + read(target));
 
     // A later dump replaces the earlier one: one dump per slot.
@@ -118,15 +118,15 @@ void dump(const fs::path& root) {
 }
 
 void fault_kinds() {
-    using coval::IrFault;
-    require(coval::ir_fault(std::string("ir-text")) == IrFault::Text, "ir-text");
-    require(coval::ir_fault(std::string("ir-verify")) == IrFault::Verify, "ir-verify");
-    require(coval::ir_fault(std::string("ir-type")) == IrFault::Type, "ir-type");
-    require(coval::ir_fault(std::string("ir-width")) == IrFault::Width, "ir-width");
-    require(coval::ir_fault(std::nullopt) == IrFault::None, "unset");
-    require(coval::ir_fault(std::string("IR-TEXT")) == IrFault::None, "exact spelling only");
+    using crux::IrFault;
+    require(crux::ir_fault(std::string("ir-text")) == IrFault::Text, "ir-text");
+    require(crux::ir_fault(std::string("ir-verify")) == IrFault::Verify, "ir-verify");
+    require(crux::ir_fault(std::string("ir-type")) == IrFault::Type, "ir-type");
+    require(crux::ir_fault(std::string("ir-width")) == IrFault::Width, "ir-width");
+    require(crux::ir_fault(std::nullopt) == IrFault::None, "unset");
+    require(crux::ir_fault(std::string("IR-TEXT")) == IrFault::None, "exact spelling only");
     std::string ir = "; module\n";
-    coval::inject_ir_fault(ir, IrFault::None);
+    crux::inject_ir_fault(ir, IrFault::None);
     require(ir == "; module\n", "no fault, no change");
 }
 } // namespace
@@ -134,7 +134,7 @@ void fault_kinds() {
 int main(int argc, char** argv) {
     try {
         if (argc != 2) {
-            throw std::runtime_error("usage: coval-ir-failure-tests WORK");
+            throw std::runtime_error("usage: crux-ir-failure-tests WORK");
         }
         verdict();
         excerpt();

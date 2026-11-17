@@ -1,6 +1,6 @@
 // Platform file primitives: bounded reads and advisory cache locks. Kept in its own translation
 // unit so the platform headers (windows.h, fcntl.h) never leak into the rest of the compiler.
-#include "coval.hpp"
+#include "crux.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -21,7 +21,7 @@
 #include <unistd.h>
 #endif
 
-namespace coval {
+namespace crux {
 BoundedRead read_bounded(const std::filesystem::path& path, size_t limit) {
     BoundedRead result;
     // Stat first: refuse anything but a regular file before opening it (opening a FIFO or a
@@ -242,4 +242,4 @@ FileLock::~FileLock() {
     ::close(handle);
 #endif
 }
-} // namespace coval
+} // namespace crux

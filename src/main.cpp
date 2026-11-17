@@ -1,6 +1,6 @@
 #include "build_id.hpp"
 #include "config.hpp"
-#include "coval.hpp"
+#include "crux.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -13,14 +13,14 @@
 #endif
 
 namespace fs = std::filesystem;
-using namespace coval;
+using namespace crux;
 namespace {
 const char* const host = host_target().name;
 constexpr char runtime[] = R"C(#include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <stddef.h>
-_Noreturn void coval_panic(const char* category, const char* file, unsigned line, unsigned column) {
+_Noreturn void crux_panic(const char* category, const char* file, unsigned line, unsigned column) {
     fprintf(stderr, "%s:%u:%u: %s\n", file, line, column, category);
     fflush(stderr);
 #ifdef _WIN32
@@ -28,56 +28,56 @@ _Noreturn void coval_panic(const char* category, const char* file, unsigned line
 #endif
     abort();
 }
-#if COVAL_TRACE_RESOURCES
+#if CRUX_TRACE_RESOURCES
 typedef union {
     long double alignment;
     void* pointer_alignment;
     struct { uint64_t id; } info;
-} CovalHeader;
+} CruxHeader;
 static uint64_t next_resource;
 #endif
-void* coval_allocate(size_t bytes, const char* type, const char* file, unsigned line, unsigned column) {
+void* crux_allocate(size_t bytes, const char* type, const char* file, unsigned line, unsigned column) {
     if (!bytes) { bytes = 1; }
-#if COVAL_TRACE_RESOURCES
-    if (bytes > SIZE_MAX - sizeof(CovalHeader) || next_resource == UINT64_MAX) {
-        coval_panic("P0005: allocation failed", file, line, column);
+#if CRUX_TRACE_RESOURCES
+    if (bytes > SIZE_MAX - sizeof(CruxHeader) || next_resource == UINT64_MAX) {
+        crux_panic("P0005: allocation failed", file, line, column);
     }
-    CovalHeader* header = malloc(sizeof(CovalHeader) + bytes);
-    if (!header) { coval_panic("P0005: allocation failed", file, line, column); }
+    CruxHeader* header = malloc(sizeof(CruxHeader) + bytes);
+    if (!header) { crux_panic("P0005: allocation failed", file, line, column); }
     header->info.id = ++next_resource;
-    fprintf(stderr, "coval.alloc %llu %s\n", (unsigned long long)header->info.id, type);
+    fprintf(stderr, "crux.alloc %llu %s\n", (unsigned long long)header->info.id, type);
     return header + 1;
 #else
     (void)type;
     void* pointer = malloc(bytes);
-    if (!pointer) { coval_panic("P0005: allocation failed", file, line, column); }
+    if (!pointer) { crux_panic("P0005: allocation failed", file, line, column); }
     return pointer;
 #endif
 }
-void coval_deallocate(void* pointer, const char* type) {
-#if COVAL_TRACE_RESOURCES
-    CovalHeader* header = (CovalHeader*)pointer - 1;
-    fprintf(stderr, "coval.free %llu %s\n", (unsigned long long)header->info.id, type);
+void crux_deallocate(void* pointer, const char* type) {
+#if CRUX_TRACE_RESOURCES
+    CruxHeader* header = (CruxHeader*)pointer - 1;
+    fprintf(stderr, "crux.free %llu %s\n", (unsigned long long)header->info.id, type);
     free(header);
 #else
     (void)type;
     free(pointer);
 #endif
 }
-void coval_note_drop(const char* type) {
-#if COVAL_TRACE_RESOURCES
-    fprintf(stderr, "coval.drop %s\n", type);
+void crux_note_drop(const char* type) {
+#if CRUX_TRACE_RESOURCES
+    fprintf(stderr, "crux.drop %s\n", type);
 #else
     (void)type;
 #endif
 }
 )C";
 void help() {
-    std::cout << "Coval " COVAL_COMPILER_VERSION " (LLVM " COVAL_LLVM_VERSION ")\n"
-                 "  covalc check FILE.coval [--format json]\n"
-                 "  covalc build FILE.coval [-o PATH] [--release] [--format json]\n"
-                 "  covalc run FILE.coval [--release]\n"
-                 "  covalc capabilities [--format json]\n"
+    std::cout << "Crux " CRUX_COMPILER_VERSION " (LLVM " CRUX_LLVM_VERSION ")\n"
+                 "  cruxc check FILE.cx [--format json]\n"
+                 "  cruxc build FILE.cx [-o PATH] [--release] [--format json]\n"
+                 "  cruxc run FILE.cx [--release]\n"
+                 "  cruxc capabilities [--format json]\n"
                  "Options: --module-root DIRECTORY or --source-plan INPUTS.toml, --cache-root "
                  "DIRECTORY, --target "
               << host << ", --timings PATH.json, --trace-resources\n";
@@ -109,9 +109,9 @@ std::string target_capabilities() {
 }
 void capabilities(const TargetDescription& selected) {
     std::cout
-        << "{\"schema_version\":\"0.1\",\"compiler_version\":\"" COVAL_COMPILER_VERSION
-           "\",\"language_version\":\"" COVAL_LANGUAGE_VERSION "\","
-           "\"stage\":\"M0/M1/M2 partial\",\"llvm_version\":\"" COVAL_LLVM_VERSION "\",\"host\":"
+        << "{\"schema_version\":\"0.1\",\"compiler_version\":\"" CRUX_COMPILER_VERSION
+           "\",\"language_version\":\"" CRUX_LANGUAGE_VERSION "\","
+           "\"stage\":\"M0/M1/M2 partial\",\"llvm_version\":\"" CRUX_LLVM_VERSION "\",\"host\":"
         << json_string(host)
         << ","
            "\"commands\":[\"check\",\"build\",\"run\",\"capabilities\"],"
@@ -150,7 +150,7 @@ void capabilities(const TargetDescription& selected) {
            ","
            "\"supported_c_interop_seed_cases\":[],\"c_interop_checkpoints\":{\"M3a\":"
            "\"unsupported\",\"M3b\":\"unsupported\",\"M3c\":\"unsupported\"},"
-           "\"syntax_addendum_version\":\"" COVAL_SYNTAX_ADDENDUM_VERSION
+           "\"syntax_addendum_version\":\"" CRUX_SYNTAX_ADDENDUM_VERSION
            "\",\"supported_syntax_seed_cases\":[\"inline_hint_preserves_overflow_checks\","
            "\"ordinary_function_also_valid_without_inline\",\"inline_hint_preserves_results\","
            "\"named_assignment_requires_move\",\"named_argument_requires_move\","
@@ -173,7 +173,7 @@ void capabilities(const TargetDescription& selected) {
            "built-in target annotations are supported.\","
            "\"cross_compilation\":\"Cross-target checking is available; nonhost native builds "
            "remain unsupported.\"},"
-           "\"formatter\":{\"command\":\"coval "
+           "\"formatter\":{\"command\":\"crux "
            "fmt\",\"engine\":\"shared_frontend\",\"syntax\":\"implemented_parser_subset\"},"
            "\"target_model\":"
         << target_description_json(selected)
@@ -214,7 +214,7 @@ struct ScratchDirectory {
             (void)remove_tree_or_warn(path);
         } catch (...) {
             // Best-effort cleanup; the next lock holder empties the directory again.
-            std::fputs("covalc: warning: could not remove cache staging directory\n", stderr);
+            std::fputs("cruxc: warning: could not remove cache staging directory\n", stderr);
         }
     }
     ScratchDirectory(const ScratchDirectory&) = delete;
@@ -294,7 +294,7 @@ static int run_compiler(int argc, char** argv) {
     bool json = false, release = false, trace_resources = false;
     std::string command = argc > 1 ? argv[1] : "help", target = host;
     fs::path input, output, timings_path, module_root, source_plan_path;
-    fs::path cache_root = fs::path(".coval") / "compiler";
+    fs::path cache_root = fs::path(".crux") / "compiler";
     Source source{"<command>", "", {}};
     std::map<std::string, std::string> checks = {
         {"syntax", "not_run"}, {"types", "not_run"}, {"ownership", "not_run"}};
@@ -356,7 +356,7 @@ static int run_compiler(int argc, char** argv) {
             return 0;
         }
         if (command == "--version") {
-            std::cout << "covalc " COVAL_COMPILER_VERSION "\n";
+            std::cout << "cruxc " CRUX_COMPILER_VERSION "\n";
             return 0;
         }
         if (command == "capabilities") {
@@ -381,8 +381,7 @@ static int run_compiler(int argc, char** argv) {
                 {0, 0});
         }
         if (input.empty()) {
-            source.fail("E0005", "provide a .coval source file; use coval for manifest builds",
-                        {0, 0});
+            source.fail("E0005", "provide a .cx source file; use crux for manifest builds", {0, 0});
         }
         source.path = fs::absolute(input).lexically_normal().string();
         const auto* selected = find_target(target);
@@ -472,7 +471,7 @@ static int run_compiler(int argc, char** argv) {
         checks["code_generation"] = "not_run";
         checks["link"] = "not_run";
         if (output.empty()) {
-            output = fs::path(".coval") / "build" /
+            output = fs::path(".crux") / "build" /
                      (entry_module.name +
 #ifdef _WIN32
                       ".exe"
@@ -492,16 +491,16 @@ static int run_compiler(int argc, char** argv) {
             fs::create_directories(output.parent_path());
         }
         std::string option = release ? "-O2" : "-O0";
-        fs::path clang_path = COVAL_CLANG_PATH;
+        fs::path clang_path = CRUX_CLANG_PATH;
         if (!fs::exists(clang_path)) {
             source.fail("E9000",
-                        "pinned Clang is missing; reconfigure Coval with LLVM " COVAL_LLVM_VERSION,
+                        "pinned Clang is missing; reconfigure Crux with LLVM " CRUX_LLVM_VERSION,
                         {0, 0});
         }
         // Build-time hash of the compiler sources and build settings (see scripts/build_id.cmake).
-        const std::string compiler_identity = COVAL_BUILD_ID;
+        const std::string compiler_identity = CRUX_BUILD_ID;
         std::string toolchain =
-            std::string(COVAL_LLVM_VERSION) + "\n" + clang_path.string() + "\n" +
+            std::string(CRUX_LLVM_VERSION) + "\n" + clang_path.string() + "\n" +
             std::to_string(fs::last_write_time(clang_path).time_since_epoch().count()) + "\n" +
             compiler_identity;
         std::string environment;
@@ -519,7 +518,7 @@ static int run_compiler(int argc, char** argv) {
             }
         }
         toolchain += "\nenvironment=" + fingerprint(environment);
-        const fs::path linker_path = COVAL_LLD_PATH;
+        const fs::path linker_path = CRUX_LLD_PATH;
         if (!linker_path.empty()) {
             if (!fs::is_regular_file(linker_path)) {
                 source.fail("E9000", "configured LLD is missing; reconfigure the compiler", {0, 0});
@@ -528,7 +527,7 @@ static int run_compiler(int argc, char** argv) {
                 "\nlinker=" + linker_path.string() + '\n' +
                 std::to_string(fs::last_write_time(linker_path).time_since_epoch().count());
         }
-        std::string key = "coval-cache-3\n" + toolchain + "\n" + triple + "\n" + option + "\n" +
+        std::string key = "crux-cache-3\n" + toolchain + "\n" + triple + "\n" + option + "\n" +
                           fs::canonical(module_root).string() + "\n" + output.string() + "\n" +
                           program_inputs(program) + "\n" + runtime +
                           "\ntrace=" + (trace_resources ? "1" : "0");
@@ -541,7 +540,7 @@ static int run_compiler(int argc, char** argv) {
         const auto lock_directory = fs::absolute(cache_root / "locks");
         std::optional<FileLock> output_lock;
         output_lock.emplace(fs::absolute(output).parent_path() /
-                            ("." + output.filename().string() + ".coval-lock"));
+                            ("." + output.filename().string() + ".crux-lock"));
         auto cache = fs::absolute(cache_root / "cache" /
                                   fingerprint(source.path + '\n' + output.string() + '\n' + option +
                                               "\ntrace=" + (trace_resources ? "1" : "0")));
@@ -553,7 +552,7 @@ static int run_compiler(int argc, char** argv) {
         std::optional<ScratchDirectory> staging_scope;
         staging_scope.emplace(cache / "staging");
         const auto& staging = *staging_scope;
-        auto runtime_context = "coval-runtime-3\n" + toolchain + '\n' + triple + '\n' + option +
+        auto runtime_context = "crux-runtime-3\n" + toolchain + '\n' + triple + '\n' + option +
                                '\n' + runtime + "\ntrace=" + (trace_resources ? "1" : "0");
         const auto runtime_id = fingerprint(runtime_context);
         // The panic runtime depends only on its context, so builds share one slot per context
@@ -603,8 +602,8 @@ static int run_compiler(int argc, char** argv) {
                                                          staged_dependencies.string(),
                                                          "-o",
                                                          staged_object.string()};
-                host_paths(runtime_args, COVAL_HOST_INCLUDE, "-isystem");
-                runtime_args.push_back(std::string("-DCOVAL_TRACE_RESOURCES=") +
+                host_paths(runtime_args, CRUX_HOST_INCLUDE, "-isystem");
+                runtime_args.push_back(std::string("-DCRUX_TRACE_RESOURCES=") +
                                        (trace_resources ? "1" : "0"));
                 status =
                     timings.measure("runtime_compilation", [&] { return process(runtime_args); });
@@ -628,7 +627,7 @@ static int run_compiler(int argc, char** argv) {
                    file_fingerprint(runtime_copy) + file_fingerprint(ir);
         };
         // A fault-injected build always regenerates, so a cached success can never hide it.
-        const auto fault = ir_fault(environment_value("COVAL_INTERNAL_IR_FAULT"));
+        const auto fault = ir_fault(environment_value("CRUX_INTERNAL_IR_FAULT"));
         const bool hit = timings.measure("artifact_validation", [&] {
             if (fault != IrFault::None || !timings.runtime_hit || !fs::is_regular_file(key_file) ||
                 !fs::is_regular_file(artifact_file) || !fs::is_regular_file(output) ||
@@ -646,7 +645,7 @@ static int run_compiler(int argc, char** argv) {
             // Linked beside the output so the final rename stays on one volume. The name is
             // unique per process and build, so no other writer (or a leftover entry) can collide.
             const RemoveOnExit staged_output(output.parent_path() /
-                                             ("." + output.stem().string() + ".coval-staged-" +
+                                             ("." + output.stem().string() + ".crux-staged-" +
                                               unique_suffix() + output.extension().string()));
             timings.measure("llvm_ir", [&] {
                 auto ir_text = llvm_ir(
@@ -724,7 +723,7 @@ static int run_compiler(int argc, char** argv) {
             }
             link_args.push_back("-Wl,--gc-sections");
 #endif
-            host_paths(link_args, COVAL_HOST_LIB, "-L");
+            host_paths(link_args, CRUX_HOST_LIB, "-L");
             status = timings.measure("link", [&] { return process(link_args); });
             if (status) {
                 source.fail("E9002",
@@ -756,7 +755,7 @@ static int run_compiler(int argc, char** argv) {
                  << ",\"target\":" << json_string(triple)
                  << ",\"target_model\":" << target_description_json(*selected)
                  << ",\"optimization\":" << json_string(option)
-                 << ",\"llvm_version\":\"" COVAL_LLVM_VERSION "\",\"output\":"
+                 << ",\"llvm_version\":\"" CRUX_LLVM_VERSION "\",\"output\":"
                  << json_string(output.string()) << ",\"modules\":[";
         for (size_t i = 0; i < program.units.size(); ++i) {
             const auto& unit = *program.units[i];
@@ -813,9 +812,9 @@ int main(int argc, char** argv) {
     try {
         return run_compiler(argc, argv);
     } catch (const std::exception& error) {
-        std::fprintf(stderr, "covalc: fatal error: %s\n", error.what());
+        std::fprintf(stderr, "cruxc: fatal error: %s\n", error.what());
     } catch (...) {
-        std::fputs("covalc: unknown fatal error\n", stderr);
+        std::fputs("cruxc: unknown fatal error\n", stderr);
     }
     return 1;
 }

@@ -1,9 +1,9 @@
-#include "coval.hpp"
+#include "crux.hpp"
 
 #include <algorithm>
 #include <fstream>
 
-namespace coval {
+namespace crux {
 namespace {
 // Each line of `text`, without its line end.
 template <class F> void each_line(const std::string& text, F visit) {
@@ -50,10 +50,10 @@ IrFault ir_fault(const std::optional<std::string>& value) {
 }
 void inject_ir_fault(std::string& ir, IrFault fault) {
     if (fault == IrFault::Text) {
-        ir += "coval_internal_ir_fault ir-text\n";
+        ir += "crux_internal_ir_fault ir-text\n";
     } else if (fault == IrFault::Verify) {
         // Parses, but the verifier rejects it: %a uses %b before its definition.
-        ir += "define internal void @coval.fault() {\n"
+        ir += "define internal void @crux.fault() {\n"
               "entry:\n"
               "  %a = add i32 %b, 1\n"
               "  %b = add i32 0, 1\n"
@@ -124,7 +124,7 @@ void save_failed_ir(const std::filesystem::path& staged, const std::filesystem::
     std::string head(static_cast<size_t>(limit), '\0');
     in.read(head.data(), static_cast<std::streamsize>(limit));
     head.resize(static_cast<size_t>(in.gcount()));
-    replace_file(dump, head + "\n; coval: IR truncated at " + std::to_string(limit) + " of " +
+    replace_file(dump, head + "\n; crux: IR truncated at " + std::to_string(limit) + " of " +
                            std::to_string(size) + " bytes\n");
 }
-} // namespace coval
+} // namespace crux

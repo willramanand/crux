@@ -1,8 +1,8 @@
 #pragma once
 
-#include "coval.hpp"
+#include "crux.hpp"
 
-namespace coval {
+namespace crux {
 struct FormatOptions {
     size_t indent_width = 4;
     size_t line_width = 100;
@@ -25,4 +25,4 @@ FormatConfiguration format_configuration(const std::filesystem::path& logical_fi
 // Parses syntax only. On failure Source retains diagnostics and no edit is returned.
 std::string format_source(Source& source, const FormatOptions& options = {});
 int run_formatter(int argc, char** argv);
-} // namespace coval
+} // namespace crux

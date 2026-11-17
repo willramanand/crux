@@ -14,6 +14,10 @@ COMPILER=Path(sys.argv[2]).resolve()
 WORK=Path(sys.argv[3]).resolve()
 WORK.mkdir(parents=True,exist_ok=True)
 sys.argv[1:]=sys.argv[4:]
+# The interim name before Crux (docs/Crux_Rename_Update.md); spelled in pieces so the rename
+# script never rewrites it.
+INTERIM='co'+'val'
+INTERIM_EXT='.'+INTERIM
 
 class ProjectTests(unittest.TestCase):
     def setUp(self):
@@ -24,7 +28,7 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(run.returncode,expected,run.stdout+run.stderr)
         data=json.loads(run.stdout)
         self.assertEqual(data['schema_version'],'1.0')
-        self.assertEqual(data['component'],'coval')
+        self.assertEqual(data['component'],'crux')
         if expected==0 and data.get('compiler_report_json'):
             compiler=json.loads(data['compiler_report_json'])
             self.assertEqual(compiler['schema_version'],'1.0')
@@ -42,59 +46,59 @@ class ProjectTests(unittest.TestCase):
     def test_local_dependencies_offline_locked(self):
         app=self.new('vortex-packer')
         library=self.new('vortex-common',True)
-        self.invoke('add','vortex_common','--path',library,'--manifest-path',app/'coval.toml','--offline')
-        (app/'src/main.coval').write_text('module main; import vortex_common; fn main():i32{if(vortex_common::value()==42){return 0;}return 1;}')
-        locked=(app/'coval.lock').read_bytes()
+        self.invoke('add','vortex_common','--path',library,'--manifest-path',app/'crux.toml','--offline')
+        (app/'src/main.cx').write_text('module main; import vortex_common; fn main():i32{if(vortex_common::value()==42){return 0;}return 1;}')
+        locked=(app/'crux.lock').read_bytes()
         for mode in ([],['--release']):
-            built=self.invoke('run','--manifest-path',app/'coval.toml','--offline','--locked',*mode)
+            built=self.invoke('run','--manifest-path',app/'crux.toml','--offline','--locked',*mode)
             self.assertEqual(len(built['packages']),2)
             self.assertIn('execution',[phase['name'] for phase in built['phases']])
-        objects=lambda: {str(p):p.stat().st_mtime_ns for p in (app/'.coval/compiler/cache').glob('*/module.o')}
+        objects=lambda: {str(p):p.stat().st_mtime_ns for p in (app/'.crux/compiler/cache').glob('*/module.o')}
         initial_objects=objects()
         self.assertEqual(len(initial_objects),2)
-        noop=self.invoke('run','--manifest-path',app/'coval.toml','--offline','--locked')
+        noop=self.invoke('run','--manifest-path',app/'crux.toml','--offline','--locked')
         self.assertTrue(noop['phases'][0]['cache_hit'])
         self.assertEqual(objects(),initial_objects,'no-op must reuse compiler objects')
-        (library/'src/lib.coval').write_text('module lib; pub fn value():i32{return 6*7;}')
-        self.invoke('run','--manifest-path',app/'coval.toml','--offline','--locked')
+        (library/'src/lib.cx').write_text('module lib; pub fn value():i32{return 6*7;}')
+        self.invoke('run','--manifest-path',app/'crux.toml','--offline','--locked')
         self.assertNotEqual(objects(),initial_objects,'dependency body edit must invalidate its build')
-        self.assertEqual((app/'coval.lock').read_bytes(),locked)
-        self.assertTrue(list((app/'.coval/compiler/cache').glob('*/metadata.json')))
+        self.assertEqual((app/'crux.lock').read_bytes(),locked)
+        self.assertTrue(list((app/'.crux/compiler/cache').glob('*/metadata.json')))
         self.assertNotIn(str(self.root).replace('\\','/'),locked.decode())
 
     def test_symbol_imports_across_package_aliases(self):
         app=self.new('import-app')
         library=self.new('import-library',True)
-        self.invoke('add','first','--path',library,'--manifest-path',app/'coval.toml')
-        self.invoke('add','second','--path',library,'--manifest-path',app/'coval.toml')
-        (library/'src/lib.coval').write_text('module lib; pub struct Value{pub n:i32;} pub fn take(v:Value):i32{return v.n;} pub const count:i32=42;')
-        (library/'src/other.coval').write_text('module other; pub fn extra():i32{return 0;}')
-        (app/'src/main.coval').write_text('module main; import first::Value; import second::lib::take; import first::count as answer; import first::other::extra; fn main():i32{let v:Value={n:answer};if(take(v)==42){return extra();}return 1;}')
-        locked=(app/'coval.lock').read_bytes()
+        self.invoke('add','first','--path',library,'--manifest-path',app/'crux.toml')
+        self.invoke('add','second','--path',library,'--manifest-path',app/'crux.toml')
+        (library/'src/lib.cx').write_text('module lib; pub struct Value{pub n:i32;} pub fn take(v:Value):i32{return v.n;} pub const count:i32=42;')
+        (library/'src/other.cx').write_text('module other; pub fn extra():i32{return 0;}')
+        (app/'src/main.cx').write_text('module main; import first::Value; import second::lib::take; import first::count as answer; import first::other::extra; fn main():i32{let v:Value={n:answer};if(take(v)==42){return extra();}return 1;}')
+        locked=(app/'crux.lock').read_bytes()
         for mode in ([],['--release']):
-            self.invoke('run','--manifest-path',app/'coval.toml','--offline','--locked',*mode)
-        self.assertEqual((app/'coval.lock').read_bytes(),locked)
+            self.invoke('run','--manifest-path',app/'crux.toml','--offline','--locked',*mode)
+        self.assertEqual((app/'crux.lock').read_bytes(),locked)
         before=self.snapshot(app)
-        self.invoke('check','--manifest-path',app/'coval.toml','--offline','--locked')
+        self.invoke('check','--manifest-path',app/'crux.toml','--offline','--locked')
         self.assertEqual(self.snapshot(app),before)
 
     def test_missing_symbol_import_does_not_acquire_dependency(self):
         app=self.new('import-app')
-        (app/'src/main.coval').write_text('module main; import std::collection::Array; fn main(){}')
+        (app/'src/main.cx').write_text('module main; import std::collection::Array; fn main(){}')
         before=self.snapshot(app)
-        report=self.invoke('check','--manifest-path',app/'coval.toml','--offline','--locked',expected=1)
+        report=self.invoke('check','--manifest-path',app/'crux.toml','--offline','--locked',expected=1)
         compiler=json.loads(report['compiler_report_json'])
         self.assertEqual(compiler['diagnostics'][0]['code'],'E0110')
         self.assertEqual(self.snapshot(app),before)
 
     def test_target_cross_check_uses_configured_profile(self):
         app=self.new('target-check')
-        (app/'src/main.coval').write_text('''module main;
+        (app/'src/main.cx').write_text('''module main;
             @target::arch("x86_64") fn choose(value:i32){}
             @target::arch("aarch64") fn choose(value:bool){}
             fn check(){choose(true);}''')
         before=self.snapshot(app)
-        report=self.invoke('check','--manifest-path',app/'coval.toml','--offline','--locked','--target','macos-arm64')
+        report=self.invoke('check','--manifest-path',app/'crux.toml','--offline','--locked','--target','macos-arm64')
         self.assertEqual(report['target_model']['os'],'macos')
         self.assertEqual(report['target_model']['arch'],'aarch64')
         self.assertEqual(json.loads(report['compiler_report_json'])['target'],'macos-arm64')
@@ -104,21 +108,21 @@ class ProjectTests(unittest.TestCase):
 
     def test_target_dependency_filtering_precedes_import_resolution(self):
         app=self.new('target-app');library=self.new('target-library',True)
-        self.invoke('add','library','--path',library,'--manifest-path',app/'coval.toml')
-        (library/'src/lib.coval').write_text('''module lib;
+        self.invoke('add','library','--path',library,'--manifest-path',app/'crux.toml')
+        (library/'src/lib.cx').write_text('''module lib;
             @target::os("windows") import unavailable::windows_sdk;
             @target::family("posix") pub struct Value{pub n:bool;}
             @target::os("windows") pub struct Value{pub n:i32;}''')
-        (app/'src/main.coval').write_text('module main;import library::Value;fn check(){let value:Value={n:true};}')
+        (app/'src/main.cx').write_text('module main;import library::Value;fn check(){let value:Value={n:true};}')
         before=self.snapshot(app)
         for target in ('linux-x64','macos-arm64'):
-            self.invoke('check','--manifest-path',app/'coval.toml','--offline','--locked','--target',target)
+            self.invoke('check','--manifest-path',app/'crux.toml','--offline','--locked','--target',target)
         self.assertEqual(self.snapshot(app),before)
 
     def test_target_nonhost_build_does_not_execute_host_backend(self):
         app=self.new('target-app')
         before=self.snapshot(app)
-        failed=self.invoke('build','--manifest-path',app/'coval.toml','--target','macos-arm64',expected=1)
+        failed=self.invoke('build','--manifest-path',app/'crux.toml','--target','macos-arm64',expected=1)
         self.assertEqual(failed['diagnostics'][0]['code'],'PKG0901')
         self.assertNotIn('compiler_report_json',failed)
         self.assertEqual(self.snapshot(app),before)
@@ -126,55 +130,55 @@ class ProjectTests(unittest.TestCase):
     def test_check_and_fetch_do_not_execute_or_mutate_sources(self):
         app=self.new('app')
         before=self.snapshot(app)
-        self.invoke('check','--manifest-path',app/'coval.toml','--offline','--locked')
+        self.invoke('check','--manifest-path',app/'crux.toml','--offline','--locked')
         self.assertEqual(self.snapshot(app),before)
         tools=self.root/'without compiler'
         tools.mkdir()
         copied=tools/TOOL.name
         shutil.copyfile(TOOL,copied)
         copied.chmod(copied.stat().st_mode|0o111)
-        (app/'src/main.coval').write_text('this is deliberately invalid language source')
-        self.invoke('fetch','--manifest-path',app/'coval.toml','--offline',tool=copied)
-        missing=self.invoke('build','--manifest-path',app/'coval.toml','--offline',tool=copied,expected=1)
-        self.assertIn('covalc is missing',missing['diagnostics'][0]['message'])
+        (app/'src/main.cx').write_text('this is deliberately invalid language source')
+        self.invoke('fetch','--manifest-path',app/'crux.toml','--offline',tool=copied)
+        missing=self.invoke('build','--manifest-path',app/'crux.toml','--offline',tool=copied,expected=1)
+        self.assertIn('cruxc is missing',missing['diagnostics'][0]['message'])
 
     def test_locked_failures_and_alias_validation(self):
         app=self.new('app')
         library=self.new('common',True)
         before=self.snapshot(app)
-        self.invoke('add','bad-alias','--path',library,'--manifest-path',app/'coval.toml',expected=1)
+        self.invoke('add','bad-alias','--path',library,'--manifest-path',app/'crux.toml',expected=1)
         self.assertEqual(self.snapshot(app),before)
-        self.invoke('add','common','--path',library,'--manifest-path',app/'coval.toml','--locked',expected=1)
+        self.invoke('add','common','--path',library,'--manifest-path',app/'crux.toml','--locked',expected=1)
         self.assertEqual(self.snapshot(app),before)
-        (app/'coval.lock').unlink()
+        (app/'crux.lock').unlink()
         before=self.snapshot(app)
-        self.invoke('build','--manifest-path',app/'coval.toml','--locked','--offline',expected=1)
+        self.invoke('build','--manifest-path',app/'crux.toml','--locked','--offline',expected=1)
         self.assertEqual(self.snapshot(app),before)
 
     def test_dependency_cycles_do_not_change_declarations(self):
         app=self.new('app')
         library=self.new('library',True)
-        self.invoke('add','app','--path',app,'--manifest-path',library/'coval.toml')
+        self.invoke('add','app','--path',app,'--manifest-path',library/'crux.toml')
         before=self.snapshot(app)
-        failed=self.invoke('add','library','--path',library,'--manifest-path',app/'coval.toml',expected=1)
+        failed=self.invoke('add','library','--path',library,'--manifest-path',app/'crux.toml',expected=1)
         self.assertEqual(failed['diagnostics'][0]['code'],'PKG0005')
         self.assertEqual(self.snapshot(app),before)
 
     def test_v16_root_alias_and_entry_submodule_share_identity(self):
         app=self.new('app')
         library=self.new('common',True)
-        self.invoke('add','first','--path',library,'--manifest-path',app/'coval.toml')
-        self.invoke('add','second','--path',library,'--manifest-path',app/'coval.toml')
-        (library/'src/lib.coval').write_text('module lib; pub struct Value{pub n:i32;} pub fn make():Value{return {n:42};} pub fn take(v:Value):i32{return v.n;}')
-        (app/'src/main.coval').write_text('module main; import first::lib as a; import second as b; fn main():i32{if(b::take(a::make())==42){return 0;}return 1;}')
-        self.invoke('run','--manifest-path',app/'coval.toml','--offline','--locked')
+        self.invoke('add','first','--path',library,'--manifest-path',app/'crux.toml')
+        self.invoke('add','second','--path',library,'--manifest-path',app/'crux.toml')
+        (library/'src/lib.cx').write_text('module lib; pub struct Value{pub n:i32;} pub fn make():Value{return {n:42};} pub fn take(v:Value):i32{return v.n;}')
+        (app/'src/main.cx').write_text('module main; import first::lib as a; import second as b; fn main():i32{if(b::take(a::make())==42){return 0;}return 1;}')
+        self.invoke('run','--manifest-path',app/'crux.toml','--offline','--locked')
 
     def test_v15_project_output_cannot_overwrite_metadata(self):
         app=self.new('app')
         before=self.snapshot(app)
-        failed=self.invoke('build','--manifest-path',app/'coval.toml','-o',app/'coval.toml',expected=1)
+        failed=self.invoke('build','--manifest-path',app/'crux.toml','-o',app/'crux.toml',expected=1)
         self.assertEqual(failed['diagnostics'][0]['code'],'PKG0003')
-        self.assertEqual((app/'coval.toml').read_bytes(),before['coval.toml'][0])
+        self.assertEqual((app/'crux.toml').read_bytes(),before['crux.toml'][0])
 
     def test_manifest_and_source_migration(self):
         app=self.root/'legacy'
@@ -184,33 +188,33 @@ class ProjectTests(unittest.TestCase):
         (app/'src/main.crn').write_text(body)
         self.invoke('migrate',app,'--offline')
         self.assertFalse((app/'cairn.toml').exists())
-        self.assertEqual((app/'src/main.coval').read_text(),body)
-        manifest=tomllib.loads((app/'coval.toml').read_text())
+        self.assertEqual((app/'src/main.cx').read_text(),body)
+        manifest=tomllib.loads((app/'crux.toml').read_text())
         self.assertEqual(manifest['tool']['settings']['keep'],'unchanged')
-        self.assertEqual(manifest['package']['entry'],'src/main.coval')
-        self.invoke('run','--manifest-path',app/'coval.toml','--offline')
+        self.assertEqual(manifest['package']['entry'],'src/main.cx')
+        self.invoke('run','--manifest-path',app/'crux.toml','--offline')
 
     def test_project_tests_execute_separate_programs(self):
         app=self.new('app')
         library=self.new('common',True)
-        self.invoke('add','common','--path',library,'--manifest-path',app/'coval.toml')
+        self.invoke('add','common','--path',library,'--manifest-path',app/'crux.toml')
         (app/'tests').mkdir()
-        (app/'tests/answer.coval').write_text('module answer; import common; fn main():i32{if(common::value()==42){return 0;}return 1;}')
-        (app/'tests/empty.coval').write_text('module empty; fn main(){}')
-        locked=(app/'coval.lock').read_bytes()
+        (app/'tests/answer.cx').write_text('module answer; import common; fn main():i32{if(common::value()==42){return 0;}return 1;}')
+        (app/'tests/empty.cx').write_text('module empty; fn main(){}')
+        locked=(app/'crux.lock').read_bytes()
         for mode in ([],['--release']):
-            report=self.invoke('test','--manifest-path',app/'coval.toml','--offline','--locked',*mode)
+            report=self.invoke('test','--manifest-path',app/'crux.toml','--offline','--locked',*mode)
             self.assertEqual(len(report['tests']),2)
-        (app/'tests/answer.coval').write_text('module answer; fn main():i32{return 7;}')
-        report=self.invoke('test','--manifest-path',app/'coval.toml','--offline','--locked',expected=7)
+        (app/'tests/answer.cx').write_text('module answer; fn main():i32{return 7;}')
+        report=self.invoke('test','--manifest-path',app/'crux.toml','--offline','--locked',expected=7)
         self.assertEqual(report['tests'][0]['exit_code'],7)
         self.assertEqual(report['diagnostics'][0]['code'],'PKG0010')
-        self.assertEqual((app/'coval.lock').read_bytes(),locked)
+        self.assertEqual((app/'crux.lock').read_bytes(),locked)
 
     def test_explicit_paths_and_inapplicable_options_do_not_mutate(self):
         app=self.new('app')
         before=self.snapshot(app)
-        for args in (['--manifest-path',app/'missing.toml'],['--manifest-path',app/'coval.toml','--path','ignored']):
+        for args in (['--manifest-path',app/'missing.toml'],['--manifest-path',app/'crux.toml','--path','ignored']):
             self.invoke('build',*args,expected=1)
             self.assertEqual(self.snapshot(app),before)
         self.invoke('new',self.root/'bad name',expected=1)
@@ -218,10 +222,10 @@ class ProjectTests(unittest.TestCase):
 
     def test_malformed_known_lock_migration_is_nonmutating(self):
         app=self.new('legacy')
-        original=(app/'coval.lock').read_text()
-        (app/'coval.toml').rename(app/'cairn.toml')
-        (app/'coval.lock').rename(app/'cairn.lock')
-        (app/'src/main.coval').rename(app/'src/main.crn')
+        original=(app/'crux.lock').read_text()
+        (app/'crux.toml').rename(app/'cairn.toml')
+        (app/'crux.lock').rename(app/'cairn.lock')
+        (app/'src/main.cx').rename(app/'src/main.crn')
         for corrupt in (original.replace('root = ', 'wrong_root = '),
                         original.replace('[packages.dependencies]','[packages.dependencies]\nmissing = "unknown"'),
                         original + '\n[[packages]]\nid="duplicate"\nsource="path"\npath="."\n'):
@@ -232,14 +236,14 @@ class ProjectTests(unittest.TestCase):
 
     def test_known_lock_migration_preserves_selections(self):
         app=self.new('legacy')
-        before=tomllib.loads((app/'coval.lock').read_text())
-        (app/'coval.toml').rename(app/'cairn.toml')
-        (app/'coval.lock').rename(app/'cairn.lock')
-        (app/'src/main.coval').rename(app/'src/main.crn')
+        before=tomllib.loads((app/'crux.lock').read_text())
+        (app/'crux.toml').rename(app/'cairn.toml')
+        (app/'crux.lock').rename(app/'cairn.lock')
+        (app/'src/main.cx').rename(app/'src/main.crn')
         self.invoke('migrate',app)
-        after=tomllib.loads((app/'coval.lock').read_text())
+        after=tomllib.loads((app/'crux.lock').read_text())
         self.assertEqual(before,after)
-        self.invoke('run','--manifest-path',app/'coval.toml','--locked','--offline')
+        self.invoke('run','--manifest-path',app/'crux.toml','--locked','--offline')
 
     def test_unknown_lock_and_duplicate_migration_are_nonmutating(self):
         app=self.root/'legacy'
@@ -251,15 +255,355 @@ class ProjectTests(unittest.TestCase):
         self.invoke('migrate',app,expected=1)
         self.assertEqual(self.snapshot(app),before)
         (app/'cairn.lock').unlink()
-        (app/'src/main.coval').write_text('module main; fn main(){}')
+        (app/'src/main.cx').write_text('module main; fn main(){}')
         before=self.snapshot(app)
         self.invoke('migrate',app,expected=1)
+        self.assertEqual(self.snapshot(app),before)
+
+    def interim_project(self, name, lock=True):
+        """A project in the interim pre-Crux format. With a lock, the manifest keeps the entry the
+        lock was resolved against (as the Cairn-era lock test does); without one, the manifest
+        names the interim-extension entry."""
+        app=self.new(name)
+        selections=tomllib.loads((app/'crux.lock').read_text())
+        manifest=(app/'crux.toml').read_text()
+        if lock:
+            (app/'crux.lock').rename(app/('%s.lock'%INTERIM))
+        else:
+            (app/'crux.lock').unlink()
+            manifest=manifest.replace('src/main.cx','src/main'+INTERIM_EXT)+'[tool.settings]\nkeep="unchanged"\n'
+        (app/('%s.toml'%INTERIM)).write_text(manifest)
+        (app/'crux.toml').unlink()
+        (app/'src/main.cx').rename(app/('src/main'+INTERIM_EXT))
+        return app,selections
+
+    def test_interim_name_lock_migration_preserves_selections(self):
+        app,selections=self.interim_project('interim')
+        self.invoke('migrate',app)
+        self.assertFalse((app/('%s.lock'%INTERIM)).exists())
+        self.assertEqual(tomllib.loads((app/'crux.lock').read_text()),selections)
+        self.invoke('run','--manifest-path',app/'crux.toml','--locked','--offline')
+
+    def test_interim_name_migration_renames_sources_and_settings(self):
+        app,_=self.interim_project('interim',lock=False)
+        (app/'tests').mkdir()
+        (app/('tests/answer'+INTERIM_EXT)).write_text('module answer; fn main():i32{return 0;}')
+        cache=app/('.'+INTERIM)/'compiler'
+        cache.mkdir(parents=True)
+        (cache/('stale'+INTERIM_EXT)).write_text('not a source')
+        before=self.snapshot(app)
+        for command in ('build','check','fetch'):
+            failed=self.invoke(command,'--manifest-path',app,'--offline',expected=1)
+            self.assertEqual(failed['diagnostics'][0]['code'],'PKG0003')
+            self.assertEqual(self.snapshot(app),before)
+        self.invoke('migrate',app)
+        self.assertFalse((app/('%s.toml'%INTERIM)).exists())
+        self.assertFalse((app/('src/main'+INTERIM_EXT)).exists())
+        self.assertTrue((app/'src/main.cx').is_file())
+        self.assertTrue((app/'tests/answer.cx').is_file())
+        self.assertTrue((cache/('stale'+INTERIM_EXT)).is_file())
+        manifest=tomllib.loads((app/'crux.toml').read_text())
+        self.assertEqual(manifest['package']['entry'],'src/main.cx')
+        self.assertEqual(manifest['tool']['settings']['keep'],'unchanged')
+        self.invoke('run','--manifest-path',app/'crux.toml','--offline')
+        self.assertEqual(len(self.invoke('test','--manifest-path',app/'crux.toml','--offline')['tests']),1)
+
+    def interim_workspace(self, name):
+        """The examples/packages pair exactly as committed before the Crux rename, including the
+        lock fingerprints its manifests (interim-extension entries) produced."""
+        root=self.root/name
+        files={
+            'vortex-common/%s.toml'%INTERIM:'[package]\nname = "vortex-common"\nversion = "0.1.0"\nentry = "src/lib%s"\n'%INTERIM_EXT,
+            'vortex-common/src/lib'+INTERIM_EXT:'module lib;\n\npub fn value(): i32 {\n    return 42;\n}\n',
+            'vortex-packer/%s.toml'%INTERIM:'[package]\nname = "vortex-packer"\nversion = "0.1.0"\nentry = "src/main%s"\n\n[dependencies]\nvortex_common = { path = "../vortex-common", version = "0.1.0" }\n'%INTERIM_EXT,
+            'vortex-packer/src/main'+INTERIM_EXT:'module main;\nimport vortex_common;\n\nfn main(): i32 {\n    if (vortex_common::value() == 42) {\n        return 0;\n    }\n    return 1;\n}\n',
+            'vortex-packer/tests/answer'+INTERIM_EXT:'module answer;\nimport vortex_common;\n\nfn main(): i32 {\n    if (vortex_common::value() == 6 * 7) {\n        return 0;\n    }\n    return 1;\n}\n',
+            'vortex-packer/%s.lock'%INTERIM:"format_version = 1\nroot = 'p_c0c8753635583b97370fab09714e6cf2'\n\n"
+                "[[packages]]\ndeclaration = 'fe5b111a62424a3b1f855d0d2b4927ea'\nid = 'p_189bfe3823db96af59b84e08e12f2500'\nname = 'vortex-common'\npath = '../vortex-common'\nsource = 'path'\nversion = '0.1.0'\n\n    [packages.dependencies]\n\n"
+                "[[packages]]\ndeclaration = '1f801ce36e4cb4b197a60731faf7146a'\nid = 'p_c0c8753635583b97370fab09714e6cf2'\nname = 'vortex-packer'\npath = '.'\nsource = 'path'\nversion = '0.1.0'\n\n    [packages.dependencies]\n    vortex_common = 'p_189bfe3823db96af59b84e08e12f2500'\n",
+        }
+        for path,content in files.items():
+            (root/path).parent.mkdir(parents=True,exist_ok=True)
+            (root/path).write_text(content)
+        return root/'vortex-common',root/'vortex-packer'
+
+    def test_interim_workspace_lock_migrates_in_either_order(self):
+        locks=[]
+        for dependency_first in (True,False):
+            with self.subTest(dependency_first=dependency_first):
+                common,packer=self.interim_workspace('first' if dependency_first else 'second')
+                ids={node['name']:node['id'] for node in tomllib.loads((packer/('%s.lock'%INTERIM)).read_text())['packages']}
+                order=(common,packer) if dependency_first else (packer,common)
+                untouched=self.snapshot(order[1])
+                self.invoke('migrate',order[0])
+                self.assertEqual(self.snapshot(order[1]),untouched,'migration stays inside its package')
+                if not dependency_first:
+                    failed=self.invoke('check','--manifest-path',packer/'crux.toml','--offline','--locked',expected=1)
+                    self.assertEqual(failed['diagnostics'][0]['code'],'PKG0003')
+                self.invoke('migrate',order[1])
+                lock=(packer/'crux.lock').read_text()
+                self.assertEqual({node['name']:node['id'] for node in tomllib.loads(lock)['packages']},ids)
+                self.invoke('check','--manifest-path',packer/'crux.toml','--offline','--locked')
+                self.assertEqual(len(self.invoke('test','--manifest-path',packer/'crux.toml','--offline','--locked')['tests']),1)
+                locks.append(lock)
+        self.assertEqual(locks[0],locks[1])
+
+    def test_interim_migration_bounds_untrusted_inputs(self):
+        """Legacy manifests and locks are untrusted: sizes, counts, links and paths are bounded
+        before migration mutates anything, and nothing outside the package is touched."""
+        decoy=self.new('decoy',True)
+        decoy_before=self.snapshot(decoy)
+        def refused(app,code,message=None):
+            before=self.snapshot(app)
+            failed=self.invoke('migrate',app,expected=1)
+            self.assertEqual(failed['diagnostics'][0]['code'],code,failed)
+            if message:
+                self.assertIn(message,failed['diagnostics'][0]['message'])
+            self.assertEqual(self.snapshot(app),before)
+            self.assertEqual(self.snapshot(decoy),decoy_before)
+        app,_=self.interim_project('large-manifest')
+        manifest=app/('%s.toml'%INTERIM)
+        manifest.write_bytes(manifest.read_bytes()+b'#'*(1024*1024))
+        refused(app,'PKG0001','1 MiB')
+        app,_=self.interim_project('large-lock')
+        lock=app/('%s.lock'%INTERIM)
+        lock.write_bytes(lock.read_bytes()+b'#'*(1024*1024))
+        refused(app,'PKG0001','1 MiB')
+        app,_=self.interim_project('many-selections')
+        lock=app/('%s.lock'%INTERIM)
+        lock.write_text(lock.read_text()+''.join(
+            "\n[[packages]]\ndeclaration='d'\nid='p_%d'\nname='n%d'\npath='x%d'\nsource='path'\nversion='0.1.0'\n"%(i,i,i)
+            for i in range(128)))
+        refused(app,'PKG0007','1..128')
+        app,_=self.interim_project('escaping-entry',lock=False)
+        manifest=app/('%s.toml'%INTERIM)
+        manifest.write_text(manifest.read_text().replace('src/main'+INTERIM_EXT,'../decoy/src/lib'+INTERIM_EXT))
+        refused(app,'PKG0001','escapes')
+        _,packer=self.interim_workspace('escaping-lock')
+        lock=packer/('%s.lock'%INTERIM)
+        original=lock.read_text()
+        for target in ('../../decoy',decoy.as_posix()):
+            lock.write_text(original.replace("path = '../vortex-common'","path = '%s'"%target))
+            refused(packer,'PKG0007')
+        lock.write_text(original)
+        os.link(lock,self.root/'linked.lock')
+        refused(packer,'PKG0003','linked')
+
+    def test_migrate_caps_collected_sources(self):
+        app,_=self.interim_project('many-sources',lock=False)
+        (app/'tests').mkdir()
+        for index in range(10000):
+            (app/('tests/t%d%s'%(index,INTERIM_EXT))).write_bytes(b'module t; fn main(){}\n')
+        before=self.snapshot(app)
+        failed=self.invoke('migrate',app,expected=1)
+        self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
+        self.assertIn('10000 source files',failed['diagnostics'][0]['message'])
+        self.assertEqual(self.snapshot(app),before)
+
+    def test_migrate_caps_total_source_bytes(self):
+        app=self.new('large-sources')
+        (app/'tests').mkdir()
+        # 65 sources just under the 4 MiB per-file limit exceed the 256 MiB total.
+        chunk=b'module t; fn main(){}\n//'+b'x'*(4*1024*1024-64)+b'\n'
+        for index in range(65):
+            (app/('tests/t%d.cx'%index)).write_bytes(chunk)
+        stamps=lambda: {str(p):(p.stat().st_size,p.stat().st_mtime_ns) for p in app.rglob('*') if p.is_file()}
+        before=stamps()
+        try:
+            failed=self.invoke('migrate',app,expected=1)
+            self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
+            self.assertIn('256 MiB',failed['diagnostics'][0]['message'])
+            self.assertEqual(stamps(),before)
+        finally:
+            shutil.rmtree(app/'tests')
+
+    def case_project(self,name):
+        app,_=self.interim_project(name,lock=False)
+        (app/'tests').mkdir()
+        return app
+
+    def test_migrate_refuses_case_colliding_destinations(self):
+        # Two sources whose migrated names differ only in case are one file on a case-insensitive
+        # filesystem; migrating them used to overwrite one with the other there.
+        app=self.case_project('case-collision')
+        (app/('tests/A'+INTERIM_EXT)).write_text('module a; public fn f(){}\n')
+        (app/'tests/a.crn').write_text('module b; public fn g(){}\n')
+        before=self.snapshot(app)
+        failed=self.invoke('migrate',app,expected=1)
+        self.assertEqual(failed['diagnostics'][0]['code'],'PKG0003',failed)
+        self.assertIn('duplicate migrated source',failed['diagnostics'][0]['message'])
+        self.assertEqual(self.snapshot(app),before)
+
+    def test_failed_migration_restores_only_what_it_changed(self):
+        # Non-ASCII case folding is left to the filesystem: on a case-insensitive one the second
+        # rename fails mid-run, and rollback must not write one source's text over the other.
+        probe=self.root/'Ä-probe'
+        probe.touch()
+        if not (self.root/'ä-probe').exists():
+            self.skipTest('filesystem distinguishes case; nothing collides')
+        app=self.case_project('unicode-collision')
+        (app/('tests/Ä'+INTERIM_EXT)).write_text('module a; public fn f(){}\n')
+        (app/'tests/ä.crn').write_text('module b; public fn g(){}\n')
+        before=self.snapshot(app)
+        failed=self.invoke('migrate',app,expected=1)
+        self.assertEqual(failed['diagnostics'][0]['code'],'PKG0003',failed)
+        self.assertEqual(self.snapshot(app),before)
+
+    @unittest.skipIf(hasattr(os,'geteuid') and os.geteuid()==0,'root writes read-only files')
+    def test_failed_rewrite_still_reverses_renames(self):
+        # A rewrite that fails after the renames (here a read-only source) must leave the project
+        # as it was; a failing restore used to skip reversing the renames.
+        app=self.case_project('readonly-source')
+        locked=app/'tests/locked.cx'
+        locked.write_text('module locked; public fn f(){}\n')
+        os.chmod(locked,0o444)
+        try:
+            before={path:content for path,(content,_) in self.snapshot(app).items()}
+            self.invoke('migrate',app,expected=1)
+            self.assertEqual({path:content for path,(content,_) in self.snapshot(app).items()},before)
+        finally:
+            os.chmod(locked,0o644)
+
+    def test_legacy_lock_beside_crux_manifest_is_refused(self):
+        app=self.new('app')
+        library=self.new('common',True)
+        (app/('%s.lock'%INTERIM)).write_bytes((app/'crux.lock').read_bytes())
+        before=self.snapshot(app)
+        for command in ('build','check','fetch'):
+            failed=self.invoke(command,'--manifest-path',app,'--offline',expected=1)
+            self.assertEqual(failed['diagnostics'][0]['code'],'PKG0003',failed)
+            self.assertIn('legacy/conflicting lockfile',failed['diagnostics'][0]['message'])
+            self.assertEqual(self.snapshot(app),before)
+        failed=self.invoke('add','common','--path',library,'--manifest-path',app/'crux.toml',expected=1)
+        self.assertEqual(failed['diagnostics'][0]['code'],'PKG0003',failed)
+        self.assertIn('before adding dependencies',failed['diagnostics'][0]['message'])
+        self.assertEqual(self.snapshot(app),before)
+
+    def test_multiple_legacy_lockfiles_conflict(self):
+        app,_=self.interim_project('two-locks')
+        (app/'cairn.lock').write_bytes((app/('%s.lock'%INTERIM)).read_bytes())
+        before=self.snapshot(app)
+        failed=self.invoke('migrate',app,expected=1)
+        self.assertEqual(failed['diagnostics'][0]['code'],'PKG0003',failed)
+        self.assertIn('multiple legacy lockfiles',failed['diagnostics'][0]['message'])
+        self.assertEqual(self.snapshot(app),before)
+
+    def test_project_tests_refuse_legacy_sources(self):
+        app=self.new('app')
+        (app/'tests').mkdir()
+        for extension in ('.crn',INTERIM_EXT):
+            legacy=app/('tests/old'+extension)
+            legacy.write_text('module old; fn main():i32{return 0;}')
+            failed=self.invoke('test','--manifest-path',app/'crux.toml','--offline',expected=1)
+            self.assertEqual(failed['diagnostics'][0]['code'],'PKG0003',failed)
+            self.assertIn('legacy test sources',failed['diagnostics'][0]['message'])
+            legacy.unlink()
+
+    def directory_links(self):
+        """Ways to link a directory here: a symlink where permitted, and on Windows a junction
+        (which needs no privilege)."""
+        kinds=[]
+        probe=self.root/'link-probe'
+        try:
+            os.symlink(self.root,probe,target_is_directory=True)
+            probe.unlink()
+            kinds.append('symlink')
+        except OSError:
+            pass
+        if sys.platform=='win32':
+            kinds.append('junction')
+        if not kinds:
+            self.skipTest('no directory links available without privilege')
+        return kinds
+
+    def link_directory(self,kind,target,link):
+        if kind=='symlink':
+            os.symlink(target,link,target_is_directory=True)
+        else:
+            import _winapi
+            _winapi.CreateJunction(str(target),str(link))
+
+    def outside_sources(self,name):
+        outside=self.root/name
+        outside.mkdir()
+        (outside/('x'+INTERIM_EXT)).write_text('module x; public fn f(){}\n')
+        return outside
+
+    def test_migrate_skips_linked_directories(self):
+        outside=self.outside_sources('outside')
+        untouched=self.snapshot(outside)
+        for kind in self.directory_links():
+            with self.subTest(kind=kind):
+                app=self.case_project('linked-directory-'+kind)
+                self.link_directory(kind,outside,app/'src/linked')
+                self.invoke('migrate',app)
+                self.assertTrue((app/'src/main.cx').is_file())
+                self.assertFalse((app/('src/main'+INTERIM_EXT)).exists())
+                self.assertEqual(self.snapshot(outside),untouched)
+
+    def test_migrate_refuses_linked_sources(self):
+        outside=self.outside_sources('outside')
+        untouched=self.snapshot(outside)
+        links=[('hard link','linked',os.link)]
+        try:
+            os.symlink(outside/('x'+INTERIM_EXT),self.root/'file-probe')
+            links.append(('symlink','symlinked legacy source',os.symlink))
+        except OSError:
+            pass
+        for kind,message,make in links:
+            with self.subTest(kind=kind):
+                app=self.case_project('linked-source-'+kind.replace(' ','-'))
+                make(outside/('x'+INTERIM_EXT),app/('tests/x'+INTERIM_EXT))
+                before=self.snapshot(app)
+                failed=self.invoke('migrate',app,expected=1)
+                self.assertEqual(failed['diagnostics'][0]['code'],'PKG0003',failed)
+                self.assertIn(message,failed['diagnostics'][0]['message'])
+                self.assertEqual(self.snapshot(app),before)
+                self.assertEqual(self.snapshot(outside),untouched)
+
+    def test_migrate_refuses_tests_directory_linked_outside(self):
+        outside=self.outside_sources('outside-tests')
+        untouched=self.snapshot(outside)
+        for kind in self.directory_links():
+            with self.subTest(kind=kind):
+                app,_=self.interim_project('linked-tests-'+kind,lock=False)
+                self.link_directory(kind,outside,app/'tests')
+                before=self.snapshot(app)
+                failed=self.invoke('migrate',app,expected=1)
+                self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
+                self.assertIn('escapes',failed['diagnostics'][0]['message'])
+                self.assertEqual(self.snapshot(app),before)
+                self.assertEqual(self.snapshot(outside),untouched)
+
+    def test_committed_example_lock_checks_offline(self):
+        examples=Path(__file__).resolve().parents[1]/'examples/packages'
+        copy=self.root/'packages'
+        shutil.copytree(examples,copy,ignore=shutil.ignore_patterns('.crux'))
+        self.invoke('check','--manifest-path',copy/'vortex-packer/crux.toml','--locked','--offline')
+
+    def test_mixed_legacy_generations_are_nonmutating_conflicts(self):
+        app,_=self.interim_project('mixed')
+        (app/'cairn.toml').write_text((app/('%s.toml'%INTERIM)).read_text())
+        before=self.snapshot(app)
+        for command in (('migrate',app),('build','--manifest-path',app,'--offline')):
+            failed=self.invoke(*command,expected=1)
+            self.assertEqual(failed['diagnostics'][0]['code'],'PKG0003')
+            self.assertEqual(self.snapshot(app),before)
+        (app/'cairn.toml').unlink()
+        (app/'tests').mkdir()
+        (app/'tests/x.crn').write_text('module x; fn main(){}')
+        (app/('tests/x'+INTERIM_EXT)).write_text('module x; fn main(){}')
+        before=self.snapshot(app)
+        failed=self.invoke('migrate',app,expected=1)
+        self.assertEqual(failed['diagnostics'][0]['code'],'PKG0003')
+        self.assertIn('duplicate migrated source',failed['diagnostics'][0]['message'])
+        self.assertIn('x.cx',failed['diagnostics'][0]['message'])
         self.assertEqual(self.snapshot(app),before)
 
     def test_c_abi_integration_is_unavailable(self):
         caps=self.invoke('capabilities')
         self.assertIn('C_ABI_execution',caps['unsupported'])
-        self.skipTest('C ABI execution is not implemented; no Coval-to-C call is counted as passed')
+        self.skipTest('C ABI execution is not implemented; no Crux-to-C call is counted as passed')
 
     def test_migrate_public_visibility_tokens(self):
         app=self.root/'legacy-visibility'
@@ -267,13 +611,13 @@ class ProjectTests(unittest.TestCase):
         (app/'cairn.toml').write_text('[package]\nname="legacy-visibility"\nversion="0.1.0"\nentry="src/main.crn"\n')
         (app/'src/main.crn').write_text('// public remains in comments\nmodule main; public fn main():i32{return 0;} fn public_api(){}')
         foreign='// public\nextern C fn public_api() as "public"; /* public */\n'
-        (app/'src/foreign.coval').write_text(foreign)
+        (app/'src/foreign.cx').write_text(foreign)
         self.invoke('migrate',app)
-        self.assertEqual((app/'src/main.coval').read_text(),'// public remains in comments\nmodule main; pub fn main():i32{return 0;} fn public_api(){}')
-        self.assertEqual((app/'src/foreign.coval').read_text(),foreign)
-        self.invoke('run','--manifest-path',app/'coval.toml','--offline')
+        self.assertEqual((app/'src/main.cx').read_text(),'// public remains in comments\nmodule main; pub fn main():i32{return 0;} fn public_api(){}')
+        self.assertEqual((app/'src/foreign.cx').read_text(),foreign)
+        self.invoke('run','--manifest-path',app/'crux.toml','--offline')
         before=self.snapshot(app)
-        self.invoke('add','pub','--path',app,'--manifest-path',app/'coval.toml',expected=1)
+        self.invoke('add','pub','--path',app,'--manifest-path',app/'crux.toml',expected=1)
         self.assertEqual(self.snapshot(app),before)
 
     def test_v19_module_punctuation_migration_and_idempotence(self):
@@ -285,17 +629,17 @@ class ProjectTests(unittest.TestCase):
               'var t:g.Texture=g.Texture.create(40);t.resize(42);let decimal=1.25;return t.width-42;}')
         (app/'src/main.crn').write_text(body)
         (app/'src/graphics.crn').write_text('module graphics; public struct Texture{public width:i32;handle:i32;} enum Check{value{n:i32},} fn check(w:i32):i32{let c=Check.value{n:w};return match c{.value{n}=>n,};} public fn Texture.create(w:i32):Texture{return {width:w,handle:0};} public fn Texture.resize(self:&mut Texture,w:i32){self.width=check(w)+self.handle;}')
-        literal='extern C fn public_api() as "public.old"; // a.b.coval\n'
-        (app/'src/foreign.coval').write_text(literal)
+        literal='extern C fn public_api() as "public.old"; // a.b.crux\n'
+        (app/'src/foreign.cx').write_text(literal)
         self.invoke('migrate',app)
-        migrated=(app/'src/main.coval').read_text()
+        migrated=(app/'src/main.cx').read_text()
         self.assertIn('module app::tools;',migrated)
         self.assertIn('t:g::Texture=g::Texture.create(40);t.resize(42)',migrated)
         self.assertIn('1.25;return t.width-42',migrated)
         self.assertTrue(migrated.startswith(body.splitlines()[0]))
-        self.assertEqual((app/'src/foreign.coval').read_text(),literal)
-        self.invoke('run','--manifest-path',app/'coval.toml','--offline','--locked',expected=1)
-        self.invoke('run','--manifest-path',app/'coval.toml','--offline')
+        self.assertEqual((app/'src/foreign.cx').read_text(),literal)
+        self.invoke('run','--manifest-path',app/'crux.toml','--offline','--locked',expected=1)
+        self.invoke('run','--manifest-path',app/'crux.toml','--offline')
         before=self.snapshot(app)
         self.invoke('migrate',app)
         self.assertEqual(self.snapshot(app),before)
@@ -303,33 +647,33 @@ class ProjectTests(unittest.TestCase):
     def test_punctuation_migration_preserves_lock_and_rejects_ambiguity(self):
         app=self.new('app')
         library=self.new('common',True)
-        self.invoke('add','common','--path',library,'--manifest-path',app/'coval.toml')
+        self.invoke('add','common','--path',library,'--manifest-path',app/'crux.toml')
         body='module app.tools; import common; fn main():i32{return common.value()-42;}'
-        (app/'src/main.coval').write_text(body)
-        locked=(app/'coval.lock').read_bytes()
+        (app/'src/main.cx').write_text(body)
+        locked=(app/'crux.lock').read_bytes()
         self.invoke('migrate',app)
-        self.assertEqual((app/'coval.lock').read_bytes(),locked)
-        self.invoke('run','--manifest-path',app/'coval.toml','--offline','--locked')
-        (app/'src/main.coval').write_text('module main; import common; struct Value{n:i32;} fn main(){let common=Value{n:1};let n=common.n;}')
+        self.assertEqual((app/'crux.lock').read_bytes(),locked)
+        self.invoke('run','--manifest-path',app/'crux.toml','--offline','--locked')
+        (app/'src/main.cx').write_text('module main; import common; struct Value{n:i32;} fn main(){let common=Value{n:1};let n=common.n;}')
         before=self.snapshot(app)
         result=self.invoke('migrate',app,expected=1)
         self.assertIn('ambiguous',result['diagnostics'][0]['message'])
         self.assertEqual(self.snapshot(app),before)
 
     def manifest_limit(self,app,expected=1):
-        failed=self.invoke('check','--manifest-path',app/'coval.toml','--offline',expected=expected)
+        failed=self.invoke('check','--manifest-path',app/'crux.toml','--offline',expected=expected)
         self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
         self.assertIn('1 MiB',failed['diagnostics'][0]['message'])
 
     def test_manifest_over_limit_is_refused(self):
         app=self.new('large-manifest')
-        manifest=app/'coval.toml'
+        manifest=app/'crux.toml'
         manifest.write_bytes(manifest.read_bytes()+b'#'*(1024*1024))
         self.manifest_limit(app)
 
     def test_migrate_refuses_oversized_sources(self):
         app=self.new('large-source')
-        (app/'src/main.coval').write_bytes(b'module main; fn main(){}\n//'+b'x'*(4*1024*1024)+b'\n')
+        (app/'src/main.cx').write_bytes(b'module main; fn main(){}\n//'+b'x'*(4*1024*1024)+b'\n')
         before=self.snapshot(app)
         failed=self.invoke('migrate',app,expected=1)
         self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
@@ -344,8 +688,8 @@ class ProjectTests(unittest.TestCase):
             if len(kallsyms.read(1024*1024+1))<=1024*1024:
                 self.skipTest('/proc/kallsyms is under 1 MiB here')
         app=self.new('proc-manifest')
-        (app/'coval.toml').unlink()
-        os.symlink('/proc/kallsyms',app/'coval.toml')
+        (app/'crux.toml').unlink()
+        os.symlink('/proc/kallsyms',app/'crux.toml')
         self.manifest_limit(app)
 
 if __name__=='__main__':

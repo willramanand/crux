@@ -34,7 +34,7 @@ int main(int argc, char** argv) {
             failure = 4;
             break;
         }
-        const auto validation = coval_utf8_validate(bytes.get(), amount);
+        const auto validation = crux_utf8_validate(bytes.get(), amount);
         const std::array<unsigned char, 3> result{
             static_cast<unsigned char>(validation.valid),
             static_cast<unsigned char>(validation.scalar_count),

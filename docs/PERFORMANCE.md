@@ -1,14 +1,14 @@
-# Coval performance status
+# Crux performance status
 
-Current naming: Coval uses `covalc` for direct compilation and `coval` for project orchestration. The measurements below are historical Cairn checkpoints and retain their original labels, hashes and raw data. Current reproduction scripts accept `covalc`/`.coval` inputs; no new runtime-parity claim follows from the rename. See [toolchain contracts](TOOLCHAIN.md) for current cache/CLI boundaries.
+Current naming: Crux uses `cruxc` for direct compilation and `crux` for project orchestration. The measurements below are historical Cairn checkpoints and retain their original labels, hashes and raw data. Current reproduction scripts accept `cruxc`/`.cx` inputs; no new runtime-parity claim follows from the rename. See [toolchain contracts](TOOLCHAIN.md) for current cache/CLI boundaries.
 
 16 November 2026, compiler 0.2.10-prototype. The authoritative requirement is in the specification's goals, governing rules and section 21. This record reports executed measurements; it does not establish broad runtime parity or completion of v0.
 
 Two supported kernels currently run near the optimized C/C++ baselines on Windows and Linux. Fixed-runtime object reuse reduces Windows edit builds; matching LLD substantially reduces native Linux link time. Checked arithmetic, ownership analysis and panic behavior remain enabled. No LLVM assumptions, floating-point relaxations or language semantics were changed for these results.
 
-## Coval local-package observations (0.3.0)
+## Crux local-package observations (0.3.0)
 
-Five independent copied two-package workspaces were built through installed native tools using Windows Debug bootstrap, LLVM 23.1.1, Coval O0 and offline/locked mode. Each workspace had one artifact-cold build, one no-op and one dependency-body edit. Native correctness suites were running concurrently. Cold means artifact cache, not OS cache. All measured builds reused locked selections without rewriting the lock. Object mtimes proved no-op reuse and invalidation after the dependency edit.
+Five independent copied two-package workspaces were built through installed native tools using Windows Debug bootstrap, LLVM 23.1.1, Crux O0 and offline/locked mode. Each workspace had one artifact-cold build, one no-op and one dependency-body edit. Native correctness suites were running concurrently. Cold means artifact cache, not OS cache. All measured builds reused locked selections without rewriting the lock. Object mtimes proved no-op reuse and invalidation after the dependency edit.
 
 | Case | Wall median (ms) | Lock validation median (ms) | Compiler process median (ms) |
 | --- | ---: | ---: | ---: |
@@ -20,11 +20,11 @@ Five independent copied two-package workspaces were built through installed nati
 
 ## Buffered compiler input follow-up (0.3.1)
 
-Profiling the 0.3.0 Windows Debug compiler's 2.3 MB executable found a median 54.836 ms in the character-iterator reader and 37.071 ms hashing those bytes. An 8192-byte buffered reader reduced the read portion to 3.460 ms with identical bytes/fingerprints; hashing stayed at 36.629 ms. The production reader now uses buffered binary reads and checks incomplete I/O. Unit tests cover empty inputs, NUL/CRLF bytes, exact block boundaries and partial final blocks. Compiler timings now expose `compiler_identity` and `artifact_validation` separately; cache validation and safety checks are unchanged. Superseded (Q milestone, 2026-11-16): the compiler no longer hashes its own executable; the identity is a build-time hash of sources, toolchain and flags embedded as `COVAL_BUILD_ID`, so the `compiler_identity` timing stage was removed (no binary read or hash remains to measure).
+Profiling the 0.3.0 Windows Debug compiler's 2.3 MB executable found a median 54.836 ms in the character-iterator reader and 37.071 ms hashing those bytes. An 8192-byte buffered reader reduced the read portion to 3.460 ms with identical bytes/fingerprints; hashing stayed at 36.629 ms. The production reader now uses buffered binary reads and checks incomplete I/O. Unit tests cover empty inputs, NUL/CRLF bytes, exact block boundaries and partial final blocks. Compiler timings now expose `compiler_identity` and `artifact_validation` separately; cache validation and safety checks are unchanged. Superseded (Q milestone, 2026-11-16): the compiler no longer hashes its own executable; the identity is a build-time hash of sources, toolchain and flags embedded as `CRUX_BUILD_ID`, so the `compiler_identity` timing stage was removed (no binary read or hash remains to measure).
 
 The paired project harness is `scripts/benchmark_project.py`. It copies the same two local packages for each shuffled pair, builds offline/locked, verifies unchanged lock bytes, asserts object reuse/invalidation and executes the final program. The before compiler is the pushed 0.3.0 checkpoint; candidate binaries contain only the subsequent I/O/timing changes, before returned-borrow implementation. Tool hashes and exact commands identify both. Initial Windows no-op medians, milliseconds:
 
-| Bootstrap / Coval mode | Before | Buffered |
+| Bootstrap / Crux mode | Before | Buffered |
 | --- | ---: | ---: |
 | Debug / O0 | 163.371 | 91.657 |
 | Debug / O2 | 161.989 | 94.117 |
@@ -33,7 +33,7 @@ The paired project harness is `scripts/benchmark_project.py`. It copies the same
 
 Five pairs per initial dataset. Windows Release O0 artifact-cold median regressed from 300.934 to 323.849 ms; that observation is retained. Initial Linux mounted-filesystem results also contained regressions, prompting nine-pair sequential repeats with both compiler binaries and workspaces on the native Linux filesystem:
 
-| Coval mode / compiler | Cold artifact cache | No-op | Dependency edit |
+| Crux mode / compiler | Cold artifact cache | No-op | Dependency edit |
 | --- | ---: | ---: | ---: |
 | O0 / before | 53.055 | 6.407 | 36.835 |
 | O0 / buffered | 51.444 | 4.632 | 34.700 |
@@ -42,9 +42,9 @@ Five pairs per initial dataset. Windows Release O0 artifact-cold median regresse
 
 The repeated mounted Linux O0 medians were 831.821/748.260/801.191 ms before and 731.077/752.321/745.194 ms after for cold/no-op/edit. Its no-op result did not improve, and that repeat overlapped a quality check. Initial Windows Release O2 and Linux Debug O0 also overlapped briefly. Mounted-filesystem timing remains variable; neither those samples nor the native repeat establish broad performance acceptance. No host cache flushing or CPU affinity was used. These compiler-I/O observations change no generated-program runtime behavior and do not replace the remaining application/runtime comparisons.
 
-[All initial samples, repeat samples, reader profile and limitations](../benchmarks/performance/2026-11-16/input-reader/index.json) are retained, including unfavorable results. Reproduce a pair using `python scripts/benchmark_project.py --before PATH/TO/BASELINE/coval --after PATH/TO/CANDIDATE/coval --compiler-build Release --samples 9 --work BUILD_WORK --output RESULTS.json`; append `--release` for Coval O2. Use sibling `covalc` binaries from each corresponding build and record filesystem placement explicitly.
+[All initial samples, repeat samples, reader profile and limitations](../benchmarks/performance/2026-11-16/input-reader/index.json) are retained, including unfavorable results. Reproduce a pair using `python scripts/benchmark_project.py --before PATH/TO/BASELINE/crux --after PATH/TO/CANDIDATE/crux --compiler-build Release --samples 9 --work BUILD_WORK --output RESULTS.json`; append `--release` for Crux O2. Use sibling `cruxc` binaries from each corresponding build and record filesystem placement explicitly.
 
-A further nine-pair Windows Release repeat compares the entire verified 0.3.1 checkpoint, including returned-borrow analysis, against the pushed 0.3.0 baseline. It ran after the requested correctness suites and quality checks finished. Cold/no-op/dependency-edit medians were 308.296/48.873/240.447 ms before and 309.816/43.184/237.820 ms after for Coval O0. Coval O2 medians were 333.025/49.580/235.041 ms before and 305.747/38.584/234.201 ms after. The earlier O0 cold regression did not reproduce at the same magnitude; this repeat measures the whole checkpoint rather than isolating I/O. [O0 samples](../benchmarks/performance/2026-11-16/windows-returned-borrows.json) and [O2 samples](../benchmarks/performance/2026-11-16/windows-returned-borrows-O2.json) retain exact tool hashes, commands, object/lock checks and observations. No absolute performance-budget or runtime-parity pass is claimed.
+A further nine-pair Windows Release repeat compares the entire verified 0.3.1 checkpoint, including returned-borrow analysis, against the pushed 0.3.0 baseline. It ran after the requested correctness suites and quality checks finished. Cold/no-op/dependency-edit medians were 308.296/48.873/240.447 ms before and 309.816/43.184/237.820 ms after for Crux O0. Crux O2 medians were 333.025/49.580/235.041 ms before and 305.747/38.584/234.201 ms after. The earlier O0 cold regression did not reproduce at the same magnitude; this repeat measures the whole checkpoint rather than isolating I/O. [O0 samples](../benchmarks/performance/2026-11-16/windows-returned-borrows.json) and [O2 samples](../benchmarks/performance/2026-11-16/windows-returned-borrows-O2.json) retain exact tool hashes, commands, object/lock checks and observations. No absolute performance-budget or runtime-parity pass is claimed.
 
 ## Runtime measurements
 
@@ -145,7 +145,7 @@ Use the [raw comparison](../benchmarks/performance/2026-11-16/windows-aggregate-
 
 R1 lowered structs, arrays, enums, optionals and results as LLVM SSA aggregates; clang's -O0 instruction selection was superlinear in their size and crashed at 64 KiB, so array-bearing values were capped at 4096 bytes. R1b (0.3.8, design `docs/architecture/aggregate-memory.md`) keeps them in stack memory, passes values up to 32 array-free bytes Direct and the rest by `ptr noalias` caller copy / `sret`, and lifts the cap to 1 MiB of exact layout.
 
-Compile wall time, Windows, Release host compiler, `benchmark_compile.py` quiet 3-sample medians in seconds (whole `covalc` invocation including clang and link). Old = R1 baselines from 2026-11-16 (16/64 KiB quiet run; 256 KiB and 1 MiB from the patched-limit runs; R1 HEAD rejects > 4 KiB with E0002). "timeout" = R1 exceeded the run's timeout; "-" = not run after a smaller size timed out; "crash" = clang crashed.
+Compile wall time, Windows, Release host compiler, `benchmark_compile.py` quiet 3-sample medians in seconds (whole `cruxc` invocation including clang and link). Old = R1 baselines from 2026-11-16 (16/64 KiB quiet run; 256 KiB and 1 MiB from the patched-limit runs; R1 HEAD rejects > 4 KiB with E0002). "timeout" = R1 exceeded the run's timeout; "-" = not run after a smaller size timed out; "crash" = clang crashed.
 
 | Shape | O0 16 KiB | O0 64 KiB | O0 256 KiB | O0 1 MiB | O2 16 KiB | O2 64 KiB | O2 256 KiB | O2 1 MiB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |

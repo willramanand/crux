@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <iomanip>
 
-namespace coval::lowering {
+namespace crux::lowering {
 std::string number(Wide n) {
     if (n == 0) {
         return "0";
@@ -125,4 +125,4 @@ const Addr& Backend::place(int symbol) const {
     }
     return found->second.slot;
 }
-} // namespace coval::lowering
+} // namespace crux::lowering

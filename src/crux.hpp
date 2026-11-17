@@ -16,7 +16,7 @@
 #include <string>
 #include <vector>
 
-namespace coval {
+namespace crux {
 struct Span {
     size_t start = 0, end = 0;
 };
@@ -100,7 +100,7 @@ ProcessOutput capture_process(const std::vector<std::string>& arguments,
 std::string fingerprint(const std::string& text);
 // fingerprint() of a file's bytes, streamed (no size limit); throws if it cannot be read.
 std::string file_fingerprint(const std::filesystem::path& path);
-// Legacy variable-width spelling persisted in coval.lock (format_version 1); do not change.
+// Legacy variable-width spelling persisted in crux.lock (format_version 1); do not change.
 std::string lock_fingerprint(const std::string& text);
 std::filesystem::path executable_path();
 
@@ -569,7 +569,7 @@ struct LoweringOptions {
     bool width_fault = false;
 };
 std::string llvm_ir(const Program& program, const LoweringOptions& options = {});
-// Internal fault injection (src/ir_failure.cpp): COVAL_INTERNAL_IR_FAULT makes the driver hand
+// Internal fault injection (src/ir_failure.cpp): CRUX_INTERNAL_IR_FAULT makes the driver hand
 // clang a module it must reject, so the rejected-IR path is testable in every build type.
 // ir-text appends a parse error, ir-verify a function the IR verifier rejects; ir-type makes
 // lowering itself emit a mistyped instruction (LoweringOptions::type_fault), ir-width a
@@ -592,4 +592,4 @@ std::filesystem::path failed_ir_path(const std::filesystem::path& slot);
 void save_failed_ir(const std::filesystem::path& staged, const std::filesystem::path& dump,
                     uintmax_t limit = failed_ir_limit);
 std::string interface_text(const Module& module);
-} // namespace coval
+} // namespace crux

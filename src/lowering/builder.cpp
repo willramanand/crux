@@ -2,7 +2,7 @@
 
 #include <stdexcept>
 
-namespace coval::lowering {
+namespace crux::lowering {
 namespace {
 std::string join(const std::vector<IrType>& types) {
     std::string out;
@@ -669,7 +669,7 @@ void FunctionBuilder::guard(const Value& failure, const Addr& message, const Add
     auto fail = label(), ok = label();
     br(failure, fail, ok);
     begin(fail);
-    const auto& panic = module.callee("coval_panic");
+    const auto& panic = module.callee("crux_panic");
     call(panic, {Arg(message, types), Arg(source, types),
                  integer(types.i32(), std::to_string(line_number)),
                  integer(types.i32(), std::to_string(column))});
@@ -730,4 +730,4 @@ std::optional<Value> FunctionBuilder::call(const Callee& callee, const std::vect
     }
     return emit(callee.result, text);
 }
-} // namespace coval::lowering
+} // namespace crux::lowering

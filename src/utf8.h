@@ -1,18 +1,18 @@
-#ifndef COVAL_UTF8_H
-#define COVAL_UTF8_H
+#ifndef CRUX_UTF8_H
+#define CRUX_UTF8_H
 
 #include <stddef.h>
 #include <stdint.h>
 
 /* Strict UTF-8 scalar operations (RFC 3629). No allocation or locale state.
    A nonempty input must point to at least length readable bytes. */
-typedef struct CovalUtf8Scalar {
+typedef struct CruxUtf8Scalar {
     uint32_t value;
     size_t width;
-} CovalUtf8Scalar;
+} CruxUtf8Scalar;
 
-static inline CovalUtf8Scalar coval_utf8_decode(const unsigned char* bytes, size_t length) {
-    CovalUtf8Scalar result = {0, 0};
+static inline CruxUtf8Scalar crux_utf8_decode(const unsigned char* bytes, size_t length) {
+    CruxUtf8Scalar result = {0, 0};
     if (length == 0) {
         return result;
     }
@@ -46,24 +46,24 @@ static inline CovalUtf8Scalar coval_utf8_decode(const unsigned char* bytes, size
     return result;
 }
 
-typedef struct CovalUtf8Validation {
+typedef struct CruxUtf8Validation {
     int valid;
     size_t error_offset;
     size_t scalar_count;
-} CovalUtf8Validation;
+} CruxUtf8Validation;
 
 /* On error, error_offset starts the first invalid sequence. scalar_count is
    the count in the valid prefix. On success, error_offset equals length. */
-static inline CovalUtf8Validation coval_utf8_validate(const unsigned char* bytes, size_t length) {
-    CovalUtf8Validation result = {1, 0, 0};
+static inline CruxUtf8Validation crux_utf8_validate(const unsigned char* bytes, size_t length) {
+    CruxUtf8Validation result = {1, 0, 0};
     while (result.error_offset < length) {
         if (bytes[result.error_offset] < 0x80) {
             ++result.error_offset;
             ++result.scalar_count;
             continue;
         }
-        const CovalUtf8Scalar scalar =
-            coval_utf8_decode(bytes + result.error_offset, length - result.error_offset);
+        const CruxUtf8Scalar scalar =
+            crux_utf8_decode(bytes + result.error_offset, length - result.error_offset);
         if (scalar.width == 0) {
             result.valid = 0;
             return result;
@@ -75,7 +75,7 @@ static inline CovalUtf8Validation coval_utf8_validate(const unsigned char* bytes
 }
 
 /* bytes must point to four writable bytes. Invalid scalar values write nothing. */
-static inline size_t coval_utf8_encode(uint32_t value, unsigned char* bytes) {
+static inline size_t crux_utf8_encode(uint32_t value, unsigned char* bytes) {
     if (value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff)) {
         return 0;
     }
@@ -102,7 +102,7 @@ static inline size_t coval_utf8_encode(uint32_t value, unsigned char* bytes) {
 }
 
 /* Requires already-valid UTF-8. Offsets are bytes, never character indices. */
-static inline int coval_utf8_boundary(const unsigned char* bytes, size_t length, size_t offset) {
+static inline int crux_utf8_boundary(const unsigned char* bytes, size_t length, size_t offset) {
     return offset == length || (offset < length && (bytes[offset] & 0xc0u) != 0x80u);
 }
 

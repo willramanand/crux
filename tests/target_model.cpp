@@ -1,4 +1,4 @@
-#include "coval.hpp"
+#include "crux.hpp"
 
 #include <cstdio>
 #include <stdexcept>
@@ -10,7 +10,7 @@ void require(bool condition, const char* message) {
     }
 }
 void run() {
-    using namespace coval;
+    using namespace crux;
     const auto all = target_descriptions();
     require(all.size() == 6, "target catalog must document every configured analysis profile");
     for (const auto& target : all) {
@@ -46,7 +46,7 @@ void run() {
     require(!target_predicate_value("os", "posix"), "POSIX is a family profile, not an OS");
     require(!target_predicate_value("feature", "posix") && !target_predicate_value("arch", "guess"),
             "unknown predicates and values must remain distinguishable from target profiles");
-    Source source{"target-layout.coval",
+    Source source{"target-layout.cx",
                   R"(module targets;
         @target::os("\u{77}indows") fn selected(){}
         @target::os("linux") fn selected(x:Missing){unknown(x);}

@@ -1,6 +1,6 @@
 #include "lowering/backend.hpp"
 
-namespace coval::lowering {
+namespace crux::lowering {
 std::string Backend::live(int symbol) {
     return "%live" + std::to_string(symbol);
 }
@@ -367,4 +367,4 @@ void Backend::lower_statement(const Stmt& st) {
         break;
     }
 }
-} // namespace coval::lowering
+} // namespace crux::lowering

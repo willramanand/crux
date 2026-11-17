@@ -1,14 +1,14 @@
-# Coval formatting
+# Crux formatting
 
-`coval fmt` formats Coval source using the compiler's shared C++20 lexer/parser and syntax layout metadata. It does not resolve imports, check types, download dependencies, invoke `covalc`/LLVM, run native recipes or build projects. It works with a standalone installed `coval` executable. The same `format_source` and `format_configuration` frontend APIs are available for future language-server formatting requests; there is no separate editor formatting implementation.
+`crux fmt` formats Crux source using the compiler's shared C++20 lexer/parser and syntax layout metadata. It does not resolve imports, check types, download dependencies, invoke `cruxc`/LLVM, run native recipes or build projects. It works with a standalone installed `crux` executable. The same `format_source` and `format_configuration` frontend APIs are available for future language-server formatting requests; there is no separate editor formatting implementation.
 
 ## Commands
 
 ```text
-coval fmt src/main.coval src/library.coval
-coval fmt src/main.coval --check
-coval fmt --stdin --stdin-filepath src/main.coval
-coval fmt src/main.coval --config coval-fmt.toml --format json
+crux fmt src/main.cx src/library.cx
+crux fmt src/main.cx --check
+crux fmt --stdin --stdin-filepath src/main.cx
+crux fmt src/main.cx --config crux-fmt.toml --format json
 ```
 
 Files are formatted in place. File arguments are explicit (1..128 files); implicit project traversal is not implemented. `--stdin` (or `-`) reads UTF-8 source bytes and writes formatted bytes to stdout. It always requires `--stdin-filepath PATH`, a logical location for diagnostics and configuration discovery; the file need not exist and is never written in stdin mode. Standard streams use binary mode on Windows to preserve byte behavior.
@@ -19,7 +19,7 @@ Files are formatted in place. File arguments are explicit (1..128 files); implic
 
 ## Defaults and project configuration
 
-The nearest ancestor `coval-fmt.toml`, starting at each logical source file's directory, supplies its complete configuration. If absent, defaults apply. The search continues to the filesystem root, does not merge ancestor settings and does not read/resolve `coval.toml` dependencies. `--config PATH` selects an explicit configuration relative to the invocation directory, without discovery. File, stdin and future editor calls share this discovery function. Discovery uses the logical path before resolving a file symlink; editing follows the existing symlink target.
+The nearest ancestor `crux-fmt.toml`, starting at each logical source file's directory, supplies its complete configuration. If absent, defaults apply. The search continues to the filesystem root, does not merge ancestor settings and does not read/resolve `crux.toml` dependencies. `--config PATH` selects an explicit configuration relative to the invocation directory, without discovery. File, stdin and future editor calls share this discovery function. Discovery uses the logical path before resolving a file symlink; editing follows the existing symlink target.
 
 The configuration is a standalone TOML document, bounded to 64 KiB, with these top-level settings:
 
@@ -57,4 +57,4 @@ All requested files are parsed/configured/validated before any file is changed. 
 
 `ctest --test-dir build -R formatter --output-on-failure` runs the formatter suite. Golden fixtures and integration cases cover style, comments/Unicode/BOM/CRLF, numeric spelling, import aliases/order, generic token splitting, configuration combinations/discovery, file/stdin parity, check mode, timestamps, batch refusal, malformed/unsupported syntax, resource limits and execution without a compiler/dependency build. Existing examples and deterministic whitespace variations exercise preservation and idempotence. Native parser tests verify source partitioning and logical token order.
 
-The language server, document overlays, cancellation/version handling, editor grammars and Zed/VS Code packages remain unfinished. This formatter checkpoint does not satisfy the first usable editor milestone; that gate still requires real editing of a representative standard-library module in both editors with highlighting, formatting, diagnostics, hover and navigation working together. Eventual migration of the formatter to Coval, followed later by the server, remains backlog work with shared frontend infrastructure preserved.
+The language server, document overlays, cancellation/version handling, editor grammars and Zed/VS Code packages remain unfinished. This formatter checkpoint does not satisfy the first usable editor milestone; that gate still requires real editing of a representative standard-library module in both editors with highlighting, formatting, diagnostics, hover and navigation working together. Eventual migration of the formatter to Crux, followed later by the server, remains backlog work with shared frontend infrastructure preserved.

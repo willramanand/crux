@@ -1,13 +1,13 @@
-#include "coval.hpp"
+#include "crux.hpp"
 
 #include <cstddef>
 #include <cstdio>
 
-static_assert(alignof(decltype(coval::Expr::constant)) >= 16,
+static_assert(alignof(decltype(crux::Expr::constant)) >= 16,
               "compiler constant storage must retain the alignment of its 128-bit value");
 
 namespace {
-using coval::Type;
+using crux::Type;
 
 void require(bool value, const char* message) {
     if (!value) {
@@ -16,23 +16,23 @@ void require(bool value, const char* message) {
 }
 
 Type parameter(const std::string& spelling) {
-    coval::Source source{"type-test.coval", "module types; fn f(value:" + spelling + "){}", {}};
-    auto module = coval::parse(source, coval::lex(source));
+    crux::Source source{"type-test.cx", "module types; fn f(value:" + spelling + "){}", {}};
+    auto module = crux::parse(source, crux::lex(source));
     require(source.diagnostics.empty(), "unexpected type parse error");
     return module.functions.at(0).parameters.at(0).type;
 }
 
 void run() {
-    coval::Source preserved{
-        "syntax-layout.coval",
+    crux::Source preserved{
+        "syntax-layout.cx",
         "\xef\xbb\xbfmodule syntax; // café\r\n/* keep\n * text */\nfn "
         "f(x:Result<i32,Result<i32,i32>>){var y:Result<i32,i32>=ok(x);discard y;}\n",
         {}};
-    std::vector<coval::Trivia> trivia;
-    auto original_tokens = coval::lex(preserved, &trivia);
-    std::vector<coval::Span> pieces;
+    std::vector<crux::Trivia> trivia;
+    auto original_tokens = crux::lex(preserved, &trivia);
+    std::vector<crux::Span> pieces;
     for (const auto& token : original_tokens) {
-        if (token.kind != coval::Token::End) {
+        if (token.kind != crux::Token::End) {
             pieces.push_back(token.span);
         }
     }
@@ -49,8 +49,8 @@ void run() {
     }
     require(position == preserved.text.size(),
             "lossless token stream must include trailing trivia");
-    coval::SyntaxLayout layout;
-    coval::parse(preserved, original_tokens, &layout);
+    crux::SyntaxLayout layout;
+    crux::parse(preserved, original_tokens, &layout);
     require(preserved.diagnostics.empty(), "layout collection must preserve parser acceptance");
     size_t previous = 0;
     for (const auto& token : layout.tokens) {
@@ -66,12 +66,12 @@ void run() {
             "generic closers must expose parser token splits");
     struct PaddedConstant {
         char prefix = 0;
-        coval::WideConstant constant;
+        crux::WideConstant constant;
     };
     static_assert(offsetof(PaddedConstant, constant) % 16 == 0);
     static_assert(sizeof(PaddedConstant) % 16 == 0);
     std::vector<PaddedConstant> constants(32);
-    const auto large = coval::Wide{1} << 100;
+    const auto large = crux::Wide{1} << 100;
     for (size_t i = 0; i < constants.size(); ++i) {
         constants[i].constant = i % 2 ? large : -large;
     }
@@ -83,7 +83,7 @@ void run() {
         require(!constants[i].constant, "wide constant reset must clear presence");
     }
     auto resource = Type{"Resource"};
-    resource.traits = std::make_shared<coval::TypeTraits>();
+    resource.traits = std::make_shared<crux::TypeTraits>();
     resource.traits->copyable = false;
     resource.traits->cleanup = true;
     auto unwrapped = Type::compose(Type::Owner, resource);
@@ -144,7 +144,7 @@ void run() {
     require(Type::compose(Type::Optional, nested_result).contains_result(),
             "optional result storage retains handling obligations");
     auto container = Type{"Container"};
-    container.traits = std::make_shared<coval::TypeTraits>();
+    container.traits = std::make_shared<crux::TypeTraits>();
     auto reference = Type::compose(Type::SharedReference, container);
     auto owner = Type::compose(Type::Owner, container);
     container.traits->results = true;
@@ -158,9 +158,9 @@ void run() {
                 .contains_borrow(),
             "Result exposes borrowed payload storage to escape checking");
     for (const auto& spelling : {"i32??", "i32? ?", "(i32?)??"}) {
-        coval::Source source{
-            "type-test.coval", "module types; fn f(value:" + std::string(spelling) + "){}", {}};
-        auto module = coval::parse(source, coval::lex(source));
+        crux::Source source{
+            "type-test.cx", "module types; fn f(value:" + std::string(spelling) + "){}", {}};
+        auto module = crux::parse(source, crux::lex(source));
         require(!source.diagnostics.empty() && source.diagnostics[0].code == "E0003",
                 "repeated optional suffixes must be diagnosed");
     }

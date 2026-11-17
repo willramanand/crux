@@ -1,8 +1,8 @@
-#include "coval.hpp"
+#include "crux.hpp"
 
 #include <cctype>
 
-namespace coval {
+namespace crux {
 namespace fs = std::filesystem;
 // Clang's Make dependency output preserves native Windows separators and escapes spaces.
 // If a cache record cannot be validated, rebuild rather than guessing dependencies.
@@ -65,4 +65,4 @@ std::optional<std::string> runtime_record(const fs::path& dependencies, const fs
         return {};
     }
 }
-} // namespace coval
+} // namespace crux

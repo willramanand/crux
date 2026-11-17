@@ -1,7 +1,7 @@
-# Coval arrays, views, text conversion and type aliases
+# Crux arrays, views, text conversion and type aliases
 
-Approved user amendment, 16 November 2026. Fills gaps in sections 5 and 10 of `Coval_Language_Spec_v0.md` and in
-`Coval_Std_Imports_Amendment.md`. Original attached artifacts remain unchanged.
+Approved user amendment, 16 November 2026. Fills gaps in sections 5 and 10 of `Crux_Language_Spec_v0.md` and in
+`Crux_Std_Imports_Amendment.md`. Original attached artifacts remain unchanged.
 
 ## Array repeat literal
 
@@ -31,7 +31,7 @@ negative results are compile-time errors. `const fn` calls become valid lengths 
 ## Bytes to text
 
 - `std::string::utf8::view(bytes: Slice<u8>): StringView fails Utf8Error` validates and returns a view carrying
-  the loan of `bytes`. It is written in Coval: the validator is ordinary std code, followed by one reviewed
+  the loan of `bytes`. It is written in Crux: the validator is ordinary std code, followed by one reviewed
   `unsafe` primitive that retypes a validated byte view as `StringView` without checking.
 - `Utf8Error` reports the byte offset of the first invalid sequence and its kind.
 - Explicit lossy replacement (`U+FFFD`) arrives with owned `String` and allocators. Until then, std provides

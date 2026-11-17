@@ -4,7 +4,7 @@
 
 Spec section 5 and 10 require `T[N]` fixed arrays, `[a, b, c]` initializers with expected element type, bounds-checked
 indexing, and borrowed slices "through compiler-known view types and operations" whose representation includes
-length. Nothing exists: parser rejects `[` in types and expressions with E0901. Runtime UTF-8 in Coval source (R2) needs
+length. Nothing exists: parser rejects `[` in types and expressions with E0901. Runtime UTF-8 in Crux source (R2) needs
 byte storage + byte views first.
 
 ## Approach
@@ -15,7 +15,7 @@ Types:
   (constant folding; N <= 2^31 prototype bound). Suffix binds tighter than `?`: `u8[4]?` = optional array. Repeated
   suffix `T[2][3]` = array of 3 `T[2]` (postfix applied left to right).
 - Unsized `T[]` exists only internally as referent of a reference. Surface spelling `Slice<T>` (only spelling seen in
-  addenda, `Coval_Ownership_Refinements.md` view example) resolves to `&T[]` (SharedReference to unsized Array).
+  addenda, `Crux_Ownership_Refinements.md` view example) resolves to `&T[]` (SharedReference to unsized Array).
   Reusing the reference form means existing loan analysis (paths, last use, returned-borrow contracts, `from`,
   optionals/results carrying references) covers slices with no second mechanism.
 - Copy/cleanup: array copyable iff element copyable. Prototype restriction: elements must be copyable and must not
@@ -44,7 +44,7 @@ Lowering: `T[N]` -> `[N x T]`; `&T[N]` -> `ptr`; `&T[]` -> `{ ptr, i64 }`. Index
 
 ## File map
 
-- `src/coval.hpp`: `Type::Array`, `length`; `Expr::ArrayLiteral`, `Expr::Index`, `Expr::Length`.
+- `src/crux.hpp`: `Type::Array`, `length`; `Expr::ArrayLiteral`, `Expr::Index`, `Expr::Length`.
 - `src/parser.cpp`: type suffix `[N]`, `Slice<T>`, literal and index expressions, assignment place.
 - `src/checker.cpp`: resolve/equality/traits, literal/index/len/unsizing checks.
 - `src/borrowing.cpp`: index as place projection of base (whole-array path), slice reads.

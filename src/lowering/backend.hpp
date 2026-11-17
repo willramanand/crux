@@ -1,11 +1,11 @@
 #pragma once
 
-// Internal to src/lowering: the typed LLVM IR emitter behind coval::llvm_ir().
+// Internal to src/lowering: the typed LLVM IR emitter behind crux::llvm_ir().
 #include "lowering/builder.hpp"
 #include "lowering/ir.hpp"
 
-namespace coval::lowering {
-// The IR type of a Coval type, interned in `types`.
+namespace crux::lowering {
+// The IR type of a Crux type, interned in `types`.
 IrType ir_type(IrTypes& types, const Type& t);
 
 class Backend {
@@ -96,7 +96,7 @@ class Backend {
     // types.cpp: named type declarations, constants, resource labels.
     std::string type_label(const Type& type);
     std::string drop_name(const Type& type);
-    // types.cpp: the IR type of a Coval type, its spelling, and its allocation size as an LLVM
+    // types.cpp: the IR type of a Crux type, its spelling, and its allocation size as an LLVM
     // constant expression.
     IrType ir(const Type& t);
     std::string ty(const Type& t);
@@ -161,7 +161,7 @@ class Backend {
     Addr address(const Expr& e);
     std::pair<Addr, Value> array_storage(const Expr& base);
     // Producers return the value with the IR type of the instruction that made it; expression()
-    // checks it against the Coval type (void: no value).
+    // checks it against the Crux type (void: no value).
     Value cast(const Value& value, const Type& from, const Type& to, Span span);
     Value arithmetic(const Expr& e, const Value& a, const Value& b);
     Value expression(const Expr& e);
@@ -180,4 +180,4 @@ class Backend {
     Backend(const Program& program, const LoweringOptions& options);
     std::string run();
 };
-} // namespace coval::lowering
+} // namespace crux::lowering

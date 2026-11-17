@@ -1,8 +1,11 @@
 #pragma once
 
-#include "coval.hpp"
+#include "crux.hpp"
 
-namespace coval::project {
+#include <array>
+#include <string_view>
+
+namespace crux::project {
 namespace fs = std::filesystem;
 struct Error : std::runtime_error {
     std::string code;
@@ -31,6 +34,20 @@ struct Graph {
     Graph(const Graph&) = default;
     Graph& operator=(const Graph&) = default;
 };
+// Pre-rename project formats (Cairn, then the interim name before Crux). Only `crux migrate`
+// reads them; every other command diagnoses them as legacy metadata (docs/TOOLCHAIN.md).
+struct LegacyFormat {
+    std::string_view manifest, lock, extension;
+};
+inline constexpr std::array<LegacyFormat, 2> legacy_formats{{
+    {"cairn.toml", "cairn.lock", ".crn"},
+    {"coval.toml", "coval.lock", ".coval"}, // rename-crux:keep
+}};
+inline bool legacy_source(const fs::path& path) {
+    const auto extension = path.extension().string();
+    return std::any_of(legacy_formats.begin(), legacy_formats.end(),
+                       [&](const LegacyFormat& format) { return format.extension == extension; });
+}
 bool valid_alias(const std::string& text);
 fs::path discover(const fs::path& start);
 Graph resolve(const fs::path& root, bool locked, bool prepare);
@@ -40,4 +57,4 @@ std::string source_plan(const Graph& graph);
 std::string graph_json(const Graph& graph);
 void create(const fs::path& destination, bool library);
 size_t migrate(const fs::path& root);
-} // namespace coval::project
+} // namespace crux::project

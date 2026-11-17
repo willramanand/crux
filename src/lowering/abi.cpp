@@ -4,7 +4,7 @@
 #include <iterator>
 #include <optional>
 
-namespace coval::lowering {
+namespace crux::lowering {
 Backend::Passing Backend::passing(const Type& type) const {
     if (!memory(type)) {
         return Passing::Scalar;
@@ -147,4 +147,4 @@ void Backend::emit_entry_point() {
         }
     }
 }
-} // namespace coval::lowering
+} // namespace crux::lowering

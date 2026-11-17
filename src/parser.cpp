@@ -1,9 +1,9 @@
-#include "coval.hpp"
+#include "crux.hpp"
 
 #include <cctype>
 #include <deque>
 
-namespace coval {
+namespace crux {
 static bool alpha(char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
 }
@@ -1098,4 +1098,4 @@ class Parser {
 Module parse(Source& source, const std::vector<Token>& tokens, SyntaxLayout* layout) {
     return Parser(source, tokens, layout).module();
 }
-} // namespace coval
+} // namespace crux

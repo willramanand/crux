@@ -30,7 +30,7 @@ bounded IR dump at a printed path. IR text byte-identical across the whole refac
   identity (cheap, so checks stay on in Release). Kinds: Void, Int(bits), Float, Double, Ptr, Struct (literal or
   named; fields), Array(n, elem). The node caches its spelling.
 - `ir_type(const Type&)` mirrors `ty()` exactly: Result `{ i32, {T}, {E} }`, optional `{ i1, T }`, slice
-  `{ ptr, i64 }`, `[N x T]`, `%coval_user_X`. `ty(t)` becomes `ir_type(t).text()` (one extra hash per call).
+  `{ ptr, i64 }`, `[N x T]`, `%crux_user_X`. `ty(t)` becomes `ir_type(t).text()` (one extra hash per call).
   - Named struct bodies are registered in `declare_types` (`types.cpp:51-72`), so `field()` knows the field types.
   - Field access on a named struct with no body -> ICE.
 - `Value {IrType type; std::string text;}`: SSA value or constant operand.
@@ -78,7 +78,7 @@ bounded IR dump at a printed path. IR text byte-identical across the whole refac
 
 - `Addr::assume(IrType)`, only where the pointee is erased by design:
   - slice data pointer (`expressions.cpp:58`)
-  - `coval_allocate` result (`:404`)
+  - `crux_allocate` result (`:404`)
   - reference / owner dereference (`:11`)
   - borrowed match bindings (`:657`)
 - `constant(IrType, text)` (planned; at the end only unit tests use it, float bits use `floating_constant`):
@@ -117,12 +117,12 @@ bounded IR dump at a printed path. IR text byte-identical across the whole refac
   - One fixed name per slot. Written under the output lock already held (`:542-544`), so no concurrent writer.
     Never `module.ll`, which `metadata.json` / ir_snapshot resolve as the real artifact.
   - Size <= 32 MiB -> `publish_file(staged_ir, dump)` (rename, `source.cpp:219-236`). Larger -> `replace_file`
-    with the first 32 MiB + `; coval: IR truncated at <cap> of <size> bytes` (read bounded).
+    with the first 32 MiB + `; crux: IR truncated at <cap> of <size> bytes` (read bounded).
   - Removed on the next successful build of that slot.
-- Fault hook, env `COVAL_INTERNAL_IR_FAULT`. Read in the driver and always compiled (call 3). Kinds:
+- Fault hook, env `CRUX_INTERNAL_IR_FAULT`. Read in the driver and always compiled (call 3). Kinds:
   - `ir-text`: appends a top-level parse error to the IR text after `llvm_ir()`.
-  - `ir-verify`: appends `define internal void @coval.fault()` with a use-before-def.
-  - `ir-type`: passed in as `LoweringOptions` to `llvm_ir` (`coval.hpp:563`, default none). The Backend emits one
+  - `ir-verify`: appends `define internal void @crux.fault()` with a use-before-def.
+  - `ir-type`: passed in as `LoweringOptions` to `llvm_ir` (`crux.hpp:563`, default none). The Backend emits one
     mistyped `store` through the builder.
   - `ir-width`: passed in as `LoweringOptions::width_fault`. Integer constants are produced as i64 whatever their
     type, so `expression()` must report the width mismatch (E9000) where the value is produced.
@@ -137,8 +137,8 @@ bounded IR dump at a printed path. IR text byte-identical across the whole refac
   step 9, then removed.
 - `src/lowering/{ir,types,module,abi,statements,expressions}.cpp`: migrated per step.
 - `src/lowering/ir.hpp`: Frame folds into FunctionBuilder.
-- `src/coval.hpp`: `LoweringOptions` on `llvm_ir`; `ir_failure` helpers (classify excerpt, bounded dump) declared.
-- `src/ir_failure.cpp` (new, in `coval_frontend`): excerpt + dump, unit-testable.
+- `src/crux.hpp`: `LoweringOptions` on `llvm_ir`; `ir_failure` helpers (classify excerpt, bounded dump) declared.
+- `src/ir_failure.cpp` (new, in `crux_frontend`): excerpt + dump, unit-testable.
 - `src/main.cpp`: verify re-run, dump, hook, forced miss.
 - `tests/ir_builder.cpp` -> ctest `ir-builder`. `tests/ir_failure.cpp` -> ctest `ir-failure`. Both label `fast`.
 - `tests/test_compiler.py`: `test_rejected_ir_is_internal_error`, `test_builder_type_mismatch_is_internal_error`,
@@ -156,7 +156,7 @@ each phase end. Every migration commit (one file or instruction family) must pas
   as a diff);
 - `ir-builder` ctest;
 - the targeted tests named in its step.
-Snapshots use private compiler copies, never `build/covalc.exe`.
+Snapshots use private compiler copies, never `build/cruxc.exe`.
 
 Phase 9a:
 
@@ -263,7 +263,7 @@ Phase 9b:
 
 ## Bump plan
 
-- No persisted format change: cache key `coval-cache-3` hashes compiler identity (no bump). `failed-module.ll` is
+- No persisted format change: cache key `crux-cache-3` hashes compiler identity (no bump). `failed-module.ll` is
   not an artifact and is not in the key or `artifacts` record.
 - Diagnostic codes: E9000 matches schema `^[EWP][0-9]{4}$`. Only message text changes; envelope 1.0 unchanged.
 - No capability change. CMake 0.3.8 -> 0.3.9 at step 9 (R1c then 0.3.10).
@@ -307,13 +307,13 @@ Done 2026-11-17 (0.3.9). Every lowering file emits through `FunctionBuilder` / `
 compile error (probe: `fn.line(...)` / `module.code <<` compile on 9a, fail on the sealed head with "private member").
 
 - Final escapes (`lowering-escapes`, maxima = counts): `assume` 5 (expressions: dereference, slice data,
-  `coval_allocate` result, borrowed match scrutinee; module: Owner payload in its drop helper), `constant` 0
+  `crux_allocate` result, borrowed match scrutinee; module: Owner payload in its drop helper), `constant` 0
   (floating bits go through the kind-checked `floating_constant`), raw 0, `value` 4 (hand-built `Value`s whose
   type is asserted: abi `%argN` spill; expressions and module type label globals), bridge removed.
 - Typed producers (review fix): `expression`, `expression_value`, `cast`, `arithmetic`, `invoke`, `call_value`,
   `matching`, `coalesce`, `attempt` return the `Value` their producing instruction made, so no caller re-wraps text
   as `Value{ir(e.type), text}` (each re-wrap was an uncounted assume). `expression()` checks the producer's type
-  against `ir(e.type)` (void: no value). Guard: `COVAL_INTERNAL_IR_FAULT=ir-width` (integer constants produced at
+  against `ir(e.type)` (void: no value). Guard: `CRUX_INTERNAL_IR_FAULT=ir-width` (integer constants produced at
   i64) -> E9000 "expression: expected i32, got i64"; the same mutant on the string API builds and runs.
 - A null `IrType` (default `Addr` / `Value`) throws "use of a null IR type" from both `text()` and `operator->`.
 - Deviations from the plan:

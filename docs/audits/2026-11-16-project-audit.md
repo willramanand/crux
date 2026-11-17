@@ -23,7 +23,7 @@ Coverage gap: `borrowing.cpp` 730-1925 probed, not read line by line. Not audite
 | 14 | nit | arrays-slices.md says `&T[N]` value converts to Slice (impl rejects, matches amendment) | fix doc | R1 fix-up |
 | 15 | nit | fingerprint = two unpadded FNV-64 hex (ambiguous) | fixed width or BLAKE3 | Quality |
 
-Spec questions answered by user 2026-11-16 -> `Coval_Arrays_Text_Amendment.md` "Clarifications": float casts truncate
+Spec questions answered by user 2026-11-16 -> `Crux_Arrays_Text_Amendment.md` "Clarifications": float casts truncate
 then check; private types in `pub` interfaces rejected; `while (true)` without `break` diverges.
 
 Checked fine: checks identical O0/O2; `a[f()] += 1` place evaluated once; const folding edges; recursive by-value

@@ -1,6 +1,6 @@
 {
   "schema_version": "0.1",
-  "checkpoint": "coval-toolchain-local-packages",
+  "checkpoint": "crux-toolchain-local-packages",
   "date": "2026-11-16",
   "compiler_version": "0.3.0-prototype",
   "language_version": "0.2-draft",
@@ -100,7 +100,7 @@
     "src/borrowing.cpp": "fc4a9ff1cc4134e16d11bae0f51235bfd40a41c42cd63aa75b908351de6eb4db",
     "src/checker.cpp": "bc790d8e66585c2d45b38ac4930515ea9d319976c502b52937faf6816d7a9239",
     "src/config.hpp.in": "6c49eece1b5ff621b56fbb3fd4bfd19ae36635b0f7d777c31d4e8e3341faaa7b",
-    "src/coval.hpp": "9ba952f6ef6dbf9c66ab4dab8c3a47c7f46b46f9533215aab3d62c9d7448778a",
+    "src/crux.hpp": "9ba952f6ef6dbf9c66ab4dab8c3a47c7f46b46f9533215aab3d62c9d7448778a",
     "src/llvm_backend.cpp": "5c6456a2e306b225621be6b05d74dfa87bae984883ea5b365782adeff41e63fb",
     "src/main.cpp": "73b835ef58c7bd2191e03158052894c3b112fbb469331434b40f3adb4c82f70c",
     "src/modules.cpp": "ce846b71ce4114337c032f7eaaad047e15d6aa1cbf2bd2bbd27c5ec47bd3f7fb",
@@ -120,7 +120,7 @@
     "tests/type_parser.cpp": "3726e0b166118d7a5c69491706d4c96043ad06908a2d9f3130491b3117d91048"
   },
   "coverage": [
-    "native covalc/coval separation and shared frontend",
+    "native cruxc/crux separation and shared frontend",
     "explicit source-plan schema 1",
     "pub-only visibility; functions/methods/constants/types/fields private by default",
     "visibility migration preserves comments/literals/C symbol names",
@@ -176,8 +176,8 @@
       "compiler_build": "Debug",
       "path_with_spaces": true,
       "binaries": {
-        "coval": "a3e1fd0da57ed8daffcae756f76ecc94a92d1fd6f671ca623bd04f7cbaba0376",
-        "covalc": "e047bc4b778985df31143d238e410ab973827a4eb5b3752ad774834e15612cc7"
+        "crux": "a3e1fd0da57ed8daffcae756f76ecc94a92d1fd6f671ca623bd04f7cbaba0376",
+        "cruxc": "e047bc4b778985df31143d238e410ab973827a4eb5b3752ad774834e15612cc7"
       },
       "integration": {
         "check": {
@@ -204,8 +204,8 @@
       "compiler_build": "Release",
       "path_with_spaces": true,
       "binaries": {
-        "coval": "a6618838b3a9b15f438e00d6bfe8c57889c3d8d319498a9d45de4cb11697edc6",
-        "covalc": "61dd7943c76efea85366be914a6a529eecb28c40397b7a941b8183115701f073"
+        "crux": "a6618838b3a9b15f438e00d6bfe8c57889c3d8d319498a9d45de4cb11697edc6",
+        "cruxc": "61dd7943c76efea85366be914a6a529eecb28c40397b7a941b8183115701f073"
       },
       "integration": {
         "check": {
@@ -242,7 +242,7 @@
     "linux_release": "ctest --test-dir build-linux-release --output-on-failure",
     "windows_quality": "scripts/check-cpp.ps1",
     "linux_quality": "python3 scripts/check_cpp.py --build-dir build-linux",
-    "installed_example": "coval check|run|test --manifest-path examples/packages/vortex-packer/coval.toml --offline --locked --format json (run/test also --release)",
-    "installed_windows_migration": "tests/test_project.py INSTALLED_COVAL INSTALLED_COVALC WORK ProjectTests.test_local_dependencies_offline_locked ProjectTests.test_v19_module_punctuation_migration_and_idempotence ProjectTests.test_punctuation_migration_preserves_lock_and_rejects_ambiguity"
+    "installed_example": "crux check|run|test --manifest-path examples/packages/vortex-packer/crux.toml --offline --locked --format json (run/test also --release)",
+    "installed_windows_migration": "tests/test_project.py INSTALLED_CRUX INSTALLED_CRUXC WORK ProjectTests.test_local_dependencies_offline_locked ProjectTests.test_v19_module_punctuation_migration_and_idempotence ProjectTests.test_punctuation_migration_preserves_lock_and_rejects_ambiguity"
   }
 }

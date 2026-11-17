@@ -1,6 +1,6 @@
 #include "lowering/backend.hpp"
 
-namespace coval::lowering {
+namespace crux::lowering {
 IrType ir_type(IrTypes& types, const Type& t) {
     if (t.form == Type::Result) {
         std::vector<IrType> value;
@@ -30,7 +30,7 @@ IrType ir_type(IrTypes& types, const Type& t) {
            : t.name == "f32" ? types.f32()
            : t.name == "f64" ? types.f64()
            : t.bits()        ? types.integer(static_cast<unsigned>(t.bits()))
-                             : types.named("coval_user_" + t.name);
+                             : types.named("crux_user_" + t.name);
 }
 IrType Backend::ir(const Type& t) {
     return ir_type(types, t);
@@ -58,7 +58,7 @@ std::string Backend::drop_name(const Type& type) {
     if (found != drop_names.end()) {
         return found->second;
     }
-    auto name = "coval_user_drop_" + std::to_string(drop_types.size());
+    auto name = "crux_user_drop_" + std::to_string(drop_types.size());
     drop_names[type.name] = name;
     drop_types.push_back(type);
     module.declare({name, types.void_type(), {types.ptr()}, {ir(type)}, {}});
@@ -99,4 +99,4 @@ void Backend::declare_constants(const Unit& unit) {
             module.global('@' + c.link_name, "internal constant", ir(c.type), value);
     }
 }
-} // namespace coval::lowering
+} // namespace crux::lowering

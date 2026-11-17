@@ -4,7 +4,7 @@
 #include <string>
 #include <string_view>
 
-namespace coval {
+namespace crux {
 struct TargetDescription {
     const char* name;
     const char* os;
@@ -21,4 +21,4 @@ const TargetDescription& host_target() noexcept;
 bool native_target_available(const TargetDescription& target);
 std::string target_description_json(const TargetDescription& target);
 bool target_predicate_value(std::string_view predicate, std::string_view value);
-} // namespace coval
+} // namespace crux

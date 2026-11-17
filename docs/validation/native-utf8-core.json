@@ -135,7 +135,7 @@
   },
   "prior_full_four_configuration_baseline": "native-target-selection.json; commit 1b3e9c08a900083bd710513a1d81763ed6587595",
   "validation_strategy": "Exhaustive UTF-8 core/oracle, source/parser/formatter regressions and project tests in all four native configurations; full compiler conformance on Windows Debug and Linux Release.",
-  "linux_release_full_compiler_work_root": "/tmp/coval-utf8-validation.QSGx8H",
+  "linux_release_full_compiler_work_root": "/tmp/crux-utf8-validation.QSGx8H",
   "linux_release_work_policy": "Native WSL temporary filesystem for generated fixtures/caches; repository tests and authoritative documents remain in the checkout. No timing comparison claim.",
   "component_sanitizers": {
     "platform": "linux-x64 (Ubuntu under WSL)",
@@ -145,7 +145,7 @@
       "AddressSanitizer",
       "UndefinedBehaviorSanitizer"
     ],
-    "scope": "UTF-8 core and exact-sized input probe only; not whole compiler or Coval programs",
+    "scope": "UTF-8 core and exact-sized input probe only; not whole compiler or Crux programs",
     "core_executable_sha256": "537ea3249585dac815dac50bc2fbea68e97bb60c5f0f088d1f75579a267cb772",
     "probe_executable_sha256": "ee53e6cb2ec5066d6924561d25d99fbdf9ffd83f41d1fd590616f908635fc574",
     "log_sha256": "2121ca85b2d5168c24af737e5902a8c812b3532c0ee6d719534e9f072a0579cf"
@@ -163,7 +163,7 @@
     "src/borrowing.cpp": "1152b5717f22b02bb73b55b13a3b1996e69a926751bb2e16d445e1f09d509d6b",
     "src/checker.cpp": "459a373e8fa01e9665098c5e3a0901f429826bbc11041b0179d1304aa17eca2a",
     "src/config.hpp.in": "6c49eece1b5ff621b56fbb3fd4bfd19ae36635b0f7d777c31d4e8e3341faaa7b",
-    "src/coval.hpp": "97e74344461a48fda309290e1f63623f727710176b4586d264551962f328b9f0",
+    "src/crux.hpp": "97e74344461a48fda309290e1f63623f727710176b4586d264551962f328b9f0",
     "src/format_main.cpp": "f52dcf5a08879aca34247bc86db5da36f4a9cdbb5ec941b62ac9837703d6646a",
     "src/formatter.cpp": "3a5f80a8b3c18e0ee803565b061cb9a4d7aed6383eb9753507d72f351b83133a",
     "src/formatter.hpp": "b699749e7223974df4338c276a141dee7567c4a16151872aaa9ac1d267aa5c59",
@@ -196,8 +196,8 @@
   },
   "cmake_sha256": "95d9942236485c8631e6376baec05de998ee7bc88504410241824c597153b60d",
   "source_provenance": {
-    "Coval_Language_Spec_v0.md": "1c57f7e7c69192cc21ba221c5b57d0410f414627864c00f751baa7b1afa5d16c",
-    "Coval_Target_Platform_Requirements.md": "8779bb2d24a03e20a45a1b543796962c6e6d6eedb924f8b867a3a40fad8652b6",
+    "Crux_Language_Spec_v0.md": "1c57f7e7c69192cc21ba221c5b57d0410f414627864c00f751baa7b1afa5d16c",
+    "Crux_Target_Platform_Requirements.md": "8779bb2d24a03e20a45a1b543796962c6e6d6eedb924f8b867a3a40fad8652b6",
     "STANDARD_LIBRARY.md": "078e6fca22fac3416757c93408ab12d5aada661748ecfb25ec0aa2f51e921848",
     "design_extensions_manifest.json": "d616ba93f1e3772f2f2a422dc934e8cebb9bb169bf0f3ef03382bab2e21bd7d9"
   },
@@ -219,7 +219,7 @@
     "windows_full": "ctest --test-dir build --output-on-failure",
     "windows_release": "scripts/build.ps1 -Configuration Release -SkipTests; ctest --test-dir build-release -E conformance --output-on-failure; tests/test_compiler.py with four named source regression groups",
     "linux_debug": "ctest --test-dir build-linux -E \"conformance|project-tool\"; ctest --test-dir build-linux -R project-tool; tests/test_compiler.py with four named source regression groups",
-    "linux_release": "cmake --build build-linux-release; ctest --test-dir build-linux-release -E conformance; python3 tests/test_compiler.py build-linux-release/covalc /tmp/coval-utf8-validation.XXXXXX",
+    "linux_release": "cmake --build build-linux-release; ctest --test-dir build-linux-release -E conformance; python3 tests/test_compiler.py build-linux-release/cruxc /tmp/crux-utf8-validation.XXXXXX",
     "source_regression_groups": [
       "test_utf8_source_and_text_escape_scalars",
       "test_utf8_spans_and_determinism",
@@ -233,7 +233,7 @@
     "This is an encoding foundation, not public String/StringView implementation or a completed standard-library milestone.",
     "General text expressions, owned text, borrowed views/buffers, byte slices and string operations remain unsupported.",
     "UTF-16/OS path conversion, lossy decoding, normalization, grapheme segmentation and locale behavior are not implemented.",
-    "Unsafe C pointer helpers require valid readable/writable spans; no raw-pointer constructor is exposed as a safe Coval API.",
+    "Unsafe C pointer helpers require valid readable/writable spans; no raw-pointer constructor is exposed as a safe Crux API.",
     "The first filesystem operation and real backend conformance remain outstanding.",
     "Windows Release/Linux Debug run focused compiler regressions here; full 146-group compiler runs are Windows Debug/Linux Release.",
     "Sanitizer results apply only to the UTF-8 component, not the full compiler/runtime, M2 ownership or native C ABI.",
