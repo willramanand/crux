@@ -740,6 +740,8 @@ std::string source_plan(const Graph& graph) {
             dependencies.insert(alias, target);
         }
         nodes.push_back(toml::table{{"id", id},
+                                    {"name", package.name},
+                                    {"version", package.version},
                                     {"root", package.root.generic_string()},
                                     {"source_root", portable(package.source_root, package.root)},
                                     {"entry", portable(package.entry, package.root)},

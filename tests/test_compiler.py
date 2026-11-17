@@ -1703,6 +1703,50 @@ class CompilerTests(unittest.TestCase):
                 binary = executable.read_bytes()
                 for spelling in {str(source.parent), source.parent.as_posix()}:
                     self.assertNotIn(spelling.encode(), binary)
+        # A source outside its module root keeps only its file name.
+        outside = self.fixture("module main;\nfn main() {\n    let x: u8[1] = [0];\n"
+                               "    let i: usize = 3;\n    let y = x[i];\n}\n")
+        sibling = outside.parent.parent / (outside.parent.name + "-root")
+        sibling.mkdir(exist_ok=True)
+        executable = outside.parent / ("program.exe" if os.name == "nt" else "program")
+        result = self.invoke("build", outside, "--module-root", sibling, "-o", executable,
+                             "--format", "json")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        run = subprocess.run([str(executable)], capture_output=True, text=True, timeout=10)
+        self.assertEqual(run.stderr.splitlines()[0], "main.cx:5:13: P0006: index out of bounds")
+        for spelling in {str(outside.parent), outside.parent.as_posix()}:
+            self.assertNotIn(spelling.encode(), executable.read_bytes())
+        # Dependency units print `<package name>/`; a name or version that is not plain label
+        # text falls back to the package identity.
+        application = self.module_fixture({
+            "main.cx": "module main;\nimport dep;\nfn main(): i32 {\n    return dep::cell(2);\n}\n"})
+        library = self.fixture("").parent / "lib.cx"
+        library.write_text("module lib;\npub fn cell(i: usize): i32 {\n"
+                           "    let a: u8[2] = [1, 2];\n    return a[i] as i32;\n}\n")
+        plan = application.parent / "plan.toml"
+        executable = application.parent / ("program.exe" if os.name == "nt" else "program")
+        for label_fields, prefix in (('name="dep-lib"\nversion="1.2.0"\n', "dep-lib/"),
+                                     ('name="../up"\nversion="1"\n', "p_dep/"),
+                                     ('name="' + "n" * 65 + '"\n', "p_dep/"),
+                                     ("", "p_dep/")):
+            with self.subTest(label=label_fields):
+                plan.write_text(
+                    'schema_version=1\nentry_package="p_main"\n'
+                    '[[packages]]\nid="p_main"\nroot=' + json.dumps(application.parent.as_posix()) +
+                    '\nsource_root="."\nentry="main.cx"\n[packages.dependencies]\ndep="p_dep"\n'
+                    '[[packages]]\nid="p_dep"\n' + label_fields +
+                    'root=' + json.dumps(library.parent.as_posix()) +
+                    '\nsource_root="."\nentry="lib.cx"\n')
+                result = self.invoke("build", application, "--source-plan", plan, "-o", executable,
+                                     "--format", "json")
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+                run = subprocess.run([str(executable)], capture_output=True, text=True, timeout=10)
+                self.assertEqual(run.stderr.splitlines()[0],
+                                 prefix + "lib.cx:4:12: P0006: index out of bounds")
+                binary = executable.read_bytes()
+                for folder in (application.parent, library.parent):
+                    for spelling in {str(folder), folder.as_posix()}:
+                        self.assertNotIn(spelling.encode(), binary)
         cases = [
             ("fn f(x: i8): i8 { return x + 1; } fn main() { let x = f(127); }",
              "P0001: integer overflow"),

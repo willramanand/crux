@@ -357,14 +357,15 @@ class Loader {
     }
     // The path panics print for `unit`: relative to its module root with `/` separators, so a
     // binary does not embed the build machine's directories. Units of another package are
-    // `<package_id>/<path>`. A source outside its root (a package entry file) keeps its name.
+    // `<package label>/<path>` (name, name@version or identity). A source outside its root (a
+    // package entry file) keeps its name.
     std::string runtime_path(const Unit& unit) const {
         fs::path base = root;
         std::string prefix;
         if (source_plan) {
             base = source_plan->packages.at(unit.package_id).source_root;
             if (unit.package_id != source_plan->entry_package) {
-                prefix = unit.package_id + '/';
+                prefix = source_plan->packages.at(unit.package_id).label + '/';
             }
         }
         std::error_code error;

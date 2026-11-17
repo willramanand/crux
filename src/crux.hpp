@@ -544,6 +544,8 @@ struct Unit {
 };
 struct CompilerPackage {
     std::filesystem::path root, source_root, entry;
+    // name/version: optional plan fields; label: the runtime panic path prefix (source_plan.cpp).
+    std::string name, version, label;
     std::map<std::string, std::string> dependencies;
     // Tree moves allocate under the Windows debug STL. Keep these small input records copyable.
     CompilerPackage() = default;

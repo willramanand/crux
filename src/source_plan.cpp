@@ -24,6 +24,15 @@ bool identifier(const std::string& value) {
                c == '_';
     });
 }
+// A package name or version as it may appear in runtime panic paths: bounded printable text that
+// cannot read as a path step.
+bool label_part(const std::string& value, std::string_view extra) {
+    return !value.empty() && value.size() <= 64 && value != "." && value != ".." &&
+           std::all_of(value.begin(), value.end(), [&](char c) {
+               return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                      c == '_' || c == '-' || extra.find(c) != std::string_view::npos;
+           });
+}
 } // namespace
 std::unique_ptr<SourcePlan> read_source_plan(Source& diagnostics, const fs::path& path) {
     Source input{path.string(), {}, {}};
@@ -61,8 +70,8 @@ std::unique_ptr<SourcePlan> read_source_plan(Source& diagnostics, const fs::path
             }
             for (const auto& [key, unused] : *table) {
                 (void)unused;
-                static const std::set<std::string_view> fields = {"id", "root", "source_root",
-                                                                  "entry", "dependencies"};
+                static const std::set<std::string_view> fields = {
+                    "id", "name", "version", "root", "source_root", "entry", "dependencies"};
                 if (!fields.contains(key.str())) {
                     throw std::runtime_error("unknown compiler package field: " +
                                              std::string(key.str()));
@@ -81,6 +90,15 @@ std::unique_ptr<SourcePlan> read_source_plan(Source& diagnostics, const fs::path
                 throw std::runtime_error("compiler package root is unavailable: " + root);
             }
             CompilerPackage package;
+            package.name = (*table)["name"].value_or(std::string{});
+            package.version = (*table)["version"].value_or(std::string{});
+            // Only labels: text outside the safe form drops back to the identity, never fails.
+            if (!label_part(package.name, "")) {
+                package.name.clear();
+            }
+            if (!label_part(package.version, ".+")) {
+                package.version.clear();
+            }
             package.root = fs::canonical(root);
             auto source_root = (*table)["source_root"].value_or(std::string{"src"});
             const auto entry = (*table)["entry"].value_or(std::string{});
@@ -116,6 +134,23 @@ std::unique_ptr<SourcePlan> read_source_plan(Source& diagnostics, const fs::path
         }
         if (!result->packages.contains(result->entry_package)) {
             throw std::runtime_error("source plan does not define its entry package");
+        }
+        // Runtime path prefix: the name, `name@version` when names repeat, else the identity.
+        std::map<std::string, size_t> names, versions;
+        for (const auto& [id, package] : result->packages) {
+            (void)id;
+            ++names[package.name];
+            ++versions[package.name + '@' + package.version];
+        }
+        for (auto& [id, package] : result->packages) {
+            const auto both = package.name + '@' + package.version;
+            if (!package.name.empty() && names[package.name] == 1) {
+                package.label = package.name;
+            } else if (!package.name.empty() && !package.version.empty() && versions[both] == 1) {
+                package.label = both;
+            } else {
+                package.label = id;
+            }
         }
         for (const auto& [id, package] : result->packages) {
             (void)id;

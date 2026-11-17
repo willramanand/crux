@@ -66,6 +66,41 @@ class ProjectTests(unittest.TestCase):
         self.assertTrue(list((app/'.crux/compiler/cache').glob('*/metadata.json')))
         self.assertNotIn(str(self.root).replace('\\','/'),locked.decode())
 
+    def test_dependency_panic_paths_name_the_package(self):
+        # A panic inside a dependency prints `<package>/<path>`: the name, `name@version` when two
+        # packages share a name, and never the absolute directory the build ran in.
+        app=self.new('panic-app')
+        (self.root/'one').mkdir()
+        (self.root/'two').mkdir()
+        first=self.new('one/shared',True)
+        second=self.new('two/shared',True)
+        manifest=second/'crux.toml'
+        manifest.write_text(manifest.read_text().replace("version = '0.1.0'","version = '0.2.0'"))
+        self.assertIn('0.2.0',manifest.read_text())
+        body='module lib; pub fn cell(i:usize):i32{\nlet a:u8[2]=[1,2];\nreturn a[i] as i32;}'
+        for library in (first,second):
+            (library/'src/lib.cx').write_text(body)
+        self.invoke('add','first','--path',first,'--manifest-path',app/'crux.toml','--offline')
+        self.invoke('add','second','--path',second,'--manifest-path',app/'crux.toml','--offline')
+        executable=self.root/('panic.exe' if os.name=='nt' else 'panic')
+        for alias,label in (('first','shared@0.1.0'),('second','shared@0.2.0')):
+            with self.subTest(alias=alias):
+                (app/'src/main.cx').write_text(f'module main; import first; import second; fn main():i32{{return {alias}::cell(2);}}')
+                self.invoke('build','--manifest-path',app/'crux.toml','--offline','-o',executable)
+                run=subprocess.run([str(executable)],capture_output=True,text=True,timeout=10)
+                self.assertNotEqual(run.returncode,0)
+                self.assertEqual(run.stderr.splitlines()[0],f'{label}/lib.cx:3:8: P0006: index out of bounds')
+                binary=executable.read_bytes()
+                for spelling in {str(self.root),self.root.as_posix()}:
+                    self.assertNotIn(spelling.encode(),binary)
+        # One dependency: its plain name.
+        solo=self.new('solo-app')
+        self.invoke('add','first','--path',first,'--manifest-path',solo/'crux.toml','--offline')
+        (solo/'src/main.cx').write_text('module main; import first; fn main():i32{return first::cell(2);}')
+        self.invoke('build','--manifest-path',solo/'crux.toml','--offline','-o',executable)
+        run=subprocess.run([str(executable)],capture_output=True,text=True,timeout=10)
+        self.assertEqual(run.stderr.splitlines()[0],'shared/lib.cx:3:8: P0006: index out of bounds')
+
     def test_symbol_imports_across_package_aliases(self):
         app=self.new('import-app')
         library=self.new('import-library',True)
