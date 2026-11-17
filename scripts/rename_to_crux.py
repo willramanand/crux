@@ -7,12 +7,16 @@ Run from anywhere inside a checkout, with an isolated interpreter:
     python -I scripts/rename_to_crux.py --refresh-manifest   # re-pin docs/design_extensions_manifest.json
 
 Rules (applied per line, bytes in / bytes out, line endings preserved):
+  0. Editor metadata: a TextMate scope ending in `.<old>` (`source.<old>`,
+     `keyword.control.<old>`, ...) names the language -> `.crux`; a quoted bare `"<old>"` in a
+     file-type list (`fileTypes`, `file-types`, `file_types`, `path_suffixes`) is the extension
+     without its dot -> `"cx"`.
   1. `.<old>` as the project cache/build directory or temp-file infix -> `.crux`
-     (preceded by a path separator, or followed by `/`, `\\` or `-`).
+     (preceded by a path separator, or followed by `/`, `-` or a `\\` that does not escape a quote).
   2. `.<old>` as a source extension after a file-name character -> `.cx`.
   3. A remaining bare `".<old>"` is the directory when the line is a directory context
-     (ignore_patterns, path parts, fs::path(...), name comparisons, cache prose), else the
-     extension. Every bare decision is printed for review.
+     (ignore_patterns, path parts, fs::path(...), name comparisons, cache prose, a list beside
+     `'*.ext'` glob patterns), else the extension. Every bare decision is printed for review.
   4. Case-aware name replacement: UPPER -> CRUX, Title -> Crux, lower -> crux. This also covers
      the compiler binary (`<old>c` -> `cruxc`), env vars, runtime symbols and namespaces.
 
@@ -43,11 +47,15 @@ EXCLUDED_FILES = {"scripts/rename_to_crux.py", "docs/Crux_Rename_Update.md"}
 EXCLUDED_PATTERNS = (re.compile(r"^benchmarks/.*\d{4}-\d{2}-\d{2}/.*\.json$"),)
 
 o = OLD.encode()
-DIR_RULE = re.compile(rb"(?<=[/\\])\." + o + rb"|(?<=/[\"'])\." + o + rb"|\." + o + rb"(?=[/\\-])")
+SCOPE_RULE = re.compile(rb"(?<![\w./\\*-])((?:source|comment|punctuation|keyword|storage|entity|variable|constant"
+                        rb"|string|support|meta|invalid|markup|text)(?:\.[a-z0-9$-]+)*)\." + o + rb"(?![\w-])")
+FILE_TYPE_LINE = re.compile(rb"fileTypes|file-types|file_types|path_suffixes")
+FILE_TYPE_RULE = re.compile(rb"([\"'])" + o + rb"\1")
+DIR_RULE = re.compile(rb"(?<=[/\\])\." + o + rb"|(?<=/[\"'])\." + o + rb"|\." + o + rb"(?=[/-]|\\(?![\"']))")
 EXT_RULE = re.compile(rb"(?<=[A-Za-z0-9_*}])\." + o + rb"(?![A-Za-z0-9_])")
 BARE_RULE = re.compile(rb"\." + o + rb"(?![A-Za-z0-9_])")
 DIR_LINE = re.compile(rb"ignore_patterns|\bparts\b|fs::path\(\"\." + o + rb"\"\)|\.name\s*!=|\"\.cairn\"|`\." + o
-                      + rb"` cache")
+                      + rb"` cache|[\"']\*\.\w+[\"']\s*,")
 NAME_RULES = ((OLD_UPPER.encode(), b"CRUX"), (OLD_TITLE.encode(), b"Crux"), (o, b"crux"))
 ANY_OLD = re.compile(o, re.IGNORECASE)
 PROTECTED_REFERENCE = re.compile(rb"(benchmarks/(?:[\w.-]+/)*\d{4}-\d{2}-\d{2}/(?:[\w.-]+/)*[\w.-]+\.json)")
@@ -72,6 +80,9 @@ def transform_line(line, where, log):
     if len(pieces) > 1:
         return b"".join(piece if index % 2 else transform_line(piece, where, log)
                         for index, piece in enumerate(pieces))
+    line = SCOPE_RULE.sub(rb"\1.crux", line)
+    if FILE_TYPE_LINE.search(line):
+        line = FILE_TYPE_RULE.sub(rb"\1cx\1", line)
     line = DIR_RULE.sub(b".crux", line)
     line = EXT_RULE.sub(b".cx", line)
     if BARE_RULE.search(line):
