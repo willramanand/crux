@@ -28,7 +28,7 @@ waits). 2. R1c phase 2 (typed API). 3. R1c milestone review + push. 4. R2. 5. R3
 
 ## Gotchas
 
-- Crew: max 2 concurrent builders; reviewer/verifier only at milestone end. Test tiers: memory `test-tiers`.
+- Crew: ONE subagent at a time (user 2026-11-17, tokens); reviewer/verifier only at milestone end. Test tiers: memory `test-tiers`.
 - Agents must not run `build/covalc.exe` (locks lead rebuilds) -> private copies.
 - Stash `659cf830860a62874c3042baff7de083be069f0c` = old text prototype, local only. Never apply unchanged; don't
   reuse its native scalar routines; re-implement `type` alias per amendment.
