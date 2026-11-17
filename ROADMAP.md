@@ -130,6 +130,18 @@ every build; frontend fast (52 ms). Data: `docs/PERFORMANCE.md`, `benchmarks/per
 
 - [ ] C header import tool (SDL3, Vulkan, OpenGL, platform APIs), C callbacks, explicit struct layout/alignment
 
+## S Self-hosting (formatter first, then compiler; parallel lane to G; design doc first)
+
+Needs R4 generics, R5 collections + owned text, R6 files/args/process + C interop. Bootstrap seed = C++ compiler
+(stage0), kept building the Crux compiler until stage2 == stage3; then decide seed policy (frozen C++ stage0 vs
+committed bootstrap artifact) in design doc.
+- [ ] S1 `crux fmt` in Crux: byte-identical output vs C++ formatter on whole corpus + fuzz differential; perf >= C++
+- [ ] S2 Compiler frontend in Crux (lexer, parser, resolver, checker, borrow): diagnostics JSON identical vs C++
+- [ ] S3 Lowering in Crux via LLVM C API (P1 in-process design carried over): `ir_snapshot` byte-identical vs C++
+- [ ] S4 Bootstrap: stage0 (C++) -> stage1 -> stage2 -> stage3; stage2 == stage3 bytes; Win + Linux
+- [ ] S5 Perf: self-hosted compiler meets P1 budgets, faster than C++ compiler on the large-project generator
+- [ ] S6 LSP + project CLI in Crux; C++ tree retired to bootstrap-only (or removed per seed policy)
+
 ## G Games + graphics track: Rhift flagship (after R6 C interop; design doc first)
 
 Rhift (`C:/repos/rhift`, C3 GPU layer D3D12 + Vulkan, C ABI, hosts Ptah + ProjectVortex) stays C3 until ported.
