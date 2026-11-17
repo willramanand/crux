@@ -1613,6 +1613,24 @@ class CompilerTests(unittest.TestCase):
         self.assertEqual(a.stdout,b.stdout)
         self.assertEqual(self.envelope(a)["checks"]["syntax"],"passed")
 
+    def test_utf8_source_and_text_escape_scalars(self):
+        prefix='module unicode; // \u00e9\U0001f600 '.encode()
+        invalid=[b'\x80',b'\xc0\x80',b'\xc1\xbf',b'\xc2',b'\xe0\x9f\xbf',
+                 b'\xed\xa0\x80',b'\xed\xbf\xbf',b'\xf0\x8f\xbf\xbf',
+                 b'\xf4\x90\x80\x80',b'\xf5\x80\x80\x80',b'\xe2(\xa1']
+        for suffix in invalid:
+            with self.subTest(invalid=suffix):
+                data=self.reject(prefix+suffix+b'\nfn main(){}','E0001')
+                span=data['diagnostics'][0]['primary_span']
+                self.assertEqual((span['start_byte'],span['end_byte']),(len(prefix),len(prefix)+1))
+                self.assertEqual(span['start_column'],len(prefix.decode())+1)
+        for point in (0x80,0x7ff,0x800,0xd7ff,0xe000,0xfffe,0xffff,0x10000,0x10ffff):
+            source=self.fixture(prefix+chr(point).encode()+b'\nfn main(){}')
+            self.assertEqual(self.envelope(self.invoke('check',source,'--format','json'))['status'],'success')
+            self.reject(f'module unicode; @target::os("\\u{{{point:x}}}") fn selected(){{}}','E0121')
+        for escape in ('\\u{}','\\u{d800}','\\u{dfff}','\\u{110000}','\\u{1234567}'):
+            self.reject(f'module unicode; @target::os("{escape}") fn selected(){{}}','E0007')
+
     def test_nesting_and_malformed_smoke(self):
         self.reject("module types; fn f(x:"+"("*300+"i32"+")"*300+"){}", "E0002")
         self.reject("module types; fn f(x:"+"& "*300+"i32){}", "E0002")

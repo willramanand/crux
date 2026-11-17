@@ -1,5 +1,6 @@
 #include "config.hpp"
 #include "coval.hpp"
+#include "utf8.h"
 
 #include <array>
 #include <bit>
@@ -39,32 +40,11 @@ void Source::validate() {
     if (text.size() > size_t{4} * 1024 * 1024) {
         fail("E0002", "prototype source limit is 4 MiB", {0, 0});
     }
-    for (size_t i = 0; i < text.size();) {
-        auto c = static_cast<unsigned char>(text[i]);
-        if (c < 0x80) {
-            ++i;
-            continue;
-        }
-        size_t n = c >= 0xc2 && c <= 0xdf   ? 2
-                   : c >= 0xe0 && c <= 0xef ? 3
-                   : c >= 0xf0 && c <= 0xf4 ? 4
-                                            : 0;
-        uint32_t cp = n ? c & ((1u << (7 - n)) - 1) : 0;
-        if (!n || i + n > text.size()) {
-            fail("E0001", "source is not valid UTF-8", {i, i + 1});
-        }
-        for (size_t j = 1; j < n; ++j) {
-            auto d = static_cast<unsigned char>(text[i + j]);
-            if ((d & 0xc0) != 0x80) {
-                fail("E0001", "source is not valid UTF-8", {i, i + j + 1});
-            }
-            cp = (cp << 6) | (d & 63);
-        }
-        if ((n == 3 && cp < 0x800) || (n == 4 && cp < 0x10000) || cp > 0x10ffff ||
-            (cp >= 0xd800 && cp <= 0xdfff)) {
-            fail("E0001", "source is not valid UTF-8", {i, i + n});
-        }
-        i += n;
+    const auto validation =
+        coval_utf8_validate(reinterpret_cast<const unsigned char*>(text.data()), text.size());
+    if (!validation.valid) {
+        fail("E0001", "source is not valid UTF-8",
+             {validation.error_offset, validation.error_offset + 1});
     }
 }
 std::string json_string(const std::string& value) {
@@ -145,25 +125,12 @@ std::string decode_text(Source& source, const Token& token) {
                 point = point * 16 + digit;
                 ++i;
             }
-            if (!digits || i + 1 >= token.text.size() || point > 0x10ffff ||
-                (point >= 0xd800 && point <= 0xdfff)) {
+            std::array<unsigned char, 4> encoded{};
+            const auto width = coval_utf8_encode(point, encoded.data());
+            if (!digits || i + 1 >= token.text.size() || width == 0) {
                 source.fail("E0007", "Unicode escape must contain a valid scalar", token.span);
             }
-            if (point < 0x80) {
-                result += static_cast<char>(point);
-            } else if (point < 0x800) {
-                result += static_cast<char>(0xc0 | (point >> 6));
-                result += static_cast<char>(0x80 | (point & 63));
-            } else if (point < 0x10000) {
-                result += static_cast<char>(0xe0 | (point >> 12));
-                result += static_cast<char>(0x80 | ((point >> 6) & 63));
-                result += static_cast<char>(0x80 | (point & 63));
-            } else {
-                result += static_cast<char>(0xf0 | (point >> 18));
-                result += static_cast<char>(0x80 | ((point >> 12) & 63));
-                result += static_cast<char>(0x80 | ((point >> 6) & 63));
-                result += static_cast<char>(0x80 | (point & 63));
-            }
+            result.append(reinterpret_cast<const char*>(encoded.data()), width);
         } else {
             source.fail("E0007", "unknown text escape", token.span);
         }
