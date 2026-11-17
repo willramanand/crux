@@ -302,7 +302,11 @@ Phase P1d: frontend scale:
 Phase P1e: O2, link, sign-off:
 
 20. [O] O2 strategy A/B (single / per-module / ThinLTO) on `lowering_mix` + `lowering_fanin` + generator.
-    Check: O2 budgets; 5 kernels in band.
+    Check: O2 budgets; 5 kernels in band. O2 goal: cold <= 1.0x clang -O2 on the C twin (same host, cores);
+    one-body / public edits re-optimize only changed / dependent CGUs.
+20b. [O] Fast-dev profile (user 2026-11-17): `-O1`-class pipeline, per-CGU cached, for games / apps that are
+    unplayable at O0. Profile name + pass pipeline picked by A/B (build time vs kernel + generated-program
+    runtime). Check: 100k one-body rebuild 1-2 s; kernels within ~2x of O2; budgets row added to the table.
 21. [O] Link scaling at 1M + in-process lld decision (rule in "Runtime + link"). Check: link-only budgets; if
     adopted: lld runs twice in one process (`canRunAgain`), exits match the spawned result.
 22. [S] Sign-off: `PERFORMANCE.md`, `TOOLCHAIN.md`, roadmap ticks. User checklist: generate 100k, `crux build`,
@@ -376,6 +380,8 @@ Phase P1e: O2, link, sign-off:
 11. CGU = module (+ hash buckets for > 64 KB). Per-bucket caching waits for the P2 location table.
 12. Doc rules inferred (no project CLAUDE.md; precedent `typed-ir-builder.md` Calls #8): <= ~350 lines, <= 6 steps
     per phase, 22 steps -> 5 phases.
+13. Fast-dev optimized profile (step 20b, user OK 2026-11-17): O0 too slow to play-test games -> devs live in
+    optimized builds -> needs incremental O1-class builds. O2 cold target = clang parity, not better (LLVM-bound).
 
 ## Implementation notes
 

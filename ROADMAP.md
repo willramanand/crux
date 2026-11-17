@@ -73,7 +73,8 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
       interface hash, security review), no-op manifest, differential fuzz (steps 12-16)
 - [ ] P1d frontend scale (0.3.14): throughput >= 20 MB/s/thread, parallel frontend, body skip only on budget miss
       (steps 17-19)
-- [ ] P1e O2 + link + sign-off (0.3.15): O2 strategy A/B, link scaling / in-process lld decision (steps 20-22)
+- [ ] P1e O2 + link + sign-off (0.3.15): O2 strategy A/B (cold <= clang -O2 on C twin), O1-class fast-dev profile
+  (step 20b), link scaling / in-process lld decision (steps 20-22)
 - [ ] Sign-off: user edits a 100k-line generated project; one-body edit rebuild feels instant (<= 150 ms)
 
 ## R2 Bounded text slice (allocation-free)
