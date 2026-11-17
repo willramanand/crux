@@ -580,6 +580,31 @@ void validate_result_storage(Source& source, const Type& type, Span span) {
         validate_result_storage(source, *type.error, span);
     }
 }
+// Struct, variant, `new` or array value anywhere in an initializer (iterative: parser-bounded
+// but untrusted depth).
+bool composite_value(const Expr& root) {
+    std::vector<const Expr*> pending{&root};
+    while (!pending.empty()) {
+        const Expr& e = *pending.back();
+        pending.pop_back();
+        switch (e.kind) {
+        case Expr::Initializer:
+        case Expr::Variant:
+        case Expr::New:
+        case Expr::ArrayLiteral:
+        case Expr::ArrayRepeat:
+            return true;
+        default:
+            break;
+        }
+        for (const auto& arg : e.args) {
+            if (arg) {
+                pending.push_back(arg.get());
+            }
+        }
+    }
+    return false;
+}
 class Checker {
     Source& s;
     Module& module;
@@ -2311,6 +2336,14 @@ class Checker {
             c.type = resolve_type(program, unit, c.type, c.span);
             if (c.type.contains_borrow()) {
                 s.fail("E0204", "borrowed references cannot be stored in globals", c.span);
+            }
+            // This pass runs before struct fields and enum payloads resolve, so composite
+            // values would report misleading type errors: they are unsupported in constants.
+            if (c.type.form != Type::Named || c.type.bits() == 0 || composite_value(*c.expr)) {
+                s.fail("E0901",
+                       "constant requires a scalar constant expression; composite constants are "
+                       "not implemented",
+                       c.span);
             }
             constant_initializer = true;
             expression(c.expr, c.type);

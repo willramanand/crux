@@ -3678,6 +3678,14 @@ fn main(): i32 {
             ("fn f(a: u8[4_]) {}", "E0003"),
             ("const N: usize = missing(); fn f(a: u8[N]) {}", "E0100"),
             ("fn g(): usize { return 4; } const N: usize = g(); fn f(a: u8[N]) {}", "E0901"),
+            # Composite constants: the hoisted pass runs before fields resolve, so these must
+            # stay E0901 rather than misleading type errors.
+            ("struct P { x: i32; a: u8[2]; } const Q: P = P { x: 1, a: [1, 2] };", "E0901"),
+            ("struct B { v: i32; } struct P { x: i32; b: own B; } "
+             "const Q: i32 = P { x: 1, b: new B { v: 1 } }.x;", "E0901"),
+            ("enum E { a { x: u8[2] }, b } const Q: E = E.a { x: [1, 2] };", "E0901"),
+            ("struct P { x: Late; } type Late = i32; const Q: P = P { x: 1 };", "E0901"),
+            ("const Q: u8 = [1, 2][0];", "E0901"),
         ]
         for declarations, code in cases:
             with self.subTest(declarations=declarations):
