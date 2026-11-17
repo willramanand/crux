@@ -66,8 +66,8 @@
     },
     {
       "name": "Crux_Rename_Update.md",
-      "bytes": 8067,
-      "sha256": "04e5339280812aa0b425d07f22130383969af4d313d749c56a4e48e193fb9c31"
+      "bytes": 8255,
+      "sha256": "de736b08c311dd497a5c537dc2db56eeff9852be24478e5f9ec528839982c487"
     },
     {
       "name": "Crux_Package_Management_Agent_Update.md",
@@ -171,6 +171,21 @@
           "bytes": 4395,
           "sha256": "981a952967fc37d13aad4b8a905bff3d7ab787defb97939f6db2e05fb9b5d598"
         }
+      ]
+    },
+    {
+      "name": "diagnostics.schema.json",
+      "original_path": "original/diagnostics.schema.json",
+      "bytes": 5605,
+      "sha256": "35e5d43b01da1d57b9ccc2a453f5bf9d810729f95df267081286731ff2f87bc7",
+      "authority": "User rename to Crux, 2026-11-17: every name changes, including the protocol identity",
+      "sections": [
+        "$id",
+        "title"
+      ],
+      "original_name": "diagnostics.schema.json",
+      "prior_authorities": [
+        "Crux_Rename_Update.md"
       ]
     }
   ]

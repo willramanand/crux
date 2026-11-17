@@ -2050,6 +2050,7 @@ class CompilerTests(unittest.TestCase):
             raw=(ROOT/"docs"/entry["name"]).read_bytes()
             self.assertEqual(len(raw),entry["bytes"])
             self.assertEqual(hashlib.sha256(raw).hexdigest(),entry["sha256"])
+        self.assertEqual(SCHEMA["$id"],"urn:crux:diagnostics:1.0")
 
     def test_cache_invalidation(self):
         source=self.fixture("module cache; pub fn f():i32{return 1;} fn main():i32{return f();}","cache with spaces & characters")
