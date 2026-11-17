@@ -3972,6 +3972,32 @@ fn main(): i32 {
             with self.subTest(declarations=declarations):
                 self.reject("module main; " + declarations + " fn main() {}", code)
 
+    def test_slice_bound_reservations_nest(self):
+        # A subview's bound reservations must release only their own stack entries: an outer
+        # argument or index holding the same loan stays held (was a crash, E9000).
+        helpers = ("fn two(x: Slice<u8>, y: Slice<u8>): bool { return x.len() < y.len(); } "
+                   "fn three(x: Slice<u8>, y: Slice<u8>, a: &mut u8[4]): bool { return true; } "
+                   "fn bump(a: &mut u8[4]): usize { a[0] = 1; return 0; } ")
+        accepted = [
+            "fn f(s: Slice<u8>): bool { return two(s.slice(0, 1), s.slice(1, s.len())); }",
+            "fn f(s: Slice<u8>): bool { return two(s, s.slice(0, 1)); }",
+            "fn f(s: Slice<u8>): u8 { return s[s.slice(0, 1).len()]; }",
+        ]
+        for declarations in accepted:
+            with self.subTest(declarations=declarations):
+                source = self.fixture("module main; " + helpers + declarations + " fn main() {}")
+                data = self.envelope(self.invoke("check", source, "--format", "json"))
+                self.assertEqual(data["status"], "success", data)
+        start = "var a: u8[4] = [1, 2, 3, 4]; let s: Slice<u8> = &a; "
+        rejected = [
+            start + "let r = three(s, s.slice(0, 1), &mut a);",
+            start + "let t = s.slice(s.slice(0, 1).len(), bump(&mut a));",
+            start + "let x = s[s.slice(0, 1).len() + bump(&mut a)];",
+        ]
+        for body in rejected:
+            with self.subTest(body=body):
+                self.reject("module main; " + helpers + "fn main() { " + body + " }", "E0202")
+
     def test_type_aliases(self):
         program = """module main;
 type Byte = u8;

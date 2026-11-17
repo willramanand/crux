@@ -998,16 +998,15 @@ class BorrowChecker {
             // The base address is computed before the index, so the base must stay unchanged
             // while the index runs: hold a shared reservation on every base path meanwhile.
             auto result = places(*e.args[0], state);
-            std::vector<Held> reservations;
+            // Pop exactly what was pushed: an outer expression may hold an equal entry.
+            const size_t before = state.held.size();
             for (const auto& path : result) {
-                reservations.push_back({borrow(e, path, false, state), path.certain});
-                state.held.push_back(reservations.back());
+                state.held.push_back({borrow(e, path, false, state), path.certain});
             }
             expression(*e.args[1], state);
-            std::erase_if(state.held, [&](const Held& entry) {
-                return std::find(reservations.begin(), reservations.end(), entry) !=
-                       reservations.end();
-            });
+            if (state.reachable) {
+                state.held.resize(before);
+            }
             for (auto& path : result) {
                 path.mut = path.mut && e.mutable_place;
             }
@@ -1054,17 +1053,17 @@ class BorrowChecker {
         if (!state.reachable) {
             return unknown(e.type);
         }
+        // Pop exactly what was pushed: an outer argument or index may hold an equal entry.
+        const size_t before = state.held.size();
         state.held.insert(state.held.end(), reservations.begin(), reservations.end());
         expression(*e.args[1], state);
         if (state.reachable) {
             expression(*e.args[2], state);
         }
-        std::erase_if(state.held, [&](const Held& entry) {
-            return std::find(reservations.begin(), reservations.end(), entry) != reservations.end();
-        });
         if (!state.reachable) {
             return unknown(e.type);
         }
+        state.held.resize(before);
         if (inherit) {
             Value result;
             result.references = operand.references;
