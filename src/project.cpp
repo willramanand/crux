@@ -872,13 +872,20 @@ size_t migrate(const fs::path& root, MigrateFault fault) {
                 continue;
             }
             if (legacy_source(entry.path()) || entry.path().extension() == ".cx") {
-                // Checked before the file type, which follows the link: a dangling symlinked
-                // source must not be skipped as if absent.
+                // Checked on the entry itself, before the followed file type: a dangling
+                // symlink, or a Windows junction (not a symlink to the standard library), must
+                // not be skipped as if absent. Only plain files and directories pass.
+                const auto own = entry.symlink_status().type();
                 if (entry.is_symlink()) {
-                    fail("PKG0003", "symlinked legacy source requires explicit manual migration: " +
+                    fail("PKG0003", "symlinked source requires explicit manual migration: " +
                                         entry.path().string());
                 }
-                if (!entry.is_regular_file()) {
+                if (own != fs::file_type::regular && own != fs::file_type::directory) {
+                    fail("PKG0003", "linked or special source requires explicit manual "
+                                    "migration: " +
+                                        entry.path().string());
+                }
+                if (own != fs::file_type::regular) {
                     continue;
                 }
                 sources.insert(entry.path());
