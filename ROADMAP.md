@@ -30,11 +30,11 @@ Checkbox = verified (build + tests + rejection tests; user-visible = live run). 
 ## Q Quality infrastructure — findings: `docs/audits/2026-11-16-project-audit.md` (before R1b A/B)
 
 - [x] Read-only audit of all components (2026-11-16)
-- [ ] Fast suite: embedded compiler identity (no self-hash), shared runtime object cache, parallel tests (#5)
-- [ ] Linux ASan+UBSan config; libFuzzer harness lexer/parser/checker/borrow/formatter seeded from `examples/` (#5)
-- [ ] Fast ctest subset in `.githooks/pre-push` (#5)
-- [ ] Atomic + locked compiler cache (per-run temp dir, rename, key last, stream checks) (#2)
-- [ ] Bounded file reads (stat, read <= limit + 1, regular files only) (#8); fixed-width fingerprint (#15)
+- [x] Fast suite: embedded compiler identity (no self-hash), shared runtime object cache, parallel tests (#5)
+- [x] Linux ASan+UBSan config; libFuzzer harness lexer/parser/checker/borrow/formatter seeded from `examples/` (#5)
+- [x] Fast ctest subset in `.githooks/pre-push` (#5)
+- [x] Atomic + locked compiler cache (per-run temp dir, rename, key last, stream checks) (#2)
+- [x] Bounded file reads (stat, read <= limit + 1, regular files only) (#8); fixed-width fingerprint (#15)
 
 ## R1c Array/view completion — spec: `docs/Coval_Arrays_Text_Amendment.md`
 
