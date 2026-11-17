@@ -70,6 +70,88 @@ def hash_reference(count):
     return value
 
 
+def linear_reference(step, count, seed=0x12345678):
+    # Jump-ahead for any GF(2)-linear 32-bit step, checked against direct iteration first.
+    columns = [step(1 << bit) for bit in range(32)]
+    for n in range(33):
+        slow = seed
+        for _ in range(n):
+            slow = step(slow)
+        fast, power, remaining = seed, columns, n
+        while remaining:
+            if remaining & 1:
+                fast = apply(power, fast)
+            power = [apply(power, item) for item in power]
+            remaining >>= 1
+        assert slow == fast
+    value = seed
+    while count:
+        if count & 1:
+            value = apply(columns, value)
+        columns = [apply(columns, item) for item in columns]
+        count >>= 1
+    return value
+
+
+AGGREGATE_KINDS = ("struct_step", "result_try", "optional", "enum_match", "array_param")
+C_MIX = "static uint32_t mix(uint32_t x){x^=x<<13;x^=x>>17;x^=x<<5;return x;}\n"
+COVAL_MIX = "y ^= y << 13; y ^= y >> 17; y ^= y << 5;"
+
+
+def aggregate_sources(kind, count):
+    """Aggregate-passing kernels (C reference only): every step is the xorshift state carried
+    through one aggregate shape, so the jump-ahead oracle checks the full result."""
+    if kind == "array_param":
+        expected = linear_reference(lambda x: mix(x) ^ (x & 63), count)
+    else:
+        expected = hash_reference(count)
+    crn = "module runtime_bench;\n"
+    c = "#include <stdbool.h>\n#include <stdint.h>\n#include <stdlib.h>\n" + C_MIX
+    c += "static uint32_t advance(uint32_t i){\n#ifdef CHECKED\nuint32_t next;if(__builtin_add_overflow(i,1u,&next))abort();return next;\n#else\nreturn i+1u;\n#endif\n}\n"
+    loop = "for (var i: u32 = 0; i < n; i += 1)"
+    check = f"if(kernel({count})=={expected}){{return 0;}}return 1;"
+    c_main = f"int main(void){{return kernel({count}u)=={expected}u ? 0 : 1;}}\n"
+    if kind == "struct_step":
+        crn += "struct State { x: u32; count: u64; a: u64; b: u64; }\n"
+        crn += "noinline fn step(s: State): State { var t: State = s; t.x ^= t.x << 13; t.x ^= t.x >> 17; t.x ^= t.x << 5; t.count += 1; return t; }\n"
+        crn += f"noinline fn kernel(n: u32): u32 {{ var s: State = {{ x: 0x12345678, count: 0, a: 1, b: 2 }}; {loop} {{ s = step(s); }} return s.x; }}\n"
+        c += "struct State{uint32_t x;uint64_t count,a,b;};\n"
+        c += "__attribute__((noinline)) static struct State step(struct State s){s.x=mix(s.x);s.count+=1;return s;}\n"
+        c += "__attribute__((noinline)) static uint32_t kernel(uint32_t n){struct State s={0x12345678,0,1,2};for(uint32_t i=0;i<n;i=advance(i)){s=step(s);}return s.x;}\n"
+    elif kind == "result_try":
+        crn += "enum StepError { zero, }\n"
+        crn += f"noinline fn step(x: u32): u32 fails StepError {{ if (x == 0) {{ return err(.zero); }} var y: u32 = x; {COVAL_MIX} return ok(y); }}\n"
+        crn += f"noinline fn kernel(n: u32): u32 fails StepError {{ var x: u32 = 0x12345678; {loop} {{ x = try step(x); }} return ok(x); }}\n"
+        check = f"let r: u32 = match kernel({count}) {{ ok(v) => v, err(_) => 0, }}; if (r == {expected}) {{ return 0; }} return 1;"
+        c += "struct StepResult{int32_t tag;uint32_t value;};\n"
+        c += "__attribute__((noinline)) static struct StepResult step(uint32_t x){struct StepResult r={0,0};if(x==0){r.tag=1;return r;}r.value=mix(x);return r;}\n"
+        c += "__attribute__((noinline)) static struct StepResult kernel(uint32_t n){uint32_t x=0x12345678;for(uint32_t i=0;i<n;i=advance(i)){struct StepResult r=step(x);if(r.tag){return r;}x=r.value;}struct StepResult done={0,x};return done;}\n"
+        c_main = f"int main(void){{struct StepResult r=kernel({count}u);return r.tag==0&&r.value=={expected}u ? 0 : 1;}}\n"
+    elif kind == "optional":
+        crn += f"noinline fn step(x: u32): u32? {{ if (x == 0) {{ return null; }} var y: u32 = x; {COVAL_MIX} return y; }}\n"
+        crn += f"noinline fn kernel(n: u32): u32 {{ var x: u32 = 0x12345678; {loop} {{ x = step(x) ?? 1; }} return x; }}\n"
+        c += "struct Opt{bool present;uint32_t value;};\n"
+        c += "__attribute__((noinline)) static struct Opt step(uint32_t x){struct Opt o={false,0};if(x==0){return o;}o.present=true;o.value=mix(x);return o;}\n"
+        c += "__attribute__((noinline)) static uint32_t kernel(uint32_t n){uint32_t x=0x12345678;for(uint32_t i=0;i<n;i=advance(i)){struct Opt o=step(x);x=o.present?o.value:1u;}return x;}\n"
+    elif kind == "enum_match":
+        crn += "enum Parity { even { v: u32 }, odd { v: u32 }, }\n"
+        crn += f"noinline fn step(x: u32): Parity {{ var y: u32 = x; {COVAL_MIX} if ((y & 1) == 0) {{ return Parity.even {{ v: y }}; }} return Parity.odd {{ v: y }}; }}\n"
+        crn += f"noinline fn kernel(n: u32): u32 {{ var x: u32 = 0x12345678; {loop} {{ x = match step(x) {{ .even {{ v }} => v, .odd {{ v }} => v, }}; }} return x; }}\n"
+        c += "struct Parity{int32_t tag;uint32_t v;};\n"
+        c += "__attribute__((noinline)) static struct Parity step(uint32_t x){uint32_t y=mix(x);struct Parity p={(int32_t)(y&1u),y};return p;}\n"
+        c += "__attribute__((noinline)) static uint32_t kernel(uint32_t n){uint32_t x=0x12345678;for(uint32_t i=0;i<n;i=advance(i)){struct Parity p=step(x);switch(p.tag){case 0:x=p.v;break;case 1:x=p.v;break;default:__builtin_unreachable();}}return x;}\n"
+    else:
+        table = ", ".join(str(k) for k in range(64))
+        crn += f"noinline fn step(table: u8[64], x: u32): u32 {{ var y: u32 = x; {COVAL_MIX} return y ^ (table[(x & 63) as usize] as u32); }}\n"
+        crn += f"noinline fn kernel(n: u32): u32 {{ let table: u8[64] = [{table}]; var x: u32 = 0x12345678; {loop} {{ x = step(table, x); }} return x; }}\n"
+        c += "struct Table{uint8_t t[64];};\n"
+        c += "__attribute__((noinline)) static uint32_t step(struct Table table,uint32_t x){return mix(x)^table.t[x&63u];}\n"
+        c += f"__attribute__((noinline)) static uint32_t kernel(uint32_t n){{struct Table table={{{{{table}}}}};uint32_t x=0x12345678;for(uint32_t i=0;i<n;i=advance(i)){{x=step(table,x);}}return x;}}\n"
+    crn += f"fn main(): i32 {{ {check} }}\n"
+    c += c_main
+    return {"coval": crn, "c": c, "cpp": None, "rust": None}, expected
+
+
 def particle_reference(count):
     x, y, vx, vy = .25, -.5, .125, -.0625
     for _ in range(count):
@@ -199,15 +281,17 @@ def main():
     parser.add_argument("--work", required=True, type=Path)
     parser.add_argument("--baseline", type=Path, help="review median against a compatible baseline's observed maximum")
     parser.add_argument("--cpu", type=int, default=2, help="pin this benchmark and its child programs to one logical CPU")
-    parser.add_argument("--workload", choices=("all","hash","particle"), default="all")
+    parser.add_argument("--workload", choices=("all","hash","particle","aggregates",*AGGREGATE_KINDS), default="all",
+                        help="all = hash + particle; aggregates = the aggregate-passing kernels (C reference)")
     parser.add_argument("--samples", type=int, default=7)
     parser.add_argument("--warmup", type=int, default=2)
     parser.add_argument("--hash-iterations", type=int, default=200_000_000)
     parser.add_argument("--particle-iterations", type=int, default=150_000_000)
+    parser.add_argument("--aggregate-iterations", type=int, default=100_000_000)
     args = parser.parse_args()
     if not 3 <= args.samples <= 31 or not 0 <= args.warmup <= 5:
         parser.error("samples must be 3..31; warmup 0..5")
-    if not all(1 <= count <= 1_000_000_000 for count in (args.hash_iterations, args.particle_iterations)):
+    if not all(1 <= count <= 1_000_000_000 for count in (args.hash_iterations, args.particle_iterations, args.aggregate_iterations)):
         parser.error("iteration counts must be 1..1000000000")
     compiler, work = args.compiler.resolve(), args.work.resolve()
     if os.name == "nt":
@@ -259,13 +343,16 @@ def main():
         result["load_average_start"]=os.getloadavg()
     result["affinity"] = [args.cpu]
     rng = random.Random(1729)
-    for kind, count in (("hash", args.hash_iterations), ("particle", args.particle_iterations)):
-        if args.workload not in ("all",kind):continue
+    kinds = [("hash", args.hash_iterations), ("particle", args.particle_iterations)]
+    kinds += [(kind, args.aggregate_iterations) for kind in AGGREGATE_KINDS]
+    for kind, count in kinds:
+        group = "aggregates" if kind in AGGREGATE_KINDS else "all"
+        if args.workload not in (group,kind):continue
         print(f"Preparing {kind} ({count} iterations)", flush=True)
-        texts, expected = sources(kind, count)
+        texts, expected = aggregate_sources(kind, count) if kind in AGGREGATE_KINDS else sources(kind, count)
         data = {"iterations": count, "expected": expected, "variants": {}}
         for language in ("coval", "c", "cpp", "rust"):
-            if language == "rust" and not rust:
+            if texts[language] is None or (language == "rust" and not rust):
                 continue
             modes=[(True,False)] if language=="coval" else [(False,False),(True,False)]
             if language=="rust" and os.name=="nt":modes += [(False,True),(True,True)]
