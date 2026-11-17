@@ -1,33 +1,33 @@
-# Crux status (renaming to Crux)
+# Crux status
 
-Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Audit: `docs/audits/2026-11-16-project-audit.md`.
+Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar: `docs/architecture/std-standards.md`.
 
 ## Current
 
-- R1 arrays/slices: done, pushed. R1b steps 1-8: merged (d742482), pushed.
-- R1b step 9 typed IR builder: merged to main (design `docs/architecture/typed-ir-builder.md`), reviewed + verified.
-  Escapes pinned: assume 5, constant 0, raw 0, value 4. ctests `ir-builder`, `ir-failure`, `lowering-escapes`.
-- Q quality infra: done, pushed.
-- Rename Crux -> Crux (`.cx`, `cruxc`, `crux`): branch `rename-crux` (86433cc) done on old main; script
-  `scripts/rename_to_crux.py`; defaults `docs/Crux_Rename_Update.md` §2. Re-apply on new main as `rename-crux-2`.
-- R1c: plan `docs/architecture/r1c-array-view.md`. Phase 1 done on `r1c` (bb881c6, rebased on R1b). Phase 2 next.
+- R1, R1b (incl. step 9 typed IR builder), Q: done, pushed.
+- Rename Coval -> Crux: merged + pushed (ea4b7ed), GitHub repo `willramanand/crux`, remote updated. Script
+  `scripts/rename_to_crux.py` (`--check` = 0 pending); apply to every old branch before merge.
+  Follow-ups (verifier shoulds, verify at next milestone end): src/project.cpp:992 restore-fail message names
+  wrong path; :892/:968 dangling symlink `.cx` replaced silently (use `symlink_status`).
+- R1c: phase 1+2 done on `r1c-phase2` (a19c7a3), review PASS + fixes verified; builder rebasing onto ea4b7ed +
+  rename script. Backups `r1c-phase2-pre-crux`, `r1c-pre-step9-rebase`.
 - R3 editors: branch `worktree-agent-a444167fd8d926c81` done, unreviewed. Bump Zed grammar `rev` if 350116e rewritten.
 - R3 LSP: branch `worktree-agent-a414fa39c8e133a83` (54c0b72) done, unreviewed. Merge note: `Program` gains both
   `resolutions` and `traits_final`; add `case Type::Array` to `display_type` in `src/resolution.cpp`; then fix
-  IMPLEMENTATION.md "no LSP" lines 45 + 336. Requirements-doc status line skipped (hash-pinned).
+  IMPLEMENTATION.md "no LSP" lines 45 + 336.
 
 ## Next
 
-1. `rename-crux-2` from main: cherry-pick script, run, re-apply hand fixes, add file-count cap to `crux migrate`
-   (unbounded source collection), gates, security review, merge, push, `gh repo rename crux` + remote URL.
-2. Apply rename script to `r1c`, then R1c phase 2 (steps 8-11, typed builder API). 3. R1c milestone review + push. 3b. P1 fast builds (design doc first).
-4. R2 text. 5. R3 step 0 (multi-error) + review/merge editors/LSP (rename script applied first).
-Cleanup: branches `r1b-ir-builder-backup*`, r1c/r1b backups, `q-prepush-fix`, old worktrees, `build-step9/`.
+1. R1c: rebase gates -> merge -> push -> notify. Tick R1/R1b roadmap boxes.
+2. P1 fast builds: design doc first (`docs/architecture/fast-builds.md`), + rename follow-ups.
+3. R2 text (std bar applies). 4. R3 step 0 + review/merge editors/LSP (rename script first).
+Cleanup: branches `rename-crux` (superseded), r1c/r1b backups, `q-prepush-fix`, old worktrees, `build-step9/`,
+WSL `~/crux-rename*`, `C:\r1c2`, `C:\v1c`, `C:\vrn`.
 
 ## Gotchas
 
 - Crew: max 2 builders at once; reviewer/verifier at milestone end. Test tiers: memory `test-tiers`.
-- Agents must not run `build/cruxc.exe` (locks lead rebuilds) -> private copies.
+- Agents must not run `build/cruxc.exe` (locks lead rebuilds) -> private copies; short build dirs (MAX_PATH).
 - Stale obj after fail-on-old source swap (older mtime) -> touch + rebuild.
 - Stash `659cf830860a62874c3042baff7de083be069f0c` = old text prototype, local only. Never apply unchanged; don't
   reuse its native scalar routines; re-implement `type` alias per amendment.
