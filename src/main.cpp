@@ -211,8 +211,7 @@ struct ScratchDirectory {
     }
     ~ScratchDirectory() {
         try {
-            std::error_code ignored;
-            fs::remove_all(path, ignored);
+            (void)remove_tree_or_warn(path);
         } catch (...) {
             // Best-effort cleanup; the next lock holder empties the directory again.
             std::fputs("covalc: warning: could not remove cache staging directory\n", stderr);

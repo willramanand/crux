@@ -1,6 +1,10 @@
 #include "coval.hpp"
 
 #include <cstdio>
+#include <fstream>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -89,6 +93,37 @@ int main(int argc, char** argv) {
         require(coval::read_bounded(directory / "missing", 1 << 20).status ==
                     coval::BoundedRead::Unreadable,
                 "missing files must be reported as unreadable");
+        // Cleanup removal reports failure instead of hiding it.
+        {
+#ifdef _WIN32
+            const auto tree = directory / "scratch tree";
+#else
+            // Not under the test directory: WSL drvfs mounts do not enforce directory modes.
+            const auto tree =
+                fs::temp_directory_path() / ("coval-scratch-tree-" + std::to_string(::getpid()));
+#endif
+            const auto held = tree / "held" / "file";
+            coval::write_file(held, "x");
+            require(coval::remove_tree_or_warn(tree) && !fs::exists(tree),
+                    "a removable tree must be removed");
+            coval::write_file(held, "x");
+#ifdef _WIN32
+            {
+                // The CRT opens without delete sharing, so the file cannot be deleted while open.
+                std::ifstream open(held);
+                require(!coval::remove_tree_or_warn(tree), "a failed cleanup must be reported");
+            }
+#else
+            // An unwritable parent directory blocks unlinking its entries (root ignores modes).
+            if (::geteuid() != 0) {
+                fs::permissions(held.parent_path(), fs::perms::owner_read | fs::perms::owner_exec);
+                const bool removed = coval::remove_tree_or_warn(tree);
+                fs::permissions(held.parent_path(), fs::perms::owner_all);
+                require(!removed, "a failed cleanup must be reported");
+            }
+#endif
+            require(coval::remove_tree_or_warn(tree), "the tree must be removable once released");
+        }
         bool refused = false;
         try {
             (void)coval::read_file(input, 10);

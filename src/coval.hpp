@@ -69,6 +69,9 @@ void write_file(const std::filesystem::path& path, const std::string& text);
 void replace_file(const std::filesystem::path& path, const std::string& text);
 // Renames a fully written staging file over `destination` (same directory/volume).
 void publish_file(const std::filesystem::path& staged, const std::filesystem::path& destination);
+// Best-effort removal of a directory tree (cleanup paths): on failure prints a warning naming
+// the path and the reason to stderr and returns false instead of throwing.
+bool remove_tree_or_warn(const std::filesystem::path& path);
 // Exclusive OS advisory lock (LockFileEx / flock) on a persistent lock file, held until
 // destruction; the OS releases it if the process dies. Lock files are never deleted.
 class FileLock {

@@ -2,6 +2,7 @@
 // unit so the platform headers (windows.h, fcntl.h) never leak into the rest of the compiler.
 #include "coval.hpp"
 
+#include <cstdio>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -144,6 +145,16 @@ std::string read_file(const std::filesystem::path& path, size_t limit) {
         break;
     }
     throw std::runtime_error("cannot read " + path.string());
+}
+bool remove_tree_or_warn(const std::filesystem::path& path) {
+    std::error_code error;
+    std::filesystem::remove_all(path, error);
+    if (!error) {
+        return true;
+    }
+    std::fprintf(stderr, "warning: could not remove %s: %s\n", path.string().c_str(),
+                 error.message().c_str());
+    return false;
 }
 FileLock::FileLock(const std::filesystem::path& path) {
     if (!path.parent_path().empty()) {
