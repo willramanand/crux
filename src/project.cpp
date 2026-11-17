@@ -7,6 +7,13 @@ namespace {
 [[noreturn]] void fail(const std::string& code, const std::string& message) {
     throw Error(code, message);
 }
+// Whether any entry occupies `path`. Unlike fs::exists this does not follow symlinks, so a
+// dangling one counts; an entry whose status cannot be read counts too, so migration checks
+// for a free destination fail closed.
+bool occupied(const fs::path& path) {
+    std::error_code error;
+    return fs::symlink_status(path, error).type() != fs::file_type::not_found;
+}
 // The pre-rename manifest (or lock) in a directory; two legacy generations at once conflict.
 std::optional<fs::path> legacy_file(const fs::path& directory, bool lock) {
     std::optional<fs::path> found;
@@ -91,7 +98,7 @@ Package package_at(const fs::path& root, const fs::path& workspace,
         fail("PKG0003", "legacy or conflicting manifest at " + root.string() +
                             "; run crux migrate explicitly");
     }
-    if (migration && legacy && fs::exists(root / "crux.toml")) {
+    if (migration && legacy && occupied(root / "crux.toml")) {
         fail("PKG0003", "both old and new manifests exist: " + root.string());
     }
     auto data =
@@ -160,7 +167,7 @@ Package package_at(const fs::path& root, const fs::path& workspace,
         other.replace_extension(extension);
         counterpart = counterpart || (other != package.entry && fs::is_regular_file(other));
     }
-    if (migration && fs::exists(package.entry) && counterpart) {
+    if (migration && occupied(package.entry) && counterpart) {
         fail("PKG0003", "duplicate old/new entry sources: " + package.entry.string());
     }
     if (!fs::is_regular_file(package.entry) && !(migration && counterpart)) {
@@ -798,7 +805,7 @@ size_t migrate(const fs::path& root, MigrateFault fault) {
     const auto old_manifest = legacy_file(directory, false),
                old_lock = legacy_file(directory, true);
     const auto new_manifest = directory / "crux.toml", new_lock = directory / "crux.lock";
-    if ((old_manifest && fs::exists(new_manifest)) || (old_lock && fs::exists(new_lock))) {
+    if ((old_manifest && occupied(new_manifest)) || (old_lock && occupied(new_lock))) {
         fail("PKG0003",
              "both legacy and Crux manifest/lock paths exist; resolve conflicts before migration");
     }
@@ -829,7 +836,7 @@ size_t migrate(const fs::path& root, MigrateFault fault) {
             manifest_after = manifest_before;
         }
     } else {
-        if (fs::exists(lock_path)) {
+        if (occupied(lock_path)) {
             fail("PKG0007", "a lockfile without its manifest cannot be migrated safely");
         }
         roots = {directory};
@@ -891,7 +898,7 @@ size_t migrate(const fs::path& root, MigrateFault fault) {
         std::transform(folded.begin(), folded.end(), folded.begin(), [](char c) {
             return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
         });
-        if ((rename && fs::exists(destination)) || !destinations.insert(folded).second) {
+        if ((rename && occupied(destination)) || !destinations.insert(folded).second) {
             fail("PKG0003", "duplicate migrated source: " + destination.string());
         }
         if (rename) {
@@ -967,7 +974,7 @@ size_t migrate(const fs::path& root, MigrateFault fault) {
     };
     try {
         for (const auto& [from, to] : moves) {
-            if (fs::exists(to)) {
+            if (occupied(to)) {
                 fail("PKG0003", "migration destination appeared during preflight: " + to.string());
             }
             fs::rename(from, to);

@@ -523,6 +523,36 @@ class ProjectTests(unittest.TestCase):
         self.assertIn('restore its original contents',message)
         self.assertNotIn(str(app/'tests/x.cx'),message)
 
+    def test_migrate_refuses_dangling_symlink_destinations(self):
+        # fs::exists follows symlinks, so a dangling one at a destination read as free and the
+        # rename replaced it silently; any entry at a destination must be a collision.
+        missing=self.root/'missing-target'
+        probe=self.root/'symlink-probe'
+        try:
+            os.symlink(missing,probe)
+        except OSError as error:
+            self.skipTest('cannot create symlinks here (Windows needs Developer Mode or '
+                          'elevation): %s'%error)
+        probe.unlink()
+        cases=[('source','tests/x.cx','duplicate migrated source'),
+               ('manifest','crux.toml','both legacy and Crux manifest/lock paths exist'),
+               ('lock','crux.lock','both legacy and Crux manifest/lock paths exist')]
+        for kind,destination,message in cases:
+            with self.subTest(kind=kind):
+                app,_=self.interim_project('dangling-'+kind)
+                (app/'tests').mkdir()
+                (app/('tests/x'+INTERIM_EXT)).write_text('module x; public fn f(){}\n')
+                link=app/destination
+                os.symlink(missing,link)
+                target=os.readlink(link)
+                before=self.snapshot(app)
+                failed=self.invoke('migrate',app,expected=1)
+                self.assertEqual(failed['diagnostics'][0]['code'],'PKG0003',failed)
+                self.assertIn(message,failed['diagnostics'][0]['message'])
+                self.assertTrue(os.path.islink(link))
+                self.assertEqual(os.readlink(link),target)
+                self.assertEqual(self.snapshot(app),before)
+
     def test_legacy_lock_beside_crux_manifest_is_refused(self):
         app=self.new('app')
         library=self.new('common',True)
