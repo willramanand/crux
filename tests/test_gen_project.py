@@ -29,6 +29,14 @@ for prefix, name in (("include=", "INCLUDE"), ("lib=", "LIB")):
 sys.argv[1:] = REST
 EXE = ".exe" if os.name == "nt" else ""
 
+# Seed-1 10k tree digest, pinned so output determinism holds across hosts and Python versions,
+# not only within one run. Output bytes change -> bump FORMAT_VERSION in the generator + re-pin.
+SEED1_10K_DIGEST = "6cb53d805bcf54b95e813cdedfa5e75a92e9890b22a230e0ffc61aee583e2cb9"
+
+sys.path.insert(0, str(GENERATOR.parent))
+import gen_project  # noqa: E402  (in-process seed sweep)
+
+
 def generate(out, *args, edit="none"):
     run = subprocess.run([sys.executable, "-I", str(GENERATOR), "--out", str(out), "--edit", edit, *args],
                          capture_output=True, text=True, timeout=600)
@@ -74,6 +82,8 @@ class GeneratorTests(unittest.TestCase):
         reported = generate(again, "--size", "10k", "--seed", "1")
         self.assertEqual(digest(tree(again)), digest(tree(self.base)))
         self.assertEqual(reported["digest"], digest(tree(self.base)))
+        self.assertEqual(reported["digest"], SEED1_10K_DIGEST,
+                         "output bytes changed: bump FORMAT_VERSION and re-pin SEED1_10K_DIGEST")
         other = fresh("other")
         generate(other, "--size", "10k", "--seed", "2")
         self.assertNotEqual(digest(tree(other)), digest(tree(self.base)))
@@ -160,6 +170,35 @@ class GeneratorTests(unittest.TestCase):
                 self.build_and_run(project, op)
                 generate(project, "--size", "10k", "--seed", "1")  # restore
                 self.assertEqual(generated(project), base_files)
+
+    def test_tiny_modules(self):
+        # Line budget below one fn per module: every module still gets a pub + a private fn, so
+        # every edit op has a target (was a raw StopIteration for `body`).
+        shape = ("--lines", "100", "--modules", "40")
+        project = fresh("tiny")
+        for op in ("body", "public", "layout", "leaf"):
+            with self.subTest(op=op):
+                reported = generate(project, *shape, edit=op)
+                self.assertEqual(reported["functions_reached"], reported["shape"]["functions"])
+        self.build_and_run(project, "tiny-leaf")
+
+    def test_seed_sweep(self):
+        # In process (no builds): full coverage, live edits and no u64 overflow across seeds.
+        depths = set()
+        for seed in range(1, 11):
+            base = None
+            for op in gen_project.EDITS:
+                _, info = gen_project.generate(seed, "10k", edit=op)
+                self.assertEqual(info["functions_reached"], info["shape"]["functions"], (seed, op))
+                if op == "none":
+                    base = info["expected_total"]
+                    depths.add(info["shape"]["depth"])
+                    self.assertTrue(30 <= info["crux"]["bytes_per_line"] <= 40, (seed, info["crux"]))
+                elif op == "layout":
+                    self.assertEqual(info["expected_total"], base, seed)
+                else:
+                    self.assertNotEqual(info["expected_total"], base, (seed, op))
+        self.assertGreater(len(depths), 1, "depth varies with the seed")
 
     def test_multi_package(self):
         # 16 packages over 32 modules: the DAG roots main imports sit in more than one package,

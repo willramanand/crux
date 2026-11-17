@@ -24,8 +24,8 @@ output directory rewrites only the files whose bytes change (mtimes of the rest 
   layout  field order of a mid-DAG module's pub struct            (one .cx + one .h)
   leaf    `+ 1` in a pub fn body of the most-imported leaf        (one .cx + one .c)
 
-Current main caps a program at 128 modules and 16 MiB of module source (src/modules.cpp), so
-only 10k builds as Crux today; 100k / 1M C twins build, and `--modules N` makes smaller variants.
+As of step 1, cruxc caps a program at 128 modules and 16 MiB of module source (src/modules.cpp);
+step 1b removes those caps, after which 100k / 1M build as Crux too.
 
 Usage: python -I scripts/gen_project.py --size 10k --seed 1 --out DIR [--edit OP]
 """
@@ -35,6 +35,9 @@ import json
 from pathlib import Path
 import sys
 
+# Rule: any change to the output bytes for a given (seed, shape, op) -> bump FORMAT_VERSION and
+# re-pin SEED1_10K_DIGEST in tests/test_gen_project.py (benchmark results are only comparable
+# across runs of the same format version).
 FORMAT_VERSION = 1
 SIZES = {"10k": (10_000, 20, 1), "100k": (100_000, 200, 4), "1M": (1_000_000, 2000, 16)}
 EDITS = ("none", "body", "public", "layout", "leaf")
@@ -164,7 +167,8 @@ class Cells(Stmt):
             f"    {name}[index] = ({name}[index] * {self.factor}u + (uint64_t)index) % 65521u;",
             f"    total += {name}[index];",
             "}",
-            f"total = (total + accumulate{fn.module.index}({name} + {self.start}, {self.stop - self.start})) % 1000003u;",
+            f"total = (total + accumulate{fn.module.index}({name} + {self.start}, "
+            f"{self.stop - self.start})) % 1000003u;",
         ]
 
     def run(self, env, ctx):
@@ -231,7 +235,8 @@ class Choose(Stmt):
         k = fn.module.index
         return [
             f"Mode{k} mode{self.slot} = classify{k}(total);",
-            f"uint64_t bonus{self.slot} = mode{self.slot}.tag == 0 ? {self.idle}u : mode{self.slot}.factor % {self.modulus}u;",
+            f"uint64_t bonus{self.slot} = mode{self.slot}.tag == 0 ? {self.idle}u : "
+            f"mode{self.slot}.factor % {self.modulus}u;",
             f"total = (total + bonus{self.slot}) % 1000003u;",
         ]
 
@@ -508,7 +513,7 @@ def build_model(seed, lines, modules, packages):
         cross_targets = list(module.imports)  # each import's process_0 is called at least once
         slot = 0
         used = len(crux_module(module).splitlines())
-        while used < per_module:
+        while used < per_module or len(module.fns) < 2:  # >= 1 pub + 1 private fn for every edit op
             public = len(module.fns) % 3 == 0
             fn = Fn(module, len(module.fns), public)
             fn.body.append(Seed(rng.pick([65521, 32749, 16381, 8191])))
@@ -705,7 +710,8 @@ def emit(model):
         if package.app:
             files[f"{root}/src/main.cx"] = crux_main(model)
         else:
-            files[f"{root}/src/lib.cx"] = f"module lib;\n\npub fn package_index(): u64 {{\n    return {package.index};\n}}\n"
+            files[f"{root}/src/lib.cx"] = (f"module lib;\n\npub fn package_index(): u64 {{\n"
+                                           f"    return {package.index};\n}}\n")
         croot = f"c/{package.alias}"
         for module in package.modules:
             files[f"{root}/src/{module.name}.cx"] = crux_module(module)
@@ -728,7 +734,9 @@ def pick_edit(model, op):
     mid = [m for m in modules if m.level == depth // 2]
     if op == "body":
         module = mid[0]
-        fn = next(f for f in module.fns if not f.public)
+        fn = next((f for f in module.fns if not f.public), None)
+        if fn is None:  # build_model gives every module a private fn; keep the failure readable
+            raise SystemExit(f"edit body: {module.name} has no private fn")
         fn.body[0].offset = 1
         return {"module": module.name, "function": fn.name}
     if op == "public":
@@ -757,11 +765,11 @@ def pick_edit(model, op):
 
 def generate(seed, size, lines=None, modules=None, packages=None, edit="none"):
     base_lines, base_modules, base_packages = SIZES[size]
-    lines = lines or base_lines
-    modules = modules or base_modules
-    packages = packages or base_packages
-    if not 1 <= packages <= modules:
-        raise ValueError("need 1 <= packages <= modules")
+    lines = base_lines if lines is None else lines
+    modules = base_modules if modules is None else modules
+    packages = base_packages if packages is None else packages
+    if not (lines >= 1 and 1 <= packages <= modules):
+        raise ValueError("need lines >= 1 and 1 <= packages <= modules")
     model = build_model(seed, lines, modules, packages)
     edit_info = pick_edit(model, edit)
     files = emit(model)
@@ -805,10 +813,14 @@ def write(out, files):
     out = Path(out)
     previous = out / "project.json"
     if previous.exists():
-        old = json.loads(previous.read_text())
+        try:
+            old = json.loads(previous.read_text())
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            old = None
         new = json.loads(files["project.json"])
-        same = all(old.get(key) == new.get(key) for key in ("format_version", "seed", "size"))
-        same = same and {k: v for k, v in old["shape"].items()} == new["shape"]
+        same = isinstance(old, dict) and all(old.get(key) == new.get(key)
+                                             for key in ("format_version", "seed", "size"))
+        same = same and old.get("shape") == new["shape"]
         if not same:
             raise SystemExit(f"{out} holds a different generated project; use an empty directory")
     elif out.exists() and any(out.iterdir()):
@@ -824,18 +836,28 @@ def write(out, files):
     return changed
 
 
+def positive(text):
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"must be >= 1, got {value}")
+    return value
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--size", choices=sorted(SIZES), default="10k")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--out", required=True)
     parser.add_argument("--edit", choices=EDITS, default="none")
-    parser.add_argument("--lines", type=int, help="override the size's line target")
-    parser.add_argument("--modules", type=int, help="override the size's module count")
-    parser.add_argument("--packages", type=int, help="override the size's package count")
+    parser.add_argument("--lines", type=positive, help="override the size's line target")
+    parser.add_argument("--modules", type=positive, help="override the size's module count")
+    parser.add_argument("--packages", type=positive, help="override the size's package count")
     args = parser.parse_args(argv)
     sys.setrecursionlimit(10_000)
-    files, info = generate(args.seed, args.size, args.lines, args.modules, args.packages, args.edit)
+    try:
+        files, info = generate(args.seed, args.size, args.lines, args.modules, args.packages, args.edit)
+    except ValueError as error:
+        parser.error(str(error))
     changed = write(args.out, files)
     keys = ("expected_exit", "expected_total", "dynamic_calls", "functions_reached", "crux", "shape", "edit_target")
     summary = {"digest": tree_digest(files), "changed": changed if len(changed) <= 32 else len(changed)}
