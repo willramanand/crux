@@ -1,0 +1,190 @@
+================================================================================
+Reference, owner and optional grouping
+================================================================================
+
+fn f(
+    a: &Enemy?,
+    b: &(Enemy?),
+    c: own Image?,
+    d: (own Item?)?,
+    e: &mut Counter,
+    f: &mut (own Item),
+) {}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (optional_type
+          (reference_type
+            (type_identifier))))
+      (parameter
+        (identifier)
+        (reference_type
+          (parenthesized_type
+            (optional_type
+              (type_identifier)))))
+      (parameter
+        (identifier)
+        (optional_type
+          (owned_type
+            (type_identifier))))
+      (parameter
+        (identifier)
+        (optional_type
+          (parenthesized_type
+            (optional_type
+              (owned_type
+                (type_identifier))))))
+      (parameter
+        (identifier)
+        (reference_type
+          (mutable_specifier)
+          (type_identifier)))
+      (parameter
+        (identifier)
+        (reference_type
+          (mutable_specifier)
+          (parenthesized_type
+            (owned_type
+              (type_identifier))))))
+    (block)))
+
+================================================================================
+Generic, pointer and array types
+================================================================================
+
+fn f(
+    a: Array<u8>,
+    b: Result<i32, Result<i32, i32>>,
+    c: collection::Array<u8>,
+    d: u32*,
+    e: T[4],
+    f: T[N]*,
+    g: Slice<T>,
+    h: void*?,
+    i: (extern C fn(context: void*?, code: c_int))?,
+) {}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier))))
+      (parameter
+        (identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier)
+            (generic_type
+              (type_identifier)
+              (type_arguments
+                (type_identifier)
+                (type_identifier))))))
+      (parameter
+        (identifier)
+        (generic_type
+          (scoped_type_identifier
+            (identifier)
+            (type_identifier))
+          (type_arguments
+            (type_identifier))))
+      (parameter
+        (identifier)
+        (pointer_type
+          (type_identifier)))
+      (parameter
+        (identifier)
+        (array_type
+          (type_identifier)
+          (integer_literal)))
+      (parameter
+        (identifier)
+        (pointer_type
+          (array_type
+            (type_identifier)
+            (identifier))))
+      (parameter
+        (identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier))))
+      (parameter
+        (identifier)
+        (optional_type
+          (pointer_type
+            (type_identifier))))
+      (parameter
+        (identifier)
+        (optional_type
+          (parenthesized_type
+            (function_type
+              (linkage)
+              (function_type_parameters
+                (parameter
+                  (identifier)
+                  (optional_type
+                    (pointer_type
+                      (type_identifier))))
+                (parameter
+                  (identifier)
+                  (type_identifier))))))))
+    (block)))
+
+================================================================================
+Closing angles split before >= and >>
+================================================================================
+
+fn inspect(x: Result<i32, Result<i32, i32>>): i32 {
+    var y: Result<i32, i32>= ok(0x2a_i32);
+    discard y;
+    return 0;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier)
+            (generic_type
+              (type_identifier)
+              (type_arguments
+                (type_identifier)
+                (type_identifier)))))))
+    (type_identifier)
+    (block
+      (let_declaration
+        (identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier)
+            (type_identifier)))
+        (call_expression
+          (identifier)
+          (arguments
+            (integer_literal))))
+      (discard_statement
+        (identifier))
+      (return_statement
+        (integer_literal)))))

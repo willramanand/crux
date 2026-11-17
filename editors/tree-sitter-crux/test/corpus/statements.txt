@@ -1,0 +1,214 @@
+================================================================================
+Control flow
+================================================================================
+
+fn main(): i32 {
+    var total = 0;
+    for (var i = 0; i < 6; i += 1) {
+        total += twice(i);
+    }
+    for (; i < 3; let step = tick(&mut i)) {}
+    while (total > 0) {
+        total -= 1;
+        if (total == 3) {
+            continue;
+        } else if (total == 2) {
+            break;
+        } else {
+            return 1;
+        }
+    }
+    return;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list)
+    (type_identifier)
+    (block
+      (let_declaration
+        (identifier)
+        (integer_literal))
+      (for_statement
+        (let_declaration
+          (identifier)
+          (integer_literal))
+        (binary_expression
+          (identifier)
+          (integer_literal))
+        (assignment_expression
+          (identifier)
+          (integer_literal))
+        (block
+          (expression_statement
+            (assignment_expression
+              (identifier)
+              (call_expression
+                (identifier)
+                (arguments
+                  (identifier)))))))
+      (for_statement
+        (binary_expression
+          (identifier)
+          (integer_literal))
+        (let_declaration
+          (identifier)
+          (call_expression
+            (identifier)
+            (arguments
+              (reference_expression
+                (mutable_specifier)
+                (identifier)))))
+        (block))
+      (while_statement
+        (condition
+          (binary_expression
+            (identifier)
+            (integer_literal)))
+        (block
+          (expression_statement
+            (assignment_expression
+              (identifier)
+              (integer_literal)))
+          (if_statement
+            (condition
+              (binary_expression
+                (identifier)
+                (integer_literal)))
+            (block
+              (continue_statement))
+            (else_clause
+              (if_statement
+                (condition
+                  (binary_expression
+                    (identifier)
+                    (integer_literal)))
+                (block
+                  (break_statement))
+                (else_clause
+                  (block
+                    (return_statement
+                      (integer_literal)))))))))
+      (return_statement))))
+
+================================================================================
+if let, defer, discard and blocks
+================================================================================
+
+fn main() {
+    if let score = find_score(true) {
+        print(score);
+    }
+    if let value = move maybe {}
+    hide_cursor();
+    defer restore_cursor();
+    discard read();
+    {
+        defer resource.add(2);
+    }
+    ;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list)
+    (block
+      (if_statement
+        (let_condition
+          (identifier)
+          (call_expression
+            (identifier)
+            (arguments
+              (boolean_literal))))
+        (block
+          (expression_statement
+            (call_expression
+              (identifier)
+              (arguments
+                (identifier))))))
+      (if_statement
+        (let_condition
+          (identifier)
+          (move_expression
+            (identifier)))
+        (block))
+      (expression_statement
+        (call_expression
+          (identifier)
+          (arguments)))
+      (defer_statement
+        (call_expression
+          (identifier)
+          (arguments)))
+      (discard_statement
+        (call_expression
+          (identifier)
+          (arguments)))
+      (block
+        (defer_statement
+          (call_expression
+            (member_expression
+              (identifier)
+              (field_identifier))
+            (arguments
+              (integer_literal)))))
+      (empty_statement))))
+
+================================================================================
+unsafe and tasks blocks
+================================================================================
+
+async fn prepare_scene() fails LoadError {
+    tasks {
+        let stone_task = spawn load_texture("stone.png");
+        use_textures(&stone);
+    }
+    unsafe {
+        *pointer = value;
+    }
+    return ok();
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (function_modifiers)
+    (identifier)
+    (parameter_list)
+    (fails_clause
+      (type_identifier))
+    (block
+      (tasks_block
+        (block
+          (let_declaration
+            (identifier)
+            (spawn_expression
+              (call_expression
+                (identifier)
+                (arguments
+                  (string_literal
+                    (string_content))))))
+          (expression_statement
+            (call_expression
+              (identifier)
+              (arguments
+                (reference_expression
+                  (identifier)))))))
+      (unsafe_block
+        (block
+          (expression_statement
+            (assignment_expression
+              (dereference_expression
+                (identifier))
+              (identifier)))))
+      (return_statement
+        (call_expression
+          (identifier)
+          (arguments))))))

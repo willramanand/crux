@@ -1,0 +1,48 @@
+================================================================================
+Incomplete statement recovers and later declarations still parse
+================================================================================
+
+fn broken() {
+    let x = ;
+}
+
+fn fine(): i32 {
+    return 1;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list)
+    (block
+      (let_declaration
+        (identifier)
+        (ERROR))))
+  (function_declaration
+    (identifier)
+    (parameter_list)
+    (type_identifier)
+    (block
+      (return_statement
+        (integer_literal)))))
+
+================================================================================
+Missing closing brace at end of file
+================================================================================
+
+fn main() {
+    let a = 1;
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list)
+    (block
+      (let_declaration
+        (identifier)
+        (integer_literal))
+      (MISSING "}"))))

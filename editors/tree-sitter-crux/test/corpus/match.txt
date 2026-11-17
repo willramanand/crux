@@ -1,0 +1,189 @@
+================================================================================
+Match expression with variant patterns
+================================================================================
+
+fn handle(event: GameEvent): i32 {
+    return match event {
+        .quit => 0,
+        .resize { width, height } => width + height,
+        .damage { amount: hurt } => hurt,
+        _ => 1,
+    };
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (block
+      (return_statement
+        (match_expression
+          (identifier)
+          (match_block
+            (match_arm
+              (variant_pattern
+                (identifier))
+              (integer_literal))
+            (match_arm
+              (variant_pattern
+                (identifier)
+                (field_pattern_list
+                  (field_pattern
+                    (field_identifier))
+                  (field_pattern
+                    (field_identifier))))
+              (binary_expression
+                (identifier)
+                (identifier)))
+            (match_arm
+              (variant_pattern
+                (identifier)
+                (field_pattern_list
+                  (field_pattern
+                    (field_identifier)
+                    (identifier))))
+              (identifier))
+            (match_arm
+              (wildcard_pattern)
+              (integer_literal))))))))
+
+================================================================================
+Statement match with block arms needs no semicolon
+================================================================================
+
+fn f() {
+    match inventory.value(0) {
+        ok(_) => { return 1; }
+        err(_) => {}
+    }
+    match &mut event {
+        .none => { return null; }
+        .count { value } => { return move value; },
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list)
+    (block
+      (expression_statement
+        (match_expression
+          (call_expression
+            (member_expression
+              (identifier)
+              (field_identifier))
+            (arguments
+              (integer_literal)))
+          (match_block
+            (match_arm
+              (constructor_pattern
+                (identifier)
+                (wildcard_pattern))
+              (block
+                (return_statement
+                  (integer_literal))))
+            (match_arm
+              (constructor_pattern
+                (identifier)
+                (wildcard_pattern))
+              (block)))))
+      (expression_statement
+        (match_expression
+          (reference_expression
+            (mutable_specifier)
+            (identifier))
+          (match_block
+            (match_arm
+              (variant_pattern
+                (identifier))
+              (block
+                (return_statement
+                  (null_literal))))
+            (match_arm
+              (variant_pattern
+                (identifier)
+                (field_pattern_list
+                  (field_pattern
+                    (field_identifier))))
+              (block
+                (return_statement
+                  (move_expression
+                    (identifier)))))))))))
+
+================================================================================
+Scrutinee braces open the match body, not an initializer
+================================================================================
+
+fn f() {
+    let first = match readings.first { ok(n) => n, err(_) => 0, };
+    let second = match result { ok() => 1, err(e) => 2 };
+    let third = match a + b { _ => 1, };
+    if let inner = result {
+        discard inner;
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list)
+    (block
+      (let_declaration
+        (identifier)
+        (match_expression
+          (member_expression
+            (identifier)
+            (field_identifier))
+          (match_block
+            (match_arm
+              (constructor_pattern
+                (identifier)
+                (identifier))
+              (identifier))
+            (match_arm
+              (constructor_pattern
+                (identifier)
+                (wildcard_pattern))
+              (integer_literal)))))
+      (let_declaration
+        (identifier)
+        (match_expression
+          (identifier)
+          (match_block
+            (match_arm
+              (constructor_pattern
+                (identifier))
+              (integer_literal))
+            (match_arm
+              (constructor_pattern
+                (identifier)
+                (identifier))
+              (integer_literal)))))
+      (let_declaration
+        (identifier)
+        (match_expression
+          (binary_expression
+            (identifier)
+            (identifier))
+          (match_block
+            (match_arm
+              (wildcard_pattern)
+              (integer_literal)))))
+      (if_statement
+        (let_condition
+          (identifier)
+          (identifier))
+        (block
+          (discard_statement
+            (identifier)))))))

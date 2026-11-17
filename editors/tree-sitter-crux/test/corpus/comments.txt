@@ -1,0 +1,51 @@
+================================================================================
+Line, documentation and block comments
+================================================================================
+
+/// Documentation for the module.
+module demo; // trailing
+
+/* block
+   comment */
+fn f(/* inline */ a: i32) {
+    // The reader's last use ends its loan.
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (line_comment)
+  (module_declaration
+    (module_path
+      (identifier)))
+  (line_comment)
+  (block_comment)
+  (function_declaration
+    (identifier)
+    (parameter_list
+      (block_comment)
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (block
+      (line_comment))))
+
+================================================================================
+Comment markers inside strings are text
+================================================================================
+
+fn f() {
+    let a = "// not a comment /* nor this */";
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list)
+    (block
+      (let_declaration
+        (identifier)
+        (string_literal
+          (string_content))))))

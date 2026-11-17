@@ -1,0 +1,554 @@
+================================================================================
+Module, imports and aliases
+================================================================================
+
+module example::combat;
+
+import std::collection::Array;
+import std::string::String;
+import graphics::Array as GraphicsArray;
+import std::collection;
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (module_declaration
+    (module_path
+      (identifier)
+      (identifier)))
+  (import_declaration
+    (module_path
+      (identifier)
+      (identifier)
+      (identifier)))
+  (import_declaration
+    (module_path
+      (identifier)
+      (identifier)
+      (identifier)))
+  (import_declaration
+    (module_path
+      (identifier)
+      (identifier))
+    (identifier))
+  (import_declaration
+    (module_path
+      (identifier)
+      (identifier))))
+
+================================================================================
+Target annotations on imports and declarations
+================================================================================
+
+@target::family("posix")
+import platform::posix as backend;
+
+@target::os("windows")
+@target::arch("x86_64")
+fn operation() {}
+
+@target::os("linux") pub const answer: i32 = 42;
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (import_declaration
+    (annotations
+      (annotation
+        (annotation_path
+          (identifier)
+          (identifier))
+        (arguments
+          (string_literal
+            (string_content)))))
+    (module_path
+      (identifier)
+      (identifier))
+    (identifier))
+  (function_declaration
+    (annotations
+      (annotation
+        (annotation_path
+          (identifier)
+          (identifier))
+        (arguments
+          (string_literal
+            (string_content))))
+      (annotation
+        (annotation_path
+          (identifier)
+          (identifier))
+        (arguments
+          (string_literal
+            (string_content)))))
+    (identifier)
+    (parameter_list)
+    (block))
+  (const_declaration
+    (annotations
+      (annotation
+        (annotation_path
+          (identifier)
+          (identifier))
+        (arguments
+          (string_literal
+            (string_content)))))
+    (visibility_modifier)
+    (identifier)
+    (type_identifier)
+    (integer_literal)))
+
+================================================================================
+Functions, receivers, fails and from clauses
+================================================================================
+
+pub fn twice(value: i32): i32 {
+    return value * 2;
+}
+
+fn Player.take_damage(self: &mut Player, amount: u32) {}
+
+fn load_profile(path: StringView): Profile fails LoadError {}
+
+fn finish() fails IoError {}
+
+fn find_named(items: &Array<Item>, name: StringView): &Item? from items;
+
+fn counter(var count: i32,): i32 { return count; }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (visibility_modifier)
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (block
+      (return_statement
+        (binary_expression
+          (identifier)
+          (integer_literal)))))
+  (function_declaration
+    (type_identifier)
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (reference_type
+          (mutable_specifier)
+          (type_identifier)))
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (block))
+  (function_declaration
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (fails_clause
+      (type_identifier))
+    (block))
+  (function_declaration
+    (identifier)
+    (parameter_list)
+    (fails_clause
+      (type_identifier))
+    (block))
+  (function_declaration
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (reference_type
+          (generic_type
+            (type_identifier)
+            (type_arguments
+              (type_identifier)))))
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (optional_type
+      (reference_type
+        (type_identifier)))
+    (from_clause
+      (identifier)))
+  (function_declaration
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (block
+      (return_statement
+        (identifier)))))
+
+================================================================================
+Structs, enums and destructors
+================================================================================
+
+pub struct Player {
+    pub health: u32;
+    stamina: u32;
+}
+
+enum GameEvent {
+    quit,
+    resize { width: u32, height: u32 },
+    damage { amount: u32 },
+}
+
+enum ReadError { invalid, }
+
+drop fn File(self: &mut File) {
+    // Owned fields are destroyed after this body.
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (struct_declaration
+    (visibility_modifier)
+    (type_identifier)
+    (field_declaration_list
+      (field_declaration
+        (visibility_modifier)
+        (field_identifier)
+        (type_identifier))
+      (field_declaration
+        (field_identifier)
+        (type_identifier))))
+  (enum_declaration
+    (type_identifier)
+    (enum_variant_list
+      (enum_variant
+        (identifier))
+      (enum_variant
+        (identifier)
+        (variant_field_list
+          (variant_field
+            (field_identifier)
+            (type_identifier))
+          (variant_field
+            (field_identifier)
+            (type_identifier))))
+      (enum_variant
+        (identifier)
+        (variant_field_list
+          (variant_field
+            (field_identifier)
+            (type_identifier))))))
+  (enum_declaration
+    (type_identifier)
+    (enum_variant_list
+      (enum_variant
+        (identifier))))
+  (destructor_declaration
+    (type_identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (reference_type
+          (mutable_specifier)
+          (type_identifier))))
+    (block
+      (line_comment))))
+
+================================================================================
+Constants, globals and modifiers
+================================================================================
+
+pub const offset: i32 = 2;
+
+let table_size: usize = 64;
+
+inline fn square(value: f32): f32 { return value * value; }
+
+noinline fn slow() {}
+
+const fn limit(): u32 { return 4; }
+
+export C fn cairn_api_version(): u32 { return 1; }
+
+extern C fn foreign_api_version(): u32;
+
+export C unsafe fn raw_api(pointer: u32*) {}
+
+extern C var vendor_state: c_int;
+
+export C const API_VERSION: u32 = 1;
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (const_declaration
+    (visibility_modifier)
+    (identifier)
+    (type_identifier)
+    (integer_literal))
+  (global_declaration
+    (identifier)
+    (type_identifier)
+    (integer_literal))
+  (function_declaration
+    (function_modifiers)
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (block
+      (return_statement
+        (binary_expression
+          (identifier)
+          (identifier)))))
+  (function_declaration
+    (function_modifiers)
+    (identifier)
+    (parameter_list)
+    (block))
+  (function_declaration
+    (function_modifiers)
+    (identifier)
+    (parameter_list)
+    (type_identifier)
+    (block
+      (return_statement
+        (integer_literal))))
+  (function_declaration
+    (function_modifiers
+      (linkage))
+    (identifier)
+    (parameter_list)
+    (type_identifier)
+    (block
+      (return_statement
+        (integer_literal))))
+  (function_declaration
+    (function_modifiers
+      (linkage))
+    (identifier)
+    (parameter_list)
+    (type_identifier))
+  (function_declaration
+    (function_modifiers
+      (linkage))
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (pointer_type
+          (type_identifier))))
+    (block))
+  (global_declaration
+    (linkage)
+    (identifier)
+    (type_identifier))
+  (const_declaration
+    (linkage)
+    (identifier)
+    (type_identifier)
+    (integer_literal)))
+
+================================================================================
+C layout, reflect, distinct and type aliases
+================================================================================
+
+c struct Vec2 {
+    pub x: f32;
+    pub y: f32;
+}
+
+reflect struct Transform {
+    pub position: Vec3;
+}
+
+c union NumberBits { pub integer: u32; pub real: f32; }
+
+pub c enum Status: u32 { ok = 0, failed = 1, }
+
+distinct EntityId: u64;
+
+type Transform = extern C fn(value: u32): u32;
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (struct_declaration
+    (type_identifier)
+    (field_declaration_list
+      (field_declaration
+        (visibility_modifier)
+        (field_identifier)
+        (type_identifier))
+      (field_declaration
+        (visibility_modifier)
+        (field_identifier)
+        (type_identifier))))
+  (struct_declaration
+    (type_identifier)
+    (field_declaration_list
+      (field_declaration
+        (visibility_modifier)
+        (field_identifier)
+        (type_identifier))))
+  (struct_declaration
+    (type_identifier)
+    (field_declaration_list
+      (field_declaration
+        (visibility_modifier)
+        (field_identifier)
+        (type_identifier))
+      (field_declaration
+        (visibility_modifier)
+        (field_identifier)
+        (type_identifier))))
+  (enum_declaration
+    (visibility_modifier)
+    (type_identifier)
+    (type_identifier)
+    (enum_variant_list
+      (enum_variant
+        (identifier)
+        (integer_literal))
+      (enum_variant
+        (identifier)
+        (integer_literal))))
+  (distinct_declaration
+    (type_identifier)
+    (type_identifier))
+  (type_alias_declaration
+    (type_identifier)
+    (function_type
+      (linkage)
+      (function_type_parameters
+        (parameter
+          (identifier)
+          (type_identifier)))
+      (type_identifier))))
+
+================================================================================
+Interfaces, generics and implementations
+================================================================================
+
+interface Drawable {
+    fn draw(self: &Self, canvas: &mut Canvas);
+}
+
+struct Sprite: Drawable, Serializable {
+    image: Image;
+}
+
+struct Pair<T> {
+    first: T;
+    second: T;
+}
+
+fn draw_one<T: Drawable>(value: &T, canvas: &mut Canvas) {
+    value.draw(canvas);
+}
+
+impl Drawable for Sprite {
+    fn draw(self: &Sprite, canvas: &mut Canvas) {}
+}
+
+async fn load_texture(path: StringView): Texture fails LoadError;
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (interface_declaration
+    (type_identifier)
+    (declaration_list
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (reference_type
+              (type_identifier)))
+          (parameter
+            (identifier)
+            (reference_type
+              (mutable_specifier)
+              (type_identifier)))))))
+  (struct_declaration
+    (type_identifier)
+    (interface_list
+      (type_identifier)
+      (type_identifier))
+    (field_declaration_list
+      (field_declaration
+        (field_identifier)
+        (type_identifier))))
+  (struct_declaration
+    (type_identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier)))
+    (field_declaration_list
+      (field_declaration
+        (field_identifier)
+        (type_identifier))
+      (field_declaration
+        (field_identifier)
+        (type_identifier))))
+  (function_declaration
+    (identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier)
+        (type_identifier)))
+    (parameter_list
+      (parameter
+        (identifier)
+        (reference_type
+          (type_identifier)))
+      (parameter
+        (identifier)
+        (reference_type
+          (mutable_specifier)
+          (type_identifier))))
+    (block
+      (expression_statement
+        (call_expression
+          (member_expression
+            (identifier)
+            (field_identifier))
+          (arguments
+            (identifier))))))
+  (impl_declaration
+    (type_identifier)
+    (type_identifier)
+    (declaration_list
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (reference_type
+              (type_identifier)))
+          (parameter
+            (identifier)
+            (reference_type
+              (mutable_specifier)
+              (type_identifier))))
+        (block))))
+  (function_declaration
+    (function_modifiers)
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (fails_clause
+      (type_identifier))))

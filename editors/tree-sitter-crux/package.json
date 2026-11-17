@@ -1,0 +1,25 @@
+{
+  "name": "tree-sitter-crux",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Tree-sitter grammar for the Crux programming language (syntax only)",
+  "license": "UNLICENSED",
+  "type": "commonjs",
+  "files": [
+    "grammar.js",
+    "tree-sitter.json",
+    "src",
+    "queries"
+  ],
+  "scripts": {
+    "generate": "tree-sitter generate",
+    "test": "tree-sitter test",
+    "parse": "tree-sitter parse"
+  },
+  "devDependencies": {
+    "tree-sitter-cli": "^0.27.2"
+  },
+  "allowScripts": {
+    "tree-sitter-cli@0.27.2": true
+  }
+}
