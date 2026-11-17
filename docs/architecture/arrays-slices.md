@@ -1,0 +1,63 @@
+# Fixed arrays and borrowed slices (R1)
+
+## Problem
+
+Spec section 5 and 10 require `T[N]` fixed arrays, `[a, b, c]` initializers with expected element type, bounds-checked
+indexing, and borrowed slices "through compiler-known view types and operations" whose representation includes
+length. Nothing exists: parser rejects `[` in types and expressions with E0901. Runtime UTF-8 in Coval source (R2) needs
+byte storage + byte views first.
+
+## Approach
+
+Types:
+
+- `Type::Array` form: `element` + `length` (u64). `T[N]`, N = integer literal or previously declared integer constant
+  (constant folding; N <= 2^31 prototype bound). Suffix binds tighter than `?`: `u8[4]?` = optional array. Repeated
+  suffix `T[2][3]` = array of 3 `T[2]` (postfix applied left to right).
+- Unsized `T[]` exists only internally as referent of a reference. Surface spelling `Slice<T>` (only spelling seen in
+  addenda, `Coval_Ownership_Refinements.md` view example) resolves to `&T[]` (SharedReference to unsized Array).
+  Reusing the reference form means existing loan analysis (paths, last use, returned-borrow contracts, `from`,
+  optionals/results carrying references) covers slices with no second mechanism.
+- Copy/cleanup: array copyable iff element copyable. Prototype restriction: elements must be copyable and must not
+  contain borrows/results/cleanup (E0901 otherwise). Owning arrays need per-element cleanup + partial init; deferred.
+
+Expressions:
+
+- Literal `[a, b, c]` requires expected `T[N]` with exactly N elements (E0101-class mismatch otherwise); each element
+  checked against T. No inferred array literal without expected type (E0103 style "needs expected type").
+- Index `x[i]`: x is array place, `&T[N]`/`&mut T[N]` (auto-deref one level like members), or `Slice<T>`. Index type:
+  `usize` (lossless unsigned widening allowed by existing coerce). Constant index on fixed array checked at compile
+  time; else runtime check -> panic category "index out of bounds" with source location (same panic path as overflow).
+  Index of array place is a place: assignable when base mutable (`var` local, `&mut` deref). Through `Slice<T>`: read only.
+- `.len()`: compiler-known method on arrays (constant `usize`) and slices (runtime length). No other hidden methods.
+- Slice creation: explicit borrow `&a` / `&mut`-free shared borrow of fixed array has type `&T[N]`; where the expected
+  type is `Slice<T>` the borrow expression is retyped to `&T[]` (unsizing). Only a direct `&place` or an existing
+  `&T[N]` value converts; loans are identical to the borrow. No other implicit conversions.
+- No subslicing, mutable slices, or slice methods beyond `len` in R1 (spelling open; ROADMAP open questions).
+
+Ownership: array place paths = whole array (indexing does not split loans; `a[i]` write conflicts with any live loan of
+`a`). Writing `a[i]` while a `Slice` of `a` is live -> existing conflict diagnostic. Returning `Slice<T>` derived from a
+local array -> existing local-escape rejection.
+
+Lowering: `T[N]` -> `[N x T]`; `&T[N]` -> `ptr`; `&T[]` -> `{ ptr, i64 }`. Index -> bounds compare + `getelementptr`.
+
+## File map
+
+- `src/coval.hpp`: `Type::Array`, `length`; `Expr::ArrayLiteral`, `Expr::Index`, `Expr::Length`.
+- `src/parser.cpp`: type suffix `[N]`, `Slice<T>`, literal and index expressions, assignment place.
+- `src/checker.cpp`: resolve/equality/traits, literal/index/len/unsizing checks.
+- `src/borrowing.cpp`: index as place projection of base (whole-array path), slice reads.
+- `src/llvm_backend.cpp`: types, literal stores, GEP + bounds check, fat pointers.
+- `src/formatter.cpp`: brackets layout if needed.
+- `tests/test_compiler.py`: positive execution (O0/O2) + rejections.
+
+## Verification
+
+Execution: sum over array, mutate element, nested arrays, pass array by value (copy independence), pass slice, len,
+index via `&mut T[N]`. Runtime OOB panics with location (exit nonzero, message). Rejections: literal count mismatch,
+const OOB, non-usize index, write via slice, write through immutable binding, slice of local escaping via return,
+mutation while slice live, `Slice<own T>` / owner elements (E0901). Full conformance Windows Debug + Release, Linux.
+
+## Implementation notes
+
+(fill in when done)
