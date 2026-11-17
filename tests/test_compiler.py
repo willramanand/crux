@@ -3300,18 +3300,33 @@ fn main(): i32 { let w = Wide { a: 1, b: 2, c: 3, d: 4, e: 5 };
             "noinline fn discarded(): u64 { " + "make(1); " * len(sites) + "return 7; }",
             "noinline fn deferred(x: i32): i32 { defer make(1); " +
             " ".join(f"if (x == {i}) {{ return {i}; }}" for i in sites) + " return 14; }",
-            "fn main(): i32 { return ((viewed() % 100) + discarded()) as i32 + deferred(20); }",
+            # Match scrutinees and arm / `if let` bindings live only within their statement.
+            "enum Box { empty, full { v: Big }, }",
+            "noinline fn boxed(t: u64): Box { return Box.full { v: make(t) }; }",
+            "noinline fn maybe(t: u64): Big? { return make(t); }",
+            "noinline fn matched(): u64 { var s: u64 = 0; " +
+            "s += match boxed(1) { .empty => 0, .full { v } => v.tag, }; " * len(sites) +
+            "return s; }",
+            "noinline fn bound(): u64 { var s: u64 = 0; " +
+            "if let v = maybe(1) { s += v.tag; } " * len(sites) + "return s; }",
+            "fn main(): i32 { return ((viewed() % 100) + discarded() + matched() + bound()) as i32 + "
+            "deferred(20); }",
             ""])
         for mode in ("debug", "release"):
             with self.subTest(mode=mode):
-                self.native(text, 91 + 7 + 14, mode=mode)
+                self.native(text, 91 + 7 + 14 + 14 + 14, mode=mode)
+        functions = ("viewed", "discarded", "deferred", "matched", "bound")
         for ir in self.generated_ir(text):
-            for function in ("viewed", "discarded", "deferred"):
+            for function in functions:
                 with self.subTest(function=function):
                     body = ir[ir.index(f"@coval_fn_main${function}("):]
                     body = body[:body.index("\n}\n")]
                     slots = re.findall(r"(%[\w.$]+) = alloca %coval_user_main\.Big\b", body)
                     self.assertEqual(len(slots), 1, slots)
+                    # At most one slot per large type: no site takes a slot of its own.
+                    large = [t for t in re.findall(r"= alloca (.+)$", body, re.M)
+                             if "Big" in t or "Box" in t]
+                    self.assertEqual(len(large), len(set(large)), large)
             self.assertRegex(ir, r"%defer0\.result = alloca %coval_user_main\.Big\b")
 
     # An all-zero literal is a memset, not a global as large as the value: float +0.0 is all-zero

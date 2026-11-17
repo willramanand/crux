@@ -5,7 +5,7 @@ std::string Backend::live(int symbol) {
     return "%live" + std::to_string(symbol);
 }
 Backend::ResourceSlot Backend::local_resource(int symbol, const Type& type) {
-    return {slot(symbol), live(symbol), type};
+    return {place(symbol), live(symbol), type};
 }
 void Backend::drop_at(const Type& type, const std::string& pointer) {
     if (type.needs_cleanup()) {
@@ -96,6 +96,21 @@ void Backend::local_slot(int symbol, const Type& type) {
         frame.flag(live(symbol));
     }
 }
+// A local that dies within its statement (an `if let` or arm binding): a memory value takes a
+// pooled statement slot, so sibling statements share one; its drop flag stays its own.
+void Backend::statement_local(int symbol, const Type& type) {
+    if (!memory(type)) {
+        local_slot(symbol, type);
+        return;
+    }
+    if (pooled_places.count(symbol) != 0) {
+        throw std::logic_error("internal error: statement local lowered twice");
+    }
+    pooled_places.emplace(symbol, statement_slot(type));
+    if (type.needs_cleanup()) {
+        frame.flag(live(symbol));
+    }
+}
 // The slot that keeps an owned (non-place) value droppable until it is consumed.
 const Backend::ResourceSlot& Backend::owned_temporary(const Expr& e) {
     auto found = owned_temporaries.find(&e);
@@ -117,15 +132,19 @@ void Backend::discard(const Expr& e) {
     }
 }
 // Scratch copies never outlive their statement: bindings, assignments, `if let` and match arms
-// copy out of them, and borrowed rvalues live in Temporary slots instead. Slots taken by an
-// enclosing statement (a match scrutinee, an `if` condition) stay taken while its body runs.
+// copy out of them, and borrowed rvalues live in Temporary slots instead. Statement slots die
+// with their statement too: an `if let` or arm binding's scope closes inside it, and a match
+// scrutinee is copied out of or dropped in its arms. Slots taken by an enclosing statement (a
+// match scrutinee, an `if` condition) stay taken while its body runs.
 void Backend::statement(const Stmt& st) {
     if (ended) {
         return;
     }
     const auto mark = taken_scratch.size();
+    const auto slot_mark = statement_slots.size();
     lower_statement(st);
     release_scratch(mark);
+    release_statement_slots(slot_mark);
 }
 void Backend::lower_statement(const Stmt& st) {
     switch (st.kind) {
@@ -244,7 +263,7 @@ void Backend::lower_statement(const Stmt& st) {
     case Stmt::If:
     case Stmt::IfLet: {
         if (st.kind == Stmt::IfLet) {
-            local_slot(st.symbol, st.type);
+            statement_local(st.symbol, st.type);
         }
         std::string cond;
         if (st.kind == Stmt::IfLet) {
@@ -252,7 +271,7 @@ void Backend::lower_statement(const Stmt& st) {
             // becomes live on the present edge.
             auto optional = view(*st.condition);
             cond = instruction("load i1, ptr " + member(st.condition->type, optional, 0));
-            transfer(slot(st.symbol), member(st.condition->type, optional, 1), st.type);
+            transfer(place(st.symbol), member(st.condition->type, optional, 1), st.type);
             consume(*st.condition);
         } else {
             cond = expression(*st.condition);

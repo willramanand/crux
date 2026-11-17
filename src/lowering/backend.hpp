@@ -58,6 +58,12 @@ class Backend {
     // expression hands back every slot taken since it began (release_scratch), since nothing
     // reads a scratch copy after its statement ends or its scalar result is computed.
     std::vector<std::pair<std::string, std::string>> taken_scratch;
+    // Pooled memory slots that live until the end of the statement that took them: match
+    // scrutinees, `if let` and arm bindings. A scalar expression never frees them early, since
+    // its result may point into one. They come from the same spare pool as scratch.
+    std::vector<std::pair<std::string, std::string>> statement_slots;
+    // Symbols whose slot is a pooled statement slot rather than their own `%sN`.
+    std::map<int, std::string> pooled_places;
     // Constant array literals by type + value text, each emitted once per module.
     std::map<std::string, std::string> array_constants;
 
@@ -79,6 +85,12 @@ class Backend {
     std::string scratch(const Type& type);
     // Returns the scratch slots taken after the first `mark` to the spare pool.
     void release_scratch(size_t mark);
+    std::string spare_slot(const std::string& type_text);
+    std::string statement_slot(const Type& type);
+    // Returns the statement slots taken after the first `mark`; throws if a drop still reads one.
+    void release_statement_slots(size_t mark);
+    // The slot of a local symbol: pooled for statement-scoped memory locals, else `%sN`.
+    std::string place(int symbol) const;
 
     // types.cpp: named type declarations, constants, resource labels.
     std::string type_label(const Type& type);
@@ -117,6 +129,7 @@ class Backend {
     static std::string live(int symbol);
     ResourceSlot local_resource(int symbol, const Type& type);
     void local_slot(int symbol, const Type& type);
+    void statement_local(int symbol, const Type& type);
     const ResourceSlot& owned_temporary(const Expr& e);
     void drop_at(const Type& type, const std::string& pointer);
     void guarded_drop(const ResourceSlot& resource);

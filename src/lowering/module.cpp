@@ -101,6 +101,8 @@ std::string Backend::run() {
             scratch_id = 0;
             spare_scratch.clear();
             taken_scratch.clear();
+            statement_slots.clear();
+            pooled_places.clear();
             owned_temporaries.clear();
             deferred_calls.clear();
             matches.clear();

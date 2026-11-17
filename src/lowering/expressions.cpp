@@ -7,7 +7,7 @@ namespace coval::lowering {
 std::string Backend::address(const Expr& e) {
     switch (e.kind) {
     case Expr::Name:
-        return e.link_name.empty() ? slot(e.symbol) : '@' + e.link_name;
+        return e.link_name.empty() ? place(e.symbol) : '@' + e.link_name;
     case Expr::Dereference:
         return expression(*e.args[0]);
     case Expr::Member: {
@@ -559,14 +559,16 @@ std::string Backend::attempt(const Expr& e, const std::string& dest) {
     }
     return instruction("load " + ty(e.type) + ", ptr " + payload);
 }
-// Spill slot and drop flags for an owned scrutinee, one set per match expression.
+// Spill slot and drop flags for an owned scrutinee, one set per match expression. The spill slot
+// is a pooled statement slot: arms copy bindings out of it, and every drop that reads it (the
+// wildcard's whole value, unbound fields) runs on the arm's exits, inside the statement.
 const Backend::MatchSlot& Backend::match_slot(const Expr& e, const Enumeration& enumeration) {
     auto found = matches.find(&e);
     if (found != matches.end()) {
         return found->second;
     }
     auto name = "%match" + std::to_string(matches.size());
-    MatchSlot storage{frame.slot(name, ty(enumeration.type)), frame.flag(name + ".live"), {}};
+    MatchSlot storage{statement_slot(enumeration.type), frame.flag(name + ".live"), {}};
     for (size_t v = 0; v < enumeration.variants.size(); ++v) {
         std::vector<std::string> flags;
         for (size_t f = 0; f < enumeration.variants[v].fields.size(); ++f) {
@@ -632,7 +634,7 @@ std::string Backend::matching(const Expr& e, const std::string& dest) {
         scopes.emplace_back();
         for (size_t i = 0; i < arm.symbols.size(); ++i) {
             if (arm.symbols[i] >= 0) {
-                local_slot(arm.symbols[i], arm.types[i]);
+                statement_local(arm.symbols[i], arm.types[i]);
             }
         }
         if (arm.wildcard) {
@@ -650,9 +652,9 @@ std::string Backend::matching(const Expr& e, const std::string& dest) {
                     auto pointer = member(enumeration.type, scrutinee, arm.variant_index + 1, i);
                     auto symbol = arm.symbols[binding];
                     if (borrowed) {
-                        line("store ptr " + pointer + ", ptr " + slot(symbol));
+                        line("store ptr " + pointer + ", ptr " + place(symbol));
                     } else {
-                        transfer(slot(symbol), pointer, arm.types[binding]);
+                        transfer(place(symbol), pointer, arm.types[binding]);
                     }
                     if (!borrowed && fields[i].type.needs_cleanup()) {
                         line("store i1 true, ptr " + live(symbol));
