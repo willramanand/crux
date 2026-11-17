@@ -1,0 +1,381 @@
+# Fast builds I (P1)
+
+Core goal: edit-build far faster than C++/Rust. Roadmap `ROADMAP.md:58-71`. Self-hosting S3 reuses the LLVM layer
+(`ROADMAP.md:144`). Seams cite main @21ad098.
+
+## Problem
+
+Today the whole program is one LLVM module. The pipeline: frontend -> `llvm_ir()` text (`module.cpp:89-138`) -> clang
+process `-x ir -c` (`main.cpp:656-660`) -> clang driver process -> lld (`main.cpp:706-727`). The cache key holds every
+source byte (`modules.cpp:377-385`, `main.cpp:530-533`), so any edit = full rebuild. No-op still runs the whole
+frontend + hashes all artifacts (`main.cpp:625-638`). All functions are `internal` (`abi.cpp:60`). Counters are
+program-wide (`ir.cpp:27` slots, `ir.cpp:54` `@.msgN`, `builder.cpp:367` labels, `module.cpp:91` `@.source.<index>`).
+
+### Measured baseline
+
+Host i9-13900K (32 logical), Win 11, LLVM 23.1.1. Absolutes = committed `benchmarks/performance/2026-11-17/
+windows-compile-ir-builder-9b.json` (0.3.9, 7 samples, fresh cache root per sample). Today's A/B ratios: worktree
+Release `cruxc` @f85d19d copied to `C:\p1`. The host ran 20-40% above the committed JSON -> ratios from today,
+absolutes from JSON. Process timings = Python `perf_counter`, 7 samples.
+
+`lowering_mix` (64 KiB label): 277,529 B, 1031 lines (1024 dense fns, ~270 B/line), IR text 8.26 MB (~8 KB, 155 IR
+lines per fn).
+
+| Stage (ms, median) | O0 | O2 |
+| --- | ---: | ---: |
+| frontend (lex 9.3, parse 15.2, resolve 15.4, loans 10.8) | 51 | 52 |
+| `llvm_ir` (Crux side, unprofiled) | 441 | 441 |
+| `object_generation` (clang process) | 565 | 3618 |
+| `runtime_compilation` (miss per fresh root; cached in real use) | 44 | 47 |
+| `link` (clang driver -> lld) | 73 | 72 |
+| wall | 1224 | 4278 |
+
+Tiny programs (`binding` 64 KiB): wall ~180 ms = obj 27 + runtime 43 + link 71. The fixed costs dominate.
+
+Findings:
+- **O0 ISel = the cost, not text.** `-ftime-report`: X86 ISel 0.43 s of 0.51 s pass time. Every function falls back
+  from FastISel. First misses: FCA `store %crux_user_main.P %arg0` (`-fast-isel-abort=1`) and arg lowering of
+  `{ i1, %P }` (`=3`).
+  - C twin of the same shape (`C:\p1\cref\mix.c`, same IR size 7.6 MB): ISel 0.07 s. Whole `clang -O0 -c mix.c`
+    256 ms vs Crux frontend + `llvm_ir` + obj ~1060 ms -> **Crux 4.1x slower than clang C today**.
+  - The C IR also reports fallback in all 1028 fns (argument/call level) -> gate on ISel ms + `-fast-isel-abort=1`
+    clean, not the warning count.
+  - Constant `memcpy` lengths are `ptrtoint(gep null)` exprs and the module has no datalayout. FastISel may not fold
+    them (untested).
+- **Text round trip is small.** `ll->obj` 591 vs `bc->obj` 530 -> text parse ~60-80 ms + clang start ~20 ms.
+  In-process recovers ~80-100 of 565 ms. The rest = IR shape + Crux-side `llvm_ir` 441 ms.
+- **O2 3.6 s = benchmark shape.** Single-caller `internal` chain `step_i -> step_{i-1}` -> inliner collapses 1024
+  fns into 25 symbols (inliner 27%, optimizer 82% of time). A/B (3 samples):
+  - `internal` 4106 ms; `noinline` on each define 1572 ms; external linkage 1621 ms;
+  - C twin -O2 5175 ms (same collapse, 23 symbols).
+  - True residual ~1.5 ms/fn at O2.
+- **Process + link fixed costs.**
+  - Starts: `clang --version` 20.7 ms; `lld-link --version` 10.7 ms; `cruxc --version` 5.5 ms.
+  - Link via clang driver 74.8 ms vs direct `lld-link` 40.4 ms (static CRT). The object barely matters: tiny 38.4.
+  - Dynamic CRT, tiny: 27.8 ms. No CRT, tiny: 22.6 ms.
+  - `LLVM-C.dll` load + X86 init ~4 ms.
+- **No-op `lowering_mix` 86 ms**: frontend 51 + `artifact_validation` 15.5 (hashes 8 MB IR + obj + exe) + runtime
+  check 2. `check` alone 66 ms.
+- **Frontend ~5.4 MB/s serial** (lex ~30, parse ~18, check ~18, loans ~26 MB/s). 1M lines (~35 MB) -> ~6.5 s serial.
+- **`struct_step`** (`windows-runtime-aggregates-r1b.json`, 1e8 iterations): Crux 119 ms (1.2 ns/iter = same as the
+  hash kernel) vs C 1464 ms (14.6 ns/iter).
+  - C is 2x slower than Crux's own all-Indirect variant (737-770 ms). So the anomaly looks to be on the C side.
+  - Cause unproven. Do not state one.
+- Extrapolation at `lowering_mix` density: 100k lines (3.5 MB) O0 ~13 s cold, and a one-body edit costs the same
+  (whole-program rebuild). 1M: likely unbuildable (one module, IR ~1 GB est.). Step 2 measures it.
+
+## Budgets
+
+Unit: generator line = `crux fmt` output, mean 30-40 B. 10k ~0.35 MB / 20 modules / 1 package. 100k ~3.5 MB /
+200 modules / 4 packages. 1M ~35 MB / 2000 modules / 16 packages. Import DAG depth 8-12, real fan-in.
+
+Scenarios:
+- cold = empty cache.
+- no-op = nothing changed.
+- one-body = private fn body in a mid-DAG module.
+- public = signature change in a module imported by ~5% of modules.
+- link-only = all objects cached, exe deleted.
+
+All scenarios: no debug info (IR has no `!dbg`, no `/DEBUG`; reference twins built to match). Same host, Release
+`cruxc`, warm OS cache, all cores. Wall ms:
+
+| Scenario | 10k O0 | 100k O0 | 1M O0 | 10k O2 | 100k O2 | 1M O2 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| no-op | 20 | 40 | 250 | 20 | 40 | 250 |
+| one-body | 100 | 150 | 500 | 300 | 600 | 2000 |
+| public | 150 | 400 | 2000 | 600 | 2500 | 15000 |
+| cold | 300 | 1000 | 5000 | 1000 | 6000 | 60000 |
+| link-only | 30 | 60 | 300 | 30 | 60 | 300 |
+
+Model behind the numbers (target rates, re-fit at step 2):
+- frontend >= 20 MB/s/thread (4x today), parallel;
+- O0 codegen ~0.7 s per source MB at `lowering_mix` density (FastISel fix ~6x on ISel, no text, `llvm_ir` halved);
+- O2 ~1.5 ms/fn residual, parallel;
+- one-body = hash all inputs (35 MB at >= 1 GB/s) + parallel frontend + one module's codegen + link;
+- 1M link ~100 MB objects -> lld 200-300 ms est. This is the 1M bottleneck -> P2 incremental link.
+
+References:
+- Measured at step 2 on the generated twins (C, C++ clang; Rust 1.99.1 cargo debug-incremental + release; Go; c3c).
+  Target: one-body at 100k <= 0.2x clang++ and <= 0.1x rustc incremental, no-op <= Go.
+- Unsourced claims, to be verified by web-reader before any external quote:
+  - Jai: "~1M lines/s" goal (Blow streams);
+  - Zig: millisecond incremental rebuilds (devlog);
+  - TCC: "~9x faster than GCC" (homepage);
+  - Go: "fast" (no figure).
+
+Budgets = targets checked at phase ends + sign-off. Step 2 may tighten them; loosening needs the user's OK.
+Regression gate = relative (step 3).
+
+## Approach
+
+### Measure + gate
+- `scripts/gen_project.py`: seeded, deterministic. Crux + C/C++/Rust/Go twins with identical semantics + exit code.
+  Edit ops: body, public, layout, leaf. Shape `lowering_fanin` (multi-caller, cross-module) beside `lowering_mix`.
+- `scripts/benchmark_builds.py`: scenarios x sizes x O0/O2, paired interleaved A/B vs a baseline binary,
+  JSON per `benchmarks/performance/<date>/`.
+- `--timings` gains `counters`: fns lowered, IR instructions, CGUs built / reused, processes spawned, bytes hashed.
+- Gate `scripts/perf_gate.py`: exact counters vs `benchmarks/perf-gate/expected.json` on the 10k project (pre-push)
+  + paired median ratio <= 1.10 vs baseline binary (opt-in `CRUX_PERF_GATE=ratio`, milestone end). No
+  `.github/workflows` exists and pre-push shares the host with builders -> no absolute wall gate.
+
+### O0 IR shape (FastISel)
+A/B variants, judged by ISel ms + `-fast-isel-abort=1` clean + runtime kernels:
+- (a) no FCA load / store / arg in bodies (fieldwise / memcpy);
+- (b) Direct (<= 32 B, `backend.hpp:116`) passed as scalar pieces;
+- (c) literal `memcpy` lengths + module datalayout;
+- (d) result FCA returns.
+
+Direct-32 came from a runtime A/B (`aggregate-memory.md:265`) -> `struct_step` must stay in band. One ABI for O0 and
+O2 (mixing objects stays legal).
+
+### In-process LLVM (C API)
+- Win: installed `LLVM-C.dll` (1238 exports incl. `LLVMRunPasses`, `LLVMTargetMachineEmitToMemoryBuffer`,
+  `LLVMVerifyModule`, `LLVMInstallFatalErrorHandler`) + `LLVM-C.lib`.
+  - Headers from the pinned checkout `C:\repos\llvm-cairn-23` (commit 6dfe1677 = installed 23.1.1).
+  - Generated `llvm/Config/*.h` + `Targets.def` from its configured `build/include` (X86-only today; reconfigure
+    with X86;AArch64).
+- Linux: `libLLVM-23.so` + `/usr/lib/llvm-23/include` (llvm-23-dev 23.1.6, existing version skew).
+- C ABI only -> no Debug-cruxc / Release-LLVM STL mismatch. S3 calls the same functions.
+- Delay-load (Win `/DELAYLOAD`, Linux `dlopen`) -> no-op never pays the load.
+- Builder: `Value` / `Addr` carry a sink handle instead of text (19 `.text` uses outside `builder.cpp`).
+  - `TextSink` = current printer, canonical: snapshots, ICE dump, `--emit-llvm`, S3 byte identity.
+  - `LlvmSink` = C API.
+  - Equivalence gate: LLVM-printed module from `LlvmSink` == LLVM parse + print of `TextSink` output, whole corpus.
+- Driver: `LLVMVerifyModule` always before codegen. Verify fail -> E9000 + dump via `TextSink` (same bounds as
+  `typed-ir-builder.md:103-129`). Fatal-error handler -> E9001, never a silent abort. `-O0` codegen: FastISel default.
+  O2 = `LLVMRunPasses("default<O2>")`. Object to memory -> file.
+- Fault hooks move: `ir-text` -> parse via `LLVMParseIRInContext` path in a test-only mode; `ir-verify` -> builder
+  emits use-before-def.
+
+### Runtime + link
+- Runtime `panic.c` precompiled at `cruxc` build time per target x opt x trace and embedded. Removes the clang + SDK
+  header need at run time and the 44 ms miss (`main.cpp:570-623`).
+- Link: direct `lld-link` / `ld.lld` with an explicit lib list captured at configure time (from `clang -###`):
+  -35 ms measured.
+- In-process lld (C++ `lld::lldMain`, `lld/Common/Driver.h:44`, `canRunAgain`) saves ~10 ms spawn = 7% of the 100k
+  one-body budget. Adopted at step 21 when the measured saving >= 5% of that budget. Needs lld libs built from the
+  pinned checkout behind a C shim `crux_lld_link()`.
+- Static CRT stays (dynamic saves ~10 ms but needs the VC redist).
+
+### Codegen units + parallelism
+- CGU = one Crux module. Modules > 64 KB source -> K buckets by stable fn-name hash.
+- CGU-local counters and names. Cross-CGU fns: external `hidden` / `dso_local`.
+- Drop helpers, `@.msg`, type-label globals: `linkonce_odr` + comdat per CGU (deduped at link).
+- Thread pool: one `LLVMContext` + `TargetMachine` per worker. `Program` is read-only during lowering.
+- Determinism: object bytes identical across `-j1` / `-jN` and runs. Link with `/Brepro` (COFF timestamps).
+- Panic sites carry absolute line / col (`i32 507, i32 145`). Any unit smaller than a module is dirtied by line shifts
+  above it -> P1 caches per module. Per-bucket reuse needs a location table (P2).
+
+### Incremental cache (persistence = untrusted input)
+- Key per CGU = MAC(compiler build id, target, opt, trace, CGU source hash after target selection, partition params,
+  **deep interface hash** of each import).
+  - Deep = H(post-check `interface_text`, `checker.cpp:2382`, + deep hashes of its imports). Transitive because
+    `interface_text` prints field type names only: a layout change two imports away leaves the direct import's text
+    unchanged.
+  - Inferred facts (`replace=`, `from:`) are in the text -> key on post-check text.
+- Store: content-addressed `objects/<digest>.o`. Manifest v4 maps CGU key -> digest.
+  - Atomic rename; output lock kept (`main.cpp:540-543`).
+  - Names in records = hex digests only, never paths.
+- No-op: manifest of input contents.
+  - All sources + source plan + toolchain hashed every build (no mtime trust).
+  - Equal -> skip the frontend + link; check the output digest.
+  - IR no longer written by default (removes the 15.5 ms hash).
+- Hash: BLAKE3 (vendored C, CC0 / Apache-2.0), keyed mode with a per-user secret (`%LOCALAPPDATA%\crux\cache-key`,
+  `$XDG_CACHE_HOME/crux/cache-key`, 0600).
+  - Foreign or committed `.crux` caches never validate -> rebuild, so they cannot inject objects.
+  - Today: FNV non-crypto (`source.cpp:321`), forgeable.
+
+### Frontend scale
+- Throughput: profile lexer / parser / checker on 100k; target >= 20 MB/s/thread.
+- Parallel: parse per file. Signatures by DAG layer. Bodies + `BorrowChecker` per fn (`borrowing.cpp:1866-1871`)
+  with per-task diagnostics merged in source order. The `replaces_parameters` fixpoint (`:1881+`) stays serial.
+- Clean-module body skip (key unchanged + previously clean -> skip body check / borrow / lowering; facts from a
+  summary file): only if budgets are missed after the steps above (call 6).
+
+### O2
+Single CGU vs per-module CGUs vs per-module + ThinLTO (`LTO.dll` exports 24 `thinlto_*` C fns). Pick by
+build-time budgets + runtime kernels + generated-program runtime.
+
+## File map
+
+- New scripts: `scripts/gen_project.py`, `scripts/benchmark_builds.py`, `scripts/perf_gate.py`.
+  - Gate data: `benchmarks/perf-gate/expected.json`.
+  - Hook: `.githooks/pre-push` (counter gate after ctest).
+- Updated scripts:
+  - `scripts/benchmark_compile.py`: `lowering_fanin`;
+  - `scripts/benchmark_runtime.py:114-121`: `struct_step` C by-pointer variant + disassembly / call-count evidence.
+- `src/lowering/`:
+  - `builder.{hpp,cpp}`: handles, sinks; `:367` labels per fn;
+  - `abi.cpp`: `:12` Direct, `:60` linkage;
+  - `ir.cpp`: `:27`, `:54` per-CGU names;
+  - `module.cpp`: `:76-131` per-CGU run, `:91` source global;
+  - `backend.hpp`.
+- New: `src/codegen/{llvm_sink,emit,link,cgu,pool}.{hpp,cpp}` (C API only) and `src/build_cache.{hpp,cpp}`
+  (manifest v4, store, MAC).
+  - Tests: `tests/build_cache.cpp` (+ fuzz target `fuzz-manifest`), `tests/llvm_sink.cpp`.
+- `src/main.cpp`:
+  - `:493-533` toolchain / key;
+  - `:570-623` runtime -> embedded;
+  - `:625-638` validation;
+  - `:650-704` codegen + ICE;
+  - `:706-732` link;
+  - `:751-775` metadata;
+  - `:122` capabilities.
+- Frontend: `src/modules.cpp:377` (per-module input hash), `src/checker.cpp:2382` (deep interface),
+  `src/borrowing.cpp:1865`, `src/source.cpp:321` (BLAKE3), `src/parser.cpp` / lexer hot paths.
+  `src/runtime_cache.cpp` retired at step 5.
+- `CMakeLists.txt`:
+  - `:10-40` LLVM C API / headers / lib detection;
+  - `:92` `crux_codegen` lib;
+  - runtime-embed custom command;
+  - version.
+- `third_party/blake3/`, `third_party/llvm/LICENSE.TXT` (Apache-2.0 WITH LLVM-exception + NOTICE).
+- Docs: `PERFORMANCE.md` (new "Fast builds (P1)" section; fix stale line 3), `TOOLCHAIN.md:81` (cache contract),
+  `IMPLEMENTATION.md`, ROADMAP P1 boxes, this doc's notes.
+
+## Steps
+
+Cadence (memory `test-tiers`): targeted tests per edit, full Win Debug ctest per commit, Release + Linux per phase end.
+Every step after 3: perf gate green or an intended counter change re-recorded in the same commit with the reason.
+Agents use private `cruxc` copies + short dirs.
+
+Phase P1a: measure + cheap wins (no new deps):
+
+1. [O] Generator: Crux + C twin, sizes 10k / 100k / 1M, edit ops, seeded.
+   Check: same seed -> same bytes (hash test); 10k Crux + C build and run with equal exit codes; mean B/line in
+   [30, 40].
+2. [O] Remaining twins (C++, Rust, Go, c3c) + `benchmark_builds.py` + baselines.
+   Check: all twins build and run with equal exits; Win + Linux baseline JSON for Crux (1M recorded as fail / timeout
+   if so) and references; budgets re-fit, recorded here.
+3. [O] Counters in `--timings` (schema 0.2) + `perf_gate.py` + pre-push hook.
+   Check: gate fails on a counter drift fixture and on a deliberately slowed build (env-gated sleep in `llvm_ir`,
+   test-only), passes clean.
+4. [O] `struct_step` sanity. Print C vs Crux medians; disassemble both; count `step` calls per loop (assert 1e8
+   calls via the call-site loop); add C by-pointer + Linux variants; perf counters (instructions / iteration).
+   Check: report with evidence in `PERFORMANCE.md`; harness asserts that Crux's loop contains the call.
+5. [S] Direct `lld-link` / `ld.lld` + embedded runtime objects (`crux-runtime-4`).
+   Check: link stage <= 45 ms Win (from 73); `runtime_compilation` gone (counter `processes_spawned` -1); Linux link
+   parity; runtime-cache tests replaced by embed tests.
+6. [O] O0 IR shape A/B (variants a-d) + re-freeze `ir_snapshot`.
+   Check: `-fast-isel-abort=1` clean on `lowering_mix`; ISel <= 1.5x the C twin; `object_generation` O0 <= 50% of
+   baseline; all 5 kernels in band; suite O0 + O2 green.
+
+Phase P1b: in-process LLVM:
+
+7. [O] Profile `llvm_ir` (WPR / `perf`, 100k project) + fix non-printing hotspots. Record the printing share ->
+   expected gain of steps 8-10. Check: `llvm_ir` <= 70% baseline; snapshot diff 0.
+8. [O] LLVM supply: CMake finds C API lib + pinned headers + generated config (Win, Linux), delay-load, licenses.
+   Check: ctest `llvm-smoke` builds a module via C API -> object -> links -> exits 42, Win + Linux; no-op build
+   does not load the DLL (module list check).
+9. [O] Builder handles + `TextSink`. Check: snapshot diff 0 (plain + trace); `ir-builder` ctest; escapes count
+   not raised.
+10. [O] `LlvmSink`. Check: ctest `ir-sink-equivalence` (LLVM-printed `LlvmSink` == parse + print of `TextSink`) on
+    the whole corpus, Win + Linux.
+11. [O] Driver switch + ICE rework + fault hooks; clang no longer spawned for Crux code. **Security review here.**
+    Check: suite O0 + O2; `ir-failure` + ICE e2e (fail-on-old shown); A/B `llvm_ir` + `object_generation` on
+    `lowering_mix` <= step-7 value minus text / process share; phase end.
+
+Phase P1c: parallel + incremental codegen:
+
+12. [O] CGU partition + per-CGU naming + linkage, re-freeze snapshot. Check: suite; CGU count == modules (+ buckets);
+    object bytes identical over 5 runs.
+13. [O] Parallel lowering + codegen. Check: `-j1` vs `-jN` objects byte-identical; Linux TSan run clean; cold O0
+    100k <= budget.
+14. [O] Per-CGU cache, manifest v4, keyed BLAKE3, deep interface hash. **Security review here.**
+    Check: body edit -> 1 CGU rebuilt; public / layout edit -> exact transitive importer set; corrupt / truncated /
+    oversized / forged manifest or object -> rebuild, no crash (`fuzz-manifest`); foreign-key cache never hits.
+15. [O] No-op content manifest; IR not written by default. Check: no-op 10k / 100k within budget; content change
+    with preserved mtime detected; touch-only -> no rebuild.
+16. [S] Phase end: differential fuzz (500 random edit sequences; incremental exe behavior + objects == clean build),
+    budgets 10k / 100k O0, docs, bump.
+
+Phase P1d: frontend scale:
+
+17. [O] Frontend throughput. Check: >= 20 MB/s/thread on 100k; diagnostics JSON identical on corpus; fuzz replays
+    green.
+18. [O] Parallel frontend. Check: diagnostics identical + same order vs serial on corpus + fuzz seeds; TSan;
+    1M one-body measured.
+19. [O] Clean-module body skip only if 1M one-body or 100k public is over budget (else record "not needed" with data).
+    Check: budgets; differential fuzz; phase end.
+
+Phase P1e: O2, link, sign-off:
+
+20. [O] O2 strategy A/B (single / per-module / ThinLTO) on `lowering_mix` + `lowering_fanin` + generator.
+    Check: O2 budgets; 5 kernels in band.
+21. [O] Link scaling at 1M + in-process lld decision (rule in "Runtime + link"). Check: link-only budgets; if
+    adopted: lld runs twice in one process (`canRunAgain`), exits match the spawned result.
+22. [S] Sign-off: `PERFORMANCE.md`, `TOOLCHAIN.md`, roadmap ticks. User checklist: generate 100k, `crux build`,
+    edit one body in the editor, rebuild feels instant (<= 150 ms shown by `--timings`).
+
+## Verification
+
+- Every phase end: `benchmark_builds.py` paired vs the previous phase-end binary, Win + Linux, O0 + O2, 10k / 100k
+  (1M at P1c-P1e ends). Results JSON committed.
+- Correctness: full suite O0 + O2; `ir_snapshot` (re-freezes only at steps 6, 12); `ir-sink-equivalence`; runtime
+  kernels within band; incremental differential fuzz (step 16, rerun at 19).
+- Gate shown failing on old / slowed code (step 3). Cache mitigations each have a test (step 14).
+
+## Risks
+
+- **Version skew.** Win 23.1.1 vs Linux 23.1.6 (exists today). The C API is stable within a minor version.
+  `CRUX_LLVM_VERSION` checked per platform.
+- **Generated LLVM config.** Must match the installed DLL's target set. Configure-only run of the pinned checkout;
+  hash-check headers.
+- **LLVM global state.** `LLVMParseCommandLineOptions` is process-global: call once, before threads.
+- **Licensing.** LLVM / lld Apache-2.0 WITH LLVM-exception: ship LICENSE + NOTICE with `cruxc`. The exception covers
+  runtime pieces in user binaries. BLAKE3 CC0 / Apache-2.0.
+- **Determinism.** Thread order, hash-map iteration in lowering, COFF timestamps -> byte-equality checks at
+  steps 12-13.
+- **Cache correctness.** Missed dependency -> stale object = silent miscompile. Deep interface hash (conservative)
+  + differential fuzz + `crux build --clean` escape.
+- **Cache security.** The cache is persistence: the trust boundary is the manifest + store.
+  - Bounds: manifest <= 16 MiB, <= 2^20 entries, digest-only names, regular files only, streamed hashing.
+  - Keyed MAC per user.
+  - Same-user attacker = out of scope (they can edit sources).
+- **Debug info out of scope.** Budgets exclude debug info. Adding `!dbg` later costs time -> P2 budget row.
+- **Cross-module inlining loss at O2** with per-module CGUs -> step 20 decides with data.
+- **The developer's own build.** Linking LLVM into `cruxc` must not slow the dev loop: C API import lib only, LLVM
+  code isolated in `crux_codegen`.
+
+## Bump plan
+
+- Cache key `crux-cache-3` -> `crux-cache-4` at step 14 (layout + manifest v4). v3 slots never read -> rebuild.
+- `crux-runtime-3` -> `crux-runtime-4` at step 5 (embedded); old slots ignored.
+- Timings JSON 0.1 -> 0.2 at step 3 (`counters`). `runtime_compilation` gone at step 5. Stages `cgu_codegen`,
+  `input_manifest` added at steps 13 / 15. Bench scripts read both versions.
+- `metadata.json` 0.1 -> 0.2 at step 14 (CGU list + object digests).
+- Capabilities (`main.cpp:122`): + `inprocess_llvm` (11), `parallel_codegen` (13), `module_incremental_cache` (14);
+  `whole_source_cache` removed (14).
+- CMake version: patch bump per phase end (after R1c's 0.3.10: P1a 0.3.11 ... P1e 0.3.15).
+- Diagnostics envelope unchanged. E9000 / E9001 meanings kept.
+
+## Security review points
+
+- Step 11: in-process ICE path. Verify before codegen; fatal handler; dump bounds (32 MiB cap, fixed name, under
+  the output lock) unchanged.
+- Step 14: cache manifest / store parsing, MAC, forged / foreign entries, bounds, lock + rename protocol. Each
+  mitigation has a test.
+- Step 21 (if in-process lld): argument construction never takes paths from cache records.
+
+## Calls (planner defaults; user may overrule)
+
+1. Regression gate = exact counters + paired ratio <= 1.10. Absolute budgets only at phase ends / sign-off.
+2. LLVM through the C API only. Use the installed `LLVM-C.dll` / `libLLVM-23.so` + pinned headers; no own LLVM
+   build in P1 (measured: DLL load ~4 ms, full export set present). Alt: static LLVM in `cruxc` (bigger, CRT-flavour
+   clash in Debug).
+3. lld spawned directly. In-process only at >= 5% of the one-body budget (now ~7% -> likely adopted at step 21,
+   which then builds lld libs from the pinned checkout).
+4. `TextSink` stays the canonical printer (snapshots, ICE, S3 identity).
+5. One ABI for O0 + O2. The FastISel fix through IR shape, not an O0-only ABI.
+6. Stateless frontend (re-parse everything, parallel). Body skip only on a budget miss. Serialized interfaces -> P2.
+7. Content hashes always (no mtime trust); keyed BLAKE3 per user. Alt: unkeyed BLAKE3 (forgeable by committed caches).
+8. O2 default picked by step 20 data. Provisional: per-module CGUs, ThinLTO only if kernels regress.
+9. Static CRT kept. Precompiled runtime embedded (clang needed only to build `cruxc`).
+10. References measured locally on twins; outside claims marked unsourced.
+11. CGU = module (+ hash buckets for > 64 KB). Per-bucket caching waits for the P2 location table.
+12. Doc rules inferred (no project CLAUDE.md; precedent `typed-ir-builder.md` Calls #8): <= ~350 lines, <= 6 steps
+    per phase, 22 steps -> 5 phases.
+
+## Implementation notes
+
+(filled per step)
