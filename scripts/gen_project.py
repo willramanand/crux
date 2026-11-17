@@ -1,0 +1,846 @@
+"""Seeded, deterministic generator of a large Crux project plus a C twin (fast-builds P1 step 1).
+
+Both trees come from one internal program model, so they share semantics and exit code; a Python
+reference evaluator runs the same model, proves every operation stays in range (Crux traps on
+overflow and bounds, C does not) and records the expected exit code in `project.json`.
+
+Shape (docs/architecture/fast-builds.md "Budgets"): ~500 formatted lines per module; 10k = 20
+modules / 1 package, 100k = 200 / 4, 1M = 2000 / 16; import DAG depth 8-12 with every module
+imported (the loader is import-driven), preferential fan-in plus one level-0 hub imported by ~5%
+of modules. Generated text is `crux fmt` stable; a line is one newline-terminated line of
+formatted output.
+
+Execution: each module's `pub fn run{k}` calls every fn of its module once, then `run` of the
+modules it owns (each module is owned by its lowest-index importer); `main` runs the DAG roots.
+So every generated fn executes (equal twin exits cover all emitted code) and dynamic calls stay
+linear in size; guarded cross-module calls (the fan-in) add a bounded cascade on top.
+
+Edit ops are pure functions of (seed, shape, op): rerunning with `--edit OP` into an existing
+output directory rewrites only the files whose bytes change (mtimes of the rest are kept), and
+`--edit none` restores the base project. body / leaf / public always change the result
+(`expected_total`); layout only permutes struct fields.
+  body    `+ 1` in a private fn body of a mid-DAG module          (one .cx + one .c)
+  public  extra parameter on a pub fn of a module imported by ~5% of modules (+ all call sites)
+  layout  field order of a mid-DAG module's pub struct            (one .cx + one .h)
+  leaf    `+ 1` in a pub fn body of the most-imported leaf        (one .cx + one .c)
+
+Current main caps a program at 128 modules and 16 MiB of module source (src/modules.cpp), so
+only 10k builds as Crux today; 100k / 1M C twins build, and `--modules N` makes smaller variants.
+
+Usage: python -I scripts/gen_project.py --size 10k --seed 1 --out DIR [--edit OP]
+"""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+FORMAT_VERSION = 1
+SIZES = {"10k": (10_000, 20, 1), "100k": (100_000, 200, 4), "1M": (1_000_000, 2000, 16)}
+EDITS = ("none", "body", "public", "layout", "leaf")
+MOD = 1000003          # every running total is reduced below this
+U64 = (1 << 64) - 1
+CALL_LIMIT = 2_000_000  # dynamic calls the reference evaluator accepts
+CELLS = 8              # array length in the cell statements
+
+
+class Rng:
+    """splitmix64: stable across Python versions (unlike random.choice/shuffle/randrange)."""
+
+    def __init__(self, seed):
+        self.state = seed & U64
+
+    def next(self):
+        self.state = (self.state + 0x9E3779B97F4A7C15) & U64
+        z = self.state
+        z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & U64
+        z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & U64
+        return z ^ (z >> 31)
+
+    def below(self, n):
+        return self.next() % n
+
+    def between(self, low, high):
+        return low + self.below(high - low + 1)
+
+    def pick(self, items):
+        return items[self.below(len(items))]
+
+    def weighted(self, items, weights):
+        total = sum(weights)
+        roll = self.below(total)
+        for item, weight in zip(items, weights):
+            if roll < weight:
+                return item
+            roll -= weight
+        raise AssertionError("unreachable")
+
+
+def check(value):
+    """Reference-evaluator guard: Crux traps outside u64, so the model must never get there."""
+    if not 0 <= value <= U64:
+        raise OverflowError(f"generated program leaves u64: {value}")
+    return value
+
+
+# ---------------------------------------------------------------------------------------------
+# Program model. Statements emit Crux and C text at an indent and execute in the evaluator.
+
+
+class Ctx:
+    def __init__(self, program):
+        self.program = program
+        self.calls = 0
+        self.reached = set()  # Fn objects executed at least once
+
+
+class Stmt:
+    def crux(self, fn):
+        raise NotImplementedError
+
+    def c(self, fn):
+        raise NotImplementedError
+
+    def run(self, env, ctx):
+        raise NotImplementedError
+
+
+class Seed(Stmt):
+    """First statement of every fn; `offset` (0 in the base) is the body/leaf edits' constant."""
+
+    def __init__(self, modulus):
+        self.modulus = modulus
+        self.offset = 0
+
+    def crux(self, fn):
+        extra = f" + {self.offset}" if self.offset else ""
+        return [f"var total: u64 = value % {self.modulus} + record.alpha + (record.gamma as u64){extra};"]
+
+    def c(self, fn):
+        extra = f" + {self.offset}u" if self.offset else ""
+        return [f"uint64_t total = value % {self.modulus}u + record.alpha + (uint64_t)record.gamma{extra};"]
+
+    def run(self, env, ctx):
+        record = env["record"]
+        env["total"] = check(env["value"] % self.modulus + record["alpha"] + record["gamma"] + self.offset)
+
+
+class Bias(Stmt):
+    """The `public` edit's new parameter, folded into the total."""
+
+    def crux(self, fn):
+        return ["total = (total + adjustment % 7) % 1000003;"]
+
+    def c(self, fn):
+        return ["total = (total + adjustment % 7u) % 1000003u;"]
+
+    def run(self, env, ctx):
+        env["total"] = check(env["total"] + env["adjustment"] % 7) % MOD
+
+
+class Cells(Stmt):
+    def __init__(self, slot, seed, factor, start, stop):
+        self.slot, self.seed, self.factor, self.start, self.stop = slot, seed, factor, start, stop
+
+    def crux(self, fn):
+        name = f"cells{self.slot}"
+        return [
+            f"var {name}: u64[{CELLS}] = [total % {self.seed}; {CELLS}];",
+            f"for (var index: usize = 0; index < {CELLS}; index += 1) {{",
+            f"    {name}[index] = ({name}[index] * {self.factor} + (index as u64)) % 65521;",
+            f"    total += {name}[index];",
+            "}",
+            f"total = (total + accumulate{fn.module.index}({name}.slice({self.start}, {self.stop}))) % 1000003;",
+        ]
+
+    def c(self, fn):
+        name = f"cells{self.slot}"
+        return [
+            f"uint64_t {name}[{CELLS}];",
+            f"for (size_t index = 0; index < {CELLS}; index += 1) {{",
+            f"    {name}[index] = total % {self.seed}u;",
+            "}",
+            f"for (size_t index = 0; index < {CELLS}; index += 1) {{",
+            f"    {name}[index] = ({name}[index] * {self.factor}u + (uint64_t)index) % 65521u;",
+            f"    total += {name}[index];",
+            "}",
+            f"total = (total + accumulate{fn.module.index}({name} + {self.start}, {self.stop - self.start})) % 1000003u;",
+        ]
+
+    def run(self, env, ctx):
+        total = env["total"]
+        cells = [total % self.seed] * CELLS
+        for index in range(CELLS):
+            cells[index] = check(cells[index] * self.factor + index) % 65521
+            total = check(total + cells[index])
+        ctx.calls += 1
+        env["total"] = check(total + sum(cells[self.start:self.stop])) % MOD
+
+
+class Flag(Stmt):
+    def __init__(self, slot, modulus, residue, limit, bonus, factor):
+        self.slot, self.modulus, self.residue = slot, modulus, residue
+        self.limit, self.bonus, self.factor = limit, bonus, factor
+
+    def crux(self, fn):
+        name = f"flag{self.slot}"
+        return [
+            f"let {name}: bool = total % {self.modulus} == {self.residue};",
+            f"if ({name} || record.beta > {self.limit}) {{",
+            f"    total = (total + {self.bonus}) % 1000003;",
+            "} else {",
+            f"    total = total * {self.factor} % 1000003;",
+            "}",
+        ]
+
+    def c(self, fn):
+        name = f"flag{self.slot}"
+        return [
+            f"bool {name} = total % {self.modulus}u == {self.residue}u;",
+            f"if ({name} || record.beta > {self.limit}u) {{",
+            f"    total = (total + {self.bonus}u) % 1000003u;",
+            "} else {",
+            f"    total = total * {self.factor}u % 1000003u;",
+            "}",
+        ]
+
+    def run(self, env, ctx):
+        total = env["total"]
+        if total % self.modulus == self.residue or env["record"]["beta"] > self.limit:
+            env["total"] = check(total + self.bonus) % MOD
+        else:
+            env["total"] = check(total * self.factor) % MOD
+
+
+class Choose(Stmt):
+    def __init__(self, slot, idle, modulus):
+        self.slot, self.idle, self.modulus = slot, idle, modulus
+
+    def crux(self, fn):
+        k = fn.module.index
+        return [
+            f"let mode{self.slot} = classify{k}(total);",
+            f"let bonus{self.slot}: u64 = match mode{self.slot} {{",
+            f"    .idle => {self.idle},",
+            f"    .scaled {{ factor }} => factor % {self.modulus},",
+            "};",
+            f"total = (total + bonus{self.slot}) % 1000003;",
+        ]
+
+    def c(self, fn):
+        k = fn.module.index
+        return [
+            f"Mode{k} mode{self.slot} = classify{k}(total);",
+            f"uint64_t bonus{self.slot} = mode{self.slot}.tag == 0 ? {self.idle}u : mode{self.slot}.factor % {self.modulus}u;",
+            f"total = (total + bonus{self.slot}) % 1000003u;",
+        ]
+
+    def run(self, env, ctx):
+        ctx.calls += 1
+        mode = classify(env["module"], env["total"])
+        bonus = self.idle if mode is None else mode % self.modulus
+        env["total"] = check(env["total"] + bonus) % MOD
+
+
+class Spin(Stmt):
+    def __init__(self, slot, rounds, factor):
+        self.slot, self.rounds, self.factor = slot, rounds, factor
+
+    def crux(self, fn):
+        name = f"round{self.slot}"
+        return [
+            f"var {name}: u64 = 0;",
+            f"while ({name} < {self.rounds}) {{",
+            f"    total = (total * {self.factor} + {name}) % 1000003;",
+            f"    {name} += 1;",
+            "}",
+        ]
+
+    def c(self, fn):
+        name = f"round{self.slot}"
+        return [
+            f"uint64_t {name} = 0;",
+            f"while ({name} < {self.rounds}u) {{",
+            f"    total = (total * {self.factor}u + {name}) % 1000003u;",
+            f"    {name} += 1;",
+            "}",
+        ]
+
+    def run(self, env, ctx):
+        total = env["total"]
+        for index in range(self.rounds):
+            total = check(total * self.factor + index) % MOD
+        env["total"] = total
+
+
+class Local(Stmt):
+    """Unconditional call to an earlier private helper of the same module."""
+
+    def __init__(self, callee, modulus):
+        self.callee, self.modulus = callee, modulus
+
+    def crux(self, fn):
+        return [f"total = (total + {self.callee.name}(total % {self.modulus}, record)) % 1000003;"]
+
+    def c(self, fn):
+        return [f"total = (total + {self.callee.cname}(total % {self.modulus}u, record)) % 1000003u;"]
+
+    def run(self, env, ctx):
+        result = call(self.callee, env["total"] % self.modulus, env["record"], None, ctx)
+        env["total"] = check(env["total"] + result) % MOD
+
+
+class Cross(Stmt):
+    """Guarded call to a pub fn of an imported module, building that module's record."""
+
+    def __init__(self, slot, callee, modulus, residue, alpha, beta, gamma, adjustment):
+        self.slot, self.callee, self.modulus, self.residue = slot, callee, modulus, residue
+        self.alpha, self.beta, self.gamma, self.adjustment = alpha, beta, gamma, adjustment
+
+    def args(self, fn, suffix):
+        extra = f", {self.adjustment}{suffix}" if self.callee.biased else ""
+        return f"total % 1000{suffix}, peer{self.slot}{extra}"
+
+    def crux(self, fn):
+        target = self.callee.module
+        alias = target.name
+        return [
+            f"if (total % {self.modulus} == {self.residue}) {{",
+            f"    let peer{self.slot} = {alias}::Record{target.index} {{ alpha: total % {self.alpha}, "
+            f"beta: {self.beta}, gamma: {self.gamma} }};",
+            f"    let reply{self.slot} = {alias}::{self.callee.name}({self.args(fn, '')});",
+            f"    total = (total + reply{self.slot}) % 1000003;",
+            "}",
+        ]
+
+    def c(self, fn):
+        target = self.callee.module
+        return [
+            f"if (total % {self.modulus}u == {self.residue}u) {{",
+            f"    Record{target.index} peer{self.slot} = {{ .alpha = total % {self.alpha}u, "
+            f".beta = {self.beta}u, .gamma = {self.gamma}u }};",
+            f"    uint64_t reply{self.slot} = {self.callee.cname}({self.args(fn, 'u')});",
+            f"    total = (total + reply{self.slot}) % 1000003u;",
+            "}",
+        ]
+
+    def run(self, env, ctx):
+        total = env["total"]
+        if total % self.modulus != self.residue:
+            return
+        record = {"alpha": total % self.alpha, "beta": self.beta, "gamma": self.gamma}
+        adjustment = self.adjustment if self.callee.biased else None
+        result = call(self.callee, total % 1000, record, adjustment, ctx)
+        env["total"] = check(total + result) % MOD
+
+
+class Fn:
+    def __init__(self, module, slot, public):
+        self.module, self.slot, self.public = module, slot, public
+        kind = "process" if public else "blend"
+        self.name = f"{kind}{module.index}_{slot}"
+        self.cname = self.name
+        self.body = []
+        self.biased = False  # `public` edit: extra `adjustment` parameter
+
+    def params(self, c):
+        k = self.module.index
+        if c:
+            extra = ", uint64_t adjustment" if self.biased else ""
+            return f"uint64_t value, Record{k} record{extra}"
+        extra = ", adjustment: u64" if self.biased else ""
+        return f"value: u64, record: Record{k}{extra}"
+
+    def crux(self):
+        head = f"{'pub ' if self.public else ''}fn {self.name}({self.params(False)}): u64 {{"
+        lines = [head]
+        for stmt in self.body:
+            lines += ["    " + line for line in stmt.crux(self)]
+        return lines + ["    return total % 1000003;", "}"]
+
+    def c_prototype(self):
+        return f"{'' if self.public else 'static '}uint64_t {self.cname}({self.params(True)})"
+
+    def c(self):
+        lines = [self.c_prototype() + " {"]
+        for stmt in self.body:
+            lines += ["    " + line for line in stmt.c(self)]
+        return lines + ["    return total % 1000003u;", "}"]
+
+
+class Module:
+    def __init__(self, index, level):
+        self.index, self.level = index, level
+        self.name = f"unit{index}"
+        self.package = None
+        self.imports = []   # Module objects, in import order
+        self.importers = []
+        self.children = []  # modules whose run{k} this module's run{k} calls (spanning tree)
+        self.fns = []
+        self.fields = ["alpha", "beta", "gamma"]  # `layout` edit rotates this order
+        self.classify_factor = 0
+
+    def pubs(self):
+        return [fn for fn in self.fns if fn.public]
+
+    def import_path(self, owner):
+        if owner.package is self.package:
+            return self.name
+        return f"{self.package.alias}::{self.name}"
+
+
+class Package:
+    def __init__(self, index, app):
+        self.index, self.app = index, app
+        self.alias = f"pkg{index}"
+        self.modules = []
+        self.dependencies = []
+
+
+FIELD_TYPES = {"alpha": ("u64", "uint64_t"), "beta": ("u64", "uint64_t"), "gamma": ("u32", "uint32_t")}
+
+
+def classify(module, value):
+    """Evaluator twin of classify{k}: None = .idle, else the .scaled factor."""
+    if value % 3 == 0:
+        return None
+    return check(value * module.classify_factor) % 65521
+
+
+def tick(ctx):
+    ctx.calls += 1
+    if ctx.calls > CALL_LIMIT:
+        raise RuntimeError(f"dynamic call count exceeds {CALL_LIMIT}")
+
+
+def call(fn, value, record, adjustment, ctx):
+    tick(ctx)
+    ctx.reached.add(fn)
+    if (adjustment is not None) != fn.biased:
+        raise AssertionError(f"argument mismatch calling {fn.name}")
+    env = {"value": value, "record": record, "module": fn.module, "adjustment": adjustment}
+    for stmt in fn.body:
+        stmt.run(env, ctx)
+    return env["total"] % MOD
+
+
+RUN_ADJUSTMENT = 5  # `public` edit: the argument run{k} passes for the new parameter
+
+
+def run_record(fn):
+    """Fixed per-call record constants of run{k} (no RNG, so they never shift the base)."""
+    return {"alpha": None, "beta": (fn.slot * 7 + fn.module.index) % 99 + 1, "gamma": fn.slot % 50 + 1}
+
+
+def run_module(module, value, ctx):
+    """Evaluator twin of run{k}: every fn of the module once, then the owned modules' run."""
+    tick(ctx)
+    total = value
+    for fn in module.fns:
+        record = dict(run_record(fn), alpha=total % 1000)
+        result = call(fn, total, record, RUN_ADJUSTMENT if fn.biased else None, ctx)
+        total = check(total + result) % MOD
+    for child in module.children:
+        total = check(total + run_module(child, total, ctx)) % MOD
+    return total
+
+
+# ---------------------------------------------------------------------------------------------
+# Shape: levels, imports, packages, bodies. RNG consumption never depends on the edit op.
+
+
+def build_model(seed, lines, modules, packages):
+    rng = Rng(seed)
+    depth = min(rng.between(8, 12), modules)
+    units = [Module(i, i * depth // modules) for i in range(modules)]
+    by_level = [[m for m in units if m.level == level] for level in range(depth)]
+
+    # Imports: a chain edge to the level below (realizes the depth), cover every lower module
+    # with at least one importer from the next level, then preferential extra edges (fan-in).
+    def add(importer, imported):
+        if imported not in importer.imports:
+            importer.imports.append(imported)
+            imported.importers.append(importer)
+
+    for level in range(1, depth):
+        for module in by_level[level]:
+            add(module, rng.pick(by_level[level - 1]))
+        for module in by_level[level - 1]:
+            if not module.importers:
+                add(rng.pick(by_level[level]), module)
+    for module in units[len(by_level[0]):]:
+        lower = units[:by_level[module.level][0].index]
+        for _ in range(rng.between(1, 3)):
+            if len(module.imports) >= 6:
+                break
+            add(module, rng.weighted(lower, [1 + 2 * len(m.importers) for m in lower]))
+    # Preferential fan-in peaks near sqrt(modules) (34 of 2000 at 1M), below the `public` op's ~5%:
+    # one level-0 hub (a shared utility module) is imported by ~5% of the upper modules.
+    hub = min(by_level[0], key=lambda m: (len(m.importers), m.index))
+    for module in units[len(by_level[0]):]:
+        if rng.below(100) < 5:
+            add(module, hub)
+    for module in units:
+        module.imports.sort(key=lambda m: m.index)
+    # Execution tree: each imported module is run by its lowest-index importer, so every fn runs
+    # once per program and dynamic calls stay linear in size despite the DAG's fan-in.
+    for module in units:
+        if module.importers:
+            min(module.importers, key=lambda m: m.index).children.append(module)
+    for module in units:
+        module.children.sort(key=lambda m: m.index)
+
+    # Packages: contiguous index ranges, so package dependencies form a DAG; last = app.
+    groups = [Package(p, p == packages - 1) for p in range(packages)]
+    for module in units:
+        module.package = groups[module.index * packages // modules]
+        module.package.modules.append(module)
+    for group in groups:
+        found = {m.package.index for module in group.modules for m in module.imports}
+        if group.app:  # main imports the roots, which can sit in earlier packages
+            found |= {m.package.index for m in units if not m.importers}
+        group.dependencies = [groups[p] for p in sorted(found) if p != group.index]
+
+    # Bodies: grow functions until the module reaches its share of the formatted lines.
+    per_module = max(60, lines // modules)
+    for module in units:
+        module.classify_factor = rng.between(3, 97)
+        cross_targets = list(module.imports)  # each import's process_0 is called at least once
+        slot = 0
+        used = len(crux_module(module).splitlines())
+        while used < per_module:
+            public = len(module.fns) % 3 == 0
+            fn = Fn(module, len(module.fns), public)
+            fn.body.append(Seed(rng.pick([65521, 32749, 16381, 8191])))
+            helpers = [f for f in module.fns if not f.public]
+            for _ in range(rng.between(3, 5)):
+                kind = rng.below(4)
+                slot += 1
+                if kind == 0:
+                    start = rng.between(0, CELLS - 2)
+                    fn.body.append(Cells(slot, rng.between(50, 999), rng.between(3, 31), start,
+                                         rng.between(start + 1, CELLS)))
+                elif kind == 1:
+                    fn.body.append(Flag(slot, rng.between(3, 9), rng.between(0, 2), rng.between(10, 90),
+                                        rng.between(1, 9999), rng.between(2, 97)))
+                elif kind == 2:
+                    fn.body.append(Choose(slot, rng.between(1, 999), rng.between(100, 9999)))
+                else:
+                    fn.body.append(Spin(slot, rng.between(2, 6), rng.between(2, 97)))
+            if helpers and (public or rng.below(2) == 0):
+                fn.body.append(Local(helpers[-1 - rng.below(min(3, len(helpers)))], rng.between(500, 5000)))
+            if public and module.imports:
+                # (callee) pairs: the next import whose process_0 still needs a caller, then
+                # sometimes one more random pub fn of a random import.
+                callees = [cross_targets.pop(0).pubs()[0]] if cross_targets else []
+                if rng.below(2) == 0:
+                    callees.append(rng.pick(rng.pick(module.imports).pubs()))
+                for callee in callees:
+                    slot += 1
+                    fn.body.append(Cross(slot, callee, rng.between(2, 3), rng.below(2), rng.between(11, 97),
+                                         rng.between(1, 99), rng.between(1, 99), rng.between(1, 99)))
+            module.fns.append(fn)
+            used += 1 + len(fn.crux()) + 2  # blank line, body, its two lines in run{k}
+        while cross_targets:  # small modules: flush remaining required calls into process_0
+            target = cross_targets.pop(0)
+            slot += 1
+            module.pubs()[0].body.append(Cross(slot, target.pubs()[0], rng.between(2, 3), rng.below(2),
+                                               rng.between(11, 97), rng.between(1, 99), rng.between(1, 99),
+                                               rng.between(1, 99)))
+    return {"depth": depth, "modules": units, "packages": groups, "main": rng.between(1, 999)}
+
+
+# ---------------------------------------------------------------------------------------------
+# Emission.
+
+
+def crux_module(module):
+    k = module.index
+    out = [f"module {module.name};", ""]
+    if module.imports:
+        out += [f"import {m.import_path(module)};" for m in module.imports] + [""]
+    out += [f"pub struct Record{k} {{"]
+    out += [f"    pub {field}: {FIELD_TYPES[field][0]};" for field in module.fields]
+    out += ["}", "", f"pub enum Mode{k} {{", "    idle,", "    scaled { pub factor: u64 },", "}", ""]
+    out += [f"fn classify{k}(value: u64): Mode{k} {{",
+            "    if (value % 3 == 0) {",
+            f"        return Mode{k}.idle;",
+            "    }",
+            f"    return Mode{k}.scaled {{ factor: value * {module.classify_factor} % 65521 }};",
+            "}", ""]
+    out += [f"fn accumulate{k}(view: Slice<u64>): u64 {{",
+            "    var sum: u64 = 0;",
+            "    var index: usize = 0;",
+            "    while (index < view.len()) {",
+            "        sum += view[index];",
+            "        index += 1;",
+            "    }",
+            "    return sum;",
+            "}"]
+    for fn in module.fns:
+        out += [""] + fn.crux()
+    out += ["", f"pub fn run{k}(value: u64): u64 {{", "    var total: u64 = value;"]
+    for fn in module.fns:
+        record = run_record(fn)
+        extra = f", {RUN_ADJUSTMENT}" if fn.biased else ""
+        out += [f"    let input{fn.slot} = Record{k} {{ alpha: total % 1000, beta: {record['beta']}, "
+                f"gamma: {record['gamma']} }};",
+                f"    total = (total + {fn.name}(total, input{fn.slot}{extra})) % 1000003;"]
+    out += [f"    total = (total + {c.name}::run{c.index}(total)) % 1000003;" for c in module.children]
+    out += ["    return total;", "}"]
+    return "\n".join(out) + "\n"
+
+
+def c_run(module):
+    k = module.index
+    out = [f"uint64_t run{k}(uint64_t value) {{", "    uint64_t total = value;"]
+    for fn in module.fns:
+        record = run_record(fn)
+        extra = f", {RUN_ADJUSTMENT}u" if fn.biased else ""
+        out += [f"    Record{k} input{fn.slot} = {{ .alpha = total % 1000u, .beta = {record['beta']}u, "
+                f".gamma = {record['gamma']}u }};",
+                f"    total = (total + {fn.cname}(total, input{fn.slot}{extra})) % 1000003u;"]
+    out += [f"    total = (total + run{c.index}(total)) % 1000003u;" for c in module.children]
+    return out + ["    return total;", "}"]
+
+
+def c_header(module):
+    k = module.index
+    guard = f"GEN_UNIT{k}_H"
+    out = [f"#ifndef {guard}", f"#define {guard}", "", "#include <stdbool.h>", "#include <stddef.h>",
+           "#include <stdint.h>", "", f"typedef struct Record{k} {{"]
+    out += [f"    {FIELD_TYPES[field][1]} {field};" for field in module.fields]
+    out += [f"}} Record{k};", ""]
+    out += [fn.c_prototype() + ";" for fn in module.pubs()]
+    out += [f"uint64_t run{k}(uint64_t value);"]
+    return "\n".join(out + ["", "#endif", ""])
+
+
+def c_include(owner_package, module):
+    if owner_package is module.package:
+        return f'#include "{module.name}.h"'
+    return f'#include "../{module.package.alias}/{module.name}.h"'
+
+
+def c_module(module):
+    k = module.index
+    out = [c_include(module.package, module)]
+    out += [c_include(module.package, m) for m in module.imports]
+    out += ["", f"typedef struct Mode{k} {{", "    uint32_t tag;", "    uint64_t factor;", f"}} Mode{k};", "",
+            f"static Mode{k} classify{k}(uint64_t value) {{",
+            "    if (value % 3u == 0u) {",
+            f"        return (Mode{k}){{ .tag = 0, .factor = 0 }};",
+            "    }",
+            f"    return (Mode{k}){{ .tag = 1, .factor = value * {module.classify_factor}u % 65521u }};",
+            "}", "",
+            f"static uint64_t accumulate{k}(const uint64_t *view, size_t length) {{",
+            "    uint64_t sum = 0;",
+            "    for (size_t index = 0; index < length; index += 1) {",
+            "        sum += view[index];",
+            "    }",
+            "    return sum;",
+            "}"]
+    out += [""] + [fn.c_prototype() + ";" for fn in module.fns if not fn.public]
+    for fn in module.fns:
+        out += [""] + fn.c()
+    out += [""] + c_run(module)
+    return "\n".join(out) + "\n"
+
+
+def roots(model):
+    """Modules nothing imports (the DAG's top level): main imports and runs these."""
+    return [m for m in model["modules"] if not m.importers]
+
+
+def crux_main(model):
+    top, start = roots(model), model["main"]
+    app = model["packages"][-1]
+    out = ["module main;", ""] + [f"import {m.import_path(app.modules[0])};" for m in top] + [""]
+    out += ["fn main(): i32 {", f"    var total: u64 = {start};"]
+    out += [f"    total = (total + {m.name}::run{m.index}(total)) % 1000003;" for m in top]
+    out += ["    return (total % 200) as i32;", "}"]
+    return "\n".join(out) + "\n"
+
+
+def c_main(model):
+    top, start = roots(model), model["main"]
+    out = [c_include(model["packages"][-1], m) for m in top]
+    out += ["", "int main(void) {", f"    uint64_t total = {start};"]
+    out += [f"    total = (total + run{m.index}(total)) % 1000003u;" for m in top]
+    out += ["    return (int)(total % 200u);", "}"]
+    return "\n".join(out) + "\n"
+
+
+def evaluate(model):
+    """Returns (exit code, final total before `% 200`, dynamic calls, fns reached)."""
+    ctx = Ctx(model)
+    total = model["main"]
+    for m in roots(model):
+        total = check(total + run_module(m, total, ctx)) % MOD
+    return total % 200, total, ctx.calls, len(ctx.reached)
+
+
+def manifest(package):
+    entry = "src/main.cx" if package.app else "src/lib.cx"
+    name = "app" if package.app else package.alias
+    out = ["[package]", f'name = "{name}"', 'version = "0.1.0"', f'entry = "{entry}"']
+    if package.dependencies:
+        out += ["", "[dependencies]"]
+        out += [f'{d.alias} = {{ path = "../{d.alias}", version = "0.1.0" }}' for d in package.dependencies]
+    return "\n".join(out) + "\n"
+
+
+def package_dir(package):
+    return "app" if package.app else package.alias
+
+
+def emit(model):
+    """Returns {relative posix path: bytes} for the whole output tree except project.json."""
+    files = {}
+    rsp = []
+    for package in model["packages"]:
+        root = f"crux/{package_dir(package)}"
+        files[f"{root}/crux.toml"] = manifest(package)
+        files[f"{root}/.gitignore"] = "/.crux/\n"
+        if package.app:
+            files[f"{root}/src/main.cx"] = crux_main(model)
+        else:
+            files[f"{root}/src/lib.cx"] = f"module lib;\n\npub fn package_index(): u64 {{\n    return {package.index};\n}}\n"
+        croot = f"c/{package.alias}"
+        for module in package.modules:
+            files[f"{root}/src/{module.name}.cx"] = crux_module(module)
+            files[f"{croot}/{module.name}.h"] = c_header(module)
+            files[f"{croot}/{module.name}.c"] = c_module(module)
+            rsp.append(f"{package.alias}/{module.name}.c")
+    app = model["packages"][-1]
+    files[f"c/{app.alias}/main.c"] = c_main(model)
+    rsp.append(f"{app.alias}/main.c")
+    files["c/sources.rsp"] = "\n".join(rsp) + "\n"
+    return {path: text.encode() for path, text in files.items()}
+
+
+# ---------------------------------------------------------------------------------------------
+# Edit ops (applied to the model after the RNG is done, so the base never shifts).
+
+
+def pick_edit(model, op):
+    modules, depth = model["modules"], model["depth"]
+    mid = [m for m in modules if m.level == depth // 2]
+    if op == "body":
+        module = mid[0]
+        fn = next(f for f in module.fns if not f.public)
+        fn.body[0].offset = 1
+        return {"module": module.name, "function": fn.name}
+    if op == "public":
+        want = max(1, round(0.05 * len(modules)))
+        candidates = [m for m in modules if m.importers]
+        module = min(candidates, key=lambda m: (abs(len(m.importers) - want), m.index))
+        fn = module.pubs()[0]
+        fn.biased = True
+        fn.body.insert(1, Bias())
+        return {"module": module.name, "function": fn.name, "importers": len(module.importers),
+                "importer_fraction": round(len(module.importers) / len(modules), 4),
+                "importer_modules": [m.name for m in module.importers]}
+    if op == "layout":
+        module = max(mid, key=lambda m: (len(m.importers), -m.index))
+        module.fields = module.fields[1:] + module.fields[:1]
+        return {"module": module.name, "struct": f"Record{module.index}", "fields": module.fields,
+                "importers": len(module.importers)}
+    if op == "leaf":
+        leaves = [m for m in modules if m.level == 0]
+        module = max(leaves, key=lambda m: (len(m.importers), -m.index))
+        fn = module.pubs()[0]
+        fn.body[0].offset = 1
+        return {"module": module.name, "function": fn.name, "importers": len(module.importers)}
+    return None
+
+
+def generate(seed, size, lines=None, modules=None, packages=None, edit="none"):
+    base_lines, base_modules, base_packages = SIZES[size]
+    lines = lines or base_lines
+    modules = modules or base_modules
+    packages = packages or base_packages
+    if not 1 <= packages <= modules:
+        raise ValueError("need 1 <= packages <= modules")
+    model = build_model(seed, lines, modules, packages)
+    edit_info = pick_edit(model, edit)
+    files = emit(model)
+    exit_code, final_total, calls, reached = evaluate(model)
+    crux_files = [data for path, data in files.items() if path.endswith(".cx")]
+    crux_bytes = sum(len(data) for data in crux_files)
+    crux_lines = sum(data.count(b"\n") for data in crux_files)
+    importers = sorted(len(m.importers) for m in model["modules"])
+    info = {
+        "format_version": FORMAT_VERSION,
+        "generator": "scripts/gen_project.py",
+        "seed": seed,
+        "size": size,
+        "edit": edit,
+        "edit_target": edit_info,
+        "shape": {"lines_target": lines, "modules": modules, "packages": packages, "depth": model["depth"],
+                  "imports": sum(len(m.imports) for m in model["modules"]),
+                  "max_fan_in": importers[-1], "median_fan_in": importers[len(importers) // 2],
+                  "functions": sum(len(m.fns) for m in model["modules"])},
+        "crux": {"manifest": "crux/app/crux.toml", "files": len(crux_files), "lines": crux_lines,
+                 "bytes": crux_bytes, "bytes_per_line": round(crux_bytes / crux_lines, 2)},
+        "c": {"directory": "c", "response_file": "sources.rsp"},
+        "expected_exit": exit_code,
+        "expected_total": final_total,
+        "dynamic_calls": calls,
+        "functions_reached": reached,
+    }
+    files["project.json"] = (json.dumps(info, indent=2, sort_keys=True) + "\n").encode()
+    return files, info
+
+
+def tree_digest(files):
+    digest = hashlib.sha256()
+    for path in sorted(files):
+        digest.update(path.encode() + b"\0" + hashlib.sha256(files[path]).digest())
+    return digest.hexdigest()
+
+
+def write(out, files):
+    """Writes only files whose bytes differ; refuses a directory holding a different project."""
+    out = Path(out)
+    previous = out / "project.json"
+    if previous.exists():
+        old = json.loads(previous.read_text())
+        new = json.loads(files["project.json"])
+        same = all(old.get(key) == new.get(key) for key in ("format_version", "seed", "size"))
+        same = same and {k: v for k, v in old["shape"].items()} == new["shape"]
+        if not same:
+            raise SystemExit(f"{out} holds a different generated project; use an empty directory")
+    elif out.exists() and any(out.iterdir()):
+        raise SystemExit(f"{out} is not empty and holds no generated project")
+    changed = []
+    for path in sorted(files):
+        target = out / path
+        if target.exists() and target.read_bytes() == files[path]:
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(files[path])
+        changed.append(path)
+    return changed
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--size", choices=sorted(SIZES), default="10k")
+    parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--out", required=True)
+    parser.add_argument("--edit", choices=EDITS, default="none")
+    parser.add_argument("--lines", type=int, help="override the size's line target")
+    parser.add_argument("--modules", type=int, help="override the size's module count")
+    parser.add_argument("--packages", type=int, help="override the size's package count")
+    args = parser.parse_args(argv)
+    sys.setrecursionlimit(10_000)
+    files, info = generate(args.seed, args.size, args.lines, args.modules, args.packages, args.edit)
+    changed = write(args.out, files)
+    keys = ("expected_exit", "expected_total", "dynamic_calls", "functions_reached", "crux", "shape", "edit_target")
+    summary = {"digest": tree_digest(files), "changed": changed if len(changed) <= 32 else len(changed)}
+    print(json.dumps(summary | {key: info[key] for key in keys}, indent=1))
+
+
+if __name__ == "__main__":
+    main()
