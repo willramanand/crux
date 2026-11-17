@@ -690,6 +690,8 @@ class LspTests(unittest.TestCase):
         # A non-entry module of the package is analyzed in the same project context.
         client.open(helper,helper_text)
         self.assertEqual(client.diagnostics(helper)['diagnostics'],[])
+        # main loads helper, so opening it re-analyzes main; consume that publish first.
+        self.assertEqual(client.diagnostics(main)['diagnostics'],[])
         # Without a lock the project needs preparation: single-file analysis with a note.
         (app/'crux.lock').unlink()
         client.notify('textDocument/didSave',{'textDocument':{'uri':uri(main)}})
