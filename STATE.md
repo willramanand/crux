@@ -20,7 +20,7 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Coval_Arrays_Text_Amendment.md`. Audit: 
 
 1. `rename-crux-2` from main: cherry-pick script, run, re-apply hand fixes, add file-count cap to `crux migrate`
    (unbounded source collection), gates, security review, merge, push, `gh repo rename crux` + remote URL.
-2. Apply rename script to `r1c`, then R1c phase 2 (steps 8-11, typed builder API). 3. R1c milestone review + push.
+2. Apply rename script to `r1c`, then R1c phase 2 (steps 8-11, typed builder API). 3. R1c milestone review + push. 3b. P1 fast builds (design doc first).
 4. R2 text. 5. R3 step 0 (multi-error) + review/merge editors/LSP (rename script applied first).
 Cleanup: branches `r1b-ir-builder-backup*`, r1c/r1b backups, `q-prepush-fix`, old worktrees, `build-step9/`.
 

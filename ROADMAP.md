@@ -51,6 +51,21 @@ Checkbox = verified (build + tests + rejection tests; user-visible = live run). 
 - [ ] Spec clarifications: float casts truncate then check; `while (true)` w/o `break` diverges
 - [ ] Formatter + grammars + LSP accept new syntax
 
+## P1 Fast builds I (core project goal: edit-build far faster than C++/Rust) — design doc first
+
+Baseline 2026-11-17 Win: `lowering_mix` (271 KB src) llvm_ir 441 ms, obj 565 ms O0 / 3.6 s O2; link ~70 ms
+every build; frontend fast (52 ms). Data: `docs/PERFORMANCE.md`, `benchmarks/performance/2026-11-17/`.
+
+- [ ] Budgets + gates: synthetic large-project generator (10k/100k/1M lines, many modules); targets for cold,
+      no-op, one-body edit, public edit (O0); CI/pre-push regression gate; Linux compile-stage parity
+- [ ] In-process LLVM (C/C++ API, no clang subprocess, no IR text round trip); IR builder emits LLVM objects
+- [ ] Parallel codegen: per-module / split codegen units across cores; frontend parallel per module
+- [ ] Incremental: per-module object cache keyed by interface + body hashes; selective dependent rebuild
+- [ ] Linker: in-process lld or incremental link; measure and cut per-build fixed cost (runtime, CRT, link)
+- [ ] O2 object time: find why `lowering_mix` O2 = 3.6 s (constant data? IR shape) and fix
+- [ ] Runtime bench sanity: prove `struct_step` (12x faster than C) measures real work
+- [ ] Sign-off: user edits a 100k-line generated project; one-body edit rebuild feels instant
+
 ## R2 Bounded text slice (allocation-free)
 
 - [ ] String literal -> static `StringView` (no allocation), `.bytes(): Slice<u8>`, `.byte_len()`
@@ -78,6 +93,12 @@ Checkbox = verified (build + tests + rejection tests; user-visible = live run). 
 - [ ] CFG worklist borrow/liveness (linear in loop nesting) + E0202/E0902 split (audit #4, #7)
 - [ ] Reject private types in `pub` interfaces (audit #10, spec clarified); iterative operator chains (#12)
 - [ ] `unsafe` boundary + raw pointers `T*` (spec section on unsafe), needed for audited primitives
+
+## P2 Fast builds II (after generics)
+
+- [ ] Generic instantiation cost: dedupe identical instantiations, cache across modules, budget per gate
+- [ ] Fast debug backend for O0 (own x86-64/ARM64 codegen, LLVM only for release), A/B vs P1 numbers first
+- [ ] Function-level incremental (query-based frontend, per-function objects, hot relink)
 
 ## R5 Allocation + collections + owned text
 
