@@ -1,5 +1,7 @@
 #!/bin/sh
-# Pre-push: C++ quality checks, then an incremental build and the fast ctest subset
+# Pre-push: configure + incremental build, C++ quality checks, then the fast ctest subset.
+# The build runs first: it generates build_id.hpp and refreshes compile_commands.json, which
+# clang-tidy needs (a build dir configured before a new generated header would otherwise fail).
 # (ctest -C Fast -L fast: unit tests, fuzz replays, formatter, project tool, conformance smoke;
 # -C Fast enables conformance-smoke, which a plain ctest run skips; --no-tests=error fails the
 # push when a renamed label or missing build dir would otherwise select nothing and pass).
@@ -7,13 +9,13 @@ set -eu
 root=$(git rev-parse --show-toplevel)
 case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*)
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$root/scripts/check-cpp.ps1")" -RequireCommitted
     powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$root/scripts/build.ps1")" -SkipTests
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$root/scripts/check-cpp.ps1")" -RequireCommitted
     ctest --test-dir "$root/build" -C Fast -L fast -j 4 --no-tests=error --output-on-failure
     ;;
   *)
+    bash "$root/scripts/build-linux.sh" --skip-tests
     python3 "$root/scripts/check_cpp.py" --build-dir "$root/build-linux" --require-committed
-    cmake --build "$root/build-linux"
     ctest --test-dir "$root/build-linux" -C Fast -L fast -j 4 --no-tests=error --output-on-failure
     ;;
 esac

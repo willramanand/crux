@@ -43,6 +43,24 @@ def find_tool(name, override, cache):
     raise RuntimeError(f"{name} is missing; install LLVM 23 tools or use scripts/setup-linux-quality.sh on Ubuntu")
 
 
+# Headers the build generates (not configure): clang-tidy cannot parse sources without them.
+GENERATED_HEADERS=("generated/build_id.hpp",)
+BUILD_FIRST="run the build first (scripts/build.ps1 -SkipTests or scripts/build-linux.sh --skip-tests)"
+
+
+def ensure_generated(build):
+    """Build missing generated headers (Ninja file targets; a stale build.ninja is regenerated
+    first, which also refreshes compile_commands.json), else fail with a clear message."""
+    missing=[name for name in GENERATED_HEADERS if not (build/name).is_file()]
+    if not missing: return
+    print(f"Generating {', '.join(missing)} in {build}",flush=True)
+    cmake=shutil.which("cmake")
+    result=subprocess.run([cmake,"--build",str(build),"--target",*missing],cwd=ROOT) if cmake else None
+    still=[name for name in GENERATED_HEADERS if not (build/name).is_file()]
+    if result is None or result.returncode or still:
+        raise RuntimeError(f"missing generated header {build/(still or missing)[0]}; {BUILD_FIRST}")
+
+
 def run(command, env=None):
     result=subprocess.run(command,cwd=ROOT,env=env)
     if result.returncode:
@@ -80,7 +98,8 @@ def main():
         run([formatter,"--dry-run","--Werror","--style=file",*map(str,sources+headers)])
     if not args.format_only:
         if not (build/"compile_commands.json").is_file():
-            raise RuntimeError(f"missing {build/'compile_commands.json'}; configure CMake first")
+            raise RuntimeError(f"missing {build/'compile_commands.json'}; {BUILD_FIRST}")
+        ensure_generated(build)
         tidy=find_tool("clang-tidy",args.clang_tidy,cache)
         run([tidy,"--version"])
         env=dict(os.environ)

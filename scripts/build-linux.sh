@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 repo_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-usage='Usage: build-linux.sh [--sanitize|--fuzz] [Debug|Release]'
+usage='Usage: build-linux.sh [--sanitize|--fuzz] [--skip-tests] [Debug|Release]'
 variant=""
 configuration="Debug"
+run_tests=1
 for argument in "$@"; do
   case "$argument" in
     --sanitize) variant="asan" ;;
     --fuzz) variant="fuzz" ;;
+    --skip-tests) run_tests=0 ;;
     Debug|Release) configuration="$argument" ;;
     *) printf '%s\n' "$usage" >&2; exit 2 ;;
   esac
@@ -33,6 +35,6 @@ cmake -S "$repo_dir" -B "$build_dir" -G Ninja \
   -DCOVAL_LLVM_VERSION="${COVAL_LLVM_VERSION:-${CAIRN_LLVM_VERSION:-23.1.6}}" \
   "${options[@]}"
 cmake --build "$build_dir" --parallel "${COVAL_BUILD_JOBS:-${CAIRN_BUILD_JOBS:-4}}"
-if [[ "$variant" != "fuzz" ]]; then
+if [[ "$variant" != "fuzz" && "$run_tests" == 1 ]]; then
   ctest --test-dir "$build_dir" --output-on-failure
 fi
