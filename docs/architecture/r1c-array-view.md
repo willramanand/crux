@@ -256,6 +256,9 @@ compare unsigned before subtracting. Each mitigation tested.
     Debug; with the budget it stops in 0.25 s.
 13. (builder, step 5) `Alias.variant` works for enum aliases (`enum_named` resolves aliases). Result alias
     `R.ok(..)` not supported (E0110); bare `ok(..)` with expected `R` works.
+14. (builder, review fix) Constants: non-scalar const type or any struct / variant / `new` / array value in the
+    initializer -> E0901 before checking it (hoisted pass runs before fields resolve). `[1, 2][0]` moves from
+    E0102 to E0901.
 
 ## R3 merge checklist (grammars + LSP)
 
@@ -296,9 +299,14 @@ Commits: a1b031e lengths, 16d2b0e repeat, aecf758 SliceMut, 3e81e38 slice(), 542
   ignored trailing commas only before `)`/`}`, so `trailing_commas="multiline"` refused every wrapped array literal
   (`]` added). arrays + aliases joined the config matrix; `examples/arrays_views.cx` seeds idempotence + fuzz
   replay.
-- Verification: every new test shown failing on the previous step's binary. Ad hoc formatter fuzz (token re-spacing,
+- Verification: every new test shown failing on the previous step's binary. Row-level count (failfast off) for
+  `test_array_slice_method` on the step-3 binary: 35 of 40 rows fail; 5 pass because the old binary already gave
+  the same code (SliceMut from a fixed array / shared view E0102, one-argument and `i32` bounds E0102, returning a
+  local's view E0204). An earlier step-4 note gave a different count from a failfast run. Ad hoc formatter fuzz (token re-spacing,
   comments, 3 configs, 450 cases on the new fixtures): 0 crashes, 0 unstable outputs; 56 safe refusals (E0902),
   fewer than the same fuzz on the old scalars/results fixtures (148/300), so not new-syntax specific.
-- Linux clang (libstdc++) caught a missing `<utility>` for `std::exchange` (step 5 code); fixed in a follow-up
-  commit, so steps 5-7 alone do not build on Linux (Windows fine).
+- Review fixes: subslice and index bound reservations pop by stack position (erase-by-value also dropped equal
+  outer entries -> E9000 on `two(s, s.slice(0, 1))`); composite constants E0901 (Calls #14); per-module name
+  maps for constants and aliases (30k aliases 16 s -> ~1 s Debug; scaling test compares against a baseline
+  program). Module-import lookups in modules.cpp still scan per imported name (pre-existing).
 - Not validated: grammars + LSP (R3 merge checklist); `R.ok(..)` through a Result alias (E0110, Calls #13).
