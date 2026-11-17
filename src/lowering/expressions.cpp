@@ -28,6 +28,7 @@ std::string Backend::address(const Expr& e) {
                            ", i64 0, i64 " + index);
     }
     case Expr::Temporary: {
+        local_slot(e.symbol, e.type);
         auto value = expression(*e.args[0]);
         line("store " + ty(e.type) + " " + value + ", ptr " + slot(e.symbol));
         consume(*e.args[0]);
@@ -189,12 +190,14 @@ std::string Backend::arithmetic(const Expr& e, const std::string& a, const std::
     return instruction("icmp " + std::string(pred) + " " + type + " " + a + ", " + b);
 }
 std::string Backend::expression(const Expr& e) {
+    // Claim the owned slot before the operands so slot numbering stays pre-order.
+    const bool owned = e.kind != Expr::Temporary && e.type.needs_cleanup() && !e.is_place;
+    const ResourceSlot* resource = owned ? &owned_temporary(e) : nullptr;
     auto value = expression_value(e);
-    auto found = owned_temporaries.find(&e);
-    if (found != owned_temporaries.end()) {
-        line("store " + ty(e.type) + " " + value + ", ptr " + found->second.pointer);
-        line("store i1 true, ptr " + found->second.flag);
-        pending_temporaries.push_back(found->second);
+    if (resource) {
+        line("store " + ty(e.type) + " " + value + ", ptr " + resource->pointer);
+        line("store i1 true, ptr " + resource->flag);
+        pending_temporaries.push_back(*resource);
     }
     return value;
 }
@@ -452,11 +455,32 @@ std::string Backend::expression_value(const Expr& e) {
         throw std::runtime_error("internal error: unchecked literal reached LLVM lowering");
     }
 }
+// Spill slot and drop flags for an owned scrutinee, one set per match expression.
+const Backend::MatchSlot& Backend::match_slot(const Expr& e, const Enumeration& enumeration) {
+    auto found = matches.find(&e);
+    if (found != matches.end()) {
+        return found->second;
+    }
+    auto name = "%match" + std::to_string(matches.size());
+    MatchSlot storage{frame.slot(name, ty(enumeration.type)), frame.flag(name + ".live"), {}};
+    for (size_t v = 0; v < enumeration.variants.size(); ++v) {
+        std::vector<std::string> flags;
+        for (size_t f = 0; f < enumeration.variants[v].fields.size(); ++f) {
+            auto flag = name + ".field" + std::to_string(v) + "." + std::to_string(f);
+            if (enumeration.variants[v].fields[f].type.needs_cleanup()) {
+                frame.flag(flag);
+            }
+            flags.push_back(std::move(flag));
+        }
+        storage.fields.push_back(std::move(flags));
+    }
+    return matches.emplace(&e, std::move(storage)).first->second;
+}
 std::string Backend::matching(const Expr& e) {
     const bool borrowed = e.args[0]->type.reference();
     const auto& type = borrowed ? *e.args[0]->type.element : e.args[0]->type;
-    const auto* storage = borrowed ? nullptr : &matches.at(&e);
     const auto& enumeration = *program.enumerations->at(type.name);
+    const auto* storage = borrowed ? nullptr : &match_slot(e, enumeration);
     auto scrutinee = expression(*e.args[0]);
     std::string tag;
     if (borrowed) {
@@ -503,6 +527,11 @@ std::string Backend::matching(const Expr& e) {
         begin(arms[arm_index]);
         pending_temporaries = outer_temporaries;
         scopes.emplace_back();
+        for (size_t i = 0; i < arm.symbols.size(); ++i) {
+            if (arm.symbols[i] >= 0) {
+                local_slot(arm.symbols[i], arm.types[i]);
+            }
+        }
         if (arm.wildcard) {
             if (!borrowed && enumeration.type.needs_cleanup()) {
                 line("store i1 true, ptr " + storage->flag);

@@ -58,7 +58,7 @@ void Backend::cleanup_deferred(const Stmt& st) {
     } else {
         auto result = instruction(operation);
         if (call.type.needs_cleanup()) {
-            const auto& resource = owned_temporaries.at(&call);
+            const auto& resource = owned_temporary(call);
             line("store " + ty(call.type) + " " + result + ", ptr " + resource.pointer);
             drop_at(call.type, resource.pointer);
         }
@@ -80,104 +80,29 @@ void Backend::consume(const Expr& e) {
     if (e.kind == Expr::Temporary) {
         line("store i1 false, ptr " + live(e.symbol));
     } else {
-        auto found = owned_temporaries.find(&e);
-        if (found == owned_temporaries.end()) {
+        if (e.is_place) {
             throw std::logic_error("internal error: unchecked resource copy reached lowering");
         }
-        line("store i1 false, ptr " + found->second.flag);
+        line("store i1 false, ptr " + owned_temporary(e).flag);
     }
 }
-void Backend::expression_allocas(const Expr& e) {
-    if (e.kind == Expr::Match) {
-        if (!e.args[0]->type.reference()) {
-            const auto& enumeration = *program.enumerations->at(e.args[0]->type.name);
-            auto name = "%match" + std::to_string(matches.size());
-            MatchSlot storage{name, name + ".live", {}};
-            line(name + " = alloca " + ty(enumeration.type));
-            line(storage.flag + " = alloca i1");
-            line("store i1 false, ptr " + storage.flag);
-            for (size_t v = 0; v < enumeration.variants.size(); ++v) {
-                std::vector<std::string> flags;
-                for (size_t f = 0; f < enumeration.variants[v].fields.size(); ++f) {
-                    auto flag = name + ".field" + std::to_string(v) + "." + std::to_string(f);
-                    flags.push_back(flag);
-                    if (enumeration.variants[v].fields[f].type.needs_cleanup()) {
-                        line(flag + " = alloca i1");
-                        line("store i1 false, ptr " + flag);
-                    }
-                }
-                storage.fields.push_back(std::move(flags));
-            }
-            matches.emplace(&e, std::move(storage));
-        }
-        for (const auto& arm : e.arms) {
-            for (size_t i = 0; i < arm->symbols.size(); ++i) {
-                if (arm->symbols[i] >= 0) {
-                    line(slot(arm->symbols[i]) + " = alloca " + ty(arm->types[i]));
-                    if (arm->types[i].needs_cleanup()) {
-                        line(live(arm->symbols[i]) + " = alloca i1");
-                        line("store i1 false, ptr " + live(arm->symbols[i]));
-                    }
-                }
-            }
-            if (arm->expr) {
-                expression_allocas(*arm->expr);
-            } else {
-                allocas(*arm->body);
-            }
-        }
+void Backend::local_slot(int symbol, const Type& type) {
+    frame.slot(slot(symbol), ty(type));
+    if (type.needs_cleanup()) {
+        frame.flag(live(symbol));
     }
-    if (e.kind == Expr::Temporary) {
-        line(slot(e.symbol) + " = alloca " + ty(e.type));
-        if (e.type.needs_cleanup()) {
-            line(live(e.symbol) + " = alloca i1");
-            line("store i1 false, ptr " + live(e.symbol));
-        }
-    } else if (e.type.needs_cleanup() && !e.is_place) {
+}
+// The slot that keeps an owned (non-place) value droppable until it is consumed.
+const Backend::ResourceSlot& Backend::owned_temporary(const Expr& e) {
+    auto found = owned_temporaries.find(&e);
+    if (found == owned_temporaries.end()) {
         auto id = std::to_string(owned_temporary_id++);
         ResourceSlot resource{"%ot" + id, "%otlive" + id, e.type};
-        line(resource.pointer + " = alloca " + ty(e.type));
-        line(resource.flag + " = alloca i1");
-        line("store i1 false, ptr " + resource.flag);
-        owned_temporaries.emplace(&e, std::move(resource));
+        frame.slot(resource.pointer, ty(e.type));
+        frame.flag(resource.flag);
+        found = owned_temporaries.emplace(&e, std::move(resource)).first;
     }
-    for (const auto& arg : e.args) {
-        expression_allocas(*arg);
-    }
-}
-void Backend::allocas(const Stmt& st) {
-    if (st.kind == Stmt::Defer) {
-        auto name = "%defer" + std::to_string(deferred_calls.size());
-        DeferredSlot deferred{name + ".live", {}};
-        line(deferred.flag + " = alloca i1");
-        line("store i1 false, ptr " + deferred.flag);
-        for (size_t i = 0; i < st.expr->args.size(); ++i) {
-            auto argument = name + ".arg" + std::to_string(i);
-            line(argument + " = alloca " + ty(st.expr->args[i]->type));
-            deferred.arguments.push_back(std::move(argument));
-        }
-        deferred_calls.emplace(&st, std::move(deferred));
-    }
-    if (st.kind == Stmt::Binding || st.kind == Stmt::IfLet) {
-        line(slot(st.symbol) + " = alloca " + ty(st.type));
-        if (st.type.needs_cleanup()) {
-            line(live(st.symbol) + " = alloca i1");
-            line("store i1 false, ptr " + live(st.symbol));
-        }
-    }
-    for (auto e : {st.expr.get(), st.condition.get(), st.place.get()}) {
-        if (e) {
-            expression_allocas(*e);
-        }
-    }
-    for (const auto& child : st.statements) {
-        allocas(*child);
-    }
-    for (auto p : {st.init.get(), st.increment.get(), st.body.get(), st.otherwise.get()}) {
-        if (p) {
-            allocas(*p);
-        }
-    }
+    return found->second;
 }
 void Backend::statement(const Stmt& st) {
     if (ended) {
@@ -195,6 +120,7 @@ void Backend::statement(const Stmt& st) {
         scopes.pop_back();
         break;
     case Stmt::Binding: {
+        local_slot(st.symbol, st.type);
         auto value = expression(*st.expr);
         line("store " + ty(st.type) + " " + value + ", ptr " + slot(st.symbol));
         consume(*st.expr);
@@ -240,7 +166,13 @@ void Backend::statement(const Stmt& st) {
         }
         break;
     case Stmt::Defer: {
-        const auto& deferred = deferred_calls.at(&st);
+        auto name = "%defer" + std::to_string(deferred_calls.size());
+        DeferredSlot slots{frame.flag(name + ".live"), {}};
+        for (size_t i = 0; i < st.expr->args.size(); ++i) {
+            slots.arguments.push_back(
+                frame.slot(name + ".arg" + std::to_string(i), ty(st.expr->args[i]->type)));
+        }
+        const auto& deferred = deferred_calls.emplace(&st, std::move(slots)).first->second;
         for (size_t i = 0; i < st.expr->args.size(); ++i) {
             const auto& argument = *st.expr->args[i];
             auto value = expression(argument);
@@ -272,6 +204,9 @@ void Backend::statement(const Stmt& st) {
     }
     case Stmt::If:
     case Stmt::IfLet: {
+        if (st.kind == Stmt::IfLet) {
+            local_slot(st.symbol, st.type);
+        }
         auto value = expression(*st.condition);
         auto cond =
             st.kind == Stmt::IfLet

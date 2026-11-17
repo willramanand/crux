@@ -13,6 +13,9 @@ class Backend {
     bool trace_resources;
     std::string source_global;
     std::ostringstream globals, declarations, code;
+    // Current function: entry-block allocas and the instructions after them.
+    Frame frame;
+    std::ostringstream instructions;
     std::set<std::string> intrinsics;
     int temporary = 0, label_id = 0, message_id = 0;
     bool ended = false;
@@ -46,7 +49,9 @@ class Backend {
     std::vector<Type> drop_types;
     int owned_temporary_id = 0;
 
-    // ir.cpp: instruction stream, labels, runtime guards.
+    // ir.cpp: function framing, instruction stream, labels, runtime guards.
+    void open_function();
+    void close_function();
     std::string temp();
     std::string label();
     void line(const std::string& text);
@@ -65,17 +70,17 @@ class Backend {
     void begin_function(const Function& f);
     void emit_entry_point();
 
-    // statements.cpp: scopes, cleanup, defer, allocas, statements.
+    // statements.cpp: local slots, scopes, cleanup, defer, statements.
     static std::string live(int symbol);
     ResourceSlot local_resource(int symbol, const Type& type);
+    void local_slot(int symbol, const Type& type);
+    const ResourceSlot& owned_temporary(const Expr& e);
     void drop_at(const Type& type, const std::string& pointer);
     void guarded_drop(const ResourceSlot& resource);
     void cleanup_from(size_t depth);
     void cleanup_deferred(const Stmt& st);
     void flush_temporaries();
     void consume(const Expr& e);
-    void expression_allocas(const Expr& e);
-    void allocas(const Stmt& st);
     void statement(const Stmt& st);
 
     // expressions.cpp: places, values, casts, arithmetic, match.
@@ -85,6 +90,7 @@ class Backend {
     std::string arithmetic(const Expr& e, const std::string& a, const std::string& b);
     std::string expression(const Expr& e);
     std::string expression_value(const Expr& e);
+    const MatchSlot& match_slot(const Expr& e, const Enumeration& enumeration);
     std::string matching(const Expr& e);
 
     // module.cpp: drop helper synthesis.

@@ -34,6 +34,37 @@ std::string llvm_bytes(const std::string& bytes) {
     out << "\\00";
     return out.str();
 }
+std::string Frame::slot(const std::string& name, const std::string& type) {
+    if (names.insert(name).second) {
+        line(name + " = alloca " + type);
+    }
+    return name;
+}
+std::string Frame::flag(const std::string& name) {
+    if (names.insert(name).second) {
+        line(name + " = alloca i1");
+        line("store i1 false, ptr " + name);
+    }
+    return name;
+}
+void Frame::line(const std::string& text_line) {
+    text << "  " << text_line << '\n';
+}
+std::string Frame::take() {
+    auto out = text.str();
+    text.str("");
+    names.clear();
+    return out;
+}
+void Backend::open_function() {
+    code << "entry:\n";
+    current = "entry";
+    ended = false;
+}
+void Backend::close_function() {
+    code << frame.take() << instructions.str() << "}\n\n";
+    instructions.str("");
+}
 std::string Backend::temp() {
     return "%v" + std::to_string(temporary++);
 }
@@ -41,10 +72,10 @@ std::string Backend::label() {
     return "b" + std::to_string(label_id++);
 }
 void Backend::line(const std::string& text) {
-    code << "  " << text << '\n';
+    instructions << "  " << text << '\n';
 }
 void Backend::begin(const std::string& name) {
-    code << name << ":\n";
+    instructions << name << ":\n";
     current = name;
     ended = false;
 }

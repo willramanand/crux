@@ -18,14 +18,14 @@ void Backend::begin_function(const Function& f) {
         code << " \"probe-stack\"=\"inline-asm\"";
     }
     code << " {\n";
-    begin("entry");
+    open_function();
     for (size_t i = 0; i < f.parameters.size(); ++i) {
         const auto& p = f.parameters[i];
-        line(slot(p.symbol) + " = alloca " + ty(p.type));
-        line("store " + ty(p.type) + " %arg" + std::to_string(i) + ", ptr " + slot(p.symbol));
+        frame.slot(slot(p.symbol), ty(p.type));
+        frame.line("store " + ty(p.type) + " %arg" + std::to_string(i) + ", ptr " + slot(p.symbol));
         if (p.type.needs_cleanup()) {
-            line(live(p.symbol) + " = alloca i1");
-            line("store i1 true, ptr " + live(p.symbol));
+            frame.slot(live(p.symbol), "i1");
+            frame.line("store i1 true, ptr " + live(p.symbol));
             scopes.back().push_back(local_resource(p.symbol, p.type));
         }
     }

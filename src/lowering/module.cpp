@@ -4,7 +4,7 @@ namespace coval::lowering {
 void Backend::emit_drop(const Type& type) {
     temporary = 0;
     code << "define internal void @" << drop_names.at(type.name) << "(ptr %object) {\n";
-    begin("entry");
+    open_function();
     if (type.form == Type::Owner) {
         auto payload = instruction("load ptr, ptr %object");
         drop_at(*type.element, payload);
@@ -81,7 +81,7 @@ void Backend::emit_drop(const Type& type) {
         }
     }
     line("ret void");
-    code << "}\n\n";
+    close_function();
 }
 Backend::Backend(const Program& program, bool trace_resources)
     : program(program), trace_resources(trace_resources) {}
@@ -104,13 +104,12 @@ std::string Backend::run() {
             pending_temporaries.clear();
             scopes = {{}};
             begin_function(f);
-            allocas(*f.body);
             statement(*f.body);
             if (!ended) {
                 cleanup_from(0);
                 line(f.result.name == "void" ? "ret void" : "unreachable");
             }
-            code << "}\n\n";
+            close_function();
         }
     }
     emit_entry_point();
