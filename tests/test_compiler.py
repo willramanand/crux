@@ -2294,15 +2294,18 @@ class CompilerTests(unittest.TestCase):
 
     @unittest.skipIf(os.name=="nt","POSIX FIFO regression")
     def test_fifo_sources_do_not_block(self):
-        folder=self.fixture("module unused; fn main(){}").parent
-        fifo=folder/"pipe.coval"
-        os.mkfifo(fifo)
-        # Opening a FIFO for reading blocks until a writer appears; the compiler must refuse it.
-        data=self.envelope(self.invoke("check",fifo,"--format","json"))
-        self.assertEqual([d["code"] for d in data["diagnostics"]],["E0005"],data)
-        source=self.module_fixture({"main.coval":"module app; import dep; fn main(){}"})
-        os.mkfifo(source.parent/"dep.coval")
-        self.assertEqual(self.envelope(self.invoke("check",source,"--format","json"))["diagnostics"][0]["code"],"E0110")
+        # The system temp dir, not the work dir: some mounts (WSL drvfs) cannot hold FIFOs.
+        with tempfile.TemporaryDirectory() as temporary:
+            folder=Path(temporary)
+            fifo=folder/"pipe.coval"
+            os.mkfifo(fifo)
+            # Opening a FIFO for reading blocks until a writer appears; the compiler must refuse it.
+            data=self.envelope(self.invoke("check",fifo,"--format","json"))
+            self.assertEqual([d["code"] for d in data["diagnostics"]],["E0005"],data)
+            source=folder/"main.coval"
+            source.write_text("module app; import dep; fn main(){}",encoding="utf-8")
+            os.mkfifo(folder/"dep.coval")
+            self.assertEqual(self.envelope(self.invoke("check",source,"--format","json"))["diagnostics"][0]["code"],"E0110")
 
     def test_symbol_import_missing_modules_and_cycles(self):
         cases=[({'dep.coval':'module wrong; pub struct Value{}'}, 'import dep::Value;', 'E0112'),
