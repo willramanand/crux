@@ -39,7 +39,7 @@ entry = "src/main.cx"
 vortex_common = { path = "../vortex-common", version = "0.1.0" }
 ~~~
 
-Defaults are `source_root="src"` and an existing `src/main.cx` or `src/lib.cx` entry. Versions currently mean optional exact local-package versions. Dependency keys are explicit source identifiers; package hyphens are not converted. Paths canonicalize for containment and deduplication. Cycles, conflicting aliases, missing sources, version mismatches, duplicate/colliding identities and unsupported provider/source fields fail explicitly. Limits: 1 MiB per manifest/lock; no package-count or dependency-depth cap (graph walks use an explicit stack). Legacy-lock migration keeps its 1..128 selection bound.
+Defaults are `source_root="src"` and an existing `src/main.cx` or `src/lib.cx` entry. Versions currently mean optional exact local-package versions. Dependency keys are explicit source identifiers; package hyphens are not converted. Paths canonicalize for containment and deduplication. Cycles, conflicting aliases, missing sources, version mismatches, duplicate/colliding identities and unsupported provider/source fields fail explicitly. Limits: 256 MiB per manifest/lock, checked on read and before write (legacy migration input stays 1 MiB); no package-count or dependency-depth cap (graph walks use an explicit stack). Legacy-lock migration keeps its 1..128 selection bound.
 
 Lock TOML format version 1 records root identity and each package's id/name/version, local source path, declaration fingerprint and dependency edges. Paths are relative to the project root where possible. Declaration fingerprints cover source mappings and dependency requirements; bodies remain editable. Local fingerprints are cache identities, not cryptographic supply-chain verification. Remote integrity/provenance is future work.
 
@@ -66,7 +66,7 @@ source_root = "src"
 entry = "src/lib.cx"
 ~~~
 
-Ids are valid source identifiers; roots must exist. Relative entry/source-root paths must remain inside canonical package roots. Unknown fields/types, duplicate ids, undefined dependencies and unsupported versions report compiler E0005. The CLI entry must match its selected package entry. Empty entries reserve explicit non-Crux inputs; importing one reports unsupported bindings. Limits: 1 MiB plan; no package-count cap.
+Ids are valid source identifiers; roots must exist. Relative entry/source-root paths must remain inside canonical package roots. Unknown fields/types, duplicate ids, undefined dependencies and unsupported versions report compiler E0005. The CLI entry must match its selected package entry. Empty entries reserve explicit non-Crux inputs; importing one reports unsupported bindings. Limits: 256 MiB plan, checked on read and before write; no package-count cap.
 
 Packages have distinct semantic namespaces. Multiple aliases and entry-submodule imports share an entry's nominal types regardless of import order. Generated private symbols separate module/function boundaries with a character unavailable in source identifiers. Migration never rewrites public C symbols.
 
