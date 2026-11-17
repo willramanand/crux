@@ -1001,6 +1001,26 @@ class Checker {
             e = std::move(cast);
             return;
         }
+        // SliceMut<T> -> Slice<T> is a shared reborrow `&*e`: the borrow checker then freezes
+        // writes through the mutable view while the shared one lives.
+        if (e->type.slice() && target.slice() && e->type.form == Type::MutableReference &&
+            target.form == Type::SharedReference && *e->type.element == *target.element) {
+            auto dereference = std::make_unique<Expr>();
+            dereference->kind = Expr::Dereference;
+            dereference->span = e->span;
+            dereference->type = *e->type.element;
+            dereference->is_place = true;
+            dereference->mutable_place = true;
+            dereference->args.push_back(std::move(e));
+            auto borrow = std::make_unique<Expr>();
+            borrow->kind = Expr::Borrow;
+            borrow->text = "&";
+            borrow->span = dereference->span;
+            borrow->type = target;
+            borrow->args.push_back(std::move(dereference));
+            e = std::move(borrow);
+            return;
+        }
         std::string advice;
         if (target.numeric() && e->type.numeric()) {
             advice = "; use an explicit checked 'as' conversion";
@@ -1573,8 +1593,9 @@ class Checker {
             e->type =
                 Type::compose(e->text == "&mut" ? Type::MutableReference : Type::SharedReference,
                               e->args[0]->type);
-            // An explicit shared borrow of a fixed array forms a Slice<T> where one is expected.
-            if (expected && expected->slice() && e->type.form == Type::SharedReference &&
+            // An explicit borrow of a fixed array forms a view of the same mutability where one
+            // is expected: `&a` a Slice<T>, `&mut a` a SliceMut<T>.
+            if (expected && expected->slice() && e->type.form == expected->form &&
                 e->args[0]->type.form == Type::Array &&
                 *e->args[0]->type.element == *expected->element->element) {
                 e->type = *expected;

@@ -387,8 +387,10 @@ Type Type::array(Type element, uint64_t length, std::string length_text) {
 Type Type::compose(Form form, Type element) {
     Type result;
     result.form = form;
-    if (form == SharedReference && element.form == Array && element.length == unsized) {
-        result.name = "Slice<" + element.element->name + '>';
+    if ((form == SharedReference || form == MutableReference) && element.form == Array &&
+        element.length == unsized) {
+        result.name =
+            (form == SharedReference ? "Slice<" : "SliceMut<") + element.element->name + '>';
     } else if (form == Optional) {
         result.name = element.form == Optional ? '(' + element.name + ")?" : element.name + '?';
     } else {

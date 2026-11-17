@@ -3770,7 +3770,7 @@ fn main(): i32 {
             ("fn f(a: u64[18446744073709551615][2]) {}", "E0002"),
             ("const _4: usize = 8; fn f() { let a: u8[_4] = [1, 2, 3, 4]; }", "E0102"),
             ("struct SliceMut { x: i32; }", "E0101"),
-            ("fn f(a: SliceMut<u8>) {}", "E0901"),
+            ("fn f(a: SliceMut<u8>) { let s: Slice<u8> = a; s[0] = 1; }", "E0104"),
             ("fn f(): &u8 { let a: u8[1] = [1]; return &a[0]; }", "E0204"),
             ("fn f(xs: E[2]) {} enum E { a { o: own i32 }, b }", "E0901"),
             ("fn f(a: u8" + "[1]" * 257 + ") {}", "E0002"),
@@ -3780,6 +3780,106 @@ fn main(): i32 {
             with self.subTest(declarations=declarations):
                 self.reject("module main; " + declarations + " fn main() {}", code,
                             "unsupported" if code == "E0901" else "error")
+
+    def test_mutable_slices(self):
+        program = """module main;
+fn fill(m: SliceMut<u8>, v: u8) { var i: usize = 0; while (i < m.len()) { m[i] = v; i = i + 1; } }
+fn sum(s: Slice<u8>): i32 {
+    var t: i32 = 0; var i: usize = 0;
+    while (i < s.len()) { t = t + (s[i] as i32); i = i + 1; }
+    return t;
+}
+fn first(m: SliceMut<u8>): SliceMut<u8> from m { return move m; }
+fn main(): i32 {
+    var a: u8[4] = [1, 2, 3, 4];
+    let m: SliceMut<u8> = &mut a;
+    fill(m, 5);
+    m[3] = 7;
+    let total = sum(m);
+    let r = first(m);
+    r[0] = 10;
+    return total + (a[0] as i32) + (a[3] as i32);
+}"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 39, mode=mode)
+        helpers = ("fn fill(m: SliceMut<u8>) { m[0] = 1; } "
+                   "fn read(s: Slice<u8>): u8 { return s[0]; } "
+                   "fn bump(a: &mut u8[4]): usize { a[0] = 9; return 0; } "
+                   "fn reset(m: SliceMut<u8>): usize { m[0] = 9; return 0; } "
+                   "fn pair(x: SliceMut<u8>, y: SliceMut<u8>) {} "
+                   "fn mixed(x: SliceMut<u8>, y: Slice<u8>) {} "
+                   "fn first(m: SliceMut<u8>): SliceMut<u8> from m { return move m; } "
+                   "fn shared(m: SliceMut<u8>): Slice<u8> from m { return m; } ")
+        start = "var a: u8[4] = [1, 2, 3, 4]; var b: u8[4] = [5, 6, 7, 8]; "
+        view = start + "let m: SliceMut<u8> = &mut a; "
+        accepted = [
+            view + "fill(m); m[1] = 2; fill(m);",
+            view + "let s: Slice<u8> = m; let x = read(s); m[0] = 1;",
+            view + "let x = read(m); m[0] = x;",
+            view + "let n: usize = m.len(); m[0] = 1; let x = a[0];",
+            view + "let r: SliceMut<u8> = &mut *m; r[0] = 1; m[1] = 2;",
+            view + "let r = &mut m[0]; *r = 1; m[1] = 2;",
+            view + "let i: usize = 0; m[i] = m[3];",
+            start + "let m = first(&mut a); m[0] = 9; let x = a[0];",
+            start + "let s = shared(&mut a); let x = s[0]; a[0] = 2;",
+            start + "{ let m: SliceMut<u8> = &mut a; defer fill(m); } a[1] = 2;",
+            start + "var i: usize = 0; while (i < 2) { let m: SliceMut<u8> = &mut a; m[0] = 1; "
+                    "i = i + 1; } a[0] = 2;",
+            start + "var m: SliceMut<u8> = &mut a; let s: Slice<u8> = m; m = &mut b; "
+                    "let x = s[0];",
+            start + "let s: Slice<u8> = &b; let m: SliceMut<u8> = &mut a; mixed(m, s);",
+        ]
+        for body in accepted:
+            with self.subTest(body=body):
+                source = self.fixture("module main; " + helpers + "fn main() { " + body + " }")
+                data = self.envelope(self.invoke("check", source, "--format", "json"))
+                self.assertEqual(data["status"], "success", data)
+        cases = [
+            # Alias via parent: the parent array is frozen while the view lives.
+            (view + "let x = a[0]; m[0] = 1;", "E0202"),
+            (view + "a[0] = 1; m[0] = 2;", "E0202"),
+            (view + "let n: SliceMut<u8> = &mut a; m[0] = 1; n[0] = 2;", "E0202"),
+            # Shared reborrow: writes through the mutable view wait for the shared one.
+            (view + "let s: Slice<u8> = m; m[0] = 1; let x = read(s);", "E0202"),
+            (view + "let s: Slice<u8> = m; s[0] = 1;", "E0104"),
+            (start + "let s = shared(&mut a); a[0] = 2; let x = s[0];", "E0202"),
+            (start + "var m: SliceMut<u8> = &mut a; let s: Slice<u8> = m; m = &mut b; a[0] = 1; "
+                     "let x = s[0];", "E0202"),
+            # Subview (reborrow) while the parent view is used.
+            (view + "let r: SliceMut<u8> = &mut *m; m[1] = 2; r[0] = 1;", "E0202"),
+            (view + "let r = &mut m[0]; m[1] = 2; *r = 1;", "E0202"),
+            (start + "let m: SliceMut<u8> = first(&mut a); let x = a[0]; m[0] = 9;", "E0202"),
+            # Index arguments that mutate the base.
+            (view + "m[bump(&mut a)] = 1;", "E0202"),
+            (view + "m[reset(m)] = 1;", "E0202"),
+            # Call arguments aliasing one view.
+            (view + "pair(m, m);", "E0202"),
+            (view + "mixed(m, m);", "E0202"),
+            # Defer and loop escapes.
+            (view + "defer fill(m); a[1] = 2;", "E0202"),
+            (view + "var i: usize = 0; while (i < 2) { m[i] = 1; a[0] = 2; i = i + 1; }", "E0202"),
+            # Moves.
+            (view + "let n: SliceMut<u8> = m;", "E0205"),
+            (view + "let n: SliceMut<u8> = move m; m[0] = 1;", "E0201"),
+            # Creation rules.
+            ("let a: u8[4] = [1, 2, 3, 4]; let m: SliceMut<u8> = &mut a;", "E0104"),
+            (start + "let m: SliceMut<u8> = &a;", "E0102"),
+            ("var a: u16[4] = [1, 2, 3, 4]; let m: SliceMut<u8> = &mut a;", "E0102"),
+            (start + "let s: Slice<u8> = &a; let m: SliceMut<u8> = s;", "E0102"),
+        ]
+        for body, code in cases:
+            with self.subTest(body=body):
+                self.reject("module main; " + helpers + "fn main() { " + body + " }", code)
+        modules = [
+            ("fn f(): SliceMut<u8> { var a: u8[1] = [1]; return &mut a; }", "E0204"),
+            ("fn f(): SliceMut<u8> { var a: u8[1] = [1]; let m: SliceMut<u8> = &mut a; "
+             "return move m; }", "E0204"),
+            ("struct H { m: SliceMut<u8>; }", "E0204"),
+        ]
+        for declarations, code in modules:
+            with self.subTest(declarations=declarations):
+                self.reject("module main; " + declarations + " fn main() {}", code)
 
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.

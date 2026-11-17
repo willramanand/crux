@@ -381,7 +381,6 @@ class Parser {
         if (at("extern")) {
             s.fail("E0901", "function types are not implemented", peek().span);
         }
-        const auto name_span = peek().span;
         auto name = path();
         if (at(".")) {
             s.fail("E0003", "module-qualified types use '::', not '.'", peek().span);
@@ -394,16 +393,13 @@ class Parser {
             close_angle();
             return Type::result(std::move(value), std::move(error));
         }
-        if (name == "Slice") {
-            // Compiler-known shared view: internally a reference to an unsized array.
+        if (name == "Slice" || name == "SliceMut") {
+            // Compiler-known views: internally a shared or mutable reference to an unsized array.
             mark(need("<"), SyntaxLayout::AngleOpen);
             auto element = type();
             close_angle();
-            return Type::compose(Type::SharedReference,
+            return Type::compose(name == "Slice" ? Type::SharedReference : Type::MutableReference,
                                  Type::array(std::move(element), Type::unsized));
-        }
-        if (name == "SliceMut") {
-            s.fail("E0901", "mutable slices are not implemented", name_span);
         }
         return Type{name};
     }

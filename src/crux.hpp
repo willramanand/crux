@@ -220,7 +220,8 @@ struct Type {
                (error && error->contains_mutable_borrow());
     }
     bool slice() const {
-        return form == SharedReference && element->form == Array && element->length == unsized;
+        // Any view: Slice<T> (shared) or SliceMut<T> (mutable) reference to an unsized array.
+        return reference() && element->form == Array && element->length == unsized;
     }
     bool copyable() const {
         if (form == Array) {
