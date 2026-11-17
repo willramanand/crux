@@ -218,6 +218,10 @@ Phase R1c-2 (after R1b merged + rebase):
   test each.
 - Reborrow from call-returned SliceMut keeps call loan exclusive -> source reads rejected while child lives
   (conservative, documented).
+- SliceMut subview inside its own bound or index: `m[m.slice(0, 1).len()]` and `m.slice(0, m.slice(0, 1).len())`
+  give E0202 (the inner subview takes a mutable reborrow of `m` while the outer shared reservation is held).
+  Conservative, pinned by rejected rows; workaround: bind the length first, or index through a shared view
+  (`let v: Slice<u8> = m;`).
 - Rebase conflicts with R1b and LSP branch (`checker.cpp`, `crux.hpp`, `modules.cpp`, `parser.cpp`).
 
 ## Bump plan
@@ -273,8 +277,8 @@ compare unsigned before subtracting. Each mitigation tested.
 
 ### Phase R1c-1 (steps 1-7, frontend)
 
-Commits: a1b031e lengths, 16d2b0e repeat, aecf758 SliceMut, 3e81e38 slice(), 5422e8e aliases, ad580c3 while (true),
-46f9073 formatter. No `src/lowering/*` / `llvm_backend.cpp` edits.
+Commits: a1b031e lengths, 16d2b0e repeat, aecf758 SliceMut, 3e81e38 slice(), f3440bb aliases, 6cf6c97 while (true),
+0f3ddaf formatter. No `src/lowering/*` / `llvm_backend.cpp` edits.
 
 - Lengths: `Type::length_expr` keeps the parsed expression; `fold_length` (checked u64, + - * /, consts any integer
   type) runs in `resolve_type`. Const pass hoisted before signatures (`Checker::constants()`, `program.order`), so const
@@ -302,9 +306,10 @@ Commits: a1b031e lengths, 16d2b0e repeat, aecf758 SliceMut, 3e81e38 slice(), 542
 - Verification: every new test shown failing on the previous step's binary. Row-level count (failfast off) for
   `test_array_slice_method` on the step-3 binary: 35 of 40 rows fail; 5 pass because the old binary already gave
   the same code (SliceMut from a fixed array / shared view E0102, one-argument and `i32` bounds E0102, returning a
-  local's view E0204). An earlier step-4 note gave a different count from a failfast run. Ad hoc formatter fuzz (token re-spacing,
-  comments, 3 configs, 450 cases on the new fixtures): 0 crashes, 0 unstable outputs; 56 safe refusals (E0902),
-  fewer than the same fuzz on the old scalars/results fixtures (148/300), so not new-syntax specific.
+  local's view E0204). An earlier step-4 note gave a different count from a failfast run. Ad hoc formatter fuzz
+  (token re-spacing, comments, 3 configs, 450 cases on the new fixtures): 0 crashes, 0 unstable outputs; 56 safe
+  refusals (E0902), fewer than the same fuzz on the old scalars/results fixtures (148/300), so not new-syntax
+  specific.
 - Review fixes: subslice and index bound reservations pop by stack position (erase-by-value also dropped equal
   outer entries -> E9000 on `two(s, s.slice(0, 1))`); composite constants E0901 (Calls #14); per-module name
   maps for constants and aliases (30k aliases 16 s -> ~1 s Debug; scaling test compares against a baseline

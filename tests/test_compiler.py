@@ -3985,6 +3985,10 @@ fn main(): i32 {
             (start + "let s = a.slice(0, bump(&mut a));", "E0202"),
             (start + "let v: Slice<u8> = &a; let s = v.slice(0, bump(&mut a));", "E0202"),
             (view + "let s = m.slice(0, reset(m));", "E0202"),
+            # Conservative (design doc Risks): a SliceMut subview inside its own index or bound
+            # reborrows `m` mutably while the outer shared reservation is held.
+            (view + "let x = m[m.slice(0, 1).len()];", "E0202"),
+            (view + "let t = m.slice(0, m.slice(0, 1).len());", "E0202"),
             # Escapes.
             ("let s = make().slice(0, 1); let x = s[0];", "E0204"),
             # Loop re-slice of a non-consumed view needs a move.
