@@ -5,12 +5,11 @@
 Escapes (docs/architecture/typed-ir-builder.md):
   assume    Addr::assume(...): a pointer whose pointee the IR erases by design
   constant  .constant(...): constant text the builder cannot check
-  bridge    bridge(pointer, type): an Addr claimed for a pointer an unmigrated caller passes as
-            text (its checks are only as good as the caller's type; gone at step 9)
-  raw       untyped emission not yet migrated: line( / instruction( / frame_line( / frame_slot( /
-            frame_flag( calls and direct writes to the module text streams
+  raw       untyped emission: line( / instruction( / frame_line( / frame_slot( / frame_flag(
+            calls and direct writes to the module text streams. Sealed at 0: the builder keeps
+            these private, so this count only guards against a new public path.
 
-The maxima only ever go down: each migration step lowers them, step 9 seals raw at 0.
+The maxima only ever go down; a kind missing from a file's entry is 0.
 --report prints the counts without checking them.
 """
 import argparse
@@ -21,19 +20,20 @@ from pathlib import Path
 PATTERNS = {
     "assume": re.compile(r"\bAddr::assume\("),
     "constant": re.compile(r"\.constant\("),
-    "bridge": re.compile(r"(?<![\w.>:])bridge\("),
     "raw": re.compile(r"(?<![\w.>])(?:fn\.)?(?:line|instruction|frame_line|frame_slot|frame_flag)\(|"
                       r"\b(?:code|globals|declarations)\s*<<"),
 }
 
-# Per file: the most escapes of each kind allowed. Temporary values until the migration ends.
+# Per file: the most escapes of each kind allowed (final counts since step 9).
 MAXIMUM = {
-    "abi.cpp": {"assume": 0, "constant": 0, "bridge": 0, "raw": 14},
-    "expressions.cpp": {"assume": 4, "constant": 1, "bridge": 0, "raw": 0},
-    "ir.cpp": {"assume": 0, "constant": 0, "bridge": 0, "raw": 4},
-    "module.cpp": {"assume": 1, "constant": 0, "raw": 1},
-    "statements.cpp": {"assume": 0, "constant": 0, "bridge": 0, "raw": 0},
-    "types.cpp": {"assume": 0, "constant": 0, "raw": 0},
+    "abi.cpp": {},
+    # Dereference, slice data, coval_allocate result, borrowed match scrutinee; floating bits.
+    "expressions.cpp": {"assume": 4, "constant": 1},
+    "ir.cpp": {},
+    # An Owner's payload in its drop helper.
+    "module.cpp": {"assume": 1},
+    "statements.cpp": {},
+    "types.cpp": {},
 }
 # The builder itself prints IR; it is the one place raw text is allowed.
 EXEMPT = {"builder.cpp"}

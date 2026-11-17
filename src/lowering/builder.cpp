@@ -242,6 +242,26 @@ Addr ModuleBuilder::global(const std::string& name, const std::string& linkage, 
     globals << name << " = " << linkage << ' ' << type.text() << ' ' << init << '\n';
     return {name, type, name};
 }
+std::string ModuleBuilder::take_code() {
+    auto text = code.str();
+    code.str("");
+    return text;
+}
+void ModuleBuilder::entry_point(const Callee& main) {
+    const bool returns_status = main.result == types.i32();
+    if (!main.params.empty() || main.sret ||
+        (!returns_status && main.result != types.void_type())) {
+        type_mismatch("entry point @" + main.name, "() -> void or i32",
+                      main.result ? main.result.text() : "nothing", "main");
+    }
+    code << "define i32 @main() {\nentry:\n";
+    if (returns_status) {
+        code << "  %status = call i32 @" << main.name << "()\n  ret i32 %status\n";
+    } else {
+        code << "  call void @" << main.name << "()\n  ret i32 0\n";
+    }
+    code << "}\n";
+}
 void ModuleBuilder::define_type(IrType named, IrType body) {
     const auto* fields = types.fields(body);
     if (!fields || body->named) {
@@ -290,6 +310,40 @@ void FunctionBuilder::expect(const std::string& op, IrType expected, IrType got)
     }
 }
 
+void FunctionBuilder::define(const std::string& linkage, const Callee& callee,
+                             const std::vector<Parameter>& parameters,
+                             const std::vector<std::string>& attributes) {
+    if (parameters.size() != callee.params.size()) {
+        type_mismatch("define @" + callee.name,
+                      std::to_string(callee.params.size()) + " parameters",
+                      std::to_string(parameters.size()), callee.name);
+    }
+    if (!(module.callee(callee.name) == callee)) {
+        type_mismatch("define @" + callee.name, "its registered signature", "a different one",
+                      callee.name);
+    }
+    auto& out = module.code;
+    out << "define " << linkage << ' ' << callee.result.text() << " @" << callee.name << '(';
+    const char* separator = "";
+    if (callee.sret) {
+        out << "ptr noalias sret(" << callee.sret.text() << ") %ret";
+        separator = ", ";
+    }
+    for (size_t i = 0; i < parameters.size(); ++i) {
+        out << separator << callee.params[i].text() << ' ';
+        if (!parameters[i].attributes.empty()) {
+            out << parameters[i].attributes << ' ';
+        }
+        out << parameters[i].name;
+        separator = ", ";
+    }
+    out << ')';
+    for (const auto& attribute : attributes) {
+        out << ' ' << attribute;
+    }
+    out << " {\n";
+    open(callee.name, callee.result);
+}
 void FunctionBuilder::open(const std::string& function_name, IrType result_type) {
     name = function_name;
     result = result_type;

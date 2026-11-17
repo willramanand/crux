@@ -20,8 +20,6 @@ class Backend {
     IrTypes types;
     ModuleBuilder module{types};
     FunctionBuilder fn{types, module};
-    std::ostringstream &globals = module.globals, &declarations = module.declarations,
-                       &code = module.code;
     int message_id = 0;
     std::vector<std::pair<std::string, std::string>> loops;
     struct ResourceSlot {
@@ -74,19 +72,12 @@ class Backend {
     // Module constants by link name.
     std::map<std::string, Addr> constants;
 
-    // ir.cpp: function framing, instruction stream, labels, runtime guards, memory helpers.
-    // Starts the body of `name` (its header already written); `result` is what it returns.
-    void open_function(const std::string& name, IrType result);
+    // ir.cpp: function framing, labels, runtime guards, memory helpers. All IR goes through `fn`
+    // and `module`, which check every operand's type.
     void close_function();
-    // Migration bridge (counted by scripts/check_lowering_escapes.py, gone at step 9): the
-    // address of a `type` at a pointer that untyped callers pass as text.
-    Addr bridge(const std::string& pointer, const Type& type);
-    std::string temp();
     std::string label();
-    void line(const std::string& text);
     void begin(const std::string& name);
     void jump(const std::string& target);
-    std::string instruction(const std::string& text);
     void guard(const Value& failure, const std::string& category, Span span);
     void copy(const Addr& dest, const Addr& from);
     void zero(const Addr& dest);

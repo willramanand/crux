@@ -31,8 +31,7 @@ struct Fixture {
     // The body text emitted so far (the function is closed).
     std::string body() {
         fn.close();
-        auto text = module.code.str();
-        module.code.str("");
+        auto text = module.take_code();
         return text;
     }
 };
@@ -215,14 +214,14 @@ void goldens() {
     auto a = f.fn.integer(f.types.i64(), "1");
     f.fn.overflow(Overflow::UAdd, a, a);
     f.fn.overflow(Overflow::UAdd, a, a);
-    require(f.module.declarations.str() ==
+    require(f.module.declarations_text() ==
                 "declare { i64, i1 } @llvm.uadd.with.overflow.i64(i64, i64)\n",
-            "intrinsic declared once: " + f.module.declarations.str());
+            "intrinsic declared once: " + f.module.declarations_text());
     auto g = f.module.global("@.msg0", "private unnamed_addr constant",
                              f.types.array(2, f.types.i8()), "c\"a\\00\"");
-    require(f.module.globals.str() ==
+    require(f.module.globals_text() ==
                 "@.msg0 = private unnamed_addr constant [2 x i8] c\"a\\00\"\n",
-            "global text " + f.module.globals.str());
+            "global text " + f.module.globals_text());
     require(g.pointee == f.types.array(2, f.types.i8()) && g.root == "@.msg0", "global address");
     // Type definitions: an enum body is spaced, a struct body tight.
     Fixture d;
@@ -231,11 +230,32 @@ void goldens() {
     d.module.define_type(
         e, t.literal({t.i32(), t.literal({t.i64(), t.i1()}, false), t.literal({}, false)}, true));
     d.module.define_type(s, t.literal({}, false));
-    require(d.module.declarations.str() ==
+    require(d.module.declarations_text() ==
                 "%coval_user_E = type { i32, {i64, i1}, {} }\n%coval_user_S = type {}\n",
-            "type definitions: " + d.module.declarations.str());
+            "type definitions: " + d.module.declarations_text());
     require(t.fields(e) && t.fields(e)->size() == 3 && t.fields(s) && t.fields(s)->empty(),
             "definitions register the bodies");
+    // Definitions: the header comes from the registered signature; sret first.
+    Fixture h;
+    auto& ht = h.types;
+    h.module.take_code();
+    const Callee big{"big", ht.void_type(), {ht.ptr(), ht.i64()}, {s, {}}, s};
+    h.module.declare(big);
+    h.fn.define("internal", h.module.callee("big"),
+                {{"noalias readonly captures(none)", "%s0"}, {"", "%arg1"}},
+                {"inlinehint", "\"probe-stack\"=\"inline-asm\""});
+    h.fn.ret();
+    h.fn.close();
+    const Callee entry{"user_main", ht.i32(), {}, {}, {}};
+    h.module.declare(entry);
+    h.module.entry_point(h.module.callee("user_main"));
+    auto code = h.module.take_code();
+    require(code == "define internal void @big(ptr noalias sret(%coval_user_S) %ret, ptr noalias "
+                    "readonly captures(none) %s0, i64 %arg1) inlinehint "
+                    "\"probe-stack\"=\"inline-asm\" {\nentry:\n  ret void\n}\n\n"
+                    "define i32 @main() {\nentry:\n  %status = call i32 @user_main()\n"
+                    "  ret i32 %status\n}\n",
+            "definition header + entry point: " + code);
 }
 
 void mismatches() {
@@ -339,6 +359,25 @@ void mismatches() {
     expect_mismatch(
         [](Fixture& f) { f.module.declare({"coval_panic", f.types.void_type(), {}, {}, {}}); },
         "two signatures for @coval_panic", "conflicting signature");
+    expect_mismatch(
+        [](Fixture& f) {
+            f.module.declare({"two", f.types.void_type(), {f.types.i64(), f.types.i64()}, {}, {}});
+            f.fn.define("internal", f.module.callee("two"), {{"", "%arg0"}}, {});
+        },
+        "define @two: expected 2 parameters, got 1", "define arity");
+    expect_mismatch(
+        [](Fixture& f) {
+            const Callee other{"one", f.types.void_type(), {f.types.i64()}, {}, {}};
+            f.module.declare({"one", f.types.void_type(), {f.types.i32()}, {}, {}});
+            f.fn.define("internal", other, {{"", "%arg0"}}, {});
+        },
+        "define @one: expected its registered signature", "define signature");
+    expect_mismatch(
+        [](Fixture& f) {
+            f.module.declare({"wide", f.types.i64(), {}, {}, {}});
+            f.module.entry_point(f.module.callee("wide"));
+        },
+        "entry point @wide: expected () -> void or i32, got i64", "entry point result");
     expect_mismatch([](Fixture& f) { f.module.callee("missing"); }, "undeclared @missing",
                     "undeclared callee");
 }

@@ -31,42 +31,33 @@ Callee Backend::signature(const Function& f) {
 }
 void Backend::begin_function(const Function& f) {
     const auto result = passing(f.result);
-    code << "define internal " << (result == Passing::Indirect ? "void" : ty(f.result)) << " @"
-         << f.link_name << '(';
-    const char* separator = "";
-    if (result == Passing::Indirect) {
-        code << "ptr noalias sret(" << ty(f.result) << ") %ret";
-        separator = ", ";
-    }
+    std::vector<Parameter> parameters;
     for (size_t i = 0; i < f.parameters.size(); ++i) {
         const auto& p = f.parameters[i];
-        code << separator;
-        separator = ", ";
         // An Indirect parameter is the caller's fresh copy: the callee uses it as its slot. Only
         // assignment through a `var` binding or a drop writes it, and no reference to a local
         // outlives the call, so an immutable one without cleanup is readonly and not captured.
         if (passing(p.type) == Passing::Indirect) {
-            code << "ptr noalias "
-                 << (p.mutable_binding || p.type.needs_cleanup() ? "" : "readonly captures(none) ")
-                 << slot(p.symbol);
+            const bool written = p.mutable_binding || p.type.needs_cleanup();
+            parameters.push_back(
+                {written ? "noalias" : "noalias readonly captures(none)", slot(p.symbol)});
         } else {
-            code << ty(p.type) << " %arg" << i;
+            parameters.push_back({"", "%arg" + std::to_string(i)});
         }
     }
-    code << ")";
+    std::vector<std::string> attributes;
     if (f.inline_hint == "inline") {
-        code << " inlinehint";
+        attributes.emplace_back("inlinehint");
     } else if (f.inline_hint == "noinline") {
-        code << " noinline";
+        attributes.emplace_back("noinline");
     }
     // Large frames (arrays) must touch each guard page: Windows uses __chkstk; other
     // targets need explicit probes so a frame cannot skip past the stack guard.
     if (std::string_view{program.target->os} != "windows") {
-        code << " \"probe-stack\"=\"inline-asm\"";
+        attributes.emplace_back("\"probe-stack\"=\"inline-asm\"");
     }
-    code << " {\n";
     const auto& callee = module.callee(f.link_name);
-    open_function(f.link_name, callee.result);
+    fn.define("internal", callee, parameters, attributes);
     result_slot = {};
     if (result == Passing::Indirect) {
         result_slot = fn.parameter("%ret", callee.sret);
@@ -154,13 +145,7 @@ void Backend::finish_return() {
 void Backend::emit_entry_point() {
     for (const auto& f : program.units[0]->module.functions) {
         if (f.name == "main") {
-            code << "define i32 @main() {\nentry:\n";
-            if (f.result.name == "void") {
-                code << "  call void @" << f.link_name << "()\n  ret i32 0\n";
-            } else {
-                code << "  %status = call i32 @" << f.link_name << "()\n  ret i32 %status\n";
-            }
-            code << "}\n";
+            module.entry_point(module.callee(f.link_name));
         }
     }
 }

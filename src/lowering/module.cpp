@@ -4,8 +4,7 @@ namespace coval::lowering {
 void Backend::emit_drop(const Type& type) {
     fn.restart_temps();
     const auto& name = drop_names.at(type.name);
-    module.code << "define internal void @" << name << "(ptr %object) {\n";
-    open_function(name, types.void_type());
+    fn.define("internal", module.callee(name), {{"", "%object"}}, {});
     const auto object = fn.parameter("%object", ir(type));
     // coval_note_drop(label) under --trace-resources.
     auto note = [&] {
@@ -139,11 +138,11 @@ std::string Backend::run() {
     }
     return "; Coval typed value lowering; runtime checks precede optimization\n" +
            std::string("target triple = \"") + program.target->llvm_triple + "\"\n" +
-           module.globals.str() + "\ndeclare void @coval_panic(ptr, ptr, i32, i32) noreturn\n" +
+           module.globals_text() + "\ndeclare void @coval_panic(ptr, ptr, i32, i32) noreturn\n" +
            "declare ptr @coval_allocate(i64, ptr, ptr, i32, i32)\n"
            "declare void @coval_deallocate(ptr, ptr)\n"
            "declare void @coval_note_drop(ptr)\n" +
-           module.declarations.str() + "\n" + module.code.str();
+           module.declarations_text() + "\n" + module.code_text();
 }
 } // namespace coval::lowering
 

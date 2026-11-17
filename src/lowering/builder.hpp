@@ -153,7 +153,21 @@ class ModuleBuilder {
   public:
     explicit ModuleBuilder(IrTypes& types) : types(types) {}
     IrTypes& types;
-    std::ostringstream globals, declarations, code;
+    // The module text so far, by section; only the builders write it.
+    std::string globals_text() const {
+        return globals.str();
+    }
+    std::string declarations_text() const {
+        return declarations.str();
+    }
+    std::string code_text() const {
+        return code.str();
+    }
+    // The function definitions so far, which are then dropped (unit tests).
+    std::string take_code();
+    // `define i32 @main()` calling `main`, which takes nothing and returns void or i32 (a void
+    // main exits with status 0).
+    void entry_point(const Callee& main);
     // Appends `name = <linkage> T init` to the globals; the address of the new global.
     Addr global(const std::string& name, const std::string& linkage, IrType type,
                 const std::string& init);
@@ -167,7 +181,15 @@ class ModuleBuilder {
     const Callee& intrinsic(const Callee& callee);
 
   private:
+    friend class FunctionBuilder;
+    std::ostringstream globals, declarations, code;
     std::map<std::string, Callee> callees;
+};
+
+// One parameter of a definition: its attributes (between type and name, may be empty) and its
+// `%name`. The type comes from the signature.
+struct Parameter {
+    std::string attributes, name;
 };
 
 enum class Pred { Eq, Ne, Slt, Sle, Sgt, Sge, Ult, Ule, Ugt, Uge };
@@ -200,8 +222,15 @@ class FunctionBuilder {
   public:
     FunctionBuilder(IrTypes& types, ModuleBuilder& module) : types(types), module(module) {}
 
-    // Starts the body (`entry:`) of `name`, whose header the caller already wrote; `result` is
-    // what `ret` must return. close() writes the entry-block slots, the body and `}`.
+    // Writes `define <linkage> R @name(<params>) <attributes> {` for the registered signature
+    // `callee` (R is its result; an sret signature gets `ptr noalias sret(T) %ret` first), then
+    // open()s its body. `parameters` names each signature parameter in order.
+    void define(const std::string& linkage, const Callee& callee,
+                const std::vector<Parameter>& parameters,
+                const std::vector<std::string>& attributes);
+    // Starts the body (`entry:`) of `name`, whose header define() already wrote (unit tests open
+    // a bare body); `result` is what `ret` must return. close() writes the entry-block slots, the
+    // body and `}`.
     void open(const std::string& name, IrType result);
     void close();
     void restart_temps() {
@@ -286,15 +315,14 @@ class FunctionBuilder {
     std::optional<Value> call(const Callee& callee, const std::vector<Arg>& arguments,
                               const Addr* sret = nullptr);
 
-    // Raw text, for code not yet migrated (removed from the public surface at step 9).
+  private:
+    // Raw text: the typed operations above are the only callers.
     std::string temp();
     void line(const std::string& text);
     std::string instruction(const std::string& text);
     void frame_line(const std::string& text);
     std::string frame_slot(const std::string& slot, const std::string& type);
     std::string frame_flag(const std::string& slot);
-
-  private:
     [[noreturn]] void mismatch(const std::string& op, IrType expected, IrType got) const;
     [[noreturn]] void mismatch(const std::string& op, const std::string& expected,
                                IrType got) const;

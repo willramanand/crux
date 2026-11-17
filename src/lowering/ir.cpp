@@ -35,32 +35,17 @@ std::string llvm_bytes(const std::string& bytes) {
     out << "\\00";
     return out.str();
 }
-void Backend::open_function(const std::string& name, IrType result) {
-    fn.open(name, result);
-}
 void Backend::close_function() {
     fn.close();
 }
-std::string Backend::temp() {
-    return fn.temp();
-}
 std::string Backend::label() {
     return fn.label();
-}
-void Backend::line(const std::string& text) {
-    fn.line(text);
 }
 void Backend::begin(const std::string& name) {
     fn.begin(name);
 }
 void Backend::jump(const std::string& target) {
     fn.jump(target);
-}
-std::string Backend::instruction(const std::string& text) {
-    return fn.instruction(text);
-}
-Addr Backend::bridge(const std::string& pointer, const Type& type) {
-    return {pointer, ir(type), pointer};
 }
 void Backend::guard(const Value& failure, const std::string& category, Span span) {
     auto [ln, col] = source->position(span.start);
