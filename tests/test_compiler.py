@@ -1215,6 +1215,32 @@ class CompilerTests(unittest.TestCase):
                 with self.subTest(body=body,mode=mode):
                     self.native('module tests::values; '+body,expected,mode=mode)
 
+    # Emission arms the suite did not reach (llvm-cov region report over src/lowering, R1b step
+    # 9): they freeze the IR the typed builder must reproduce byte for byte.
+    def test_lowering_coverage_scalar_ops(self):
+        programs = [
+            ("fn sub(a:f64,b:f64):f64{return a-b;} fn main():i32{return sub(50.5,8.5) as i32;}", 42),
+            ("fn le(a:f64,b:f64):bool{return a<=b;} fn ge(a:f64,b:f64):bool{return a>=b;} fn main():i32{var n=0; if(le(1.0,2.0)){n+=20;} if(ge(3.0,2.0)){n+=22;} if(le(3.0,2.0)){n+=1;} return n;}", 42),
+            ("fn bits(a:i32,b:i32):i32{return (a&b)|(a^b);} fn ubits(a:u32,b:u32):u32{return (a&b)|(a^b);} fn main():i32{return bits(40,2)+(ubits(0,0) as i32);}", 42),
+            ("fn le(a:i32,b:i32):bool{return a<=b;} fn ge(a:i32,b:i32):bool{return a>=b;} fn ule(a:u64,b:u64):bool{return a<=b;} fn uge(a:u64,b:u64):bool{return a>=b;} fn main():i32{var n=0; if(le(1,2)){n+=10;} if(ge(3,2)){n+=10;} if(ule(1,2)){n+=10;} if(uge(3,2)){n+=12;} if(uge(2,3)){n+=1;} return n;}", 42),
+            ("fn pos(a:i32):i32{return +a;} fn neg(a:f64):f64{return -a;} fn main():i32{return pos(40)+(neg(-2.0) as i32);}", 42),
+        ]
+        for body, expected in programs:
+            for mode in ("debug", "release"):
+                with self.subTest(body=body, mode=mode):
+                    self.native("module tests::coverage; " + body, expected, mode=mode)
+
+    def test_lowering_coverage_memory_and_returns(self):
+        programs = [
+            ("struct Inner{x:i32;} struct Outer{inner:Inner;} fn make():Outer{return {inner:{x:42}};} fn main():i32{let i=make().inner; return i.x;}", 42),
+            ("fn nothing(){return;} fn also(){return nothing();} fn early(n:i32){if(n>0){return;}} fn main():i32{nothing(); also(); early(1); early(0); return 42;}", 42),
+            ("fn main():i32{let a:i32[0][2]=[[],[]]; let b:i32[0][2]=a; var c:i32[1][2]=[[1],[0]]; c[1][0]=41; return c[0][0]+c[1][0];}", 42),
+        ]
+        for body, expected in programs:
+            for mode in ("debug", "release"):
+                with self.subTest(body=body, mode=mode):
+                    self.native("module tests::coverage; " + body, expected, mode=mode)
+
     def test_struct_rejections(self):
         cases = [
             ("struct Pair{x:i32;y:i32;} fn main(){let p:Pair={x:1};}","E0103"),
