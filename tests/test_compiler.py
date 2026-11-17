@@ -2158,6 +2158,21 @@ class CompilerTests(unittest.TestCase):
         self.assertFalse(build()["cache_hit"])
         self.assertEqual(subprocess.run([str(output)]).returncode,2)
         self.assertTrue(build()["cache_hit"])
+        # The recorded key is read only up to the expected key's size: a record one byte longer or
+        # shorter is a miss that rebuilds and rewrites it, and the next build hits again.
+        source.write_text(source.read_text().replace("return 2;","return 3;"))
+        self.assertFalse(build()["cache_hit"])
+        # The key embeds every source byte: find this build's by its edited source.
+        marker=source.read_bytes()
+        keys=[p for p in (WORK/".crux").rglob("inputs") if p.is_file() and marker in p.read_bytes()]
+        self.assertEqual(len(keys),1,keys)
+        key=keys[0];recorded=key.read_bytes()
+        for damaged in (recorded+b"x",recorded[:-1]):
+            key.write_bytes(damaged)
+            self.assertFalse(build()["cache_hit"])
+            self.assertEqual(key.read_bytes(),recorded)
+            self.assertEqual(subprocess.run([str(output)]).returncode,3)
+            self.assertTrue(build()["cache_hit"])
         # check performs no build and does not execute project code.
         before={p:p.stat().st_mtime_ns for p in (WORK/".crux").rglob("*") if p.is_file()}
         self.envelope(self.invoke("check",source,"--format","json"))
@@ -2658,10 +2673,11 @@ class CompilerTests(unittest.TestCase):
         source=self.module_fixture(files)
         data=self.envelope(self.invoke("check",source,"--format","json"))
         self.assertEqual(data["status"],"success",data)
-        # A 200-module import chain: the loader walks it without native recursion (old cap: 64).
+        # A 100-module import chain (> the old depth cap of 64, < the old count cap of 128): the
+        # loader walks it without native recursion.
         files={"main.cx":"module app; import c0; fn main():i32{return c0::v();}"}
-        files.update({"c%d.cx"%i:"module c%d; import c%d; pub fn v():i32{return c%d::v()+1;}"%(i,i+1,i+1) for i in range(199)})
-        files["c199.cx"]="module c199; pub fn v():i32{return 0;}"
+        files.update({"c%d.cx"%i:"module c%d; import c%d; pub fn v():i32{return c%d::v()+1;}"%(i,i+1,i+1) for i in range(99)})
+        files["c99.cx"]="module c99; pub fn v():i32{return 0;}"
         source=self.module_fixture(files)
         self.assertEqual(self.envelope(self.invoke("check",source,"--format","json"))["status"],"success")
         # 20 MiB of source over 5 files of ~4 MiB each (old total cap: 16 MiB).
@@ -2669,6 +2685,11 @@ class CompilerTests(unittest.TestCase):
         files={"main.cx":"module app;\n"+"".join("import p%d;\n"%i for i in range(5))+"fn main(){}\n"}
         files.update({"p%d.cx"%i:"module p%d;\n"%i+padding for i in range(5)})
         source=self.module_fixture(files)
+        self.assertEqual(self.envelope(self.invoke("check",source,"--format","json"))["status"],"success")
+        # One 5 MiB file, no override (old per-file cap: 4 MiB), as entry and as an import.
+        big="//"+"x"*(5*1024*1024)+"\n"
+        source=self.module_fixture({"main.cx":"module app; import big; fn main(){}\n"+big,
+                                    "big.cx":"module big;\n"+big})
         self.assertEqual(self.envelope(self.invoke("check",source,"--format","json"))["status"],"success")
 
     @unittest.skipIf(os.name=="nt","POSIX FIFO regression")
@@ -4474,6 +4495,19 @@ fn main(): i32 {
         accepted_depth = f"type A0 = u8{deep}; type A1 = A0{deep}; fn f(x: A1) {{}} "
         data = self.envelope(self.invoke("check", self.fixture("module main; " + accepted_depth
                                                                + "fn main() {}"), "--format", "json"))
+        self.assertEqual(data["status"], "success", data)
+        # The expansion budget scales with program source (16 bytes per source byte, at least
+        # 64 MiB): an expansion over the 64 MiB floor is refused in a small program and accepted
+        # once the program holds enough source (padding past 4 MiB).
+        # 1600 uses of a 10-level doubling alias expand ~69 MiB (refusal starts near 1490 uses);
+        # 6 MiB of padding raises the budget to ~96 MiB.
+        scaled = ("type R0 = Result<u8, u8>; "
+                  + "".join(f"type R{i} = Result<R{i - 1}, R{i - 1}>; " for i in range(1, 11))
+                  + "".join(f"type U{i} = Result<R10, R10>; " for i in range(1600)))
+        self.reject("module main; " + scaled + "fn main() {}", "E0002")
+        padding = "//" + "x" * (6 * 1024 * 1024) + "\n"
+        data = self.envelope(self.invoke("check", self.fixture(
+            "module main; " + scaled + "fn main() {}\n" + padding), "--format", "json"))
         self.assertEqual(data["status"], "success", data)
 
     def test_divergent_while_true(self):
