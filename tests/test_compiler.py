@@ -1984,14 +1984,20 @@ class CompilerTests(unittest.TestCase):
         def finish(process):
             out,err=process.communicate(timeout=60)
             self.assertEqual(process.returncode,0,out+err)
+        def rewrite(text):
+            # Replace, never truncate in place: a build still reading the old source must see a
+            # whole file, not the empty one write_text leaves between truncate and write.
+            staged=source.with_suffix(".staged")
+            staged.write_text(text)
+            os.replace(staged,source)
         for round in range(8):
             # Same source path and output, different content: the cache directory, key and
             # output are contended; the final cached result must match the final source.
             first,second=10+2*round,11+2*round
-            source.write_text(f"module racing; fn main():i32{{return {first};}}")
+            rewrite(f"module racing; fn main():i32{{return {first};}}")
             a=start(shared)
             time.sleep(0.05*(round%4))
-            source.write_text(f"module racing; fn main():i32{{return {second};}}")
+            rewrite(f"module racing; fn main():i32{{return {second};}}")
             b=start(shared)
             finish(a);finish(b)
             self.envelope(self.invoke("build",source,"-o",shared,"--cache-root",cache_root,"--format","json"))
