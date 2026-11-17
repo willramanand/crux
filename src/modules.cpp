@@ -235,19 +235,21 @@ class Loader {
         }
         return *result;
     }
-    // One module being visited: the names it introduced so far and its next import.
+    // One module being visited: the names it introduced so far and its next import. The map is
+    // boxed so moving a frame (stack growth) cannot throw.
+    using Introduced = std::map<std::string, std::pair<Span, std::string>>;
     struct Frame {
         size_t index;
-        std::map<std::string, std::pair<Span, std::string>> introduced;
+        std::unique_ptr<Introduced> introduced;
         size_t next = 0;
     };
     Frame enter(size_t index) {
         auto& unit = *program.units[index];
         active.insert(index);
-        Frame frame{index, {}, 0};
+        Frame frame{index, std::make_unique<Introduced>(), 0};
         auto declarations = [&](const auto& members) {
             for (const auto& declaration : members) {
-                frame.introduced.emplace(
+                frame.introduced->emplace(
                     declaration.name,
                     std::pair{declaration.span, "declaration '" + declaration.name + "'"});
             }
@@ -278,7 +280,7 @@ class Loader {
                 continue;
             }
             const auto& import = unit.module.imports[frame.next++];
-            auto& introduced = frame.introduced;
+            auto& introduced = *frame.introduced;
             if (auto previous = introduced.find(import.alias); previous != introduced.end()) {
                 Diagnostic diagnostic{"E0101",
                                       "import '" + import_spelling(import.path) +

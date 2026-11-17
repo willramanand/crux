@@ -2419,11 +2419,10 @@ void check(Program& program, bool executable) {
     for (const auto& unit : program.units) {
         source_bytes += unit->source->text.size();
     }
-    program.alias_expansion_limit =
-        std::max(program.alias_expansion_limit,
-                 source_bytes > SIZE_MAX / alias_expansion_per_source_byte
-                     ? SIZE_MAX
-                     : source_bytes * alias_expansion_per_source_byte);
+    program.alias_expansion_limit = std::max(
+        program.alias_expansion_limit, source_bytes > SIZE_MAX / alias_expansion_per_source_byte
+                                           ? SIZE_MAX
+                                           : source_bytes * alias_expansion_per_source_byte);
     for (auto& unit : program.units) {
         auto& source = *unit->source;
         std::set<std::string> names;

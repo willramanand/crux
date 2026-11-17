@@ -24,9 +24,8 @@ struct FileEdit {
 std::string source_text(const FileEdit& edit) {
     auto source = read_bounded(edit.target, source_size_limit());
     if (source.status == BoundedRead::TooLarge) {
-        throw FormatError("FMT0001",
-                          "source exceeds " + source_size_limit_text() + ": " +
-                              edit.logical.string());
+        throw FormatError("FMT0001", "source exceeds " + source_size_limit_text() + ": " +
+                                         edit.logical.string());
     }
     if (source.status != BoundedRead::Ok) {
         throw FormatError("FMT0002", "cannot read source: " + edit.logical.string());
@@ -195,9 +194,8 @@ int run_formatter(int argc, char** argv) {
         }
         if ((stdin_mode && (!paths.empty() || stdin_path.empty())) ||
             (!stdin_mode && (!stdin_path.empty() || paths.empty()))) {
-            throw FormatError(
-                "FMT0001",
-                "provide one or more files, or --stdin --stdin-filepath PATH without file arguments");
+            throw FormatError("FMT0001", "provide one or more files, or --stdin --stdin-filepath "
+                                         "PATH without file arguments");
         }
         if (stdin_mode) {
             paths.push_back(stdin_path);
