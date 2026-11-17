@@ -53,6 +53,10 @@ std::optional<std::string> runtime_record(const std::filesystem::path& dependenc
                                           const std::filesystem::path& object,
                                           const std::string& context);
 void write_file(const std::filesystem::path& path, const std::string& text);
+// Writes a sibling staging file and renames it over `path`: readers see old or new, never partial.
+void replace_file(const std::filesystem::path& path, const std::string& text);
+// Renames a fully written staging file over `destination` (same directory/volume).
+void publish_file(const std::filesystem::path& staged, const std::filesystem::path& destination);
 int process(const std::vector<std::string>& arguments);
 struct ProcessOutput {
     int exit_code;

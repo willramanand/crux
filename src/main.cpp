@@ -1,3 +1,4 @@
+#include "build_id.hpp"
 #include "config.hpp"
 #include "coval.hpp"
 
@@ -440,8 +441,8 @@ static int run_compiler(int argc, char** argv) {
                         "pinned Clang is missing; reconfigure Coval with LLVM " COVAL_LLVM_VERSION,
                         {0, 0});
         }
-        const auto compiler_identity = timings.measure(
-            "compiler_identity", [&] { return fingerprint(read_file(executable_path())); });
+        // Build-time hash of the compiler sources and build settings (see scripts/build_id.cmake).
+        const std::string compiler_identity = COVAL_BUILD_ID;
         std::string toolchain =
             std::string(COVAL_LLVM_VERSION) + "\n" + clang_path.string() + "\n" +
             std::to_string(fs::last_write_time(clang_path).time_since_epoch().count()) + "\n" +
@@ -477,12 +478,20 @@ static int run_compiler(int argc, char** argv) {
         auto cache = fs::absolute(cache_root / "cache" /
                                   fingerprint(source.path + output.string() + option));
         fs::create_directories(cache);
-        auto ir = cache / "module.ll", object = cache / "module.o",
-             runtime_source = cache / "panic.c", runtime_object = cache / "panic.o",
-             key_file = cache / "inputs", artifact_file = cache / "artifacts";
-        auto runtime_dependencies = cache / "panic.d", runtime_inputs = cache / "runtime-inputs";
-        auto runtime_context = "coval-runtime-1\n" + toolchain + '\n' + triple + '\n' + option +
+        auto ir = cache / "module.ll", object = cache / "module.o", key_file = cache / "inputs",
+             artifact_file = cache / "artifacts";
+        auto runtime_context = "coval-runtime-2\n" + toolchain + '\n' + triple + '\n' + option +
                                '\n' + runtime + "\ntrace=" + (trace_resources ? "1" : "0");
+        // The panic runtime depends only on its context, so builds share one slot per context
+        // under the cache root. Ambient include overrides are never cached: they compile into
+        // the per-build directory and leave the shared slot untouched.
+        const auto runtime_slot =
+            ambient_includes ? cache
+                             : fs::absolute(cache_root / "runtime" / fingerprint(runtime_context));
+        fs::create_directories(runtime_slot);
+        auto runtime_source = runtime_slot / "panic.c", runtime_object = runtime_slot / "panic.o",
+             runtime_dependencies = runtime_slot / "panic.d",
+             runtime_inputs = runtime_slot / "runtime-inputs";
         timings.runtime_hit = timings.measure("runtime_cache_validation", [&] {
             if (ambient_includes || !fs::is_regular_file(runtime_inputs)) {
                 return false;
@@ -502,10 +511,7 @@ static int run_compiler(int argc, char** argv) {
         });
         if (!hit) {
             active = "code_generation";
-            timings.measure("llvm_ir", [&] {
-                write_file(ir, llvm_ir(program, trace_resources));
-                write_file(runtime_source, runtime);
-            });
+            timings.measure("llvm_ir", [&] { write_file(ir, llvm_ir(program, trace_resources)); });
             int status = timings.measure("object_generation", [&] {
                 return process({clang_path.string(), "-Wno-override-module", "-target", triple,
                                 option, "-x", "ir", "-c", ir.string(), "-o", object.string()});
@@ -515,6 +521,11 @@ static int run_compiler(int argc, char** argv) {
                             {0, 0});
             }
             if (!timings.runtime_hit) {
+                // Staged outputs are renamed into the slot so readers never see partial files.
+                auto staged_object = runtime_object, staged_dependencies = runtime_dependencies;
+                staged_object += ".staged";
+                staged_dependencies += ".staged";
+                replace_file(runtime_source, runtime);
                 std::vector<std::string> runtime_args = {clang_path.string(),
                                                          "-target",
                                                          triple,
@@ -525,9 +536,9 @@ static int run_compiler(int argc, char** argv) {
                                                          runtime_source.string(),
                                                          "-MD",
                                                          "-MF",
-                                                         runtime_dependencies.string(),
+                                                         staged_dependencies.string(),
                                                          "-o",
-                                                         runtime_object.string()};
+                                                         staged_object.string()};
                 host_paths(runtime_args, COVAL_HOST_INCLUDE, "-isystem");
                 runtime_args.push_back(std::string("-DCOVAL_TRACE_RESOURCES=") +
                                        (trace_resources ? "1" : "0"));
@@ -538,9 +549,13 @@ static int run_compiler(int argc, char** argv) {
                                 "panic runtime compilation failed; check host C headers/toolchain",
                                 {0, 0});
                 }
+                // Invalidate the record before replacing the files it describes.
+                fs::remove(runtime_inputs);
+                publish_file(staged_object, runtime_object);
+                publish_file(staged_dependencies, runtime_dependencies);
                 auto record = runtime_record(runtime_dependencies, runtime_object, runtime_context);
                 if (record) {
-                    write_file(runtime_inputs, *record);
+                    replace_file(runtime_inputs, *record);
                 }
             }
             checks[active] = "passed";

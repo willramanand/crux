@@ -228,6 +228,21 @@ void write_file(const std::filesystem::path& path, const std::string& text) {
         throw std::runtime_error("cannot write " + path.string());
     }
 }
+void publish_file(const std::filesystem::path& staged, const std::filesystem::path& destination) {
+    std::error_code error;
+    std::filesystem::rename(staged, destination, error);
+    if (error) {
+        std::error_code ignored;
+        std::filesystem::remove(staged, ignored);
+        throw std::runtime_error("cannot replace " + destination.string() + ": " + error.message());
+    }
+}
+void replace_file(const std::filesystem::path& path, const std::string& text) {
+    auto staged = path;
+    staged += ".staged";
+    write_file(staged, text);
+    publish_file(staged, path);
+}
 int process(const std::vector<std::string>& arguments) {
     // Direct argv invocation: source paths are never interpreted by a shell.
     std::vector<const char*> argv;

@@ -1938,27 +1938,38 @@ class CompilerTests(unittest.TestCase):
         source=self.fixture("module runtime_cache; fn main():i32{return 42;}","runtime cache $ with spaces")
         output=source.parent/("program.exe" if os.name=="nt" else "program")
         timing=source.parent/"timings.json"
-        def build(env=None):
-            result=subprocess.run([str(COMPILER),"build",str(source),"-o",str(output),"--timings",str(timing),"--format","json"],cwd=WORK,env=env,capture_output=True,text=True,timeout=30)
+        # A private cache root keeps the cold build cold regardless of earlier tests.
+        cache_root=source.parent/"cache root"
+        def build(env=None,target=output):
+            result=subprocess.run([str(COMPILER),"build",str(source),"-o",str(target),"--timings",str(timing),"--cache-root",str(cache_root),"--format","json"],cwd=WORK,env=env,capture_output=True,text=True,timeout=30)
             self.assertEqual(result.returncode,0,self.envelope(result))
-            self.assertEqual(subprocess.run([str(output)]).returncode,42)
+            self.assertEqual(subprocess.run([str(target)]).returncode,42)
             return json.loads(timing.read_text())
         cold=build();self.assertFalse(cold["runtime_cache_hit"])
+        self.assertIn("runtime_compilation",cold["milliseconds"])
         source.write_text(source.read_text().replace("return 42;","return 6*7;"))
         edited=build();self.assertFalse(edited["cache_hit"]);self.assertTrue(edited["runtime_cache_hit"])
         self.assertNotIn("runtime_compilation",edited["milliseconds"])
         self.assertTrue(build()["cache_hit"])
-        metadata=next(path for path in (WORK/".coval/compiler/cache").glob("*/metadata.json") if json.loads(path.read_text())["output"]==str(output))
-        cache=metadata.parent
-        (cache/"panic.o").write_bytes(b"damaged runtime")
+        # The runtime object is shared by every build with the same runtime context.
+        other=source.parent/("other.exe" if os.name=="nt" else "other")
+        shared=build(target=other);self.assertFalse(shared["cache_hit"]);self.assertTrue(shared["runtime_cache_hit"])
+        self.assertNotIn("runtime_compilation",shared["milliseconds"])
+        slots=list((cache_root/"runtime").glob("*/panic.o"))
+        self.assertEqual(len(slots),1,slots)
+        slot=slots[0].parent
+        (slot/"panic.o").write_bytes(b"damaged runtime")
         damaged=build();self.assertFalse(damaged["cache_hit"]);self.assertFalse(damaged["runtime_cache_hit"])
-        (cache/"panic.d").write_text("malformed dependency output")
+        (slot/"panic.d").write_text("malformed dependency output")
         self.assertFalse(build()["runtime_cache_hit"])
-        # Include-search overrides are deliberately uncached, including directory additions.
+        self.assertTrue(build()["runtime_cache_hit"])
+        # Include-search overrides are deliberately uncached, including directory additions, and
+        # never publish into (or evict) the shared runtime slot.
+        before=(slot/"panic.o").read_bytes()
         env=dict(os.environ);env["CPATH"]=str(source.parent)
         self.assertFalse(build(env)["runtime_cache_hit"])
         self.assertFalse(build(env)["runtime_cache_hit"])
-        self.assertFalse(build()["runtime_cache_hit"])
+        self.assertEqual((slot/"panic.o").read_bytes(),before)
         self.assertTrue(build()["runtime_cache_hit"])
 
     def test_public_interface_metadata(self):
@@ -2809,5 +2820,66 @@ fn main(): i32 { var a: u8[3] = [1, 2, 0]; a[a[2]] = 7; let s: Slice<u8> = &a; r
                 self.reject("module main; " + declarations + " fn main() {}", code,
                             "unsupported" if code == "E0901" else "error")
 
+def run_parallel(jobs):
+    """Run the suite in worker processes, each with a private RUN directory and cache root.
+
+    Tests keep per-process state (fixture counter, cache globs under WORK), so workers are
+    separate interpreters running explicit test names; chunks are scheduled dynamically.
+    """
+    import concurrent.futures
+    import re
+    import threading
+    names = [f"CompilerTests.{name}" for name in unittest.TestLoader().getTestCaseNames(CompilerTests)]
+    # Single tests vary from milliseconds to tens of seconds; small chunks keep workers balanced.
+    chunk = max(1, int(os.environ.get("COVAL_TEST_CHUNK", "1")))
+    chunks = [names[i:i + chunk] for i in range(0, len(names), chunk)]
+    stop = threading.Event()
+    lock = threading.Lock()
+    totals = {"ran": 0, "skipped": 0, "failed": 0}
+    started = time.monotonic()
+    def work(batch):
+        if stop.is_set():
+            return
+        env = dict(os.environ, COVAL_TEST_JOBS="1")
+        result = subprocess.run([sys.executable, str(Path(__file__).resolve()), str(COMPILER), str(REPORT_WORK), *batch],
+                                capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
+        ran = re.search(r"^Ran (\d+) tests?", result.stderr, re.M)
+        skipped = re.search(r"skipped=(\d+)", result.stderr)
+        with lock:
+            totals["ran"] += int(ran.group(1)) if ran else 0
+            totals["skipped"] += int(skipped.group(1)) if skipped else 0
+            if result.returncode != 0 or not ran:
+                # Crashed or failing workers (including interpreter crashes) fail the suite.
+                totals["failed"] += 1
+                stop.set()
+                sys.stderr.write(f"--- worker failed (exit {result.returncode}): {' '.join(batch)}\n")
+                sys.stderr.write(result.stdout + result.stderr)
+            else:
+                for line in result.stderr.splitlines():
+                    if line.endswith(" ... ok") or " ... skipped" in line:
+                        sys.stderr.write(line + "\n")
+            sys.stderr.flush()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+        for future in [pool.submit(work, batch) for batch in chunks]:
+            future.result()
+    elapsed = time.monotonic() - started
+    sys.stderr.write("-" * 70 + f"\nRan {totals['ran']} tests in {elapsed:.3f}s with {jobs} workers\n\n")
+    if totals["failed"] or totals["ran"] != len(names):
+        sys.stderr.write(f"FAILED (workers failed={totals['failed']}, expected {len(names)} tests)\n")
+        return 1
+    sys.stderr.write(f"OK (skipped={totals['skipped']})\n" if totals["skipped"] else "OK\n")
+    return 0
+
+
 if __name__ == "__main__":
+    # Explicit test names or unittest options run serially in-process (unittest-compatible).
+    # COVAL_TEST_JOBS=1 forces the serial runner; the default uses up to 8 workers, capped so
+    # per-test subprocess timeouts keep their margin under load.
+    jobs = int(os.environ.get("COVAL_TEST_JOBS") or min(8, os.cpu_count() or 1))
+    if jobs > 1 and len(sys.argv) == 1:
+        try:
+            RUN.rmdir()
+        except OSError:
+            pass
+        sys.exit(run_parallel(jobs))
     unittest.main(verbosity=2, failfast=True)

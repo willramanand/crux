@@ -38,11 +38,42 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   endif()
 endif()
 configure_file(src/config.hpp.in generated/config.hpp @ONLY)
+# Compiler identity for cache keys: a build-time hash of every compiler source plus the build
+# settings, so cache validation never needs to hash the compiler executable itself.
+file(GLOB COVAL_IDENTITY_INPUTS CONFIGURE_DEPENDS
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/*.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/*.h" "${CMAKE_CURRENT_SOURCE_DIR}/src/*.in"
+  "${CMAKE_CURRENT_SOURCE_DIR}/third_party/tomlplusplus/*.hpp")
+list(APPEND COVAL_IDENTITY_INPUTS "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt")
+list(SORT COVAL_IDENTITY_INPUTS)
+string(REPLACE ";" "\n" COVAL_IDENTITY_LIST "${COVAL_IDENTITY_INPUTS}")
+file(CONFIGURE OUTPUT generated/identity-inputs.txt CONTENT "${COVAL_IDENTITY_LIST}\n" @ONLY)
+string(TOUPPER "${CMAKE_BUILD_TYPE}" COVAL_CONFIG_UPPER)
+file(READ "${CMAKE_CURRENT_BINARY_DIR}/generated/config.hpp" COVAL_CONFIG_TEXT)
+set(COVAL_IDENTITY_CONTEXT "coval-build-id-1
+build_type=${CMAKE_BUILD_TYPE}
+cxx=${CMAKE_CXX_COMPILER} ${CMAKE_CXX_COMPILER_VERSION}
+cxx_flags=${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${COVAL_CONFIG_UPPER}}
+link_flags=${CMAKE_EXE_LINKER_FLAGS} ${CMAKE_EXE_LINKER_FLAGS_${COVAL_CONFIG_UPPER}}
+${COVAL_CONFIG_TEXT}")
+file(CONFIGURE OUTPUT generated/identity-context.txt CONTENT "${COVAL_IDENTITY_CONTEXT}" @ONLY)
+add_custom_command(
+  OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/build_id.hpp"
+  COMMAND "${CMAKE_COMMAND}" "-DSOURCE_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+          "-DINPUT_LIST=${CMAKE_CURRENT_BINARY_DIR}/generated/identity-inputs.txt"
+          "-DCONTEXT_FILE=${CMAKE_CURRENT_BINARY_DIR}/generated/identity-context.txt"
+          "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/generated/build_id.hpp"
+          -P "${CMAKE_CURRENT_SOURCE_DIR}/scripts/build_id.cmake"
+  DEPENDS ${COVAL_IDENTITY_INPUTS} "${CMAKE_CURRENT_SOURCE_DIR}/scripts/build_id.cmake"
+          "${CMAKE_CURRENT_BINARY_DIR}/generated/identity-inputs.txt"
+          "${CMAKE_CURRENT_BINARY_DIR}/generated/identity-context.txt"
+  COMMENT "Computing compiler build identity"
+  VERBATIM)
 add_library(coval_frontend STATIC src/source.cpp src/process_capture.cpp src/source_plan.cpp src/runtime_cache.cpp src/parser.cpp src/modules.cpp src/checker.cpp src/borrowing.cpp src/llvm_backend.cpp src/formatter.cpp src/formatter_config.cpp src/target.cpp)
 target_include_directories(coval_frontend PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_include_directories(coval_frontend SYSTEM PRIVATE third_party/tomlplusplus)
 target_compile_options(coval_frontend PRIVATE -Wall -Wextra -Wconversion -Wshadow)
-add_executable(covalc src/main.cpp)
+add_executable(covalc src/main.cpp "${CMAKE_CURRENT_BINARY_DIR}/generated/build_id.hpp")
 target_link_libraries(covalc PRIVATE coval_frontend)
 target_compile_options(covalc PRIVATE -Wall -Wextra -Wconversion -Wshadow)
 add_executable(coval src/project_main.cpp src/project.cpp src/format_main.cpp)
