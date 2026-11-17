@@ -19,6 +19,8 @@ constexpr const char* executable_suffix = "";
 #endif
 const char* const host = crux::host_target().name;
 // CRUX_INTERNAL_MIGRATE_FAULT (src/project.hpp): only the exact value `restore` injects a fault.
+// Unlike the driver's environment_value (src/main.cpp), an unreadable environment is not an
+// error here: the hook is test-only, so failing to read it must leave migrate uninjected.
 cp::MigrateFault migrate_fault() {
 #ifdef _WIN32
     char* value = nullptr;
