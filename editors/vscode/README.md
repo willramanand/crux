@@ -19,18 +19,23 @@ If the executable is missing, or exits at once (a `crux` build without the `lsp`
 extension warns once and keeps the syntax features. It never restarts the server in a loop; run
 **Crux: Restart Language Server** after installing or fixing it.
 
+Restricted Mode (untrusted workspace): syntax features only. The server is not started, and
+`crux.server.path` / `crux.server.enabled` are taken from user settings only, so a workspace
+cannot point the extension at its own executable.
+
 ## Build, test, package
 
 ```sh
 npm ci
 npm run compile     # type-check (tsc --noEmit) + bundle to dist/extension.js (esbuild)
 npm test            # corpus check + scope assertions, see below
+npm run test:host   # real VS Code (downloaded to .vscode-test/, ~400 MB): activation + server failure paths
 npm run package     # crux.vsix
 code --install-extension crux.vsix
 ```
 
-For development open this folder in VS Code and press F5 (Extension Development Host); run
-`npm run watch` alongside.
+For development run `npm run watch` and start an Extension Development Host with
+`code --extensionDevelopmentPath=<absolute path to editors/vscode>`.
 
 ## Grammar tests
 
@@ -40,6 +45,9 @@ For development open this folder in VS Code and press F5 (Extension Development 
   scope (keywords, types, numbers, strings, annotations, ...) never produced.
   `python scripts/check-editor-grammars.py --vscode` (repository root) adds the accepted-program
   fixtures extracted from `tests/test_compiler.py` and `docs/*_cases.json`.
+- `test/host/` launches a real VS Code with a workspace whose `crux.server.path` is missing,
+  then one whose server exits at once, and requires the `.cx` language id, activation and
+  exactly one warning in each case.
 - `test/scopes/*.cx` are [vscode-tmgrammar-test](https://github.com/PanAeon/vscode-tmgrammar-test)
   assertion files: a `// ^^^ scope` line asserts the scope of the columns above it in the nearest
   preceding code line, `// <--- scope` starts at column 0.

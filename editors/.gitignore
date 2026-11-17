@@ -5,6 +5,7 @@ out/
 dist/
 *.vsix
 *.wasm
+.vscode-test/
 
 # tree-sitter build artifacts (the generated src/parser.c is committed on purpose).
 tree-sitter-crux/build/

@@ -10,14 +10,21 @@ import {
     ErrorAction,
     LanguageClient,
     LanguageClientOptions,
+    RevealOutputChannelOn,
     ServerOptions,
     TransportKind,
 } from "vscode-languageclient/node";
 
 let client: LanguageClient | undefined;
 let output: vscode.LogOutputChannel | undefined;
+const notifications: string[] = [];
 
-export async function activate(context: vscode.ExtensionContext): Promise<void> {
+/** Returned by activate() so the host integration test (test/host) can observe warnings. */
+export interface CruxApi {
+    readonly notifications: readonly string[];
+}
+
+export async function activate(context: vscode.ExtensionContext): Promise<CruxApi> {
     output = vscode.window.createOutputChannel("Crux", { log: true });
     context.subscriptions.push(output);
     context.subscriptions.push(
@@ -31,8 +38,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             await stopServer();
             await startServer();
         }),
+        vscode.workspace.onDidGrantWorkspaceTrust(async () => {
+            await stopServer();
+            await startServer();
+        }),
     );
     await startServer();
+    return { notifications };
 }
 
 export async function deactivate(): Promise<void> {
@@ -40,6 +52,11 @@ export async function deactivate(): Promise<void> {
 }
 
 async function startServer(): Promise<void> {
+    // Restricted Mode: syntax features only; never run an executable for an untrusted folder.
+    if (!vscode.workspace.isTrusted) {
+        log("workspace not trusted; language server not started");
+        return;
+    }
     const config = vscode.workspace.getConfiguration("crux.server");
     if (!config.get<boolean>("enabled", true)) {
         log("language server disabled (crux.server.enabled = false)");
@@ -65,6 +82,9 @@ async function startServer(): Promise<void> {
     const clientOptions: LanguageClientOptions = {
         documentSelector: [{ language: "crux" }],
         outputChannel: output,
+        // Failures are reported once by this extension, not by client popups.
+        revealOutputChannelOn: RevealOutputChannelOn.Never,
+        initializationFailedHandler: () => false,
         // A `crux` without the `lsp` subcommand exits at once; never restart-loop on it.
         errorHandler: {
             error: () => ({ action: ErrorAction.Shutdown, handled: true }),
@@ -114,7 +134,14 @@ function resolveExecutable(configured: string): string | undefined {
         : configured;
     const extensions =
         process.platform === "win32"
-            ? ["", ...(process.env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM").split(";").filter(Boolean)]
+            ? // The server is spawned without a shell, so .cmd/.bat cannot start; the bare name comes
+              // last so an extensionless `crux` never beats crux.exe.
+              [
+                  ...(process.env.PATHEXT ?? ".EXE;.COM")
+                      .split(";")
+                      .filter((ext) => ext && ![".CMD", ".BAT"].includes(ext.toUpperCase())),
+                  "",
+              ]
             : [""];
     const candidates = (base: string) => extensions.map((ext) => base + ext);
 
@@ -148,6 +175,7 @@ function log(message: string): void {
 }
 
 async function warn(message: string): Promise<void> {
+    notifications.push(message);
     const choice = await vscode.window.showWarningMessage(message, "Open Settings");
     if (choice === "Open Settings") {
         await vscode.commands.executeCommand("workbench.action.openSettings", "crux.server");

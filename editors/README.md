@@ -29,7 +29,7 @@ npm run package                      # builds crux.vsix
 code --install-extension crux.vsix
 ```
 
-Or open `editors/vscode` in VS Code and press F5 for an Extension Development Host. Details:
+Details, including a development host and Restricted Mode behaviour:
 [vscode/README.md](vscode/README.md).
 
 ## What works now
@@ -55,7 +55,7 @@ Or open `editors/vscode` in VS Code and press F5 for an Extension Development Ho
 
 ```sh
 cd editors/tree-sitter-crux && npm ci && npx tree-sitter test
-cd editors/vscode && npm ci && npm test
+cd editors/vscode && npm ci && npm test && npm run compile && npm run test:host
 cd editors/zed && cargo build --target wasm32-wasip2 --release
 python scripts/check-editor-grammars.py --vscode   # repository root
 ```
