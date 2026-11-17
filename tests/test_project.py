@@ -66,6 +66,30 @@ class ProjectTests(unittest.TestCase):
         self.assertTrue(list((app/'.crux/compiler/cache').glob('*/metadata.json')))
         self.assertNotIn(str(self.root).replace('\\','/'),locked.decode())
 
+    def test_package_graph_size_is_not_capped(self):
+        # A 130-package dependency chain: the prototype refused more than 128 packages (graph,
+        # lock and compiler source plan) and dependency chains deeper than 64.
+        count=130
+        for index in range(count):
+            package=self.root/('p%d'%index)
+            (package/'src').mkdir(parents=True)
+            manifest="[package]\nname = 'p%d'\nversion = '0.1.0'\nentry = 'src/lib.cx'\n"%index
+            if index+1<count:
+                manifest+="\n[dependencies]\np%d = { path = '../p%d' }\n"%(index+1,index+1)
+                body='module lib; import p%d; pub fn value():i32{return p%d::value()+1;}'%(index+1,index+1)
+            else:
+                body='module lib; pub fn value():i32{return 0;}'
+            (package/'crux.toml').write_text(manifest)
+            (package/'src/lib.cx').write_text(body)
+        app=self.new('chain-app')
+        self.invoke('add','p0','--path',self.root/'p0','--manifest-path',app/'crux.toml','--offline')
+        (app/'src/main.cx').write_text('module main; import p0; fn main():i32{return p0::value();}')
+        built=self.invoke('run','--manifest-path',app/'crux.toml','--offline',expected=count-1)
+        self.assertEqual(len(built['packages']),count+1)
+        self.assertEqual(len(tomllib.loads((app/'crux.lock').read_text())['packages']),count+1)
+        # The lock is reread (locked graph walk) on the next build.
+        self.invoke('run','--manifest-path',app/'crux.toml','--offline','--locked',expected=count-1)
+
     def test_dependency_panic_paths_name_the_package(self):
         # A panic inside a dependency prints `<package>/<path>`: the name, `name@version` when two
         # packages share a name, and never the absolute directory the build ran in.

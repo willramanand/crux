@@ -52,7 +52,10 @@ std::string text(const toml::table& table) {
 }
 // Manifest and lock inputs (prototype limit).
 constexpr size_t manifest_limit = size_t{1024} * 1024;
-// Sources one migration reads and holds (each at most source_size_limit) before writing any.
+// Per-file bound of a migration read (kept from the prototype: migration rewrites legacy trees
+// in place, so its bounds stay fixed independent of the compiler's source_size_limit()).
+constexpr size_t migrate_file_limit = size_t{4} * 1024 * 1024;
+// Sources one migration reads and holds (each at most migrate_file_limit) before writing any.
 constexpr size_t migrate_source_limit = 10000;
 // Total source bytes one migration holds in memory (twice, for edited sources) before writing.
 constexpr size_t migrate_bytes_limit = size_t{256} * 1024 * 1024;
@@ -458,38 +461,46 @@ std::string migrate_module_paths(const std::string& input, const fs::path& path)
     }
     return result;
 }
+// Depth-first with an explicit stack (no native recursion), so a dependency chain may be as long
+// as the graph.
 void validate_cycle(const Graph& graph) {
     std::set<std::string> active, complete;
-    std::vector<std::string> chain;
-    std::function<void(const std::string&)> visit = [&](const std::string& id) {
+    struct Frame {
+        std::string id;
+        std::map<std::string, std::string>::const_iterator next;
+    };
+    std::vector<Frame> chain;
+    auto enter = [&](const std::string& id) {
         if (complete.contains(id)) {
             return;
         }
         const auto& package = graph.packages.at(id);
         if (active.contains(id)) {
             std::string paths;
-            for (const auto& name : chain) {
-                paths += graph.packages.at(name).root.string() + " -> ";
+            for (const auto& frame : chain) {
+                paths += graph.packages.at(frame.id).root.string() + " -> ";
             }
             fail("PKG0005", "dependency cycle: " + paths + package.root.string());
         }
-        if (chain.size() >= 64) {
-            fail("PKG0001", "dependency depth exceeds the prototype limit of 64");
-        }
         active.insert(id);
-        chain.push_back(id);
-        for (const auto& [alias, target] : package.dependencies) {
-            (void)alias;
-            if (!graph.packages.contains(target)) {
-                fail("PKG0001", "lock refers to an unavailable package identity: " + target);
-            }
-            visit(target);
-        }
-        chain.pop_back();
-        active.erase(id);
-        complete.insert(id);
+        chain.push_back({id, package.dependencies.begin()});
     };
-    visit(graph.entry);
+    enter(graph.entry);
+    while (!chain.empty()) {
+        auto& frame = chain.back();
+        const auto& package = graph.packages.at(frame.id);
+        if (frame.next == package.dependencies.end()) {
+            active.erase(frame.id);
+            complete.insert(frame.id);
+            chain.pop_back();
+            continue;
+        }
+        const auto target = (frame.next++)->second;
+        if (!graph.packages.contains(target)) {
+            fail("PKG0001", "lock refers to an unavailable package identity: " + target);
+        }
+        enter(target); // may invalidate `frame`; the loop re-reads it
+    }
     if (complete.size() != graph.packages.size()) {
         fail("PKG0001", "lock contains packages unreachable from its root");
     }
@@ -498,13 +509,12 @@ Graph fresh_graph(const fs::path& root, const toml::table* replacement = nullptr
     Graph graph;
     graph.root = root;
     std::map<fs::path, std::string> loaded;
-    std::function<std::string(const fs::path&)> visit = [&](const fs::path& path) {
+    // Loads the package at `path` unless already loaded; returns its identity and whether it is
+    // new (its requirements still to be walked).
+    auto load = [&](const fs::path& path) -> std::pair<std::string, bool> {
         const auto canonical = fs::canonical(path);
         if (loaded.contains(canonical)) {
-            return loaded.at(canonical);
-        }
-        if (graph.packages.size() >= 128) {
-            fail("PKG0001", "package count exceeds the prototype limit of 128");
+            return {loaded.at(canonical), false};
         }
         auto package = package_at(canonical, root, canonical == root ? replacement : nullptr);
         const auto id = package.id;
@@ -514,18 +524,51 @@ Graph fresh_graph(const fs::path& root, const toml::table* replacement = nullptr
                 "PKG0001",
                 "distinct package sources produced a colliding identity; no aliasing is permitted");
         }
-        for (const auto& [alias, requirement] : graph.packages.at(id).requirements) {
-            const auto target = visit(requirement.path);
-            if (!requirement.version.empty() &&
-                graph.packages.at(target).version != requirement.version) {
-                fail("PKG0006", "local dependency requires exact version " + requirement.version +
-                                    ": " + requirement.path.string());
-            }
-            graph.packages.at(id).dependencies.emplace(alias, target);
-        }
-        return id;
+        return {id, true};
     };
-    graph.entry = visit(root);
+    using Requirement = std::pair<const std::string, Dependency>;
+    auto link = [&](const std::string& id, const Requirement& edge, const std::string& target) {
+        const auto& [alias, requirement] = edge;
+        if (!requirement.version.empty() &&
+            graph.packages.at(target).version != requirement.version) {
+            fail("PKG0006", "local dependency requires exact version " + requirement.version +
+                                ": " + requirement.path.string());
+        }
+        graph.packages.at(id).dependencies.emplace(alias, target);
+    };
+    // Depth-first with an explicit stack (no native recursion), so a dependency chain may be as
+    // long as the graph. A requirement whose target is new links once that target's walk ends,
+    // as the recursive walk did.
+    struct Frame {
+        std::string id;
+        std::map<std::string, Dependency>::const_iterator next;
+        const Requirement* pending = nullptr;
+        std::string pending_target;
+    };
+    graph.entry = load(root).first;
+    std::vector<Frame> stack;
+    stack.push_back({graph.entry, graph.packages.at(graph.entry).requirements.begin(), nullptr, {}});
+    while (!stack.empty()) {
+        auto& frame = stack.back();
+        if (frame.pending) {
+            link(frame.id, *frame.pending, frame.pending_target);
+            frame.pending = nullptr;
+        }
+        if (frame.next == graph.packages.at(frame.id).requirements.end()) {
+            stack.pop_back();
+            continue;
+        }
+        const auto& edge = *frame.next++;
+        const auto [target, fresh] = load(edge.second.path);
+        if (!fresh) {
+            link(frame.id, edge, target);
+            continue;
+        }
+        frame.pending = &edge;
+        frame.pending_target = target;
+        // Invalidates `frame`; the loop re-reads it.
+        stack.push_back({target, graph.packages.at(target).requirements.begin(), nullptr, {}});
+    }
     validate_cycle(graph);
     return graph;
 }
@@ -541,8 +584,14 @@ bool legacy_declaration(const fs::path& root, const fs::path& workspace,
 std::optional<Graph> locked_selection(const fs::path& root, const toml::table& data,
                                       bool migration = false) {
     const auto* nodes = data["packages"].as_array();
-    if (!nodes || nodes->empty() || nodes->size() > 128) {
-        fail("PKG0007", "lock requires 1..128 package selections");
+    // No count cap for current locks: the lock is bounded by manifest_limit bytes (it is read as
+    // metadata), and the package graph it records has no size limit. Migration keeps its
+    // prototype bound: a legacy lock was written by a tool that refused more than 128 packages.
+    if (!nodes || nodes->empty()) {
+        fail("PKG0007", "lock requires at least one package selection");
+    }
+    if (migration && nodes->size() > 128) {
+        fail("PKG0007", "legacy lock requires 1..128 package selections");
     }
     for (const auto& [key, unused] : data) {
         (void)unused;
@@ -926,7 +975,7 @@ size_t migrate(const fs::path& root, MigrateFault fault) {
         if (rename) {
             moves.emplace_back(source, destination);
         }
-        auto input = read_bounded(source, source_size_limit);
+        auto input = read_bounded(source, migrate_file_limit);
         if (input.status == BoundedRead::TooLarge) {
             fail("PKG0001", "source exceeds the 4 MiB source limit: " + source.string());
         }

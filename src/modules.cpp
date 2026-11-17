@@ -21,7 +21,6 @@ class Loader {
     const SourcePlan* source_plan;
     std::map<std::string, size_t> names;
     std::set<size_t> active, complete;
-    size_t total_bytes = 0;
     std::string extension;
     bool within_root(const fs::path& path, const fs::path& allowed_root) const {
         auto r = allowed_root.begin(), p = path.begin();
@@ -117,9 +116,6 @@ class Loader {
         if (names.contains(requested.key)) {
             return names.at(requested.key);
         }
-        if (program.units.size() >= 128) {
-            unit.source->fail("E0002", "module count exceeds prototype limit of 128", import.span);
-        }
         auto path = requested.path;
         if (requested.package_entry && path.empty()) {
             unit.source->fail(
@@ -153,11 +149,11 @@ class Loader {
             unit.source->fail("E0114", "module resolves outside the declared module root",
                               import.span);
         }
-        auto read = read_bounded(path, source_size_limit);
+        auto read = read_bounded(path, source_size_limit());
         if (read.status == BoundedRead::TooLarge) {
             unit.source->fail("E0002",
-                              "imported module '" + import_spelling(import.path) +
-                                  "' exceeds the prototype source limit of 4 MiB",
+                              "imported module '" + import_spelling(import.path) + "' exceeds " +
+                                  source_size_limit_text(),
                               import.span);
         }
         if (read.status == BoundedRead::NotRegular) {
@@ -172,11 +168,6 @@ class Loader {
         auto loaded = std::make_unique<Unit>();
         loaded->storage = std::make_unique<Source>(Source{path.string(), std::move(read.text), {}});
         loaded->source = loaded->storage.get();
-        total_bytes += loaded->source->text.size();
-        if (total_bytes > size_t{16} * 1024 * 1024) {
-            unit.source->fail("E0002", "module source set exceeds prototype limit of 16 MiB",
-                              import.span);
-        }
         const size_t dependency = program.units.size();
         program.units.push_back(std::move(loaded));
         auto& target = *program.units[dependency];
@@ -244,19 +235,19 @@ class Loader {
         }
         return *result;
     }
-    void visit(size_t index) {
-        if (complete.contains(index)) {
-            return;
-        }
-        auto& unit = *program.units[index];
-        if (active.size() >= 64) {
-            unit.source->fail("E0002", "module import depth exceeds prototype limit of 64", {0, 0});
-        }
-        active.insert(index);
+    // One module being visited: the names it introduced so far and its next import.
+    struct Frame {
+        size_t index;
         std::map<std::string, std::pair<Span, std::string>> introduced;
+        size_t next = 0;
+    };
+    Frame enter(size_t index) {
+        auto& unit = *program.units[index];
+        active.insert(index);
+        Frame frame{index, {}, 0};
         auto declarations = [&](const auto& members) {
             for (const auto& declaration : members) {
-                introduced.emplace(
+                frame.introduced.emplace(
                     declaration.name,
                     std::pair{declaration.span, "declaration '" + declaration.name + "'"});
             }
@@ -266,7 +257,28 @@ class Loader {
         declarations(unit.module.structures);
         declarations(unit.module.constants);
         declarations(unit.module.aliases);
-        for (const auto& import : unit.module.imports) {
+        return frame;
+    }
+    // Depth-first over the import graph with an explicit stack, not native recursion: an import
+    // chain may be as long as the program, so its length is not limited.
+    void visit(size_t root_index) {
+        if (complete.contains(root_index)) {
+            return;
+        }
+        std::vector<Frame> stack;
+        stack.push_back(enter(root_index));
+        while (!stack.empty()) {
+            auto& frame = stack.back();
+            auto& unit = *program.units[frame.index];
+            if (frame.next == unit.module.imports.size()) {
+                active.erase(frame.index);
+                complete.insert(frame.index);
+                program.order.push_back(frame.index);
+                stack.pop_back();
+                continue;
+            }
+            const auto& import = unit.module.imports[frame.next++];
+            auto& introduced = frame.introduced;
             if (auto previous = introduced.find(import.alias); previous != introduced.end()) {
                 Diagnostic diagnostic{"E0101",
                                       "import '" + import_spelling(import.path) +
@@ -313,11 +325,10 @@ class Loader {
                 unit.imported_symbols.emplace(import.alias, imported);
                 unit.symbol_paths.emplace(import.path, std::move(imported));
             }
-            visit(dependency);
+            if (!complete.contains(dependency)) {
+                stack.push_back(enter(dependency)); // invalidates `frame`; the loop re-reads it
+            }
         }
-        active.erase(index);
-        complete.insert(index);
-        program.order.push_back(index);
     }
 
   public:
@@ -352,7 +363,6 @@ class Loader {
             program.input_identity = source_plan->identity;
         }
         names[unit->module.name] = 0;
-        total_bytes = entry.text.size();
         program.units.push_back(std::move(unit));
     }
     // The path panics print for `unit`: relative to its module root with `/` separators, so a

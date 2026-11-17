@@ -60,8 +60,8 @@ std::unique_ptr<SourcePlan> read_source_plan(Source& diagnostics, const fs::path
         result->identity = fingerprint(input.text);
         result->entry_package = data["entry_package"].value_or(std::string{});
         auto* packages = data["packages"].as_array();
-        if (!packages || packages->empty() || packages->size() > 128) {
-            throw std::runtime_error("compiler source plan requires 1..128 packages");
+        if (!packages || packages->empty()) {
+            throw std::runtime_error("compiler source plan requires at least one package");
         }
         for (const auto& node : *packages) {
             const auto* table = node.as_table();

@@ -38,9 +38,40 @@ std::pair<size_t, size_t> Source::position(size_t byte) const {
 Location Source::locate(Span span) const {
     return {path, span, position(span.start), position(span.end)};
 }
+size_t source_size_limit() {
+    static const size_t limit = [] {
+#ifdef _WIN32
+        char* buffer = nullptr;
+        size_t size = 0;
+        if (_dupenv_s(&buffer, &size, "CRUX_INTERNAL_SOURCE_LIMIT") != 0) {
+            buffer = nullptr;
+        }
+        std::unique_ptr<char, decltype(&std::free)> storage(buffer, &std::free);
+        const char* raw = buffer;
+#else
+        const char* raw = std::getenv("CRUX_INTERNAL_SOURCE_LIMIT");
+#endif
+        if (!raw || !*raw) {
+            return source_size_representation_limit;
+        }
+        size_t value = 0;
+        for (const char* c = raw; *c; ++c) {
+            if (*c < '0' || *c > '9' || value > source_size_representation_limit / 10) {
+                return source_size_representation_limit;
+            }
+            value = value * 10 + static_cast<size_t>(*c - '0');
+        }
+        return std::min(value, source_size_representation_limit);
+    }();
+    return limit;
+}
+std::string source_size_limit_text() {
+    return "the per-file source limit of " + std::to_string(source_size_limit()) +
+           " bytes (line and column are 32-bit)";
+}
 void Source::validate() {
-    if (text.size() > source_size_limit) {
-        fail("E0002", "prototype source limit is 4 MiB", {0, 0});
+    if (text.size() > source_size_limit()) {
+        fail("E0002", "source exceeds " + source_size_limit_text(), {0, 0});
     }
     const auto validation =
         crux_utf8_validate(reinterpret_cast<const unsigned char*>(text.data()), text.size());

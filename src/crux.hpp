@@ -47,8 +47,18 @@ struct Source {
                 const std::string& command, const std::string& target) const;
 };
 std::string json_string(const std::string& value);
-// Per-file prototype source limit (entry file and every imported module).
-constexpr size_t source_size_limit = size_t{4} * 1024 * 1024;
+// Per-file source bound (entry file, every imported module, `crux fmt` input and output). Not a
+// size policy - a program may hold any number of files - but a representation limit: runtime
+// panics and allocation traces pass a source line and column as i32 (`crux_panic`), and both are
+// at most the file's byte count + 1 (Source::position, end-of-file spans included), so a file of
+// at most INT32_MAX - 1 bytes always fits.
+constexpr size_t source_size_representation_limit = size_t{INT32_MAX} - 1;
+// The per-file bound in effect: source_size_representation_limit, unless the test-only
+// CRUX_INTERNAL_SOURCE_LIMIT (decimal bytes) lowers it, so boundary tests need no 2 GiB files.
+// The override can never raise the bound.
+size_t source_size_limit();
+// "the per-file source limit of N bytes", for diagnostics.
+std::string source_size_limit_text();
 struct BoundedRead {
     enum Status { Ok, TooLarge, NotRegular, Unreadable } status = Unreadable;
     std::string text;
@@ -587,7 +597,10 @@ struct Program {
     size_t type_nesting = 0;
     size_t alias_level = 0;
     // Total name bytes produced by alias uses; caps work amplified from short alias spellings.
+    // The budget scales with the program (check() sets 16x its source bytes, at least 64 MiB),
+    // so it bounds amplification, never program size.
     size_t alias_expansion_bytes = 0;
+    size_t alias_expansion_limit = size_t{1} << 26;
 };
 // Natural storage of a checked value type, as lowering lays it out (64-bit targets). Sizes
 // saturate just above `storage_limit`, so oversized nested arrays cannot overflow.

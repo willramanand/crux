@@ -2603,16 +2603,33 @@ class CompilerTests(unittest.TestCase):
         self.assertNotEqual(snapshots[0]['source_fingerprint'],snapshots[2]['source_fingerprint'])
         self.assertEqual({item['name'] for item in snapshots[-1]['modules']},{'app','left','right'})
 
+    def invoke_limited(self, limit, *args):
+        """invoke with the test-only CRUX_INTERNAL_SOURCE_LIMIT lowering the per-file bound (the
+        real bound, INT32_MAX - 1 bytes, would need 2 GiB fixtures)."""
+        env=dict(os.environ);env["CRUX_INTERNAL_SOURCE_LIMIT"]=str(limit)
+        return subprocess.run([str(COMPILER), *map(str, args)], cwd=WORK, env=env,
+                              capture_output=True, text=True, encoding="utf-8", timeout=20)
+
     def test_bounded_source_reads(self):
         """Entry and imported sources are size-checked before reading and must be regular files."""
-        limit=4*1024*1024
+        # The per-file bound is a representation limit (i32 line/column), lowered here by the
+        # test-only override; boundary semantics are the same at the real bound.
+        limit=64*1024
         padding="// "+"x"*(limit)+"\n"
         oversized=self.fixture("module big; fn main(){}\n"+padding)
-        data=self.envelope(self.invoke("check",oversized,"--format","json"))
+        data=self.envelope(self.invoke_limited(limit,"check",oversized,"--format","json"))
         self.assertEqual([d["code"] for d in data["diagnostics"]],["E0002"],data)
+        self.assertIn("per-file source limit of %d bytes"%limit,data["diagnostics"][0]["message"])
         exact=self.fixture(("module edge; fn main(){}\n//").ljust(limit-1,"x")+"\n")
         self.assertEqual(exact.stat().st_size,limit)
-        self.assertEqual(self.envelope(self.invoke("check",exact,"--format","json"))["status"],"success")
+        self.assertEqual(self.envelope(self.invoke_limited(limit,"check",exact,"--format","json"))["status"],"success")
+        # limit + 1 bytes: refused.
+        over=self.fixture(("module edge; fn main(){}\n//").ljust(limit,"x")+"\n")
+        self.assertEqual(over.stat().st_size,limit+1)
+        self.assertEqual([d["code"] for d in self.envelope(self.invoke_limited(limit,"check",over,"--format","json"))["diagnostics"]],["E0002"])
+        # The override only lowers the bound: a value above it, or garbage, leaves the real bound.
+        for ignored in ("99999999999999999999","4096x"):
+            self.assertEqual(self.envelope(self.invoke_limited(ignored,"check",over,"--format","json"))["status"],"success")
         # A directory named like a source is refused with a usage diagnostic, not an I/O error.
         folder=self.fixture("module unused; fn main(){}").parent/"folder.cx"
         folder.mkdir()
@@ -2620,8 +2637,9 @@ class CompilerTests(unittest.TestCase):
         self.assertEqual([d["code"] for d in data["diagnostics"]],["E0005"],data)
         # An oversized import is reported at the importing declaration.
         source=self.module_fixture({"main.cx":"module app; import dep; fn main(){}","dep.cx":"module dep;\n"+padding})
-        data=self.envelope(self.invoke("check",source,"--format","json"))
+        data=self.envelope(self.invoke_limited(limit,"check",source,"--format","json"))
         self.assertEqual(data["diagnostics"][0]["code"],"E0002",data)
+        self.assertIn("per-file source limit of %d bytes"%limit,data["diagnostics"][0]["message"])
         self.assertEqual(Path(data["diagnostics"][0]["primary_span"]["file"]),source,data)
         # An import resolving to a directory is not a module. Not a regression guard: the base
         # before bounded reads already reported E0110 here (is_regular_file check); kept as a
@@ -2629,6 +2647,29 @@ class CompilerTests(unittest.TestCase):
         source=self.module_fixture({"main.cx":"module app; import dep; fn main(){}"})
         (source.parent/"dep.cx").mkdir()
         self.assertEqual(self.envelope(self.invoke("check",source,"--format","json"))["diagnostics"][0]["code"],"E0110")
+
+    def test_program_size_is_not_capped(self):
+        """No module-count, total-source or import-depth cap (the prototype refused > 128
+        modules, > 16 MiB of source and import chains deeper than 64 with E0002)."""
+        # 300 modules imported by the entry (old cap: 128).
+        files={"main.cx":"module app;\n"+"".join("import m%d;\n"%i for i in range(300))+
+               "fn main(){"+"".join("discard m%d::v();"%i for i in range(300))+"}"}
+        files.update({"m%d.cx"%i:"module m%d; pub fn v():i32{return 1;}"%i for i in range(300)})
+        source=self.module_fixture(files)
+        data=self.envelope(self.invoke("check",source,"--format","json"))
+        self.assertEqual(data["status"],"success",data)
+        # A 200-module import chain: the loader walks it without native recursion (old cap: 64).
+        files={"main.cx":"module app; import c0; fn main():i32{return c0::v();}"}
+        files.update({"c%d.cx"%i:"module c%d; import c%d; pub fn v():i32{return c%d::v()+1;}"%(i,i+1,i+1) for i in range(199)})
+        files["c199.cx"]="module c199; pub fn v():i32{return 0;}"
+        source=self.module_fixture(files)
+        self.assertEqual(self.envelope(self.invoke("check",source,"--format","json"))["status"],"success")
+        # 20 MiB of source over 5 files of ~4 MiB each (old total cap: 16 MiB).
+        padding="//"+"x"*(4*1024*1024-64)+"\n"
+        files={"main.cx":"module app;\n"+"".join("import p%d;\n"%i for i in range(5))+"fn main(){}\n"}
+        files.update({"p%d.cx"%i:"module p%d;\n"%i+padding for i in range(5)})
+        source=self.module_fixture(files)
+        self.assertEqual(self.envelope(self.invoke("check",source,"--format","json"))["status"],"success")
 
     @unittest.skipIf(os.name=="nt","POSIX FIFO regression")
     def test_fifo_sources_do_not_block(self):
