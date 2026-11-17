@@ -38,14 +38,26 @@ Output JSON (schema "crux-build-benchmark/1"), default
 benchmarks/performance/<UTC date>/<os>-builds-<label>.json:
   schema_version, label, invocation, started_utc, finished_utc, harness_sha256
   host: {os, platform, machine, cpu_model, logical_cpus, memory_bytes, python, wsl}
-  load: [{when, size, opt, cpu_percent | loadavg, busy_processes}]
-  settings: {seed, sizes, opts, scenarios, samples, samples_1m, order_seed, timeout_s}
+  load: [{when, size, opt, cpu_percent | loadavg, busy_processes, contended, waited_s}] per block
+  settings: {seed, sizes, opts, scenarios, samples, samples_1m, order_seed, timeout_s, wait_idle,
+             max_wait_s, quiet_cpu}
+  contended: [[size, opt, scenario, tool]] results whose load samples saw another build tool or
+             CPU > quiet_cpu (re-run those with --update before using the numbers)
+  lease_events: [{event: acquired | renewed | yielded, owner, purpose, start, until}] (--lease)
+  reruns:    [{invocation, started_utc, finished_utc, harness_sha256, load, settings, lease_events,
+               replaced}]
+             (only after --update merged a re-run into this file)
   generator: {format_version, <size>: {lines, bytes, modules, packages, functions, expected_exit}}
   tools: {<name>: {status, reason, version, command_template, paths, sha256 (crux)}}
-  results: [{size, opt, scenario, tool, status, samples_ms, median_ms, min_ms, max_ms,
+  results: [{size, opt, scenario, tool, status, samples_ms (wall), median_ms, min_ms, max_ms,
+             cpu_ms (per sample: user + kernel CPU of the build's whole process tree; Windows job
+             object, POSIX RUSAGE_CHILDREN; less sensitive to host contention than wall), cpu_median_ms,
+             sample_contended (per sample: load before or after it was contended),
              rebuilt (per sample; crux: cache entries whose module.o was rewritten, ninja: compile steps, cargo: crates
-             compiled, go: packages built, c3: null = always full), salts, exits, errors}]
-  ab: [{size, opt, scenario, a, b, pairs, ratio_median (median of per-sample a/b), a_median_ms,
+             compiled, go: packages built, c3: null = always full), salts, exits, errors,
+             load (sampled between builds: before each sample + after the last), contended}]
+  ab: [{size, opt, scenario, a, b, pairs, ratio_median (median of per-sample a/b wall),
+        cpu_ratio_median (same on cpu_ms; paired + interleaved, so gates prefer these), a_median_ms,
         b_median_ms}]
   status: ok | failed | timeout | cache-hit | unavailable | skipped (tool failed earlier in the
   block, so its build state is unknown)
@@ -72,6 +84,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import gen_project  # noqa: E402
+import host_lease  # noqa: E402
 
 SCHEMA = "crux-build-benchmark/1"
 EXE = ".exe" if os.name == "nt" else ""
@@ -79,7 +92,8 @@ SCENARIOS = ("noop", "link-only", "one-body", "public", "cold")
 EDIT_OPS = {"one-body": "body", "public": "public"}
 TOOLS = ("crux", "c", "cpp", "rust", "go", "c3")
 HEAVY = {"clang", "clang++", "clang-cl", "cl", "link", "lld-link", "ld.lld", "lld", "ld", "cruxc", "crux", "rustc",
-         "cargo", "go", "compile", "c3c", "ninja", "msbuild", "cmake", "cc1", "cc1plus", "make", "gcc", "g++"}
+         "cargo", "go", "compile", "c3c", "ninja", "msbuild", "cmake", "ctest", "cc1", "cc1plus", "make", "gcc",
+         "g++"}
 
 
 def sha256(path):
@@ -105,6 +119,83 @@ def remove(path):
         shutil.rmtree(path)
     elif path.exists():
         path.unlink()
+
+
+class Completed:
+    def __init__(self, returncode, stdout, stderr, wall_ms, cpu_ms):
+        self.returncode, self.stdout, self.stderr = returncode, stdout, stderr
+        self.wall_ms, self.cpu_ms = wall_ms, cpu_ms
+
+
+if os.name == "nt":
+    import ctypes
+    from ctypes import wintypes
+
+    class _JobAccounting(ctypes.Structure):  # JOBOBJECT_BASIC_ACCOUNTING_INFORMATION
+        _fields_ = [("TotalUserTime", ctypes.c_int64), ("TotalKernelTime", ctypes.c_int64),
+                    ("ThisPeriodTotalUserTime", ctypes.c_int64), ("ThisPeriodTotalKernelTime", ctypes.c_int64),
+                    ("TotalPageFaultCount", wintypes.DWORD), ("TotalProcesses", wintypes.DWORD),
+                    ("ActiveProcesses", wintypes.DWORD), ("TotalTerminatedProcesses", wintypes.DWORD)]
+
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _ntdll = ctypes.WinDLL("ntdll")
+    _kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    _kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    _kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    _kernel32.QueryInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p,
+                                                    wintypes.DWORD, ctypes.c_void_p]
+    _kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _ntdll.NtResumeProcess.argtypes = [wintypes.HANDLE]
+
+    def execute(command, cwd, env, timeout):
+        """Runs `command` in a job object: wall ms + user+kernel CPU ms of the whole process tree
+        (started suspended, so no child escapes the job); a timeout kills the tree."""
+        job = _kernel32.CreateJobObjectW(None, None)
+        if not job:
+            raise OSError(ctypes.get_last_error(), "CreateJobObjectW")
+        try:
+            start = time.perf_counter()
+            process = subprocess.Popen(command, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                       text=True, creationflags=0x4)  # CREATE_SUSPENDED
+            handle = wintypes.HANDLE(int(process._handle))
+            if not _kernel32.AssignProcessToJobObject(job, handle):
+                process.kill()
+                raise OSError(ctypes.get_last_error(), "AssignProcessToJobObject")
+            _ntdll.NtResumeProcess(handle)
+            try:
+                stdout, stderr = process.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                _kernel32.TerminateJobObject(job, 1)
+                process.communicate()
+                raise
+            wall = (time.perf_counter() - start) * 1000.0
+            info = _JobAccounting()
+            cpu = None
+            if _kernel32.QueryInformationJobObject(job, 1, ctypes.byref(info), ctypes.sizeof(info), None):
+                cpu = (info.TotalUserTime + info.TotalKernelTime) / 10_000.0  # 100 ns units
+            return Completed(process.returncode, stdout, stderr, wall, cpu)
+        finally:
+            _kernel32.CloseHandle(job)
+else:
+    import resource
+
+    def execute(command, cwd, env, timeout):
+        """Wall ms + user+sys CPU ms of reaped children (the whole tree: each level waits its own)."""
+        before = resource.getrusage(resource.RUSAGE_CHILDREN)
+        start = time.perf_counter()
+        process = subprocess.Popen(command, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   text=True, start_new_session=True)
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, 9)
+            process.communicate()
+            raise
+        wall = (time.perf_counter() - start) * 1000.0
+        after = resource.getrusage(resource.RUSAGE_CHILDREN)
+        cpu = ((after.ru_utime - before.ru_utime) + (after.ru_stime - before.ru_stime)) * 1000.0
+        return Completed(process.returncode, stdout, stderr, wall, cpu)
 
 
 def ninja_path(path):
@@ -486,14 +577,33 @@ def host_load():
     return load
 
 
-def busy(load, threshold):
-    if threshold is None:
-        return False
-    if "cpu_percent" in load and load["cpu_percent"] is not None:
+def contended(load, threshold):
+    """Another build tool is running, or CPU load (Windows %, Linux 1-min loadavg per core) is over
+    `threshold`. Sampled only between our builds, so none of the processes counted are ours."""
+    if load["busy_processes"]:
+        return True
+    if load.get("cpu_percent") is not None:
         return load["cpu_percent"] > threshold
     if "loadavg" in load:
         return 100.0 * load["loadavg"][0] / (os.cpu_count() or 1) > threshold
     return False
+
+
+def gate(args):
+    """Host load before a sample; with --wait-idle, first waits until the host is quiet (at most
+    --max-wait seconds, then the sample runs anyway and is flagged contended)."""
+    waited = 0
+    load = host_load()
+    limit = getattr(args, "max_wait", None)
+    while args.wait_idle is not None and contended(load, args.wait_idle) and (limit is None or waited < limit):
+        if waited % 300 == 0:
+            print(f"  host busy {load}; waiting", flush=True)
+        time.sleep(15)
+        waited += 15
+        load = host_load()
+    load["contended"] = contended(load, args.quiet_cpu)
+    load["waited_s"] = waited
+    return load
 
 
 # ---------------------------------------------------------------------------------------------
@@ -512,24 +622,56 @@ class Bench:
         self.log_dir = args.work / "logs"
         self.log_dir.mkdir(parents=True, exist_ok=True)
         self.logs = 0
+        self.lease, self.lease_events = None, []
+
+    def take_lease(self, purpose):
+        """--lease: wait for the shared host lease, then hold it (scripts/host_lease.py protocol)."""
+        args = self.args
+        if not args.lease:
+            return
+        self.purpose = purpose
+        self.lease = host_lease.acquire(args.lease, args.lease_owner, args.lease_minutes, purpose,
+                                        poll=args.lease_poll)
+        self.lease_events.append({"event": "acquired", "purpose": purpose} | self.lease)
+
+    def keep_lease(self):
+        """Before a sample: renew a lease that runs out within --lease-margin minutes; if another
+        owner waits, yield (release, then queue for the lease again)."""
+        args = self.args
+        if not args.lease or self.lease is None:
+            return
+        left = host_lease.parse(self.lease["until"]) - host_lease.now()
+        if left.total_seconds() > args.lease_margin * 60:
+            return
+        renewed = host_lease.renew(args.lease, args.lease_owner, args.lease_minutes, self.purpose)
+        if renewed is not None:
+            self.lease = renewed
+            self.lease_events.append({"event": "renewed"} | renewed)
+            return
+        self.lease_events.append({"event": "yielded", "at": host_lease.stamp(host_lease.now())})
+        print("  host lease: another owner waits; yielding", flush=True)
+        self.drop_lease()
+        self.take_lease(self.purpose)
+
+    def drop_lease(self):
+        if self.args.lease and self.lease is not None:
+            host_lease.release(self.args.lease, self.args.lease_owner)
+            self.lease = None
 
     def run(self, tool, label):
-        """One build of `tool`; returns (ms, completed process, rebuilt)."""
+        """One build of `tool`; returns (completed run with wall_ms + cpu_ms, rebuilt)."""
         marker = tool.before()
-        start = time.perf_counter()
         try:
-            run = subprocess.run(tool.command(), cwd=tool.cwd(), env=tool.env(), capture_output=True, text=True,
-                                 timeout=self.args.timeout)
+            run = execute(tool.command(), tool.cwd(), tool.env(), self.args.timeout)
         except subprocess.TimeoutExpired as error:
             raise Failure("timeout", f"{label}: build exceeded {self.args.timeout} s") from error
-        elapsed = (time.perf_counter() - start) * 1000.0
         if run.returncode:
             self.logs += 1
             log = self.log_dir / f"{self.logs:04d}-{tool.name}.log"
             log.write_text(f"{tool.command()}\n--- stdout\n{run.stdout}\n--- stderr\n{run.stderr}\n")
             tail = "\n".join((run.stdout + run.stderr).strip().splitlines()[-20:])
             raise Failure("failed", f"{label}: exit {run.returncode} (log {log}):\n{tail}")
-        return elapsed, run, tool.rebuilt(marker, run)
+        return run, tool.rebuilt(marker, run)
 
     def verify(self, tool, expected, label):
         exe = tool.exe()
@@ -563,9 +705,14 @@ def run_block(bench, size, opt, base, base_info, dirs, rng, results, samples):
     edits = {}
     for scenario in [s for s in SCENARIOS if s in args.scenarios]:
         records = {t.name: {"size": size, "opt": opt, "scenario": scenario, "tool": t.name, "status": "ok",
-                            "samples_ms": [], "rebuilt": [], "salts": [], "exits": [], "errors": []}
+                            "samples_ms": [], "cpu_ms": [], "rebuilt": [], "salts": [], "exits": [], "errors": [],
+                            "load": []}
                    for t in live}
         for sample in range(samples):
+            bench.keep_lease()
+            load = gate(args)
+            for record in records.values():
+                record["load"].append(load)
             salt = sample + 1
             expected = base_info["expected_exit"]
             changed = {}
@@ -589,9 +736,10 @@ def run_block(bench, size, opt, base, base_info, dirs, rng, results, samples):
                         tool.clean()
                     elif scenario == "link-only":
                         remove(tool.exe())
-                    ms, run, rebuilt = bench.run(tool, label)
+                    run, rebuilt = bench.run(tool, label)
                     record["exits"].append(bench.verify(tool, expected, label))
-                    record["samples_ms"].append(round(ms, 3))
+                    record["samples_ms"].append(round(run.wall_ms, 3))
+                    record["cpu_ms"].append(None if run.cpu_ms is None else round(run.cpu_ms, 3))
                     record["rebuilt"].append(rebuilt)
                     record["salts"].append(salt if scenario in EDIT_OPS else None)
                     if scenario in EDIT_OPS and rebuilt == 0:
@@ -601,6 +749,10 @@ def run_block(bench, size, opt, base, base_info, dirs, rng, results, samples):
                     record["errors"].append(str(error))
                     failed[tool.name] = str(error)
                     print(f"  ! {error}", flush=True)
+            if sample == samples - 1:  # load after the last sample: overlap shows on both sides
+                load = gate(argparse.Namespace(wait_idle=None, quiet_cpu=args.quiet_cpu))
+                for record in records.values():
+                    record["load"].append(load)
             if changed:  # restore the base, rebuild untimed (keeps the next sample's starting state)
                 restore = {p: base[p] for p in changed if p in base}
                 for tool in live:
@@ -621,11 +773,17 @@ def run_block(bench, size, opt, base, base_info, dirs, rng, results, samples):
                 record["status"] = "skipped"
                 record["errors"].append(f"earlier failure in this block: {failed[tool.name]}")
             values = record["samples_ms"]
+            cpu = [v for v in record["cpu_ms"] if v is not None]
+            loads = record["load"]  # before each sample + after the last: sample i sits between i and i+1
+            per_sample = [loads[i]["contended"] or loads[i + 1]["contended"] for i in range(len(loads) - 1)]
             record |= {"median_ms": median(values), "min_ms": min(values) if values else None,
-                       "max_ms": max(values) if values else None}
+                       "max_ms": max(values) if values else None, "cpu_median_ms": median(cpu),
+                       "sample_contended": per_sample, "contended": any(per_sample)}
             results.append(record)
             shown = f"{record['median_ms']:.0f} ms" if record["median_ms"] is not None else record["status"]
-            print(f"  {size} {opt} {scenario:9} {tool.name:14} {shown}  rebuilt={record['rebuilt']}", flush=True)
+            flag = "  CONTENDED" if record["contended"] else ""
+            print(f"  {size} {opt} {scenario:9} {tool.name:14} {shown}  rebuilt={record['rebuilt']}{flag}",
+                  flush=True)
     for tool in bench.tools:
         if tool.status == "unavailable":
             for scenario in [s for s in SCENARIOS if s in args.scenarios]:
@@ -644,10 +802,35 @@ def pair_ratios(results, a, b):
         if not other or record["status"] != "ok" or other["status"] != "ok":
             continue
         pairs = list(zip(record["samples_ms"], other["samples_ms"]))
+        cpu = [(x, y) for x, y in zip(record.get("cpu_ms", []), other.get("cpu_ms", [])) if x and y]
         rows.append({"size": size, "opt": opt, "scenario": scenario, "a": a, "b": b, "pairs": len(pairs),
                      "ratio_median": round(median([x / y for x, y in pairs]), 4) if pairs else None,
+                     "cpu_ratio_median": round(median([x / y for x, y in cpu]), 4) if cpu else None,
                      "a_median_ms": record["median_ms"], "b_median_ms": other["median_ms"]})
     return rows
+
+
+def merge(old, new):
+    """`--update`: new rows replace old ones with the same key; everything else of `old` stays."""
+    def key(row):
+        return row["size"], row["opt"], row["scenario"], row["tool"]
+    replaced = {key(r) for r in new["results"]}
+    results = [r for r in old["results"] if key(r) not in replaced] + new["results"]
+    merged = dict(old)
+    merged["results"] = results
+    merged["contended"] = [list(key(r)) for r in results if r.get("contended")]
+    merged["generator"] = old["generator"] | new["generator"]
+    merged["tools"] = old["tools"] | new["tools"]
+    keys = {(r["size"], r["opt"], r["scenario"]) for r in results}
+    merged["ab"] = [r for r in old["ab"] if (r["size"], r["opt"], r["scenario"]) not in
+                    {(k[0], k[1], k[2]) for k in replaced}] + new["ab"]
+    merged["ab"] = [r for r in merged["ab"] if (r["size"], r["opt"], r["scenario"]) in keys]
+    merged["reruns"] = old.get("reruns", []) + [
+        {name: new[name] for name in ("invocation", "started_utc", "finished_utc", "harness_sha256", "load",
+                                      "settings", "lease_events")} | {"replaced": sorted(list(k) for k in replaced)}]
+    if new["harness_sha256"] != old["harness_sha256"] or new["tools"] != old["tools"]:
+        print("note: harness or tool versions differ from the merged file (both recorded)")
+    return merged
 
 
 def find_ninja(explicit):
@@ -711,10 +894,27 @@ def main(argv=None):
     parser.add_argument("--include", help="INCLUDE for clang (Windows SDK), '|'-separated")
     parser.add_argument("--lib", help="LIB for clang (Windows SDK), '|'-separated")
     parser.add_argument("--wait-idle", type=float, metavar="PCT",
-                        help="before each block wait until CPU load <= PCT %% (Windows) / loadavg per core")
+                        help="before each sample wait until no other build tool runs and CPU load <= PCT %% "
+                             "(Windows) / 1-min loadavg per core (Linux)")
+    parser.add_argument("--max-wait", type=float, metavar="S",
+                        help="with --wait-idle: wait at most S seconds per sample, then run it flagged contended "
+                             "(default: wait as long as it takes)")
+    parser.add_argument("--quiet-cpu", type=float, default=25.0, metavar="PCT",
+                        help="CPU load above which a load sample counts as contended (default 25)")
     parser.add_argument("--check", action="store_true",
                         help="exit 1 unless every result of an available tool has status ok")
     parser.add_argument("--keep-work", action="store_true", help="keep generated projects and build dirs")
+    parser.add_argument("--lease", type=Path, metavar="PATH",
+                        help="shared host lease file (scripts/host_lease.py): wait for it and hold it per "
+                             "(size, opt) block; renewed before a sample unless another owner waits")
+    parser.add_argument("--lease-owner", default="crux")
+    parser.add_argument("--lease-minutes", type=float, default=60.0, help="lease length (max 60)")
+    parser.add_argument("--lease-margin", type=float, default=10.0, metavar="MIN",
+                        help="renew (or yield) before a sample when the lease ends within MIN minutes")
+    parser.add_argument("--lease-poll", type=float, default=60.0, help="seconds between lease checks")
+    parser.add_argument("--update", action="store_true",
+                        help="merge into an existing --out file: results of this run replace the same "
+                             "(size, opt, scenario, tool) rows; the run is logged under 'reruns'")
     args = parser.parse_args(argv)
     args.sizes = args.sizes.split(",")
     args.opts = args.opts.split(",")
@@ -765,16 +965,15 @@ def main(argv=None):
                 write_files(dirs[tool.name], base, tool.twin)
         samples = args.samples_1m if size == "1M" else args.samples
         for opt in args.opts:
-            load = host_load()
-            if args.wait_idle is not None:
-                while busy(load, args.wait_idle):
-                    print(f"host busy {load}; waiting", flush=True)
-                    time.sleep(15)
-                    load = host_load()
-            loads.append({"when": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
-                          "size": size, "opt": opt} | load)
-            print(f"block {size} {opt} ({samples} samples) load {load}", flush=True)
-            run_block(bench, size, opt, base, info, dirs, rng, results, samples)
+            bench.take_lease(f"crux build benchmark {size} {opt} ({args.label})")
+            try:
+                load = gate(args)
+                loads.append({"when": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+                              "size": size, "opt": opt} | load)
+                print(f"block {size} {opt} ({samples} samples) load {load}", flush=True)
+                run_block(bench, size, opt, base, info, dirs, rng, results, samples)
+            finally:
+                bench.drop_lease()
         del base
         if not args.keep_work:
             remove(args.work / size)
@@ -788,14 +987,21 @@ def main(argv=None):
         "harness_sha256": sha256(Path(__file__)), "host": host, "load": loads,
         "settings": {"seed": args.seed, "sizes": args.sizes, "opts": args.opts, "scenarios": args.scenarios,
                      "samples": args.samples, "samples_1m": args.samples_1m, "order_seed": args.order_seed,
-                     "timeout_s": args.timeout},
+                     "timeout_s": args.timeout, "wait_idle": args.wait_idle, "max_wait_s": args.max_wait,
+                     "quiet_cpu": args.quiet_cpu, "lease": str(args.lease) if args.lease else None},
+        "lease_events": bench.lease_events,
+        "contended": [[r["size"], r["opt"], r["scenario"], r["tool"]] for r in results if r.get("contended")],
         "generator": generator, "tools": {t.name: t.describe() for t in tools}, "results": results, "ab": ab,
     }
     out = args.out or (ROOT / "benchmarks" / "performance" / started.strftime("%Y-%m-%d") /
                        f"{host['os']}-builds-{args.label}.json")
     out.parent.mkdir(parents=True, exist_ok=True)
+    if args.update and out.exists():
+        document = merge(json.loads(out.read_text()), document)
     out.write_text(json.dumps(document, indent=1) + "\n")
     print(f"wrote {out}")
+    if document["contended"]:
+        print(f"WARNING: {len(document['contended'])} results ran on a contended host (see 'contended')")
     for row in ab:
         print(f"A/B {row['size']} {row['opt']} {row['scenario']}: ratio {row['ratio_median']}")
     if not args.keep_work:
@@ -803,6 +1009,12 @@ def main(argv=None):
             remove(path)
     if args.check:
         bad = [r for r in results if r["status"] not in ("ok", "unavailable")]
+        if args.lease and (host_lease.read(args.lease) or {}).get("owner") == args.lease_owner:
+            print(f"FAIL lease {args.lease} still held after the run")
+            return 1
+        if args.lease and not any(e["event"] == "acquired" for e in bench.lease_events):
+            print("FAIL --lease given but no lease was taken")
+            return 1
         for record in bad:
             print(f"FAIL {record['size']} {record['opt']} {record['scenario']} {record['tool']}: "
                   f"{record['status']} {record['errors']}")
