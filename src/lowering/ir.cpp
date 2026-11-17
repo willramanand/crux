@@ -140,8 +140,15 @@ void Backend::zero(const std::string& dest, const Type& type) {
     line("call void @llvm.memset.p0.i64(ptr " + dest + ", i8 0, i64 " + size_of(type) +
          ", i1 false)");
 }
-// A fresh entry-block slot for an rvalue that has no owned temporary.
+// An entry-block slot for an rvalue that has no owned temporary: a spare argument copy of the
+// same type when one is free, so -O0 frames do not grow with every call.
 std::string Backend::scratch(const Type& type) {
+    auto& spare = spare_scratch[ty(type)];
+    if (!spare.empty()) {
+        auto slot = spare.back();
+        spare.pop_back();
+        return slot;
+    }
     return frame.slot("%agg" + std::to_string(scratch_id++), ty(type));
 }
 } // namespace coval::lowering

@@ -50,6 +50,8 @@ class Backend {
     std::map<std::string, std::string> drop_names, type_labels;
     std::vector<Type> drop_types;
     int owned_temporary_id = 0, scratch_id = 0;
+    // Indirect argument copies whose call has returned, by IR type: free for the next scratch.
+    std::map<std::string, std::vector<std::string>> spare_scratch;
     // Constant array literals by type + value text, each emitted once per module.
     std::map<std::string, std::string> array_constants;
 
@@ -80,9 +82,11 @@ class Backend {
     // Scalars pass as SSA values. Memory values without an array inside and at most
     // `direct_limit` bytes of storage_layout() pass Direct (first-class SSA at the boundary only);
     // every other memory value passes Indirect: a `ptr noalias` to a fresh caller copy the callee
-    // owns, and results through a first `ptr noalias sret` parameter.
+    // owns, and results through a first `ptr noalias sret` parameter. An Indirect parameter the
+    // callee cannot write (immutable binding, nothing to drop) is also `readonly captures(none)`.
+    // 32 bytes measured best on the aggregate kernels (A/B of 0 / 16 / 32, PERFORMANCE.md).
     enum class Passing { Scalar, Direct, Indirect };
-    static constexpr uint64_t direct_limit = 16;
+    static constexpr uint64_t direct_limit = 32;
     Passing passing(const Type& type) const;
     // Where the current function builds its result: `%ret` (sret) or `%retslot` (Direct).
     std::string result_slot;
@@ -94,6 +98,9 @@ class Backend {
     // Evaluates the arguments of `call` in order (a Direct load or an Indirect copy each), then
     // consumes them.
     std::vector<std::string> operands(const Expr& call);
+    // operands() + invoke() for a call expression; the Indirect argument copies, owned by the
+    // callee and dead once it returns, become spare scratch.
+    std::string call_value(const Expr& call, const std::string& dest);
     // Flushes temporaries, runs every cleanup, and returns the value built in `result_slot`.
     void finish_return();
     void emit_entry_point();

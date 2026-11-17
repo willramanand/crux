@@ -348,7 +348,7 @@ void Backend::construct(const Expr& e, const std::string& dest) {
         return;
     case Expr::Call: {
         // An Indirect result is built by the callee straight into `dest` (sret).
-        auto value = invoke(e, operands(e), dest);
+        auto value = call_value(e, dest);
         if (passing(e.type) == Passing::Direct) {
             line("store " + ty(e.type) + " " + value + ", ptr " + dest);
         }
@@ -440,7 +440,7 @@ std::string Backend::expression_value(const Expr& e) {
     case Expr::Member:
         return instruction("load " + ty(e.type) + ", ptr " + (e.is_place ? address(e) : field(e)));
     case Expr::Call:
-        return invoke(e, operands(e), {});
+        return call_value(e, {});
     case Expr::Cast:
         return cast(expression(*e.args[0]), e.args[0]->type, e.type, e.span);
     case Expr::Unary: {

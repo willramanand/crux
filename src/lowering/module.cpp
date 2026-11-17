@@ -99,6 +99,7 @@ std::string Backend::run() {
             temporary = 0;
             owned_temporary_id = 0;
             scratch_id = 0;
+            spare_scratch.clear();
             owned_temporaries.clear();
             deferred_calls.clear();
             matches.clear();

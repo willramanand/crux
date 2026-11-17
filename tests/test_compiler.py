@@ -3098,22 +3098,24 @@ fn main(): i32 {
 
     AGGREGATE_CALLS = """module main;
 struct Pair { a: i32; b: i32; }
-struct Big { x: i64; y: i64; z: i64; }
+struct Big { x: i64; y: i64; z: i64; w: i64; v: i64; }
+struct Trio { a: i64; b: i64; c: i64; }
 struct Holder { n: i32; d: u8[4]; }
 enum Fault { bad { code: i32 }, }
 fn swap(p: Pair): Pair { return Pair { a: p.b, b: p.a }; }
+fn spin(t: Trio): Trio { return Trio { a: t.c, b: t.a, c: t.b }; }
 fn grow(var b: Big, n: i64): Big { b.x = b.x + n; b.z = b.z * 2; return b; }
 fn total(b: Big, m: &mut Big): i64 { m.x = 1000; return b.x + m.x; }
 fn bytes(var d: u8[4]): u8[4] { d[0] = d[3]; return d; }
 fn fib(n: i64): Big {
-    if (n < 2) { return Big { x: n, y: 0, z: 1 }; }
+    if (n < 2) { return Big { x: n, y: 0, z: 1, w: 0, v: 0 }; }
     let a = fib(n - 1);
     let b = fib(n - 2);
-    return Big { x: a.x + b.x, y: a.y + 1, z: 1 };
+    return Big { x: a.x + b.x, y: a.y + 1, z: 1, w: 0, v: 0 };
 }
 fn check(n: i64): Result<Big, Fault> {
     if (n < 0) { return err(Fault.bad { code: n as i32 }); }
-    return ok(Big { x: n, y: n, z: n });
+    return ok(Big { x: n, y: n, z: n, w: 0, v: 0 });
 }
 fn twice(n: i64): Result<Big, Fault> {
     let c = try check(n - 1);
@@ -3121,19 +3123,21 @@ fn twice(n: i64): Result<Big, Fault> {
 }
 fn half(n: i32): Result<i32, i32> { if (n % 2 != 0) { return err(n); } return ok(n / 2); }
 fn halves(n: i32): Result<i32, i32> { return ok(try half(n) + try half(n / 2)); }
-fn opt(on: bool): Big? { if (on) { return Big { x: 5, y: 6, z: 7 }; } return null; }
+fn opt(on: bool): Big? { if (on) { return Big { x: 5, y: 6, z: 7, w: 0, v: 0 }; } return null; }
 fn small(on: bool): Pair? { if (on) { return Pair { a: 3, b: 4 }; } return null; }
 fn pick(o: Holder?, i: usize): u8 { if let h = o { return h.d[i]; } return 0; }
 fn record(out: &mut i64, b: Big) { *out = b.x * 10 + b.z; }
-fn deferred(out: &mut i64) { var b = Big { x: 1, y: 2, z: 3 }; defer record(out, b); b.x = 9; }
-fn ignored(out: &mut i64) { defer grow(Big { x: 1, y: 1, z: 1 }, 1); *out = 5; }
+fn deferred(out: &mut i64) { var b = Big { x: 1, y: 2, z: 3, w: 0, v: 0 }; defer record(out, b); b.x = 9; }
+fn ignored(out: &mut i64) { defer grow(Big { x: 1, y: 1, z: 1, w: 0, v: 0 }, 1); *out = 5; }
 fn main(): i32 {
     let p = swap(Pair { a: 1, b: 2 });
     if (p.a != 2 || p.b != 1) { return 1; }
-    let b0 = Big { x: 1, y: 2, z: 3 };
+    let t = spin(Trio { a: 1, b: 2, c: 3 });
+    if (t.a != 3 || t.c != 2) { return 12; }
+    let b0 = Big { x: 1, y: 2, z: 3, w: 0, v: 0 };
     let b1 = grow(b0, 10);
     if (b0.x != 1 || b0.z != 3 || b1.x != 11 || b1.z != 6) { return 2; }
-    var m = Big { x: 4, y: 0, z: 0 };
+    var m = Big { x: 4, y: 0, z: 0, w: 0, v: 0 };
     if (total(m, &mut m) != 1004 || m.x != 1000) { return 3; }
     let d = bytes([1, 2, 3, 4]);
     if (d[0] != 4 || d[3] != 4) { return 4; }
@@ -3144,7 +3148,7 @@ fn main(): i32 {
     let h = match halves(8) { ok(v) => v, err(e) => -1, };
     let hb = match halves(6) { ok(v) => v, err(e) => e, };
     if (h != 6 || hb != 3) { return 7; }
-    let o = opt(true) ?? Big { x: 0, y: 0, z: 0 };
+    let o = opt(true) ?? Big { x: 0, y: 0, z: 0, w: 0, v: 0 };
     let s = small(false) ?? Pair { a: 8, b: 9 };
     if (o.z != 7 || s.b != 9) { return 8; }
     if (pick(Holder { n: 1, d: [5, 6, 7, 8] }, 2) != 7) { return 9; }
@@ -3184,16 +3188,19 @@ fn main(): i32 {
                 self.assertEqual(result.returncode, 0, self.envelope(result))
 
     def test_aggregate_ir_gate(self):
-        # Memory values cross calls Direct (at most 16 bytes, no array: first-class SSA at the
-        # boundary only) or Indirect (a fresh `ptr noalias` copy, results through sret).
+        # Memory values cross calls Direct (at most 32 bytes, no array: first-class SSA at the
+        # boundary only) or Indirect (a fresh `ptr noalias` copy, readonly and not captured when
+        # the callee cannot write it; results through sret).
         for mode in ("debug", "release"):
             with self.subTest(mode=mode):
                 self.native(self.AGGREGATE_CALLS, 42, mode=mode)
                 # The callee owns an Indirect argument and drops it; deferred calls hand over
                 # their captured slots and drop an owned result at once.
                 self.resources("""struct Item { n: i32; }
-struct Pack { item: own Item; extra: i64; more: i64; }
-fn make(n: i32): Pack { return Pack { item: new Item { n: n }, extra: 0, more: 0 }; }
+struct Pack { item: own Item; extra: i64; more: i64; most: i64; last: i64; }
+fn make(n: i32): Pack {
+    return Pack { item: new Item { n: n }, extra: 0, more: 0, most: 0, last: 0 };
+}
 fn take(p: Pack): i32 { return p.item.n; }
 fn both(a: Pack, b: Pack): i32 { return a.item.n * 10 + b.item.n; }
 fn later(out: &mut i32) { defer make(6); *out = take(make(7)); }
@@ -3219,13 +3226,31 @@ fn main(): i32 { var i: usize = 4; return pick(Holder { n: 1, d: [5, 6, 7, 8] },
             self.assert_call_boundaries(ir)
             for signature in (
                     r"%coval_user_main\.Pair @coval_fn_main\$swap\(%coval_user_main\.Pair %arg0\)",
+                    r"%coval_user_main\.Trio @coval_fn_main\$spin\(%coval_user_main\.Trio %arg0\)",
                     r"void @coval_fn_main\$grow\(ptr noalias sret\(%coval_user_main\.Big\) %ret, "
                     r"ptr noalias %s\d+, i64 %arg1\)",
+                    r"i64 @coval_fn_main\$total\(ptr noalias readonly captures\(none\) %s\d+, "
+                    r"ptr %arg1\)",
+                    r"void @coval_fn_main\$check\(ptr noalias sret\([^)]*\) %ret, i64 %arg0\)",
                     r"void @coval_fn_main\$bytes\(ptr noalias sret\(\[4 x i8\]\) %ret, "
                     r"ptr noalias %s\d+\)",
                     r"\{ i32, \{i32\}, \{i32\} \} @coval_fn_main\$half\(i32 %arg0\)",
-                    r"i8 @coval_fn_main\$pick\(ptr noalias %s\d+, i64 %arg1\)"):
+                    r"i8 @coval_fn_main\$pick\(ptr noalias readonly captures\(none\) %s\d+, "
+                    r"i64 %arg1\)"):
                 self.assertRegex(ir, "define internal " + signature + " ")
+        # An argument copy is dead once its call returns: four calls in one expression share
+        # one copy slot, so -O0 frames stay bounded by the live values.
+        repeated = """module main;
+struct Wide { a: i64; b: i64; c: i64; d: i64; e: i64; }
+noinline fn take(w: Wide): i64 { return w.a + w.e; }
+fn main(): i32 { let w = Wide { a: 1, b: 2, c: 3, d: 4, e: 5 };
+    return (take(w) + take(w) + take(w) + take(w)) as i32; }
+"""
+        self.native(repeated, 24)
+        for ir in self.generated_ir(repeated):
+            body = ir[ir.index("@coval_fn_main$main("):]
+            body = body[:body.index("\n}\n")]
+            self.assertEqual(len(re.findall(r"= alloca %coval_user_main\.Wide\b", body)), 2, body)
 
     def assert_call_boundaries(self, ir):
         # A memory value is loaded or stored whole only to cross a call or return: loaded right

@@ -22,9 +22,13 @@ void Backend::begin_function(const Function& f) {
         const auto& p = f.parameters[i];
         code << separator;
         separator = ", ";
-        // An Indirect parameter is the caller's fresh copy: the callee uses it as its slot.
+        // An Indirect parameter is the caller's fresh copy: the callee uses it as its slot. Only
+        // assignment through a `var` binding or a drop writes it, and no reference to a local
+        // outlives the call, so an immutable one without cleanup is readonly and not captured.
         if (passing(p.type) == Passing::Indirect) {
-            code << "ptr noalias " << slot(p.symbol);
+            code << "ptr noalias "
+                 << (p.mutable_binding || p.type.needs_cleanup() ? "" : "readonly captures(none) ")
+                 << slot(p.symbol);
         } else {
             code << ty(p.type) << " %arg" << i;
         }
@@ -87,6 +91,16 @@ std::vector<std::string> Backend::operands(const Expr& call) {
         consume(*arg);
     }
     return out;
+}
+std::string Backend::call_value(const Expr& call, const std::string& dest) {
+    auto args = operands(call);
+    auto value = invoke(call, args, dest);
+    for (size_t i = 0; i < call.args.size(); ++i) {
+        if (passing(call.args[i]->type) == Passing::Indirect) {
+            spare_scratch[ty(call.args[i]->type)].push_back(args[i].substr(4)); // "ptr %aggN"
+        }
+    }
+    return value;
 }
 std::string Backend::invoke(const Expr& f, const std::vector<std::string>& operands,
                             const std::string& dest) {
