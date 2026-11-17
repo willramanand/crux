@@ -64,7 +64,9 @@ every build; frontend fast (52 ms). Data: `docs/PERFORMANCE.md`, `benchmarks/per
 Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks in doc "Steps"):
 
 - [ ] P1a measure + cheap wins (0.3.11): generator + twins, `benchmark_builds.py`, counter gate in pre-push,
-      `struct_step` sanity, direct lld + embedded runtime, O0 IR shape for FastISel (steps 1-6)
+      `struct_step` sanity, direct lld + embedded runtime, O0 IR shape for FastISel (steps 1-6);
+      1b remove program-size caps; 1c remaining language/tool caps + large-stack frontend thread (no arbitrary
+      limits: list in doc "Step 1b" notes)
 - [ ] P1b in-process LLVM via C API (0.3.12): `llvm_ir` profile, LLVM supply, `TextSink` / `LlvmSink`, driver
       switch + ICE rework, security review (steps 7-11)
 - [ ] P1c parallel + incremental codegen (0.3.13): CGUs, parallel codegen, per-CGU cache (keyed BLAKE3, deep
