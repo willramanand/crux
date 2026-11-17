@@ -1,0 +1,41 @@
+# Std library quality bar
+
+User 2026-11-17: std must be performant, standards-compliant and safe from the developer's view. Where a
+related RFC (or other normative standard) exists, follow it closely. Applies to every `std` module (R2, R5-R8, G).
+
+## Rules per module (gate before a module's checkbox ticks)
+
+1. **Spec mapping:** module doc names the governing standard(s) + version, lists each MUST/SHOULD it implements,
+   and any deliberate deviation with reason. No deviation without a written reason.
+2. **Compliance tests:** official/known conformance vectors where they exist (table below), run O0 + O2,
+   Windows + Linux. Edge cases from the standard's text become named tests.
+3. **Safe by default:** safe API; `unsafe` only inside the module, each block with a documented invariant
+   (spec unsafe rules). Untrusted input -> `fails` error, never panic, never unbounded memory/time; size/count
+   limits explicit and configurable. Constant-time where the standard or threat model requires (crypto compares).
+4. **Fuzzing:** every parser/decoder fuzzed (round-trip + differential vs a reference implementation); crashes and
+   limit breaches are bugs.
+5. **Performance:** benchmark vs best-in-class C/C++/Rust implementation of the same standard (matching inputs,
+   validation level); target parity or better; regression gate in the perf suite (P1). No allocation the caller
+   didn't ask for; allocator explicit.
+6. **Developer ergonomics:** misuse hard: types encode validated states (e.g. `StringView` = valid UTF-8), errors
+   are specific enums, no silent lossy conversion (lossy = explicit function).
+
+## Standards map (extend as modules arrive)
+
+| Module | Standard | Conformance source |
+|---|---|---|
+| `std::string::utf8` (R2) | RFC 3629, Unicode 16 ch. 3 (D92, U+FFFD best practice) | Unicode test data, Markus Kuhn stress test |
+| text/unicode (R5) | UAX #15 normalization, UAX #29 segmentation | Unicode `NormalizationTest.txt`, `GraphemeBreakTest.txt` |
+| formatting / float text (R5) | IEEE 754-2019, shortest round-trip | Ryu/Grisu vectors, round-trip fuzz |
+| base64/hex (R7) | RFC 4648 | RFC 4648 §10 vectors |
+| JSON (R7) | RFC 8259 (+ I-JSON RFC 7493 option) | JSONTestSuite |
+| compression (R7) | RFC 1950 zlib, 1951 DEFLATE, 1952 gzip | zlib test corpus, differential vs zlib |
+| hashing (R7) | FIPS 180-4 SHA-2, FIPS 202 SHA-3, RFC 7693 BLAKE2; SipHash for maps | NIST CAVP vectors, Wycheproof |
+| checksums (R7) | CRC-32 (ISO-HDLC / RFC 1952) | reference vectors |
+| UUID (R7) | RFC 9562 | RFC appendix vectors |
+| time (R6) | RFC 3339, ISO 8601 profile; TZif RFC 9636 | RFC examples, IANA tzdb |
+| paths/files (R6) | POSIX.1-2024, Win32 path rules | platform conformance tests |
+| URI (R7/R8) | RFC 3986, RFC 3987 IRI | RFC examples, WHATWG differential (informational) |
+| networking (R8) | RFC 9293 TCP, RFC 768 UDP, RFC 4291/5952 IPv6 text | RFC examples |
+| HTTP (later) | RFC 9110, 9112, 9113, 9114 | h2spec, differential |
+| TLS (later, likely bind) | RFC 8446 | tlsfuzzer, Wycheproof |

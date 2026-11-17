@@ -5,6 +5,8 @@ Dependency order, not a promise of simultaneous work. Authority: `docs/Coval_Lan
 Checkbox = verified (build + tests + rejection tests; user-visible = live run). Sign-off lists name manual parts.
 North star: simplicity of C + features/safety of Rust, balanced. Targets: libraries, games, graphics, native apps.
 Every feature: does it keep the language small and readable? Does it build fast?
+Std quality bar (every std module): `docs/architecture/std-standards.md` - RFC/standard compliance with
+conformance vectors, safe API (untrusted input -> errors, bounded), fuzzing, perf parity vs best C/Rust, gated.
 
 ## R0 Baseline (done before 2026-11-16)
 
@@ -139,7 +141,7 @@ Ships as standalone first-party Crux package, not in std.
 ## R7 Applications
 
 - [ ] JSON, hashing, compression; Vortex asset packer with independent archive verification
-- [ ] More collections, native integration, small Rhift exercise
+- [ ] More collections, native integration
 
 ## R8 Concurrency
 
