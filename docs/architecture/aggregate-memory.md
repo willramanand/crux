@@ -276,8 +276,10 @@ values in memory (R1b)", raw `benchmarks/performance/2026-11-17/`.
     expression frees its own once computed, and each defer has one `%deferN.result` shared by every exit. Safe
     because nothing reads scratch after that point (bindings / assign / if-let / match arms copy out; borrowed
     rvalues are Temporary slots; no scalar result points into scratch); slots of an enclosing statement stay taken
-    while its body runs. Measured -O0 bound: frame <= (bindings + match / defer / owned-temporary slots + most
-    scratch live in one statement) x value size. 64 KiB shapes: binding 5x = five locals, assign 4x = three locals
+    while its body runs. Measured -O0 bound: frame <= (bindings incl. match-arm bindings + match-scrutinee /
+    defer / owned-temporary / checker-temporary slots + most scratch taken within one statement or scalar
+    subexpression) x value size. Open: those per-slot kinds still grow per site (14 `match boxed(1) { .full { v }
+    => v.tag, ... }` over ~600 KB still overflow); pooling them is a follow-up. 64 KiB shapes: binding 5x = five locals, assign 4x = three locals
     + one scratch, optional 3x = two locals + one scratch, param 2x = one local + one argument copy.
 - Step 8: compile A/B table, conformance wall time, kernels and frames in PERFORMANCE.md; CMake 0.3.8.
 
