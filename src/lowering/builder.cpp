@@ -454,13 +454,19 @@ void FunctionBuilder::memset0(const Addr& dest) {
     line("call void @llvm.memset.p0.i64(ptr " + dest.ptr + ", i8 0, i64 " +
          size_of(dest.pointee).text + ", i1 false)");
 }
+namespace {
+// What a field index out of range expected: "a struct with at least N fields".
+std::string field_count(size_t index) {
+    return "a struct with at least " + std::to_string(index + 1) + " fields";
+}
+} // namespace
 Addr FunctionBuilder::field(const Addr& base, size_t index, std::optional<size_t> inner) {
     const auto* outer = types.fields(base.pointee);
     if (!outer) {
         mismatch("field", "a struct with a body", base.pointee);
     }
     if (index >= outer->size()) {
-        mismatch("field " + std::to_string(index), "a field index of", base.pointee);
+        mismatch("field " + std::to_string(index), field_count(index), base.pointee);
     }
     auto target = (*outer)[index];
     auto text = "getelementptr " + base.pointee.text() + ", ptr " + base.ptr + ", i32 0, i32 " +
@@ -471,7 +477,7 @@ Addr FunctionBuilder::field(const Addr& base, size_t index, std::optional<size_t
             mismatch("field", "a struct with a body", target);
         }
         if (*inner >= fields->size()) {
-            mismatch("field " + std::to_string(*inner), "a field index of", target);
+            mismatch("field " + std::to_string(*inner), field_count(*inner), target);
         }
         target = (*fields)[*inner];
         text += ", i32 " + std::to_string(*inner);

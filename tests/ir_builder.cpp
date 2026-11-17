@@ -325,7 +325,41 @@ void mismatches() {
             t.set_body(p, {t.i32()});
             f.fn.field(f.fn.stack_slot("%s0", p), 1);
         },
-        "field 1: expected a field index of, got %coval_user_P", "gep range");
+        "field 1: expected a struct with at least 2 fields, got %coval_user_P", "gep range");
+    expect_mismatch(
+        [](Fixture& f) {
+            f.fn.element(f.fn.stack_slot("%s0", f.types.i32()), f.fn.integer(f.types.i64(), "0"),
+                         true);
+        },
+        "element: expected an array, got i32", "element on a non-array");
+    expect_mismatch(
+        [](Fixture& f) {
+            f.fn.element(f.fn.stack_slot("%s0", f.types.array(4, f.types.i8())),
+                         f.fn.integer(f.types.i32(), "0"), true);
+        },
+        "element index: expected i64, got i32", "element index width");
+    expect_mismatch(
+        [](Fixture& f) {
+            auto& t = f.types;
+            auto slice = t.literal({t.ptr(), t.i64()}, true);
+            f.fn.insert(f.fn.poison(slice), f.fn.integer(t.i32(), "4"), 1);
+        },
+        "insertvalue: expected i64, got i32", "insert value type");
+    expect_mismatch(
+        [](Fixture& f) {
+            f.fn.switch_(f.fn.integer(f.types.i32(), "0"), "other",
+                         {{f.fn.integer(f.types.i64(), "1"), "one"}});
+        },
+        "switch case: expected i32, got i64", "switch case type");
+    expect_mismatch(
+        [](Fixture& f) {
+            auto& t = f.types;
+            auto big = t.named("coval_user_Big");
+            t.set_body(big, {t.i64()});
+            f.module.declare({"k", t.void_type(), {}, {}, big});
+            f.fn.call(f.module.callee("k"), {});
+        },
+        "call @k sret: expected %coval_user_Big, got nothing", "missing sret");
     expect_mismatch(
         [](Fixture& f) {
             f.fn.field(f.fn.stack_slot("%s0", f.types.named("coval_user_Opaque")), 0);
