@@ -36,6 +36,8 @@ std::string text(const toml::table& table) {
 constexpr size_t manifest_limit = size_t{1024} * 1024;
 // Sources one migration reads and holds (each at most source_size_limit) before writing any.
 constexpr size_t migrate_source_limit = 10000;
+// Total source bytes one migration holds in memory (twice, for edited sources) before writing.
+constexpr size_t migrate_bytes_limit = size_t{256} * 1024 * 1024;
 toml::table document(const fs::path& path) {
     if (!fs::is_regular_file(path)) {
         fail("PKG0002",
@@ -873,6 +875,7 @@ size_t migrate(const fs::path& root) {
     // Destinations compare case-folded: on a case-insensitive filesystem `A.crn` and `a.cx` name
     // one file, and a project must stay portable to such filesystems anyway.
     std::set<std::string> destinations;
+    size_t total_bytes = 0;
     for (const auto& source : sources) {
         auto destination = source;
         const bool rename = legacy_source(source);
@@ -898,6 +901,11 @@ size_t migrate(const fs::path& root) {
         }
         if (input.status != BoundedRead::Ok) {
             fail("PKG0003", "cannot read source: " + source.string());
+        }
+        total_bytes += input.text.size();
+        if (total_bytes > migrate_bytes_limit) {
+            fail("PKG0001", "migration sources exceed the 256 MiB total limit (prototype limit); "
+                            "no files were changed");
         }
         const auto before = std::move(input.text);
         const auto after = migrate_module_paths(migrate_visibility(before), source);

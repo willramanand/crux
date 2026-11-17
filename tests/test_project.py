@@ -400,6 +400,23 @@ class ProjectTests(unittest.TestCase):
         self.assertIn('10000 source files',failed['diagnostics'][0]['message'])
         self.assertEqual(self.snapshot(app),before)
 
+    def test_migrate_caps_total_source_bytes(self):
+        app=self.new('large-sources')
+        (app/'tests').mkdir()
+        # 65 sources just under the 4 MiB per-file limit exceed the 256 MiB total.
+        chunk=b'module t; fn main(){}\n//'+b'x'*(4*1024*1024-64)+b'\n'
+        for index in range(65):
+            (app/('tests/t%d.cx'%index)).write_bytes(chunk)
+        stamps=lambda: {str(p):(p.stat().st_size,p.stat().st_mtime_ns) for p in app.rglob('*') if p.is_file()}
+        before=stamps()
+        try:
+            failed=self.invoke('migrate',app,expected=1)
+            self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
+            self.assertIn('256 MiB',failed['diagnostics'][0]['message'])
+            self.assertEqual(stamps(),before)
+        finally:
+            shutil.rmtree(app/'tests')
+
     def case_project(self,name):
         app,_=self.interim_project(name,lock=False)
         (app/'tests').mkdir()
