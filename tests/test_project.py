@@ -519,8 +519,8 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual((app/('%s.toml'%INTERIM)).read_bytes(),manifest)
         self.assertEqual((app/('src/main'+INTERIM_EXT)).read_bytes(),entry)
         self.assertFalse((app/'crux.toml').exists())
-        self.assertIn(str(legacy)+': contents not restored',message)
-        self.assertIn('restore its original contents',message)
+        self.assertIn(str(legacy)+': contents not restored (it may hold the migrated text or be '
+                      'partly written); restore its original contents',message)
         self.assertNotIn(str(app/'tests/x.cx'),message)
 
     def test_migrate_refuses_dangling_symlink_destinations(self):

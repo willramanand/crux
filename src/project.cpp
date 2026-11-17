@@ -1031,7 +1031,8 @@ size_t migrate(const fs::path& root, MigrateFault fault) {
         }
         for (const auto& path : unwritten) {
             unrestored.push_back(path.string() +
-                                 ": contents not restored (it still holds the migrated text); "
+                                 ": contents not restored (it may hold the migrated text or be "
+                                 "partly written); "
                                  "restore its original contents, e.g. from version control");
         }
         if (unrestored.empty()) {
