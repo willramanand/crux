@@ -60,9 +60,11 @@ void inject_ir_fault(std::string& ir, IrFault fault) {
 }
 bool llvm_rejected_ir(const ProcessOutput& verify) {
     // 1 is clang's ordinary error exit. A crash can also exit 1 (the Windows driver maps
-    // abnormal termination to 1), so LLVM's crash banner rules a verdict out.
+    // abnormal termination to 1), so LLVM's crash banner rules a verdict out. So does an
+    // output the driver could not open: that error says nothing about the module.
     if (verify.exit_code != 1 ||
-        verify.err.find("PLEASE submit a bug report") != std::string::npos) {
+        verify.err.find("PLEASE submit a bug report") != std::string::npos ||
+        verify.err.find("unable to open output file") != std::string::npos) {
         return false;
     }
     bool error = false;

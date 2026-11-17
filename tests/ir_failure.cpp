@@ -41,6 +41,9 @@ void verdict() {
     require(!llvm_rejected_ir(ProcessOutput{-1073741819, "", verifier}),
             "a Windows exception exit is no verdict");
     require(!llvm_rejected_ir(ProcessOutput{127, "", ""}), "a launch failure is no verdict");
+    require(!llvm_rejected_ir(ProcessOutput{
+                1, "", "error: unable to open output file 'v.ll': 'Permission denied'\n"}),
+            "an unwritable verify output is no verdict");
 }
 
 void excerpt() {

@@ -666,11 +666,17 @@ static int run_compiler(int argc, char** argv) {
                 bool rejected = false;
                 std::string excerpt;
                 try {
-                    const auto verify =
-                        capture_process({clang_path.string(), "-Wno-override-module", "-target",
-                                         triple, "-x", "ir", "-S", "-emit-llvm", staged_ir.string(),
-                                         "-o", (staging.path / "verify.ll").string()},
-                                        size_t{64} * 1024);
+                    // Output goes to the null device: a write that can fail would turn valid
+                    // IR into an error exit.
+#ifdef _WIN32
+                    const std::string null_device = "NUL";
+#else
+                    const std::string null_device = "/dev/null";
+#endif
+                    const auto verify = capture_process(
+                        {clang_path.string(), "-Wno-override-module", "-target", triple, "-x", "ir",
+                         "-S", "-emit-llvm", staged_ir.string(), "-o", null_device},
+                        size_t{64} * 1024);
                     rejected = llvm_rejected_ir(verify);
                     excerpt =
                         ir_error_excerpt(verify.err, staged_ir.string(), dump.filename().string());
