@@ -553,6 +553,20 @@ class ProjectTests(unittest.TestCase):
                 self.assertTrue(os.path.islink(link))
                 self.assertEqual(os.readlink(link),target)
                 self.assertEqual(self.snapshot(app),before)
+        # An entry outside the scanned roots: only the destination check sees its .cx name.
+        with self.subTest(kind='entry'):
+            app,_=self.interim_project('dangling-entry',lock=False)
+            manifest=app/('%s.toml'%INTERIM)
+            manifest.write_text(manifest.read_text().replace('src/main'+INTERIM_EXT,'main'+INTERIM_EXT))
+            (app/('src/main'+INTERIM_EXT)).rename(app/('main'+INTERIM_EXT))
+            link=app/'main.cx'
+            os.symlink(missing,link)
+            before=self.snapshot(app)
+            failed=self.invoke('migrate',app,expected=1)
+            self.assertEqual(failed['diagnostics'][0]['code'],'PKG0003',failed)
+            self.assertIn('duplicate migrated source',failed['diagnostics'][0]['message'])
+            self.assertTrue(os.path.islink(link))
+            self.assertEqual(self.snapshot(app),before)
 
     def test_migrate_does_not_skip_dangling_symlinks(self):
         # The source scan, the legacy-manifest conflict check and the nested-project boundary
