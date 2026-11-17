@@ -308,6 +308,44 @@ class ProjectTests(unittest.TestCase):
         self.invoke('run','--manifest-path',app/'crux.toml','--offline')
         self.assertEqual(len(self.invoke('test','--manifest-path',app/'crux.toml','--offline')['tests']),1)
 
+    def interim_workspace(self, name):
+        """The examples/packages pair exactly as committed before the Crux rename, including the
+        lock fingerprints its manifests (interim-extension entries) produced."""
+        root=self.root/name
+        files={
+            'vortex-common/%s.toml'%INTERIM:'[package]\nname = "vortex-common"\nversion = "0.1.0"\nentry = "src/lib%s"\n'%INTERIM_EXT,
+            'vortex-common/src/lib'+INTERIM_EXT:'module lib;\n\npub fn value(): i32 {\n    return 42;\n}\n',
+            'vortex-packer/%s.toml'%INTERIM:'[package]\nname = "vortex-packer"\nversion = "0.1.0"\nentry = "src/main%s"\n\n[dependencies]\nvortex_common = { path = "../vortex-common", version = "0.1.0" }\n'%INTERIM_EXT,
+            'vortex-packer/src/main'+INTERIM_EXT:'module main;\nimport vortex_common;\n\nfn main(): i32 {\n    if (vortex_common::value() == 42) {\n        return 0;\n    }\n    return 1;\n}\n',
+            'vortex-packer/tests/answer'+INTERIM_EXT:'module answer;\nimport vortex_common;\n\nfn main(): i32 {\n    if (vortex_common::value() == 6 * 7) {\n        return 0;\n    }\n    return 1;\n}\n',
+            'vortex-packer/%s.lock'%INTERIM:"format_version = 1\nroot = 'p_c0c8753635583b97370fab09714e6cf2'\n\n"
+                "[[packages]]\ndeclaration = 'fe5b111a62424a3b1f855d0d2b4927ea'\nid = 'p_189bfe3823db96af59b84e08e12f2500'\nname = 'vortex-common'\npath = '../vortex-common'\nsource = 'path'\nversion = '0.1.0'\n\n    [packages.dependencies]\n\n"
+                "[[packages]]\ndeclaration = '1f801ce36e4cb4b197a60731faf7146a'\nid = 'p_c0c8753635583b97370fab09714e6cf2'\nname = 'vortex-packer'\npath = '.'\nsource = 'path'\nversion = '0.1.0'\n\n    [packages.dependencies]\n    vortex_common = 'p_189bfe3823db96af59b84e08e12f2500'\n",
+        }
+        for path,content in files.items():
+            (root/path).parent.mkdir(parents=True,exist_ok=True)
+            (root/path).write_text(content)
+        return root/'vortex-common',root/'vortex-packer'
+
+    def test_interim_workspace_lock_migrates_in_either_order(self):
+        locks=[]
+        for dependency_first in (True,False):
+            with self.subTest(dependency_first=dependency_first):
+                common,packer=self.interim_workspace('first' if dependency_first else 'second')
+                ids={node['name']:node['id'] for node in tomllib.loads((packer/('%s.lock'%INTERIM)).read_text())['packages']}
+                order=(common,packer) if dependency_first else (packer,common)
+                self.invoke('migrate',order[0])
+                if not dependency_first:
+                    failed=self.invoke('check','--manifest-path',packer/'crux.toml','--offline','--locked',expected=1)
+                    self.assertEqual(failed['diagnostics'][0]['code'],'PKG0003')
+                self.invoke('migrate',order[1])
+                lock=(packer/'crux.lock').read_text()
+                self.assertEqual({node['name']:node['id'] for node in tomllib.loads(lock)['packages']},ids)
+                self.invoke('check','--manifest-path',packer/'crux.toml','--offline','--locked')
+                self.assertEqual(len(self.invoke('test','--manifest-path',packer/'crux.toml','--offline','--locked')['tests']),1)
+                locks.append(lock)
+        self.assertEqual(locks[0],locks[1])
+
     def test_mixed_legacy_generations_are_nonmutating_conflicts(self):
         app,_=self.interim_project('mixed')
         (app/'cairn.toml').write_text((app/('%s.toml'%INTERIM)).read_text())

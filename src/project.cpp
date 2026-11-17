@@ -507,6 +507,15 @@ Graph fresh_graph(const fs::path& root, const toml::table* replacement = nullptr
     validate_cycle(graph);
     return graph;
 }
+// A lock recorded before a rename fingerprints the entry under a legacy extension; a package
+// migrated since then still matches its recorded selection.
+bool legacy_declaration(const fs::path& root, const fs::path& workspace,
+                        const std::string& declaration) {
+    return std::any_of(legacy_formats.begin(), legacy_formats.end(), [&](const auto& format) {
+        return package_at(root, workspace, nullptr, true, std::string(format.extension))
+                   .declaration == declaration;
+    });
+}
 std::optional<Graph> locked_selection(const fs::path& root, const toml::table& data,
                                       bool migration = false) {
     const auto* nodes = data["packages"].as_array();
@@ -545,9 +554,9 @@ std::optional<Graph> locked_selection(const fs::path& root, const toml::table& d
         auto package = package_at(selected_path, root, nullptr, migration);
         const auto id = required(*selection, "id");
         if (migration) {
-            const auto legacy = package_at(selected_path, root, nullptr, true, ".crn");
             const auto declaration = required(*selection, "declaration");
-            if (declaration == package.declaration || declaration == legacy.declaration) {
+            if (declaration == package.declaration ||
+                legacy_declaration(selected_path, root, declaration)) {
                 package.declaration = declaration;
             }
         }
@@ -902,21 +911,19 @@ size_t migrate(const fs::path& root) {
             }
             const auto selected_root = fs::canonical(directory / required(*selected, "path"));
             auto old_package = package_at(selected_root, directory, nullptr, true);
-            auto legacy_package = package_at(selected_root, directory, nullptr, true, ".crn");
             auto new_package = package_at(selected_root, directory, nullptr, true, ".cx");
             if (required(*selected, "id") != old_package.id ||
                 required(*selected, "name") != old_package.name ||
                 required(*selected, "version") != old_package.version ||
                 (required(*selected, "declaration") != old_package.declaration &&
-                 required(*selected, "declaration") != legacy_package.declaration)) {
+                 !legacy_declaration(selected_root, directory,
+                                     required(*selected, "declaration")))) {
                 fail("PKG0007", "legacy lock selections do not match their declarations; migration "
                                 "will not re-resolve them");
             }
-            if (selected_root == directory) {
-                if (selected_root == directory) {
-                    selected->insert_or_assign("declaration", new_package.declaration);
-                }
-            }
+            // Record every selection as it reads once migrated: a dependency still in a legacy
+            // format is rejected (PKG0003) until its own `crux migrate`, after which it matches.
+            selected->insert_or_assign("declaration", new_package.declaration);
         }
         lock_after = text(data);
     }
