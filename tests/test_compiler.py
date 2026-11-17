@@ -361,11 +361,15 @@ class CompilerTests(unittest.TestCase):
         def build_metadata():
             result=self.invoke("build",source,"-o",executable,"--format","json")
             self.assertEqual(result.returncode,0,self.envelope(result))
-            for path in (WORK/".coval/compiler/cache").glob("*/metadata.json"):
-                data=json.loads(path.read_text())
-                if data["output"]==str(executable):
-                    return next(m["public_interface_fingerprint"] for m in data["modules"] if m["name"]=="data")
-            self.fail("missing module metadata")
+            # The earlier --trace-resources build keeps its own cache entry for this output (the
+            # trace mode is part of the key but not recorded in metadata.json), so take the
+            # newest entry: the build that just ran. Glob order is filesystem order.
+            matches=[(path.stat().st_mtime_ns,json.loads(path.read_text()))
+                     for path in (WORK/".coval/compiler/cache").glob("*/metadata.json")]
+            matches=[(mtime,data) for mtime,data in matches if data["output"]==str(executable)]
+            if not matches: self.fail("missing module metadata")
+            data=max(matches,key=lambda match:match[0])[1]
+            return next(m["public_interface_fingerprint"] for m in data["modules"] if m["name"]=="data")
         original=build_metadata()
         dependency.write_text(dependency.read_text().replace("v.n=1;","v.n=2;"))
         self.assertEqual(build_metadata(),original)
