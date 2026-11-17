@@ -1,5 +1,6 @@
 #include "project.hpp"
 
+#include <fstream>
 #include <toml.hpp>
 
 namespace crux::project {
@@ -287,6 +288,10 @@ void write_changed(const std::vector<std::pair<fs::path, std::string>>& files) {
             const auto current = read_bounded(path, value.size());
             if (current.status == BoundedRead::Ok && current.text == value) {
                 continue;
+            }
+            // A rename would replace a read-only file the in-place writer refused; keep refusing.
+            if (fs::exists(path) && !std::ofstream(path, std::ios::binary | std::ios::app)) {
+                throw std::runtime_error("cannot write " + path.string());
             }
             auto temporary = path;
             temporary += ".staged";
