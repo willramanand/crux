@@ -242,6 +242,12 @@ uint64_t value_bytes(const Program& program, const Type& type) {
     if (type.bits()) {
         return static_cast<uint64_t>(std::max(1, type.bits() / 8));
     }
+    if (program.traits_final) {
+        if (auto hit = program.nominal_value_bytes->find(type.name);
+            hit != program.nominal_value_bytes->end()) {
+            return hit->second;
+        }
+    }
     uint64_t bytes = 0;
     if (type.traits && type.traits->enumeration) {
         bytes = 8;
@@ -255,6 +261,9 @@ uint64_t value_bytes(const Program& program, const Type& type) {
         for (const auto& field : found->second->fields) {
             bytes = capped(bytes + value_bytes(program, field.type));
         }
+    }
+    if (program.traits_final) {
+        program.nominal_value_bytes->emplace(type.name, bytes);
     }
     return bytes;
 }
@@ -274,23 +283,29 @@ bool contains_array(const Program& program, const Type& type) {
     if (type.form != Type::Named || type.bits()) {
         return false;
     }
+    if (program.traits_final) {
+        if (auto hit = program.nominal_contains_array->find(type.name);
+            hit != program.nominal_contains_array->end()) {
+            return hit->second;
+        }
+    }
+    bool found_array = false;
     if (type.traits && type.traits->enumeration) {
         for (const auto& variant : program.enumerations->at(type.name)->variants) {
             for (const auto& field : variant.fields) {
-                if (contains_array(program, field.type)) {
-                    return true;
-                }
+                found_array = found_array || contains_array(program, field.type);
             }
         }
     } else if (auto found = program.structures->find(type.name);
                found != program.structures->end()) {
         for (const auto& field : found->second->fields) {
-            if (contains_array(program, field.type)) {
-                return true;
-            }
+            found_array = found_array || contains_array(program, field.type);
         }
     }
-    return false;
+    if (program.traits_final) {
+        program.nominal_contains_array->emplace(type.name, found_array);
+    }
+    return found_array;
 }
 // Trait-dependent array checks run once nominal traits are settled.
 void validate_array_storage(const Program& program, Source& source, const Type& type, Span span) {
@@ -2287,6 +2302,8 @@ void check(Program& program, bool executable) {
         }
     } while (changed);
     program.traits_final = true;
+    program.nominal_value_bytes = std::make_unique<std::map<std::string, uint64_t>>();
+    program.nominal_contains_array = std::make_unique<std::map<std::string, bool>>();
     for (size_t index : program.order) {
         auto& unit = *program.units[index];
         try {

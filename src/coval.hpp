@@ -494,6 +494,11 @@ struct Program {
     std::string input_identity;
     // Nominal copy/cleanup/result traits are settled; trait-dependent type checks may run.
     bool traits_final = false;
+    // Per nominal type, after traits_final: capped value size and whether it holds an array by
+    // value. Memoized because nested structs would otherwise be re-walked exponentially.
+    // Allocated when traits_final is set.
+    std::unique_ptr<std::map<std::string, uint64_t>> nominal_value_bytes;
+    std::unique_ptr<std::map<std::string, bool>> nominal_contains_array;
 };
 Module parse(Source& source, const std::vector<Token>& tokens, SyntaxLayout* layout = nullptr);
 Program load_program(Source& entry, Module module, const std::filesystem::path& root,

@@ -2731,6 +2731,18 @@ fn main(): i32 { var a: u8[2] = [1, 2]; var i: usize = 2; a[i] = 0; return 0; }
                     "]; a[5] = 2; return a[5] as i32; }", 2)
         self.assertLess(time.monotonic() - started, 8.0)
 
+    def test_storage_checks_scale_with_nested_structs(self):
+        # Value-size checks once re-walked every nested struct per mention (2^16 leaves here,
+        # 38 s in Debug); per-type memoization keeps this linear.
+        structs = " ".join(f"struct S{i} {{ a: S{i + 1}; b: S{i + 1}; }}" for i in range(16))
+        locals_ = " ".join(f"let o{i}: (&S0)? = null;" for i in range(200))
+        source = self.fixture("module main; " + structs + " struct S16 { x: u8; } "
+                              "fn f(x: &S0) {} fn main(): i32 { " + locals_ + " return 7; }")
+        started = time.monotonic()
+        result = self.invoke("check", source, "--format", "json")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertLess(time.monotonic() - started, 5.0)
+
     def test_index_cannot_invalidate_its_base(self):
         # The base address is computed before the index; an index that frees or replaces the
         # owner of the base must be rejected (was a use-after-free).
