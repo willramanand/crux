@@ -26,10 +26,10 @@ perf matters: UTF-8/unicode, JSON, base64/hex, CSV, URI, non-crypto hashes (SipH
 | HTTP server | llhttp (MIT) + nghttp2 (MIT); HTTP/3 ngtcp2 + nghttp3 (MIT) | parsers/framing from C; connection + routing layer in Crux |
 | Compression | zlib-ng (zlib), zstd (BSD) | |
 | Cert trust | OS store (Windows CryptoAPI, Linux CA bundle paths) | no bundled root list by default |
-| Regex | RE2 via C API (BSD) or PCRE2 (BSD) w/ limits | linear-time (no ReDoS) preferred -> RE2 |
+| Regex | PCRE2 (BSD, pure C) w/ match/depth limits, or own linear-time engine | RE2 = C++ -> avoided (C++ runtime) |
 | DNS (async) | c-ares (MIT) | system resolver fallback |
 | XML (if in std) | expat (MIT) | libxml2 avoided (CVE history); entity expansion off |
-| Locale collation/formatting, bidi | ICU4C (Unicode license), optional layer | own: normalization, segmentation, case |
+| Locale collation/formatting, bidi | ICU4C (Unicode license), optional add-on, never a core std dep (C++ inside) | own: normalization, segmentation, case |
 | Password hashing | Argon2 via AWS-LC / libsodium (ISC) | |
 | Randomness | OS CSPRNG (BCryptGenRandom, getrandom) thin wrapper | no own CSPRNG |
 
@@ -39,6 +39,12 @@ Wrapper rules:
   handles, errno, out-params, callbacks with void*). Secure defaults (TLS: verify certs, TLS 1.2+, modern
   ciphers). Full feature reach: every capability of the C library reachable through the Crux API; rare knobs via
   typed config, last resort `unsafe` access to the raw handle. Streaming + future async compatible.
+- **C over C++:** wrapped engines are C libraries; C++ ones (runtime, exceptions, ABI) only as optional add-ons.
+- **Honest safety docs:** each module states which parts run C code; Crux API independent of the engine so an
+  engine can later be replaced by pure Crux without user-visible change.
+- **Async first:** no network-facing wrapper API before the R8 async I/O design (C engines' event loops integrate).
+- **Stability levels:** modules marked `experimental` or `stable`; deprecation promise only for stable.
+- **Prebuilt + renamed:** C libs ship prebuilt per target with prefixed/renamed symbols (R6 pipeline).
 - **API review gate:** user reviews example programs + API sketch before implementation; reviewer checks
   ergonomics vs Go/Rust; changes after stable need deprecation path.
 - **Embeddable** (R6 rules): vendored, static, symbols prefixed/hidden so a host linking its own OpenSSL/curl never

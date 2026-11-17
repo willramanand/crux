@@ -113,10 +113,15 @@ every build; frontend fast (52 ms). Data: `docs/PERFORMANCE.md`, `benchmarks/per
 
 - [ ] Embeddable libraries (design `docs/architecture/embeddable-libraries.md` + spec amendment first; lesson from
       Rhift + C3 stdlib: load-time dbghelp, process-wide crash hooks, two stdlib copies in one host):
-      layered std (`core` no OS/alloc, `alloc`, `os`); no global side effects in library code (no static ctors,
+      std layered internally per spec §16 (one public `std` root; allocation-free parts pull in no
+      allocator/OS); no global side effects in library code (no static ctors,
       no handlers); panic/alloc/log as host hooks; static/dynamic lib for C hosts with hidden std symbols (no
       clashes between two Crux libs + Crux host); Crux-to-Crux = one std copy at final link; gate links 2 libs +
       host into C and Crux programs, checks imports, symbols, handlers untouched
+- [ ] Vendored C library pipeline (for wrapped std engines, `docs/architecture/std-standards.md`): pinned
+      sources, prebuilt static libs per target shipped in toolchain (users never compile C); symbol prefix/rename
+      for ELF + COFF (AWS-LC native prefix; own rename step for curl/nghttp2/...); gate links 2 Crux libs + host
+      with its own OpenSSL/curl, no clashes; C over C++ deps (no C++ runtime/exceptions in std)
 - [ ] `P0007 stack overflow` runtime handler (Windows vectored handler, Linux sigaltstack), best-effort location;
       executables only, opt-in; never installed by a library
 - [ ] Lock entries validated (reachable) before loading (audit #13)
@@ -145,8 +150,11 @@ Ships as standalone first-party Crux package, not in std.
 
 ## R8 Concurrency
 
-- [ ] Atomics + explicit memory ordering early (needed by G3 Rhift port), then threads, sync, structured tasks,
-      networking
+- [ ] Atomics + explicit memory ordering early (needed by G3 Rhift port), then threads, sync, structured tasks
+- [ ] Async I/O design BEFORE any network API: event loop (IOCP / epoll / io_uring) + integration of wrapped C
+      engines' loops (curl multi, c-ares, nghttp2); cancellation; blocking + async API shapes
+- [ ] Then networking: sockets, DNS (c-ares), TLS (AWS-LC, OS cert store glue = own design step), HTTP client
+      (libcurl) + server (llhttp/nghttp2), per std-standards wrapper rules
 
 ## Open design questions (do not invent; ask user / amend spec)
 
