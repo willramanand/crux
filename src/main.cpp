@@ -627,8 +627,10 @@ static int run_compiler(int argc, char** argv) {
             return file_fingerprint(output) + file_fingerprint(object) +
                    file_fingerprint(runtime_copy) + file_fingerprint(ir);
         };
+        // A fault-injected build always regenerates, so a cached success can never hide it.
+        const auto fault = ir_fault(environment_value("COVAL_INTERNAL_IR_FAULT"));
         const bool hit = timings.measure("artifact_validation", [&] {
-            if (!timings.runtime_hit || !fs::is_regular_file(key_file) ||
+            if (fault != IrFault::None || !timings.runtime_hit || !fs::is_regular_file(key_file) ||
                 !fs::is_regular_file(artifact_file) || !fs::is_regular_file(output) ||
                 !fs::is_regular_file(object) || !fs::is_regular_file(ir)) {
                 return false;
@@ -646,8 +648,11 @@ static int run_compiler(int argc, char** argv) {
             const RemoveOnExit staged_output(output.parent_path() /
                                              ("." + output.stem().string() + ".coval-staged-" +
                                               unique_suffix() + output.extension().string()));
-            timings.measure("llvm_ir",
-                            [&] { write_file(staged_ir, llvm_ir(program, trace_resources)); });
+            timings.measure("llvm_ir", [&] {
+                auto ir_text = llvm_ir(program, trace_resources);
+                inject_ir_fault(ir_text, fault);
+                write_file(staged_ir, ir_text);
+            });
             status = timings.measure("object_generation", [&] {
                 return process({clang_path.string(), "-Wno-override-module", "-target", triple,
                                 option, "-x", "ir", "-c", staged_ir.string(), "-o",

@@ -561,5 +561,12 @@ void check(Program& program, bool executable);
 void check_borrows(Program& program);
 std::string program_inputs(const Program& program);
 std::string llvm_ir(const Program& program, bool trace_resources = false);
+// Internal fault injection (src/ir_failure.cpp): COVAL_INTERNAL_IR_FAULT makes the driver hand
+// clang a module it must reject, so the rejected-IR path is testable in every build type.
+// ir-text appends a parse error, ir-verify a function the IR verifier rejects. Any other value
+// (or none) injects nothing.
+enum class IrFault { None, Text, Verify };
+IrFault ir_fault(const std::optional<std::string>& value);
+void inject_ir_fault(std::string& ir, IrFault fault);
 std::string interface_text(const Module& module);
 } // namespace coval
