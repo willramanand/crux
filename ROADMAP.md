@@ -25,8 +25,11 @@ Checkbox = verified (build + tests + rejection tests; user-visible = live run). 
 - [x] Lift R1's 4096-byte limit on array-bearing values; 64 KiB copy test passes O0 + O2 within compile budget
       (1 MiB cap; every shape < 0.5 s at 1 MiB, O0 + O2)
 - [ ] Typed IR-builder layer; IR rejected by clang = internal compiler error + IR dump (audit #6)
-- [ ] Compile-time A/B vs baseline on conformance suite; no runtime regression; Windows + Linux
-- [ ] Milestone review: reviewer + verifier (backend)
+- [x] Compile-time A/B vs baseline: conformance wall time + 9 compile shapes (Windows), shapes + frames (Linux);
+      Windows runtime kernels inside the R1 band (`docs/PERFORMANCE.md` R1b)
+- [ ] Open from the A/B: Linux runtime kernels not run; design target "-O2 frames <= baseline" not met (64 KiB:
+      1-2x vs 0-1x; recorded, not tuned, see aggregate-memory.md deviations)
+- [ ] Milestone review: reviewer PASS 2026-11-17, findings fixed; verifier pending
 
 ## Q Quality infrastructure — findings: `docs/audits/2026-11-16-project-audit.md` (before R1b A/B)
 
