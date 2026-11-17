@@ -339,13 +339,19 @@ escapes (`check_lowering_escapes.py`: assume 5, constant 0, raw 0, value 4, unch
 - Panic text: `@.panic.<code>` (`P0001` overflow, `P0002` division by zero, `P0003` shift count, `P0004`
   conversion, `P0006` index out of bounds) is created once per LLVM module on first use; unknown categories are
   a `logic_error`. All loaded units share one module, so "per module" = per program today.
-- Runtime paths: `Unit::runtime_path` = path relative to the package `source_root` (other packages prefixed
-  `package_id/`), else relative to the root module dir; fallback to the file name when relativizing fails or would
-  leave the root (`..`). The binary contains no absolute fixture dir (both slash spellings tested).
+- Runtime paths: `Unit::runtime_path` = path relative to the package `source_root`, else relative to the root
+  module dir; fallback to the file name when relativizing fails or would leave the root (`..`). Other packages are
+  prefixed with a label: the package name, `name@version` when two packages share a name, else the identity
+  (`p_<hex>`). The project tool writes `name` / `version` into the source plan (optional fields, schema still 1);
+  text outside a bounded label charset (<= 64 bytes, no `.` / `..`) is dropped, never rejected. The binary
+  contains no absolute fixture dir (both slash spellings tested; `--module-root` sibling and dependency rows).
 - IR snapshot gate (1890 frozen fixtures, 3780 builds, debug + release): step 8: 2114 IR files byte-identical, 12
   fixtures E9000 -> ok (repeat programs); step 9: 2126 identical, 40 E9000 -> ok (subslice programs); step 10: all
   2166 differ raw (source path + panic globals) and all are equal after masking those globals, panic operands and
   float-cast bound constants (52 files change bounds).
 - Every new test shown failing on the previous step's binary (private copies, not `build/cruxc.exe`).
+- Review fixes (PASS with SHOULD/NIT): privacy fallback rows (`..` mutant fails), dependency label (old binaries
+  print `p_<hex>/`), inexact float lower-bound traps (mutant without the `v < min` check fails), `[-0.0; 2]` sign
+  check (`1.0 / x`; mutant folding -0.0 to zero fails).
 - Capabilities gain `repeat_literals`, `constant_lengths`, `mutable_slices`, `subslicing`, `type_aliases`; CMake
   0.3.10.
