@@ -1,0 +1,3535 @@
+{
+ "schema_version": "0.1",
+ "label": "R1 HEAD 67906b5 Release, scratch patch array_value_limit = 1<<20 (never committed), quiet 3-sample 16/64 KiB",
+ "invocation": [
+  "scripts/benchmark_compile.py",
+  "C:/Users/willr/AppData/Local/Temp/claude/a81c33e31edd8639/0abf3f5a-f083-4a09-b063-ac6afd08a87a/scratchpad/patched/build-release/covalc.exe",
+  "--work",
+  "C:/Users/willr/AppData/Local/Temp/claude/a81c33e31edd8639/0abf3f5a-f083-4a09-b063-ac6afd08a87a/scratchpad/cb-quiet",
+  "--timeout",
+  "180",
+  "--sizes-kib",
+  "16,64",
+  "--samples",
+  "3",
+  "--large-samples",
+  "3",
+  "--no-skip",
+  "--label",
+  "R1 HEAD 67906b5 Release, scratch patch array_value_limit = 1<<20 (never committed), quiet 3-sample 16/64 KiB",
+  "--output",
+  "benchmarks/performance/2026-11-16/windows-compile-baseline-patched-quiet.json"
+ ],
+ "started_utc": "2026-11-17T04:51:42.705901+00:00",
+ "compiler": "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\patched\\build-release\\covalc.exe",
+ "compiler_version": "0.3.7-prototype",
+ "compiler_sha256": "6cceffd866270ff1cda4d30ec079da604e23032b338e7e6ce2e3c196870830ce",
+ "harness_sha256": "5b2c5c4c49dbfa6c67e90acd4101343f0ff479266b97614bd6a76a5203e5a91b",
+ "clang": "C:/Program Files/LLVM/bin/clang.exe",
+ "host": "Windows-11-10.0.26300-SP0",
+ "logical_cpus": 32,
+ "method": "serial builds, fresh cache root per sample, process-tree wall time; stage times from --timings; frames from clang -S (.seh_stackalloc) or -stack-size-section",
+ "value": "struct Big { tag: u64; data: u64[(size - 16) / 8]; } (data split into fields of <= 65535 elements)",
+ "settings": {
+  "samples": 3,
+  "large_samples": 3,
+  "large_from_kib": 16,
+  "timeout_s": 180.0,
+  "memory_limit_mib": 16384,
+  "skip_after_failure": false
+ },
+ "runs": [
+  {
+   "shape": "binding",
+   "size_kib": 16,
+   "value_bytes": 16376,
+   "level": "O0",
+   "source_bytes": 6385,
+   "expected_exit": 3,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.5296,
+     "peak_job_memory_bytes": 177774592,
+     "milliseconds": {
+      "artifact_validation": 0.0119,
+      "compiler_identity": 3.0676,
+      "lex": 0.328,
+      "link": 74.5247,
+      "llvm_ir": 2.9553,
+      "load_modules": 0.1373,
+      "object_generation": 335.421,
+      "parse": 0.6665,
+      "read": 6.3226,
+      "reference_loans": 0.1725,
+      "resolve_and_typecheck": 0.3615,
+      "runtime_cache_validation": 0.0197,
+      "runtime_compilation": 76.9176
+     },
+     "ir_bytes": 17754,
+     "run_exit": 3,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.5241,
+     "peak_job_memory_bytes": 177778688,
+     "milliseconds": {
+      "artifact_validation": 0.0126,
+      "compiler_identity": 3.0425,
+      "lex": 0.3362,
+      "link": 78.0602,
+      "llvm_ir": 3.0382,
+      "load_modules": 0.1314,
+      "object_generation": 334.136,
+      "parse": 0.6803,
+      "read": 0.1041,
+      "reference_loans": 0.1725,
+      "resolve_and_typecheck": 0.3803,
+      "runtime_cache_validation": 0.0172,
+      "runtime_compilation": 50.4918
+     },
+     "ir_bytes": 17754,
+     "run_exit": 3,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.5147,
+     "peak_job_memory_bytes": 177684480,
+     "milliseconds": {
+      "artifact_validation": 0.0114,
+      "compiler_identity": 2.9015,
+      "lex": 0.3484,
+      "link": 74.2291,
+      "llvm_ir": 2.8542,
+      "load_modules": 0.1237,
+      "object_generation": 358.519,
+      "parse": 0.6683,
+      "read": 0.0884,
+      "reference_loans": 0.1798,
+      "resolve_and_typecheck": 0.3667,
+      "runtime_cache_validation": 0.0161,
+      "runtime_compilation": 47.0802
+     },
+     "ir_bytes": 17754,
+     "run_exit": 3,
+     "run_correct": true
+    }
+   ],
+   "frames": {
+    "max_bytes": 179624,
+    "function": "coval_fn_main$main",
+    "per_function": {
+     "coval_fn_main$make": 8,
+     "coval_fn_main$main": 179624,
+     "main": 40
+    }
+   },
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 0.5241,
+    "min_wall_s": 0.5147,
+    "max_wall_s": 0.5296,
+    "median_llvm_ir_ms": 2.9553,
+    "median_object_ms": 335.421,
+    "ir_bytes": 17754,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "binding",
+   "size_kib": 64,
+   "value_bytes": 65528,
+   "level": "O0",
+   "source_bytes": 24817,
+   "expected_exit": 3,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 4.3236,
+     "peak_job_memory_bytes": 250499072,
+     "milliseconds": {
+      "artifact_validation": 0.0137,
+      "compiler_identity": 3.0903,
+      "lex": 5.642,
+      "link": 78.193,
+      "llvm_ir": 4.5013,
+      "load_modules": 0.7688,
+      "object_generation": 4101.63,
+      "parse": 8.1285,
+      "read": 13.1524,
+      "reference_loans": 1.3302,
+      "resolve_and_typecheck": 2.2558,
+      "runtime_cache_validation": 0.0195,
+      "runtime_compilation": 61.317
+     },
+     "ir_bytes": 60762,
+     "run_exit": 3,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 4.2152,
+     "peak_job_memory_bytes": 250580992,
+     "milliseconds": {
+      "artifact_validation": 0.0146,
+      "compiler_identity": 2.9871,
+      "lex": 1.2541,
+      "link": 88.4648,
+      "llvm_ir": 3.2135,
+      "load_modules": 0.1484,
+      "object_generation": 4025.7,
+      "parse": 2.2278,
+      "read": 0.1256,
+      "reference_loans": 0.6364,
+      "resolve_and_typecheck": 1.2454,
+      "runtime_cache_validation": 0.0182,
+      "runtime_compilation": 52.1742
+     },
+     "ir_bytes": 60762,
+     "run_exit": 3,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 4.2165,
+     "peak_job_memory_bytes": 250515456,
+     "milliseconds": {
+      "artifact_validation": 0.0154,
+      "compiler_identity": 2.9007,
+      "lex": 1.2859,
+      "link": 100.423,
+      "llvm_ir": 3.3856,
+      "load_modules": 0.1475,
+      "object_generation": 3996.69,
+      "parse": 2.2247,
+      "read": 0.1538,
+      "reference_loans": 0.5934,
+      "resolve_and_typecheck": 1.2914,
+      "runtime_cache_validation": 0.0156,
+      "runtime_compilation": 50.5579
+     },
+     "ir_bytes": 60762,
+     "run_exit": 3,
+     "run_correct": true
+    }
+   ],
+   "frames": {
+    "max_bytes": 720296,
+    "function": "coval_fn_main$main",
+    "per_function": {
+     "coval_fn_main$make": 8,
+     "coval_fn_main$main": 720296,
+     "main": 40
+    }
+   },
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 4.2165,
+    "min_wall_s": 4.2152,
+    "max_wall_s": 4.3236,
+    "median_llvm_ir_ms": 3.3856,
+    "median_object_ms": 4025.7,
+    "ir_bytes": 60762,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "binding",
+   "size_kib": 16,
+   "value_bytes": 16376,
+   "level": "O2",
+   "source_bytes": 6385,
+   "expected_exit": 3,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.2247,
+     "peak_job_memory_bytes": 177750016,
+     "milliseconds": {
+      "artifact_validation": 0.0128,
+      "compiler_identity": 3.0304,
+      "lex": 0.3713,
+      "link": 74.0265,
+      "llvm_ir": 2.6633,
+      "load_modules": 0.1306,
+      "object_generation": 64.2646,
+      "parse": 0.6765,
+      "read": 0.6139,
+      "reference_loans": 0.1784,
+      "resolve_and_typecheck": 0.361,
+      "runtime_cache_validation": 0.0178,
+      "runtime_compilation": 52.0843
+     },
+     "ir_bytes": 17754,
+     "run_exit": 3,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.2308,
+     "peak_job_memory_bytes": 177950720,
+     "milliseconds": {
+      "artifact_validation": 0.0135,
+      "compiler_identity": 2.9587,
+      "lex": 0.4014,
+      "link": 77.8461,
+      "llvm_ir": 2.7766,
+      "load_modules": 0.1256,
+      "object_generation": 67.4732,
+      "parse": 0.6651,
+      "read": 0.1048,
+      "reference_loans": 0.1722,
+      "resolve_and_typecheck": 0.3641,
+      "runtime_cache_validation": 0.0155,
+      "runtime_compilation": 52.2987
+     },
+     "ir_bytes": 17754,
+     "run_exit": 3,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.2417,
+     "peak_job_memory_bytes": 177823744,
+     "milliseconds": {
+      "artifact_validation": 0.0123,
+      "compiler_identity": 2.9589,
+      "lex": 0.3538,
+      "link": 96.7222,
+      "llvm_ir": 2.9098,
+      "load_modules": 0.1302,
+      "object_generation": 63.1117,
+      "parse": 0.6556,
+      "read": 0.1597,
+      "reference_loans": 0.1844,
+      "resolve_and_typecheck": 0.3665,
+      "runtime_cache_validation": 0.0182,
+      "runtime_compilation": 48.6988
+     },
+     "ir_bytes": 17754,
+     "run_exit": 3,
+     "run_correct": true
+    }
+   ],
+   "frames": {
+    "max_bytes": 0,
+    "function": null,
+    "per_function": {}
+   },
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 0.2308,
+    "min_wall_s": 0.2247,
+    "max_wall_s": 0.2417,
+    "median_llvm_ir_ms": 2.7766,
+    "median_object_ms": 64.2646,
+    "ir_bytes": 17754,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "binding",
+   "size_kib": 64,
+   "value_bytes": 65528,
+   "level": "O2",
+   "source_bytes": 24817,
+   "expected_exit": 3,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.3316,
+     "peak_job_memory_bytes": 181284864,
+     "milliseconds": {
+      "artifact_validation": 0.011,
+      "compiler_identity": 2.9244,
+      "lex": 1.1805,
+      "link": 74.718,
+      "llvm_ir": 3.3746,
+      "load_modules": 0.1828,
+      "object_generation": 159.442,
+      "parse": 2.0882,
+      "read": 6.474,
+      "reference_loans": 0.6016,
+      "resolve_and_typecheck": 1.1799,
+      "runtime_cache_validation": 0.0155,
+      "runtime_compilation": 53.6984
+     },
+     "ir_bytes": 60762,
+     "run_exit": 3,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.3283,
+     "peak_job_memory_bytes": 182226944,
+     "milliseconds": {
+      "artifact_validation": 0.015,
+      "compiler_identity": 2.9542,
+      "lex": 1.1436,
+      "link": 72.8251,
+      "llvm_ir": 3.2038,
+      "load_modules": 0.1375,
+      "object_generation": 166.582,
+      "parse": 2.0759,
+      "read": 0.1324,
+      "reference_loans": 0.5698,
+      "resolve_and_typecheck": 1.1818,
+      "runtime_cache_validation": 0.0268,
+      "runtime_compilation": 52.0829
+     },
+     "ir_bytes": 60762,
+     "run_exit": 3,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.3267,
+     "peak_job_memory_bytes": 182067200,
+     "milliseconds": {
+      "artifact_validation": 0.0136,
+      "compiler_identity": 2.9441,
+      "lex": 1.1887,
+      "link": 74.6963,
+      "llvm_ir": 3.4876,
+      "load_modules": 0.1302,
+      "object_generation": 166.093,
+      "parse": 2.1132,
+      "read": 0.1383,
+      "reference_loans": 0.6744,
+      "resolve_and_typecheck": 1.287,
+      "runtime_cache_validation": 0.0166,
+      "runtime_compilation": 48.2073
+     },
+     "ir_bytes": 60762,
+     "run_exit": 3,
+     "run_correct": true
+    }
+   ],
+   "frames": {
+    "max_bytes": 0,
+    "function": null,
+    "per_function": {}
+   },
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 0.3283,
+    "min_wall_s": 0.3267,
+    "max_wall_s": 0.3316,
+    "median_llvm_ir_ms": 3.3746,
+    "median_object_ms": 166.093,
+    "ir_bytes": 60762,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "assign",
+   "size_kib": 16,
+   "value_bytes": 16376,
+   "level": "O0",
+   "source_bytes": 6363,
+   "expected_exit": 3,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.8721,
+     "peak_job_memory_bytes": 177668096,
+     "milliseconds": {
+      "artifact_validation": 0.0112,
+      "compiler_identity": 2.9285,
+      "lex": 0.3566,
+      "link": 72.1093,
+      "llvm_ir": 2.762,
+      "load_modules": 0.1991,
+      "object_generation": 704.942,
+      "parse": 0.6706,
+      "read": 10.5252,
+      "reference_loans": 0.1809,
+      "resolve_and_typecheck": 0.3621,
+      "runtime_cache_validation": 0.0162,
+      "runtime_compilation": 49.7683
+     },
+     "ir_bytes": 16729,
+     "run_exit": 3,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.8306,
+     "peak_job_memory_bytes": 177721344,
+     "milliseconds": {
+      "artifact_validation": 0.0129,
+      "compiler_identity": 3.019,
+      "lex": 0.2963,
+      "link": 76.5232,
+      "llvm_ir": 2.7423,
+      "load_modules": 0.1372,
+      "object_generation": 670.327,
+      "parse": 0.7396,
+      "read": 0.0965,
+      "reference_loans": 0.1745,
+      "resolve_and_typecheck": 0.3491,
+      "runtime_cache_validation": 0.0203,
+      "runtime_compilation": 48.9971
+     },
+     "ir_bytes": 16729,
+     "run_exit": 3,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.8634,
+     "peak_job_memory_bytes": 177684480,
+     "milliseconds": {
+      "artifact_validation": 0.0125,
+      "compiler_identity": 2.9257,
+      "lex": 0.36,
+      "link": 99.0102,
+      "llvm_ir": 2.7994,
+      "load_modules": 0.13,
+      "object_generation": 678.743,
+      "parse": 0.6681,
+      "read": 0.1048,
+      "reference_loans": 0.1772,
+      "resolve_and_typecheck": 0.3466,
+      "runtime_cache_validation": 0.0146,
+      "runtime_compilation": 50.2343
+     },
+     "ir_bytes": 16729,
+     "run_exit": 3,
+     "run_correct": true
+    }
+   ],
+   "frames": {
+    "max_bytes": 179592,
+    "function": "coval_fn_main$main",
+    "per_function": {
+     "coval_fn_main$make": 8,
+     "coval_fn_main$main": 179592,
+     "main": 40
+    }
+   },
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 0.8634,
+    "min_wall_s": 0.8306,
+    "max_wall_s": 0.8721,
+    "median_llvm_ir_ms": 2.762,
+    "median_object_ms": 678.743,
+    "ir_bytes": 16729,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "assign",
+   "size_kib": 64,
+   "value_bytes": 65528,
+   "level": "O0",
+   "source_bytes": 24795,
+   "expected_exit": 3,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 10.7018,
+     "peak_job_memory_bytes": 254644224,
+     "milliseconds": {
+      "artifact_validation": 0.0124,
+      "compiler_identity": 2.9715,
+      "lex": 1.2377,
+      "link": 72.2488,
+      "llvm_ir": 3.2358,
+      "load_modules": 0.1674,
+      "object_generation": 10529.4,
+      "parse": 2.2113,
+      "read": 7.1071,
+      "reference_loans": 0.5824,
+      "resolve_and_typecheck": 1.1719,
+      "runtime_cache_validation": 0.0171,
+      "runtime_compilation": 49.9289
+     },
+     "ir_bytes": 59737,
+     "run_exit": 3,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 10.6263,
+     "peak_job_memory_bytes": 250322944,
+     "milliseconds": {
+      "artifact_validation": 0.0119,
+      "compiler_identity": 2.9322,
+      "lex": 1.2113,
+      "link": 87.244,
+      "llvm_ir": 3.0714,
+      "load_modules": 0.1367,
+      "object_generation": 10446.1,
+      "parse": 2.0465,
+      "read": 0.133,
+      "reference_loans": 0.5493,
+      "resolve_and_typecheck": 1.1316,
+      "runtime_cache_validation": 0.0301,
+      "runtime_compilation": 49.2771
+     },
+     "ir_bytes": 59737,
+     "run_exit": 3,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 10.9531,
+     "peak_job_memory_bytes": 250400768,
+     "milliseconds": {
+      "artifact_validation": 0.0126,
+      "compiler_identity": 2.8847,
+      "lex": 1.336,
+      "link": 78.5436,
+      "llvm_ir": 3.1801,
+      "load_modules": 0.2095,
+      "object_generation": 10778.8,
+      "parse": 2.1837,
+      "read": 0.1482,
+      "reference_loans": 0.5921,
+      "resolve_and_typecheck": 1.1662,
+      "runtime_cache_validation": 0.021,
+      "runtime_compilation": 50.928
+     },
+     "ir_bytes": 59737,
+     "run_exit": 3,
+     "run_correct": true
+    }
+   ],
+   "frames": {
+    "max_bytes": 720264,
+    "function": "coval_fn_main$main",
+    "per_function": {
+     "coval_fn_main$make": 8,
+     "coval_fn_main$main": 720264,
+     "main": 40
+    }
+   },
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 10.7018,
+    "min_wall_s": 10.6263,
+    "max_wall_s": 10.9531,
+    "median_llvm_ir_ms": 3.1801,
+    "median_object_ms": 10529.4,
+    "ir_bytes": 59737,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "assign",
+   "size_kib": 16,
+   "value_bytes": 16376,
+   "level": "O2",
+   "source_bytes": 6363,
+   "expected_exit": 3,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.2543,
+     "peak_job_memory_bytes": 177709056,
+     "milliseconds": {
+      "artifact_validation": 0.0217,
+      "compiler_identity": 2.9753,
+      "lex": 0.399,
+      "link": 101.286,
+      "llvm_ir": 3.0219,
+      "load_modules": 0.1628,
+      "object_generation": 61.4321,
+      "parse": 0.6759,
+      "read": 0.7091,
+      "reference_loans": 0.1747,
+      "resolve_and_typecheck": 0.3464,
+      "runtime_cache_validation": 0.0184,
+      "runtime_compilation": 57.9606
+     },
+     "ir_bytes": 16729,
+     "run_exit": 3,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.2212,
+     "peak_job_memory_bytes": 177881088,
+     "milliseconds": {
+      "artifact_validation": 0.0195,
+      "compiler_identity": 3.2142,
+      "lex": 0.2936,
+      "link": 76.9974,
+      "llvm_ir": 2.7783,
+      "load_modules": 0.169,
+      "object_generation": 60.3864,
+      "parse": 0.6254,
+      "read": 0.1041,
+      "reference_loans": 0.1921,
+      "resolve_and_typecheck": 0.3638,
+      "runtime_cache_validation": 0.0298,
+      "runtime_compilation": 49.3512
+     },
+     "ir_bytes": 16729,
+     "run_exit": 3,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.2201,
+     "peak_job_memory_bytes": 178020352,
+     "milliseconds": {
+      "artifact_validation": 0.0241,
+      "compiler_identity": 3.277,
+      "lex": 0.3409,
+      "link": 74.4349,
+      "llvm_ir": 2.8301,
+      "load_modules": 0.1507,
+      "object_generation": 56.0555,
+      "parse": 0.6544,
+      "read": 0.1061,
+      "reference_loans": 0.176,
+      "resolve_and_typecheck": 0.3554,
+      "runtime_cache_validation": 0.0319,
+      "runtime_compilation": 55.5041
+     },
+     "ir_bytes": 16729,
+     "run_exit": 3,
+     "run_correct": true
+    }
+   ],
+   "frames": {
+    "max_bytes": 0,
+    "function": null,
+    "per_function": {}
+   },
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 0.2212,
+    "min_wall_s": 0.2201,
+    "max_wall_s": 0.2543,
+    "median_llvm_ir_ms": 2.8301,
+    "median_object_ms": 60.3864,
+    "ir_bytes": 16729,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "assign",
+   "size_kib": 64,
+   "value_bytes": 65528,
+   "level": "O2",
+   "source_bytes": 24795,
+   "expected_exit": 3,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.3351,
+     "peak_job_memory_bytes": 181977088,
+     "milliseconds": {
+      "artifact_validation": 0.0113,
+      "compiler_identity": 3.0219,
+      "lex": 1.1916,
+      "link": 76.0844,
+      "llvm_ir": 3.2648,
+      "load_modules": 0.1868,
+      "object_generation": 140.812,
+      "parse": 2.116,
+      "read": 13.662,
+      "reference_loans": 0.6034,
+      "resolve_and_typecheck": 1.1781,
+      "runtime_cache_validation": 0.0166,
+      "runtime_compilation": 57.9619
+     },
+     "ir_bytes": 59737,
+     "run_exit": 3,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.3178,
+     "peak_job_memory_bytes": 181813248,
+     "milliseconds": {
+      "artifact_validation": 0.0136,
+      "compiler_identity": 2.9794,
+      "lex": 1.1954,
+      "link": 97.9046,
+      "llvm_ir": 3.4765,
+      "load_modules": 0.3418,
+      "object_generation": 129.983,
+      "parse": 2.8967,
+      "read": 0.1412,
+      "reference_loans": 0.7956,
+      "resolve_and_typecheck": 1.8019,
+      "runtime_cache_validation": 0.0211,
+      "runtime_compilation": 49.0349
+     },
+     "ir_bytes": 59737,
+     "run_exit": 3,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.3066,
+     "peak_job_memory_bytes": 181977088,
+     "milliseconds": {
+      "artifact_validation": 0.012,
+      "compiler_identity": 2.9942,
+      "lex": 1.1487,
+      "link": 75.4624,
+      "llvm_ir": 3.2868,
+      "load_modules": 0.1428,
+      "object_generation": 136.487,
+      "parse": 2.0632,
+      "read": 0.1332,
+      "reference_loans": 0.6484,
+      "resolve_and_typecheck": 1.1795,
+      "runtime_cache_validation": 0.0165,
+      "runtime_compilation": 54.2518
+     },
+     "ir_bytes": 59737,
+     "run_exit": 3,
+     "run_correct": true
+    }
+   ],
+   "frames": {
+    "max_bytes": 0,
+    "function": null,
+    "per_function": {}
+   },
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 0.3178,
+    "min_wall_s": 0.3066,
+    "max_wall_s": 0.3351,
+    "median_llvm_ir_ms": 3.2868,
+    "median_object_ms": 136.487,
+    "ir_bytes": 59737,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "param",
+   "size_kib": 16,
+   "value_bytes": 16376,
+   "level": "O0",
+   "source_bytes": 6418,
+   "expected_exit": 12,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.7327,
+     "peak_job_memory_bytes": 177840128,
+     "milliseconds": {
+      "artifact_validation": 0.0137,
+      "compiler_identity": 3.0795,
+      "lex": 0.3107,
+      "link": 77.271,
+      "llvm_ir": 4.0061,
+      "load_modules": 0.225,
+      "object_generation": 555.364,
+      "parse": 0.6725,
+      "read": 12.3479,
+      "reference_loans": 0.1759,
+      "resolve_and_typecheck": 0.3709,
+      "runtime_cache_validation": 0.0241,
+      "runtime_compilation": 49.5422
+     },
+     "ir_bytes": 19180,
+     "run_exit": 12,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.7383,
+     "peak_job_memory_bytes": 177934336,
+     "milliseconds": {
+      "artifact_validation": 0.0131,
+      "compiler_identity": 3.1126,
+      "lex": 0.345,
+      "link": 72.5728,
+      "llvm_ir": 2.8348,
+      "load_modules": 0.1454,
+      "object_generation": 575.842,
+      "parse": 0.6503,
+      "read": 0.1059,
+      "reference_loans": 0.1735,
+      "resolve_and_typecheck": 0.3709,
+      "runtime_cache_validation": 0.0263,
+      "runtime_compilation": 52.8357
+     },
+     "ir_bytes": 19180,
+     "run_exit": 12,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.7529,
+     "peak_job_memory_bytes": 177881088,
+     "milliseconds": {
+      "artifact_validation": 0.0121,
+      "compiler_identity": 3.0245,
+      "lex": 0.2833,
+      "link": 77.8936,
+      "llvm_ir": 2.7643,
+      "load_modules": 0.1372,
+      "object_generation": 563.309,
+      "parse": 0.6167,
+      "read": 0.0994,
+      "reference_loans": 0.1766,
+      "resolve_and_typecheck": 0.3695,
+      "runtime_cache_validation": 0.0167,
+      "runtime_compilation": 51.2777
+     },
+     "ir_bytes": 19180,
+     "run_exit": 12,
+     "run_correct": true
+    }
+   ],
+   "frames": {
+    "max_bytes": 130504,
+    "function": "coval_fn_main$main",
+    "per_function": {
+     "coval_fn_main$make": 8,
+     "coval_fn_main$take": 32696,
+     "coval_fn_main$main": 130504,
+     "main": 40
+    }
+   },
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 0.7383,
+    "min_wall_s": 0.7327,
+    "max_wall_s": 0.7529,
+    "median_llvm_ir_ms": 2.8348,
+    "median_object_ms": 563.309,
+    "ir_bytes": 19180,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "param",
+   "size_kib": 64,
+   "value_bytes": 65528,
+   "level": "O0",
+   "source_bytes": 24850,
+   "expected_exit": 12,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 5.6692,
+     "peak_job_memory_bytes": 202366976,
+     "milliseconds": {
+      "artifact_validation": 0.0305,
+      "compiler_identity": 3,
+      "lex": 1.1605,
+      "link": 104.476,
+      "llvm_ir": 3.1973,
+      "load_modules": 0.1551,
+      "object_generation": 5465.89,
+      "parse": 2.0689,
+      "read": 7.1409,
+      "reference_loans": 0.5958,
+      "resolve_and_typecheck": 1.1799,
+      "runtime_cache_validation": 0.0207,
+      "runtime_compilation": 48.0977
+     },
+     "ir_bytes": 62188,
+     "run_exit": 12,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 5.5692,
+     "peak_job_memory_bytes": 202346496,
+     "milliseconds": {
+      "artifact_validation": 0.0124,
+      "compiler_identity": 2.9074,
+      "lex": 1.1776,
+      "link": 72.9842,
+      "llvm_ir": 3.9269,
+      "load_modules": 0.1292,
+      "object_generation": 5396.71,
+      "parse": 2.0906,
+      "read": 0.1328,
+      "reference_loans": 0.645,
+      "resolve_and_typecheck": 1.1715,
+      "runtime_cache_validation": 0.0164,
+      "runtime_compilation": 50.1074
+     },
+     "ir_bytes": 62188,
+     "run_exit": 12,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 5.7535,
+     "peak_job_memory_bytes": 202252288,
+     "milliseconds": {
+      "artifact_validation": 0.0166,
+      "compiler_identity": 3.0473,
+      "lex": 1.2421,
+      "link": 73.8291,
+      "llvm_ir": 3.4107,
+      "load_modules": 0.1966,
+      "object_generation": 5568.43,
+      "parse": 2.1992,
+      "read": 0.1271,
+      "reference_loans": 0.5984,
+      "resolve_and_typecheck": 1.2646,
+      "runtime_cache_validation": 0.0178,
+      "runtime_compilation": 65.1243
+     },
+     "ir_bytes": 62188,
+     "run_exit": 12,
+     "run_correct": true
+    }
+   ],
+   "frames": {
+    "max_bytes": 523720,
+    "function": "coval_fn_main$main",
+    "per_function": {
+     "coval_fn_main$make": 8,
+     "coval_fn_main$take": 131000,
+     "coval_fn_main$main": 523720,
+     "main": 40
+    }
+   },
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 5.6692,
+    "min_wall_s": 5.5692,
+    "max_wall_s": 5.7535,
+    "median_llvm_ir_ms": 3.4107,
+    "median_object_ms": 5465.89,
+    "ir_bytes": 62188,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "param",
+   "size_kib": 16,
+   "value_bytes": 16376,
+   "level": "O2",
+   "source_bytes": 6418,
+   "expected_exit": 12,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.2271,
+     "peak_job_memory_bytes": 177721344,
+     "milliseconds": {
+      "artifact_validation": 0.0156,
+      "compiler_identity": 3.1564,
+      "lex": 0.3548,
+      "link": 72.7419,
+      "llvm_ir": 2.733,
+      "load_modules": 0.1349,
+      "object_generation": 66.4741,
+      "parse": 0.6588,
+      "read": 1.4854,
+      "reference_loans": 0.1812,
+      "resolve_and_typecheck": 0.3665,
+      "runtime_cache_validation": 0.0278,
+      "runtime_compilation": 51.1264
+     },
+     "ir_bytes": 19180,
+     "run_exit": 12,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.236,
+     "peak_job_memory_bytes": 177827840,
+     "milliseconds": {
+      "artifact_validation": 0.0125,
+      "compiler_identity": 3.0415,
+      "lex": 0.3538,
+      "link": 74.7284,
+      "llvm_ir": 3.0718,
+      "load_modules": 0.1285,
+      "object_generation": 77.1802,
+      "parse": 0.6533,
+      "read": 0.0956,
+      "reference_loans": 0.1754,
+      "resolve_and_typecheck": 0.3718,
+      "runtime_cache_validation": 0.0183,
+      "runtime_compilation": 43.9515
+     },
+     "ir_bytes": 19180,
+     "run_exit": 12,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.2336,
+     "peak_job_memory_bytes": 177819648,
+     "milliseconds": {
+      "artifact_validation": 0.0127,
+      "compiler_identity": 2.9231,
+      "lex": 0.4014,
+      "link": 76.913,
+      "llvm_ir": 2.8775,
+      "load_modules": 0.1331,
+      "object_generation": 73.1539,
+      "parse": 0.6621,
+      "read": 0.0911,
+      "reference_loans": 0.172,
+      "resolve_and_typecheck": 0.3644,
+      "runtime_cache_validation": 0.0155,
+      "runtime_compilation": 47.7728
+     },
+     "ir_bytes": 19180,
+     "run_exit": 12,
+     "run_correct": true
+    }
+   ],
+   "frames": {
+    "max_bytes": 40,
+    "function": "main",
+    "per_function": {
+     "main": 40
+    }
+   },
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 0.2336,
+    "min_wall_s": 0.2271,
+    "max_wall_s": 0.236,
+    "median_llvm_ir_ms": 2.8775,
+    "median_object_ms": 73.1539,
+    "ir_bytes": 19180,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "param",
+   "size_kib": 64,
+   "value_bytes": 65528,
+   "level": "O2",
+   "source_bytes": 24850,
+   "expected_exit": 12,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.3046,
+     "peak_job_memory_bytes": 181907456,
+     "milliseconds": {
+      "artifact_validation": 0.0134,
+      "compiler_identity": 3.0435,
+      "lex": 1.2138,
+      "link": 76.6561,
+      "llvm_ir": 3.4246,
+      "load_modules": 0.1744,
+      "object_generation": 126.658,
+      "parse": 2.369,
+      "read": 11.3261,
+      "reference_loans": 0.8194,
+      "resolve_and_typecheck": 1.3365,
+      "runtime_cache_validation": 0.0167,
+      "runtime_compilation": 51.1185
+     },
+     "ir_bytes": 62188,
+     "run_exit": 12,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.2954,
+     "peak_job_memory_bytes": 182116352,
+     "milliseconds": {
+      "artifact_validation": 0.012,
+      "compiler_identity": 2.9297,
+      "lex": 1.2785,
+      "link": 72.5709,
+      "llvm_ir": 3.4236,
+      "load_modules": 0.1458,
+      "object_generation": 133.588,
+      "parse": 2.1427,
+      "read": 0.1297,
+      "reference_loans": 0.7164,
+      "resolve_and_typecheck": 1.2975,
+      "runtime_cache_validation": 0.016,
+      "runtime_compilation": 49.438
+     },
+     "ir_bytes": 62188,
+     "run_exit": 12,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.3221,
+     "peak_job_memory_bytes": 181370880,
+     "milliseconds": {
+      "artifact_validation": 0.012,
+      "compiler_identity": 2.8586,
+      "lex": 1.2512,
+      "link": 72.577,
+      "llvm_ir": 3.4814,
+      "load_modules": 0.1273,
+      "object_generation": 130.895,
+      "parse": 2.2175,
+      "read": 0.1341,
+      "reference_loans": 0.605,
+      "resolve_and_typecheck": 1.2128,
+      "runtime_cache_validation": 0.0161,
+      "runtime_compilation": 78.4315
+     },
+     "ir_bytes": 62188,
+     "run_exit": 12,
+     "run_correct": true
+    }
+   ],
+   "frames": {
+    "max_bytes": 40,
+    "function": "main",
+    "per_function": {
+     "main": 40
+    }
+   },
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 0.3046,
+    "min_wall_s": 0.2954,
+    "max_wall_s": 0.3221,
+    "median_llvm_ir_ms": 3.4246,
+    "median_object_ms": 130.895,
+    "ir_bytes": 62188,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "return",
+   "size_kib": 16,
+   "value_bytes": 16376,
+   "level": "O0",
+   "source_bytes": 6461,
+   "expected_exit": 3,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 1.0813,
+     "peak_job_memory_bytes": 177647616,
+     "milliseconds": {
+      "artifact_validation": 0.0123,
+      "compiler_identity": 2.9311,
+      "lex": 0.3597,
+      "link": 75.9129,
+      "llvm_ir": 2.8508,
+      "load_modules": 0.159,
+      "object_generation": 899.912,
+      "parse": 0.6779,
+      "read": 16.087,
+      "reference_loans": 0.1718,
+      "resolve_and_typecheck": 0.3497,
+      "runtime_cache_validation": 0.015,
+      "runtime_compilation": 54.4524
+     },
+     "ir_bytes": 17953,
+     "run_exit": 3,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 1.0573,
+     "peak_job_memory_bytes": 177717248,
+     "milliseconds": {
+      "artifact_validation": 0.0121,
+      "compiler_identity": 3.0612,
+      "lex": 0.363,
+      "link": 72.5481,
+      "llvm_ir": 3.1206,
+      "load_modules": 0.1387,
+      "object_generation": 901.536,
+      "parse": 0.6525,
+      "read": 0.1072,
+      "reference_loans": 0.1755,
+      "resolve_and_typecheck": 0.3527,
+      "runtime_cache_validation": 0.0172,
+      "runtime_compilation": 46.8857
+     },
+     "ir_bytes": 17953,
+     "run_exit": 3,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 1.0529,
+     "peak_job_memory_bytes": 177557504,
+     "milliseconds": {
+      "artifact_validation": 0.0119,
+      "compiler_identity": 2.989,
+      "lex": 0.3259,
+      "link": 74.4109,
+      "llvm_ir": 2.8492,
+      "load_modules": 0.1336,
+      "object_generation": 898.371,
+      "parse": 0.6662,
+      "read": 0.1066,
+      "reference_loans": 0.1747,
+      "resolve_and_typecheck": 0.3541,
+      "runtime_cache_validation": 0.0158,
+      "runtime_compilation": 44.0215
+     },
+     "ir_bytes": 17953,
+     "run_exit": 3,
+     "run_correct": true
+    }
+   ],
+   "frames": {
+    "max_bytes": 49048,
+    "function": "coval_fn_main$main",
+    "per_function": {
+     "coval_fn_main$make": 8,
+     "coval_fn_main$r1": 32712,
+     "coval_fn_main$r2": 32712,
+     "coval_fn_main$r3": 32712,
+     "coval_fn_main$main": 49048,
+     "main": 40
+    }
+   },
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 1.0573,
+    "min_wall_s": 1.0529,
+    "max_wall_s": 1.0813,
+    "median_llvm_ir_ms": 2.8508,
+    "median_object_ms": 899.912,
+    "ir_bytes": 17953,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "return",
+   "size_kib": 64,
+   "value_bytes": 65528,
+   "level": "O0",
+   "source_bytes": 24893,
+   "expected_exit": 3,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 15.1036,
+     "peak_job_memory_bytes": 182210560,
+     "milliseconds": {
+      "artifact_validation": 0.0141,
+      "compiler_identity": 2.8772,
+      "lex": 1.1875,
+      "link": 73.3858,
+      "llvm_ir": 3.2346,
+      "load_modules": 0.1727,
+      "object_generation": 14932.2,
+      "parse": 2.0919,
+      "read": 9.5172,
+      "reference_loans": 0.5857,
+      "resolve_and_typecheck": 1.1801,
+      "runtime_cache_validation": 0.0166,
+      "runtime_compilation": 48.1967
+     },
+     "ir_bytes": 60961,
+     "run_exit": 3,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 18.4056,
+     "peak_job_memory_bytes": 182255616,
+     "milliseconds": {
+      "artifact_validation": 0.0365,
+      "compiler_identity": 3.1776,
+      "lex": 1.266,
+      "link": 74.7647,
+      "llvm_ir": 5.2268,
+      "load_modules": 0.1635,
+      "object_generation": 18219.4,
+      "parse": 2.3169,
+      "read": 0.1487,
+      "reference_loans": 0.7721,
+      "resolve_and_typecheck": 1.29,
+      "runtime_cache_validation": 0.0454,
+      "runtime_compilation": 58.2688
+     },
+     "ir_bytes": 60961,
+     "run_exit": 3,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 14.962,
+     "peak_job_memory_bytes": 182472704,
+     "milliseconds": {
+      "artifact_validation": 0.014,
+      "compiler_identity": 3.084,
+      "lex": 1.1686,
+      "link": 73.439,
+      "llvm_ir": 3.2919,
+      "load_modules": 0.1306,
+      "object_generation": 14788.8,
+      "parse": 2.0549,
+      "read": 0.1572,
+      "reference_loans": 0.5897,
+      "resolve_and_typecheck": 1.167,
+      "runtime_cache_validation": 0.0168,
+      "runtime_compilation": 50.4977
+     },
+     "ir_bytes": 60961,
+     "run_exit": 3,
+     "run_correct": true
+    }
+   ],
+   "frames": {
+    "max_bytes": 196504,
+    "function": "coval_fn_main$main",
+    "per_function": {
+     "coval_fn_main$make": 8,
+     "coval_fn_main$r1": 131016,
+     "coval_fn_main$r2": 131016,
+     "coval_fn_main$r3": 131016,
+     "coval_fn_main$main": 196504,
+     "main": 40
+    }
+   },
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 15.1036,
+    "min_wall_s": 14.962,
+    "max_wall_s": 18.4056,
+    "median_llvm_ir_ms": 3.2919,
+    "median_object_ms": 14932.2,
+    "ir_bytes": 60961,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "return",
+   "size_kib": 16,
+   "value_bytes": 16376,
+   "level": "O2",
+   "source_bytes": 6461,
+   "expected_exit": 3,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.2191,
+     "peak_job_memory_bytes": 177700864,
+     "milliseconds": {
+      "artifact_validation": 0.0115,
+      "compiler_identity": 3.2464,
+      "lex": 0.3494,
+      "link": 86.8703,
+      "llvm_ir": 2.9085,
+      "load_modules": 0.1219,
+      "object_generation": 44.8775,
+      "parse": 0.6592,
+      "read": 0.5815,
+      "reference_loans": 0.1867,
+      "resolve_and_typecheck": 0.355,
+      "runtime_cache_validation": 0.0158,
+      "runtime_compilation": 52.0635
+     },
+     "ir_bytes": 17953,
+     "run_exit": 3,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.1855,
+     "peak_job_memory_bytes": 177684480,
+     "milliseconds": {
+      "artifact_validation": 0.0111,
+      "compiler_identity": 2.8541,
+      "lex": 0.3338,
+      "link": 70.0995,
+      "llvm_ir": 2.6063,
+      "load_modules": 0.1212,
+      "object_generation": 37.6043,
+      "parse": 0.6627,
+      "read": 0.0955,
+      "reference_loans": 0.1824,
+      "resolve_and_typecheck": 0.3798,
+      "runtime_cache_validation": 0.0143,
+      "runtime_compilation": 46.4848
+     },
+     "ir_bytes": 17953,
+     "run_exit": 3,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.1947,
+     "peak_job_memory_bytes": 173719552,
+     "milliseconds": {
+      "artifact_validation": 0.0108,
+      "compiler_identity": 2.9145,
+      "lex": 0.3354,
+      "link": 69.4809,
+      "llvm_ir": 2.6359,
+      "load_modules": 0.1297,
+      "object_generation": 43.9655,
+      "parse": 0.6505,
+      "read": 0.1005,
+      "reference_loans": 0.1754,
+      "resolve_and_typecheck": 0.345,
+      "runtime_cache_validation": 0.023,
+      "runtime_compilation": 50.0478
+     },
+     "ir_bytes": 17953,
+     "run_exit": 3,
+     "run_correct": true
+    }
+   ],
+   "frames": {
+    "max_bytes": 0,
+    "function": null,
+    "per_function": {}
+   },
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 0.1947,
+    "min_wall_s": 0.1855,
+    "max_wall_s": 0.2191,
+    "median_llvm_ir_ms": 2.6359,
+    "median_object_ms": 43.9655,
+    "ir_bytes": 17953,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "return",
+   "size_kib": 64,
+   "value_bytes": 65528,
+   "level": "O2",
+   "source_bytes": 24893,
+   "expected_exit": 3,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.2173,
+     "peak_job_memory_bytes": 181989376,
+     "milliseconds": {
+      "artifact_validation": 0.0119,
+      "compiler_identity": 2.8859,
+      "lex": 1.1826,
+      "link": 75.1905,
+      "llvm_ir": 3.4168,
+      "load_modules": 0.1433,
+      "object_generation": 47.3519,
+      "parse": 2.0664,
+      "read": 10.6858,
+      "reference_loans": 0.5947,
+      "resolve_and_typecheck": 1.1801,
+      "runtime_cache_validation": 0.0155,
+      "runtime_compilation": 46.9451
+     },
+     "ir_bytes": 60961,
+     "run_exit": 3,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.2143,
+     "peak_job_memory_bytes": 181825536,
+     "milliseconds": {
+      "artifact_validation": 0.0124,
+      "compiler_identity": 2.9528,
+      "lex": 1.1348,
+      "link": 71.8497,
+      "llvm_ir": 3.2767,
+      "load_modules": 0.1378,
+      "object_generation": 57.5302,
+      "parse": 2.0642,
+      "read": 0.1289,
+      "reference_loans": 0.5811,
+      "resolve_and_typecheck": 1.1721,
+      "runtime_cache_validation": 0.0155,
+      "runtime_compilation": 48.3149
+     },
+     "ir_bytes": 60961,
+     "run_exit": 3,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.2119,
+     "peak_job_memory_bytes": 181936128,
+     "milliseconds": {
+      "artifact_validation": 0.0119,
+      "compiler_identity": 2.9807,
+      "lex": 1.1369,
+      "link": 71.351,
+      "llvm_ir": 3.184,
+      "load_modules": 0.1477,
+      "object_generation": 53.4554,
+      "parse": 2.2006,
+      "read": 0.1314,
+      "reference_loans": 0.5932,
+      "resolve_and_typecheck": 1.2018,
+      "runtime_cache_validation": 0.0168,
+      "runtime_compilation": 51.3622
+     },
+     "ir_bytes": 60961,
+     "run_exit": 3,
+     "run_correct": true
+    }
+   ],
+   "frames": {
+    "max_bytes": 0,
+    "function": null,
+    "per_function": {}
+   },
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 0.2143,
+    "min_wall_s": 0.2119,
+    "max_wall_s": 0.2173,
+    "median_llvm_ir_ms": 3.2767,
+    "median_object_ms": 53.4554,
+    "ir_bytes": 60961,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "optional",
+   "size_kib": 16,
+   "value_bytes": 16376,
+   "level": "O0",
+   "source_bytes": 6459,
+   "expected_exit": 6,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 1.0566,
+     "peak_job_memory_bytes": 177602560,
+     "milliseconds": {
+      "artifact_validation": 0.0112,
+      "compiler_identity": 2.8315,
+      "lex": 0.3277,
+      "link": 71.7081,
+      "llvm_ir": 2.6025,
+      "load_modules": 0.135,
+      "object_generation": 894.128,
+      "parse": 0.6826,
+      "read": 6.0237,
+      "reference_loans": 0.1976,
+      "resolve_and_typecheck": 0.3894,
+      "runtime_cache_validation": 0.0168,
+      "runtime_compilation": 49.436
+     },
+     "ir_bytes": 18213,
+     "run_exit": 6,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 1.0658,
+     "peak_job_memory_bytes": 177704960,
+     "milliseconds": {
+      "artifact_validation": 0.0109,
+      "compiler_identity": 3.1172,
+      "lex": 0.3627,
+      "link": 70.6679,
+      "llvm_ir": 2.8947,
+      "load_modules": 0.1424,
+      "object_generation": 912.334,
+      "parse": 0.8437,
+      "read": 0.0974,
+      "reference_loans": 0.199,
+      "resolve_and_typecheck": 0.3628,
+      "runtime_cache_validation": 0.0158,
+      "runtime_compilation": 48.6389
+     },
+     "ir_bytes": 18213,
+     "run_exit": 6,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 1.0593,
+     "peak_job_memory_bytes": 177700864,
+     "milliseconds": {
+      "artifact_validation": 0.0132,
+      "compiler_identity": 3.2468,
+      "lex": 0.3342,
+      "link": 73.0322,
+      "llvm_ir": 2.9284,
+      "load_modules": 0.1242,
+      "object_generation": 901.455,
+      "parse": 0.6762,
+      "read": 0.0948,
+      "reference_loans": 0.1858,
+      "resolve_and_typecheck": 0.3661,
+      "runtime_cache_validation": 0.0151,
+      "runtime_compilation": 50.9195
+     },
+     "ir_bytes": 18213,
+     "run_exit": 6,
+     "run_correct": true
+    }
+   ],
+   "frames": {
+    "max_bytes": 179864,
+    "function": "coval_fn_main$main",
+    "per_function": {
+     "coval_fn_main$make": 8,
+     "coval_fn_main$find": 32696,
+     "coval_fn_main$main": 179864,
+     "main": 40
+    }
+   },
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 1.0593,
+    "min_wall_s": 1.0566,
+    "max_wall_s": 1.0658,
+    "median_llvm_ir_ms": 2.8947,
+    "median_object_ms": 901.455,
+    "ir_bytes": 18213,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "optional",
+   "size_kib": 64,
+   "value_bytes": 65528,
+   "level": "O0",
+   "source_bytes": 24891,
+   "expected_exit": 6,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 15.597,
+     "peak_job_memory_bytes": 181915648,
+     "milliseconds": {
+      "artifact_validation": 0.0125,
+      "compiler_identity": 2.9537,
+      "lex": 1.1613,
+      "link": 77.0373,
+      "llvm_ir": 3.5024,
+      "load_modules": 0.195,
+      "object_generation": 15405.5,
+      "parse": 2.1422,
+      "read": 11.0685,
+      "reference_loans": 0.5992,
+      "resolve_and_typecheck": 1.1735,
+      "runtime_cache_validation": 0.0156,
+      "runtime_compilation": 55.3309
+     },
+     "ir_bytes": 61221,
+     "run_exit": 6,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 15.5029,
+     "peak_job_memory_bytes": 182099968,
+     "milliseconds": {
+      "artifact_validation": 0.012,
+      "compiler_identity": 2.9198,
+      "lex": 1.1323,
+      "link": 99.1989,
+      "llvm_ir": 3.2113,
+      "load_modules": 0.1557,
+      "object_generation": 15310.1,
+      "parse": 2.0585,
+      "read": 0.1362,
+      "reference_loans": 0.5913,
+      "resolve_and_typecheck": 1.2583,
+      "runtime_cache_validation": 0.0154,
+      "runtime_compilation": 50.26
+     },
+     "ir_bytes": 61221,
+     "run_exit": 6,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 15.3646,
+     "peak_job_memory_bytes": 181989376,
+     "milliseconds": {
+      "artifact_validation": 0.0138,
+      "compiler_identity": 2.9236,
+      "lex": 1.2792,
+      "link": 72.4763,
+      "llvm_ir": 3.3237,
+      "load_modules": 0.1407,
+      "object_generation": 15199.9,
+      "parse": 2.1109,
+      "read": 0.1323,
+      "reference_loans": 0.7068,
+      "resolve_and_typecheck": 1.2539,
+      "runtime_cache_validation": 0.0191,
+      "runtime_compilation": 48.6092
+     },
+     "ir_bytes": 61221,
+     "run_exit": 6,
+     "run_correct": true
+    }
+   ],
+   "frames": {
+    "max_bytes": 720536,
+    "function": "coval_fn_main$main",
+    "per_function": {
+     "coval_fn_main$make": 8,
+     "coval_fn_main$find": 131000,
+     "coval_fn_main$main": 720536,
+     "main": 40
+    }
+   },
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 15.5029,
+    "min_wall_s": 15.3646,
+    "max_wall_s": 15.597,
+    "median_llvm_ir_ms": 3.3237,
+    "median_object_ms": 15310.1,
+    "ir_bytes": 61221,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "optional",
+   "size_kib": 16,
+   "value_bytes": 16376,
+   "level": "O2",
+   "source_bytes": 6459,
+   "expected_exit": 6,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.9593,
+     "peak_job_memory_bytes": 177672192,
+     "milliseconds": {
+      "artifact_validation": 0.0168,
+      "compiler_identity": 3.0329,
+      "lex": 0.3282,
+      "link": 71.6973,
+      "llvm_ir": 2.9168,
+      "load_modules": 0.1263,
+      "object_generation": 796.538,
+      "parse": 0.6485,
+      "read": 0.6591,
+      "reference_loans": 0.2129,
+      "resolve_and_typecheck": 0.3864,
+      "runtime_cache_validation": 0.0224,
+      "runtime_compilation": 53.7351
+     },
+     "ir_bytes": 18213,
+     "run_exit": 6,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.9673,
+     "peak_job_memory_bytes": 177684480,
+     "milliseconds": {
+      "artifact_validation": 0.0128,
+      "compiler_identity": 2.9241,
+      "lex": 0.3236,
+      "link": 99.5768,
+      "llvm_ir": 3.0193,
+      "load_modules": 0.1317,
+      "object_generation": 779.079,
+      "parse": 0.6479,
+      "read": 0.1014,
+      "reference_loans": 0.1888,
+      "resolve_and_typecheck": 0.3531,
+      "runtime_cache_validation": 0.0188,
+      "runtime_compilation": 52.3919
+     },
+     "ir_bytes": 18213,
+     "run_exit": 6,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.9469,
+     "peak_job_memory_bytes": 177815552,
+     "milliseconds": {
+      "artifact_validation": 0.0112,
+      "compiler_identity": 3.0319,
+      "lex": 0.3519,
+      "link": 72.88,
+      "llvm_ir": 2.7523,
+      "load_modules": 0.1196,
+      "object_generation": 787.002,
+      "parse": 0.6508,
+      "read": 0.09,
+      "reference_loans": 0.1867,
+      "resolve_and_typecheck": 0.3564,
+      "runtime_cache_validation": 0.0149,
+      "runtime_compilation": 54.6424
+     },
+     "ir_bytes": 18213,
+     "run_exit": 6,
+     "run_correct": true
+    }
+   ],
+   "frames": {
+    "max_bytes": 16408,
+    "function": "main",
+    "per_function": {
+     "main": 16408
+    }
+   },
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 0.9593,
+    "min_wall_s": 0.9469,
+    "max_wall_s": 0.9673,
+    "median_llvm_ir_ms": 2.9168,
+    "median_object_ms": 787.002,
+    "ir_bytes": 18213,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "optional",
+   "size_kib": 64,
+   "value_bytes": 65528,
+   "level": "O2",
+   "source_bytes": 24891,
+   "expected_exit": 6,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 2.032,
+     "peak_job_memory_bytes": 181993472,
+     "milliseconds": {
+      "artifact_validation": 0.0131,
+      "compiler_identity": 2.9097,
+      "lex": 1.2267,
+      "link": 73.5229,
+      "llvm_ir": 3.5319,
+      "load_modules": 0.1626,
+      "object_generation": 1847.69,
+      "parse": 2.4273,
+      "read": 7.0725,
+      "reference_loans": 0.6203,
+      "resolve_and_typecheck": 1.2336,
+      "runtime_cache_validation": 0.0186,
+      "runtime_compilation": 49.7422
+     },
+     "ir_bytes": 61221,
+     "run_exit": 6,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 1.9899,
+     "peak_job_memory_bytes": 177762304,
+     "milliseconds": {
+      "artifact_validation": 0.0118,
+      "compiler_identity": 2.8921,
+      "lex": 1.178,
+      "link": 76.9666,
+      "llvm_ir": 3.4271,
+      "load_modules": 0.1503,
+      "object_generation": 1823.1,
+      "parse": 2.1354,
+      "read": 0.1436,
+      "reference_loans": 0.5997,
+      "resolve_and_typecheck": 1.2077,
+      "runtime_cache_validation": 0.0153,
+      "runtime_compilation": 43.0323
+     },
+     "ir_bytes": 61221,
+     "run_exit": 6,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 2.0169,
+     "peak_job_memory_bytes": 181968896,
+     "milliseconds": {
+      "artifact_validation": 0.0119,
+      "compiler_identity": 2.9777,
+      "lex": 1.227,
+      "link": 71.1247,
+      "llvm_ir": 3.1658,
+      "load_modules": 0.1394,
+      "object_generation": 1835.15,
+      "parse": 2.0914,
+      "read": 0.1387,
+      "reference_loans": 0.5967,
+      "resolve_and_typecheck": 1.1584,
+      "runtime_cache_validation": 0.0164,
+      "runtime_compilation": 74.257
+     },
+     "ir_bytes": 61221,
+     "run_exit": 6,
+     "run_correct": true
+    }
+   ],
+   "frames": {
+    "max_bytes": 65560,
+    "function": "main",
+    "per_function": {
+     "main": 65560
+    }
+   },
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 2.0169,
+    "min_wall_s": 1.9899,
+    "max_wall_s": 2.032,
+    "median_llvm_ir_ms": 3.4271,
+    "median_object_ms": 1835.15,
+    "ir_bytes": 61221,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "enum_match",
+   "size_kib": 16,
+   "value_bytes": 16376,
+   "level": "O0",
+   "source_bytes": 6499,
+   "expected_exit": 3,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.6755,
+     "peak_job_memory_bytes": 177639424,
+     "milliseconds": {
+      "artifact_validation": 0.0145,
+      "compiler_identity": 3.0559,
+      "lex": 0.3568,
+      "link": 76.3236,
+      "llvm_ir": 2.799,
+      "load_modules": 0.1474,
+      "object_generation": 510.557,
+      "parse": 0.6675,
+      "read": 7.7335,
+      "reference_loans": 0.1898,
+      "resolve_and_typecheck": 0.3846,
+      "runtime_cache_validation": 0.0235,
+      "runtime_compilation": 43.1661
+     },
+     "ir_bytes": 17396,
+     "run_exit": 3,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.6961,
+     "peak_job_memory_bytes": 173502464,
+     "milliseconds": {
+      "artifact_validation": 0.0137,
+      "compiler_identity": 2.8803,
+      "lex": 0.3517,
+      "link": 71.237,
+      "llvm_ir": 3.1327,
+      "load_modules": 0.157,
+      "object_generation": 526.79,
+      "parse": 0.6643,
+      "read": 0.116,
+      "reference_loans": 0.2457,
+      "resolve_and_typecheck": 0.5457,
+      "runtime_cache_validation": 0.0213,
+      "runtime_compilation": 49.6067
+     },
+     "ir_bytes": 17396,
+     "run_exit": 3,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.6621,
+     "peak_job_memory_bytes": 177754112,
+     "milliseconds": {
+      "artifact_validation": 0.0104,
+      "compiler_identity": 2.8518,
+      "lex": 0.351,
+      "link": 70.9858,
+      "llvm_ir": 2.7417,
+      "load_modules": 0.1338,
+      "object_generation": 511.786,
+      "parse": 0.6655,
+      "read": 0.1059,
+      "reference_loans": 0.1831,
+      "resolve_and_typecheck": 0.3682,
+      "runtime_cache_validation": 0.0142,
+      "runtime_compilation": 43.6092
+     },
+     "ir_bytes": 17396,
+     "run_exit": 3,
+     "run_correct": true
+    }
+   ],
+   "frames": {
+    "max_bytes": 65592,
+    "function": "coval_fn_main$main",
+    "per_function": {
+     "coval_fn_main$make": 8,
+     "coval_fn_main$boxed": 32696,
+     "coval_fn_main$main": 65592,
+     "main": 40
+    }
+   },
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 0.6755,
+    "min_wall_s": 0.6621,
+    "max_wall_s": 0.6961,
+    "median_llvm_ir_ms": 2.799,
+    "median_object_ms": 511.786,
+    "ir_bytes": 17396,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "enum_match",
+   "size_kib": 64,
+   "value_bytes": 65528,
+   "level": "O0",
+   "source_bytes": 24931,
+   "expected_exit": 3,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 7.8148,
+     "peak_job_memory_bytes": 181981184,
+     "milliseconds": {
+      "artifact_validation": 0.0111,
+      "compiler_identity": 2.9125,
+      "lex": 1.1566,
+      "link": 76.439,
+      "llvm_ir": 3.0217,
+      "load_modules": 0.148,
+      "object_generation": 7622.4,
+      "parse": 2.1167,
+      "read": 10.0998,
+      "reference_loans": 0.621,
+      "resolve_and_typecheck": 1.2255,
+      "runtime_cache_validation": 0.0157,
+      "runtime_compilation": 52.508
+     },
+     "ir_bytes": 60404,
+     "run_exit": 3,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 7.9613,
+     "peak_job_memory_bytes": 181968896,
+     "milliseconds": {
+      "artifact_validation": 0.0103,
+      "compiler_identity": 2.9604,
+      "lex": 1.1579,
+      "link": 75.5612,
+      "llvm_ir": 3.5614,
+      "load_modules": 0.1449,
+      "object_generation": 7800.6,
+      "parse": 2.1283,
+      "read": 0.164,
+      "reference_loans": 0.6951,
+      "resolve_and_typecheck": 1.2303,
+      "runtime_cache_validation": 0.0155,
+      "runtime_compilation": 42.1112
+     },
+     "ir_bytes": 60404,
+     "run_exit": 3,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 7.9223,
+     "peak_job_memory_bytes": 182009856,
+     "milliseconds": {
+      "artifact_validation": 0.011,
+      "compiler_identity": 2.9376,
+      "lex": 1.129,
+      "link": 72.3588,
+      "llvm_ir": 3.295,
+      "load_modules": 0.1427,
+      "object_generation": 7754.72,
+      "parse": 2.067,
+      "read": 0.1441,
+      "reference_loans": 0.6127,
+      "resolve_and_typecheck": 1.1975,
+      "runtime_cache_validation": 0.0112,
+      "runtime_compilation": 53.3128
+     },
+     "ir_bytes": 60404,
+     "run_exit": 3,
+     "run_correct": true
+    }
+   ],
+   "frames": {
+    "max_bytes": 262200,
+    "function": "coval_fn_main$main",
+    "per_function": {
+     "coval_fn_main$make": 8,
+     "coval_fn_main$boxed": 131000,
+     "coval_fn_main$main": 262200,
+     "main": 40
+    }
+   },
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 7.9223,
+    "min_wall_s": 7.8148,
+    "max_wall_s": 7.9613,
+    "median_llvm_ir_ms": 3.295,
+    "median_object_ms": 7754.72,
+    "ir_bytes": 60404,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "enum_match",
+   "size_kib": 16,
+   "value_bytes": 16376,
+   "level": "O2",
+   "source_bytes": 6499,
+   "expected_exit": 3,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.3851,
+     "peak_job_memory_bytes": 177754112,
+     "milliseconds": {
+      "artifact_validation": 0.0114,
+      "compiler_identity": 2.9607,
+      "lex": 0.5599,
+      "link": 83.7123,
+      "llvm_ir": 2.6599,
+      "load_modules": 0.2299,
+      "object_generation": 186.847,
+      "parse": 0.6908,
+      "read": 0.6072,
+      "reference_loans": 0.195,
+      "resolve_and_typecheck": 0.4005,
+      "runtime_cache_validation": 0.0162,
+      "runtime_compilation": 80.315
+     },
+     "ir_bytes": 17396,
+     "run_exit": 3,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.3266,
+     "peak_job_memory_bytes": 177397760,
+     "milliseconds": {
+      "artifact_validation": 0.0122,
+      "compiler_identity": 3.0817,
+      "lex": 0.3228,
+      "link": 75.0971,
+      "llvm_ir": 2.7935,
+      "load_modules": 0.1311,
+      "object_generation": 174.662,
+      "parse": 0.6664,
+      "read": 0.1085,
+      "reference_loans": 0.1924,
+      "resolve_and_typecheck": 0.3823,
+      "runtime_cache_validation": 0.0187,
+      "runtime_compilation": 44.4719
+     },
+     "ir_bytes": 17396,
+     "run_exit": 3,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.3403,
+     "peak_job_memory_bytes": 173522944,
+     "milliseconds": {
+      "artifact_validation": 0.0117,
+      "compiler_identity": 2.9925,
+      "lex": 0.3746,
+      "link": 78.9972,
+      "llvm_ir": 2.9499,
+      "load_modules": 0.1405,
+      "object_generation": 178.198,
+      "parse": 0.6361,
+      "read": 0.1041,
+      "reference_loans": 0.1864,
+      "resolve_and_typecheck": 0.3807,
+      "runtime_cache_validation": 0.015,
+      "runtime_compilation": 49.8887
+     },
+     "ir_bytes": 17396,
+     "run_exit": 3,
+     "run_correct": true
+    }
+   ],
+   "frames": {
+    "max_bytes": 16424,
+    "function": "main",
+    "per_function": {
+     "main": 16424
+    }
+   },
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 0.3403,
+    "min_wall_s": 0.3266,
+    "max_wall_s": 0.3851,
+    "median_llvm_ir_ms": 2.7935,
+    "median_object_ms": 178.198,
+    "ir_bytes": 17396,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "enum_match",
+   "size_kib": 64,
+   "value_bytes": 65528,
+   "level": "O2",
+   "source_bytes": 24931,
+   "expected_exit": 3,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 2.0799,
+     "peak_job_memory_bytes": 181829632,
+     "milliseconds": {
+      "artifact_validation": 0.0121,
+      "compiler_identity": 2.9822,
+      "lex": 1.1956,
+      "link": 85.0128,
+      "llvm_ir": 3.307,
+      "load_modules": 0.1485,
+      "object_generation": 1882.32,
+      "parse": 2.0951,
+      "read": 10.057,
+      "reference_loans": 0.7699,
+      "resolve_and_typecheck": 1.2715,
+      "runtime_cache_validation": 0.0164,
+      "runtime_compilation": 60.8066
+     },
+     "ir_bytes": 60404,
+     "run_exit": 3,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 2.0404,
+     "peak_job_memory_bytes": 182124544,
+     "milliseconds": {
+      "artifact_validation": 0.0132,
+      "compiler_identity": 2.9485,
+      "lex": 1.1458,
+      "link": 96.0708,
+      "llvm_ir": 3.1822,
+      "load_modules": 0.1414,
+      "object_generation": 1856.79,
+      "parse": 2.1467,
+      "read": 0.138,
+      "reference_loans": 0.8259,
+      "resolve_and_typecheck": 1.3659,
+      "runtime_cache_validation": 0.0179,
+      "runtime_compilation": 48.4691
+     },
+     "ir_bytes": 60404,
+     "run_exit": 3,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 2.0384,
+     "peak_job_memory_bytes": 181809152,
+     "milliseconds": {
+      "artifact_validation": 0.0123,
+      "compiler_identity": 2.9571,
+      "lex": 1.1654,
+      "link": 73.0586,
+      "llvm_ir": 3.3604,
+      "load_modules": 0.1663,
+      "object_generation": 1870.7,
+      "parse": 2.1431,
+      "read": 0.1483,
+      "reference_loans": 0.6309,
+      "resolve_and_typecheck": 1.2186,
+      "runtime_cache_validation": 0.0184,
+      "runtime_compilation": 57.4934
+     },
+     "ir_bytes": 60404,
+     "run_exit": 3,
+     "run_correct": true
+    }
+   ],
+   "frames": {
+    "max_bytes": 65576,
+    "function": "main",
+    "per_function": {
+     "main": 65576
+    }
+   },
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 2.0404,
+    "min_wall_s": 2.0384,
+    "max_wall_s": 2.0799,
+    "median_llvm_ir_ms": 3.307,
+    "median_object_ms": 1870.7,
+    "ir_bytes": 60404,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "result_try",
+   "size_kib": 16,
+   "value_bytes": 16376,
+   "level": "O0",
+   "source_bytes": 6538,
+   "expected_exit": 3,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.6711,
+     "peak_job_memory_bytes": 177696768,
+     "milliseconds": {
+      "artifact_validation": 0.0112,
+      "compiler_identity": 2.9184,
+      "lex": 0.3162,
+      "link": 76.2626,
+      "llvm_ir": 2.9682,
+      "load_modules": 0.1514,
+      "object_generation": 501.367,
+      "parse": 0.6827,
+      "read": 5.7016,
+      "reference_loans": 0.1893,
+      "resolve_and_typecheck": 0.3672,
+      "runtime_cache_validation": 0.0135,
+      "runtime_compilation": 48.8534
+     },
+     "ir_bytes": 18819,
+     "run_exit": 3,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.7036,
+     "peak_job_memory_bytes": 177991680,
+     "milliseconds": {
+      "artifact_validation": 0.0123,
+      "compiler_identity": 2.9988,
+      "lex": 0.3286,
+      "link": 77.8985,
+      "llvm_ir": 3.1863,
+      "load_modules": 0.1358,
+      "object_generation": 539.16,
+      "parse": 0.6625,
+      "read": 0.1134,
+      "reference_loans": 0.1885,
+      "resolve_and_typecheck": 0.436,
+      "runtime_cache_validation": 0.0146,
+      "runtime_compilation": 47.9637
+     },
+     "ir_bytes": 18819,
+     "run_exit": 3,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.6861,
+     "peak_job_memory_bytes": 177815552,
+     "milliseconds": {
+      "artifact_validation": 0.0125,
+      "compiler_identity": 3.1279,
+      "lex": 0.3581,
+      "link": 78.6439,
+      "llvm_ir": 2.8046,
+      "load_modules": 0.1432,
+      "object_generation": 510.57,
+      "parse": 0.6732,
+      "read": 0.1183,
+      "reference_loans": 0.185,
+      "resolve_and_typecheck": 0.38,
+      "runtime_cache_validation": 0.0174,
+      "runtime_compilation": 46.1536
+     },
+     "ir_bytes": 18819,
+     "run_exit": 3,
+     "run_correct": true
+    }
+   ],
+   "frames": {
+    "max_bytes": 49192,
+    "function": "coval_fn_main$chain",
+    "per_function": {
+     "coval_fn_main$make": 8,
+     "coval_fn_main$fallible": 32696,
+     "coval_fn_main$chain": 49192,
+     "coval_fn_main$main": 104,
+     "main": 40
+    }
+   },
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 0.6861,
+    "min_wall_s": 0.6711,
+    "max_wall_s": 0.7036,
+    "median_llvm_ir_ms": 2.9682,
+    "median_object_ms": 510.57,
+    "ir_bytes": 18819,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "result_try",
+   "size_kib": 64,
+   "value_bytes": 65528,
+   "level": "O0",
+   "source_bytes": 24970,
+   "expected_exit": 3,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 8.8664,
+     "peak_job_memory_bytes": 181862400,
+     "milliseconds": {
+      "artifact_validation": 0.0142,
+      "compiler_identity": 2.9862,
+      "lex": 1.1533,
+      "link": 83.3661,
+      "llvm_ir": 3.7022,
+      "load_modules": 0.1654,
+      "object_generation": 8664.5,
+      "parse": 2.1788,
+      "read": 11.0476,
+      "reference_loans": 0.6209,
+      "resolve_and_typecheck": 1.2102,
+      "runtime_cache_validation": 0.0214,
+      "runtime_compilation": 56.9765
+     },
+     "ir_bytes": 61827,
+     "run_exit": 3,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 8.4246,
+     "peak_job_memory_bytes": 181821440,
+     "milliseconds": {
+      "artifact_validation": 0.0146,
+      "compiler_identity": 3.2527,
+      "lex": 1.322,
+      "link": 80.1617,
+      "llvm_ir": 4.1953,
+      "load_modules": 0.1572,
+      "object_generation": 8243.51,
+      "parse": 2.1967,
+      "read": 0.152,
+      "reference_loans": 0.6746,
+      "resolve_and_typecheck": 1.2626,
+      "runtime_cache_validation": 0.0238,
+      "runtime_compilation": 50.0036
+     },
+     "ir_bytes": 61827,
+     "run_exit": 3,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 8.4378,
+     "peak_job_memory_bytes": 181940224,
+     "milliseconds": {
+      "artifact_validation": 0.0137,
+      "compiler_identity": 3.1247,
+      "lex": 1.2626,
+      "link": 82.0373,
+      "llvm_ir": 3.8406,
+      "load_modules": 0.1955,
+      "object_generation": 8251.57,
+      "parse": 2.1946,
+      "read": 0.1473,
+      "reference_loans": 0.666,
+      "resolve_and_typecheck": 1.2586,
+      "runtime_cache_validation": 0.021,
+      "runtime_compilation": 52.718
+     },
+     "ir_bytes": 61827,
+     "run_exit": 3,
+     "run_correct": true
+    }
+   ],
+   "frames": {
+    "max_bytes": 196648,
+    "function": "coval_fn_main$chain",
+    "per_function": {
+     "coval_fn_main$make": 8,
+     "coval_fn_main$fallible": 131000,
+     "coval_fn_main$chain": 196648,
+     "coval_fn_main$main": 104,
+     "main": 40
+    }
+   },
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 8.4378,
+    "min_wall_s": 8.4246,
+    "max_wall_s": 8.8664,
+    "median_llvm_ir_ms": 3.8406,
+    "median_object_ms": 8251.57,
+    "ir_bytes": 61827,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "result_try",
+   "size_kib": 16,
+   "value_bytes": 16376,
+   "level": "O2",
+   "source_bytes": 6538,
+   "expected_exit": 3,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.3604,
+     "peak_job_memory_bytes": 177807360,
+     "milliseconds": {
+      "artifact_validation": 0.0144,
+      "compiler_identity": 3.2692,
+      "lex": 0.344,
+      "link": 93.3489,
+      "llvm_ir": 3.9463,
+      "load_modules": 0.1455,
+      "object_generation": 165.75,
+      "parse": 0.6691,
+      "read": 1.0866,
+      "reference_loans": 0.2004,
+      "resolve_and_typecheck": 0.3935,
+      "runtime_cache_validation": 0.0225,
+      "runtime_compilation": 58.3816
+     },
+     "ir_bytes": 18819,
+     "run_exit": 3,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.3691,
+     "peak_job_memory_bytes": 177397760,
+     "milliseconds": {
+      "artifact_validation": 0.0128,
+      "compiler_identity": 2.9023,
+      "lex": 0.3087,
+      "link": 82.4457,
+      "llvm_ir": 3.3244,
+      "load_modules": 0.1385,
+      "object_generation": 190.21,
+      "parse": 0.6292,
+      "read": 0.1158,
+      "reference_loans": 0.1882,
+      "resolve_and_typecheck": 0.372,
+      "runtime_cache_validation": 0.0193,
+      "runtime_compilation": 58.0002
+     },
+     "ir_bytes": 18819,
+     "run_exit": 3,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.3552,
+     "peak_job_memory_bytes": 177778688,
+     "milliseconds": {
+      "artifact_validation": 0.0155,
+      "compiler_identity": 3.6337,
+      "lex": 0.3301,
+      "link": 83.5811,
+      "llvm_ir": 3.1657,
+      "load_modules": 0.192,
+      "object_generation": 171.546,
+      "parse": 0.786,
+      "read": 0.1094,
+      "reference_loans": 0.3513,
+      "resolve_and_typecheck": 0.7529,
+      "runtime_cache_validation": 0.0372,
+      "runtime_compilation": 57.4521
+     },
+     "ir_bytes": 18819,
+     "run_exit": 3,
+     "run_correct": true
+    }
+   ],
+   "frames": {
+    "max_bytes": 40,
+    "function": "main",
+    "per_function": {
+     "main": 40
+    }
+   },
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 0.3604,
+    "min_wall_s": 0.3552,
+    "max_wall_s": 0.3691,
+    "median_llvm_ir_ms": 3.3244,
+    "median_object_ms": 171.546,
+    "ir_bytes": 18819,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "result_try",
+   "size_kib": 64,
+   "value_bytes": 65528,
+   "level": "O2",
+   "source_bytes": 24970,
+   "expected_exit": 3,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 2.1267,
+     "peak_job_memory_bytes": 181972992,
+     "milliseconds": {
+      "artifact_validation": 0.0145,
+      "compiler_identity": 3.0975,
+      "lex": 1.357,
+      "link": 81.7184,
+      "llvm_ir": 27.3585,
+      "load_modules": 0.1777,
+      "object_generation": 1906.73,
+      "parse": 2.0841,
+      "read": 11.759,
+      "reference_loans": 0.6436,
+      "resolve_and_typecheck": 1.2188,
+      "runtime_cache_validation": 0.0163,
+      "runtime_compilation": 58.3669
+     },
+     "ir_bytes": 61827,
+     "run_exit": 3,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 2.1804,
+     "peak_job_memory_bytes": 181964800,
+     "milliseconds": {
+      "artifact_validation": 0.0182,
+      "compiler_identity": 3.0575,
+      "lex": 1.1495,
+      "link": 117.304,
+      "llvm_ir": 3.7715,
+      "load_modules": 0.1544,
+      "object_generation": 1953.56,
+      "parse": 2.0881,
+      "read": 0.1473,
+      "reference_loans": 0.6725,
+      "resolve_and_typecheck": 1.2236,
+      "runtime_cache_validation": 0.0436,
+      "runtime_compilation": 59.4
+     },
+     "ir_bytes": 61827,
+     "run_exit": 3,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 2.1301,
+     "peak_job_memory_bytes": 182095872,
+     "milliseconds": {
+      "artifact_validation": 0.0187,
+      "compiler_identity": 3.1648,
+      "lex": 1.2903,
+      "link": 82.1951,
+      "llvm_ir": 4.109,
+      "load_modules": 0.1727,
+      "object_generation": 1945.84,
+      "parse": 3.2558,
+      "read": 0.1524,
+      "reference_loans": 1.0128,
+      "resolve_and_typecheck": 1.3689,
+      "runtime_cache_validation": 0.0296,
+      "runtime_compilation": 54.4069
+     },
+     "ir_bytes": 61827,
+     "run_exit": 3,
+     "run_correct": true
+    }
+   ],
+   "frames": {
+    "max_bytes": 40,
+    "function": "main",
+    "per_function": {
+     "main": 40
+    }
+   },
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 2.1301,
+    "min_wall_s": 2.1267,
+    "max_wall_s": 2.1804,
+    "median_llvm_ir_ms": 4.109,
+    "median_object_ms": 1945.84,
+    "ir_bytes": 61827,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "zero_literal",
+   "size_kib": 16,
+   "value_bytes": 16376,
+   "level": "O0",
+   "source_bytes": 6341,
+   "expected_exit": 7,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.4566,
+     "peak_job_memory_bytes": 177774592,
+     "milliseconds": {
+      "artifact_validation": 0.0141,
+      "compiler_identity": 3.0393,
+      "lex": 0.3363,
+      "link": 82.2198,
+      "llvm_ir": 2.9547,
+      "load_modules": 0.1436,
+      "object_generation": 273.874,
+      "parse": 0.6444,
+      "read": 9.358,
+      "reference_loans": 0.1742,
+      "resolve_and_typecheck": 0.3698,
+      "runtime_cache_validation": 0.0159,
+      "runtime_compilation": 53.4982
+     },
+     "ir_bytes": 17275,
+     "run_exit": 7,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.4319,
+     "peak_job_memory_bytes": 177795072,
+     "milliseconds": {
+      "artifact_validation": 0.0127,
+      "compiler_identity": 3.1292,
+      "lex": 0.3632,
+      "link": 75.6429,
+      "llvm_ir": 2.7948,
+      "load_modules": 0.1507,
+      "object_generation": 265.041,
+      "parse": 0.6626,
+      "read": 0.1109,
+      "reference_loans": 0.1715,
+      "resolve_and_typecheck": 0.3754,
+      "runtime_cache_validation": 0.0194,
+      "runtime_compilation": 54.8581
+     },
+     "ir_bytes": 17275,
+     "run_exit": 7,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.4435,
+     "peak_job_memory_bytes": 177823744,
+     "milliseconds": {
+      "artifact_validation": 0.0124,
+      "compiler_identity": 3.1296,
+      "lex": 0.3186,
+      "link": 100.78,
+      "llvm_ir": 2.8726,
+      "load_modules": 0.1385,
+      "object_generation": 260.275,
+      "parse": 0.6395,
+      "read": 0.0954,
+      "reference_loans": 0.1743,
+      "resolve_and_typecheck": 0.37,
+      "runtime_cache_validation": 0.0148,
+      "runtime_compilation": 44.3831
+     },
+     "ir_bytes": 17275,
+     "run_exit": 7,
+     "run_correct": true
+    }
+   ],
+   "frames": {
+    "max_bytes": 49064,
+    "function": "coval_fn_main$main",
+    "per_function": {
+     "coval_fn_main$make": 8,
+     "coval_fn_main$main": 49064,
+     "main": 40
+    }
+   },
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 0.4435,
+    "min_wall_s": 0.4319,
+    "max_wall_s": 0.4566,
+    "median_llvm_ir_ms": 2.8726,
+    "median_object_ms": 265.041,
+    "ir_bytes": 17275,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "zero_literal",
+   "size_kib": 64,
+   "value_bytes": 65528,
+   "level": "O0",
+   "source_bytes": 24773,
+   "expected_exit": 7,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 3.9157,
+     "peak_job_memory_bytes": 177770496,
+     "milliseconds": {
+      "artifact_validation": 0.0134,
+      "compiler_identity": 3.046,
+      "lex": 1.2238,
+      "link": 73.0768,
+      "llvm_ir": 3.5742,
+      "load_modules": 0.2023,
+      "object_generation": 3747.47,
+      "parse": 2.0806,
+      "read": 7.0725,
+      "reference_loans": 0.6153,
+      "resolve_and_typecheck": 1.2823,
+      "runtime_cache_validation": 0.0195,
+      "runtime_compilation": 46.3392
+     },
+     "ir_bytes": 60283,
+     "run_exit": 7,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 3.9278,
+     "peak_job_memory_bytes": 181862400,
+     "milliseconds": {
+      "artifact_validation": 0.0125,
+      "compiler_identity": 3.0711,
+      "lex": 1.1581,
+      "link": 75.9128,
+      "llvm_ir": 3.4133,
+      "load_modules": 0.1506,
+      "object_generation": 3767.82,
+      "parse": 2.0993,
+      "read": 0.1456,
+      "reference_loans": 0.5978,
+      "resolve_and_typecheck": 1.1947,
+      "runtime_cache_validation": 0.0182,
+      "runtime_compilation": 43.1358
+     },
+     "ir_bytes": 60283,
+     "run_exit": 7,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 3.8919,
+     "peak_job_memory_bytes": 181985280,
+     "milliseconds": {
+      "artifact_validation": 0.0152,
+      "compiler_identity": 2.9638,
+      "lex": 1.152,
+      "link": 71.9874,
+      "llvm_ir": 3.3134,
+      "load_modules": 0.1515,
+      "object_generation": 3714.19,
+      "parse": 2.0891,
+      "read": 0.1342,
+      "reference_loans": 0.6277,
+      "resolve_and_typecheck": 1.2962,
+      "runtime_cache_validation": 0.0263,
+      "runtime_compilation": 44.1912
+     },
+     "ir_bytes": 60283,
+     "run_exit": 7,
+     "run_correct": true
+    }
+   ],
+   "frames": {
+    "max_bytes": 196520,
+    "function": "coval_fn_main$main",
+    "per_function": {
+     "coval_fn_main$make": 8,
+     "coval_fn_main$main": 196520,
+     "main": 40
+    }
+   },
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 3.9157,
+    "min_wall_s": 3.8919,
+    "max_wall_s": 3.9278,
+    "median_llvm_ir_ms": 3.4133,
+    "median_object_ms": 3747.47,
+    "ir_bytes": 60283,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "zero_literal",
+   "size_kib": 16,
+   "value_bytes": 16376,
+   "level": "O2",
+   "source_bytes": 6341,
+   "expected_exit": 7,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.2047,
+     "peak_job_memory_bytes": 177840128,
+     "milliseconds": {
+      "artifact_validation": 0.012,
+      "compiler_identity": 3.2712,
+      "lex": 0.2945,
+      "link": 75.4351,
+      "llvm_ir": 2.7353,
+      "load_modules": 0.1276,
+      "object_generation": 44.0592,
+      "parse": 0.6503,
+      "read": 0.6077,
+      "reference_loans": 0.1708,
+      "resolve_and_typecheck": 0.3696,
+      "runtime_cache_validation": 0.0165,
+      "runtime_compilation": 49.644
+     },
+     "ir_bytes": 17275,
+     "run_exit": 7,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.204,
+     "peak_job_memory_bytes": 177864704,
+     "milliseconds": {
+      "artifact_validation": 0.0141,
+      "compiler_identity": 2.9648,
+      "lex": 0.3513,
+      "link": 72.5987,
+      "llvm_ir": 3.3953,
+      "load_modules": 0.1322,
+      "object_generation": 43.3088,
+      "parse": 0.6622,
+      "read": 0.1104,
+      "reference_loans": 0.1968,
+      "resolve_and_typecheck": 0.3898,
+      "runtime_cache_validation": 0.02,
+      "runtime_compilation": 53.5399
+     },
+     "ir_bytes": 17275,
+     "run_exit": 7,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.2053,
+     "peak_job_memory_bytes": 177827840,
+     "milliseconds": {
+      "artifact_validation": 0.0109,
+      "compiler_identity": 2.8858,
+      "lex": 0.3241,
+      "link": 74.2198,
+      "llvm_ir": 2.7286,
+      "load_modules": 0.1231,
+      "object_generation": 49.058,
+      "parse": 0.6575,
+      "read": 0.0899,
+      "reference_loans": 0.1715,
+      "resolve_and_typecheck": 0.3546,
+      "runtime_cache_validation": 0.0167,
+      "runtime_compilation": 49.4006
+     },
+     "ir_bytes": 17275,
+     "run_exit": 7,
+     "run_correct": true
+    }
+   ],
+   "frames": {
+    "max_bytes": 0,
+    "function": null,
+    "per_function": {}
+   },
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 0.2047,
+    "min_wall_s": 0.204,
+    "max_wall_s": 0.2053,
+    "median_llvm_ir_ms": 2.7353,
+    "median_object_ms": 44.0592,
+    "ir_bytes": 17275,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "zero_literal",
+   "size_kib": 64,
+   "value_bytes": 65528,
+   "level": "O2",
+   "source_bytes": 24773,
+   "expected_exit": 7,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.2207,
+     "peak_job_memory_bytes": 182038528,
+     "milliseconds": {
+      "artifact_validation": 0.0149,
+      "compiler_identity": 3.1209,
+      "lex": 1.1945,
+      "link": 75.1361,
+      "llvm_ir": 3.1932,
+      "load_modules": 0.1667,
+      "object_generation": 49.0162,
+      "parse": 2.0742,
+      "read": 8.8746,
+      "reference_loans": 0.6142,
+      "resolve_and_typecheck": 1.1885,
+      "runtime_cache_validation": 0.0204,
+      "runtime_compilation": 48.9048
+     },
+     "ir_bytes": 60283,
+     "run_exit": 7,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.2552,
+     "peak_job_memory_bytes": 181833728,
+     "milliseconds": {
+      "artifact_validation": 0.0129,
+      "compiler_identity": 2.9793,
+      "lex": 1.1867,
+      "link": 74.0916,
+      "llvm_ir": 3.4681,
+      "load_modules": 0.1325,
+      "object_generation": 74.8162,
+      "parse": 2.1094,
+      "read": 0.1989,
+      "reference_loans": 0.5705,
+      "resolve_and_typecheck": 1.2038,
+      "runtime_cache_validation": 0.0167,
+      "runtime_compilation": 48.4623
+     },
+     "ir_bytes": 60283,
+     "run_exit": 7,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.2696,
+     "peak_job_memory_bytes": 181997568,
+     "milliseconds": {
+      "artifact_validation": 0.0136,
+      "compiler_identity": 2.9805,
+      "lex": 1.241,
+      "link": 98.4184,
+      "llvm_ir": 3.4129,
+      "load_modules": 0.1291,
+      "object_generation": 51.3025,
+      "parse": 2.125,
+      "read": 0.1326,
+      "reference_loans": 0.6072,
+      "resolve_and_typecheck": 1.2606,
+      "runtime_cache_validation": 0.0182,
+      "runtime_compilation": 79.4189
+     },
+     "ir_bytes": 60283,
+     "run_exit": 7,
+     "run_correct": true
+    }
+   ],
+   "frames": {
+    "max_bytes": 0,
+    "function": null,
+    "per_function": {}
+   },
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 0.2552,
+    "min_wall_s": 0.2207,
+    "max_wall_s": 0.2696,
+    "median_llvm_ir_ms": 3.4129,
+    "median_object_ms": 51.3025,
+    "ir_bytes": 60283,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "const_literal",
+   "size_kib": 16,
+   "value_bytes": 16376,
+   "level": "O0",
+   "source_bytes": 12548,
+   "expected_exit": 9,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.4561,
+     "peak_job_memory_bytes": 178663424,
+     "milliseconds": {
+      "artifact_validation": 0.0112,
+      "compiler_identity": 3.0885,
+      "lex": 0.6217,
+      "link": 73.7491,
+      "llvm_ir": 2.8263,
+      "load_modules": 0.1346,
+      "object_generation": 286.104,
+      "parse": 1.1345,
+      "read": 9.968,
+      "reference_loans": 0.3151,
+      "resolve_and_typecheck": 0.6346,
+      "runtime_cache_validation": 0.0161,
+      "runtime_compilation": 50.3352
+     },
+     "ir_bytes": 31919,
+     "run_exit": 9,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.4475,
+     "peak_job_memory_bytes": 178950144,
+     "milliseconds": {
+      "artifact_validation": 0.0126,
+      "compiler_identity": 3.1191,
+      "lex": 0.668,
+      "link": 71.2331,
+      "llvm_ir": 3.0075,
+      "load_modules": 0.1388,
+      "object_generation": 289.85,
+      "parse": 1.2117,
+      "read": 0.1242,
+      "reference_loans": 0.4247,
+      "resolve_and_typecheck": 0.6803,
+      "runtime_cache_validation": 0.0188,
+      "runtime_compilation": 45.2675
+     },
+     "ir_bytes": 31919,
+     "run_exit": 9,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.4594,
+     "peak_job_memory_bytes": 178610176,
+     "milliseconds": {
+      "artifact_validation": 0.0114,
+      "compiler_identity": 3.0937,
+      "lex": 0.6667,
+      "link": 74.4053,
+      "llvm_ir": 3.5756,
+      "load_modules": 0.1494,
+      "object_generation": 281.795,
+      "parse": 1.1336,
+      "read": 0.1182,
+      "reference_loans": 0.3188,
+      "resolve_and_typecheck": 0.6489,
+      "runtime_cache_validation": 0.0158,
+      "runtime_compilation": 46.6033
+     },
+     "ir_bytes": 31919,
+     "run_exit": 9,
+     "run_correct": true
+    }
+   ],
+   "frames": {
+    "max_bytes": 49064,
+    "function": "coval_fn_main$main",
+    "per_function": {
+     "coval_fn_main$make": 8,
+     "coval_fn_main$filled": 8,
+     "coval_fn_main$main": 49064,
+     "main": 40
+    }
+   },
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 0.4561,
+    "min_wall_s": 0.4475,
+    "max_wall_s": 0.4594,
+    "median_llvm_ir_ms": 3.0075,
+    "median_object_ms": 286.104,
+    "ir_bytes": 31919,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "const_literal",
+   "size_kib": 64,
+   "value_bytes": 65528,
+   "level": "O0",
+   "source_bytes": 49412,
+   "expected_exit": 14,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 4.1436,
+     "peak_job_memory_bytes": 188755968,
+     "milliseconds": {
+      "artifact_validation": 0.0122,
+      "compiler_identity": 3.0058,
+      "lex": 2.3288,
+      "link": 84.9869,
+      "llvm_ir": 4.0403,
+      "load_modules": 0.1743,
+      "object_generation": 3935.64,
+      "parse": 4.2704,
+      "read": 13.4507,
+      "reference_loans": 1.3582,
+      "resolve_and_typecheck": 2.5322,
+      "runtime_cache_validation": 0.0226,
+      "runtime_compilation": 63.3091
+     },
+     "ir_bytes": 117935,
+     "run_exit": 14,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 4.1559,
+     "peak_job_memory_bytes": 188731392,
+     "milliseconds": {
+      "artifact_validation": 0.012,
+      "compiler_identity": 3.0313,
+      "lex": 2.5048,
+      "link": 74.5402,
+      "llvm_ir": 4.0736,
+      "load_modules": 0.1731,
+      "object_generation": 3978.3,
+      "parse": 4.5716,
+      "read": 0.1743,
+      "reference_loans": 1.3021,
+      "resolve_and_typecheck": 2.4096,
+      "runtime_cache_validation": 0.0178,
+      "runtime_compilation": 54.3373
+     },
+     "ir_bytes": 117935,
+     "run_exit": 14,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 4.1644,
+     "peak_job_memory_bytes": 188907520,
+     "milliseconds": {
+      "artifact_validation": 0.0113,
+      "compiler_identity": 2.9652,
+      "lex": 2.386,
+      "link": 79.7902,
+      "llvm_ir": 3.9782,
+      "load_modules": 0.1498,
+      "object_generation": 3957.36,
+      "parse": 4.6462,
+      "read": 0.1748,
+      "reference_loans": 1.6587,
+      "resolve_and_typecheck": 2.5026,
+      "runtime_cache_validation": 0.0138,
+      "runtime_compilation": 79.7048
+     },
+     "ir_bytes": 117935,
+     "run_exit": 14,
+     "run_correct": true
+    }
+   ],
+   "frames": {
+    "max_bytes": 196520,
+    "function": "coval_fn_main$main",
+    "per_function": {
+     "coval_fn_main$make": 8,
+     "coval_fn_main$filled": 8,
+     "coval_fn_main$main": 196520,
+     "main": 40
+    }
+   },
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 4.1559,
+    "min_wall_s": 4.1436,
+    "max_wall_s": 4.1644,
+    "median_llvm_ir_ms": 4.0403,
+    "median_object_ms": 3957.36,
+    "ir_bytes": 117935,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "const_literal",
+   "size_kib": 16,
+   "value_bytes": 16376,
+   "level": "O2",
+   "source_bytes": 12548,
+   "expected_exit": 9,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.2342,
+     "peak_job_memory_bytes": 178503680,
+     "milliseconds": {
+      "artifact_validation": 0.0118,
+      "compiler_identity": 3.0133,
+      "lex": 0.714,
+      "link": 88.6104,
+      "llvm_ir": 3.2868,
+      "load_modules": 0.175,
+      "object_generation": 47.4341,
+      "parse": 1.0719,
+      "read": 6.4199,
+      "reference_loans": 0.349,
+      "resolve_and_typecheck": 0.6711,
+      "runtime_cache_validation": 0.0182,
+      "runtime_compilation": 53.1773
+     },
+     "ir_bytes": 31919,
+     "run_exit": 9,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.2015,
+     "peak_job_memory_bytes": 178405376,
+     "milliseconds": {
+      "artifact_validation": 0.0121,
+      "compiler_identity": 3.4043,
+      "lex": 0.6575,
+      "link": 74.1728,
+      "llvm_ir": 3.2275,
+      "load_modules": 0.1883,
+      "object_generation": 40.4881,
+      "parse": 1.1098,
+      "read": 0.1048,
+      "reference_loans": 0.3295,
+      "resolve_and_typecheck": 0.6506,
+      "runtime_cache_validation": 0.0165,
+      "runtime_compilation": 50.4404
+     },
+     "ir_bytes": 31919,
+     "run_exit": 9,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.2063,
+     "peak_job_memory_bytes": 178941952,
+     "milliseconds": {
+      "artifact_validation": 0.0123,
+      "compiler_identity": 3.2756,
+      "lex": 0.6778,
+      "link": 75.8584,
+      "llvm_ir": 3.4103,
+      "load_modules": 0.1589,
+      "object_generation": 41.3574,
+      "parse": 1.2592,
+      "read": 0.1102,
+      "reference_loans": 0.4224,
+      "resolve_and_typecheck": 0.7936,
+      "runtime_cache_validation": 0.016,
+      "runtime_compilation": 50.1497
+     },
+     "ir_bytes": 31919,
+     "run_exit": 9,
+     "run_correct": true
+    }
+   ],
+   "frames": {
+    "max_bytes": 0,
+    "function": null,
+    "per_function": {}
+   },
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 0.2063,
+    "min_wall_s": 0.2015,
+    "max_wall_s": 0.2342,
+    "median_llvm_ir_ms": 3.2868,
+    "median_object_ms": 41.3574,
+    "ir_bytes": 31919,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "const_literal",
+   "size_kib": 64,
+   "value_bytes": 65528,
+   "level": "O2",
+   "source_bytes": 49412,
+   "expected_exit": 14,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.2656,
+     "peak_job_memory_bytes": 188858368,
+     "milliseconds": {
+      "artifact_validation": 0.0122,
+      "compiler_identity": 3.0242,
+      "lex": 2.397,
+      "link": 101.543,
+      "llvm_ir": 4.1036,
+      "load_modules": 0.1549,
+      "object_generation": 55.6638,
+      "parse": 4.5501,
+      "read": 12.2327,
+      "reference_loans": 1.3296,
+      "resolve_and_typecheck": 2.4274,
+      "runtime_cache_validation": 0.0186,
+      "runtime_compilation": 50.2576
+     },
+     "ir_bytes": 117935,
+     "run_exit": 14,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.2452,
+     "peak_job_memory_bytes": 189157376,
+     "milliseconds": {
+      "artifact_validation": 0.0129,
+      "compiler_identity": 2.9633,
+      "lex": 2.468,
+      "link": 73.7196,
+      "llvm_ir": 4.1781,
+      "load_modules": 0.1773,
+      "object_generation": 49.7951,
+      "parse": 4.7526,
+      "read": 0.1623,
+      "reference_loans": 1.6779,
+      "resolve_and_typecheck": 2.4373,
+      "runtime_cache_validation": 0.0161,
+      "runtime_compilation": 49.4561
+     },
+     "ir_bytes": 117935,
+     "run_exit": 14,
+     "run_correct": true
+    },
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.2487,
+     "peak_job_memory_bytes": 188973056,
+     "milliseconds": {
+      "artifact_validation": 0.0117,
+      "compiler_identity": 2.9899,
+      "lex": 2.4623,
+      "link": 99.1405,
+      "llvm_ir": 4.1321,
+      "load_modules": 0.1721,
+      "object_generation": 50.1873,
+      "parse": 4.772,
+      "read": 0.1644,
+      "reference_loans": 1.2594,
+      "resolve_and_typecheck": 2.4354,
+      "runtime_cache_validation": 0.016,
+      "runtime_compilation": 45.5197
+     },
+     "ir_bytes": 117935,
+     "run_exit": 14,
+     "run_correct": true
+    }
+   ],
+   "frames": {
+    "max_bytes": 0,
+    "function": null,
+    "per_function": {}
+   },
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 0.2487,
+    "min_wall_s": 0.2452,
+    "max_wall_s": 0.2656,
+    "median_llvm_ir_ms": 4.1321,
+    "median_object_ms": 50.1873,
+    "ir_bytes": 117935,
+    "run_correct": true
+   }
+  }
+ ],
+ "cpu_model": "13th Gen Intel(R) Core(TM) i9-13900K",
+ "updated_utc": "2026-11-17T04:58:14.060930+00:00"
+}
