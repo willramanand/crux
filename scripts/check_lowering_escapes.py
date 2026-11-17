@@ -27,8 +27,8 @@ PATTERNS = {
 # Per file: the most escapes of each kind allowed (final counts since step 9).
 MAXIMUM = {
     "abi.cpp": {},
-    # Dereference, slice data, coval_allocate result, borrowed match scrutinee; floating bits.
-    "expressions.cpp": {"assume": 4, "constant": 1},
+    # Dereference, slice data, coval_allocate result, borrowed match scrutinee.
+    "expressions.cpp": {"assume": 4},
     "ir.cpp": {},
     # An Owner's payload in its drop helper.
     "module.cpp": {"assume": 1},

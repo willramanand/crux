@@ -497,6 +497,12 @@ Value FunctionBuilder::integer(IrType type, const std::string& digits) const {
     }
     return {type, digits};
 }
+Value FunctionBuilder::floating_constant(IrType type, const std::string& bits) const {
+    if (!lowering::floating(type)) {
+        mismatch("floating constant", "float or double", type);
+    }
+    return {type, bits};
+}
 Value FunctionBuilder::boolean(bool value) const {
     return {types.i1(), value ? "true" : "false"};
 }

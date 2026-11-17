@@ -1321,6 +1321,14 @@ class CompilerTests(unittest.TestCase):
                          "internal error: IR type mismatch: store: expected i32, got i64 in @coval_fn_main$main", diagnostic)
         # The builder stops lowering before any IR is written: nothing reaches clang, nothing is dumped.
         self.assertEqual(sorted(cache_root.rglob("failed-module.ll")), [])
+        # A producer that returns the wrong width (`42` as i64) is caught where it is produced.
+        result = build("ir-width")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        diagnostic = json.loads(result.stdout)["diagnostics"][0]
+        self.assertEqual(diagnostic["code"], "E9000", diagnostic)
+        self.assertEqual(diagnostic["message"],
+                         "internal error: IR type mismatch: expression: expected i32, got i64 in @coval_fn_main$main", diagnostic)
+        self.assertEqual(sorted(cache_root.rglob("failed-module.ll")), [])
         result = build()
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertEqual(subprocess.run([str(output)]).returncode, 42)

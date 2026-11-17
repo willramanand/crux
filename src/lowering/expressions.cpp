@@ -10,8 +10,7 @@ Addr Backend::address(const Expr& e) {
         return e.link_name.empty() ? place(e.symbol) : constants.at(e.link_name);
     case Expr::Dereference: {
         // A reference erases its referent's type in the IR.
-        auto pointer = expression(*e.args[0]);
-        return Addr::assume({types.ptr(), pointer}, ir(e.type));
+        return Addr::assume(expression(*e.args[0]), ir(e.type));
     }
     case Expr::Member: {
         auto base = address(*e.args[0]);
@@ -19,7 +18,7 @@ Addr Backend::address(const Expr& e) {
     }
     case Expr::Index: {
         auto [pointer, length] = array_storage(*e.args[0]);
-        const Value index{types.i64(), expression(*e.args[1])};
+        const auto index = expression(*e.args[1]);
         auto outside = fn.icmp(Pred::Uge, index, length);
         guard(outside, "P0006", e.span);
         if (e.args[0]->type.length == Type::unsized) {
@@ -35,8 +34,7 @@ Addr Backend::address(const Expr& e) {
         if (memory(e.type)) {
             into(*e.args[0], local.slot);
         } else {
-            auto value = expression(*e.args[0]);
-            fn.store({ir(e.type), value}, local.slot);
+            fn.store(expression(*e.args[0]), local.slot);
         }
         consume(*e.args[0]);
         if (e.type.needs_cleanup()) {
@@ -56,7 +54,7 @@ std::pair<Addr, Value> Backend::array_storage(const Expr& base) {
         if (base.kind != Expr::Dereference) {
             throw std::logic_error("internal error: unsized array without a slice view");
         }
-        const Value view{ir(base.args[0]->type), expression(*base.args[0])};
+        const auto view = expression(*base.args[0]);
         // Slice data erases its element type in the IR.
         auto data = Addr::assume(fn.extract(view, 0), ir(*base.type.element));
         return {data, fn.extract(view, 1)};
@@ -64,15 +62,14 @@ std::pair<Addr, Value> Backend::array_storage(const Expr& base) {
     auto pointer = address(base);
     return {pointer, fn.integer(types.i64(), std::to_string(base.type.length))};
 }
-std::string Backend::cast(const std::string& value, const Type& from, const Type& to, Span span) {
+Value Backend::cast(const Value& v, const Type& from, const Type& to, Span span) {
     if (from == to) {
-        return value;
+        return v;
     }
-    const Value v{ir(from), value};
     const auto target = ir(to);
-    auto bits = [&](IrType type, double x) { return fn.constant(type, floating_bits(x)); };
+    auto bits = [&](IrType type, double x) { return fn.floating_constant(type, floating_bits(x)); };
     if (from.integer() && to.floating()) {
-        return fn.cast(from.signed_int() ? CastOp::SIToFP : CastOp::UIToFP, v, target).text;
+        return fn.cast(from.signed_int() ? CastOp::SIToFP : CastOp::UIToFP, v, target);
     }
     if (from.floating() && to.integer()) {
         auto low = fn.fcmp(FPred::Olt, v, bits(v.type, static_cast<double>(minimum(to))));
@@ -85,7 +82,7 @@ std::string Backend::cast(const std::string& value, const Type& from, const Type
         auto range = fn.binary(BinOp::Or, low, high);
         auto invalid = fn.binary(BinOp::Or, nan, range);
         guard(invalid, "P0004", span);
-        return fn.cast(to.signed_int() ? CastOp::FPToSI : CastOp::FPToUI, v, target).text;
+        return fn.cast(to.signed_int() ? CastOp::FPToSI : CastOp::FPToUI, v, target);
     }
     if (from.floating() && to.floating()) {
         if (to.name == "f32") {
@@ -101,7 +98,7 @@ std::string Backend::cast(const std::string& value, const Type& from, const Type
             auto invalid = fn.binary(BinOp::And, beyond, finite);
             guard(invalid, "P0004", span);
         }
-        return fn.cast(from.bits() > to.bits() ? CastOp::FPTrunc : CastOp::FPExt, v, target).text;
+        return fn.cast(from.bits() > to.bits() ? CastOp::FPTrunc : CastOp::FPExt, v, target);
     }
     // Compare in i128 before truncation or sign change, so checks cannot themselves overflow.
     if (minimum(to) > minimum(from) || maximum(to) < maximum(from)) {
@@ -113,29 +110,24 @@ std::string Backend::cast(const std::string& value, const Type& from, const Type
         guard(invalid, "P0004", span);
     }
     if (from.bits() == to.bits()) {
-        return value;
+        // Same width: signedness is not part of the IR type.
+        return v;
     }
-    return fn
-        .cast(from.bits() > to.bits() ? CastOp::Trunc
-              : from.signed_int()     ? CastOp::Sext
-                                      : CastOp::Zext,
-              v, target)
-        .text;
+    return fn.cast(from.bits() > to.bits() ? CastOp::Trunc
+                   : from.signed_int()     ? CastOp::Sext
+                                           : CastOp::Zext,
+                   v, target);
 }
-std::string Backend::arithmetic(const Expr& e, const std::string& a, const std::string& b) {
+Value Backend::arithmetic(const Expr& e, const Value& x, const Value& y) {
     const auto& t = e.args[0]->type;
-    const Value x{ir(t), a};
     const auto& op = e.text;
     if (t.floating()) {
-        const Value y{x.type, b};
         if (op == "+" || op == "-" || op == "*" || op == "/") {
-            return fn
-                .binary(op == "+"   ? BinOp::FAdd
-                        : op == "-" ? BinOp::FSub
-                        : op == "*" ? BinOp::FMul
-                                    : BinOp::FDiv,
-                        x, y)
-                .text;
+            return fn.binary(op == "+"   ? BinOp::FAdd
+                             : op == "-" ? BinOp::FSub
+                             : op == "*" ? BinOp::FMul
+                                         : BinOp::FDiv,
+                             x, y);
         }
         auto predicate = op == "=="   ? FPred::Oeq
                          : op == "!=" ? FPred::Une
@@ -143,21 +135,20 @@ std::string Backend::arithmetic(const Expr& e, const std::string& a, const std::
                          : op == "<=" ? FPred::Ole
                          : op == ">"  ? FPred::Ogt
                                       : FPred::Oge;
-        return fn.fcmp(predicate, x, y).text;
+        return fn.fcmp(predicate, x, y);
     }
     const bool is_signed = t.signed_int();
     if (op == "+" || op == "-" || op == "*") {
         auto kind = op == "+"   ? (is_signed ? Overflow::SAdd : Overflow::UAdd)
                     : op == "-" ? (is_signed ? Overflow::SSub : Overflow::USub)
                                 : (is_signed ? Overflow::SMul : Overflow::UMul);
-        auto pair = fn.overflow(kind, x, {x.type, b});
+        auto pair = fn.overflow(kind, x, y);
         auto value = fn.extract(pair, 0);
         auto overflow = fn.extract(pair, 1);
         guard(overflow, "P0001", e.span);
-        return value.text;
+        return value;
     }
     if (op == "/" || op == "%") {
-        const Value y{x.type, b};
         auto zero = fn.icmp(Pred::Eq, y, fn.integer(x.type, "0"));
         guard(zero, "P0002", e.span);
         if (is_signed) {
@@ -168,22 +159,21 @@ std::string Backend::arithmetic(const Expr& e, const std::string& a, const std::
         }
         auto kind = op == "/" ? (is_signed ? BinOp::SDiv : BinOp::UDiv)
                               : (is_signed ? BinOp::SRem : BinOp::URem);
-        return fn.binary(kind, x, y).text;
+        return fn.binary(kind, x, y);
     }
     if (op == "<<" || op == ">>") {
         const auto& count = e.args[1]->type;
         auto i128 = types.integer(128);
-        auto wide = fn.cast(count.signed_int() ? CastOp::Sext : CastOp::Zext, {ir(count), b}, i128);
+        auto wide = fn.cast(count.signed_int() ? CastOp::Sext : CastOp::Zext, y, i128);
         // Unsigned compare rejects negative sign-extended counts as well.
         auto invalid = fn.icmp(Pred::Uge, wide, fn.integer(i128, std::to_string(t.bits())));
         guard(invalid, "P0003", e.span);
         auto narrowed = fn.cast(CastOp::Trunc, wide, x.type);
         auto kind = op == "<<" ? BinOp::Shl : is_signed ? BinOp::AShr : BinOp::LShr;
-        return fn.binary(kind, x, narrowed).text;
+        return fn.binary(kind, x, narrowed);
     }
-    const Value y{x.type, b};
     if (op == "&" || op == "|" || op == "^") {
-        return fn.binary(op == "&" ? BinOp::And : op == "|" ? BinOp::Or : BinOp::Xor, x, y).text;
+        return fn.binary(op == "&" ? BinOp::And : op == "|" ? BinOp::Or : BinOp::Xor, x, y);
     }
     auto pred = op == "=="   ? Pred::Eq
                 : op == "!=" ? Pred::Ne
@@ -191,7 +181,7 @@ std::string Backend::arithmetic(const Expr& e, const std::string& a, const std::
                 : op == "<=" ? (is_signed ? Pred::Sle : Pred::Ule)
                 : op == ">"  ? (is_signed ? Pred::Sgt : Pred::Ugt)
                              : (is_signed ? Pred::Sge : Pred::Uge);
-    return fn.icmp(pred, x, y).text;
+    return fn.icmp(pred, x, y);
 }
 bool Backend::memory(const Type& type) const {
     if (type.form == Type::Array) {
@@ -231,7 +221,7 @@ Addr Backend::field(const Expr& e) {
 // Writes `e`'s value into `dest`, which nothing else can reach until the consumer marks it live.
 void Backend::into(const Expr& e, const Addr& dest) {
     if (!memory(e.type)) {
-        fn.store({ir(e.type), expression(e)}, dest);
+        fn.store(expression(e), dest);
     } else if (e.is_place || e.type.needs_cleanup()) {
         copy(dest, view(e));
     } else {
@@ -353,7 +343,7 @@ void Backend::construct(const Expr& e, const Addr& dest) {
         // An Indirect result is built by the callee straight into `dest` (sret).
         auto value = call_value(e, dest);
         if (passing(e.type) == Passing::Direct) {
-            fn.store({ir(e.type), value}, dest);
+            fn.store(value, dest);
         }
         return;
     }
@@ -361,7 +351,7 @@ void Backend::construct(const Expr& e, const Addr& dest) {
         throw std::logic_error("internal error: memory value without a constructor");
     }
 }
-std::string Backend::expression(const Expr& e) {
+Value Backend::expression(const Expr& e) {
     if (memory(e.type)) {
         throw std::logic_error("internal error: memory value lowered as an SSA value");
     }
@@ -373,19 +363,31 @@ std::string Backend::expression(const Expr& e) {
     const auto mark = taken_scratch.size();
     auto value = expression_value(e);
     release_scratch(mark);
+    // The producer's own result type against the Coval type: a producer that emitted the wrong
+    // width is a lowering bug, caught here rather than by every consumer.
+    if (e.type.name == "void") {
+        if (value.type || !value.text.empty()) {
+            type_mismatch("expression", "no value", value.type ? value.type.text() : value.text,
+                          fn.function());
+        }
+    } else if (value.type != ir(e.type)) {
+        type_mismatch("expression", ir(e.type).text(),
+                      value.type ? value.type.text() : std::string("no value"), fn.function());
+    }
     if (resource) {
-        fn.store({ir(e.type), value}, resource->pointer);
+        fn.store(value, resource->pointer);
         fn.store(fn.boolean(true), resource->flag);
         pending_temporaries.push_back(*resource);
     }
     return value;
 }
-std::string Backend::expression_value(const Expr& e) {
+Value Backend::expression_value(const Expr& e) {
     if (e.constant) {
-        return number(*e.constant);
+        // Fault injection (ir-width): the constant at the wrong width.
+        return fn.integer(options.width_fault ? types.i64() : ir(e.type), number(*e.constant));
     }
     if (e.floating_constant) {
-        return floating_bits(*e.floating_constant);
+        return fn.floating_constant(ir(e.type), floating_bits(*e.floating_constant));
     }
     switch (e.kind) {
     case Expr::Try:
@@ -401,7 +403,7 @@ std::string Backend::expression_value(const Expr& e) {
         if (in_memory) {
             built = view(*e.args[0]);
         } else {
-            value = {ir(payload), expression(*e.args[0])};
+            value = expression(*e.args[0]);
         }
         auto [ln, col] = source->position(e.span.start);
         const Value label{types.ptr(), type_label(payload)};
@@ -417,21 +419,20 @@ std::string Backend::expression_value(const Expr& e) {
             fn.store(value, pointer);
         }
         consume(*e.args[0]);
-        return pointer.ptr;
+        return pointer.value(types);
     }
     case Expr::Borrow:
         if (e.type.slice()) {
             auto [pointer, length] = array_storage(*e.args[0]);
             auto empty = fn.poison(ir(e.type));
             auto view = fn.insert(empty, pointer.value(types), 0);
-            return fn.insert(view, length, 1).text;
+            return fn.insert(view, length, 1);
         }
-        return address(*e.args[0]).ptr;
+        return address(*e.args[0]).value(types);
     case Expr::Index:
-        return fn.load(address(e)).text;
-
+        return fn.load(address(e));
     case Expr::Length:
-        return array_storage(*e.args[0]).second.text;
+        return array_storage(*e.args[0]).second;
     case Expr::Initializer:
     case Expr::ArrayLiteral:
     case Expr::Variant:
@@ -439,8 +440,7 @@ std::string Backend::expression_value(const Expr& e) {
     case Expr::Null:
         throw std::logic_error("internal error: memory aggregate lowered as an SSA value");
     case Expr::Dereference:
-        return fn.load(address(e)).text;
-
+        return fn.load(address(e));
     case Expr::Move: {
         auto value = expression(*e.args[0]);
         if (e.type.needs_cleanup()) {
@@ -449,19 +449,16 @@ std::string Backend::expression_value(const Expr& e) {
         return value;
     }
     case Expr::Temporary:
-        return fn.load(address(e)).text;
-
+        return fn.load(address(e));
     case Expr::OptionalTest: {
         auto optional = view(*e.args[0]);
         auto present = fn.load(fn.field(optional, 0));
-        return e.text == "!=" ? present.text
-                              : fn.binary(BinOp::Xor, present, fn.boolean(true)).text;
+        return e.text == "!=" ? present : fn.binary(BinOp::Xor, present, fn.boolean(true));
     }
     case Expr::Name:
-        return fn.load(address(e)).text;
-
+        return fn.load(address(e));
     case Expr::Member:
-        return fn.load(e.is_place ? address(e) : field(e)).text;
+        return fn.load(e.is_place ? address(e) : field(e));
     case Expr::Call:
         return call_value(e, {});
     case Expr::Cast:
@@ -471,15 +468,14 @@ std::string Backend::expression_value(const Expr& e) {
         if (e.text == "+") {
             return a;
         }
-        const Value operand{ir(e.type), a};
         if (e.text == "!") {
-            return fn.binary(BinOp::Xor, operand, fn.boolean(true)).text;
+            return fn.binary(BinOp::Xor, a, fn.boolean(true));
         }
         if (e.text == "~") {
-            return fn.binary(BinOp::Xor, operand, fn.integer(operand.type, "-1")).text;
+            return fn.binary(BinOp::Xor, a, fn.integer(a.type, "-1"));
         }
         if (e.type.floating()) {
-            return fn.fneg(operand).text;
+            return fn.fneg(a);
         }
         Expr subtract;
         subtract.text = "-";
@@ -487,7 +483,7 @@ std::string Backend::expression_value(const Expr& e) {
         auto dummy = std::make_unique<Expr>();
         dummy->type = e.type;
         subtract.args.push_back(std::move(dummy));
-        return arithmetic(subtract, "0", a);
+        return arithmetic(subtract, fn.integer(a.type, "0"), a);
     }
     case Expr::Binary: {
         if (e.text == "??") {
@@ -497,16 +493,13 @@ std::string Backend::expression_value(const Expr& e) {
         if (e.text == "&&" || e.text == "||") {
             auto origin = fn.current(), rhs = label(), end = label();
             bool conjunction = e.text == "&&";
-            fn.br({types.i1(), a}, conjunction ? rhs : end, conjunction ? end : rhs);
+            fn.br(a, conjunction ? rhs : end, conjunction ? end : rhs);
             begin(rhs);
             auto b = expression(*e.args[1]);
             auto right_origin = fn.current();
             jump(end);
             begin(end);
-            return fn
-                .phi(types.i1(),
-                     {{fn.boolean(!conjunction), origin}, {{types.i1(), b}, right_origin}})
-                .text;
+            return fn.phi(types.i1(), {{fn.boolean(!conjunction), origin}, {b, right_origin}});
         }
         auto b = expression(*e.args[1]);
         return arithmetic(e, a, b);
@@ -516,7 +509,7 @@ std::string Backend::expression_value(const Expr& e) {
     }
 }
 // `a ?? b`: the payload is copied on the present edge, the fallback built on the other.
-std::string Backend::coalesce(const Expr& e, const Addr& dest) {
+Value Backend::coalesce(const Expr& e, const Addr& dest) {
     auto optional = view(*e.args[0]);
     auto present = fn.load(fn.field(optional, 0));
     consume(*e.args[0]);
@@ -535,7 +528,7 @@ std::string Backend::coalesce(const Expr& e, const Addr& dest) {
     begin(no);
     Value fallback;
     if (dest.ptr.empty()) {
-        fallback = {ir(e.type), expression(*e.args[1])};
+        fallback = expression(*e.args[1]);
     } else {
         into(*e.args[1], dest);
     }
@@ -546,10 +539,10 @@ std::string Backend::coalesce(const Expr& e, const Addr& dest) {
     if (!dest.ptr.empty()) {
         return {};
     }
-    return fn.phi(ir(e.type), {{value, yes_origin}, {fallback, no_origin}}).text;
+    return fn.phi(ir(e.type), {{value, yes_origin}, {fallback, no_origin}});
 }
 // `try r`: the error edge builds the function's error result before any cleanup runs.
-std::string Backend::attempt(const Expr& e, const Addr& dest) {
+Value Backend::attempt(const Expr& e, const Addr& dest) {
     const auto& from = e.args[0]->type;
     auto result = view(*e.args[0]);
     consume(*e.args[0]);
@@ -576,7 +569,7 @@ std::string Backend::attempt(const Expr& e, const Addr& dest) {
         copy(dest, payload);
         return {};
     }
-    return fn.load(payload).text;
+    return fn.load(payload);
 }
 // Spill slot and drop flags for an owned scrutinee, one set per match expression. The spill slot
 // is a pooled statement slot: arms copy bindings out of it, and every drop that reads it (the
@@ -603,7 +596,7 @@ const Backend::MatchSlot& Backend::match_slot(const Expr& e, const Enumeration& 
     }
     return matches.emplace(&e, std::move(storage)).first->second;
 }
-std::string Backend::matching(const Expr& e, const Addr& dest) {
+Value Backend::matching(const Expr& e, const Addr& dest) {
     const bool borrowed = e.args[0]->type.reference();
     const auto& type = borrowed ? *e.args[0]->type.element : e.args[0]->type;
     const auto& enumeration = *program.enumerations->at(type.name);
@@ -612,8 +605,7 @@ std::string Backend::matching(const Expr& e, const Addr& dest) {
     Addr scrutinee;
     if (borrowed) {
         // A reference erases its referent's type in the IR.
-        auto pointer = expression(*e.args[0]);
-        scrutinee = Addr::assume({types.ptr(), pointer}, ir(enumeration.type));
+        scrutinee = Addr::assume(expression(*e.args[0]), ir(enumeration.type));
     } else {
         scrutinee = storage->pointer;
         into(*e.args[0], scrutinee);
@@ -698,7 +690,7 @@ std::string Backend::matching(const Expr& e, const Addr& dest) {
             into(*arm.expr, dest);
             consume(*arm.expr);
         } else {
-            result = {ir(e.type), expression(*arm.expr)};
+            result = expression(*arm.expr);
             consume(*arm.expr);
         }
         if (!fn.ended()) {
@@ -722,9 +714,9 @@ std::string Backend::matching(const Expr& e, const Addr& dest) {
         return {};
     }
     begin(end);
-    std::string result;
+    Value result;
     if (dest.ptr.empty() && e.type.name != "void") {
-        result = fn.phi(ir(e.type), incoming).text;
+        result = fn.phi(ir(e.type), incoming);
     }
 
     if (e.statement_match) {

@@ -277,6 +277,8 @@ class FunctionBuilder {
 
     // Constants.
     Value integer(IrType type, const std::string& digits) const;
+    // A float or double constant spelled as its bits (`0x...`).
+    Value floating_constant(IrType type, const std::string& bits) const;
     Value boolean(bool value) const;
     Value poison(IrType type) const;
     // `ptrtoint (ptr getelementptr (T, ptr null, i32 1) to i64)`.

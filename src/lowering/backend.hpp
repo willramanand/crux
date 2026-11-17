@@ -121,13 +121,13 @@ class Backend {
     void begin_function(const Function& f);
     // Calls `f` with arguments already evaluated to IR operands; an Indirect result is
     // written into `dest`, otherwise the SSA result (or nothing for void) is returned.
-    std::string invoke(const Expr& f, const std::vector<Arg>& operands, const Addr& dest);
+    Value invoke(const Expr& f, const std::vector<Arg>& operands, const Addr& dest);
     // Evaluates the arguments of `call` in order (a Direct load or an Indirect copy each), then
     // consumes them.
     std::vector<Arg> operands(const Expr& call);
     // operands() + invoke() for a call expression; the Indirect argument copies, owned by the
     // callee and dead once it returns, become spare scratch.
-    std::string call_value(const Expr& call, const Addr& dest);
+    Value call_value(const Expr& call, const Addr& dest);
     // Flushes temporaries, runs every cleanup, and returns the value built in `result_slot`.
     void finish_return();
     void emit_entry_point();
@@ -160,16 +160,18 @@ class Backend {
     std::optional<std::string> constant_text(const Expr& e);
     Addr address(const Expr& e);
     std::pair<Addr, Value> array_storage(const Expr& base);
-    std::string cast(const std::string& value, const Type& from, const Type& to, Span span);
-    std::string arithmetic(const Expr& e, const std::string& a, const std::string& b);
-    std::string expression(const Expr& e);
-    std::string expression_value(const Expr& e);
+    // Producers return the value with the IR type of the instruction that made it; expression()
+    // checks it against the Coval type (void: no value).
+    Value cast(const Value& value, const Type& from, const Type& to, Span span);
+    Value arithmetic(const Expr& e, const Value& a, const Value& b);
+    Value expression(const Expr& e);
+    Value expression_value(const Expr& e);
     const MatchSlot& match_slot(const Expr& e, const Enumeration& enumeration);
     // Branching values: a memory-typed result is written into `dest`; otherwise the SSA value
     // (a phi for `match` and `??`) is returned.
-    std::string matching(const Expr& e, const Addr& dest = {});
-    std::string coalesce(const Expr& e, const Addr& dest = {});
-    std::string attempt(const Expr& e, const Addr& dest = {});
+    Value matching(const Expr& e, const Addr& dest = {});
+    Value coalesce(const Expr& e, const Addr& dest = {});
+    Value attempt(const Expr& e, const Addr& dest = {});
 
     // module.cpp: drop helper synthesis.
     void emit_drop(const Type& type);

@@ -112,6 +112,7 @@ void fault_kinds() {
     require(coval::ir_fault(std::string("ir-text")) == IrFault::Text, "ir-text");
     require(coval::ir_fault(std::string("ir-verify")) == IrFault::Verify, "ir-verify");
     require(coval::ir_fault(std::string("ir-type")) == IrFault::Type, "ir-type");
+    require(coval::ir_fault(std::string("ir-width")) == IrFault::Width, "ir-width");
     require(coval::ir_fault(std::nullopt) == IrFault::None, "unset");
     require(coval::ir_fault(std::string("IR-TEXT")) == IrFault::None, "exact spelling only");
     std::string ir = "; module\n";

@@ -43,6 +43,9 @@ IrFault ir_fault(const std::optional<std::string>& value) {
     if (value == "ir-type") {
         return IrFault::Type;
     }
+    if (value == "ir-width") {
+        return IrFault::Width;
+    }
     return IrFault::None;
 }
 void inject_ir_fault(std::string& ir, IrFault fault) {

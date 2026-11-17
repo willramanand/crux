@@ -86,11 +86,9 @@ std::vector<Arg> Backend::operands(const Expr& call) {
     for (const auto& arg : call.args) {
         const auto& type = arg->type;
         switch (passing(type)) {
-        case Passing::Scalar: {
-            auto value = expression(*arg);
-            out.emplace_back(Value{ir(type), value});
+        case Passing::Scalar:
+            out.emplace_back(expression(*arg));
             break;
-        }
         case Passing::Direct: {
             // Read at the argument's position: later arguments may mutate the place.
             auto place = view(*arg);
@@ -110,7 +108,7 @@ std::vector<Arg> Backend::operands(const Expr& call) {
     }
     return out;
 }
-std::string Backend::call_value(const Expr& call, const Addr& dest) {
+Value Backend::call_value(const Expr& call, const Addr& dest) {
     auto args = operands(call);
     auto value = invoke(call, args, dest);
     for (size_t i = 0; i < call.args.size(); ++i) {
@@ -127,10 +125,10 @@ std::string Backend::call_value(const Expr& call, const Addr& dest) {
     }
     return value;
 }
-std::string Backend::invoke(const Expr& f, const std::vector<Arg>& operands, const Addr& dest) {
+Value Backend::invoke(const Expr& f, const std::vector<Arg>& operands, const Addr& dest) {
     const auto& callee = module.callee(f.link_name);
     auto result = fn.call(callee, operands, callee.sret ? &dest : nullptr);
-    return result ? result->text : std::string{};
+    return result ? *result : Value{};
 }
 void Backend::finish_return() {
     flush_temporaries();

@@ -62,7 +62,7 @@ void Backend::cleanup_deferred(const Stmt& st) {
     if (owned) {
         const auto& resource = owned_temporary(call, false);
         if (dest.ptr.empty()) {
-            fn.store({ir(call.type), result}, resource.pointer);
+            fn.store(result, resource.pointer);
         }
         drop_at(call.type, resource.pointer);
     }
@@ -174,8 +174,7 @@ void Backend::lower_statement(const Stmt& st) {
         if (memory(st.type)) {
             into(*st.expr, local.slot);
         } else {
-            auto value = expression(*st.expr);
-            fn.store({ir(st.type), value}, local.slot);
+            fn.store(expression(*st.expr), local.slot);
         }
         consume(*st.expr);
         if (st.type.needs_cleanup()) {
@@ -187,7 +186,7 @@ void Backend::lower_statement(const Stmt& st) {
     }
     case Stmt::Assign: {
         auto target = address(*st.place);
-        std::string value;
+        Value value;
         Addr built;
         const bool in_memory = memory(st.type);
         if (in_memory) {
@@ -199,7 +198,7 @@ void Backend::lower_statement(const Stmt& st) {
         } else {
             auto old = fn.load(target);
             auto rhs = expression(*st.expr->args[1]);
-            value = arithmetic(*st.expr, old.text, rhs);
+            value = arithmetic(*st.expr, old, rhs);
         }
         if (st.type.needs_cleanup()) {
             if (st.place->kind == Expr::Name) {
@@ -214,7 +213,7 @@ void Backend::lower_statement(const Stmt& st) {
         if (in_memory) {
             copy(target, built);
         } else {
-            fn.store({ir(st.type), value}, target);
+            fn.store(value, target);
         }
         flush_temporaries();
         break;
@@ -266,7 +265,7 @@ void Backend::lower_statement(const Stmt& st) {
             if (st.expr->type.name == "void") {
                 fn.ret();
             } else {
-                fn.ret({ir(st.expr->type), value});
+                fn.ret(value);
             }
         } else {
             flush_temporaries();
@@ -291,7 +290,7 @@ void Backend::lower_statement(const Stmt& st) {
 
             consume(*st.condition);
         } else {
-            cond = {types.i1(), expression(*st.condition)};
+            cond = expression(*st.condition);
         }
         flush_temporaries();
         auto yes = label(), no = label(), end = label();
@@ -334,7 +333,7 @@ void Backend::lower_statement(const Stmt& st) {
         auto head = label(), body = label(), step = label(), exit = label();
         jump(head);
         begin(head);
-        auto cond = st.condition ? Value{types.i1(), expression(*st.condition)} : fn.boolean(true);
+        auto cond = st.condition ? expression(*st.condition) : fn.boolean(true);
         flush_temporaries();
         fn.br(cond, body, exit);
         begin(body);
