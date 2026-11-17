@@ -2,7 +2,7 @@ format_version = 1
 root = 'p_c0c8753635583b97370fab09714e6cf2'
 
 [[packages]]
-declaration = 'fe5b111a62424a3b1f855d0d2b4927ea'
+declaration = '1b57b0c8f5ad53fbd7ad5eeb141a6784'
 id = 'p_189bfe3823db96af59b84e08e12f2500'
 name = 'vortex-common'
 path = '../vortex-common'
@@ -12,7 +12,7 @@ version = '0.1.0'
     [packages.dependencies]
 
 [[packages]]
-declaration = '1f801ce36e4cb4b197a60731faf7146a'
+declaration = '49cc0995abf74c3d5a17c5ddcca096d0'
 id = 'p_c0c8753635583b97370fab09714e6cf2'
 name = 'vortex-packer'
 path = '.'
