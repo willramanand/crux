@@ -206,7 +206,25 @@ if(BUILD_TESTING)
   # passes without a vcvars shell.
   string(REPLACE ";" "|" CRUX_GEN_TEST_INCLUDE "${CRUX_HOST_INCLUDE}")
   string(REPLACE ";" "|" CRUX_GEN_TEST_LIB "${CRUX_HOST_LIB}")
-  add_test(NAME gen-project COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gen_project.py" "$<TARGET_FILE:crux>" "${CRUX_CLANG}" "${CMAKE_CURRENT_BINARY_DIR}/test-gen-work" "include=${CRUX_GEN_TEST_INCLUDE}" "lib=${CRUX_GEN_TEST_LIB}")
+  # Reference twins (step 2): optional toolchains; a missing one is reported and skipped.
+  find_program(CRUX_BENCH_CARGO cargo)
+  find_program(CRUX_BENCH_GO go)
+  find_program(CRUX_BENCH_C3C c3c HINTS "C:/Program Files/c3")
+  set(CRUX_BENCH_NINJA "")
+  if(CMAKE_GENERATOR MATCHES "Ninja")
+    set(CRUX_BENCH_NINJA "${CMAKE_MAKE_PROGRAM}")
+  endif()
+  set(CRUX_BENCH_TOOLS "ninja=${CRUX_BENCH_NINJA}" "cargo=$<$<BOOL:${CRUX_BENCH_CARGO}>:${CRUX_BENCH_CARGO}>"
+    "go=$<$<BOOL:${CRUX_BENCH_GO}>:${CRUX_BENCH_GO}>" "c3c=$<$<BOOL:${CRUX_BENCH_C3C}>:${CRUX_BENCH_C3C}>")
+  add_test(NAME gen-project COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gen_project.py" "$<TARGET_FILE:crux>" "${CRUX_CLANG}" "${CMAKE_CURRENT_BINARY_DIR}/test-gen-work" "include=${CRUX_GEN_TEST_INCLUDE}" "lib=${CRUX_GEN_TEST_LIB}" ${CRUX_BENCH_TOOLS})
+  # Build benchmark end to end at 10k, one sample, O0 (the Debug crux as both A and B): every
+  # scenario, every available twin, exits checked. Minutes, so not "fast".
+  add_test(NAME bench-builds COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/benchmark_builds.py"
+    --crux "$<TARGET_FILE:crux>" --baseline-crux "$<TARGET_FILE:crux>" --work "${CMAKE_CURRENT_BINARY_DIR}/test-bench-work"
+    --out "${CMAKE_CURRENT_BINARY_DIR}/test-bench-work/result.json" --label test --sizes 10k --opts O0 --samples 1
+    --clang "${CRUX_CLANG}" "--ninja=${CRUX_BENCH_NINJA}" "--cargo=$<$<BOOL:${CRUX_BENCH_CARGO}>:${CRUX_BENCH_CARGO}>"
+    "--go=$<$<BOOL:${CRUX_BENCH_GO}>:${CRUX_BENCH_GO}>" "--c3c=$<$<BOOL:${CRUX_BENCH_C3C}>:${CRUX_BENCH_C3C}>"
+    "--include=${CRUX_GEN_TEST_INCLUDE}" "--lib=${CRUX_GEN_TEST_LIB}" --check)
   # A few end-to-end compiles (codegen, link, run, diagnostics, cache) for the pre-push subset.
   # CONFIGURATIONS Fast keeps it out of a plain ctest run (conformance already covers these);
   # only `ctest -C Fast -L fast` (.githooks/pre-push) runs it.

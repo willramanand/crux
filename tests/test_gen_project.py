@@ -1,8 +1,12 @@
-"""scripts/gen_project.py acceptance (fast-builds P1 step 1): determinism, shape, format
-stability, and the 10k Crux project + C twin building and exiting identically, base and per edit op.
+"""scripts/gen_project.py acceptance (fast-builds P1 steps 1 + 2): determinism, shape, format
+stability, and the 10k Crux project + every reference twin (C, C++, Rust, Go, C3) building and
+exiting identically, base and per edit op. Twins are built with scripts/benchmark_builds.py's tool
+definitions (same commands as the benchmark); a missing toolchain is reported and skipped.
 
-Usage: test_gen_project.py CRUX CLANG WORK [include=PATHS] [lib=PATHS] [unittest args]
-PATHS: configured SDK paths joined by "|" (may be empty), set as INCLUDE / LIB for the C twin's clang.
+Usage: test_gen_project.py CRUX CLANG WORK [include=PATHS] [lib=PATHS] [ninja=EXE] [cargo=EXE]
+       [go=EXE] [c3c=EXE] [unittest args]
+PATHS: configured SDK paths joined by "|" (may be empty), set as INCLUDE / LIB for clang.
+An empty tool value means "not found" (that twin is skipped); an absent one is looked up on PATH.
 """
 import hashlib
 import json
@@ -19,22 +23,48 @@ GENERATOR = ROOT / "scripts" / "gen_project.py"
 TOOL = Path(sys.argv[1]).resolve()
 CLANG = Path(sys.argv[2]).resolve()
 WORK = Path(sys.argv[3]).resolve()
-CLANG_ENV = dict(os.environ)
 REST = sys.argv[4:]
-for prefix, name in (("include=", "INCLUDE"), ("lib=", "LIB")):
-    for arg in [a for a in REST if a.startswith(prefix)]:
+OPTIONS = {}
+for name in ("include", "lib", "ninja", "cargo", "go", "c3c"):
+    for arg in [a for a in REST if a.startswith(name + "=")]:
         REST.remove(arg)
-        if arg[len(prefix):]:
-            CLANG_ENV[name] = arg[len(prefix):].replace("|", os.pathsep)
+        OPTIONS[name] = arg[len(name) + 1:]
 sys.argv[1:] = REST
 EXE = ".exe" if os.name == "nt" else ""
 
 # Seed-1 10k tree digest, pinned so output determinism holds across hosts and Python versions,
 # not only within one run. Output bytes change -> bump FORMAT_VERSION in the generator + re-pin.
-SEED1_10K_DIGEST = "6cb53d805bcf54b95e813cdedfa5e75a92e9890b22a230e0ffc61aee583e2cb9"
+SEED1_10K_DIGEST = "5251eb16e1399b56dc166f4184ef9975c5d3917fd902603405339047e2666ef4"
+# The crux/ and c/ subtrees are unchanged since FORMAT_VERSION 1 (step-1 measurements stay valid);
+# twins added at version 2 must not move them.
+SEED1_10K_SUBTREES = {"crux/": "641853eaf8adacfc8622d82d2427207655cdbc364cb3fa0c6a52cefbf7fbe063",
+                      "c/": "e431f0ee648fdd79105a144e66919dcc69a9c297c4fce646973e8ab9104ef824"}
 
 sys.path.insert(0, str(GENERATOR.parent))
 import gen_project  # noqa: E402  (in-process seed sweep)
+import benchmark_builds as bench  # noqa: E402  (twin build definitions)
+
+
+def tool_path(name):
+    value = OPTIONS.get(name, shutil.which(name))
+    return value or None
+
+
+def make_tools():
+    clang = str(CLANG)
+    include, lib = bench.paths_arg(OPTIONS.get("include")), bench.paths_arg(OPTIONS.get("lib"))
+    ninja = bench.find_ninja(tool_path("ninja"))
+    return [bench.Crux("crux", TOOL), bench.Ninja("c", clang, ninja, "c11", include, lib),
+            bench.Ninja("cpp", bench.cxx_for(clang), ninja, "c++20", include, lib),
+            bench.Cargo("rust", tool_path("cargo")), bench.Go("go", tool_path("go"), WORK),
+            bench.C3("c3", tool_path("c3c"))]
+
+
+TOOLS = make_tools()
+AVAILABLE = [t for t in TOOLS if t.status != "unavailable"]
+for _tool in TOOLS:
+    if _tool.status == "unavailable":
+        print(f"twin {_tool.name}: SKIPPED ({_tool.reason})", file=sys.stderr, flush=True)
 
 
 def generate(out, *args, edit="none"):
@@ -50,8 +80,9 @@ def tree(root):
 
 
 def generated(root):
-    """The generator's own output: build products (`.crux/`, the tool-written lock) excluded."""
-    return {p: d for p, d in tree(root).items() if "/.crux/" not in p and not p.endswith("/crux.lock")}
+    """The generator's own output: build products (`.crux/`, tool-written locks) excluded."""
+    return {p: d for p, d in tree(root).items()
+            if "/.crux/" not in p and not p.endswith("/crux.lock") and p != "rust/Cargo.lock"}
 
 
 def digest(files):
@@ -65,6 +96,8 @@ def fresh(name):
     path = WORK / name
     if path.exists():
         shutil.rmtree(path)
+    for build in (WORK / "build").glob(f"{name}-*"):
+        shutil.rmtree(build)
     return path
 
 
@@ -82,11 +115,31 @@ class GeneratorTests(unittest.TestCase):
         reported = generate(again, "--size", "10k", "--seed", "1")
         self.assertEqual(digest(tree(again)), digest(tree(self.base)))
         self.assertEqual(reported["digest"], digest(tree(self.base)))
+        files = tree(self.base)
+        for prefix, pinned in SEED1_10K_SUBTREES.items():
+            self.assertEqual(digest({p: d for p, d in files.items() if p.startswith(prefix)}), pinned,
+                             f"{prefix} bytes changed: the step-1 Crux / C measurements no longer apply")
         self.assertEqual(reported["digest"], SEED1_10K_DIGEST,
                          "output bytes changed: bump FORMAT_VERSION and re-pin SEED1_10K_DIGEST")
         other = fresh("other")
         generate(other, "--size", "10k", "--seed", "2")
         self.assertNotEqual(digest(tree(other)), digest(tree(self.base)))
+
+    def test_salt(self):
+        # Salted edits differ per salt (content-keyed caches never hit), salt 1 = the plain edit.
+        for op in gen_project.SALTED:
+            with self.subTest(op=op):
+                plain, info = gen_project.generate(1, "10k", edit=op)
+                one, _ = gen_project.generate(1, "10k", edit=op, salt=1)
+                two, info2 = gen_project.generate(1, "10k", edit=op, salt=2)
+                self.assertEqual(plain, one)
+                self.assertEqual(sorted(two), sorted(one))
+                self.assertNotEqual(info2["expected_total"], info["expected_total"])
+                self.assertEqual(info2["functions_reached"], info["functions_reached"])
+        with self.assertRaises(ValueError):
+            gen_project.generate(1, "10k", edit="layout", salt=2)
+        with self.assertRaises(ValueError):
+            gen_project.generate(1, "10k", edit="body", salt=0)
 
     def test_shape_matches_budget(self):
         shape, crux = self.info["shape"], self.info["crux"]
@@ -106,6 +159,12 @@ class GeneratorTests(unittest.TestCase):
         # Cross-module calls: several modules call into the same imported module.
         callers = [o for o, text in sources.items() if "unit0::process0_" in text]
         self.assertGreaterEqual(len(callers), 2)
+        # Every twin exists and has one source file per module.
+        modules = [n for n in sources if n.startswith("unit")]
+        for pattern in ("c/pkg0/{}.c", "cpp/pkg0/{}.cpp", "cpp/pkg0/{}.hpp", "rust/app/src/{}.rs",
+                        "go/pkg0/{0}/{0}.go", "c3/pkg0/{}.c3"):
+            for name in modules:
+                self.assertTrue((self.base / pattern.format(name)).is_file(), pattern.format(name))
 
     def assert_formatted(self, root):
         files = sorted(str(p) for p in root.rglob("*.cx") if "/.crux/" not in p.as_posix())
@@ -118,18 +177,16 @@ class GeneratorTests(unittest.TestCase):
         self.assert_formatted(self.base)
 
     def build_and_run(self, project, label):
-        crux_exe = WORK / f"{label}-crux{EXE}"
-        c_exe = WORK / f"{label}-c{EXE}"
-        built = subprocess.run([str(TOOL), "build", "--manifest-path", str(project / "crux/app/crux.toml"),
-                                "--offline", "-o", str(crux_exe)], capture_output=True, text=True, timeout=600)
-        self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
-        compiled = subprocess.run([str(CLANG), "-O0", "-std=c11", "-w", "@sources.rsp", "-o", str(c_exe)],
-                                  cwd=project / "c", env=CLANG_ENV, capture_output=True, text=True, timeout=600)
-        self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
-        crux_exit = subprocess.run([str(crux_exe)], timeout=60).returncode
-        c_exit = subprocess.run([str(c_exe)], timeout=60).returncode
+        """Builds every available twin (incrementally per project) and checks exit == evaluator."""
         expected = json.loads((project / "project.json").read_text())["expected_exit"]
-        self.assertEqual((crux_exit, c_exit), (expected, expected), label)
+        exits = {}
+        for tool in AVAILABLE:
+            tool.setup(project, WORK / "build" / f"{project.name}-{tool.name}", "O0")
+            run = subprocess.run(tool.command(), cwd=tool.cwd(), env=tool.env(), capture_output=True, text=True,
+                                 timeout=600)
+            self.assertEqual(run.returncode, 0, f"{label} {tool.name}:\n{run.stdout}{run.stderr}")
+            exits[tool.name] = subprocess.run([str(tool.exe())], timeout=60).returncode
+        self.assertEqual(exits, {t.name: expected for t in AVAILABLE}, label)
         return expected
 
     def test_builds_and_edits_keep_twins_equal(self):
@@ -145,17 +202,25 @@ class GeneratorTests(unittest.TestCase):
                 changed = {p for p in edited if p != "project.json" and edited[p] != base_files[p]}
                 target = reported["edit_target"]
 
-                def files(module, *suffixes):
-                    return {f"crux/app/src/{module}.cx"} | {f"c/pkg0/{module}{s}" for s in suffixes}
+                def files(module, *kinds):
+                    paths = {"cx": f"crux/app/src/{module}.cx", "c": f"c/pkg0/{module}.c",
+                             "h": f"c/pkg0/{module}.h", "cpp": f"cpp/pkg0/{module}.cpp",
+                             "hpp": f"cpp/pkg0/{module}.hpp", "rs": f"rust/app/src/{module}.rs",
+                             "go": f"go/pkg0/{module}/{module}.go", "c3": f"c3/pkg0/{module}.c3"}
+                    return {paths[k] for k in kinds}
+                bodies = ("cx", "c", "cpp", "rs", "go", "c3")
                 if op in ("body", "leaf"):
-                    expected = files(target["module"], ".c")
+                    expected = files(target["module"], *bodies)
                 elif op == "layout":
-                    expected = files(target["module"], ".h")
-                else:
-                    # The signature (.cx, .h, .c) plus every importer's call sites (.cx, .c).
-                    expected = files(target["module"], ".c", ".h")
+                    # Struct definitions; C++ designated initializers at importers follow field order.
+                    expected = files(target["module"], "cx", "h", "hpp", "cpp", "rs", "go", "c3")
                     for importer in target["importer_modules"]:
-                        expected |= files(importer, ".c")
+                        expected |= files(importer, "cpp")
+                else:
+                    # The signature in every twin plus every importer's call sites.
+                    expected = files(target["module"], *bodies, "h", "hpp")
+                    for importer in target["importer_modules"]:
+                        expected |= files(importer, *bodies)
                     self.assertEqual(len(target["importer_modules"]), target["importers"])
                     self.assertGreaterEqual(target["importers"], 1)
                 self.assertEqual(changed, expected)
@@ -213,8 +278,9 @@ class GeneratorTests(unittest.TestCase):
         self.assert_formatted(project)
         self.build_and_run(project, "multi-none")
         reported = generate(project, *shape, edit="public")
-        packages = {path.split("/")[1] for path in reported["changed"] if path.startswith("c/")}
-        self.assertGreater(len(packages), 1, reported["changed"])
+        for twin in ("c", "cpp", "rust", "go", "c3"):
+            packages = {path.split("/")[1] for path in reported["changed"] if path.startswith(twin + "/")}
+            self.assertGreater(len(packages), 1, (twin, reported["changed"]))
         self.assert_formatted(project)
         self.build_and_run(project, "multi-public")
 
