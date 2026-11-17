@@ -464,6 +464,123 @@ class ProjectTests(unittest.TestCase):
         finally:
             os.chmod(locked,0o644)
 
+    def test_legacy_lock_beside_crux_manifest_is_refused(self):
+        app=self.new('app')
+        library=self.new('common',True)
+        (app/('%s.lock'%INTERIM)).write_bytes((app/'crux.lock').read_bytes())
+        before=self.snapshot(app)
+        for command in ('build','check','fetch'):
+            failed=self.invoke(command,'--manifest-path',app,'--offline',expected=1)
+            self.assertEqual(failed['diagnostics'][0]['code'],'PKG0003',failed)
+            self.assertIn('legacy/conflicting lockfile',failed['diagnostics'][0]['message'])
+            self.assertEqual(self.snapshot(app),before)
+        failed=self.invoke('add','common','--path',library,'--manifest-path',app/'crux.toml',expected=1)
+        self.assertEqual(failed['diagnostics'][0]['code'],'PKG0003',failed)
+        self.assertIn('before adding dependencies',failed['diagnostics'][0]['message'])
+        self.assertEqual(self.snapshot(app),before)
+
+    def test_multiple_legacy_lockfiles_conflict(self):
+        app,_=self.interim_project('two-locks')
+        (app/'cairn.lock').write_bytes((app/('%s.lock'%INTERIM)).read_bytes())
+        before=self.snapshot(app)
+        failed=self.invoke('migrate',app,expected=1)
+        self.assertEqual(failed['diagnostics'][0]['code'],'PKG0003',failed)
+        self.assertIn('multiple legacy lockfiles',failed['diagnostics'][0]['message'])
+        self.assertEqual(self.snapshot(app),before)
+
+    def test_project_tests_refuse_legacy_sources(self):
+        app=self.new('app')
+        (app/'tests').mkdir()
+        for extension in ('.crn',INTERIM_EXT):
+            legacy=app/('tests/old'+extension)
+            legacy.write_text('module old; fn main():i32{return 0;}')
+            failed=self.invoke('test','--manifest-path',app/'crux.toml','--offline',expected=1)
+            self.assertEqual(failed['diagnostics'][0]['code'],'PKG0003',failed)
+            self.assertIn('legacy test sources',failed['diagnostics'][0]['message'])
+            legacy.unlink()
+
+    def directory_links(self):
+        """Ways to link a directory here: a symlink where permitted, and on Windows a junction
+        (which needs no privilege)."""
+        kinds=[]
+        probe=self.root/'link-probe'
+        try:
+            os.symlink(self.root,probe,target_is_directory=True)
+            probe.unlink()
+            kinds.append('symlink')
+        except OSError:
+            pass
+        if sys.platform=='win32':
+            kinds.append('junction')
+        if not kinds:
+            self.skipTest('no directory links available without privilege')
+        return kinds
+
+    def link_directory(self,kind,target,link):
+        if kind=='symlink':
+            os.symlink(target,link,target_is_directory=True)
+        else:
+            import _winapi
+            _winapi.CreateJunction(str(target),str(link))
+
+    def outside_sources(self,name):
+        outside=self.root/name
+        outside.mkdir()
+        (outside/('x'+INTERIM_EXT)).write_text('module x; public fn f(){}\n')
+        return outside
+
+    def test_migrate_skips_linked_directories(self):
+        outside=self.outside_sources('outside')
+        untouched=self.snapshot(outside)
+        for kind in self.directory_links():
+            with self.subTest(kind=kind):
+                app=self.case_project('linked-directory-'+kind)
+                self.link_directory(kind,outside,app/'src/linked')
+                self.invoke('migrate',app)
+                self.assertTrue((app/'src/main.cx').is_file())
+                self.assertFalse((app/('src/main'+INTERIM_EXT)).exists())
+                self.assertEqual(self.snapshot(outside),untouched)
+
+    def test_migrate_refuses_linked_sources(self):
+        outside=self.outside_sources('outside')
+        untouched=self.snapshot(outside)
+        links=[('hard link','linked',os.link)]
+        try:
+            os.symlink(outside/('x'+INTERIM_EXT),self.root/'file-probe')
+            links.append(('symlink','symlinked legacy source',os.symlink))
+        except OSError:
+            pass
+        for kind,message,make in links:
+            with self.subTest(kind=kind):
+                app=self.case_project('linked-source-'+kind.replace(' ','-'))
+                make(outside/('x'+INTERIM_EXT),app/('tests/x'+INTERIM_EXT))
+                before=self.snapshot(app)
+                failed=self.invoke('migrate',app,expected=1)
+                self.assertEqual(failed['diagnostics'][0]['code'],'PKG0003',failed)
+                self.assertIn(message,failed['diagnostics'][0]['message'])
+                self.assertEqual(self.snapshot(app),before)
+                self.assertEqual(self.snapshot(outside),untouched)
+
+    def test_migrate_refuses_tests_directory_linked_outside(self):
+        outside=self.outside_sources('outside-tests')
+        untouched=self.snapshot(outside)
+        for kind in self.directory_links():
+            with self.subTest(kind=kind):
+                app,_=self.interim_project('linked-tests-'+kind,lock=False)
+                self.link_directory(kind,outside,app/'tests')
+                before=self.snapshot(app)
+                failed=self.invoke('migrate',app,expected=1)
+                self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
+                self.assertIn('escapes',failed['diagnostics'][0]['message'])
+                self.assertEqual(self.snapshot(app),before)
+                self.assertEqual(self.snapshot(outside),untouched)
+
+    def test_committed_example_lock_checks_offline(self):
+        examples=Path(__file__).resolve().parents[1]/'examples/packages'
+        copy=self.root/'packages'
+        shutil.copytree(examples,copy,ignore=shutil.ignore_patterns('.crux'))
+        self.invoke('check','--manifest-path',copy/'vortex-packer/crux.toml','--locked','--offline')
+
     def test_mixed_legacy_generations_are_nonmutating_conflicts(self):
         app,_=self.interim_project('mixed')
         (app/'cairn.toml').write_text((app/('%s.toml'%INTERIM)).read_text())
@@ -473,10 +590,14 @@ class ProjectTests(unittest.TestCase):
             self.assertEqual(failed['diagnostics'][0]['code'],'PKG0003')
             self.assertEqual(self.snapshot(app),before)
         (app/'cairn.toml').unlink()
-        (app/'src/main.crn').write_text('module main; fn main(){}')
+        (app/'tests').mkdir()
+        (app/'tests/x.crn').write_text('module x; fn main(){}')
+        (app/('tests/x'+INTERIM_EXT)).write_text('module x; fn main(){}')
         before=self.snapshot(app)
         failed=self.invoke('migrate',app,expected=1)
         self.assertEqual(failed['diagnostics'][0]['code'],'PKG0003')
+        self.assertIn('duplicate migrated source',failed['diagnostics'][0]['message'])
+        self.assertIn('x.cx',failed['diagnostics'][0]['message'])
         self.assertEqual(self.snapshot(app),before)
 
     def test_c_abi_integration_is_unavailable(self):
