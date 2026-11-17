@@ -28,11 +28,11 @@ PATTERNS = {
 
 # Per file: the most escapes of each kind allowed. Temporary values until the migration ends.
 MAXIMUM = {
-    "abi.cpp": {"assume": 0, "constant": 0, "bridge": 4, "raw": 14},
-    "expressions.cpp": {"assume": 0, "constant": 1, "bridge": 1, "raw": 42},
-    "ir.cpp": {"assume": 0, "constant": 0, "bridge": 6, "raw": 4},
+    "abi.cpp": {"assume": 0, "constant": 0, "bridge": 0, "raw": 14},
+    "expressions.cpp": {"assume": 4, "constant": 1, "bridge": 0, "raw": 0},
+    "ir.cpp": {"assume": 0, "constant": 0, "bridge": 0, "raw": 4},
     "module.cpp": {"assume": 1, "constant": 0, "raw": 1},
-    "statements.cpp": {"assume": 0, "constant": 0, "bridge": 2, "raw": 0},
+    "statements.cpp": {"assume": 0, "constant": 0, "bridge": 0, "raw": 0},
     "types.cpp": {"assume": 0, "constant": 0, "raw": 0},
 }
 # The builder itself prints IR; it is the one place raw text is allowed.

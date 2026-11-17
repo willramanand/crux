@@ -70,7 +70,9 @@ class Backend {
     // frees them early, since its result may point into one. They share the scratch spare pool.
     std::vector<Addr> statement_slots;
     // Constant array literals by type + value text, each emitted once per module.
-    std::map<std::string, std::string> array_constants;
+    std::map<std::string, Addr> array_constants;
+    // Module constants by link name.
+    std::map<std::string, Addr> constants;
 
     // ir.cpp: function framing, instruction stream, labels, runtime guards, memory helpers.
     // Starts the body of `name` (its header already written); `result` is what it returns.
@@ -85,13 +87,11 @@ class Backend {
     void begin(const std::string& name);
     void jump(const std::string& target);
     std::string instruction(const std::string& text);
-    void guard(const std::string& failure, const std::string& category, Span span);
-    void copy(const std::string& dest, const std::string& from, const Type& type);
-    void zero(const std::string& dest, const Type& type);
-    void transfer(const std::string& dest, const std::string& from, const Type& type);
-    std::string member(const Type& type, const std::string& base, size_t index,
-                       std::optional<size_t> inner = std::nullopt);
-    std::string scratch(const Type& type);
+    void guard(const Value& failure, const std::string& category, Span span);
+    void copy(const Addr& dest, const Addr& from);
+    void zero(const Addr& dest);
+    void transfer(const Addr& dest, const Addr& from, const Type& type);
+    Addr scratch(const Type& type);
     // Returns the scratch slots taken after the first `mark` to the spare pool.
     void release_scratch(size_t mark);
     Addr spare_slot(IrType type);
@@ -124,7 +124,7 @@ class Backend {
     static constexpr uint64_t direct_limit = 32;
     Passing passing(const Type& type) const;
     // Where the current function builds its result: `%ret` (sret) or `%retslot` (Direct).
-    std::string result_slot;
+    Addr result_slot;
     // The IR signature of `f`; run() registers every one before any body is lowered.
     Callee signature(const Function& f);
     void begin_function(const Function& f);
@@ -136,7 +136,7 @@ class Backend {
     std::vector<Arg> operands(const Expr& call);
     // operands() + invoke() for a call expression; the Indirect argument copies, owned by the
     // callee and dead once it returns, become spare scratch.
-    std::string call_value(const Expr& call, const std::string& dest);
+    std::string call_value(const Expr& call, const Addr& dest);
     // Flushes temporaries, runs every cleanup, and returns the value built in `result_slot`.
     void finish_return();
     void emit_entry_point();
@@ -162,13 +162,13 @@ class Backend {
     // Sized arrays, structs, enums, results and optionals live in memory: built in place,
     // copied with memcpy.
     bool memory(const Type& type) const;
-    std::string view(const Expr& e);
-    std::string field(const Expr& e);
-    void into(const Expr& e, const std::string& dest);
-    void construct(const Expr& e, const std::string& dest);
+    Addr view(const Expr& e);
+    Addr field(const Expr& e);
+    void into(const Expr& e, const Addr& dest);
+    void construct(const Expr& e, const Addr& dest);
     std::optional<std::string> constant_text(const Expr& e);
-    std::string address(const Expr& e);
-    std::pair<std::string, std::string> array_storage(const Expr& base);
+    Addr address(const Expr& e);
+    std::pair<Addr, Value> array_storage(const Expr& base);
     std::string cast(const std::string& value, const Type& from, const Type& to, Span span);
     std::string arithmetic(const Expr& e, const std::string& a, const std::string& b);
     std::string expression(const Expr& e);
@@ -176,9 +176,9 @@ class Backend {
     const MatchSlot& match_slot(const Expr& e, const Enumeration& enumeration);
     // Branching values: a memory-typed result is written into `dest`; otherwise the SSA value
     // (a phi for `match` and `??`) is returned.
-    std::string matching(const Expr& e, const std::string& dest = {});
-    std::string coalesce(const Expr& e, const std::string& dest = {});
-    std::string attempt(const Expr& e, const std::string& dest = {});
+    std::string matching(const Expr& e, const Addr& dest = {});
+    std::string coalesce(const Expr& e, const Addr& dest = {});
+    std::string attempt(const Expr& e, const Addr& dest = {});
 
     // module.cpp: drop helper synthesis.
     void emit_drop(const Type& type);

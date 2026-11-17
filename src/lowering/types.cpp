@@ -95,7 +95,8 @@ void Backend::declare_constants(const Unit& unit) {
     for (const auto& c : unit.module.constants) {
         auto value = c.expr->floating_constant ? floating_bits(*c.expr->floating_constant)
                                                : number(*c.expr->constant);
-        module.global('@' + c.link_name, "internal constant", ir(c.type), value);
+        constants[c.link_name] =
+            module.global('@' + c.link_name, "internal constant", ir(c.type), value);
     }
 }
 } // namespace coval::lowering

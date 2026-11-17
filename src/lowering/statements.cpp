@@ -172,7 +172,7 @@ void Backend::lower_statement(const Stmt& st) {
         local_slot(st.symbol, st.type);
         const auto& local = locals.at(st.symbol);
         if (memory(st.type)) {
-            into(*st.expr, local.slot.ptr);
+            into(*st.expr, local.slot);
         } else {
             auto value = expression(*st.expr);
             fn.store({ir(st.type), value}, local.slot);
@@ -186,13 +186,14 @@ void Backend::lower_statement(const Stmt& st) {
         break;
     }
     case Stmt::Assign: {
-        auto target = bridge(address(*st.place), st.type);
+        auto target = address(*st.place);
         std::string value;
+        Addr built;
         const bool in_memory = memory(st.type);
         if (in_memory) {
             // The target is live and may be read by the right side (`p = P{a: p.b, b: p.a}`).
-            value = scratch(st.type);
-            into(*st.expr, value);
+            built = scratch(st.type);
+            into(*st.expr, built);
         } else if (st.op == "=") {
             value = expression(*st.expr);
         } else {
@@ -211,7 +212,7 @@ void Backend::lower_statement(const Stmt& st) {
             consume(*st.expr);
         }
         if (in_memory) {
-            copy(target.ptr, value, st.type);
+            copy(target, built);
         } else {
             fn.store({ir(st.type), value}, target);
         }
@@ -242,7 +243,7 @@ void Backend::lower_statement(const Stmt& st) {
         }
         const auto& deferred = deferred_calls.emplace(&st, std::move(slots)).first->second;
         for (size_t i = 0; i < st.expr->args.size(); ++i) {
-            into(*st.expr->args[i], deferred.arguments[i].ptr);
+            into(*st.expr->args[i], deferred.arguments[i]);
         }
         for (const auto& argument : st.expr->args) {
             consume(*argument);
@@ -284,9 +285,10 @@ void Backend::lower_statement(const Stmt& st) {
         if (st.kind == Stmt::IfLet) {
             // The payload is copied before temporaries are flushed, present or not; it only
             // becomes live on the present edge.
-            auto optional = bridge(view(*st.condition), st.condition->type);
+            auto optional = view(*st.condition);
             cond = fn.load(fn.field(optional, 0));
-            transfer(place(st.symbol).ptr, fn.field(optional, 1).ptr, st.type);
+            transfer(place(st.symbol), fn.field(optional, 1), st.type);
+
             consume(*st.condition);
         } else {
             cond = {types.i1(), expression(*st.condition)};

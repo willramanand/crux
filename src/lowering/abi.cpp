@@ -67,11 +67,11 @@ void Backend::begin_function(const Function& f) {
     code << " {\n";
     const auto& callee = module.callee(f.link_name);
     open_function(f.link_name, callee.result);
-    result_slot.clear();
+    result_slot = {};
     if (result == Passing::Indirect) {
-        result_slot = fn.parameter("%ret", callee.sret).ptr;
+        result_slot = fn.parameter("%ret", callee.sret);
     } else if (result == Passing::Direct) {
-        result_slot = fn.stack_slot("%retslot", callee.result).ptr;
+        result_slot = fn.stack_slot("%retslot", callee.result);
     }
     for (size_t i = 0; i < f.parameters.size(); ++i) {
         const auto& p = f.parameters[i];
@@ -103,13 +103,13 @@ std::vector<Arg> Backend::operands(const Expr& call) {
         case Passing::Direct: {
             // Read at the argument's position: later arguments may mutate the place.
             auto place = view(*arg);
-            out.emplace_back(fn.load(bridge(place, type)));
+            out.emplace_back(fn.load(place));
             break;
         }
         case Passing::Indirect: {
             auto copy = scratch(type);
             into(*arg, copy);
-            out.emplace_back(bridge(copy, type), types);
+            out.emplace_back(copy, types);
             break;
         }
         }
@@ -119,10 +119,9 @@ std::vector<Arg> Backend::operands(const Expr& call) {
     }
     return out;
 }
-std::string Backend::call_value(const Expr& call, const std::string& dest) {
+std::string Backend::call_value(const Expr& call, const Addr& dest) {
     auto args = operands(call);
-    auto value = invoke(call, args,
-                        passing(call.type) == Passing::Indirect ? bridge(dest, call.type) : Addr{});
+    auto value = invoke(call, args, dest);
     for (size_t i = 0; i < call.args.size(); ++i) {
         if (passing(call.args[i]->type) == Passing::Indirect) {
             auto slot = args[i].value.text;
@@ -145,10 +144,10 @@ std::string Backend::invoke(const Expr& f, const std::vector<Arg>& operands, con
 void Backend::finish_return() {
     flush_temporaries();
     cleanup_from(0);
-    if (result_slot == "%ret") {
+    if (result_slot.ptr == "%ret") {
         fn.ret();
     } else {
-        auto value = fn.load(bridge(result_slot, current_result));
+        auto value = fn.load(result_slot);
         fn.ret(value);
     }
 }

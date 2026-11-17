@@ -4,61 +4,65 @@
 #include <limits>
 
 namespace coval::lowering {
-std::string Backend::address(const Expr& e) {
+Addr Backend::address(const Expr& e) {
     switch (e.kind) {
     case Expr::Name:
-        return e.link_name.empty() ? place(e.symbol).ptr : '@' + e.link_name;
-    case Expr::Dereference:
-        return expression(*e.args[0]);
+        return e.link_name.empty() ? place(e.symbol) : constants.at(e.link_name);
+    case Expr::Dereference: {
+        // A reference erases its referent's type in the IR.
+        auto pointer = expression(*e.args[0]);
+        return Addr::assume({types.ptr(), pointer}, ir(e.type));
+    }
     case Expr::Member: {
         auto base = address(*e.args[0]);
-        return instruction("getelementptr " + ty(e.args[0]->type) + ", ptr " + base +
-                           ", i32 0, i32 " + std::to_string(e.field_indices[0]));
+        return fn.field(base, e.field_indices[0]);
     }
     case Expr::Index: {
         auto [pointer, length] = array_storage(*e.args[0]);
-        auto index = expression(*e.args[1]);
-        auto outside = instruction("icmp uge i64 " + index + ", " + length);
+        const Value index{types.i64(), expression(*e.args[1])};
+        auto outside = fn.icmp(Pred::Uge, index, length);
         guard(outside, "P0006", e.span);
         if (e.args[0]->type.length == Type::unsized) {
-            return instruction("getelementptr inbounds " + ty(e.type) + ", ptr " + pointer +
-                               ", i64 " + index);
+            return fn.offset(pointer, index);
         }
-        return instruction("getelementptr inbounds " + ty(e.args[0]->type) + ", ptr " + pointer +
-                           ", i64 0, i64 " + index);
+        return fn.element(pointer, index, true);
     }
     case Expr::Temporary: {
         // A checker temporary (rvalue receiver, array base, owner dereference) lives until its
         // statement ends, where pending temporaries are dropped: a statement slot when in memory.
         statement_local(e.symbol, e.type);
+        const auto& local = locals.at(e.symbol);
         if (memory(e.type)) {
-            into(*e.args[0], place(e.symbol).ptr);
+            into(*e.args[0], local.slot);
         } else {
             auto value = expression(*e.args[0]);
-            line("store " + ty(e.type) + " " + value + ", ptr " + place(e.symbol).ptr);
+            fn.store({ir(e.type), value}, local.slot);
         }
         consume(*e.args[0]);
         if (e.type.needs_cleanup()) {
-            line("store i1 true, ptr " + live(e.symbol));
+            fn.store(fn.boolean(true), local.live);
             pending_temporaries.push_back(local_resource(e.symbol, e.type));
         }
-        return place(e.symbol).ptr;
+        return local.slot;
     }
     default:
         throw std::logic_error("internal error: non-place address requested");
     }
 }
-// Base pointer and element count of an array place or of a slice's referent.
-std::pair<std::string, std::string> Backend::array_storage(const Expr& base) {
+// Base pointer and element count of an array place or of a slice's referent: the array itself
+// when sized, else its first element.
+std::pair<Addr, Value> Backend::array_storage(const Expr& base) {
     if (base.type.length == Type::unsized) {
         if (base.kind != Expr::Dereference) {
             throw std::logic_error("internal error: unsized array without a slice view");
         }
-        auto view = expression(*base.args[0]);
-        return {instruction("extractvalue { ptr, i64 } " + view + ", 0"),
-                instruction("extractvalue { ptr, i64 } " + view + ", 1")};
+        const Value view{ir(base.args[0]->type), expression(*base.args[0])};
+        // Slice data erases its element type in the IR.
+        auto data = Addr::assume(fn.extract(view, 0), ir(*base.type.element));
+        return {data, fn.extract(view, 1)};
     }
-    return {address(base), std::to_string(base.type.length)};
+    auto pointer = address(base);
+    return {pointer, fn.integer(types.i64(), std::to_string(base.type.length))};
 }
 std::string Backend::cast(const std::string& value, const Type& from, const Type& to, Span span) {
     if (from == to) {
@@ -80,7 +84,7 @@ std::string Backend::cast(const std::string& value, const Type& from, const Type
         auto nan = fn.fcmp(FPred::Uno, v, v);
         auto range = fn.binary(BinOp::Or, low, high);
         auto invalid = fn.binary(BinOp::Or, nan, range);
-        guard(invalid.text, "P0004", span);
+        guard(invalid, "P0004", span);
         return fn.cast(to.signed_int() ? CastOp::FPToSI : CastOp::FPToUI, v, target).text;
     }
     if (from.floating() && to.floating()) {
@@ -95,7 +99,7 @@ std::string Backend::cast(const std::string& value, const Type& from, const Type
             auto infinite = fn.binary(BinOp::Or, pos_inf, neg_inf);
             auto finite = fn.binary(BinOp::Xor, infinite, fn.boolean(true));
             auto invalid = fn.binary(BinOp::And, beyond, finite);
-            guard(invalid.text, "P0004", span);
+            guard(invalid, "P0004", span);
         }
         return fn.cast(from.bits() > to.bits() ? CastOp::FPTrunc : CastOp::FPExt, v, target).text;
     }
@@ -106,7 +110,7 @@ std::string Backend::cast(const std::string& value, const Type& from, const Type
         auto low = fn.icmp(Pred::Slt, wide, fn.integer(i128, number(minimum(to))));
         auto high = fn.icmp(Pred::Sgt, wide, fn.integer(i128, number(maximum(to))));
         auto invalid = fn.binary(BinOp::Or, low, high);
-        guard(invalid.text, "P0004", span);
+        guard(invalid, "P0004", span);
     }
     if (from.bits() == to.bits()) {
         return value;
@@ -149,18 +153,18 @@ std::string Backend::arithmetic(const Expr& e, const std::string& a, const std::
         auto pair = fn.overflow(kind, x, {x.type, b});
         auto value = fn.extract(pair, 0);
         auto overflow = fn.extract(pair, 1);
-        guard(overflow.text, "P0001", e.span);
+        guard(overflow, "P0001", e.span);
         return value.text;
     }
     if (op == "/" || op == "%") {
         const Value y{x.type, b};
         auto zero = fn.icmp(Pred::Eq, y, fn.integer(x.type, "0"));
-        guard(zero.text, "P0002", e.span);
+        guard(zero, "P0002", e.span);
         if (is_signed) {
             auto low = fn.icmp(Pred::Eq, x, fn.integer(x.type, number(minimum(t))));
             auto neg = fn.icmp(Pred::Eq, y, fn.integer(x.type, "-1"));
             auto invalid = fn.binary(BinOp::And, low, neg);
-            guard(invalid.text, "P0001", e.span);
+            guard(invalid, "P0001", e.span);
         }
         auto kind = op == "/" ? (is_signed ? BinOp::SDiv : BinOp::UDiv)
                               : (is_signed ? BinOp::SRem : BinOp::URem);
@@ -172,7 +176,7 @@ std::string Backend::arithmetic(const Expr& e, const std::string& a, const std::
         auto wide = fn.cast(count.signed_int() ? CastOp::Sext : CastOp::Zext, {ir(count), b}, i128);
         // Unsigned compare rejects negative sign-extended counts as well.
         auto invalid = fn.icmp(Pred::Uge, wide, fn.integer(i128, std::to_string(t.bits())));
-        guard(invalid.text, "P0003", e.span);
+        guard(invalid, "P0003", e.span);
         auto narrowed = fn.cast(CastOp::Trunc, wide, x.type);
         auto kind = op == "<<" ? BinOp::Shl : is_signed ? BinOp::AShr : BinOp::LShr;
         return fn.binary(kind, x, narrowed).text;
@@ -200,17 +204,17 @@ bool Backend::memory(const Type& type) const {
                                         program.enumerations->count(type.name) != 0);
 }
 // A pointer to `e`'s value, readable until other user code runs. Places are not copied.
-std::string Backend::view(const Expr& e) {
+Addr Backend::view(const Expr& e) {
     if (e.is_place) {
         return address(e);
     }
     if (e.type.needs_cleanup()) {
         // The owned temporary stays authoritative until a consumer clears its flag.
         const auto& resource = owned_temporary(e);
-        construct(e, resource.pointer.ptr);
+        construct(e, resource.pointer);
         fn.store(fn.boolean(true), resource.flag);
         pending_temporaries.push_back(resource);
-        return resource.pointer.ptr;
+        return resource.pointer;
     }
     if (e.kind == Expr::Member) {
         return field(e);
@@ -220,17 +224,16 @@ std::string Backend::view(const Expr& e) {
     return dest;
 }
 // The field of an rvalue struct, read in place from its materialised base.
-std::string Backend::field(const Expr& e) {
+Addr Backend::field(const Expr& e) {
     auto base = view(*e.args[0]);
-    return instruction("getelementptr " + ty(e.args[0]->type) + ", ptr " + base + ", i32 0, i32 " +
-                       std::to_string(e.field_indices[0]));
+    return fn.field(base, e.field_indices[0]);
 }
 // Writes `e`'s value into `dest`, which nothing else can reach until the consumer marks it live.
-void Backend::into(const Expr& e, const std::string& dest) {
+void Backend::into(const Expr& e, const Addr& dest) {
     if (!memory(e.type)) {
-        line("store " + ty(e.type) + " " + expression(e) + ", ptr " + dest);
+        fn.store({ir(e.type), expression(e)}, dest);
     } else if (e.is_place || e.type.needs_cleanup()) {
-        copy(dest, view(e), e.type);
+        copy(dest, view(e));
     } else {
         construct(e, dest);
     }
@@ -268,16 +271,15 @@ std::optional<std::string> Backend::constant_text(const Expr& e) {
     return all_zero ? "zeroinitializer" : aggregate + "]";
 }
 // Builds the memory-typed rvalue `e` in the fresh slot `dest`.
-void Backend::construct(const Expr& e, const std::string& dest) {
+void Backend::construct(const Expr& e, const Addr& dest) {
     switch (e.kind) {
     case Expr::Initializer:
         if (e.args.empty()) {
-            zero(dest, e.type);
+            zero(dest);
             return;
         }
         for (size_t i = 0; i < e.args.size(); ++i) {
-            into(*e.args[i], instruction("getelementptr " + ty(e.type) + ", ptr " + dest +
-                                         ", i32 0, i32 " + std::to_string(e.field_indices[i])));
+            into(*e.args[i], fn.field(dest, e.field_indices[i]));
         }
         for (const auto& arg : e.args) {
             consume(*arg);
@@ -285,57 +287,58 @@ void Backend::construct(const Expr& e, const std::string& dest) {
         return;
     case Expr::ArrayLiteral: {
         if (e.args.empty()) {
-            zero(dest, e.type);
+            zero(dest);
             return;
         }
         // A constant literal is one shared global copied in: no per-element stores.
         if (auto constant = constant_text(e)) {
             if (*constant == "zeroinitializer") {
-                zero(dest, e.type);
+                zero(dest);
                 return;
             }
             auto text = ty(e.type) + ' ' + *constant;
-            auto [found, added] = array_constants.try_emplace(
-                text, "@.array." + std::to_string(array_constants.size()));
-            if (added) {
-                globals << found->second << " = private unnamed_addr constant " << text << '\n';
+            auto found = array_constants.find(text);
+            if (found == array_constants.end()) {
+                auto name = "@.array." + std::to_string(array_constants.size());
+                auto global =
+                    module.global(name, "private unnamed_addr constant", ir(e.type), *constant);
+                found = array_constants.emplace(text, global).first;
             }
-            copy(dest, found->second, e.type);
+            copy(dest, found->second);
             return;
         }
         for (size_t i = 0; i < e.args.size(); ++i) {
-            into(*e.args[i], instruction("getelementptr inbounds " + ty(e.type) + ", ptr " + dest +
-                                         ", i64 0, i64 " + std::to_string(i)));
+            auto index = fn.integer(types.i64(), std::to_string(i));
+            into(*e.args[i], fn.element(dest, index, true));
         }
         return;
     }
     case Expr::Move:
         into(*e.args[0], dest);
         if (e.type.needs_cleanup()) {
-            line("store i1 false, ptr " + live(e.args[0]->symbol));
+            fn.store(fn.boolean(false), locals.at(e.args[0]->symbol).live);
         }
         return;
     case Expr::Member:
-        copy(dest, e.is_place ? address(e) : field(e), e.type);
+        copy(dest, e.is_place ? address(e) : field(e));
         return;
     case Expr::Variant:
         // Inactive payload bytes stay uninitialised: drops and matches switch on the tag first.
-        line("store i32 " + std::to_string(e.symbol) + ", ptr " + member(e.type, dest, 0));
+        fn.store(fn.integer(types.i32(), std::to_string(e.symbol)), fn.field(dest, 0));
         for (size_t i = 0; i < e.args.size(); ++i) {
-            into(*e.args[i],
-                 member(e.type, dest, static_cast<size_t>(e.symbol) + 1, e.field_indices[i]));
+            into(*e.args[i], fn.field(dest, static_cast<size_t>(e.symbol) + 1, e.field_indices[i]));
         }
         for (const auto& arg : e.args) {
             consume(*arg);
         }
         return;
     case Expr::Present:
-        line("store i1 true, ptr " + member(e.type, dest, 0));
-        into(*e.args[0], member(e.type, dest, 1));
+        fn.store(fn.boolean(true), fn.field(dest, 0));
+        into(*e.args[0], fn.field(dest, 1));
         consume(*e.args[0]);
         return;
     case Expr::Null:
-        line("store i1 false, ptr " + member(e.type, dest, 0));
+        fn.store(fn.boolean(false), fn.field(dest, 0));
         return;
     case Expr::Match:
         matching(e, dest);
@@ -350,7 +353,7 @@ void Backend::construct(const Expr& e, const std::string& dest) {
         // An Indirect result is built by the callee straight into `dest` (sret).
         auto value = call_value(e, dest);
         if (passing(e.type) == Passing::Direct) {
-            line("store " + ty(e.type) + " " + value + ", ptr " + dest);
+            fn.store({ir(e.type), value}, dest);
         }
         return;
     }
@@ -393,30 +396,42 @@ std::string Backend::expression_value(const Expr& e) {
         // The payload is fully built before allocation, so nested `new` allocates first.
         const auto& payload = *e.type.element;
         const bool in_memory = memory(payload);
-        auto value = in_memory ? view(*e.args[0]) : expression(*e.args[0]);
-        auto [ln, col] = source->position(e.span.start);
-        auto pointer = instruction("call ptr @coval_allocate(i64 " + size_of(payload) + ", ptr " +
-                                   type_label(payload) + ", ptr " + source_global.ptr + ", i32 " +
-                                   std::to_string(ln) + ", i32 " + std::to_string(col) + ")");
+        Addr built;
+        Value value;
         if (in_memory) {
-            copy(pointer, value, payload);
+            built = view(*e.args[0]);
         } else {
-            line("store " + ty(payload) + " " + value + ", ptr " + pointer);
+            value = {ir(payload), expression(*e.args[0])};
+        }
+        auto [ln, col] = source->position(e.span.start);
+        const Value label{types.ptr(), type_label(payload)};
+        auto allocated = fn.call(module.callee("coval_allocate"),
+                                 {fn.size_of(ir(payload)), label, source_global.value(types),
+                                  fn.integer(types.i32(), std::to_string(ln)),
+                                  fn.integer(types.i32(), std::to_string(col))});
+        // The allocation is untyped memory that now holds the payload.
+        auto pointer = Addr::assume(*allocated, ir(payload));
+        if (in_memory) {
+            copy(pointer, built);
+        } else {
+            fn.store(value, pointer);
         }
         consume(*e.args[0]);
-        return pointer;
+        return pointer.ptr;
     }
     case Expr::Borrow:
         if (e.type.slice()) {
             auto [pointer, length] = array_storage(*e.args[0]);
-            auto view = instruction("insertvalue { ptr, i64 } poison, ptr " + pointer + ", 0");
-            return instruction("insertvalue { ptr, i64 } " + view + ", i64 " + length + ", 1");
+            auto empty = fn.poison(ir(e.type));
+            auto view = fn.insert(empty, pointer.value(types), 0);
+            return fn.insert(view, length, 1).text;
         }
-        return address(*e.args[0]);
+        return address(*e.args[0]).ptr;
     case Expr::Index:
-        return instruction("load " + ty(e.type) + ", ptr " + address(e));
+        return fn.load(address(e)).text;
+
     case Expr::Length:
-        return array_storage(*e.args[0]).second;
+        return array_storage(*e.args[0]).second.text;
     case Expr::Initializer:
     case Expr::ArrayLiteral:
     case Expr::Variant:
@@ -424,7 +439,8 @@ std::string Backend::expression_value(const Expr& e) {
     case Expr::Null:
         throw std::logic_error("internal error: memory aggregate lowered as an SSA value");
     case Expr::Dereference:
-        return instruction("load " + ty(e.type) + ", ptr " + address(e));
+        return fn.load(address(e)).text;
+
     case Expr::Move: {
         auto value = expression(*e.args[0]);
         if (e.type.needs_cleanup()) {
@@ -433,17 +449,19 @@ std::string Backend::expression_value(const Expr& e) {
         return value;
     }
     case Expr::Temporary:
-        return instruction("load " + ty(e.type) + ", ptr " + address(e));
+        return fn.load(address(e)).text;
+
     case Expr::OptionalTest: {
-        auto optional = bridge(view(*e.args[0]), e.args[0]->type);
+        auto optional = view(*e.args[0]);
         auto present = fn.load(fn.field(optional, 0));
         return e.text == "!=" ? present.text
                               : fn.binary(BinOp::Xor, present, fn.boolean(true)).text;
     }
     case Expr::Name:
-        return instruction("load " + ty(e.type) + ", ptr " + address(e));
+        return fn.load(address(e)).text;
+
     case Expr::Member:
-        return instruction("load " + ty(e.type) + ", ptr " + (e.is_place ? address(e) : field(e)));
+        return fn.load(e.is_place ? address(e) : field(e)).text;
     case Expr::Call:
         return call_value(e, {});
     case Expr::Cast:
@@ -498,26 +516,26 @@ std::string Backend::expression_value(const Expr& e) {
     }
 }
 // `a ?? b`: the payload is copied on the present edge, the fallback built on the other.
-std::string Backend::coalesce(const Expr& e, const std::string& dest) {
-    const auto& optional_type = e.args[0]->type;
+std::string Backend::coalesce(const Expr& e, const Addr& dest) {
     auto optional = view(*e.args[0]);
-    auto present = instruction("load i1, ptr " + member(optional_type, optional, 0));
+    auto present = fn.load(fn.field(optional, 0));
     consume(*e.args[0]);
     auto yes = label(), no = label(), end = label();
-    line("br i1 " + present + ", label %" + yes + ", label %" + no);
+    fn.br(present, yes, no);
     begin(yes);
-    auto payload = member(optional_type, optional, 1);
-    if (dest.empty()) {
-        payload = instruction("load " + ty(e.type) + ", ptr " + payload);
+    auto payload = fn.field(optional, 1);
+    Value value;
+    if (dest.ptr.empty()) {
+        value = fn.load(payload);
     } else {
-        copy(dest, payload, e.type);
+        copy(dest, payload);
     }
     auto yes_origin = fn.current();
     jump(end);
     begin(no);
-    std::string fallback;
-    if (dest.empty()) {
-        fallback = expression(*e.args[1]);
+    Value fallback;
+    if (dest.ptr.empty()) {
+        fallback = {ir(e.type), expression(*e.args[1])};
     } else {
         into(*e.args[1], dest);
     }
@@ -525,27 +543,26 @@ std::string Backend::coalesce(const Expr& e, const std::string& dest) {
     auto no_origin = fn.current();
     jump(end);
     begin(end);
-    if (!dest.empty()) {
+    if (!dest.ptr.empty()) {
         return {};
     }
-    return instruction("phi " + ty(e.type) + " [ " + payload + ", %" + yes_origin + " ], [ " +
-                       fallback + ", %" + no_origin + " ]");
+    return fn.phi(ir(e.type), {{value, yes_origin}, {fallback, no_origin}}).text;
 }
 // `try r`: the error edge builds the function's error result before any cleanup runs.
-std::string Backend::attempt(const Expr& e, const std::string& dest) {
+std::string Backend::attempt(const Expr& e, const Addr& dest) {
     const auto& from = e.args[0]->type;
     auto result = view(*e.args[0]);
     consume(*e.args[0]);
-    auto tag = instruction("load i32, ptr " + member(from, result, 0));
-    auto failed = instruction("icmp eq i32 " + tag + ", 1");
+    auto tag = fn.load(fn.field(result, 0));
+    auto failed = fn.icmp(Pred::Eq, tag, fn.integer(types.i32(), "1"));
     auto error = label(), success = label();
-    line("br i1 " + failed + ", label %" + error + ", label %" + success);
+    fn.br(failed, error, success);
     begin(error);
-    line("store i32 1, ptr " + member(current_result, result_slot, 0));
+    fn.store(fn.integer(types.i32(), "1"), fn.field(result_slot, 0));
     // One emitting call per statement: argument evaluation order differs between hosts (the
     // Microsoft C++ ABI evaluates right to left). This is the order Windows builds emitted.
-    auto error_value = member(from, result, 2, 0);
-    auto error_slot = member(current_result, result_slot, 2, 0);
+    auto error_value = fn.field(result, 2, 0);
+    auto error_slot = fn.field(result_slot, 2, 0);
     transfer(error_slot, error_value, *from.error);
     auto temporaries = pending_temporaries;
     finish_return();
@@ -554,12 +571,12 @@ std::string Backend::attempt(const Expr& e, const std::string& dest) {
     if (e.type.name == "void") {
         return {};
     }
-    auto payload = member(from, result, 1, 0);
-    if (!dest.empty()) {
-        copy(dest, payload, e.type);
+    auto payload = fn.field(result, 1, 0);
+    if (!dest.ptr.empty()) {
+        copy(dest, payload);
         return {};
     }
-    return instruction("load " + ty(e.type) + ", ptr " + payload);
+    return fn.load(payload).text;
 }
 // Spill slot and drop flags for an owned scrutinee, one set per match expression. The spill slot
 // is a pooled statement slot: arms copy bindings out of it, and every drop that reads it (the
@@ -586,21 +603,23 @@ const Backend::MatchSlot& Backend::match_slot(const Expr& e, const Enumeration& 
     }
     return matches.emplace(&e, std::move(storage)).first->second;
 }
-std::string Backend::matching(const Expr& e, const std::string& dest) {
+std::string Backend::matching(const Expr& e, const Addr& dest) {
     const bool borrowed = e.args[0]->type.reference();
     const auto& type = borrowed ? *e.args[0]->type.element : e.args[0]->type;
     const auto& enumeration = *program.enumerations->at(type.name);
     const auto* storage = borrowed ? nullptr : &match_slot(e, enumeration);
     // An owned scrutinee is snapshotted into its match slot; bindings copy out of that slot.
-    std::string scrutinee;
+    Addr scrutinee;
     if (borrowed) {
-        scrutinee = expression(*e.args[0]);
+        // A reference erases its referent's type in the IR.
+        auto pointer = expression(*e.args[0]);
+        scrutinee = Addr::assume({types.ptr(), pointer}, ir(enumeration.type));
     } else {
-        scrutinee = storage->pointer.ptr;
+        scrutinee = storage->pointer;
         into(*e.args[0], scrutinee);
         consume(*e.args[0]);
     }
-    auto tag = instruction("load i32, ptr " + member(enumeration.type, scrutinee, 0));
+    auto tag = fn.load(fn.field(scrutinee, 0));
     auto end = label(), invalid = label();
     std::vector<std::string> arms;
     auto fallback = invalid;
@@ -610,16 +629,16 @@ std::string Backend::matching(const Expr& e, const std::string& dest) {
             fallback = arms.back();
         }
     }
-    std::string dispatch = "switch i32 " + tag + ", label %" + fallback + " [";
+    std::vector<std::pair<Value, std::string>> cases;
     for (size_t i = 0; i < e.arms.size(); ++i) {
         if (!e.arms[i]->wildcard) {
-            dispatch += " i32 " + std::to_string(e.arms[i]->variant_index) + ", label %" + arms[i];
+            auto variant = std::to_string(e.arms[i]->variant_index);
+            cases.emplace_back(fn.integer(types.i32(), variant), arms[i]);
         }
     }
-    dispatch += " ]";
-    line(dispatch);
+    fn.switch_(tag, fallback, cases);
     begin(invalid);
-    line("unreachable");
+    fn.unreachable();
     auto outer_temporaries = pending_temporaries;
     if (e.statement_match) {
         scopes.emplace_back();
@@ -629,7 +648,7 @@ std::string Backend::matching(const Expr& e, const std::string& dest) {
         pending_temporaries.clear();
         outer_temporaries.clear();
     }
-    std::vector<std::pair<std::string, std::string>> incoming;
+    std::vector<std::pair<Value, std::string>> incoming;
     bool normal = false;
     for (size_t arm_index = 0; arm_index < e.arms.size(); ++arm_index) {
         const auto& arm = *e.arms[arm_index];
@@ -653,15 +672,15 @@ std::string Backend::matching(const Expr& e, const std::string& dest) {
                 auto found = std::find(arm.field_indices.begin(), arm.field_indices.end(), i);
                 auto binding = static_cast<size_t>(found - arm.field_indices.begin());
                 if (found != arm.field_indices.end() && arm.symbols[binding] >= 0) {
-                    auto pointer = member(enumeration.type, scrutinee, arm.variant_index + 1, i);
+                    auto pointer = fn.field(scrutinee, arm.variant_index + 1, i);
                     auto symbol = arm.symbols[binding];
                     if (borrowed) {
-                        line("store ptr " + pointer + ", ptr " + place(symbol).ptr);
+                        fn.store(pointer.value(types), place(symbol));
                     } else {
-                        transfer(place(symbol).ptr, pointer, arm.types[binding]);
+                        transfer(place(symbol), pointer, arm.types[binding]);
                     }
                     if (!borrowed && fields[i].type.needs_cleanup()) {
-                        line("store i1 true, ptr " + live(symbol));
+                        fn.store(fn.boolean(true), locals.at(symbol).live);
                         scopes.back().push_back(local_resource(symbol, fields[i].type));
                     }
                 } else if (!borrowed && fields[i].type.needs_cleanup()) {
@@ -672,14 +691,14 @@ std::string Backend::matching(const Expr& e, const std::string& dest) {
                 }
             }
         }
-        std::string result;
+        Value result;
         if (arm.body) {
             statement(*arm.body);
-        } else if (!dest.empty()) {
+        } else if (!dest.ptr.empty()) {
             into(*arm.expr, dest);
             consume(*arm.expr);
         } else {
-            result = expression(*arm.expr);
+            result = {ir(e.type), expression(*arm.expr)};
             consume(*arm.expr);
         }
         if (!fn.ended()) {
@@ -704,17 +723,10 @@ std::string Backend::matching(const Expr& e, const std::string& dest) {
     }
     begin(end);
     std::string result;
-    if (dest.empty() && e.type.name != "void") {
-        std::string phi = "phi " + ty(e.type);
-        for (size_t i = 0; i < incoming.size(); ++i) {
-            phi += i ? ", [ " : " [ ";
-            phi += incoming[i].first;
-            phi += ", %";
-            phi += incoming[i].second;
-            phi += " ]";
-        }
-        result = instruction(phi);
+    if (dest.ptr.empty() && e.type.name != "void") {
+        result = fn.phi(ir(e.type), incoming).text;
     }
+
     if (e.statement_match) {
         cleanup_from(scopes.size() - 1);
         scopes.pop_back();

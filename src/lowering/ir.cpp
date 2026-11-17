@@ -62,33 +62,28 @@ std::string Backend::instruction(const std::string& text) {
 Addr Backend::bridge(const std::string& pointer, const Type& type) {
     return {pointer, ir(type), pointer};
 }
-void Backend::guard(const std::string& failure, const std::string& category, Span span) {
+void Backend::guard(const Value& failure, const std::string& category, Span span) {
     auto [ln, col] = source->position(span.start);
     std::string message = category + ": runtime safety check failed";
     auto text = module.global(
         "@.msg" + std::to_string(message_id++), "private unnamed_addr constant",
         types.array(message.size() + 1, types.i8()), "c\"" + llvm_bytes(message) + "\"");
-    fn.guard({types.i1(), failure}, text, source_global, ln, col);
+    fn.guard(failure, text, source_global, ln, col);
 }
-void Backend::copy(const std::string& dest, const std::string& from, const Type& type) {
-    fn.memcpy(bridge(dest, type), bridge(from, type));
+void Backend::copy(const Addr& dest, const Addr& from) {
+    fn.memcpy(dest, from);
 }
 // Copies one value of `type` between two slots, whichever representation it has.
-void Backend::transfer(const std::string& dest, const std::string& from, const Type& type) {
+void Backend::transfer(const Addr& dest, const Addr& from, const Type& type) {
     if (memory(type)) {
-        copy(dest, from, type);
+        copy(dest, from);
     } else {
-        auto value = fn.load(bridge(from, type));
-        fn.store(value, bridge(dest, type));
+        auto value = fn.load(from);
+        fn.store(value, dest);
     }
 }
-// Pointer to field `index` of the aggregate at `base`, then to `inner` within it if given.
-std::string Backend::member(const Type& type, const std::string& base, size_t index,
-                            std::optional<size_t> inner) {
-    return fn.field(bridge(base, type), index, inner).ptr;
-}
-void Backend::zero(const std::string& dest, const Type& type) {
-    fn.memset0(bridge(dest, type));
+void Backend::zero(const Addr& dest) {
+    fn.memset0(dest);
 }
 // An entry-block slot for an rvalue that has no owned temporary: a spare slot of the same type
 // when one is free, so -O0 frames do not grow with every call site.
@@ -101,10 +96,10 @@ Addr Backend::spare_slot(IrType type) {
     spare.pop_back();
     return slot;
 }
-std::string Backend::scratch(const Type& type) {
+Addr Backend::scratch(const Type& type) {
     auto slot = spare_slot(ir(type));
     taken_scratch.emplace_back(slot.pointee.text(), slot.ptr);
-    return slot.ptr;
+    return slot;
 }
 void Backend::release_scratch(size_t mark) {
     for (size_t i = mark; i < taken_scratch.size(); ++i) {
