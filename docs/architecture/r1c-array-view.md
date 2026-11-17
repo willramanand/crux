@@ -299,4 +299,6 @@ Commits: a1b031e lengths, 16d2b0e repeat, aecf758 SliceMut, 3e81e38 slice(), 542
 - Verification: every new test shown failing on the previous step's binary. Ad hoc formatter fuzz (token re-spacing,
   comments, 3 configs, 450 cases on the new fixtures): 0 crashes, 0 unstable outputs; 56 safe refusals (E0902),
   fewer than the same fuzz on the old scalars/results fixtures (148/300), so not new-syntax specific.
+- Linux clang (libstdc++) caught a missing `<utility>` for `std::exchange` (step 5 code); fixed in a follow-up
+  commit, so steps 5-7 alone do not build on Linux (Windows fine).
 - Not validated: grammars + LSP (R3 merge checklist); `R.ok(..)` through a Result alias (E0110, Calls #13).
