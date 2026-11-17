@@ -1031,8 +1031,12 @@ class Server {
             Json::object().set("uri", Json::string(uri)).set("diagnostics", Json::array())));
     }
     void did_change_configuration(const Json& params) {
+        // Settings without a target keep the current one; an empty target selects the host.
         const auto* name = target_setting(params.get("settings"));
-        const auto* selected = name ? find_target(*name) : &host_target();
+        if (!name) {
+            return;
+        }
+        const auto* selected = name->empty() ? &host_target() : find_target(*name);
         if (!selected) {
             show_message(1, "unknown Crux target profile '" + *name + "'; keeping '" +
                                 target->name + "'");
@@ -1059,7 +1063,7 @@ class Server {
         }
         utf8 = offers_utf8;
         if (const auto* name = target_setting(params.get("initializationOptions"))) {
-            if (const auto* selected = find_target(*name)) {
+            if (const auto* selected = name->empty() ? &host_target() : find_target(*name)) {
                 target = selected;
             } else {
                 show_message(1, "unknown Crux target profile '" + *name + "'; using '" +

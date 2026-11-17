@@ -544,6 +544,12 @@ class LspTests(unittest.TestCase):
         message=client.wait(lambda m: m.get('method')=='window/showMessage')
         self.assertIn('plan9',message['params']['message'])
         client.alive()
+        # Unrelated settings keep the selected target (no republish, no reset to the host).
+        client.notify('workspace/didChangeConfiguration',{'settings':{'editor':{'tabSize':4}}})
+        hover=client.result('textDocument/hover',{'textDocument':{'uri':uri(path)},
+                                                  'position':position(text,text.index('only_linux();'),False)})
+        self.assertIn('fn only_linux',hover['contents']['value'])
+        self.assertEqual(client.published(),[])
         client.notify('workspace/didChangeConfiguration',{'settings':{'crux.target':'macos-arm64'}})
         self.assertTrue(errors(client.diagnostics(path)))
         self.assertEqual(client.stop(),0)
