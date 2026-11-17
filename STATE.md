@@ -5,15 +5,16 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Coval_Arrays_Text_Amendment.md`. Audit: 
 ## Current
 
 - R1 arrays/slices: done, verified, pushed.
-- R1b: steps 1-8 done on `r1b-harness-frame` (c8e4461): aggregates in memory, Direct<=32 B / Indirect noalias+sret,
-  cap 4096 -> 1 MiB, 1 MiB shapes compile+run < 0.5 s. Builder rebasing onto main + Linux gates -> fresh reviewer
-  (high) -> verifier if fixes -> merge + push. Defaults picked: Windows exe /STACK 8 MiB; Direct limit 32 B.
-  Review items: O2 frames above R1 (64 KiB optional 3x), commit B heredoc-edited. Audit #6 (typed IR builder) ->
-  R1b step 9 after merge, before R1c-2.
+- R1b: steps 1-8 + review fixes on `r1b-harness-frame` (d742482): aggregates in memory, Direct<=32 B / Indirect
+  noalias+sret, cap 1 MiB, scratch + statement-slot pools (frame no longer grows per call site). Review PASS ->
+  fixes -> fresh verifier running -> merge + push + notify. Defaults: Windows exe /STACK 8 MiB; Direct 32 B.
+  Open: slot pool keyed by IR type (size-class pool = open item in aggregate-memory.md). Audit #6 (typed IR
+  builder) -> R1b step 9 after merge, before R1c-2.
 - Q quality infra: done, reviewed, verified, pushed (29fad86 incl. pre-push build-first fix). User review: Windows publish retry
   (305038f), "waiting for lock" stderr line, new fast ctests `build-id`, `fuzz-formatter-self-check`.
-- R1c: plan `docs/architecture/r1c-array-view.md`. Phase 1 (frontend steps 1-7) builder on branch `r1c`; steps
-  1-2 done (const lengths, repeat literal check-only). Phase 2 (lowering 8-11) after R1b merge.
+- R1c: plan `docs/architecture/r1c-array-view.md`. Phase 1 (frontend steps 1-7) done on `r1c` (34c0e35):
+  review FAIL -> fixed -> re-review PASS -> follow-ups done. Backup `r1c-pre-squash`. Phase 2 (lowering 8-11):
+  rebase onto main after R1b merge. Milestone-end review covers follow-ups + Linux/Release.
 - R3 editors: branch `worktree-agent-a444167fd8d926c81` done, unreviewed. Bump Zed grammar `rev` if 350116e rewritten.
 - R3 LSP: branch `worktree-agent-a414fa39c8e133a83` (54c0b72) done, unreviewed. Merge note: `Program` gains both
   `resolutions` and `traits_final`; add `case Type::Array` to `display_type` in `src/resolution.cpp`; then fix
