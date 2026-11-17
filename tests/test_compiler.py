@@ -3881,6 +3881,97 @@ fn main(): i32 {
             with self.subTest(declarations=declarations):
                 self.reject("module main; " + declarations + " fn main() {}", code)
 
+    def test_array_slice_method(self):
+        # Frontend only until lowering lands (R1c-2): `check` must accept these programs.
+        helpers = ("fn head(s: Slice<u8>): Slice<u8> from s { return s.slice(0, 1); } "
+                   "fn front(m: SliceMut<u8>): SliceMut<u8> from m { return (move m).slice(0, 1); } "
+                   "fn tail(m: SliceMut<u8>): Slice<u8> from m { return m.slice(1, m.len()); } "
+                   "fn bump(a: &mut u8[4]): usize { a[0] = 1; return 2; } "
+                   "fn reset(m: SliceMut<u8>): usize { m[0] = 1; return 2; } "
+                   "fn make(): u8[4] { return [1, 2, 3, 4]; } ")
+        fixed = "let a: u8[4] = [1, 2, 3, 4]; "
+        start = "var a: u8[4] = [1, 2, 3, 4]; "
+        view = start + "let m: SliceMut<u8> = &mut a; "
+        accepted = [
+            fixed + "let s = a.slice(1, 3); let x = s[0];",
+            fixed + "let x = a.slice(1, 3)[0]; let n = a.slice(1, 3).len();",
+            fixed + "var s: Slice<u8> = &a; while (s.len() > 0) { s = s.slice(1, s.len()); }",
+            fixed + "let h = head(&a); let x = h[0];",
+            start + "let h = front(&mut a); h[0] = 9; let x = a[0];",
+            start + "let m: SliceMut<u8> = a.slice(1, 3); m[0] = 7; let x = a[1];",
+            start + "var i: usize = 0; while (i < 2) { let s: SliceMut<u8> = a.slice(i, 4); "
+                    "s[0] = 1; i = i + 1; } a[0] = 1;",
+            view + "let t = m.slice(1, m.len()); t[0] = 1; m[0] = 2;",
+            view + "let s: Slice<u8> = m.slice(0, 2); let x = s[0]; m[0] = 1;",
+            view + "let t: SliceMut<u8> = m.slice(0, 2); let u: SliceMut<u8> = t.slice(0, 1); "
+                   "u[0] = 2; t[0] = 1; m[0] = 3;",
+            view + "let n: usize = m.slice(0, 2).len(); m[0] = 1;",
+            view + "m.slice(1, 3)[0] = 5; m[0] = 1;",
+            # Calls #10: re-slicing a consumed SliceMut in a loop inherits its loan.
+            start + "var m: SliceMut<u8> = &mut a; var n: usize = 4; "
+                    "while (n > 1) { m = (move m).slice(1, n); n = n - 1; m[0] = 1; }",
+        ]
+        for body in accepted:
+            with self.subTest(body=body):
+                source = self.fixture("module main; " + helpers + "fn main() { " + body + " }")
+                data = self.envelope(self.invoke("check", source, "--format", "json"))
+                self.assertEqual(data["status"], "success", data)
+        cases = [
+            # Statically bad ranges on fixed arrays.
+            (fixed + "let s = a.slice(0, 5);", "E0501"),
+            (fixed + "let s = a.slice(5, 4);", "E0501"),
+            (fixed + "let s = a.slice(3, 2);", "E0501"),
+            # Alias via parent.
+            (start + "let s = a.slice(0, 2); a[0] = 1; let x = s[0];", "E0202"),
+            (start + "let s: Slice<u8> = &a; let t = s.slice(0, 2); a[0] = 1; let x = t[0];",
+             "E0202"),
+            (start + "let s = a.slice(0, 2); var i: usize = 0; "
+                     "while (i < 2) { a[i] = 1; let x = s[0]; i = i + 1; }", "E0202"),
+            (start + "let s: Slice<u8> = a.slice(1, 3); let m: SliceMut<u8> = a.slice(0, 1); "
+                     "let x = s[0];", "E0202"),
+            # Whole-array paths: two live mutable subslices conflict.
+            (start + "let x: SliceMut<u8> = a.slice(0, 2); let y: SliceMut<u8> = a.slice(2, 4); "
+                     "x[0] = 1; y[0] = 1;", "E0202"),
+            # Subslice of a mutable view freezes the parent view.
+            (view + "let t = m.slice(0, 2); m[0] = 1; t[0] = 2;", "E0202"),
+            (view + "let s: Slice<u8> = m.slice(0, 2); m[0] = 1; let x = s[0];", "E0202"),
+            (view + "let t: SliceMut<u8> = m.slice(0, 2); let u: SliceMut<u8> = t.slice(0, 1); "
+                    "t[0] = 1; u[0] = 2;", "E0202"),
+            (view + "let t = (move m).slice(0, 2); let x = a[0]; t[0] = 1;", "E0202"),
+            (view + "let t: SliceMut<u8> = (move m).slice(0, 2); m[0] = 1;", "E0201"),
+            # Bounds that mutate the base while it is held.
+            (start + "let s = a.slice(0, bump(&mut a));", "E0202"),
+            (start + "let v: Slice<u8> = &a; let s = v.slice(0, bump(&mut a));", "E0202"),
+            (view + "let s = m.slice(0, reset(m));", "E0202"),
+            # Escapes.
+            ("let s = make().slice(0, 1); let x = s[0];", "E0204"),
+            # Loop re-slice of a non-consumed view needs a move.
+            (start + "var m: SliceMut<u8> = &mut a; var n: usize = 4; "
+                     "while (n > 1) { m = m.slice(1, n); n = n - 1; }", "E0902"),
+            # Creation and typing.
+            (fixed + "let m: SliceMut<u8> = a.slice(0, 2);", "E0102"),
+            (start + "let s: Slice<u8> = &a; let m: SliceMut<u8> = s.slice(0, 2);", "E0102"),
+            (fixed + "let s = a.slice(0, 2); s[0] = 1;", "E0104"),
+            (fixed + "a.slice(1, 3)[0] = 5;", "E0104"),
+            (fixed + "let s = a.slice(0);", "E0102"),
+            (fixed + "let i: i32 = 0; let s = a.slice(i, 2);", "E0102"),
+        ]
+        for body, code in cases:
+            with self.subTest(body=body):
+                self.reject("module main; " + helpers + "fn main() { " + body + " }", code,
+                            "unsupported" if code == "E0902" else "error")
+        modules = [
+            ("fn f(): Slice<u8> { let a: u8[4] = [1, 2, 3, 4]; return a.slice(0, 2); }", "E0204"),
+            ("fn f(s: Slice<u8>, t: Slice<u8>): Slice<u8> from s { return t.slice(0, 1); }",
+             "E0204"),
+            ("fn f(s: Slice<u8>, t: Slice<u8>): Slice<u8> from s { return s.slice(0, 1); } "
+             "fn g() { var a: u8[2] = [1, 2]; let b: u8[2] = [1, 2]; let r = f(&a, &b); "
+             "a[0] = 2; let x = r[0]; }", "E0202"),
+        ]
+        for declarations, code in modules:
+            with self.subTest(declarations=declarations):
+                self.reject("module main; " + declarations + " fn main() {}", code)
+
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.
 

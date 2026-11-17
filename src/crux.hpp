@@ -327,7 +327,9 @@ struct Expr {
         ArrayLiteral,
         ArrayRepeat,
         Index,
-        Length
+        Length,
+        // `base.slice(start, end)`: args = {base place, start, end}; the result is a view.
+        Subslice
     } kind;
     Span span;
     std::string text;

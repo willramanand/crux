@@ -1200,18 +1200,72 @@ class Checker {
         }
         return value;
     }
-    static bool array_length_method(Type type, const std::string& name) {
+    // Built-in array/view methods: `len()` gives usize; `slice(start, end)` gives a view that is
+    // mutable when the receiver is a mutable reference (the checker refines this by expectation).
+    static std::optional<Type> array_method(const Type& receiver, const std::string& name) {
+        auto type = receiver;
         while (type.reference() || type.form == Type::Owner) {
             type = *type.element;
         }
-        return type.form == Type::Array && name == "len";
+        if (type.form != Type::Array) {
+            return {};
+        }
+        if (name == "len") {
+            return Type{"usize"};
+        }
+        if (name == "slice") {
+            return Type::compose(receiver.form == Type::MutableReference ? Type::MutableReference
+                                                                         : Type::SharedReference,
+                                 Type::array(*type.element, Type::unsized));
+        }
+        return {};
     }
-    // Unsized `T[]` places exist only as the base of an index, length or borrow.
+    // Unsized `T[]` places exist only as the base of an index, length, slice or borrow.
     bool allow_unsized = false;
     void array_base(E& e) {
         allow_unsized = true;
         expression(e);
         allow_unsized = false;
+        array_place(e);
+    }
+    // `base.slice(start, end)`. A view operand keeps its mutability unless a Slice is expected
+    // (shared reborrow); an array place gives a Slice unless a SliceMut is expected and the place
+    // is mutable. Statically bad ranges on fixed arrays are E0501, others panic at run time.
+    void subslice(E& e, const std::optional<Type>& expected) {
+        if (e->args.size() != 3) {
+            s.fail("E0102", "slice() takes a start and an end index", e->span);
+        }
+        allow_unsized = true;
+        expression(e->args[0]);
+        allow_unsized = false;
+        const Type operand = e->args[0]->type;
+        array_place(e->args[0]);
+        const Type base = e->args[0]->type;
+        bool mutable_view = false;
+        if (operand.reference()) {
+            mutable_view =
+                operand.form == Type::MutableReference &&
+                !(expected && expected->slice() && expected->form == Type::SharedReference);
+        } else {
+            mutable_view = expected && expected->slice() &&
+                           expected->form == Type::MutableReference && e->args[0]->mutable_place;
+        }
+        expression(e->args[1], Type{"usize"});
+        expression(e->args[2], Type{"usize"});
+        if (base.length != Type::unsized) {
+            const auto length = static_cast<Wide>(base.length);
+            const auto& start = e->args[1]->constant;
+            const auto& end = e->args[2]->constant;
+            if ((start && *start > length) || (end && *end > length) ||
+                (start && end && *start > *end)) {
+                s.fail("E0501", "constant slice range is out of bounds for " + base.name, e->span);
+            }
+        }
+        e->kind = Expr::Subslice;
+        e->type = Type::compose(mutable_view ? Type::MutableReference : Type::SharedReference,
+                                Type::array(*base.element, Type::unsized));
+    }
+    void array_place(E& e) {
         dereference(e);
         if (e->type.form != Type::Array) {
             s.fail("E0102", "type '" + e->type.name + "' is not an array or slice", e->span);
@@ -1277,8 +1331,9 @@ class Checker {
                 object->text = e->text.substr(0, dot);
                 object->span = e->span;
                 auto type = hint(object);
-                if (type && array_length_method(*type, e->text.substr(dot + 1))) {
-                    return Type{"usize"};
+                if (auto builtin =
+                        type ? array_method(*type, e->text.substr(dot + 1)) : std::nullopt) {
+                    return builtin;
                 }
                 auto f = type ? find_method(*type, e->text.substr(dot + 1), e->span) : nullptr;
                 return f ? std::optional<Type>{f->result} : std::optional<Type>{};
@@ -1290,8 +1345,8 @@ class Checker {
         }
         if (e->kind == Expr::MethodCall) {
             auto type = hint(e->args[0]);
-            if (type && array_length_method(*type, e->text)) {
-                return Type{"usize"};
+            if (auto builtin = type ? array_method(*type, e->text) : std::nullopt) {
+                return builtin;
             }
             auto f = type ? find_method(*type, e->text, e->span) : nullptr;
             return f ? std::optional<Type>{f->result} : std::optional<Type>{};
@@ -1313,6 +1368,9 @@ class Checker {
         }
         if (e->kind == Expr::Length) {
             return Type{"usize"};
+        }
+        if (e->kind == Expr::Subslice) {
+            return e->type;
         }
         if (e->kind == Expr::Index) {
             auto base = hint(e->args[0]);
@@ -1531,6 +1589,8 @@ class Checker {
         }
         case Expr::Length:
             throw std::logic_error("internal error: length expression checked twice");
+        case Expr::Subslice:
+            throw std::logic_error("internal error: slice expression checked twice");
         case Expr::Variant: {
             if (expected && expected->form == Type::Result && !e->result_constructor) {
                 s.fail("E0102", "results are constructed with ok(...) or err(...)", e->span);
@@ -1748,7 +1808,13 @@ class Checker {
                 }
             }
             Function* function = nullptr;
-            if (instance && array_length_method(hint(e->args[0]).value_or(Type{}), e->text)) {
+            const auto builtin =
+                instance ? array_method(hint(e->args[0]).value_or(Type{}), e->text) : std::nullopt;
+            if (builtin && e->text == "slice") {
+                subslice(e, expected);
+                break;
+            }
+            if (builtin) {
                 if (e->args.size() != 1) {
                     s.fail("E0102", "len() takes no arguments", e->span);
                 }

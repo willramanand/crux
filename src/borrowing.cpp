@@ -1026,6 +1026,56 @@ class BorrowChecker {
             source.fail("E0902", "place provenance could not be established", e.span);
         }
     }
+    // `base.slice(start, end)`: the base is computed before start and end, so it must stay
+    // unchanged while they run (shared reservation, as for Index). The result loan is taken
+    // after the bounds, so `m.slice(1, m.len())` passes.
+    Value subslice(const Expr& e, State& state) {
+        const Expr& base = *e.args[0];
+        const Expr* view = base.kind == Expr::Dereference && base.args[0]->type.reference()
+                               ? base.args[0].get()
+                               : nullptr;
+        // A shared view is freely copyable and a consumed view (`(move m)`, a call result) has
+        // no other user: the subview carries the operand's loans instead of a new reborrow.
+        const bool inherit = view && (view->type.form == Type::SharedReference || !view->is_place);
+        Value operand;
+        std::vector<Access> paths;
+        std::vector<Held> reservations;
+        if (inherit) {
+            operand = expression(*view, state, true);
+            for (const auto& reference : operand.references) {
+                reservations.push_back({reference, operand.references.size() == 1});
+            }
+        } else {
+            paths = places(base, state);
+            for (const auto& path : paths) {
+                reservations.push_back({borrow(e, path, false, state), path.certain});
+            }
+        }
+        if (!state.reachable) {
+            return unknown(e.type);
+        }
+        state.held.insert(state.held.end(), reservations.begin(), reservations.end());
+        expression(*e.args[1], state);
+        if (state.reachable) {
+            expression(*e.args[2], state);
+        }
+        std::erase_if(state.held, [&](const Held& entry) {
+            return std::find(reservations.begin(), reservations.end(), entry) != reservations.end();
+        });
+        if (!state.reachable) {
+            return unknown(e.type);
+        }
+        if (inherit) {
+            Value result;
+            result.references = operand.references;
+            return result;
+        }
+        Value result;
+        for (const auto& path : paths) {
+            result.references.insert(borrow(e, path, e.type.form == Type::MutableReference, state));
+        }
+        return result;
+    }
     Value match_scrutinee(const Expr& e, State& state) {
         const auto& arg = *e.args[0];
         if (arg.kind != Expr::Name || arg.type.form != Type::MutableReference) {
@@ -1280,6 +1330,8 @@ class BorrowChecker {
                 }
             }
             return unknown(e.type);
+        case Expr::Subslice:
+            return subslice(e, state);
         case Expr::ArrayRepeat:
             // The element is evaluated once (even for count 0) and copied; the count is constant.
             expression(*e.args[0], state);
