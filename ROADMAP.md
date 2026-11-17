@@ -16,11 +16,11 @@ conformance vectors, safe API (untrusted input -> errors, bounded), fuzzing, per
 
 ## R1 Fixed arrays + borrowed slices (compiler) — design: `docs/architecture/arrays-slices.md`
 
-- [ ] `T[N]` types, `[a, b, c]` literals with expected type, bounds-checked `a[i]` read/write, `.len()`
-- [ ] `Slice<T>` shared view (internal `&T[]`): from `&array` at expected `Slice<T>`, index, `.len()`, loans
-- [ ] Rejections: OOB constant index, count mismatch, slice escape of local, mutation during live slice
-- [ ] Windows + Linux, O0 + O2 execution; formatter + grammars accept syntax
-- [ ] Fix-up (audit #1, #14): bound `[N]` suffix depth (E0002), lazy type display names; doc wording
+- [x] `T[N]` types, `[a, b, c]` literals with expected type, bounds-checked `a[i]` read/write, `.len()`
+- [x] `Slice<T>` shared view (internal `&T[]`): from `&array` at expected `Slice<T>`, index, `.len()`, loans
+- [x] Rejections: OOB constant index, count mismatch, slice escape of local, mutation during live slice
+- [x] Windows + Linux, O0 + O2 execution; formatter + grammars accept syntax
+- [x] Fix-up (audit #1, #14): bound `[N]` suffix depth (E0002), lazy type display names; doc wording
 
 ## R1b Aggregate values in memory (backend) — design: `docs/architecture/aggregate-memory.md`
 
@@ -34,7 +34,7 @@ conformance vectors, safe API (untrusted input -> errors, bounded), fuzzing, per
       Windows runtime kernels inside the R1 band (`docs/PERFORMANCE.md` R1b)
 - [ ] Open from the A/B: Linux runtime kernels not run; design target "-O2 frames <= baseline" not met (64 KiB:
       1-2x vs 0-1x; recorded, not tuned, see aggregate-memory.md deviations)
-- [ ] Milestone review: reviewer PASS 2026-11-17, findings fixed; verifier pending
+- [x] Milestone review: reviewer PASS 2026-11-17, findings fixed; verifier PASS, merged d742482 + 697bfb5
 
 ## Q Quality infrastructure — findings: `docs/audits/2026-11-16-project-audit.md` (before R1b A/B)
 
