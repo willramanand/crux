@@ -1258,6 +1258,48 @@ class CompilerTests(unittest.TestCase):
                 with self.subTest(body=body, mode=mode):
                     self.native("module tests::coverage; " + body, 42, mode=mode)
 
+    # IR that clang rejects is a compiler bug (E9000), reported with a bounded excerpt and the
+    # module saved under the cache root; the next clean build of that slot removes the dump.
+    def test_rejected_ir_is_internal_error(self):
+        source = self.fixture("module main; fn main():i32{return 42;}", "rejected ir")
+        output = source.parent / ("program.exe" if os.name == "nt" else "program")
+        cache_root = source.parent / "cache"
+        def build(fault=None):
+            env = {k: v for k, v in os.environ.items() if k != "COVAL_INTERNAL_IR_FAULT"}
+            if fault:
+                env["COVAL_INTERNAL_IR_FAULT"] = fault
+            return subprocess.run([str(COMPILER), "build", str(source), "-o", str(output), "--cache-root",
+                                   str(cache_root), "--format", "json"], cwd=WORK, env=env,
+                                  capture_output=True, text=True, timeout=60)
+        def dumps():
+            return sorted(cache_root.rglob("failed-module.ll"))
+        # A cached success must not hide the fault: the hook forces a rebuild.
+        self.assertEqual(build().returncode, 0)
+        for fault, line in (("ir-text", "coval_internal_ir_fault ir-text"),
+                            ("ir-verify", "define internal void @coval.fault()")):
+            with self.subTest(fault=fault):
+                for attempt in range(2):
+                    result = build(fault)
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    diagnostic = json.loads(result.stdout)["diagnostics"][0]
+                    self.assertEqual(diagnostic["code"], "E9000", diagnostic)
+                    message = diagnostic["message"]
+                    self.assertTrue(message.startswith("internal compiler error: LLVM rejected the generated IR: "), message)
+                    self.assertTrue(message.endswith("; please report"), message)
+                    excerpt = message.split("generated IR: ", 1)[1].rsplit("; IR saved to ", 1)[0]
+                    self.assertLessEqual(len(excerpt.encode()), 512)
+                    self.assertIn("error:", excerpt)
+                    dump = Path(message.rsplit("; IR saved to ", 1)[1].rsplit("; please report", 1)[0])
+                    self.assertTrue(dump.is_file(), dump)
+                    self.assertTrue(dump.resolve().is_relative_to(cache_root.resolve()), dump)
+                    self.assertIn(line, dump.read_text())
+                    # One dump per cache slot: a second failure replaces the first.
+                    self.assertEqual([d.resolve() for d in dumps()], [dump.resolve()])
+        result = build()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(dumps(), [])
+        self.assertEqual(subprocess.run([str(output)]).returncode, 42)
+
     def test_struct_rejections(self):
         cases = [
             ("struct Pair{x:i32;y:i32;} fn main(){let p:Pair={x:1};}","E0103"),

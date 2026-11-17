@@ -568,5 +568,18 @@ std::string llvm_ir(const Program& program, bool trace_resources = false);
 enum class IrFault { None, Text, Verify };
 IrFault ir_fault(const std::optional<std::string>& value);
 void inject_ir_fault(std::string& ir, IrFault fault);
+// Rejected-IR report (src/ir_failure.cpp). llvm_rejected_ir: did a clang verify run reject its
+// input (an ordinary error exit with an error line), as opposed to a crash or launch failure?
+bool llvm_rejected_ir(const ProcessOutput& verify);
+// The first error line of `diagnostics`, the staged module path replaced by `dump_name`, bytes
+// outside printable ASCII replaced by '?', capped at `limit` bytes.
+std::string ir_error_excerpt(const std::string& diagnostics, const std::string& staged,
+                             const std::string& dump_name, size_t limit = 512);
+// The rejected module is kept as one fixed file per cache slot, at most 32 MiB of it.
+constexpr uintmax_t failed_ir_limit = uintmax_t{32} * 1024 * 1024;
+std::filesystem::path failed_ir_path(const std::filesystem::path& slot);
+// Moves `staged` to `dump`, or writes its first `limit` bytes and a truncation marker.
+void save_failed_ir(const std::filesystem::path& staged, const std::filesystem::path& dump,
+                    uintmax_t limit = failed_ir_limit);
 std::string interface_text(const Module& module);
 } // namespace coval

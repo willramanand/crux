@@ -659,7 +659,41 @@ static int run_compiler(int argc, char** argv) {
                                 staged_object.string()});
             });
             if (status) {
-                source.fail("E9001", "LLVM object generation failed; see toolchain diagnostics",
+                // Classify by a verify-only re-run: an LLVM rejection of the module is a
+                // compiler bug (E9000), anything else a toolchain failure (E9001). Either way
+                // the module is kept, bounded, as the slot's one failed-module.ll.
+                const auto dump = failed_ir_path(cache);
+                bool rejected = false;
+                std::string excerpt;
+                try {
+                    const auto verify =
+                        capture_process({clang_path.string(), "-Wno-override-module", "-target",
+                                         triple, "-x", "ir", "-S", "-emit-llvm", staged_ir.string(),
+                                         "-o", (staging.path / "verify.ll").string()},
+                                        size_t{64} * 1024);
+                    rejected = llvm_rejected_ir(verify);
+                    excerpt =
+                        ir_error_excerpt(verify.err, staged_ir.string(), dump.filename().string());
+                } catch (const std::exception&) {
+                    // A verify run that cannot start gives no verdict: a toolchain failure.
+                    rejected = false;
+                }
+                std::string saved;
+                try {
+                    save_failed_ir(staged_ir, dump);
+                    saved = "; IR saved to " + dump.string();
+                } catch (const std::exception& error) {
+                    saved = std::string("; IR not saved: ") + error.what();
+                }
+                if (rejected) {
+                    source.fail("E9000",
+                                "internal compiler error: LLVM rejected the generated IR: " +
+                                    (excerpt.empty() ? std::string("no diagnostic") : excerpt) +
+                                    saved + "; please report",
+                                {0, 0});
+                }
+                source.fail("E9001",
+                            "LLVM object generation failed; see toolchain diagnostics" + saved,
                             {0, 0});
             }
             checks[active] = "passed";
@@ -699,6 +733,9 @@ static int run_compiler(int argc, char** argv) {
             publish_file(staged_object, object);
             publish_file(staged_output.path, output);
             replace_file(artifact_file, produced);
+            // A good build retires the slot's earlier failed module.
+            std::error_code ignored;
+            fs::remove(failed_ir_path(cache), ignored);
         } else {
             timings.hit = true;
         }
