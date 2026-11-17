@@ -52,6 +52,15 @@ corrupts memory. Until the runtime handler exists (OS layer), the probed OS faul
 message. Maximum value size and default stack size are implementation limits, documented by each implementation and
 diagnosed at compile time where static.
 
+## Clarifications from the 2026-11-16 audit
+
+- Float-to-integer `as`: the value is truncated toward zero first, then range-checked against the target type.
+  `-0.5 as u8 == 0`, `255.5 as u8 == 255`; `256.0`, `-1.0`, NaN and infinities trap.
+- Public interfaces: a `pub` function signature, `pub` struct field or `pub` enum payload must not mention a non-`pub`
+  type (error). Aliases are checked through to their target.
+- Divergent loops: `while (true)` (literal `true`) with no `break` targeting it never completes normally, so code after
+  it is unreachable and a missing return after it is not an error.
+
 ## Transparent type aliases
 
 `type Name = Type;` (optionally `pub`) declares a synonym: `Name` and `Type` are the same type in every check,

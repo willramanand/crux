@@ -16,18 +16,25 @@ Checkbox = verified (build + tests + rejection tests; user-visible = live run). 
 - [ ] `Slice<T>` shared view (internal `&T[]`): from `&array` at expected `Slice<T>`, index, `.len()`, loans
 - [ ] Rejections: OOB constant index, count mismatch, slice escape of local, mutation during live slice
 - [ ] Windows + Linux, O0 + O2 execution; formatter + grammars accept syntax
+- [ ] Fix-up (audit #1, #14): bound `[N]` suffix depth (E0002), lazy type display names; doc wording
 
-## R1b Aggregate values in memory (backend) — design: `docs/architecture/aggregate-memory.md` (to write)
+## R1b Aggregate values in memory (backend) — design: `docs/architecture/aggregate-memory.md`
 
 - [ ] Structs/enums/results/arrays live in stack memory: alloca + memcpy copies, pointer params, sret returns,
       instead of LLVM SSA aggregates (measured: 16 KiB copies 18 s, 64 KiB crashes clang)
 - [ ] Lift R1's 4096-byte limit on array-bearing values; 64 KiB copy test passes O0 + O2 within compile budget
+- [ ] Typed IR-builder layer; IR rejected by clang = internal compiler error + IR dump (audit #6)
 - [ ] Compile-time A/B vs baseline on conformance suite; no runtime regression; Windows + Linux
 - [ ] Milestone review: reviewer + verifier (backend)
 
-## Project audit (2026-11-16, user request)
+## Q Quality infrastructure — findings: `docs/audits/2026-11-16-project-audit.md` (before R1b A/B)
 
-- [ ] Read-only audit of all components for poor implementation; findings -> roadmap items
+- [x] Read-only audit of all components (2026-11-16)
+- [ ] Fast suite: embedded compiler identity (no self-hash), shared runtime object cache, parallel tests (#5)
+- [ ] Linux ASan+UBSan config; libFuzzer harness lexer/parser/checker/borrow/formatter seeded from `examples/` (#5)
+- [ ] Fast ctest subset in `.githooks/pre-push` (#5)
+- [ ] Atomic + locked compiler cache (per-run temp dir, rename, key last, stream checks) (#2)
+- [ ] Bounded file reads (stat, read <= limit + 1, regular files only) (#8); fixed-width fingerprint (#15)
 
 ## R1c Array/view completion — spec: `docs/Coval_Arrays_Text_Amendment.md`
 
@@ -35,6 +42,8 @@ Checkbox = verified (build + tests + rejection tests; user-visible = live run). 
 - [ ] Constant lengths: `const` names + `+ - * /` (compile-time overflow/div0 errors); `const fn` later
 - [ ] `SliceMut<T>` from `&mut` array place, coerce to `Slice<T>`; `x.slice(start, end)` on arrays + views (P0006)
 - [ ] Transparent `type Name = Type;` aliases (`pub`, imports, collisions, cycle error; non-generic)
+- [ ] Per-code panic messages, one global per category, module-relative paths (audit #9)
+- [ ] Spec clarifications: float casts truncate then check; `while (true)` w/o `break` diverges
 - [ ] Formatter + grammars + LSP accept new syntax
 
 ## R2 Bounded text slice (allocation-free)
@@ -52,7 +61,8 @@ Checkbox = verified (build + tests + rejection tests; user-visible = live run). 
 - [ ] Source-provider/overlay boundary in frontend (unsaved buffers, no disk reads for open docs)
 - [ ] `coval lsp`: bounded framing/JSON, lifecycle, versions, cancellation, UTF-16/UTF-8 position mapping
 - [ ] Diagnostics, document symbols, hover, go-to-definition, formatting (shared formatter)
-- [ ] Multi-diagnostic recovery (frontend currently stops at first semantic error)
+- [ ] Step 0: multi-diagnostic recovery (collector, error type, per-decl recovery, parser resync, cap) (audit #3)
+- [ ] Formatter CRLF line endings + `newline` setting (audit #11)
 - [ ] Sign-off: user edits a representative `stdlib/` module comfortably in Zed and VS Code
 - [ ] E2 completion/signature help; E3 references/rename/semantic tokens (later, incremental)
 
@@ -60,6 +70,8 @@ Checkbox = verified (build + tests + rejection tests; user-visible = live run). 
 
 - [ ] General generics (monomorphized structs/functions), needed by `Array<T>`, `Map`, `Slice<T>` APIs
 - [ ] Remaining M2: optional matching, partial moves, result obligations through owners/refs
+- [ ] CFG worklist borrow/liveness (linear in loop nesting) + E0202/E0902 split (audit #4, #7)
+- [ ] Reject private types in `pub` interfaces (audit #10, spec clarified); iterative operator chains (#12)
 - [ ] `unsafe` boundary + raw pointers `T*` (spec section on unsafe), needed for audited primitives
 
 ## R5 Allocation + collections + owned text
@@ -70,6 +82,7 @@ Checkbox = verified (build + tests + rejection tests; user-visible = live run). 
 ## R6 OS layer (C interop M3a-c first)
 
 - [ ] `P0007 stack overflow` runtime handler (Windows vectored handler, Linux sigaltstack), best-effort location
+- [ ] Lock entries validated (reachable) before loading (audit #13)
 - [ ] C ABI imports/exports (M3), `std::io` errors, `std::fs::file_size_utf8` + conformance + fault injection
 - [ ] Path/PathView, files, buffered I/O, env, args, time
 
