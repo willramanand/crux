@@ -10,7 +10,8 @@
     "Coval_Ownership_Refinements.md",
     "Coval_Editor_Tooling_Requirements.md",
     "Coval_Std_Imports_Amendment.md",
-    "Coval_Target_Platform_Requirements.md"
+    "Coval_Target_Platform_Requirements.md",
+    "Coval_Arrays_Text_Amendment.md"
   ],
   "agent_instructions": [
     "Cairn_Code_Agent_Prompt.md",
@@ -155,6 +156,13 @@
           "record": "Coval_Target_Platform_Requirements.md",
           "bytes": 7385,
           "sha256": "8779bb2d24a03e20a45a1b543796962c6e6d6eedb924f8b867a3a40fad8652b6"
+        },
+        {
+          "date": "2026-11-16",
+          "scope": "Array repeat literal, constant lengths, SliceMut and slice(), checked bytes-to-StringView via std + unsafe retype, explicit text-type imports, transparent type aliases",
+          "record": "Coval_Arrays_Text_Amendment.md",
+          "bytes": 3273,
+          "sha256": "ffc6ef91385a35762721c494d76ad11e75eba57c0faba79c9fe17a2db93ccb86"
         }
       ]
     }

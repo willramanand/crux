@@ -17,12 +17,34 @@ Checkbox = verified (build + tests + rejection tests; user-visible = live run). 
 - [ ] Rejections: OOB constant index, count mismatch, slice escape of local, mutation during live slice
 - [ ] Windows + Linux, O0 + O2 execution; formatter + grammars accept syntax
 
+## R1b Aggregate values in memory (backend) — design: `docs/architecture/aggregate-memory.md` (to write)
+
+- [ ] Structs/enums/results/arrays live in stack memory: alloca + memcpy copies, pointer params, sret returns,
+      instead of LLVM SSA aggregates (measured: 16 KiB copies 18 s, 64 KiB crashes clang)
+- [ ] Lift R1's 4096-byte limit on array-bearing values; 64 KiB copy test passes O0 + O2 within compile budget
+- [ ] Compile-time A/B vs baseline on conformance suite; no runtime regression; Windows + Linux
+- [ ] Milestone review: reviewer + verifier (backend)
+
+## Project audit (2026-11-16, user request)
+
+- [ ] Read-only audit of all components for poor implementation; findings -> roadmap items
+
+## R1c Array/view completion — spec: `docs/Coval_Arrays_Text_Amendment.md`
+
+- [ ] `[value; N]` repeat literal (copyable value, evaluated once)
+- [ ] Constant lengths: `const` names + `+ - * /` (compile-time overflow/div0 errors); `const fn` later
+- [ ] `SliceMut<T>` from `&mut` array place, coerce to `Slice<T>`; `x.slice(start, end)` on arrays + views (P0006)
+- [ ] Transparent `type Name = Type;` aliases (`pub`, imports, collisions, cycle error; non-generic)
+- [ ] Formatter + grammars + LSP accept new syntax
+
 ## R2 Bounded text slice (allocation-free)
 
 - [ ] String literal -> static `StringView` (no allocation), `.bytes(): Slice<u8>`, `.byte_len()`
 - [ ] `stdlib/` package (`std`), `std::string::utf8` in Coval: validate, decode-next, encode, scalar count
 - [ ] Shared oracle vectors -> generated Coval fixtures, O0/O2, Windows + Linux
-- [ ] Owned `String` NOT in R2 (needs allocator policy + checked bytes->text retype design, R5)
+- [ ] Minimal `unsafe fn` + one reviewed retype primitive -> `std::string::utf8::view(Slice<u8>): StringView fails Utf8Error`
+- [ ] `StringView`/`String` names need explicit import; literals typed without import
+- [ ] Owned `String` + lossy replacement NOT in R2 (allocator, R5)
 
 ## R3 Editor tooling E0/E1 (LSP + Zed + VS Code) — main focus after R2
 
@@ -39,7 +61,6 @@ Checkbox = verified (build + tests + rejection tests; user-visible = live run). 
 - [ ] General generics (monomorphized structs/functions), needed by `Array<T>`, `Map`, `Slice<T>` APIs
 - [ ] Remaining M2: optional matching, partial moves, result obligations through owners/refs
 - [ ] `unsafe` boundary + raw pointers `T*` (spec section on unsafe), needed for audited primitives
-- [ ] Mutable slices (spelling open: see design doc)
 
 ## R5 Allocation + collections + owned text
 
@@ -62,7 +83,4 @@ Checkbox = verified (build + tests + rejection tests; user-visible = live run). 
 
 ## Open design questions (do not invent; ask user / amend spec)
 
-- Mutable slice spelling (`SliceMut<T>`? `&mut T[]`?) and subslice operation surface
-- Checked bytes->text retype primitive (`StringView` from validated `Slice<u8>`) needs unsafe/contract design
-- Default-prelude availability of `String`/`StringView` vs explicit import
-- `type Name = Type;` alias (stash prototype) has no spec authority
+- None open. Resolved 2026-11-16 -> `docs/Coval_Arrays_Text_Amendment.md`.
