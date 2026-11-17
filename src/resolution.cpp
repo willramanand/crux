@@ -108,8 +108,8 @@ std::string display_type(const Type& type) {
 }
 std::string display_function(const Function& function) {
     std::string result = function.public_symbol ? "pub fn " : "fn ";
-    result += function.destructor_target.empty() ? function.name
-                                                 : "drop " + function.destructor_target;
+    result +=
+        function.destructor_target.empty() ? function.name : "drop " + function.destructor_target;
     result += '(';
     for (size_t i = 0; i < function.parameters.size(); ++i) {
         const auto& parameter = function.parameters[i];
@@ -271,8 +271,8 @@ SymbolReference describe(const Unit& owner, const Enumeration& enumeration, size
 SymbolReference describe(const Unit& owner, const Constant& constant) {
     const auto names = keyword_path(owner.source->text, constant.span, "const");
     return described(owner, SymbolReference::Constant, first_or(names, constant.span),
-                     module_line(owner.module) + (constant.public_symbol ? "pub " : "") +
-                         "const " + constant.name + ": " + display_type(constant.type));
+                     module_line(owner.module) + (constant.public_symbol ? "pub " : "") + "const " +
+                         constant.name + ": " + display_type(constant.type));
 }
 SymbolReference describe_module(const Unit& owner) {
     const auto& text = owner.source->text;

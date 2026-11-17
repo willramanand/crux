@@ -402,8 +402,8 @@ class JsonParser {
   public:
     JsonParser(std::string_view input, const JsonLimits& limits) : input(input), limits(limits) {}
     Json run() {
-        const auto validation = crux_utf8_validate(
-            reinterpret_cast<const unsigned char*>(input.data()), input.size());
+        const auto validation =
+            crux_utf8_validate(reinterpret_cast<const unsigned char*>(input.data()), input.size());
         if (!validation.valid) {
             at = validation.error_offset;
             fail("JSON text is not valid UTF-8");
