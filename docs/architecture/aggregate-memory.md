@@ -287,10 +287,14 @@ values in memory (R1b)", raw `benchmarks/performance/2026-11-17/`.
     try / return / break / continue edge flushes first. `release_statement_slots` throws if a pending temporary or
     scope cleanup still names the slot. Kept per site, with reasons: block `let` / `var` locals (live to block
     end; sharing needs liveness, not lexical marks), parameters, `defer` captured arguments and its owned result
-    (re-emitted at every exit, after the statements that took pool slots have ended), and scalar slots (<= 8 B:
-    borrowed arm bindings, owner pointers such as an owner dereference's temporary, drop flags).
-  - Measured -O0 bound: frame <= (block locals + defer slots + most pooled slots held at once by one statement and
-    its enclosing statements) x value size, plus 8 B per scalar site. 64 KiB shapes (unchanged by review fix 2):
+    (re-emitted at every exit, after the statements that took pool slots have ended), and scalar slots (<= 16 B:
+    borrowed arm bindings, owner pointers such as an owner dereference's temporary, slices, drop flags).
+    Regression guard for statement-end-only release: two live references into two receiver temporaries
+    (`pick(mk(1).first(), mk(2).first())`) alias if Temporary slots are freed at scalar end (mutant run: wrong
+    result), covered by `test_statement_slot_lifetimes`.
+  - Measured -O0 bound: frame <= block locals + defer slots + sum over IR types of the most pooled slots of that
+    type held at once by one statement and its enclosing statements, plus <= 16 B per scalar site. The pool never
+    shrinks across types: sites of N distinct large types still take N slots (open, needs a size-class pool). 64 KiB shapes (unchanged by review fix 2):
     binding 5x = five locals, assign 4x = three locals + one scratch, optional 3x = two locals + one scratch, param
     2x = one local + one argument copy.
 - Step 8: compile A/B table, conformance wall time, kernels and frames in PERFORMANCE.md; CMake 0.3.8.
