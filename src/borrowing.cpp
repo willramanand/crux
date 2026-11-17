@@ -988,6 +988,9 @@ class BorrowChecker {
                                   e.args[0]->type.form == Type::MutableReference && loan.mut,
                                   value.references.size() == 1});
             }
+            if (!state.reachable) {
+                return {};
+            }
             if (result.empty()) {
                 source.fail("E0902", "dereference provenance could not be established", e.span);
             }

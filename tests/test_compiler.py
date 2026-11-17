@@ -4029,6 +4029,21 @@ fn main(): i32 {
                 source = self.fixture("module main; " + helpers + declarations + " fn main() {}")
                 data = self.envelope(self.invoke("check", source, "--format", "json"))
                 self.assertEqual(data["status"], "success", data)
+        # A divergent bound (`try` on err) under a receiver leaves no reference set: the rest
+        # of the expression is unreachable, not a provenance failure (was E0902).
+        divergent = "enum E { bad, } fn f(s: Slice<u8>): usize fails E { var n: usize = 0; "
+        count = "let r: Result<usize, E> = err(.bad); "
+        view = "let r: Result<Slice<u8>, E> = err(.bad); "
+        for expression in (count + "n = s.slice(0, try r).len();",
+                           count + "n = s.slice(0, try r)[0] as usize;",
+                           count + "n = s.slice(try r, 1).len();",
+                           view + "n = (try r).len();",
+                           view + "n = (try r).slice(0, 1).len();"):
+            with self.subTest(expression=expression):
+                source = self.fixture("module main; " + divergent + expression +
+                                      " return ok(n); } fn main() {}")
+                data = self.envelope(self.invoke("check", source, "--format", "json"))
+                self.assertEqual(data["status"], "success", data)
         start = "var a: u8[4] = [1, 2, 3, 4]; let s: Slice<u8> = &a; "
         rejected = [
             start + "let r = three(s, s.slice(0, 1), &mut a);",
