@@ -75,13 +75,16 @@ void Backend::begin_function(const Function& f) {
     }
     for (size_t i = 0; i < f.parameters.size(); ++i) {
         const auto& p = f.parameters[i];
-        if (passing(p.type) != Passing::Indirect) {
-            auto spill = fn.stack_slot(slot(p.symbol), callee.params[i]);
-            fn.frame_store({callee.params[i], "%arg" + std::to_string(i)}, spill);
+        auto& local = locals[p.symbol];
+        if (passing(p.type) == Passing::Indirect) {
+            local.slot = fn.parameter(slot(p.symbol), callee.pointees[i]);
+        } else {
+            local.slot = fn.stack_slot(slot(p.symbol), callee.params[i]);
+            fn.frame_store({callee.params[i], "%arg" + std::to_string(i)}, local.slot);
         }
         if (p.type.needs_cleanup()) {
-            auto flag = fn.stack_slot(live(p.symbol), types.i1());
-            fn.frame_store(fn.boolean(true), flag);
+            local.live = fn.stack_slot(live(p.symbol), types.i1());
+            fn.frame_store(fn.boolean(true), local.live);
             scopes.back().push_back(local_resource(p.symbol, p.type));
         }
     }
@@ -118,7 +121,8 @@ std::vector<Arg> Backend::operands(const Expr& call) {
 }
 std::string Backend::call_value(const Expr& call, const std::string& dest) {
     auto args = operands(call);
-    auto value = invoke(call, args, dest);
+    auto value = invoke(call, args,
+                        passing(call.type) == Passing::Indirect ? bridge(dest, call.type) : Addr{});
     for (size_t i = 0; i < call.args.size(); ++i) {
         if (passing(call.args[i]->type) == Passing::Indirect) {
             auto slot = args[i].value.text;
@@ -133,16 +137,9 @@ std::string Backend::call_value(const Expr& call, const std::string& dest) {
     }
     return value;
 }
-std::string Backend::invoke(const Expr& f, const std::vector<Arg>& operands,
-                            const std::string& dest) {
+std::string Backend::invoke(const Expr& f, const std::vector<Arg>& operands, const Addr& dest) {
     const auto& callee = module.callee(f.link_name);
-    std::optional<Value> result;
-    if (callee.sret) {
-        auto sret = bridge(dest, f.type);
-        result = fn.call(callee, operands, &sret);
-    } else {
-        result = fn.call(callee, operands);
-    }
+    auto result = fn.call(callee, operands, callee.sret ? &dest : nullptr);
     return result ? result->text : std::string{};
 }
 void Backend::finish_return() {

@@ -61,6 +61,7 @@ std::string Backend::drop_name(const Type& type) {
     auto name = "coval_user_drop_" + std::to_string(drop_types.size());
     drop_names[type.name] = name;
     drop_types.push_back(type);
+    module.declare({name, types.void_type(), {types.ptr()}, {ir(type)}, {}});
     return name;
 }
 // Registers every named body, so field access through the builder is checked, and declares it:

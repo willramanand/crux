@@ -14,7 +14,7 @@ void Backend::emit_drop(const Type& type) {
     };
     if (type.form == Type::Owner) {
         auto payload = fn.load(object);
-        drop_at(*type.element, payload.text);
+        drop_at(*type.element, Addr::assume(payload, ir(*type.element)));
         auto label_text = Value{types.ptr(), type_label(*type.element)};
         fn.call(module.callee("coval_deallocate"), {payload, label_text});
     } else if (type.form == Type::Optional) {
@@ -24,7 +24,7 @@ void Backend::emit_drop(const Type& type) {
         fn.br(active, yes, end);
         begin(yes);
         auto payload = fn.field(object, 1);
-        drop_at(*type.element, payload.ptr);
+        drop_at(*type.element, payload);
         jump(end);
         begin(end);
     } else if (type.traits && type.traits->enumeration) {
@@ -49,7 +49,7 @@ void Backend::emit_drop(const Type& type) {
             for (size_t f = fields.size(); f > 0; --f) {
                 if (fields[f - 1].type.needs_cleanup()) {
                     auto pointer = fn.field(object, v + 1, f - 1);
-                    drop_at(fields[f - 1].type, pointer.ptr);
+                    drop_at(fields[f - 1].type, pointer);
                 }
             }
             jump(end);
@@ -68,7 +68,7 @@ void Backend::emit_drop(const Type& type) {
             const auto& member = structure.fields[field - 1];
             if (member.type.needs_cleanup()) {
                 auto pointer = fn.field(object, field - 1);
-                drop_at(member.type, pointer.ptr);
+                drop_at(member.type, pointer);
             }
         }
     }
@@ -108,7 +108,7 @@ std::string Backend::run() {
             spare_scratch.clear();
             taken_scratch.clear();
             statement_slots.clear();
-            pooled_places.clear();
+            locals.clear();
             owned_temporaries.clear();
             deferred_calls.clear();
             matches.clear();

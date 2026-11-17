@@ -26,7 +26,7 @@ class Backend {
     int message_id = 0;
     std::vector<std::pair<std::string, std::string>> loops;
     struct ResourceSlot {
-        std::string pointer, flag;
+        Addr pointer, flag;
         Type type;
     };
     struct CleanupAction {
@@ -36,16 +36,22 @@ class Backend {
         explicit CleanupAction(const Stmt* deferred) : deferred(deferred) {}
     };
     struct DeferredSlot {
-        std::string flag;
-        std::vector<std::string> arguments;
+        Addr flag;
+        std::vector<Addr> arguments;
         // Where an Indirect result without cleanup lands, shared by every exit's emission.
-        std::string result;
+        Addr result;
     };
+    // A local symbol's slot (its own `%sN`, a pooled statement slot, or an Indirect parameter)
+    // and, when it needs cleanup, its drop flag.
+    struct Local {
+        Addr slot, live;
+    };
+    std::map<int, Local> locals;
     std::vector<std::vector<CleanupAction>> scopes;
     std::map<const Stmt*, DeferredSlot> deferred_calls;
     struct MatchSlot {
-        std::string pointer, flag;
-        std::vector<std::vector<std::string>> fields;
+        Addr pointer, flag;
+        std::vector<std::vector<Addr>> fields;
     };
     std::map<const Expr*, MatchSlot> matches;
     std::vector<size_t> loop_scopes;
@@ -63,9 +69,7 @@ class Backend {
     // Pooled memory slots that live until the end of the statement that took them: match
     // scrutinees, `if let` and arm bindings, checker temporaries. A scalar expression never
     // frees them early, since its result may point into one. They share the scratch spare pool.
-    std::vector<std::pair<std::string, std::string>> statement_slots;
-    // Symbols whose slot is a pooled statement slot rather than their own `%sN`.
-    std::map<int, std::string> pooled_places;
+    std::vector<Addr> statement_slots;
     // Constant array literals by type + value text, each emitted once per module.
     std::map<std::string, std::string> array_constants;
 
@@ -91,12 +95,13 @@ class Backend {
     std::string scratch(const Type& type);
     // Returns the scratch slots taken after the first `mark` to the spare pool.
     void release_scratch(size_t mark);
-    std::string spare_slot(IrType type);
-    std::string statement_slot(const Type& type);
-    // Returns the statement slots taken after the first `mark`; throws if a drop still reads one.
+    Addr spare_slot(IrType type);
+    Addr statement_slot(const Type& type);
+    // Returns the statement slots taken after the first `mark`; throws if a drop still reads one
+    // or any pointer derived from one (same root).
     void release_statement_slots(size_t mark);
     // The slot of a local symbol: pooled for statement-scoped memory locals, else `%sN`.
-    std::string place(int symbol) const;
+    const Addr& place(int symbol) const;
 
     // types.cpp: named type declarations, constants, resource labels.
     std::string type_label(const Type& type);
@@ -126,7 +131,7 @@ class Backend {
     void begin_function(const Function& f);
     // Calls `f` with arguments already evaluated to IR operands; an Indirect result is
     // written into `dest`, otherwise the SSA result (or nothing for void) is returned.
-    std::string invoke(const Expr& f, const std::vector<Arg>& operands, const std::string& dest);
+    std::string invoke(const Expr& f, const std::vector<Arg>& operands, const Addr& dest);
     // Evaluates the arguments of `call` in order (a Direct load or an Indirect copy each), then
     // consumes them.
     std::vector<Arg> operands(const Expr& call);
@@ -143,7 +148,7 @@ class Backend {
     void local_slot(int symbol, const Type& type);
     void statement_local(int symbol, const Type& type);
     const ResourceSlot& owned_temporary(const Expr& e, bool pooled = true);
-    void drop_at(const Type& type, const std::string& pointer);
+    void drop_at(const Type& type, const Addr& pointer);
     void guarded_drop(const ResourceSlot& resource);
     void cleanup_from(size_t depth);
     void cleanup_deferred(const Stmt& st);

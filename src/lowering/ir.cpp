@@ -92,20 +92,19 @@ void Backend::zero(const std::string& dest, const Type& type) {
 }
 // An entry-block slot for an rvalue that has no owned temporary: a spare slot of the same type
 // when one is free, so -O0 frames do not grow with every call site.
-std::string Backend::spare_slot(IrType type) {
+Addr Backend::spare_slot(IrType type) {
     auto& spare = spare_scratch[type.text()];
     if (spare.empty()) {
-        return fn.stack_slot("%agg" + std::to_string(scratch_id++), type).ptr;
+        return fn.stack_slot("%agg" + std::to_string(scratch_id++), type);
     }
-    auto slot = spare.back();
+    auto slot = fn.stack_slot(spare.back(), type);
     spare.pop_back();
     return slot;
 }
 std::string Backend::scratch(const Type& type) {
-    auto type_ir = ir(type);
-    auto slot = spare_slot(type_ir);
-    taken_scratch.emplace_back(type_ir.text(), slot);
-    return slot;
+    auto slot = spare_slot(ir(type));
+    taken_scratch.emplace_back(slot.pointee.text(), slot.ptr);
+    return slot.ptr;
 }
 void Backend::release_scratch(size_t mark) {
     for (size_t i = mark; i < taken_scratch.size(); ++i) {
@@ -113,17 +112,19 @@ void Backend::release_scratch(size_t mark) {
     }
     taken_scratch.resize(mark);
 }
-std::string Backend::statement_slot(const Type& type) {
-    auto type_ir = ir(type);
-    auto slot = spare_slot(type_ir);
-    statement_slots.emplace_back(type_ir.text(), slot);
+Addr Backend::statement_slot(const Type& type) {
+    auto slot = spare_slot(ir(type));
+    statement_slots.push_back(slot);
     return slot;
 }
 void Backend::release_statement_slots(size_t mark) {
     for (size_t i = mark; i < statement_slots.size(); ++i) {
-        const auto& slot = statement_slots[i].second;
-        // Every drop that reads the slot must already be emitted on every path out.
-        auto holds = [&](const ResourceSlot& resource) { return resource.pointer == slot; };
+        const auto& slot = statement_slots[i];
+        // Every drop that reads the slot, or a pointer into it, must already be emitted on every
+        // path out.
+        auto holds = [&](const ResourceSlot& resource) {
+            return resource.pointer.root == slot.root;
+        };
         bool held = std::any_of(pending_temporaries.begin(), pending_temporaries.end(), holds);
         for (const auto& scope : scopes) {
             for (const auto& action : scope) {
@@ -133,12 +134,15 @@ void Backend::release_statement_slots(size_t mark) {
         if (held) {
             throw std::logic_error("internal error: statement slot released with a pending drop");
         }
-        spare_scratch[statement_slots[i].first].push_back(slot);
+        spare_scratch[slot.pointee.text()].push_back(slot.ptr);
     }
     statement_slots.resize(mark);
 }
-std::string Backend::place(int symbol) const {
-    auto found = pooled_places.find(symbol);
-    return found == pooled_places.end() ? slot(symbol) : found->second;
+const Addr& Backend::place(int symbol) const {
+    auto found = locals.find(symbol);
+    if (found == locals.end() || found->second.slot.ptr.empty()) {
+        throw std::logic_error("internal error: local " + std::to_string(symbol) + " has no slot");
+    }
+    return found->second.slot;
 }
 } // namespace coval::lowering

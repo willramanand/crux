@@ -7,7 +7,7 @@ namespace coval::lowering {
 std::string Backend::address(const Expr& e) {
     switch (e.kind) {
     case Expr::Name:
-        return e.link_name.empty() ? place(e.symbol) : '@' + e.link_name;
+        return e.link_name.empty() ? place(e.symbol).ptr : '@' + e.link_name;
     case Expr::Dereference:
         return expression(*e.args[0]);
     case Expr::Member: {
@@ -32,17 +32,17 @@ std::string Backend::address(const Expr& e) {
         // statement ends, where pending temporaries are dropped: a statement slot when in memory.
         statement_local(e.symbol, e.type);
         if (memory(e.type)) {
-            into(*e.args[0], place(e.symbol));
+            into(*e.args[0], place(e.symbol).ptr);
         } else {
             auto value = expression(*e.args[0]);
-            line("store " + ty(e.type) + " " + value + ", ptr " + place(e.symbol));
+            line("store " + ty(e.type) + " " + value + ", ptr " + place(e.symbol).ptr);
         }
         consume(*e.args[0]);
         if (e.type.needs_cleanup()) {
             line("store i1 true, ptr " + live(e.symbol));
             pending_temporaries.push_back(local_resource(e.symbol, e.type));
         }
-        return place(e.symbol);
+        return place(e.symbol).ptr;
     }
     default:
         throw std::logic_error("internal error: non-place address requested");
@@ -213,10 +213,10 @@ std::string Backend::view(const Expr& e) {
     if (e.type.needs_cleanup()) {
         // The owned temporary stays authoritative until a consumer clears its flag.
         const auto& resource = owned_temporary(e);
-        construct(e, resource.pointer);
-        line("store i1 true, ptr " + resource.flag);
+        construct(e, resource.pointer.ptr);
+        fn.store(fn.boolean(true), resource.flag);
         pending_temporaries.push_back(resource);
-        return resource.pointer;
+        return resource.pointer.ptr;
     }
     if (e.kind == Expr::Member) {
         return field(e);
@@ -377,8 +377,8 @@ std::string Backend::expression(const Expr& e) {
     auto value = expression_value(e);
     release_scratch(mark);
     if (resource) {
-        line("store " + ty(e.type) + " " + value + ", ptr " + resource->pointer);
-        line("store i1 true, ptr " + resource->flag);
+        fn.store({ir(e.type), value}, resource->pointer);
+        fn.store(fn.boolean(true), resource->flag);
         pending_temporaries.push_back(*resource);
     }
     return value;
@@ -574,15 +574,17 @@ const Backend::MatchSlot& Backend::match_slot(const Expr& e, const Enumeration& 
         throw std::logic_error("internal error: match lowered twice");
     }
     auto name = "%match" + std::to_string(matches.size());
-    MatchSlot storage{statement_slot(enumeration.type), fn.frame_flag(name + ".live"), {}};
+    MatchSlot storage{statement_slot(enumeration.type), fn.flag(name + ".live"), {}};
     for (size_t v = 0; v < enumeration.variants.size(); ++v) {
-        std::vector<std::string> flags;
+        std::vector<Addr> flags;
         for (size_t f = 0; f < enumeration.variants[v].fields.size(); ++f) {
-            auto flag = name + ".field" + std::to_string(v) + "." + std::to_string(f);
+            // Only a field that needs cleanup gets a flag; the others are never read.
             if (enumeration.variants[v].fields[f].type.needs_cleanup()) {
-                fn.frame_flag(flag);
+                flags.push_back(
+                    fn.flag(name + ".field" + std::to_string(v) + "." + std::to_string(f)));
+            } else {
+                flags.emplace_back();
             }
-            flags.push_back(std::move(flag));
         }
         storage.fields.push_back(std::move(flags));
     }
@@ -598,7 +600,7 @@ std::string Backend::matching(const Expr& e, const std::string& dest) {
     if (borrowed) {
         scrutinee = expression(*e.args[0]);
     } else {
-        scrutinee = storage->pointer;
+        scrutinee = storage->pointer.ptr;
         into(*e.args[0], scrutinee);
         consume(*e.args[0]);
     }
@@ -645,7 +647,7 @@ std::string Backend::matching(const Expr& e, const std::string& dest) {
         }
         if (arm.wildcard) {
             if (!borrowed && enumeration.type.needs_cleanup()) {
-                line("store i1 true, ptr " + storage->flag);
+                fn.store(fn.boolean(true), storage->flag);
                 scopes.back().push_back(
                     ResourceSlot{storage->pointer, storage->flag, enumeration.type});
             }
@@ -658,21 +660,18 @@ std::string Backend::matching(const Expr& e, const std::string& dest) {
                     auto pointer = member(enumeration.type, scrutinee, arm.variant_index + 1, i);
                     auto symbol = arm.symbols[binding];
                     if (borrowed) {
-                        line("store ptr " + pointer + ", ptr " + place(symbol));
+                        line("store ptr " + pointer + ", ptr " + place(symbol).ptr);
                     } else {
-                        transfer(place(symbol), pointer, arm.types[binding]);
+                        transfer(place(symbol).ptr, pointer, arm.types[binding]);
                     }
                     if (!borrowed && fields[i].type.needs_cleanup()) {
                         line("store i1 true, ptr " + live(symbol));
                         scopes.back().push_back(local_resource(symbol, fields[i].type));
                     }
                 } else if (!borrowed && fields[i].type.needs_cleanup()) {
-                    auto pointer = instruction("getelementptr " + ty(enumeration.type) + ", ptr " +
-                                               storage->pointer + ", i32 0, i32 " +
-                                               std::to_string(arm.variant_index + 1) + ", i32 " +
-                                               std::to_string(i));
+                    auto pointer = fn.field(storage->pointer, arm.variant_index + 1, i);
                     const auto& flag = storage->fields[arm.variant_index][i];
-                    line("store i1 true, ptr " + flag);
+                    fn.store(fn.boolean(true), flag);
                     scopes.back().push_back(ResourceSlot{pointer, flag, fields[i].type});
                 }
             }
