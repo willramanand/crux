@@ -60,4 +60,21 @@ mutation while slice live, `Slice<own T>` / owner elements (E0901). Full conform
 
 ## Implementation notes
 
-(fill in when done)
+- Slice = `SharedReference` to `Type::Array` with `length == Type::unsized`; display name `Slice<T>`. Unsized
+  places are legal only as base of index / `.len()` / borrow (`allow_unsized` flag in checker).
+- Lengths: integer literals only (dec/hex/bin, `_`), <= 2^31. Path lengths (`u8[N]`) = E0901 until constant
+  folding of declared constants exists.
+- Element trait checks (copyable / cleanup / results) need settled nominal traits: struct fields and signatures
+  resolve before the trait fixpoint, so `validate_array_storage` re-runs after it (`Program::traits_final`);
+  bodies check immediately. Regression: forward-declared `struct A { o: own i32; }` as `A[2]` field -> E0901.
+- Lowering keeps aggregates as LLVM SSA values (existing struct design). Measured on clang 23.1.1, Windows:
+  - 4096-element literal as insertvalue chain: 20 s at -O0 -> constant literals now emit one constant aggregate
+    (0.4 s). Non-constant elements still use insertvalue (fine for small arrays).
+  - by-value copies of struct/array (copy test): 4 KiB 1.7 s, 8 KiB 5 s, 16 KiB 18 s, 32 KiB 83 s; 64 KiB
+    crashes clang (-O0 isel segfault, -O2 OOM).
+  - -> prototype bound: any value containing arrays <= 4096 bytes (E0002). Lift via memory lowering (ROADMAP R1b).
+- Non-Windows functions carry `"probe-stack"="inline-asm"` so large frames touch guard pages (Windows: __chkstk).
+- Runtime OOB = `P0006` with source location; constant OOB on fixed arrays = E0501.
+- Formatter: `[` after type/operand = Tight (no space), literal `[` = List (wraps like call arguments).
+- Not done: mutable slices, subslicing, iteration sugar, arrays of owners/results, constant lengths, grammar
+  support in editors (R3).

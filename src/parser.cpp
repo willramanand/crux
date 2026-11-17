@@ -319,6 +319,51 @@ class Parser {
         if (eat("own")) {
             return Type::compose(Type::Owner, type_head());
         }
+        auto result = type_atom();
+        // Postfix array suffixes apply left to right: `T[2][3]` is three `T[2]` arrays.
+        while (at("[")) {
+            auto opening = take();
+            mark(opening, SyntaxLayout::Tight);
+            if (at("]")) {
+                s.fail("E0102", "unsized arrays exist only behind views; write Slice<T>",
+                       opening.span);
+            }
+            std::string text;
+            if (peek().kind == Token::Word) {
+                text = path();
+            } else if (peek().kind == Token::Number) {
+                text = take().text;
+            } else {
+                s.fail("E0003", "array length must be an integer literal or constant name",
+                       peek().span);
+            }
+            need("]");
+            result = Type::array(std::move(result), 0, std::move(text));
+        }
+        if (at("*")) {
+            s.fail("E0901", "raw pointer types are not implemented", peek().span);
+        }
+        return result;
+    }
+    void close_angle() {
+        // In a type, consume one closing angle even when the lexer formed >= or >>.
+        if (peek().text.size() > 1 && peek().text.starts_with('>')) {
+            auto remainder = peek();
+            if (layout) {
+                auto closing = remainder;
+                closing.text = ">";
+                closing.span.end = closing.span.start + 1;
+                layout->tokens.push_back(closing);
+                mark(closing, SyntaxLayout::AngleClose);
+            }
+            remainder.text.erase(0, 1);
+            ++remainder.span.start;
+            type_remainder = std::move(remainder);
+        } else {
+            mark(need(">"), SyntaxLayout::AngleClose);
+        }
+    }
+    Type type_atom() {
         if (eat("(")) {
             auto result = type();
             need(")");
@@ -336,23 +381,16 @@ class Parser {
             auto value = type();
             need(",");
             auto error = type();
-            // In a type, consume one closing angle even when the lexer formed >= or >>.
-            if (peek().text.size() > 1 && peek().text.starts_with('>')) {
-                auto remainder = peek();
-                if (layout) {
-                    auto closing = remainder;
-                    closing.text = ">";
-                    closing.span.end = closing.span.start + 1;
-                    layout->tokens.push_back(closing);
-                    mark(closing, SyntaxLayout::AngleClose);
-                }
-                remainder.text.erase(0, 1);
-                ++remainder.span.start;
-                type_remainder = std::move(remainder);
-            } else {
-                mark(need(">"), SyntaxLayout::AngleClose);
-            }
+            close_angle();
             return Type::result(std::move(value), std::move(error));
+        }
+        if (name == "Slice") {
+            // Compiler-known shared view: internally a reference to an unsized array.
+            mark(need("<"), SyntaxLayout::AngleOpen);
+            auto element = type();
+            close_angle();
+            return Type::compose(Type::SharedReference,
+                                 Type::array(std::move(element), Type::unsized));
         }
         return Type{name};
     }
@@ -366,8 +404,12 @@ class Parser {
         if (at("?") || at("??")) {
             s.fail("E0003", "repeated optional suffixes are forbidden", peek().span);
         }
-        if (at("*") || at("[") || at("<")) {
-            s.fail("E0901", "pointer, array and generic types are not implemented", peek().span);
+        if (at("*") || at("[")) {
+            s.fail("E0003", "parenthesize an optional before applying a pointer or array suffix",
+                   peek().span);
+        }
+        if (at("<")) {
+            s.fail("E0901", "generic types are not implemented", peek().span);
         }
         return result;
     }
@@ -542,6 +584,20 @@ class Parser {
             left = expr();
             need(")");
             left->parenthesized = true;
+        } else if (t.text == "[") {
+            mark(t, SyntaxLayout::List);
+            left = std::make_unique<Expr>();
+            left->kind = Expr::ArrayLiteral;
+            if (!at("]")) {
+                do {
+                    left->args.push_back(expr());
+                    if (left->args.size() > 65536) {
+                        s.fail("E0002", "prototype array literal limit is 65536 elements",
+                               left->args.back()->span);
+                    }
+                } while (eat(",") && !at("]"));
+            }
+            need("]");
         } else {
             left = std::make_unique<Expr>();
             left->text = t.text;
@@ -630,8 +686,16 @@ class Parser {
                 left = std::move(member);
                 continue;
             }
-            if (at("[")) {
-                s.fail("E0901", "index expressions are not implemented", peek().span);
+            if (at("[") && lowest <= 13) {
+                mark(take(), SyntaxLayout::Tight);
+                auto index = std::make_unique<Expr>();
+                index->kind = Expr::Index;
+                index->args.push_back(std::move(left));
+                index->args.push_back(expr());
+                index->span = {index->args[0]->span.start, need("]").span.end};
+                tree_limit(*index);
+                left = std::move(index);
+                continue;
             }
             int p = precedence(peek().text);
             if (p < lowest || p == 0) {
@@ -698,7 +762,7 @@ class Parser {
                 st->kind = Stmt::Assign;
                 st->op = take().text;
                 if (st->expr->kind != Expr::Name && st->expr->kind != Expr::Member &&
-                    st->expr->kind != Expr::Dereference) {
+                    st->expr->kind != Expr::Dereference && st->expr->kind != Expr::Index) {
                     s.fail("E0106", "assignment requires an addressable place", st->expr->span);
                 }
                 st->place = std::move(st->expr);

@@ -318,10 +318,26 @@ Type Type::result(Type value, Type error) {
     result.traits->enumeration = true;
     return result;
 }
+Type Type::array(Type element, uint64_t length, std::string length_text) {
+    Type result;
+    result.form = Array;
+    result.length = length;
+    result.length_text = std::move(length_text);
+    const auto& count = result.length_text.empty() && length != unsized ? std::to_string(length)
+                                                                        : result.length_text;
+    result.name = (element.form == Optional || element.reference() || element.form == Owner
+                       ? '(' + element.name + ')'
+                       : element.name) +
+                  '[' + (length == unsized ? std::string{} : count) + ']';
+    result.element = std::make_shared<const Type>(std::move(element));
+    return result;
+}
 Type Type::compose(Form form, Type element) {
     Type result;
     result.form = form;
-    if (form == Optional) {
+    if (form == SharedReference && element.form == Array && element.length == unsized) {
+        result.name = "Slice<" + element.element->name + '>';
+    } else if (form == Optional) {
         result.name = element.form == Optional ? '(' + element.name + ")?" : element.name + '?';
     } else {
         result.name = std::string(form == SharedReference    ? "&("

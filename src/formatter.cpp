@@ -181,7 +181,8 @@ bool space_between(const Item* previous, const Item& current) {
     if (right == "." && current.role != SyntaxLayout::Prefix) {
         return previous->kind == Token::Number || previous->kind == Token::FloatNumber;
     }
-    if (left == "." || left == "::" || left == "(" || previous->role == SyntaxLayout::AngleOpen) {
+    if (left == "." || left == "::" || left == "(" || left == "[" ||
+        previous->role == SyntaxLayout::AngleOpen) {
         return false;
     }
     if (previous->role == SyntaxLayout::Prefix) {
@@ -192,6 +193,10 @@ bool space_between(const Item* previous, const Item& current) {
     }
     if (right == "(") {
         return current.role != SyntaxLayout::List && current.role != SyntaxLayout::Tight;
+    }
+    // Array suffixes and indexes attach to their operand; array literals are spaced operands.
+    if (right == "[") {
+        return current.role != SyntaxLayout::Tight;
     }
     return true;
 }
@@ -207,8 +212,8 @@ class Formatter {
                role == SyntaxLayout::Enum || role == SyntaxLayout::Match;
     }
     bool opening(const Item& item) const {
-        return !item.comment &&
-               (item.text == "(" || item.text == "{" || item.role == SyntaxLayout::AngleOpen);
+        return !item.comment && (item.text == "(" || item.text == "{" || item.text == "[" ||
+                                 item.role == SyntaxLayout::AngleOpen);
     }
     bool newline_between(size_t left, size_t right, size_t minimum = 1) const {
         const auto gap = std::string_view(source.text).substr(left, right - left);
@@ -378,8 +383,9 @@ class Formatter {
         for (size_t i = 0; i < items.size(); ++i) {
             if (opening(items[i])) {
                 stack.push_back(i);
-            } else if (!items[i].comment && (items[i].text == ")" || items[i].text == "}" ||
-                                             items[i].role == SyntaxLayout::AngleClose)) {
+            } else if (!items[i].comment &&
+                       (items[i].text == ")" || items[i].text == "}" || items[i].text == "]" ||
+                        items[i].role == SyntaxLayout::AngleClose)) {
                 if (stack.empty()) {
                     throw std::logic_error("formatter delimiter mismatch");
                 }

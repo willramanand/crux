@@ -125,8 +125,21 @@ struct TypeTraits {
     bool results = false;
 };
 struct Type {
-    enum Form { Named, Optional, SharedReference, MutableReference, Owner, Result } form = Named;
+    enum Form {
+        Named,
+        Optional,
+        SharedReference,
+        MutableReference,
+        Owner,
+        Result,
+        Array
+    } form = Named;
+    // Array length; `unsized` marks the internal `T[]` referent of a `Slice<T>` view.
+    static constexpr uint64_t unsized = UINT64_MAX;
     std::string name = "void";
+    uint64_t length = 0;
+    // Unresolved array length spelling (literal digits or a constant path) from the parser.
+    std::string length_text;
     std::shared_ptr<const Type> element;
     std::shared_ptr<const Type> error;
     std::shared_ptr<TypeTraits> traits;
@@ -137,12 +150,15 @@ struct Type {
     Type& operator=(Type value) noexcept {
         std::swap(form, value.form);
         name.swap(value.name);
+        std::swap(length, value.length);
+        length_text.swap(value.length_text);
         element.swap(value.element);
         error.swap(value.error);
         traits.swap(value.traits);
         return *this;
     }
     static Type compose(Form form, Type element);
+    static Type array(Type element, uint64_t length, std::string length_text = {});
     static Type result(Type value, Type error);
     bool contains_result() const {
         return form == Result || (traits && traits->results) ||
@@ -159,7 +175,13 @@ struct Type {
         return form == MutableReference || (element && element->contains_mutable_borrow()) ||
                (error && error->contains_mutable_borrow());
     }
+    bool slice() const {
+        return form == SharedReference && element->form == Array && element->length == unsized;
+    }
     bool copyable() const {
+        if (form == Array) {
+            return element->copyable();
+        }
         if (form == Result) {
             return element->copyable() && error->copyable();
         }
@@ -170,6 +192,9 @@ struct Type {
                (form != Optional || element->copyable());
     }
     bool needs_cleanup() const {
+        if (form == Array) {
+            return element->needs_cleanup();
+        }
         if (form == Result) {
             return element->needs_cleanup() || error->needs_cleanup();
         }
@@ -193,7 +218,8 @@ struct Type {
         return form == other.form &&
                (form == Named
                     ? name == other.name
-                    : *element == *other.element && (form != Result || *error == *other.error));
+                    : *element == *other.element && (form != Result || *error == *other.error) &&
+                          (form != Array || length == other.length));
     }
 };
 using Wide = __int128;
@@ -252,7 +278,10 @@ struct Expr {
         New,
         Variant,
         Match,
-        Try
+        Try,
+        ArrayLiteral,
+        Index,
+        Length
     } kind;
     Span span;
     std::string text;
@@ -463,6 +492,8 @@ struct Program {
     std::unique_ptr<std::map<std::string, Enumeration*>> enumerations;
     std::vector<std::unique_ptr<Enumeration>> result_shapes;
     std::string input_identity;
+    // Nominal copy/cleanup/result traits are settled; trait-dependent type checks may run.
+    bool traits_final = false;
 };
 Module parse(Source& source, const std::vector<Token>& tokens, SyntaxLayout* layout = nullptr);
 Program load_program(Source& entry, Module module, const std::filesystem::path& root,

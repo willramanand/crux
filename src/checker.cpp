@@ -1,5 +1,6 @@
 #include "coval.hpp"
 
+#include <cctype>
 #include <charconv>
 #include <cmath>
 #include <limits>
@@ -54,6 +55,7 @@ std::optional<std::pair<Module*, std::string>> module_member(Program& program, U
     }
     return {};
 }
+void validate_array_storage(const Program& program, Source& source, const Type& type, Span span);
 Type resolve_type(Program& program, Unit& unit, const Type& type, Span span) {
     if (type.form == Type::Result) {
         auto value = resolve_type(program, unit, *type.element, span);
@@ -82,6 +84,58 @@ Type resolve_type(Program& program, Unit& unit, const Type& type, Span span) {
         (*program.enumerations)[result.name] = shape.get();
         program.result_shapes.push_back(std::move(shape));
         return result;
+    }
+    if (type.form == Type::Array) {
+        auto element = resolve_type(program, unit, *type.element, span);
+        if (element.name == "void") {
+            unit.source->fail("E0102", "array elements must be value types", span);
+        }
+        if (element.contains_borrow()) {
+            unit.source->fail("E0901", "arrays of borrowed elements are not implemented", span);
+        }
+        if (type.length == Type::unsized) {
+            auto unsized = Type::array(std::move(element), Type::unsized);
+            if (program.traits_final) {
+                validate_array_storage(program, *unit.source, unsized, span);
+            }
+            return unsized;
+        }
+        auto text = type.length_text;
+        std::erase(text, '_');
+        const auto finish = [&](uint64_t length) {
+            auto sized = Type::array(std::move(element), length);
+            if (program.traits_final) {
+                validate_array_storage(program, *unit.source, sized, span);
+            }
+            return sized;
+        };
+        uint64_t length = 0;
+        int base = 10;
+        size_t at = 0;
+        if (text.size() > 2 && text[0] == '0' && (text[1] == 'x' || text[1] == 'b')) {
+            base = text[1] == 'x' ? 16 : 2;
+            at = 2;
+        }
+        if (text.empty() || !std::isdigit(static_cast<unsigned char>(text[0]))) {
+            unit.source->fail("E0901",
+                              "array lengths must currently be integer literals; constant lengths "
+                              "are not implemented",
+                              span);
+        }
+        for (; at < text.size(); ++at) {
+            const char c = static_cast<char>(std::tolower(static_cast<unsigned char>(text[at])));
+            const int digit = c >= '0' && c <= '9'   ? c - '0'
+                              : c >= 'a' && c <= 'f' ? c - 'a' + 10
+                                                     : 99;
+            if (digit >= base) {
+                unit.source->fail("E0003", "invalid array length literal", span);
+            }
+            length = length * static_cast<uint64_t>(base) + static_cast<uint64_t>(digit);
+            if (length > (uint64_t{1} << 31)) {
+                unit.source->fail("E0002", "prototype array length limit is 2^31 elements", span);
+            }
+        }
+        return finish(length);
     }
     if (type.form == Type::Optional) {
         auto element = resolve_type(program, unit, *type.element, span);
@@ -163,6 +217,104 @@ struct Binding {
     std::optional<double> floating_constant = {};
     std::string link_name;
 };
+// Prototype lowering keeps aggregates as LLVM SSA values; LLVM's cost grows superlinearly with
+// their size (16 KiB copies took 18 s), so values containing arrays stay small until aggregate
+// values move to memory.
+constexpr uint64_t array_value_limit = 4096;
+uint64_t value_bytes(const Program& program, const Type& type) {
+    const auto capped = [](uint64_t value) { return std::min(value, array_value_limit + 1); };
+    if (type.slice()) {
+        return 16;
+    }
+    if (type.reference() || type.form == Type::Owner) {
+        return 8;
+    }
+    if (type.form == Type::Optional) {
+        return capped(value_bytes(program, *type.element) + 8);
+    }
+    if (type.form == Type::Array) {
+        if (type.length == Type::unsized) {
+            return 0;
+        }
+        return capped(value_bytes(program, *type.element) * type.length);
+    }
+    if (type.bits()) {
+        return static_cast<uint64_t>(std::max(1, type.bits() / 8));
+    }
+    uint64_t bytes = 0;
+    if (type.traits && type.traits->enumeration) {
+        bytes = 8;
+        for (const auto& variant : program.enumerations->at(type.name)->variants) {
+            for (const auto& field : variant.fields) {
+                bytes = capped(bytes + value_bytes(program, field.type));
+            }
+        }
+    } else if (auto found = program.structures->find(type.name);
+               found != program.structures->end()) {
+        for (const auto& field : found->second->fields) {
+            bytes = capped(bytes + value_bytes(program, field.type));
+        }
+    }
+    return bytes;
+}
+bool contains_array(const Program& program, const Type& type) {
+    if (type.form == Type::Array) {
+        return true;
+    }
+    if (type.reference() || type.form == Type::Owner) {
+        return false;
+    }
+    if (type.element && contains_array(program, *type.element)) {
+        return true;
+    }
+    if (type.error && contains_array(program, *type.error)) {
+        return true;
+    }
+    if (type.form != Type::Named || type.bits()) {
+        return false;
+    }
+    if (type.traits && type.traits->enumeration) {
+        for (const auto& variant : program.enumerations->at(type.name)->variants) {
+            for (const auto& field : variant.fields) {
+                if (contains_array(program, field.type)) {
+                    return true;
+                }
+            }
+        }
+    } else if (auto found = program.structures->find(type.name);
+               found != program.structures->end()) {
+        for (const auto& field : found->second->fields) {
+            if (contains_array(program, field.type)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+// Trait-dependent array checks run once nominal traits are settled.
+void validate_array_storage(const Program& program, Source& source, const Type& type, Span span) {
+    if (type.form == Type::Array) {
+        const auto& element = *type.element;
+        if (element.contains_result() || element.needs_cleanup() || !element.copyable()) {
+            source.fail("E0901",
+                        "arrays of result-bearing or noncopyable elements are not implemented",
+                        span);
+        }
+    }
+    if (type.element) {
+        validate_array_storage(program, source, *type.element, span);
+    }
+    if (type.error) {
+        validate_array_storage(program, source, *type.error, span);
+    }
+    if (!type.reference() && type.form != Type::Owner && contains_array(program, type) &&
+        value_bytes(program, type) > array_value_limit) {
+        source.fail("E0002",
+                    "prototype limit: a value containing arrays may occupy at most " +
+                        std::to_string(array_value_limit) + " bytes",
+                    span);
+    }
+}
 void validate_result_storage(Source& source, const Type& type, Span span) {
     if ((type.reference() || type.form == Type::Owner) && type.element->contains_result()) {
         source.fail("E0902",
@@ -860,6 +1012,33 @@ class Checker {
         }
         return value;
     }
+    static bool array_length_method(Type type, const std::string& name) {
+        while (type.reference() || type.form == Type::Owner) {
+            type = *type.element;
+        }
+        return type.form == Type::Array && name == "len";
+    }
+    // Unsized `T[]` places exist only as the base of an index, length or borrow.
+    bool allow_unsized = false;
+    void array_base(E& e) {
+        allow_unsized = true;
+        expression(e);
+        allow_unsized = false;
+        dereference(e);
+        if (e->type.form != Type::Array) {
+            s.fail("E0102", "type '" + e->type.name + "' is not an array or slice", e->span);
+        }
+        if (!e->is_place) {
+            auto temporary = std::make_unique<Expr>();
+            temporary->kind = Expr::Temporary;
+            temporary->span = e->span;
+            temporary->type = e->type;
+            temporary->symbol = next_id++;
+            temporary->is_place = true;
+            temporary->args.push_back(std::move(e));
+            e = std::move(temporary);
+        }
+    }
     std::optional<Type> hint(const E& e) {
         validate_qualification(e);
         if (e->kind == Expr::Try) {
@@ -910,6 +1089,9 @@ class Checker {
                 object->text = e->text.substr(0, dot);
                 object->span = e->span;
                 auto type = hint(object);
+                if (type && array_length_method(*type, e->text.substr(dot + 1))) {
+                    return Type{"usize"};
+                }
                 auto f = type ? find_method(*type, e->text.substr(dot + 1), e->span) : nullptr;
                 return f ? std::optional<Type>{f->result} : std::optional<Type>{};
             }
@@ -920,6 +1102,9 @@ class Checker {
         }
         if (e->kind == Expr::MethodCall) {
             auto type = hint(e->args[0]);
+            if (type && array_length_method(*type, e->text)) {
+                return Type{"usize"};
+            }
             auto f = type ? find_method(*type, e->text, e->span) : nullptr;
             return f ? std::optional<Type>{f->result} : std::optional<Type>{};
         }
@@ -937,6 +1122,17 @@ class Checker {
                 }
                 return field(*base, e->text, e->span).first->type;
             }
+        }
+        if (e->kind == Expr::Length) {
+            return Type{"usize"};
+        }
+        if (e->kind == Expr::Index) {
+            auto base = hint(e->args[0]);
+            while (base && (base->reference() || base->form == Type::Owner)) {
+                base = *base->element;
+            }
+            return base && base->form == Type::Array ? std::optional<Type>{*base->element}
+                                                     : std::optional<Type>{};
         }
         if (e->kind == Expr::Unary) {
             return e->text == "!" ? std::optional<Type>{Type{"bool"}} : hint(e->args[0]);
@@ -1023,6 +1219,8 @@ class Checker {
         return v;
     }
     void expression(E& e, std::optional<Type> expected = {}) {
+        const bool unsized_allowed = allow_unsized;
+        allow_unsized = false;
         validate_qualification(e);
         expand_name(e);
         const Type* constructor_context = expected ? &*expected : nullptr;
@@ -1092,6 +1290,39 @@ class Checker {
         case Expr::Match:
             check_match(*e, expected, false);
             break;
+        case Expr::ArrayLiteral: {
+            if (!expected || expected->form != Type::Array || expected->length == Type::unsized) {
+                s.fail("E0102", "an array literal requires an expected fixed array type T[N]",
+                       e->span);
+            }
+            if (e->args.size() != expected->length) {
+                s.fail("E0102",
+                       "array literal has " + std::to_string(e->args.size()) +
+                           " elements; expected " + std::to_string(expected->length),
+                       e->span);
+            }
+            for (auto& element : e->args) {
+                expression(element, *expected->element);
+            }
+            e->type = *expected;
+            break;
+        }
+        case Expr::Index: {
+            array_base(e->args[0]);
+            expression(e->args[1], Type{"usize"});
+            const auto& base = e->args[0]->type;
+            if (e->args[1]->constant && base.length != Type::unsized &&
+                *e->args[1]->constant >= static_cast<Wide>(base.length)) {
+                s.fail("E0501", "constant index is out of bounds for " + base.name,
+                       e->args[1]->span);
+            }
+            e->type = *base.element;
+            e->is_place = true;
+            e->mutable_place = e->args[0]->mutable_place;
+            break;
+        }
+        case Expr::Length:
+            throw std::logic_error("internal error: length expression checked twice");
         case Expr::Variant: {
             if (expected && expected->form == Type::Result && !e->result_constructor) {
                 s.fail("E0102", "results are constructed with ok(...) or err(...)", e->span);
@@ -1131,7 +1362,9 @@ class Checker {
         case Expr::Temporary:
             throw std::logic_error("internal error: a receiver temporary was checked twice");
         case Expr::Borrow:
+            allow_unsized = true;
             expression(e->args[0]);
+            allow_unsized = false;
             if (e->args[0]->type.contains_result()) {
                 s.fail("E0902", "result handling through references is not implemented", e->span);
             }
@@ -1152,6 +1385,12 @@ class Checker {
             e->type =
                 Type::compose(e->text == "&mut" ? Type::MutableReference : Type::SharedReference,
                               e->args[0]->type);
+            // An explicit shared borrow of a fixed array forms a Slice<T> where one is expected.
+            if (expected && expected->slice() && e->type.form == Type::SharedReference &&
+                e->args[0]->type.form == Type::Array &&
+                *e->args[0]->type.element == *expected->element->element) {
+                e->type = *expected;
+            }
             break;
         case Expr::Dereference:
             expression(e->args[0]);
@@ -1288,6 +1527,15 @@ class Checker {
                 }
             }
             Function* function = nullptr;
+            if (instance && array_length_method(hint(e->args[0]).value_or(Type{}), e->text)) {
+                if (e->args.size() != 1) {
+                    s.fail("E0102", "len() takes no arguments", e->span);
+                }
+                array_base(e->args[0]);
+                e->kind = Expr::Length;
+                e->type = Type{"usize"};
+                break;
+            }
             if (instance) {
                 expression(e->args[0]);
                 function = find_method(e->args[0]->type, e->text, e->span);
@@ -1497,6 +1745,10 @@ class Checker {
             break;
         }
         }
+        if (e->type.form == Type::Array && e->type.length == Type::unsized && !unsized_allowed) {
+            s.fail("E0102", "a slice's elements cannot be used as one value; index or borrow it",
+                   e->span);
+        }
         if (expected) {
             coerce(e, *expected);
         }
@@ -1693,7 +1945,7 @@ void check(Program& program, bool executable) {
         auto& source = *unit->source;
         std::set<std::string> names;
         auto declare = [&](const std::string& name, Span span) {
-            if (Type{name}.bits() || name == "void" || name == "Result" ||
+            if (Type{name}.bits() || name == "void" || name == "Result" || name == "Slice" ||
                 !names.insert(name).second) {
                 source.fail("E0101", "duplicate or reserved declaration name '" + name + "'", span);
             }
@@ -1932,6 +2184,13 @@ void check(Program& program, bool executable) {
         if (type.bits() || type.form == Type::Owner || type.reference()) {
             return {8, 0};
         }
+        if (type.form == Type::Array) {
+            auto [bytes, depth] = layout(*type.element, source, span);
+            if (type.length && bytes > size_t{1024} * 1024 / type.length) {
+                source.fail("E0002", "prototype aggregate layout exceeds 1 MiB or 64 levels", span);
+            }
+            return {bytes * type.length, depth + 1};
+        }
         if (active.contains(type.name)) {
             source.fail("E0102", "recursive by-value struct layout involving " + type.name, span);
         }
@@ -2026,9 +2285,30 @@ void check(Program& program, bool executable) {
             }
         }
     } while (changed);
+    program.traits_final = true;
     for (size_t index : program.order) {
         auto& unit = *program.units[index];
         try {
+            for (const auto& structure : unit.module.structures) {
+                for (const auto& field : structure.fields) {
+                    validate_array_storage(program, *unit.source, field.type, field.span);
+                }
+                validate_array_storage(program, *unit.source, structure.type, structure.span);
+            }
+            for (const auto& enumeration : unit.module.enumerations) {
+                for (const auto& variant : enumeration.variants) {
+                    for (const auto& field : variant.fields) {
+                        validate_array_storage(program, *unit.source, field.type, field.span);
+                    }
+                }
+                validate_array_storage(program, *unit.source, enumeration.type, enumeration.span);
+            }
+            for (const auto& function : unit.module.functions) {
+                validate_array_storage(program, *unit.source, function.result, function.span);
+                for (const auto& parameter : function.parameters) {
+                    validate_array_storage(program, *unit.source, parameter.type, parameter.span);
+                }
+            }
             // Shared nominal traits settle after every signature is resolved. Recheck
             // wrappers here so forward declarations cannot conceal result-bearing storage.
             for (const auto& structure : unit.module.structures) {

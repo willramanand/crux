@@ -993,6 +993,15 @@ class BorrowChecker {
             }
             return result;
         }
+        case Expr::Index: {
+            // Element writes and reads conservatively access the whole array or slice referent.
+            auto result = places(*e.args[0], state);
+            expression(*e.args[1], state);
+            for (auto& path : result) {
+                path.mut = path.mut && e.mutable_place;
+            }
+            return result;
+        }
         case Expr::Temporary: {
             auto value = expression(*e.args[0], state);
             temporary_roots.insert(local_root(e.symbol));
@@ -1244,6 +1253,20 @@ class BorrowChecker {
                     }
                 }
                 return projection(base, prefix, e.type);
+            }
+            return unknown(e.type);
+        case Expr::Index:
+        case Expr::Length:
+            for (const auto& place : places(e.kind == Expr::Index ? e : *e.args[0], state)) {
+                access(place, false, state, e.span);
+            }
+            return unknown(e.type);
+        case Expr::ArrayLiteral:
+            for (const auto& element : e.args) {
+                expression(*element, state);
+                if (!state.reachable) {
+                    break;
+                }
             }
             return unknown(e.type);
         case Expr::Null: {
@@ -1564,7 +1587,8 @@ class BorrowChecker {
                 }
                 int level = state.locals().at(id).scope;
                 store(state, id, st.type, std::move(value), level, st.span);
-            } else {
+            } else if (st.place->kind != Expr::Index) {
+                // Array elements are copyable values without references or result obligations.
                 for (const auto& target : targets) {
                     auto* local = local_at(state, target.path);
                     if (!local) {

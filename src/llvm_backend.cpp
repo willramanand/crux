@@ -30,8 +30,14 @@ std::string ty(const Type& t) {
         auto value = t.element->name == "void" ? std::string{} : ty(*t.element);
         return "{ i32, {" + value + "}, {" + ty(*t.error) + "} }";
     }
+    if (t.slice()) {
+        return "{ ptr, i64 }";
+    }
     if (t.reference() || t.form == Type::Owner) {
         return "ptr";
+    }
+    if (t.form == Type::Array) {
+        return "[" + std::to_string(t.length) + " x " + ty(*t.element) + "]";
     }
     if (t.form == Type::Optional) {
         return "{ i1, " + ty(*t.element) + " }";
@@ -239,6 +245,18 @@ class Backend {
             return instruction("getelementptr " + ty(e.args[0]->type) + ", ptr " + base +
                                ", i32 0, i32 " + std::to_string(e.field_indices[0]));
         }
+        case Expr::Index: {
+            auto [pointer, length] = array_storage(*e.args[0]);
+            auto index = expression(*e.args[1]);
+            auto outside = instruction("icmp uge i64 " + index + ", " + length);
+            guard(outside, "P0006", e.span);
+            if (e.args[0]->type.length == Type::unsized) {
+                return instruction("getelementptr inbounds " + ty(e.type) + ", ptr " + pointer +
+                                   ", i64 " + index);
+            }
+            return instruction("getelementptr inbounds " + ty(e.args[0]->type) + ", ptr " +
+                               pointer + ", i64 0, i64 " + index);
+        }
         case Expr::Temporary: {
             auto value = expression(*e.args[0]);
             line("store " + ty(e.type) + " " + value + ", ptr " + slot(e.symbol));
@@ -252,6 +270,18 @@ class Backend {
         default:
             throw std::logic_error("internal error: non-place address requested");
         }
+    }
+    // Base pointer and element count of an array place or of a slice's referent.
+    std::pair<std::string, std::string> array_storage(const Expr& base) {
+        if (base.type.length == Type::unsized) {
+            if (base.kind != Expr::Dereference) {
+                throw std::logic_error("internal error: unsized array without a slice view");
+            }
+            auto view = expression(*base.args[0]);
+            return {instruction("extractvalue { ptr, i64 } " + view + ", 0"),
+                    instruction("extractvalue { ptr, i64 } " + view + ", 1")};
+        }
+        return {address(base), std::to_string(base.type.length)};
     }
     void guard(const std::string& failure, const std::string& category, Span span) {
         auto fail = label(), ok = label();
@@ -485,7 +515,48 @@ class Backend {
             return pointer;
         }
         case Expr::Borrow:
+            if (e.type.slice()) {
+                auto [pointer, length] = array_storage(*e.args[0]);
+                auto view = instruction("insertvalue { ptr, i64 } poison, ptr " + pointer + ", 0");
+                return instruction("insertvalue { ptr, i64 } " + view + ", i64 " + length + ", 1");
+            }
             return address(*e.args[0]);
+        case Expr::Index:
+            return instruction("load " + ty(e.type) + ", ptr " + address(e));
+        case Expr::Length:
+            return array_storage(*e.args[0]).second;
+        case Expr::ArrayLiteral: {
+            if (e.args.empty()) {
+                return "zeroinitializer";
+            }
+            // Constant elements form one constant aggregate; a long insertvalue chain makes LLVM's
+            // instruction selection superlinear (4096 elements took 20 s at -O0).
+            std::vector<std::string> values;
+            values.reserve(e.args.size());
+            bool constant = true;
+            for (const auto& element : e.args) {
+                values.push_back(expression(*element));
+                constant = constant && values.back().front() != '%';
+            }
+            const auto element_type = ty(*e.type.element);
+            if (constant) {
+                std::string aggregate = "[";
+                for (size_t i = 0; i < values.size(); ++i) {
+                    aggregate += (i ? ", " : "") + element_type + " " + values[i];
+                }
+                return aggregate + "]";
+            }
+            const auto array_type = ty(e.type);
+            std::string aggregate = "poison";
+            for (size_t i = 0; i < values.size(); ++i) {
+                std::string text = "insertvalue ";
+                text.append(array_type).append(" ").append(aggregate).append(", ");
+                text.append(element_type).append(" ").append(values[i]).append(", ");
+                text.append(std::to_string(i));
+                aggregate = instruction(text);
+            }
+            return aggregate;
+        }
         case Expr::Dereference:
             return instruction("load " + ty(e.type) + ", ptr " + address(e));
         case Expr::Move: {
@@ -1092,6 +1163,11 @@ class Backend {
                     code << " inlinehint";
                 } else if (f.inline_hint == "noinline") {
                     code << " noinline";
+                }
+                // Large frames (arrays) must touch each guard page: Windows uses __chkstk; other
+                // targets need explicit probes so a frame cannot skip past the stack guard.
+                if (std::string_view{program.target->os} != "windows") {
+                    code << " \"probe-stack\"=\"inline-asm\"";
                 }
                 code << " {\n";
                 begin("entry");

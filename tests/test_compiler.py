@@ -1588,7 +1588,7 @@ class CompilerTests(unittest.TestCase):
                 self.reject('module tests::bad;\n'+body, code)
 
     def test_unsupported_and_cli(self):
-        for body in ["struct X:Interface{}", "fn main(){unsafe {}}", "fn main(){let x:u32[2]=[1,2];}", "async fn main(){}", "fn main(){let x=\"hello\";}"]:
+        for body in ["struct X:Interface{}", "fn main(){unsafe {}}", "fn f(x:(own i32)[2]){} fn main(){}", "async fn main(){}", "fn main(){let x=\"hello\";}"]:
             self.reject('module tests::future;\n'+body, "E0901", "unsupported")
         self.envelope(self.invoke("build", "--format", "json"))
         self.envelope(self.invoke("check", WORK/"nonexistent.coval", "--format", "json"))
@@ -2599,6 +2599,169 @@ class CompilerTests(unittest.TestCase):
         self.reject("module hints; inline noinline fn invalid(){} fn main(){}","E0003")
         self.reject("module hints; inline const x:i32=1; fn main(){}","E0003")
 
+
+    ARRAY_BASICS = """module main;
+
+struct Pixel {
+    r: u8;
+    g: u8;
+}
+
+fn sum(values: Slice<u8>): u32 {
+    var total: u32 = 0;
+    var i: usize = 0;
+    while (i < values.len()) {
+        total += values[i];
+        i += 1;
+    }
+    return total;
+}
+
+fn first(values: Slice<u8>): u8 {
+    return values[0];
+}
+
+fn fill(target: &mut u8[4], value: u8) {
+    var i: usize = 0;
+    while (i < target.len()) {
+        target[i] = value;
+        i += 1;
+    }
+}
+
+fn copy_change(values: u8[4]): u8 {
+    var local = values;
+    local[0] = 99;
+    return local[0];
+}
+
+fn main(): i32 {
+    var bytes: u8[4] = [1, 2, 3, 4];
+    bytes[1] = 20;
+    let total = sum(&bytes);
+    if (total != 28) { return 1; }
+    if (copy_change(bytes) != 99 || bytes[0] != 1) { return 2; }
+    fill(&mut bytes, 7);
+    if (sum(&bytes) != 28) { return 3; }
+    let grid: i32[2][3] = [[1, 2], [3, 4], [5, 6]];
+    if (grid[2][1] != 6 || grid.len() != 3 || grid[0].len() != 2) { return 4; }
+    let pixels: Pixel[2] = [Pixel { r: 1, g: 2 }, { r: 3, g: 4 }];
+    if (pixels[1].g != 4) { return 5; }
+    let view: Slice<u8> = &bytes;
+    if (first(view) != 7 || view.len() != 4) { return 6; }
+    return 42;
+}
+"""
+
+    ARRAY_VIEWS = """module main;
+
+struct Buffer {
+    data: u8[4];
+    used: usize;
+}
+
+fn id(values: Slice<u8>): Slice<u8> {
+    return values;
+}
+
+fn view(source: &u8[4]): Slice<u8> {
+    return &*source;
+}
+
+fn pick(a: Slice<u8>, b: Slice<u8>): Slice<u8> from b {
+    return b;
+}
+
+fn push(buffer: &mut Buffer, value: u8) {
+    buffer.data[buffer.used] = value;
+    buffer.used += 1;
+}
+
+fn main(): i32 {
+    var buffer = Buffer { data: [0, 0, 0, 0], used: 0 };
+    push(&mut buffer, 5);
+    push(&mut buffer, 6);
+    if (buffer.data[1] != 6 || buffer.used != 2) { return 1; }
+    let held = new Buffer { data: [9, 8, 7, 6], used: 4 };
+    if (held.data[3] != 6) { return 2; }
+    let s = id(&buffer.data);
+    if (s[0] != 5) { return 3; }
+    let raw: u8[4] = [1, 2, 3, 4];
+    let v = view(&raw);
+    if (v[3] != 4) { return 4; }
+    let other: u8[2] = [7, 8];
+    let p = pick(&raw, &other);
+    if (p.len() != 2 || p[1] != 8) { return 5; }
+    var maybe: (u8?)[2] = [null, 3];
+    if (maybe[0] != null) { return 6; }
+    maybe[0] = 1;
+    if let got = maybe[1] { if (got != 3) { return 7; } } else { return 8; }
+    var total: u32 = 0;
+    for (var i: usize = 0; i < raw.len(); i += 1) { total += raw[i]; }
+    if (total != 10) { return 9; }
+    let empty: u8[0] = [];
+    if (empty.len() != 0) { return 10; }
+    let opt: (u8[2])? = [4, 5];
+    if let arr = opt { if (arr[1] != 5) { return 11; } }
+    return 42;
+}
+"""
+
+    def test_fixed_arrays_and_slices_execute(self):
+        caps = json.loads(self.invoke("capabilities", "--format", "json").stdout)
+        for feature in ("fixed_arrays", "array_literals", "checked_indexing", "shared_slices"):
+            self.assertIn(feature, caps["features"])
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(self.ARRAY_BASICS, 42, mode=mode)
+                self.native(self.ARRAY_VIEWS, 42, mode=mode)
+                self.native("""module main;
+fn get(values: Slice<u8>, i: usize): u8 { return values[i]; }
+fn main(): i32 { let bytes: u8[3] = [1, 2, 3]; var i: usize = 3; return get(&bytes, i) as i32; }
+""", panic="P0006", mode=mode)
+                self.native("""module main;
+fn main(): i32 { var a: u8[2] = [1, 2]; var i: usize = 2; a[i] = 0; return 0; }
+""", panic="P0006", mode=mode)
+
+    def test_large_constant_array_literal_compiles_quickly(self):
+        # A 4096-element insertvalue chain took 20 s in LLVM -O0; constant literals stay constant.
+        values = ", ".join(["1"] * 4096)
+        self.native("module main; fn main(): i32 { var a: u8[4096] = [" + values +
+                    "]; a[5] = 2; return a[5] as i32; }", 2)
+
+    def test_array_and_slice_rejections(self):
+        cases = [
+            ("let a: u8[2] = [1, 2, 3];", "E0102"),
+            ("let a = [1, 2];", "E0102"),
+            ("let a: u8[2] = [1, 2]; let x = a[2];", "E0501"),
+            ("let a: u8[2] = [1, 2]; let i: i32 = 0; let x = a[i];", "E0102"),
+            ("let a: u8[2] = [1, 2]; a[0] = 3;", "E0104"),
+            ("let a: u8[1] = [300];", "E0501"),
+            ("var a: u8[2] = [1, 2]; let s: Slice<u8> = &a; a[0] = 3; let y = s[0];", "E0202"),
+            ("var a: u8[1] = [1]; g(&mut a);", "E0102"),
+        ]
+        for body, code in cases:
+            with self.subTest(body=body):
+                self.reject("module main; fn g(s: Slice<u8>) {} fn main() { " + body + " }", code)
+        modules = [
+            ("fn f(a: &u8[2]) { a[0] = 1; }", "E0104"),
+            ("fn f(a: Slice<u8>) { a[0] = 1; }", "E0104"),
+            ("fn f(): Slice<u8> { let a: u8[1] = [1]; return &a; }", "E0204"),
+            ("fn f(s: Slice<u8>) { let x = *s; }", "E0102"),
+            ("fn f(a: u8[]) {}", "E0102"),
+            ("fn f(a: u8[N]) {}", "E0901"),
+            ("fn f(a: (own i32)[2]) {}", "E0901"),
+            ("struct Slice { x: i32; }", "E0101"),
+            ("struct B { xs: A[2]; } struct A { o: own i32; }", "E0901"),
+            ("struct A { o: own i32; } fn f(xs: A[2]) {}", "E0901"),
+            ("fn f(a: u8[4097]) {}", "E0002"),
+            ("struct H { a: u8[4000]; b: u8[100]; }", "E0002"),
+            ("fn f() { let a: u32[2048]? = null; }", "E0002"),
+        ]
+        for declarations, code in modules:
+            with self.subTest(declarations=declarations):
+                self.reject("module main; " + declarations + " fn main() {}", code,
+                            "unsupported" if code == "E0901" else "error")
 
 if __name__ == "__main__":
     unittest.main(verbosity=2, failfast=True)
