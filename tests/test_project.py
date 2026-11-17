@@ -334,7 +334,9 @@ class ProjectTests(unittest.TestCase):
                 common,packer=self.interim_workspace('first' if dependency_first else 'second')
                 ids={node['name']:node['id'] for node in tomllib.loads((packer/('%s.lock'%INTERIM)).read_text())['packages']}
                 order=(common,packer) if dependency_first else (packer,common)
+                untouched=self.snapshot(order[1])
                 self.invoke('migrate',order[0])
+                self.assertEqual(self.snapshot(order[1]),untouched,'migration stays inside its package')
                 if not dependency_first:
                     failed=self.invoke('check','--manifest-path',packer/'crux.toml','--offline','--locked',expected=1)
                     self.assertEqual(failed['diagnostics'][0]['code'],'PKG0003')
@@ -345,6 +347,47 @@ class ProjectTests(unittest.TestCase):
                 self.assertEqual(len(self.invoke('test','--manifest-path',packer/'crux.toml','--offline','--locked')['tests']),1)
                 locks.append(lock)
         self.assertEqual(locks[0],locks[1])
+
+    def test_interim_migration_bounds_untrusted_inputs(self):
+        """Legacy manifests and locks are untrusted: sizes, counts, links and paths are bounded
+        before migration mutates anything, and nothing outside the package is touched."""
+        decoy=self.new('decoy',True)
+        decoy_before=self.snapshot(decoy)
+        def refused(app,code,message=None):
+            before=self.snapshot(app)
+            failed=self.invoke('migrate',app,expected=1)
+            self.assertEqual(failed['diagnostics'][0]['code'],code,failed)
+            if message:
+                self.assertIn(message,failed['diagnostics'][0]['message'])
+            self.assertEqual(self.snapshot(app),before)
+            self.assertEqual(self.snapshot(decoy),decoy_before)
+        app,_=self.interim_project('large-manifest')
+        manifest=app/('%s.toml'%INTERIM)
+        manifest.write_bytes(manifest.read_bytes()+b'#'*(1024*1024))
+        refused(app,'PKG0001','1 MiB')
+        app,_=self.interim_project('large-lock')
+        lock=app/('%s.lock'%INTERIM)
+        lock.write_bytes(lock.read_bytes()+b'#'*(1024*1024))
+        refused(app,'PKG0001','1 MiB')
+        app,_=self.interim_project('many-selections')
+        lock=app/('%s.lock'%INTERIM)
+        lock.write_text(lock.read_text()+''.join(
+            "\n[[packages]]\ndeclaration='d'\nid='p_%d'\nname='n%d'\npath='x%d'\nsource='path'\nversion='0.1.0'\n"%(i,i,i)
+            for i in range(128)))
+        refused(app,'PKG0007','1..128')
+        app,_=self.interim_project('escaping-entry',lock=False)
+        manifest=app/('%s.toml'%INTERIM)
+        manifest.write_text(manifest.read_text().replace('src/main'+INTERIM_EXT,'../decoy/src/lib'+INTERIM_EXT))
+        refused(app,'PKG0001','escapes')
+        _,packer=self.interim_workspace('escaping-lock')
+        lock=packer/('%s.lock'%INTERIM)
+        original=lock.read_text()
+        for target in ('../../decoy',decoy.as_posix()):
+            lock.write_text(original.replace("path = '../vortex-common'","path = '%s'"%target))
+            refused(packer,'PKG0007')
+        lock.write_text(original)
+        os.link(lock,self.root/'linked.lock')
+        refused(packer,'PKG0003','linked')
 
     def test_mixed_legacy_generations_are_nonmutating_conflicts(self):
         app,_=self.interim_project('mixed')
