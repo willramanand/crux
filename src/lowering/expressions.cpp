@@ -546,7 +546,11 @@ std::string Backend::attempt(const Expr& e, const std::string& dest) {
     line("br i1 " + failed + ", label %" + error + ", label %" + success);
     begin(error);
     line("store i32 1, ptr " + member(current_result, result_slot, 0));
-    transfer(member(current_result, result_slot, 2, 0), member(from, result, 2, 0), *from.error);
+    // One emitting call per statement: argument evaluation order differs between hosts (the
+    // Microsoft C++ ABI evaluates right to left). This is the order Windows builds emitted.
+    auto error_value = member(from, result, 2, 0);
+    auto error_slot = member(current_result, result_slot, 2, 0);
+    transfer(error_slot, error_value, *from.error);
     auto temporaries = pending_temporaries;
     finish_return();
     begin(success);
