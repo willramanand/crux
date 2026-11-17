@@ -1,10 +1,32 @@
 #include "lowering/backend.hpp"
 
 namespace coval::lowering {
+Backend::Passing Backend::passing(const Type& type) const {
+    if (!memory(type)) {
+        return Passing::Scalar;
+    }
+    auto shape = layout(type);
+    return !shape.array && shape.size <= direct_limit ? Passing::Direct : Passing::Indirect;
+}
 void Backend::begin_function(const Function& f) {
-    code << "define internal " << ty(f.result) << " @" << f.link_name << '(';
+    const auto result = passing(f.result);
+    code << "define internal " << (result == Passing::Indirect ? "void" : ty(f.result)) << " @"
+         << f.link_name << '(';
+    const char* separator = "";
+    if (result == Passing::Indirect) {
+        code << "ptr noalias sret(" << ty(f.result) << ") %ret";
+        separator = ", ";
+    }
     for (size_t i = 0; i < f.parameters.size(); ++i) {
-        code << (i ? ", " : "") << ty(f.parameters[i].type) << " %arg" << i;
+        const auto& p = f.parameters[i];
+        code << separator;
+        separator = ", ";
+        // An Indirect parameter is the caller's fresh copy: the callee uses it as its slot.
+        if (passing(p.type) == Passing::Indirect) {
+            code << "ptr noalias " << slot(p.symbol);
+        } else {
+            code << ty(p.type) << " %arg" << i;
+        }
     }
     code << ")";
     if (f.inline_hint == "inline") {
@@ -19,15 +41,78 @@ void Backend::begin_function(const Function& f) {
     }
     code << " {\n";
     open_function();
+    result_slot.clear();
+    if (result == Passing::Indirect) {
+        result_slot = "%ret";
+    } else if (result == Passing::Direct) {
+        result_slot = frame.slot("%retslot", ty(f.result));
+    }
     for (size_t i = 0; i < f.parameters.size(); ++i) {
         const auto& p = f.parameters[i];
-        frame.slot(slot(p.symbol), ty(p.type));
-        frame.line("store " + ty(p.type) + " %arg" + std::to_string(i) + ", ptr " + slot(p.symbol));
+        if (passing(p.type) != Passing::Indirect) {
+            frame.slot(slot(p.symbol), ty(p.type));
+            frame.line("store " + ty(p.type) + " %arg" + std::to_string(i) + ", ptr " +
+                       slot(p.symbol));
+        }
         if (p.type.needs_cleanup()) {
             frame.slot(live(p.symbol), "i1");
             frame.line("store i1 true, ptr " + live(p.symbol));
             scopes.back().push_back(local_resource(p.symbol, p.type));
         }
+    }
+}
+std::vector<std::string> Backend::operands(const Expr& call) {
+    std::vector<std::string> out;
+    out.reserve(call.args.size());
+    for (const auto& arg : call.args) {
+        const auto& type = arg->type;
+        switch (passing(type)) {
+        case Passing::Scalar:
+            out.push_back(ty(type) + ' ' + expression(*arg));
+            break;
+        case Passing::Direct:
+            // Read at the argument's position: later arguments may mutate the place.
+            out.push_back(ty(type) + ' ' + instruction("load " + ty(type) + ", ptr " + view(*arg)));
+            break;
+        case Passing::Indirect: {
+            auto copy = scratch(type);
+            into(*arg, copy);
+            out.push_back("ptr " + copy);
+            break;
+        }
+        }
+    }
+    for (const auto& arg : call.args) {
+        consume(*arg);
+    }
+    return out;
+}
+std::string Backend::invoke(const Expr& f, const std::vector<std::string>& operands,
+                            const std::string& dest) {
+    const bool indirect = passing(f.type) == Passing::Indirect;
+    std::string args;
+    if (indirect) {
+        args = "ptr noalias sret(" + ty(f.type) + ") " + dest;
+    }
+    for (const auto& operand : operands) {
+        args.append(args.empty() ? "" : ", ").append(operand);
+    }
+    auto text = "call " + (indirect ? std::string{"void"} : ty(f.type)) + " @" + f.link_name + "(" +
+                args + ")";
+    if (indirect || f.type.name == "void") {
+        line(text);
+        return {};
+    }
+    return instruction(text);
+}
+void Backend::finish_return() {
+    flush_temporaries();
+    cleanup_from(0);
+    if (result_slot == "%ret") {
+        line("ret void");
+    } else {
+        auto value = instruction("load " + ty(current_result) + ", ptr " + result_slot);
+        line("ret " + ty(current_result) + " " + value);
     }
 }
 void Backend::emit_entry_point() {

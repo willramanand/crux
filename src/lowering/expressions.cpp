@@ -339,15 +339,21 @@ void Backend::construct(const Expr& e, const std::string& dest) {
     case Expr::Binary:
         coalesce(e, dest);
         return;
+    case Expr::Call: {
+        // An Indirect result is built by the callee straight into `dest` (sret).
+        auto value = invoke(e, operands(e), dest);
+        if (passing(e.type) == Passing::Direct) {
+            line("store " + ty(e.type) + " " + value + ", ptr " + dest);
+        }
+        return;
+    }
     default:
-        // Calls still return SSA aggregates (shim until the ABI step).
-        line("store " + ty(e.type) + " " + expression_value(e) + ", ptr " + dest);
+        throw std::logic_error("internal error: memory value without a constructor");
     }
 }
 std::string Backend::expression(const Expr& e) {
     if (memory(e.type)) {
-        // Shim: calls and returns still take aggregates as SSA.
-        return instruction("load " + ty(e.type) + ", ptr " + view(e));
+        throw std::logic_error("internal error: memory value lowered as an SSA value");
     }
     // Claim the owned slot before the operands so slot numbering stays pre-order.
     const bool owned = e.kind != Expr::Temporary && e.type.needs_cleanup() && !e.is_place;
@@ -426,25 +432,8 @@ std::string Backend::expression_value(const Expr& e) {
         return instruction("load " + ty(e.type) + ", ptr " + address(e));
     case Expr::Member:
         return instruction("load " + ty(e.type) + ", ptr " + (e.is_place ? address(e) : field(e)));
-    case Expr::Call: {
-        std::string args;
-        for (const auto& arg : e.args) {
-            auto value = expression(*arg);
-            if (!args.empty()) {
-                args += ", ";
-            }
-            args += ty(arg->type) + " " + value;
-        }
-        auto call = "call " + ty(e.type) + " @" + e.link_name + "(" + args + ")";
-        for (const auto& arg : e.args) {
-            consume(*arg);
-        }
-        if (e.type.name == "void") {
-            line(call);
-            return {};
-        }
-        return instruction(call);
-    }
+    case Expr::Call:
+        return invoke(e, operands(e), {});
     case Expr::Cast:
         return cast(expression(*e.args[0]), e.args[0]->type, e.type, e.span);
     case Expr::Unary: {
@@ -539,14 +528,10 @@ std::string Backend::attempt(const Expr& e, const std::string& dest) {
     auto error = label(), success = label();
     line("br i1 " + failed + ", label %" + error + ", label %" + success);
     begin(error);
-    auto returned = scratch(current_result);
-    line("store i32 1, ptr " + member(current_result, returned, 0));
-    transfer(member(current_result, returned, 2, 0), member(from, result, 2, 0), *from.error);
+    line("store i32 1, ptr " + member(current_result, result_slot, 0));
+    transfer(member(current_result, result_slot, 2, 0), member(from, result, 2, 0), *from.error);
     auto temporaries = pending_temporaries;
-    flush_temporaries();
-    cleanup_from(0);
-    auto value = instruction("load " + ty(current_result) + ", ptr " + returned);
-    line("ret " + ty(current_result) + " " + value);
+    finish_return();
     begin(success);
     pending_temporaries = std::move(temporaries);
     if (e.type.name == "void") {

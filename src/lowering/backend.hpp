@@ -7,6 +7,11 @@ namespace coval::lowering {
 std::string ty(const Type& t);
 // Allocation size of `t` as an LLVM constant expression.
 std::string size_of(const Type& t);
+// Natural byte size and alignment; `array` marks a sized array anywhere inside.
+struct Layout {
+    uint64_t size = 0, align = 1;
+    bool array = false;
+};
 
 class Backend {
     Source* source = nullptr;
@@ -70,14 +75,33 @@ class Backend {
                        std::optional<size_t> inner = std::nullopt);
     std::string scratch(const Type& type);
 
-    // types.cpp: named type declarations, constants, resource labels.
+    // types.cpp: natural layout, named type declarations, constants, resource labels.
+    Layout layout(const Type& type) const;
     std::string type_label(const Type& type);
     std::string drop_name(const Type& type);
     void declare_types();
     void declare_constants(const Unit& unit);
 
-    // abi.cpp: function signatures, parameter prologue, process entry point.
+    // abi.cpp: internal calling convention, signatures, prologue, calls, returns, entry point.
+    // Scalars pass as SSA values. Memory values without an array inside and at most
+    // `direct_limit` bytes pass Direct (first-class SSA at the boundary only); every other
+    // memory value passes Indirect: a `ptr noalias` to a fresh caller copy the callee owns,
+    // and results through a first `ptr noalias sret` parameter.
+    enum class Passing { Scalar, Direct, Indirect };
+    static constexpr uint64_t direct_limit = 16;
+    Passing passing(const Type& type) const;
+    // Where the current function builds its result: `%ret` (sret) or `%retslot` (Direct).
+    std::string result_slot;
     void begin_function(const Function& f);
+    // Calls `f` with arguments already evaluated to IR operands; an Indirect result is
+    // written into `dest`, otherwise the SSA result (or nothing for void) is returned.
+    std::string invoke(const Expr& f, const std::vector<std::string>& operands,
+                       const std::string& dest);
+    // Evaluates the arguments of `call` in order (a Direct load or an Indirect copy each), then
+    // consumes them.
+    std::vector<std::string> operands(const Expr& call);
+    // Flushes temporaries, runs every cleanup, and returns the value built in `result_slot`.
+    void finish_return();
     void emit_entry_point();
 
     // statements.cpp: local slots, scopes, cleanup, defer, statements.
@@ -91,6 +115,7 @@ class Backend {
     void cleanup_deferred(const Stmt& st);
     void flush_temporaries();
     void consume(const Expr& e);
+    void discard(const Expr& e);
     void statement(const Stmt& st);
 
     // expressions.cpp: places, values, casts, arithmetic, match.

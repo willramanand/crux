@@ -41,27 +41,31 @@ void Backend::cleanup_deferred(const Stmt& st) {
     line("br i1 " + active + ", label %" + yes + ", label %" + end);
     begin(yes);
     line("store i1 false, ptr " + deferred.flag);
-    std::string arguments;
+    // The captured argument slots are fresh copies: Indirect ones are handed over as is.
+    std::vector<std::string> captured;
+    captured.reserve(call.args.size());
     for (size_t i = 0; i < call.args.size(); ++i) {
-        auto value =
-            instruction("load " + ty(call.args[i]->type) + ", ptr " + deferred.arguments[i]);
-        if (i) {
-            arguments += ", ";
+        const auto& type = call.args[i]->type;
+        if (passing(type) == Passing::Indirect) {
+            captured.push_back("ptr " + deferred.arguments[i]);
+        } else {
+            captured.push_back(ty(type) + ' ' +
+                               instruction("load " + ty(type) + ", ptr " + deferred.arguments[i]));
         }
-        arguments += ty(call.args[i]->type);
-        arguments += ' ';
-        arguments += value;
     }
-    auto operation = "call " + ty(call.type) + " @" + call.link_name + "(" + arguments + ")";
-    if (call.type.name == "void") {
-        line(operation);
-    } else {
-        auto result = instruction(operation);
-        if (call.type.needs_cleanup()) {
-            const auto& resource = owned_temporary(call);
+    // The result is discarded; one that needs cleanup is dropped at once.
+    const bool owned = call.type.needs_cleanup();
+    std::string dest;
+    if (passing(call.type) == Passing::Indirect) {
+        dest = owned ? owned_temporary(call).pointer : scratch(call.type);
+    }
+    auto result = invoke(call, captured, dest);
+    if (owned) {
+        const auto& resource = owned_temporary(call);
+        if (dest.empty()) {
             line("store " + ty(call.type) + " " + result + ", ptr " + resource.pointer);
-            drop_at(call.type, resource.pointer);
         }
+        drop_at(call.type, resource.pointer);
     }
     jump(end);
     begin(end);
@@ -103,6 +107,14 @@ const Backend::ResourceSlot& Backend::owned_temporary(const Expr& e) {
         found = owned_temporaries.emplace(&e, std::move(resource)).first;
     }
     return found->second;
+}
+// Evaluates `e` for its effects; a memory value lands in a scratch slot or owned temporary.
+void Backend::discard(const Expr& e) {
+    if (memory(e.type)) {
+        view(e);
+    } else {
+        expression(e);
+    }
 }
 void Backend::statement(const Stmt& st) {
     if (ended) {
@@ -169,11 +181,11 @@ void Backend::statement(const Stmt& st) {
     }
     case Stmt::Expression:
     case Stmt::Discard:
-        expression(*st.expr);
+        discard(*st.expr);
         flush_temporaries();
         break;
     case Stmt::Match:
-        expression(*st.expr);
+        discard(*st.expr);
         if (!ended) {
             flush_temporaries();
         }
@@ -198,7 +210,11 @@ void Backend::statement(const Stmt& st) {
         break;
     }
     case Stmt::Return: {
-        if (st.expr) {
+        if (st.expr && memory(st.expr->type)) {
+            into(*st.expr, result_slot);
+            consume(*st.expr);
+            finish_return();
+        } else if (st.expr) {
             auto value = expression(*st.expr);
             consume(*st.expr);
             flush_temporaries();
