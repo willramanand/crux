@@ -434,8 +434,9 @@ external metadata / `crux migrate`.
 | lowering temporaries / labels / counters (`int`, program-wide) | `uint64_t` | representation; program-wide count could pass 2^31 |
 | type alias expansion 64 MiB per program (`checker.cpp`) | max(64 MiB, 16 B per source byte) (interim) | work guard; must scale with program size. Still a work cap on trusted source -> deferred: intern resolved alias types (O(1) per use), then delete the budget |
 | cache-hit key read via `read_file` (256 MiB default) | `read_bounded(key, key.size())` | key embeds every source byte; longer or shorter record = miss |
-| manifest / lock 1 MiB; source plan 1 MiB | 256 MiB (`metadata_size_ceiling`), checked on read and on write | lock + plan are written by `crux` and grow with packages (~250 B / package, plan holds absolute roots): never write what the next read refuses |
-| formatter config 64 KiB; legacy manifest / lock read by `crux migrate` 1 MiB | kept | external metadata / migrate bounds |
+| manifest / lock 1 MiB; source plan 1 MiB | 256 MiB (`metadata_size_ceiling`), checked on read and on write; writes staged + renamed (lock, then manifest) | lock + plan are written by `crux` and grow with packages (~250 B / package, plan holds absolute roots): never write what the next read refuses, never leave a truncated pair |
+| formatter config 64 KiB; root legacy manifest / lock read by `crux migrate` 1 MiB | kept | external metadata / migrate bounds |
+| legacy dependency manifests read by `crux migrate` (`package_at(..., migration=true)`) | 256 MiB | shared metadata read path; not split out (migration is a one-off path) |
 | `crux migrate`: 4 MiB per file, 10000 files, 256 MiB total | kept (`project.cpp:39-43`) | migrate bounds unchanged by policy |
 
 - Boundary tests: test-only `CRUX_INTERNAL_SOURCE_LIMIT` (decimal bytes, may only lower the bound; garbage or
