@@ -7,11 +7,35 @@ related RFC (or other normative standard) exists, follow it closely. Applies to 
 
 Language = C-simple; std = Go-style batteries included. Std covers what most libraries, tools, servers, games and
 native apps need without third-party packages: collections, text/unicode, formatting, encoding (base64, hex,
-JSON, CSV), compression, hashing + crypto + TLS, time/tz, files/paths/processes/env, networking + HTTP client and
-server, URI, threads/sync/tasks, testing + benchmarking, logging, flags. Ecosystem packages (spec §16): GUI,
+JSON, CSV), compression, hashing + crypto + TLS (wrapped C), time/tz, files/paths/processes/env, networking + HTTP client and
+server (wrapped C engines), URI, threads/sync/tasks, testing + benchmarking, logging, flags. Ecosystem packages (spec §16): GUI,
 rendering (Rhift), games, assets, databases, specialized frameworks.
 Breadth never costs small programs: spec §16 layers hold (allocation-free / allocating / OS-dependent); using one
 facility pulls in nothing else; embeddable-library rules (R6) apply to all of std.
+
+## Wrap, don't write: security-critical protocols (user 2026-11-17)
+
+Std never implements its own TLS, crypto primitives or HTTP protocol engines. It wraps battle-tested C libraries
+behind safe Crux APIs (Go-style surface, C engine underneath). Own code only where the standard is small and
+perf matters: UTF-8/unicode, JSON, base64/hex, CSV, URI, non-crypto hashes (SipHash, CRC), formatting.
+
+| Area | Proposed library (license) | Notes |
+|---|---|---|
+| TLS 1.2/1.3 + crypto primitives | AWS-LC (Apache-2.0 / ISC) | BoringSSL lineage, stable API, FIPS-validated, symbol-prefix build. Alt: mbedTLS (small), OpenSSL 3 |
+| HTTP client | libcurl (curl, MIT-style) | AWS-LC as TLS backend; HTTP/1.1, 2, 3 |
+| HTTP server | llhttp (MIT) + nghttp2 (MIT); HTTP/3 ngtcp2 + nghttp3 (MIT) | parsers/framing from C; connection + routing layer in Crux |
+| Compression | zlib-ng (zlib), zstd (BSD) | |
+| Cert trust | OS store (Windows CryptoAPI, Linux CA bundle paths) | no bundled root list by default |
+
+Wrapper rules:
+- **Embeddable** (R6 rules): vendored, static, symbols prefixed/hidden so a host linking its own OpenSSL/curl never
+  clashes; no global init side effects the host can't see (explicit, idempotent, thread-safe init inside std).
+- **Safe boundary:** every C call behind a Crux safe API; lengths/ownership/lifetimes checked at the boundary;
+  boundary fuzzed; C errors -> specific Crux error enums; no C pointer escapes to user code.
+- **Supply chain:** exact version + source hash pinned; CVE watch + update policy (security fix release within
+  days); upstream test suites run in our CI; license notices shipped with binaries.
+- **Build speed (P1):** C libs built once per toolchain + cached; never rebuilt on user edits; only linked when used.
+- **Choice per library confirmed in its design doc** (A/B: size, build time, API stability, prefix support).
 
 ## Rules per module (gate before a module's checkbox ticks)
 
@@ -31,8 +55,8 @@ facility pulls in nothing else; embeddable-library rules (R6) apply to all of st
    didn't ask for; allocator explicit.
 6. **Strict by default:** parse/emit exactly per standard; real-world leniency (e.g. WHATWG URLs, JSON duplicate
    keys, unpadded base64) only via explicitly named options, documented in the spec mapping.
-7. **Crypto/TLS extra bar:** standard primitives only (no own designs), constant-time verified, Wycheproof +
-   CAVP + tlsfuzzer, differential vs BoringSSL/Go, external security review before marked stable.
+7. **Crypto/TLS/HTTP:** wrapped C library (above), never own implementation; wrapper still runs Wycheproof +
+   tlsfuzzer / h2spec against the Crux API; external security review of the wrapper before marked stable.
 8. **Developer ergonomics:** misuse hard: types encode validated states (e.g. `StringView` = valid UTF-8), errors
    are specific enums, no silent lossy conversion (lossy = explicit function).
 
