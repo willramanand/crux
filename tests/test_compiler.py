@@ -3157,6 +3157,32 @@ fn main(): i32 {
 }
 """
 
+    # Values up to the 1 MiB storage limit build and run in every shape that moves them, and stay
+    # in memory: the IR does not grow with the value.
+    def test_large_aggregate_values(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import benchmark_compile
+        for size in (64 << 10, 1 << 20):
+            for shape in benchmark_compile.SHAPES:
+                text, expected, _ = benchmark_compile.program(shape, size)
+                for mode in ("debug", "release"):
+                    with self.subTest(size=size, shape=shape, mode=mode):
+                        self.native(text, expected, mode=mode)
+        text, _, _ = benchmark_compile.program("binding", 1 << 20)
+        for ir in self.generated_ir(text):
+            self.assertLess(len(ir), 64 << 10, "a 1 MiB value must not be spelled out in IR")
+        accepted = [
+            "fn f(a: u8[4097]) {}",
+            "fn f(a: u8[1048576]) {}",
+            "struct H { a: u8[4000]; b: u8[100]; } struct G { h: H; c: u8[131073]; }",
+            "fn f() { let a: u32[2048]? = null; let o: (Result<u8[2048], u8[2049]>)? = null; }",
+        ]
+        for declarations in accepted:
+            with self.subTest(declarations=declarations):
+                source = self.fixture("module main; " + declarations + " fn main() {}")
+                result = self.invoke("check", source, "--format", "json")
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+
     def test_aggregate_ir_gate(self):
         # Memory values cross calls Direct (at most 16 bytes, no array: first-class SSA at the
         # boundary only) or Indirect (a fresh `ptr noalias` copy, results through sret).
@@ -3286,12 +3312,14 @@ fn main(): i32 { var a: u8[3] = [1, 2, 0]; a[a[2]] = 7; let s: Slice<u8> = &a; r
             ("struct Slice { x: i32; }", "E0101"),
             ("struct B { xs: A[2]; } struct A { o: own i32; }", "E0901"),
             ("struct A { o: own i32; } fn f(xs: A[2]) {}", "E0901"),
-            ("fn f(a: u8[4097]) {}", "E0002"),
-            ("struct H { a: u8[4000]; b: u8[100]; }", "E0002"),
-            ("fn f() { let a: u32[2048]? = null; }", "E0002"),
-            ("fn f() { let o: (u8[4089])? = null; }", "E0002"),
-            ("fn f() { let o: (Result<u8[2048], u8[2049]>)? = null; }",
+            ("fn f(a: u8[1048577]) {}", "E0002"),
+            ("struct H { a: u8[1048000]; b: u8[1000]; }", "E0002"),
+            ("fn f() { let a: u32[262144]? = null; }", "E0002"),
+            ("fn f() { let o: (u8[1048576])? = null; }", "E0002"),
+            ("fn f() { let o: (Result<u8[524288], u8[524289]>)? = null; }",
              "E0002"),
+            ("fn f(): Result<u8[1048576], i32> { return err(1); }", "E0002"),
+            ("fn f(a: u64[18446744073709551615][2]) {}", "E0002"),
             ("const _4: usize = 8; fn f() { let a: u8[_4] = [1, 2, 3, 4]; }", "E0901"),
             ("struct SliceMut { x: i32; }", "E0101"),
             ("fn f(a: SliceMut<u8>) {}", "E0901"),

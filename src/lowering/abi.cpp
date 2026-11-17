@@ -5,8 +5,9 @@ Backend::Passing Backend::passing(const Type& type) const {
     if (!memory(type)) {
         return Passing::Scalar;
     }
-    auto shape = layout(type);
-    return !shape.array && shape.size <= direct_limit ? Passing::Direct : Passing::Indirect;
+    return !contains_array(program, type) && storage_layout(program, type).size <= direct_limit
+               ? Passing::Direct
+               : Passing::Indirect;
 }
 void Backend::begin_function(const Function& f) {
     const auto result = passing(f.result);

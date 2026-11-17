@@ -669,6 +669,9 @@ static int run_compiler(int argc, char** argv) {
 #ifdef _WIN32
             link_args.push_back("-fuse-ld=lld");
             link_args.push_back("-Wl,/OPT:REF");
+            // An 8 MiB main stack, the Linux/macOS default: values up to the 1 MiB storage
+            // limit live in frames. Overflow still faults on the guard page (__chkstk probes).
+            link_args.push_back("-Wl,/STACK:8388608");
 #else
             if (!linker_path.empty()) {
                 link_args.push_back("--ld-path=" + linker_path.string());

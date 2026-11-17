@@ -255,14 +255,17 @@ std::optional<std::string> Backend::constant_text(const Expr& e) {
     }
     const auto element_type = ty(*e.type.element);
     std::string aggregate = "[";
+    bool all_zero = true;
     for (size_t i = 0; i < e.args.size(); ++i) {
         auto element = constant_text(*e.args[i]);
         if (!element) {
             return std::nullopt;
         }
+        all_zero = all_zero && (*element == "0" || *element == "zeroinitializer");
         aggregate.append(i ? ", " : "").append(element_type).append(" ").append(*element);
     }
-    return aggregate + "]";
+    // An all-zero literal is a memset, not a global as large as the value.
+    return all_zero ? "zeroinitializer" : aggregate + "]";
 }
 // Builds the memory-typed rvalue `e` in the fresh slot `dest`.
 void Backend::construct(const Expr& e, const std::string& dest) {
@@ -287,6 +290,10 @@ void Backend::construct(const Expr& e, const std::string& dest) {
         }
         // A constant literal is one shared global copied in: no per-element stores.
         if (auto constant = constant_text(e)) {
+            if (*constant == "zeroinitializer") {
+                zero(dest, e.type);
+                return;
+            }
             auto text = ty(e.type) + ' ' + *constant;
             auto [found, added] = array_constants.try_emplace(
                 text, "@.array." + std::to_string(array_constants.size()));

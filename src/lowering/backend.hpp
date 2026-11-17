@@ -7,11 +7,6 @@ namespace coval::lowering {
 std::string ty(const Type& t);
 // Allocation size of `t` as an LLVM constant expression.
 std::string size_of(const Type& t);
-// Natural byte size and alignment; `array` marks a sized array anywhere inside.
-struct Layout {
-    uint64_t size = 0, align = 1;
-    bool array = false;
-};
 
 class Backend {
     Source* source = nullptr;
@@ -75,8 +70,7 @@ class Backend {
                        std::optional<size_t> inner = std::nullopt);
     std::string scratch(const Type& type);
 
-    // types.cpp: natural layout, named type declarations, constants, resource labels.
-    Layout layout(const Type& type) const;
+    // types.cpp: named type declarations, constants, resource labels.
     std::string type_label(const Type& type);
     std::string drop_name(const Type& type);
     void declare_types();
@@ -84,9 +78,9 @@ class Backend {
 
     // abi.cpp: internal calling convention, signatures, prologue, calls, returns, entry point.
     // Scalars pass as SSA values. Memory values without an array inside and at most
-    // `direct_limit` bytes pass Direct (first-class SSA at the boundary only); every other
-    // memory value passes Indirect: a `ptr noalias` to a fresh caller copy the callee owns,
-    // and results through a first `ptr noalias sret` parameter.
+    // `direct_limit` bytes of storage_layout() pass Direct (first-class SSA at the boundary only);
+    // every other memory value passes Indirect: a `ptr noalias` to a fresh caller copy the callee
+    // owns, and results through a first `ptr noalias sret` parameter.
     enum class Passing { Scalar, Direct, Indirect };
     static constexpr uint64_t direct_limit = 16;
     Passing passing(const Type& type) const;

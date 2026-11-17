@@ -27,66 +27,6 @@ std::string ty(const Type& t) {
            : t.bits()        ? "i" + std::to_string(t.bits())
                              : "%coval_user_" + t.name;
 }
-namespace {
-void append(Layout& record, const Layout& field) {
-    record.size = (record.size + field.align - 1) / field.align * field.align + field.size;
-    record.align = std::max(record.align, field.align);
-    record.array = record.array || field.array;
-}
-Layout finished(Layout record) {
-    record.size = (record.size + record.align - 1) / record.align * record.align;
-    return record;
-}
-} // namespace
-// The natural x86-64 / AArch64 layout LLVM gives `ty(type)`.
-Layout Backend::layout(const Type& type) const {
-    auto record = [&](const std::vector<Field>& fields) {
-        Layout out;
-        for (const auto& field : fields) {
-            append(out, layout(field.type));
-        }
-        return finished(out);
-    };
-    if (type.form == Type::Result) {
-        Layout out;
-        append(out, {4, 4, false});
-        append(out, layout(*type.element));
-        append(out, layout(*type.error));
-        return finished(out);
-    }
-    if (type.slice()) {
-        return {16, 8, false};
-    }
-    if (type.reference() || type.form == Type::Owner) {
-        return {8, 8, false};
-    }
-    if (type.form == Type::Array) {
-        auto element = layout(*type.element);
-        return {element.size * type.length, element.align, true};
-    }
-    if (type.form == Type::Optional) {
-        Layout out;
-        append(out, {1, 1, false});
-        append(out, layout(*type.element));
-        return finished(out);
-    }
-    if (type.name == "void") {
-        return {};
-    }
-    if (auto bits = static_cast<uint64_t>(type.bits())) {
-        auto bytes = (bits + 7) / 8;
-        return {bytes, bytes, false};
-    }
-    if (auto found = program.structures->find(type.name); found != program.structures->end()) {
-        return record(found->second->fields);
-    }
-    Layout out;
-    append(out, {4, 4, false});
-    for (const auto& variant : program.enumerations->at(type.name)->variants) {
-        append(out, record(variant.fields));
-    }
-    return finished(out);
-}
 std::string Backend::type_label(const Type& type) {
     auto found = type_labels.find(type.name);
     if (found != type_labels.end()) {

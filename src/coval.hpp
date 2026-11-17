@@ -524,6 +524,12 @@ struct SourcePlan {
 };
 std::unique_ptr<SourcePlan> read_source_plan(Source& diagnostics,
                                              const std::filesystem::path& path);
+struct StorageLayout {
+    uint64_t size = 0, align = 1;
+};
+// Implementation limit on the storage of every value: locals, parameters, results, fields,
+// optionals and array elements. Bounds stack frames built from untrusted source.
+constexpr uint64_t storage_limit = uint64_t{1} << 20;
 struct Program {
     const TargetDescription* target = &host_target();
     std::vector<std::unique_ptr<Unit>> units;
@@ -534,12 +540,17 @@ struct Program {
     std::string input_identity;
     // Nominal copy/cleanup/result traits are settled; trait-dependent type checks may run.
     bool traits_final = false;
-    // Per nominal type, after traits_final: capped value size and whether it holds an array by
-    // value. Memoized because nested structs would otherwise be re-walked exponentially.
-    // Allocated when traits_final is set.
-    std::unique_ptr<std::map<std::string, uint64_t>> nominal_value_bytes;
+    // Per nominal type: exact storage, filled by the checker's layout pass before traits_final,
+    // and (after traits_final) whether it holds an array by value. Memoized because nested
+    // structs would otherwise be re-walked exponentially.
+    std::unique_ptr<std::map<std::string, StorageLayout>> nominal_layouts;
     std::unique_ptr<std::map<std::string, bool>> nominal_contains_array;
 };
+// Natural storage of a checked value type, as lowering lays it out (64-bit targets). Sizes
+// saturate just above `storage_limit`, so oversized nested arrays cannot overflow.
+StorageLayout storage_layout(const Program& program, const Type& type);
+// Whether `type` holds a sized array by value; valid once traits are final.
+bool contains_array(const Program& program, const Type& type);
 Module parse(Source& source, const std::vector<Token>& tokens, SyntaxLayout* layout = nullptr);
 Program load_program(Source& entry, Module module, const std::filesystem::path& root,
                      const SourcePlan* source_plan = nullptr,

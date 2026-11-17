@@ -30,9 +30,9 @@ ELEMENTS = {"u64": 8, "u8": 1}
 
 
 def data_length(size_bytes, element):
-    # Big = tag + data, kept 16 bytes under the label so the optional/enum/result wrappers
-    # (+8 tag) still fit the checker's 1 MiB layout limit at the largest size.
-    return max(1, (size_bytes - 16) // ELEMENTS[element])
+    # Big = tag + data, kept 16 bytes under the label so the optional/enum wrappers (+8 tag) and
+    # Result<Big, Err> (+8 tag, +8 error) still fit the 1 MiB storage limit at the largest size.
+    return max(1, (size_bytes - 24) // ELEMENTS[element])
 
 
 LITERAL_LIMIT = 65536  # parser: elements per array literal

@@ -218,54 +218,60 @@ struct Binding {
     std::optional<double> floating_constant = {};
     std::string link_name;
 };
-// Prototype lowering keeps aggregates as LLVM SSA values; LLVM's cost grows superlinearly with
-// their size (16 KiB copies took 18 s), so values containing arrays stay small until aggregate
-// values move to memory.
-constexpr uint64_t array_value_limit = 4096;
-uint64_t value_bytes(const Program& program, const Type& type) {
-    const auto capped = [](uint64_t value) { return std::min(value, array_value_limit + 1); };
+// Struct layout arithmetic, saturating just above the storage limit (no overflow).
+constexpr uint64_t saturated_size = storage_limit + 1;
+void append_field(StorageLayout& record, StorageLayout field) {
+    auto offset = (record.size + field.align - 1) / field.align * field.align;
+    record.size = std::min(saturated_size, offset + field.size);
+    record.align = std::max(record.align, field.align);
+}
+StorageLayout finish_record(StorageLayout record) {
+    record.size = (record.size + record.align - 1) / record.align * record.align;
+    return record;
+}
+// Storage of a non-nominal type from the storage of its parts; `nominal` lays out a named
+// struct or enum.
+template <typename Nominal> StorageLayout layout_with(const Type& type, const Nominal& nominal) {
+    if (type.form == Type::Result) {
+        StorageLayout out{4, 4};
+        append_field(out, layout_with(*type.element, nominal));
+        append_field(out, layout_with(*type.error, nominal));
+        return finish_record(out);
+    }
     if (type.slice()) {
-        return 16;
+        return {16, 8};
     }
     if (type.reference() || type.form == Type::Owner) {
-        return 8;
-    }
-    if (type.form == Type::Optional) {
-        return capped(value_bytes(program, *type.element) + 8);
+        return {8, 8};
     }
     if (type.form == Type::Array) {
         if (type.length == Type::unsized) {
-            return 0;
+            return {};
         }
-        return capped(value_bytes(program, *type.element) * type.length);
+        auto element = layout_with(*type.element, nominal);
+        auto size = element.size != 0 && type.length > saturated_size / element.size
+                        ? saturated_size
+                        : element.size * type.length;
+        return {size, element.align};
     }
-    if (type.bits()) {
-        return static_cast<uint64_t>(std::max(1, type.bits() / 8));
+    if (type.form == Type::Optional) {
+        StorageLayout out{1, 1};
+        append_field(out, layout_with(*type.element, nominal));
+        return finish_record(out);
     }
-    if (program.traits_final) {
-        if (auto hit = program.nominal_value_bytes->find(type.name);
-            hit != program.nominal_value_bytes->end()) {
-            return hit->second;
-        }
+    if (type.name == "void") {
+        return {};
     }
-    uint64_t bytes = 0;
-    if (type.traits && type.traits->enumeration) {
-        bytes = 8;
-        for (const auto& variant : program.enumerations->at(type.name)->variants) {
-            for (const auto& field : variant.fields) {
-                bytes = capped(bytes + value_bytes(program, field.type));
-            }
-        }
-    } else if (auto found = program.structures->find(type.name);
-               found != program.structures->end()) {
-        for (const auto& field : found->second->fields) {
-            bytes = capped(bytes + value_bytes(program, field.type));
-        }
+    if (auto bits = static_cast<uint64_t>(type.bits())) {
+        auto bytes = (bits + 7) / 8;
+        return {bytes, bytes};
     }
-    if (program.traits_final) {
-        program.nominal_value_bytes->emplace(type.name, bytes);
-    }
-    return bytes;
+    return nominal(type);
+}
+} // namespace
+StorageLayout storage_layout(const Program& program, const Type& type) {
+    return layout_with(type,
+                       [&](const Type& named) { return program.nominal_layouts->at(named.name); });
 }
 bool contains_array(const Program& program, const Type& type) {
     if (type.form == Type::Array) {
@@ -307,6 +313,7 @@ bool contains_array(const Program& program, const Type& type) {
     }
     return found_array;
 }
+namespace {
 // Trait-dependent array checks run once nominal traits are settled.
 void validate_array_storage(const Program& program, Source& source, const Type& type, Span span) {
     if (type.form == Type::Array) {
@@ -323,11 +330,11 @@ void validate_array_storage(const Program& program, Source& source, const Type& 
     if (type.error) {
         validate_array_storage(program, source, *type.error, span);
     }
-    if (!type.reference() && type.form != Type::Owner && contains_array(program, type) &&
-        value_bytes(program, type) > array_value_limit) {
+    if (!type.reference() && type.form != Type::Owner &&
+        storage_layout(program, type).size > storage_limit) {
         source.fail("E0002",
-                    "prototype limit: a value containing arrays may occupy at most " +
-                        std::to_string(array_value_limit) + " bytes",
+                    "implementation limit: a value may occupy at most 1 MiB (" +
+                        std::to_string(storage_limit) + " bytes)",
                     span);
     }
 }
@@ -2187,62 +2194,72 @@ void check(Program& program, bool executable) {
     }
     // Owning indirection breaks layout recursion; direct by-value cycles remain invalid.
     std::set<std::string> active;
-    std::map<std::string, std::pair<size_t, size_t>> layouts;
-    std::function<std::pair<size_t, size_t>(const Type&, Source&, Span)> layout;
-    layout = [&](const Type& type, Source& source, Span span) -> std::pair<size_t, size_t> {
-        if (type.form == Type::Optional) {
-            auto [bytes, depth] = layout(*type.element, source, span);
-            if (bytes > size_t{1024} * 1024 - 8 || depth >= 64) {
-                source.fail("E0002", "prototype aggregate layout exceeds 1 MiB or 64 levels", span);
+    // Exact storage per nominal type (shared with lowering) plus its nesting depth.
+    program.nominal_layouts = std::make_unique<std::map<std::string, StorageLayout>>();
+    std::map<std::string, size_t> depths;
+    using Measured = std::pair<StorageLayout, size_t>;
+    std::function<Measured(const Type&, Source&, Span)> layout;
+    layout = [&](const Type& type, Source& source, Span span) -> Measured {
+        const auto check = [&](const Measured& measured) {
+            if (measured.first.size > storage_limit || measured.second > 64) {
+                source.fail("E0002", "aggregate layout exceeds 1 MiB or 64 levels", span);
             }
-            return {bytes + 8, depth + 1};
+            return measured;
+        };
+        if (type.form == Type::Optional) {
+            auto [inner, depth] = layout(*type.element, source, span);
+            StorageLayout out{1, 1};
+            append_field(out, inner);
+            return check({finish_record(out), depth + 1});
         }
         if (type.bits() || type.form == Type::Owner || type.reference()) {
-            return {8, 0};
+            return {layout_with(type, [](const Type&) { return StorageLayout{}; }), 0};
         }
         if (type.form == Type::Array) {
-            auto [bytes, depth] = layout(*type.element, source, span);
-            if (type.length && bytes > size_t{1024} * 1024 / type.length) {
-                source.fail("E0002", "prototype aggregate layout exceeds 1 MiB or 64 levels", span);
-            }
-            return {bytes * type.length, depth + 1};
+            auto [inner, depth] = layout(*type.element, source, span);
+            auto size = inner.size != 0 && type.length > saturated_size / inner.size
+                            ? saturated_size
+                            : inner.size * type.length;
+            return check({{size, inner.align}, depth + 1});
         }
         if (active.contains(type.name)) {
             source.fail("E0102", "recursive by-value struct layout involving " + type.name, span);
         }
-        if (layouts.contains(type.name)) {
-            return layouts.at(type.name);
+        if (auto found = program.nominal_layouts->find(type.name);
+            found != program.nominal_layouts->end()) {
+            return {found->second, depths.at(type.name)};
         }
         if (active.size() >= 64) {
-            source.fail("E0002", "prototype aggregate nesting limit is 64", span);
+            source.fail("E0002", "aggregate nesting limit is 64", span);
         }
         active.insert(type.name);
-        size_t bytes = 0, depth = 1;
-        std::vector<const Field*> fields;
+        size_t depth = 1;
+        const auto record = [&](const std::vector<Field>& fields) {
+            StorageLayout out;
+            for (const auto& field : fields) {
+                auto [inner, field_depth] = check(layout(field.type, source, span));
+                append_field(out, inner);
+                depth = std::max(depth, field_depth + 1);
+                check({out, depth});
+            }
+            return finish_record(out);
+        };
+        StorageLayout result;
         if (type.traits && type.traits->enumeration) {
-            bytes = 8;
+            result = {4, 4};
             for (const auto& variant : program.enumerations->at(type.name)->variants) {
-                for (const auto& field : variant.fields) {
-                    fields.push_back(&field);
-                }
+                append_field(result, record(variant.fields));
+                check({result, depth});
             }
+            result = finish_record(result);
         } else {
-            for (const auto& field : program.structures->at(type.name)->fields) {
-                fields.push_back(&field);
-            }
+            result = record(program.structures->at(type.name)->fields);
         }
-        for (const auto* field : fields) {
-            auto [field_bytes, field_depth] = layout(field->type, source, span);
-            bytes += field_bytes;
-            depth = std::max(depth, field_depth + 1);
-            if (bytes > size_t{1024} * 1024 || depth > 64) {
-                source.fail("E0002", "prototype aggregate layout exceeds 1 MiB or 64 levels", span);
-            }
-        }
+        check({result, depth});
         active.erase(type.name);
-        auto result = std::pair{std::max<size_t>(bytes, 8), depth};
-        layouts[type.name] = result;
-        return result;
+        (*program.nominal_layouts)[type.name] = result;
+        depths[type.name] = depth;
+        return {result, depth};
     };
     for (size_t index : program.order) {
         auto& unit = *program.units[index];
@@ -2302,7 +2319,6 @@ void check(Program& program, bool executable) {
         }
     } while (changed);
     program.traits_final = true;
-    program.nominal_value_bytes = std::make_unique<std::map<std::string, uint64_t>>();
     program.nominal_contains_array = std::make_unique<std::map<std::string, bool>>();
     for (size_t index : program.order) {
         auto& unit = *program.units[index];
