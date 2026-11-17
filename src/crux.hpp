@@ -518,6 +518,9 @@ struct Module {
     std::vector<Structure> structures;
     std::vector<Enumeration> enumerations;
     std::vector<GlobalDeclaration> globals;
+    // Name -> position in `constants` / `aliases`, filled by the checker's declare pass so
+    // lookups stay logarithmic on large (untrusted) modules. Boxed: Module moves stay noexcept.
+    std::unique_ptr<std::map<std::string, size_t>> constant_index, alias_index;
 };
 struct Unit {
     Source* source;

@@ -23,6 +23,20 @@ bool imported_type(const Unit& unit, const std::string& name) {
                       symbol->kind == Unit::ImportedSymbol::Enumeration ||
                       symbol->kind == Unit::ImportedSymbol::Alias);
 }
+Constant* find_constant(Module& module, const std::string& name) {
+    if (!module.constant_index) {
+        throw std::logic_error("constant lookup before the declare pass");
+    }
+    auto found = module.constant_index->find(name);
+    return found == module.constant_index->end() ? nullptr : &module.constants[found->second];
+}
+TypeAlias* find_alias(Module& module, const std::string& name) {
+    if (!module.alias_index) {
+        throw std::logic_error("type alias lookup before the declare pass");
+    }
+    auto found = module.alias_index->find(name);
+    return found == module.alias_index->end() ? nullptr : &module.aliases[found->second];
+}
 Module* exact_module(Program& program, Unit& unit, const std::string& prefix) {
     auto logical = unit.module.name;
     if (!unit.package_id.empty()) {
@@ -123,10 +137,8 @@ Wide fold_length_value(Program& program, Unit& unit, const Expr& e, const LocalN
             source.fail("E0110", "unknown module qualification in array length '" + e.text + "'",
                         e.span);
         }
-        for (const auto& constant : target->constants) {
-            if (constant.name != member) {
-                continue;
-            }
+        if (const Constant* found = find_constant(*target, member)) {
+            const Constant& constant = *found;
             if (target != &unit.module && !constant.public_symbol) {
                 source.fail("E0111",
                             "constant '" + e.text + "' is private to module " + target->name,
@@ -365,16 +377,16 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
                               "'; '::' selects modules and '.' selects type members",
                           span);
     }
-    for (auto& alias : target->aliases) {
-        if (alias.name != member) {
-            continue;
-        }
+    if (TypeAlias* found_alias = find_alias(*target, member)) {
+        TypeAlias& alias = *found_alias;
         if (target != &unit.module && !alias.public_symbol) {
             unit.source->fail("E0111",
                               "type alias '" + type.name + "' is private to module " + target->name,
                               span);
         }
-        resolve_alias(program, owner_unit(program, *target), alias);
+        if (!alias.resolved) {
+            resolve_alias(program, owner_unit(program, *target), alias);
+        }
         program.alias_level = std::max(program.alias_level, alias.level);
         if (program.type_nesting + alias.depth > type_nesting_limit) {
             unit.source->fail("E0002", type_nesting_message, span);
@@ -626,13 +638,11 @@ class Checker {
         } else if (name.find('.') != std::string::npos) {
             return nullptr;
         }
-        for (const auto& alias : target->aliases) {
-            if (alias.name == member) {
-                // `Alias.variant` qualifies through the alias like any other type use.
-                auto type = resolve_type(program, unit, Type{name}, span);
-                auto aliased = program.enumerations->find(type.name);
-                return aliased == program.enumerations->end() ? nullptr : aliased->second;
-            }
+        if (find_alias(*target, member)) {
+            // `Alias.variant` qualifies through the alias like any other type use.
+            auto type = resolve_type(program, unit, Type{name}, span);
+            auto aliased = program.enumerations->find(type.name);
+            return aliased == program.enumerations->end() ? nullptr : aliased->second;
         }
         auto found = program.enumerations->find(target->name + '.' + member);
         if (found == program.enumerations->end()) {
@@ -1074,17 +1084,14 @@ class Checker {
                 return b;
             }
             auto [target, member] = qualified(name, span);
-            for (const auto& c : target->constants) {
-                if (c.name == member) {
-                    if (target != &module && !c.public_symbol) {
-                        s.fail("E0111",
-                               "constant '" + name + "' is private to module " + target->name,
-                               span);
-                    }
-                    return {
-                        c.type,     c.symbol, false, c.expr->constant, c.expr->floating_constant,
-                        c.link_name};
+            if (const Constant* found = find_constant(*target, member)) {
+                const Constant& c = *found;
+                if (target != &module && !c.public_symbol) {
+                    s.fail("E0111", "constant '" + name + "' is private to module " + target->name,
+                           span);
                 }
+                return {c.type,     c.symbol, false, c.expr->constant, c.expr->floating_constant,
+                        c.link_name};
             }
             s.fail("E0100", "unknown constant '" + name + "'", span);
         }
@@ -2424,11 +2431,16 @@ void check(Program& program, bool executable) {
                 enumeration.type.traits->enumeration = true;
                 (*program.enumerations)[enumeration.type.name] = &enumeration;
             }
-            for (const auto& constant : unit->module.constants) {
-                declare(constant.name, constant.span);
+            auto& module = unit->module;
+            module.constant_index = std::make_unique<std::map<std::string, size_t>>();
+            module.alias_index = std::make_unique<std::map<std::string, size_t>>();
+            for (size_t i = 0; i < module.constants.size(); ++i) {
+                declare(module.constants[i].name, module.constants[i].span);
+                (*module.constant_index)[module.constants[i].name] = i;
             }
-            for (const auto& alias : unit->module.aliases) {
-                declare(alias.name, alias.span);
+            for (size_t i = 0; i < module.aliases.size(); ++i) {
+                declare(module.aliases[i].name, module.aliases[i].span);
+                (*module.alias_index)[module.aliases[i].name] = i;
             }
             for (const auto& f : unit->module.functions) {
                 declare(f.name, f.span);
