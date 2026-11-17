@@ -57,11 +57,11 @@ void Backend::cleanup_deferred(const Stmt& st) {
     const bool owned = call.type.needs_cleanup();
     std::string dest;
     if (passing(call.type) == Passing::Indirect) {
-        dest = owned ? owned_temporary(call).pointer : deferred.result;
+        dest = owned ? owned_temporary(call, false).pointer : deferred.result;
     }
     auto result = invoke(call, captured, dest);
     if (owned) {
-        const auto& resource = owned_temporary(call);
+        const auto& resource = owned_temporary(call, false);
         if (dest.empty()) {
             line("store " + ty(call.type) + " " + result + ", ptr " + resource.pointer);
         }
@@ -112,13 +112,19 @@ void Backend::statement_local(int symbol, const Type& type) {
         frame.flag(live(symbol));
     }
 }
-// The slot that keeps an owned (non-place) value droppable until it is consumed.
-const Backend::ResourceSlot& Backend::owned_temporary(const Expr& e) {
+// The slot that keeps an owned (non-place) value droppable until it is consumed. A memory value
+// takes a statement slot: it is consumed or dropped with the statement's pending temporaries. A
+// defer's result (`pooled` false) keeps its own slot, since every exit re-emits the call.
+const Backend::ResourceSlot& Backend::owned_temporary(const Expr& e, bool pooled) {
     auto found = owned_temporaries.find(&e);
     if (found == owned_temporaries.end()) {
         auto id = std::to_string(owned_temporary_id++);
         ResourceSlot resource{"%ot" + id, "%otlive" + id, e.type};
-        frame.slot(resource.pointer, ty(e.type));
+        if (pooled && memory(e.type)) {
+            resource.pointer = statement_slot(e.type);
+        } else {
+            frame.slot(resource.pointer, ty(e.type));
+        }
         frame.flag(resource.flag);
         found = owned_temporaries.emplace(&e, std::move(resource)).first;
     }

@@ -3322,23 +3322,36 @@ fn main(): i32 { let w = Wide { a: 1, b: 2, c: 3, d: 4, e: 5 };
             ", d1: " + zeros(9465) + " }; }",
             "noinline fn dereferenced(): u64 { var s: u64 = 0; " +
             "s += (*owned(1)).tag; " * len(sites) + "return s; }",
+            # Owned temporaries are dropped or consumed within their statement; a defer's owned
+            # result keeps one slot that every exit reuses.
+            "struct Item { value: u64; }",
+            "struct Res { tag: u64; item: own Item; d: u64[37499][2]; }",
+            "noinline fn res(t: u64): Res { return Res { tag: t, item: new Item { value: t }, d: [" +
+            zeros(37499) + ", " + zeros(37499) + "] }; }",
+            "noinline fn held(): u64 { var s: u64 = 0; " + "s += res(1).tag; " * len(sites) +
+            "return s; }",
+            "noinline fn dropped(x: i32): i32 { defer res(1); " +
+            " ".join(f"if (x == {i}) {{ return {i}; }}" for i in sites) + " return 14; }",
             "fn main(): i32 { return ((viewed() % 100) + discarded() + matched() + bound() + "
-            "received() + indexed() + dereferenced()) as i32 + deferred(20); }",
+            "received() + indexed() + dereferenced() + held()) as i32 + deferred(20) + "
+            "dropped(20); }",
             ""])
         for mode in ("debug", "release"):
             with self.subTest(mode=mode):
-                self.native(text, 91 + 7 + 14 * 6, mode=mode)
-        functions = ("viewed", "discarded", "deferred", "matched", "bound", "received", "indexed")
+                self.native(text, 91 + 7 + 14 * 8, mode=mode)
+        functions = ("viewed", "discarded", "deferred", "matched", "bound", "received", "indexed",
+                     "held", "dropped")
         for ir in self.generated_ir(text):
             for function in functions:
                 with self.subTest(function=function):
                     body = ir[ir.index(f"@coval_fn_main${function}("):]
                     body = body[:body.index("\n}\n")]
                     slots = re.findall(r"(%[\w.$]+) = alloca %coval_user_main\.Big\b", body)
-                    self.assertEqual(len(slots), 0 if function == "indexed" else 1, slots)
+                    expected = 0 if function in ("indexed", "held", "dropped") else 1
+                    self.assertEqual(len(slots), expected, slots)
                     # At most one slot per large type: no site takes a slot of its own.
                     large = [t for t in re.findall(r"= alloca (.+)$", body, re.M)
-                             if "Big" in t or "Box" in t or "37500" in t]
+                             if any(name in t for name in ("Big", "Box", "Res", "37500"))]
                     self.assertEqual(len(large), len(set(large)), large)
             body = ir[ir.index("@coval_fn_main$dereferenced("):]
             body = body[:body.index("\n}\n")]

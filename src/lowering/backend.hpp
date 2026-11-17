@@ -130,7 +130,7 @@ class Backend {
     ResourceSlot local_resource(int symbol, const Type& type);
     void local_slot(int symbol, const Type& type);
     void statement_local(int symbol, const Type& type);
-    const ResourceSlot& owned_temporary(const Expr& e);
+    const ResourceSlot& owned_temporary(const Expr& e, bool pooled = true);
     void drop_at(const Type& type, const std::string& pointer);
     void guarded_drop(const ResourceSlot& resource);
     void cleanup_from(size_t depth);
