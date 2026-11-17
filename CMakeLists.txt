@@ -37,6 +37,21 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     endif()
   endif()
 endif()
+option(COVAL_SANITIZE "Instrument everything with ASan + UBSan (Linux Clang)" OFF)
+option(COVAL_FUZZ "Build libFuzzer frontend harnesses (Linux Clang; implies COVAL_SANITIZE)" OFF)
+set(COVAL_SANITIZERS_ENABLED OFF)
+if(COVAL_SANITIZE OR COVAL_FUZZ)
+  if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "COVAL_SANITIZE/COVAL_FUZZ are supported on Linux only")
+  endif()
+  set(COVAL_SANITIZERS_ENABLED ON)
+  # Any UB report aborts, so ctest and libFuzzer see it as a failure.
+  add_compile_options(-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+  add_link_options(-fsanitize=address,undefined)
+endif()
+if(COVAL_FUZZ)
+  add_compile_options(-fsanitize=fuzzer-no-link)
+endif()
 configure_file(src/config.hpp.in generated/config.hpp @ONLY)
 # Compiler identity for cache keys: a build-time hash of every compiler source plus the build
 # settings, so cache validation never needs to hash the compiler executable itself.
@@ -55,6 +70,7 @@ build_type=${CMAKE_BUILD_TYPE}
 cxx=${CMAKE_CXX_COMPILER} ${CMAKE_CXX_COMPILER_VERSION}
 cxx_flags=${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${COVAL_CONFIG_UPPER}}
 link_flags=${CMAKE_EXE_LINKER_FLAGS} ${CMAKE_EXE_LINKER_FLAGS_${COVAL_CONFIG_UPPER}}
+sanitize=${COVAL_SANITIZERS_ENABLED} fuzz=${COVAL_FUZZ}
 ${COVAL_CONFIG_TEXT}")
 file(CONFIGURE OUTPUT generated/identity-context.txt CONTENT "${COVAL_IDENTITY_CONTEXT}" @ONLY)
 add_custom_command(
@@ -91,6 +107,28 @@ if(WIN32)
   target_link_libraries(coval_frontend PUBLIC "${COVAL_BUILTINS}")
 endif()
 include(CTest)
+if(BUILD_TESTING OR COVAL_FUZZ)
+  # One harness per frontend stage. With COVAL_FUZZ these are libFuzzer binaries; otherwise a
+  # replay main runs them over examples/ as a portable crash regression (fuzz-replay-*).
+  set(COVAL_FUZZ_STAGES lexer parser checker borrow formatter)
+  set(COVAL_FUZZ_STAGE_INDEX 0)
+  foreach(stage IN LISTS COVAL_FUZZ_STAGES)
+    add_executable(coval-fuzz-${stage} tests/fuzz/fuzz_frontend.cpp)
+    target_link_libraries(coval-fuzz-${stage} PRIVATE coval_frontend)
+    target_compile_definitions(coval-fuzz-${stage} PRIVATE COVAL_FUZZ_STAGE=${COVAL_FUZZ_STAGE_INDEX})
+    target_compile_options(coval-fuzz-${stage} PRIVATE -Wall -Wextra -Wconversion -Wshadow)
+    if(WIN32)
+      target_link_options(coval-fuzz-${stage} PRIVATE "LINKER:/STACK:8388608")
+    endif()
+    if(COVAL_FUZZ)
+      target_compile_definitions(coval-fuzz-${stage} PRIVATE COVAL_LIBFUZZER)
+      target_link_options(coval-fuzz-${stage} PRIVATE -fsanitize=fuzzer)
+    elseif(BUILD_TESTING)
+      add_test(NAME fuzz-replay-${stage} COMMAND coval-fuzz-${stage} "${CMAKE_CURRENT_SOURCE_DIR}/examples")
+    endif()
+    math(EXPR COVAL_FUZZ_STAGE_INDEX "${COVAL_FUZZ_STAGE_INDEX} + 1")
+  endforeach()
+endif()
 if(BUILD_TESTING)
   find_package(Python3 3.11 REQUIRED COMPONENTS Interpreter)
   add_executable(coval-type-tests tests/type_parser.cpp src/source.cpp src/parser.cpp src/target.cpp)
