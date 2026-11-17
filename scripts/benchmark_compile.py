@@ -21,8 +21,11 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
+# Shapes that move one large value (tests build each up to the 1 MiB value limit).
 SHAPES = ("binding", "assign", "param", "return", "optional", "enum_match", "result_try",
           "zero_literal", "const_literal")
+# Shapes that scale code size instead; opt-in through --shapes.
+CODE_SHAPES = ("lowering_mix",)
 FAILED = ("timeout", "crash", "memory_limit", "compiler_crash")
 
 
@@ -38,8 +41,38 @@ def data_length(size_bytes, element):
 LITERAL_LIMIT = 65536  # parser: elements per array literal
 
 
+def mix_program(size_bytes):
+    """`lowering_mix`: size_bytes // 64 small functions, each mixing struct params and returns, `??`,
+    an enum match, `try` and checked arithmetic, so the llvm_ir stage (not one large value)
+    dominates. Returns (source, expected exit code, struct size in bytes)."""
+    count = max(2, size_bytes // 64)
+    out = ["module main;", "struct P { a: u64; b: u64; }", "enum Box { empty, full { v: P }, }",
+           "enum Err { bad, }",
+           "noinline fn pick(f: bool): P? { if (f) { return P { a: 1, b: 2 }; } return null; }",
+           "noinline fn wrap(q: P): Box { if (q.a > 0) { return Box.full { v: q }; } return Box.empty; }",
+           "fn step0(p: P, n: u64): P fails Err { return ok(P { a: p.a, b: p.b + n }); }"]
+    for i in range(1, count):
+        out.append(f"fn step{i}(p: P, n: u64): P fails Err {{ let q = pick(n > 0) ?? P {{ a: 0, b: 0 }}; "
+                   "let s: u64 = match wrap(q) { .empty => 0, .full { v } => v.a + v.b * 3, }; "
+                   f"let r = try step{i - 1}(P {{ a: p.a + q.a, b: p.b ^ s }}, (n * 7 + s) % 1000); "
+                   "return ok(P { a: r.a % 1000, b: r.b }); }")
+    out.append(f"fn main(): i32 {{ return match step{count - 1}(P {{ a: 1, b: 1 }}, 5) {{ "
+               "ok(x) => ((x.a + x.b) % 200) as i32, err(_) => 255, }; }")
+
+    # Expected result: arguments thread down to step0; each level only reduces `a` on the way back.
+    a, b, n = 1, 1, 5
+    for _ in range(count - 1):
+        qa, qb = (1, 2) if n > 0 else (0, 0)
+        s = qa + qb * 3 if qa > 0 else 0
+        a, b, n = a + qa, b ^ s, (n * 7 + s) % 1000
+    a, b = a % 1000, b + n
+    return "\n".join(out) + "\n", (a + b) % 200, 16
+
+
 def program(shape, size_bytes, element="u64"):
     """Returns (source, expected exit code, Big size in bytes)."""
+    if shape == "lowering_mix":
+        return mix_program(size_bytes)
     n = data_length(size_bytes, element)
     # Fields data, data1, ... each within the array literal limit (one field below 512 KiB).
     chunks = [min(LITERAL_LIMIT - 1, n - start) for start in range(0, n, LITERAL_LIMIT - 1)]
@@ -281,8 +314,8 @@ def main():
     parser.add_argument("--no-frames", action="store_true")
     args = parser.parse_args()
     shapes = [s for s in args.shapes.split(",") if s]
-    if any(s not in SHAPES for s in shapes):
-        parser.error(f"shapes must be among {','.join(SHAPES)}")
+    if any(s not in SHAPES + CODE_SHAPES for s in shapes):
+        parser.error(f"shapes must be among {','.join(SHAPES + CODE_SHAPES)}")
     sizes = [int(s) for s in args.sizes_kib.split(",") if s]
     levels = [s for s in args.levels.split(",") if s]
     if any(level not in ("O0", "O2") for level in levels) or not sizes or min(sizes) < 1:

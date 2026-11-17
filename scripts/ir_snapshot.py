@@ -2,12 +2,15 @@
 
   freeze SUITE_RUN CORPUS     copy every */main.coval fixture dir left by a test_compiler.py run
   snapshot COMPILER CORPUS OUT  build each fixture (plain + --trace-resources), keep module.ll
-  diff A B [--normalize-prologue]
+  diff A B [--normalize-prologue] [--normalize-host]
+  verify SNAPSHOT [--llvm-as PATH]  parse + verify every snapshot .ll with llvm-as
 
 module.ll embeds the absolute source path, so both compilers must snapshot the same frozen
 corpus. --normalize-prologue compares each function's entry-block alloca prologue as a sorted
 multiset, renumbers %otN/%matchN/%deferN by first use in the body and drops allocas the body
 never references (reported); everything after the prologue must match exactly.
+--normalize-host compares snapshots taken on different hosts (Windows vs Linux): the embedded
+source path globals, the target triple and the non-Windows "probe-stack" attribute are masked.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -148,6 +151,16 @@ def normalize(text, stats):
     return "\n".join(out) + "\n"
 
 
+HOST_SOURCE = re.compile(r'^(@\.source\.\d+) = private unnamed_addr constant \[\d+ x i8\] c".*"$', re.M)
+HOST_TRIPLE = re.compile(r'^target triple = ".*"$', re.M)
+
+
+def normalize_host(text):
+    text = HOST_SOURCE.sub(r"\1 = <source path>", text)
+    text = HOST_TRIPLE.sub("target triple = <host>", text)
+    return text.replace(' "probe-stack"="inline-asm"', "")
+
+
 def diff(args):
     a, b = args.a.resolve(), args.b.resolve()
     status_a = json.loads((a / "index.json").read_text())["status"]
@@ -169,6 +182,8 @@ def diff(args):
     for name in sorted(files_a & files_b):
         text_a = (a / "ir" / name).read_text(encoding="utf-8")
         text_b = (b / "ir" / name).read_text(encoding="utf-8")
+        if args.normalize_host:
+            text_a, text_b = normalize_host(text_a), normalize_host(text_b)
         if text_a == text_b:
             identical += 1
             if args.normalize_prologue:
@@ -192,6 +207,26 @@ def diff(args):
     sys.exit(1 if failures else 0)
 
 
+def verify(args):
+    snapshot_dir = args.snapshot.resolve()
+    files = sorted((snapshot_dir / "ir").rglob("*.ll"))
+
+    def check(path):
+        run = subprocess.run([args.llvm_as, str(path), "-o", os.devnull], capture_output=True, text=True,
+                             encoding="utf-8", errors="replace")
+        return path, run.returncode, run.stderr
+
+    failures = []
+    with ThreadPoolExecutor(args.jobs) as pool:
+        for path, code, err in pool.map(check, files):
+            if code:
+                failures.append((path, err))
+    for path, err in failures[:args.show]:
+        print(f"--- {path.relative_to(snapshot_dir).as_posix()}\n{err.strip()[:2000]}")
+    print(f"{len(files)} IR files verified with {args.llvm_as}: {len(failures)} rejected")
+    sys.exit(1 if failures or not files else 0)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -209,8 +244,16 @@ def main():
     command.add_argument("a", type=Path)
     command.add_argument("b", type=Path)
     command.add_argument("--normalize-prologue", action="store_true")
+    command.add_argument("--normalize-host", action="store_true",
+                         help="mask source path globals, target triple and probe-stack attributes")
     command.add_argument("--show", type=int, default=3, help="unified diffs to print")
     command.set_defaults(handler=diff)
+    command = commands.add_parser("verify")
+    command.add_argument("snapshot", type=Path)
+    command.add_argument("--llvm-as", default=shutil.which("llvm-as") or "/usr/lib/llvm-23/bin/llvm-as")
+    command.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
+    command.add_argument("--show", type=int, default=3, help="rejections to print")
+    command.set_defaults(handler=verify)
     args = parser.parse_args()
     args.handler(args)
 

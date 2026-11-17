@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <iterator>
+#include <optional>
 
 namespace coval::lowering {
 Backend::Passing Backend::passing(const Type& type) const {
@@ -12,80 +13,92 @@ Backend::Passing Backend::passing(const Type& type) const {
                ? Passing::Direct
                : Passing::Indirect;
 }
+// The IR signature of `f`: an Indirect result becomes a leading sret pointer, an Indirect
+// parameter a pointer to the caller's copy. Computes types only; prints nothing.
+Callee Backend::signature(const Function& f) {
+    const auto result = passing(f.result);
+    Callee callee{f.link_name,
+                  result == Passing::Indirect ? types.void_type() : ir(f.result),
+                  {},
+                  {},
+                  result == Passing::Indirect ? ir(f.result) : IrType()};
+    for (const auto& p : f.parameters) {
+        const bool indirect = passing(p.type) == Passing::Indirect;
+        callee.params.push_back(indirect ? types.ptr() : ir(p.type));
+        callee.pointees.push_back(indirect ? ir(p.type) : IrType());
+    }
+    return callee;
+}
 void Backend::begin_function(const Function& f) {
     const auto result = passing(f.result);
-    code << "define internal " << (result == Passing::Indirect ? "void" : ty(f.result)) << " @"
-         << f.link_name << '(';
-    const char* separator = "";
-    if (result == Passing::Indirect) {
-        code << "ptr noalias sret(" << ty(f.result) << ") %ret";
-        separator = ", ";
-    }
+    std::vector<Parameter> parameters;
     for (size_t i = 0; i < f.parameters.size(); ++i) {
         const auto& p = f.parameters[i];
-        code << separator;
-        separator = ", ";
         // An Indirect parameter is the caller's fresh copy: the callee uses it as its slot. Only
         // assignment through a `var` binding or a drop writes it, and no reference to a local
         // outlives the call, so an immutable one without cleanup is readonly and not captured.
         if (passing(p.type) == Passing::Indirect) {
-            code << "ptr noalias "
-                 << (p.mutable_binding || p.type.needs_cleanup() ? "" : "readonly captures(none) ")
-                 << slot(p.symbol);
+            const bool written = p.mutable_binding || p.type.needs_cleanup();
+            parameters.push_back(
+                {written ? "noalias" : "noalias readonly captures(none)", slot(p.symbol)});
         } else {
-            code << ty(p.type) << " %arg" << i;
+            parameters.push_back({"", "%arg" + std::to_string(i)});
         }
     }
-    code << ")";
+    std::vector<std::string> attributes;
     if (f.inline_hint == "inline") {
-        code << " inlinehint";
+        attributes.emplace_back("inlinehint");
     } else if (f.inline_hint == "noinline") {
-        code << " noinline";
+        attributes.emplace_back("noinline");
     }
     // Large frames (arrays) must touch each guard page: Windows uses __chkstk; other
     // targets need explicit probes so a frame cannot skip past the stack guard.
     if (std::string_view{program.target->os} != "windows") {
-        code << " \"probe-stack\"=\"inline-asm\"";
+        attributes.emplace_back("\"probe-stack\"=\"inline-asm\"");
     }
-    code << " {\n";
-    open_function();
-    result_slot.clear();
+    const auto& callee = module.callee(f.link_name);
+    fn.define("internal", callee, parameters, attributes);
+    result_slot = {};
     if (result == Passing::Indirect) {
-        result_slot = "%ret";
+        result_slot = fn.parameter("%ret", callee.sret);
     } else if (result == Passing::Direct) {
-        result_slot = frame.slot("%retslot", ty(f.result));
+        result_slot = fn.stack_slot("%retslot", callee.result);
     }
     for (size_t i = 0; i < f.parameters.size(); ++i) {
         const auto& p = f.parameters[i];
-        if (passing(p.type) != Passing::Indirect) {
-            frame.slot(slot(p.symbol), ty(p.type));
-            frame.line("store " + ty(p.type) + " %arg" + std::to_string(i) + ", ptr " +
-                       slot(p.symbol));
+        auto& local = locals[p.symbol];
+        if (passing(p.type) == Passing::Indirect) {
+            local.slot = fn.parameter(slot(p.symbol), callee.pointees[i]);
+        } else {
+            local.slot = fn.stack_slot(slot(p.symbol), callee.params[i]);
+            fn.frame_store({callee.params[i], "%arg" + std::to_string(i)}, local.slot);
         }
         if (p.type.needs_cleanup()) {
-            frame.slot(live(p.symbol), "i1");
-            frame.line("store i1 true, ptr " + live(p.symbol));
+            local.live = fn.stack_slot(live(p.symbol), types.i1());
+            fn.frame_store(fn.boolean(true), local.live);
             scopes.back().push_back(local_resource(p.symbol, p.type));
         }
     }
 }
-std::vector<std::string> Backend::operands(const Expr& call) {
-    std::vector<std::string> out;
+std::vector<Arg> Backend::operands(const Expr& call) {
+    std::vector<Arg> out;
     out.reserve(call.args.size());
     for (const auto& arg : call.args) {
         const auto& type = arg->type;
         switch (passing(type)) {
         case Passing::Scalar:
-            out.push_back(ty(type) + ' ' + expression(*arg));
+            out.emplace_back(expression(*arg));
             break;
-        case Passing::Direct:
+        case Passing::Direct: {
             // Read at the argument's position: later arguments may mutate the place.
-            out.push_back(ty(type) + ' ' + instruction("load " + ty(type) + ", ptr " + view(*arg)));
+            auto place = view(*arg);
+            out.emplace_back(fn.load(place));
             break;
+        }
         case Passing::Indirect: {
             auto copy = scratch(type);
             into(*arg, copy);
-            out.push_back("ptr " + copy);
+            out.emplace_back(copy, types);
             break;
         }
         }
@@ -95,12 +108,12 @@ std::vector<std::string> Backend::operands(const Expr& call) {
     }
     return out;
 }
-std::string Backend::call_value(const Expr& call, const std::string& dest) {
+Value Backend::call_value(const Expr& call, const Addr& dest) {
     auto args = operands(call);
     auto value = invoke(call, args, dest);
     for (size_t i = 0; i < call.args.size(); ++i) {
         if (passing(call.args[i]->type) == Passing::Indirect) {
-            auto slot = args[i].substr(4); // "ptr %aggN"
+            auto slot = args[i].value.text;
             auto taken = std::find_if(taken_scratch.rbegin(), taken_scratch.rend(),
                                       [&](const auto& entry) { return entry.second == slot; });
             if (taken == taken_scratch.rend()) {
@@ -112,44 +125,25 @@ std::string Backend::call_value(const Expr& call, const std::string& dest) {
     }
     return value;
 }
-std::string Backend::invoke(const Expr& f, const std::vector<std::string>& operands,
-                            const std::string& dest) {
-    const bool indirect = passing(f.type) == Passing::Indirect;
-    std::string args;
-    if (indirect) {
-        args = "ptr noalias sret(" + ty(f.type) + ") " + dest;
-    }
-    for (const auto& operand : operands) {
-        args.append(args.empty() ? "" : ", ").append(operand);
-    }
-    auto text = "call " + (indirect ? std::string{"void"} : ty(f.type)) + " @" + f.link_name + "(" +
-                args + ")";
-    if (indirect || f.type.name == "void") {
-        line(text);
-        return {};
-    }
-    return instruction(text);
+Value Backend::invoke(const Expr& f, const std::vector<Arg>& operands, const Addr& dest) {
+    const auto& callee = module.callee(f.link_name);
+    auto result = fn.call(callee, operands, callee.sret ? &dest : nullptr);
+    return result ? *result : Value{};
 }
 void Backend::finish_return() {
     flush_temporaries();
     cleanup_from(0);
-    if (result_slot == "%ret") {
-        line("ret void");
+    if (result_slot.ptr == "%ret") {
+        fn.ret();
     } else {
-        auto value = instruction("load " + ty(current_result) + ", ptr " + result_slot);
-        line("ret " + ty(current_result) + " " + value);
+        auto value = fn.load(result_slot);
+        fn.ret(value);
     }
 }
 void Backend::emit_entry_point() {
     for (const auto& f : program.units[0]->module.functions) {
         if (f.name == "main") {
-            code << "define i32 @main() {\nentry:\n";
-            if (f.result.name == "void") {
-                code << "  call void @" << f.link_name << "()\n  ret i32 0\n";
-            } else {
-                code << "  %status = call i32 @" << f.link_name << "()\n  ret i32 %status\n";
-            }
-            code << "}\n";
+            module.entry_point(module.callee(f.link_name));
         }
     }
 }

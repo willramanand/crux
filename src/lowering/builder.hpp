@@ -1,0 +1,349 @@
+#pragma once
+
+// Typed LLVM IR builder (docs/architecture/typed-ir-builder.md). Every value carries its IR type
+// and every address the type of what it points to; each instruction helper checks its operands,
+// then prints the same text lowering printed when it built instructions by hand. A mismatch is a
+// compiler bug: it throws std::logic_error("internal error: IR type mismatch: ..."), which the
+// driver reports as E9000, so a mistyped module never reaches clang. Checks stay on in every
+// build type: types are interned, so a check is a pointer comparison.
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <sstream>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+namespace coval::lowering {
+struct IrTypeNode;
+
+// An interned IR type. Two types are equal when their spellings are: `{T}` and `{ T }` differ,
+// as two emission sites that spell one Coval type differently are a lowering bug.
+class IrType {
+  public:
+    IrType() = default;
+    explicit IrType(const IrTypeNode* node) : node(node) {}
+    // A default (null) type is a lowering bug: both accessors throw the type-mismatch internal
+    // error rather than crash.
+    const IrTypeNode* operator->() const {
+        if (!node) {
+            null_type();
+        }
+        return node;
+    }
+    bool operator==(IrType other) const {
+        return node == other.node;
+    }
+    bool operator!=(IrType other) const {
+        return node != other.node;
+    }
+    explicit operator bool() const {
+        return node != nullptr;
+    }
+    const std::string& text() const;
+
+  private:
+    [[noreturn]] static void null_type();
+    const IrTypeNode* node = nullptr;
+};
+
+struct IrTypeNode {
+    enum Kind { Void, Int, Float, Double, Ptr, Struct, Array } kind = Void;
+    unsigned bits = 0;   // Int
+    uint64_t length = 0; // Array
+    IrType element;      // Array
+    // Struct: a literal's fields, or a named struct's body once registered.
+    std::vector<IrType> fields;
+    bool named = false, has_body = false;
+    std::string spelling;
+};
+
+// Owns every type of one module.
+class IrTypes {
+  public:
+    IrTypes();
+    IrTypes(const IrTypes&) = delete;
+    IrTypes& operator=(const IrTypes&) = delete;
+    IrType void_type() const {
+        return void_;
+    }
+    IrType i1() const {
+        return i1_;
+    }
+    IrType i8() const {
+        return i8_;
+    }
+    IrType i32() const {
+        return i32_;
+    }
+    IrType i64() const {
+        return i64_;
+    }
+    IrType ptr() const {
+        return ptr_;
+    }
+    IrType f32() const {
+        return float_;
+    }
+    IrType f64() const {
+        return double_;
+    }
+    IrType integer(unsigned bits);
+    // `{ a, b }` when spaced, else `{a, b}` (`{}` when empty).
+    IrType literal(const std::vector<IrType>& fields, bool spaced);
+    IrType array(uint64_t length, IrType element);
+    // `%name`; field access needs set_body first.
+    IrType named(const std::string& name);
+    // Registers the fields of a named struct; registering a different body again throws.
+    void set_body(IrType named, const std::vector<IrType>& fields);
+    // The fields of a literal struct or of a named struct with a body; nullptr otherwise.
+    const std::vector<IrType>* fields(IrType type) const;
+
+  private:
+    IrType intern(IrTypeNode node);
+    std::unordered_map<std::string, std::unique_ptr<IrTypeNode>> nodes;
+    IrType void_, i1_, i8_, i32_, i64_, ptr_, float_, double_;
+};
+
+// An SSA value or a constant operand.
+struct Value {
+    IrType type;
+    std::string text;
+};
+
+// A pointer with the type of what it points to, and the alloca, parameter or global it derives
+// from (addressing keeps it), so slot reuse can see pointers derived from a slot.
+struct Addr {
+    std::string ptr;
+    IrType pointee;
+    std::string root;
+    // Escape hatch (counted by scripts/check_lowering_escapes.py): a pointer whose pointee the IR
+    // erases by design, such as slice data, allocation results and references. Its root is
+    // itself.
+    static Addr assume(const Value& pointer, IrType pointee);
+    Value value(const IrTypes& types) const {
+        return {types.ptr(), ptr};
+    }
+};
+
+// A call argument: a value, or a pointer to a caller copy (Indirect passing).
+struct Arg {
+    Arg(Value value) : value(std::move(value)) {}
+    Arg(const Addr& address, const IrTypes& types)
+        : value(address.value(types)), pointee(address.pointee) {}
+    Value value;
+    IrType pointee;
+};
+
+// A function signature, shared by its definition and every call to it.
+struct Callee {
+    std::string name;
+    IrType result;
+    std::vector<IrType> params;
+    // Per parameter: the pointee of a pointer to a caller copy, or null.
+    std::vector<IrType> pointees;
+    // The pointee of a leading `ptr noalias sret(T)` argument, or null.
+    IrType sret;
+    bool operator==(const Callee& other) const = default;
+};
+
+// Throws the type-mismatch internal error.
+[[noreturn]] void type_mismatch(const std::string& op, const std::string& expected,
+                                const std::string& got, const std::string& function);
+
+class ModuleBuilder {
+  public:
+    explicit ModuleBuilder(IrTypes& types) : types(types) {}
+    IrTypes& types;
+    // The module text so far, by section; only the builders write it.
+    std::string globals_text() const {
+        return globals.str();
+    }
+    std::string declarations_text() const {
+        return declarations.str();
+    }
+    std::string code_text() const {
+        return code.str();
+    }
+    // The function definitions so far, which are then dropped (unit tests).
+    std::string take_code();
+    // `define i32 @main()` calling `main`, which takes nothing and returns void or i32 (a void
+    // main exits with status 0).
+    void entry_point(const Callee& main);
+    // Appends `name = <linkage> T init` to the globals; the address of the new global.
+    Addr global(const std::string& name, const std::string& linkage, IrType type,
+                const std::string& init);
+    // Registers `body` (a literal struct) as the body of `named` and declares
+    // `%name = type <body>`.
+    void define_type(IrType named, IrType body);
+    // Records a signature; registering a different one under the same name throws.
+    void declare(const Callee& callee);
+    const Callee& callee(const std::string& name) const;
+    // Records an LLVM intrinsic and writes its declaration on first use.
+    const Callee& intrinsic(const Callee& callee);
+
+  private:
+    friend class FunctionBuilder;
+    std::ostringstream globals, declarations, code;
+    std::map<std::string, Callee> callees;
+};
+
+// One parameter of a definition: its attributes (between type and name, may be empty) and its
+// `%name`. The type comes from the signature.
+struct Parameter {
+    std::string attributes, name;
+};
+
+enum class Pred { Eq, Ne, Slt, Sle, Sgt, Sge, Ult, Ule, Ugt, Uge };
+enum class FPred { Oeq, Une, Olt, Ole, Ogt, Oge, Uno };
+enum class BinOp {
+    Add,
+    Sub,
+    Mul,
+    SDiv,
+    UDiv,
+    SRem,
+    URem,
+    Shl,
+    AShr,
+    LShr,
+    And,
+    Or,
+    Xor,
+    FAdd,
+    FSub,
+    FMul,
+    FDiv
+};
+enum class CastOp { Sext, Zext, Trunc, SIToFP, UIToFP, FPToSI, FPToUI, FPTrunc, FPExt };
+enum class Overflow { SAdd, UAdd, SSub, USub, SMul, UMul };
+
+// The function being emitted. One builder serves every function of a module in turn: labels are
+// numbered across the module, temporaries per function (restart_temps).
+class FunctionBuilder {
+  public:
+    FunctionBuilder(IrTypes& types, ModuleBuilder& module) : types(types), module(module) {}
+
+    // Writes `define <linkage> R @name(<params>) <attributes> {` for the registered signature
+    // `callee` (R is its result; an sret signature gets `ptr noalias sret(T) %ret` first), then
+    // open()s its body. `parameters` names each signature parameter in order.
+    void define(const std::string& linkage, const Callee& callee,
+                const std::vector<Parameter>& parameters,
+                const std::vector<std::string>& attributes);
+    // Starts the body (`entry:`) of `name`, whose header define() already wrote (unit tests open
+    // a bare body); `result` is what `ret` must return. close() writes the entry-block slots, the
+    // body and `}`.
+    void open(const std::string& name, IrType result);
+    void close();
+    void restart_temps() {
+        temporary = 0;
+    }
+    const std::string& function() const {
+        return name;
+    }
+
+    std::string label();
+    void begin(const std::string& block);
+    // `br label %target`, unless the block already ended.
+    void jump(const std::string& target);
+    const std::string& current() const {
+        return block;
+    }
+    bool ended() const {
+        return terminated;
+    }
+    void set_ended(bool value) {
+        terminated = value;
+    }
+
+    // Entry-block slots: one alloca per name, placed before the body when the function closes.
+    Addr stack_slot(const std::string& slot, IrType type);
+    // An i1 drop flag that starts false.
+    Addr flag(const std::string& slot);
+    // A store placed with the entry-block slots (parameter spills, live flags).
+    void frame_store(const Value& value, const Addr& dest);
+    // A pointer parameter the signature types (an Indirect parameter or `%ret`).
+    Addr parameter(const std::string& name, IrType pointee) const;
+
+    // Memory.
+    Value load(const Addr& from);
+    void store(const Value& value, const Addr& dest);
+    void memcpy(const Addr& dest, const Addr& from);
+    void memset0(const Addr& dest);
+    // `getelementptr T, ptr base, i32 0, i32 index[, i32 inner]`.
+    Addr field(const Addr& base, size_t index, std::optional<size_t> inner = std::nullopt);
+    // `getelementptr [inbounds] [N x T], ptr base, i64 0, i64 index`, to an element of T.
+    Addr element(const Addr& array, const Value& index, bool inbounds);
+    // `getelementptr inbounds T, ptr base, i64 index`: `index` elements of T past `base`.
+    Addr offset(const Addr& base, const Value& index);
+
+    // Constants.
+    Value integer(IrType type, const std::string& digits) const;
+    // A float or double constant spelled as its bits (`0x...`).
+    Value floating_constant(IrType type, const std::string& bits) const;
+    Value boolean(bool value) const;
+    Value poison(IrType type) const;
+    // `ptrtoint (ptr getelementptr (T, ptr null, i32 1) to i64)`.
+    Value size_of(IrType type) const;
+    // Escape hatch (counted): constant text the builder cannot check, such as floating bits,
+    // zeroinitializer and array literals.
+    Value constant(IrType type, const std::string& text) const;
+
+    // Scalar operations.
+    Value icmp(Pred pred, const Value& a, const Value& b);
+    Value fcmp(FPred pred, const Value& a, const Value& b);
+    Value binary(BinOp op, const Value& a, const Value& b);
+    Value fneg(const Value& a);
+    Value cast(CastOp op, const Value& value, IrType to);
+    Value extract(const Value& aggregate, size_t index);
+    Value insert(const Value& aggregate, const Value& value, size_t index);
+    // `call { T, i1 } @llvm.<op>.with.overflow.<T>(T a, T b)`.
+    Value overflow(Overflow op, const Value& a, const Value& b);
+    Value phi(IrType type, const std::vector<std::pair<Value, std::string>>& incoming);
+
+    // Control flow. Terminators end the block.
+    void br(const Value& condition, const std::string& yes, const std::string& no);
+    void switch_(const Value& value, const std::string& otherwise,
+                 const std::vector<std::pair<Value, std::string>>& cases);
+    void ret();
+    void ret(const Value& value);
+    void unreachable();
+    // Branches on `failure` to a block that calls coval_panic(message, source, line, column).
+    void guard(const Value& failure, const Addr& message, const Addr& source, size_t line,
+               size_t column);
+    // for (i = 0; i < count; ++i) body(i), with an i64 counter in an entry-block slot.
+    void counter_loop(const Value& count, const std::function<void(const Value&)>& body);
+
+    // Checks arity, every argument and the sret pointee against the signature. Returns the
+    // result, or nothing for a void or sret call.
+    std::optional<Value> call(const Callee& callee, const std::vector<Arg>& arguments,
+                              const Addr* sret = nullptr);
+
+  private:
+    // Raw text: the typed operations above are the only callers.
+    std::string temp();
+    void line(const std::string& text);
+    std::string instruction(const std::string& text);
+    void frame_line(const std::string& text);
+    std::string frame_slot(const std::string& slot, const std::string& type);
+    std::string frame_flag(const std::string& slot);
+    [[noreturn]] void mismatch(const std::string& op, IrType expected, IrType got) const;
+    [[noreturn]] void mismatch(const std::string& op, const std::string& expected,
+                               IrType got) const;
+    void expect(const std::string& op, IrType expected, IrType got) const;
+    Value emit(IrType type, const std::string& text);
+    void terminate(const std::string& text);
+    IrTypes& types;
+    ModuleBuilder& module;
+    std::string name, block;
+    IrType result;
+    int temporary = 0, label_id = 0, counter_id = 0;
+    bool terminated = false;
+    std::ostringstream frame, body;
+    std::set<std::string> slots;
+};
+} // namespace coval::lowering

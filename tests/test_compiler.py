@@ -1215,6 +1215,124 @@ class CompilerTests(unittest.TestCase):
                 with self.subTest(body=body,mode=mode):
                     self.native('module tests::values; '+body,expected,mode=mode)
 
+    # Emission arms the suite did not reach (llvm-cov region report over src/lowering, R1b step
+    # 9): they freeze the IR the typed builder must reproduce byte for byte.
+    def test_lowering_coverage_scalar_ops(self):
+        programs = [
+            ("fn sub(a:f64,b:f64):f64{return a-b;} fn main():i32{return sub(50.5,8.5) as i32;}", 42),
+            ("fn le(a:f64,b:f64):bool{return a<=b;} fn ge(a:f64,b:f64):bool{return a>=b;} fn main():i32{var n=0; if(le(1.0,2.0)){n+=20;} if(ge(3.0,2.0)){n+=22;} if(le(3.0,2.0)){n+=1;} return n;}", 42),
+            ("fn bits(a:i32,b:i32):i32{return (a&b)|(a^b);} fn ubits(a:u32,b:u32):u32{return (a&b)|(a^b);} fn main():i32{return bits(40,2)+(ubits(0,0) as i32);}", 42),
+            ("fn le(a:i32,b:i32):bool{return a<=b;} fn ge(a:i32,b:i32):bool{return a>=b;} fn ule(a:u64,b:u64):bool{return a<=b;} fn uge(a:u64,b:u64):bool{return a>=b;} fn main():i32{var n=0; if(le(1,2)){n+=10;} if(ge(3,2)){n+=10;} if(ule(1,2)){n+=10;} if(uge(3,2)){n+=12;} if(uge(2,3)){n+=1;} return n;}", 42),
+            ("fn pos(a:i32):i32{return +a;} fn neg(a:f64):f64{return -a;} fn main():i32{return pos(40)+(neg(-2.0) as i32);}", 42),
+        ]
+        for body, expected in programs:
+            for mode in ("debug", "release"):
+                with self.subTest(body=body, mode=mode):
+                    self.native("module tests::coverage; " + body, expected, mode=mode)
+
+    def test_lowering_coverage_memory_and_returns(self):
+        programs = [
+            ("struct Inner{x:i32;} struct Outer{inner:Inner;} fn make():Outer{return {inner:{x:42}};} fn main():i32{let i=make().inner; return i.x;}", 42),
+            ("fn nothing(){return;} fn also(){return nothing();} fn early(n:i32){if(n>0){return;}} fn main():i32{nothing(); also(); early(1); early(0); return 42;}", 42),
+            ("fn main():i32{let a:i32[0][2]=[[],[]]; let b:i32[0][2]=a; var c:i32[1][2]=[[1],[0]]; c[1][0]=41; return c[0][0]+c[1][0];}", 42),
+        ]
+        for body, expected in programs:
+            for mode in ("debug", "release"):
+                with self.subTest(body=body, mode=mode):
+                    self.native("module tests::coverage; " + body, expected, mode=mode)
+
+    # Copy, pass, return, load, store and field access over each IR type kind: the typed builder
+    # compares types by exact spelling, so every kind's spelling must meet every operation.
+    def test_lowering_coverage_type_matrix(self):
+        programs = [
+            "struct P{a:i32;b:i64;} fn id(p:P):P{return p;} fn main():i32{var p=P{a:1,b:2}; let q=id(p); p=q; p.a=40; return p.a+(q.b as i32);}",
+            "enum E{none,some{v:i32,w:i64},} fn id(e:E):E{return e;} fn main():i32{var e=E.some{v:40,w:2}; let f=id(e); e=f; return match e{.none=>0,.some{v,w}=>v+(w as i32),};}",
+            "struct P{a:i32;} fn get(f:bool):P?{if(f){return P{a:42};} return null;} fn main():i32{var o=get(false); o=get(true); let c=o; let p=c ?? P{a:0}; return p.a;}",
+            "enum E{bad,} fn check(n:i32) fails E{if(n<0){return err(.bad);} return ok();} fn run():i32 fails E{let a=check(1); let b=a; try b; try check(2); return ok(42);} fn main():i32{let r=run(); let s=r; return match s{ok(n)=>n,err(e)=>0,};}",
+            "struct Z{a:i32[0]; n:i32;} fn id(z:Z):Z{return z;} fn main():i32{let z=Z{a:[],n:42}; let y=id(z); var w=y; w=z; return w.n;}",
+            "fn sum(s:Slice<i32>):i32{var t=0; var i:usize=0; while(i<2){t+=s[i]; i+=1;} return t;} fn pass(s:Slice<i32>):Slice<i32>{return s;} fn main():i32{let a:i32[2]=[40,2]; let s=pass(&a); let t=s; return sum(t);}",
+            "struct Item{v:i32;} fn make():own Item{return new Item{v:42};} fn main():i32{let a=make(); let b=move a; return b.v;}",
+        ]
+        for body in programs:
+            for mode in ("debug", "release"):
+                with self.subTest(body=body, mode=mode):
+                    self.native("module tests::coverage; " + body, 42, mode=mode)
+
+    # IR that clang rejects is a compiler bug (E9000), reported with a bounded excerpt and the
+    # module saved under the cache root; the next clean build of that slot removes the dump.
+    def test_rejected_ir_is_internal_error(self):
+        source = self.fixture("module main; fn main():i32{return 42;}", "rejected ir")
+        output = source.parent / ("program.exe" if os.name == "nt" else "program")
+        cache_root = source.parent / "cache"
+        def build(fault=None):
+            env = {k: v for k, v in os.environ.items() if k != "COVAL_INTERNAL_IR_FAULT"}
+            if fault:
+                env["COVAL_INTERNAL_IR_FAULT"] = fault
+            return subprocess.run([str(COMPILER), "build", str(source), "-o", str(output), "--cache-root",
+                                   str(cache_root), "--format", "json"], cwd=WORK, env=env,
+                                  capture_output=True, text=True, timeout=60)
+        def dumps():
+            return sorted(cache_root.rglob("failed-module.ll"))
+        # A cached success must not hide the fault: the hook forces a rebuild.
+        self.assertEqual(build().returncode, 0)
+        for fault, line in (("ir-text", "coval_internal_ir_fault ir-text"),
+                            ("ir-verify", "define internal void @coval.fault()")):
+            with self.subTest(fault=fault):
+                for attempt in range(2):
+                    result = build(fault)
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    diagnostic = json.loads(result.stdout)["diagnostics"][0]
+                    self.assertEqual(diagnostic["code"], "E9000", diagnostic)
+                    message = diagnostic["message"]
+                    self.assertTrue(message.startswith("internal compiler error: LLVM rejected the generated IR: "), message)
+                    self.assertTrue(message.endswith("; please report"), message)
+                    excerpt = message.split("generated IR: ", 1)[1].rsplit("; IR saved to ", 1)[0]
+                    self.assertLessEqual(len(excerpt.encode()), 512)
+                    self.assertIn("error:", excerpt)
+                    dump = Path(message.rsplit("; IR saved to ", 1)[1].rsplit("; please report", 1)[0])
+                    self.assertTrue(dump.is_file(), dump)
+                    self.assertTrue(dump.resolve().is_relative_to(cache_root.resolve()), dump)
+                    self.assertIn(line, dump.read_text())
+                    # One dump per cache slot: a second failure replaces the first.
+                    self.assertEqual([d.resolve() for d in dumps()], [dump.resolve()])
+        result = build()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(dumps(), [])
+        self.assertEqual(subprocess.run([str(output)]).returncode, 42)
+
+    def test_builder_type_mismatch_is_internal_error(self):
+        source = self.fixture("module main; fn main():i32{return 42;}", "builder mismatch")
+        output = source.parent / ("program.exe" if os.name == "nt" else "program")
+        cache_root = source.parent / "cache"
+        def build(fault=None):
+            env = {k: v for k, v in os.environ.items() if k != "COVAL_INTERNAL_IR_FAULT"}
+            if fault:
+                env["COVAL_INTERNAL_IR_FAULT"] = fault
+            return subprocess.run([str(COMPILER), "build", str(source), "-o", str(output), "--cache-root",
+                                   str(cache_root), "--format", "json"], cwd=WORK, env=env,
+                                  capture_output=True, text=True, timeout=60)
+        # A cached success must not hide the fault.
+        self.assertEqual(build().returncode, 0)
+        result = build("ir-type")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        diagnostic = json.loads(result.stdout)["diagnostics"][0]
+        self.assertEqual(diagnostic["code"], "E9000", diagnostic)
+        self.assertEqual(diagnostic["message"],
+                         "internal error: IR type mismatch: store: expected i32, got i64 in @coval_fn_main$main", diagnostic)
+        # The builder stops lowering before any IR is written: nothing reaches clang, nothing is dumped.
+        self.assertEqual(sorted(cache_root.rglob("failed-module.ll")), [])
+        # A producer that returns the wrong width (`42` as i64) is caught where it is produced.
+        result = build("ir-width")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        diagnostic = json.loads(result.stdout)["diagnostics"][0]
+        self.assertEqual(diagnostic["code"], "E9000", diagnostic)
+        self.assertEqual(diagnostic["message"],
+                         "internal error: IR type mismatch: expression: expected i32, got i64 in @coval_fn_main$main", diagnostic)
+        self.assertEqual(sorted(cache_root.rglob("failed-module.ll")), [])
+        result = build()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(subprocess.run([str(output)]).returncode, 42)
+
     def test_struct_rejections(self):
         cases = [
             ("struct Pair{x:i32;y:i32;} fn main(){let p:Pair={x:1};}","E0103"),
