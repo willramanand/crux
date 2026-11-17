@@ -72,12 +72,18 @@ Value Backend::cast(const Value& v, const Type& from, const Type& to, Span span)
         return fn.cast(from.signed_int() ? CastOp::SIToFP : CastOp::UIToFP, v, target);
     }
     if (from.floating() && to.integer()) {
-        auto low = fn.fcmp(FPred::Olt, v, bits(v.type, static_cast<double>(minimum(to))));
-        int precision = from.name == "f32" ? 24 : 53,
-            value_bits = to.bits() - (to.signed_int() ? 1 : 0);
-        bool exclusive = value_bits > precision;
-        double upper = exclusive ? std::ldexp(1.0, value_bits) : static_cast<double>(maximum(to));
-        auto high = fn.fcmp(exclusive ? FPred::Oge : FPred::Ogt, v, bits(v.type, upper));
+        // Truncate, then check (floating_in_integer_range): valid iff min - 1 < v < 2^value_bits.
+        // When min - 1 is not exact in the source type, no value lies between it and min, so
+        // `v < min` is the same test.
+        const Wide below = minimum(to) - 1;
+        const double below_value = from.name == "f32"
+                                       ? static_cast<double>(static_cast<float>(below))
+                                       : static_cast<double>(below);
+        const bool exact = static_cast<Wide>(below_value) == below;
+        auto low = exact ? fn.fcmp(FPred::Ole, v, bits(v.type, below_value))
+                         : fn.fcmp(FPred::Olt, v, bits(v.type, static_cast<double>(minimum(to))));
+        const int value_bits = to.bits() - (to.signed_int() ? 1 : 0);
+        auto high = fn.fcmp(FPred::Oge, v, bits(v.type, std::ldexp(1.0, value_bits)));
         auto nan = fn.fcmp(FPred::Uno, v, v);
         auto range = fn.binary(BinOp::Or, low, high);
         auto invalid = fn.binary(BinOp::Or, nan, range);

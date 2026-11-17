@@ -538,6 +538,9 @@ struct Unit {
     std::map<std::string, ImportedSymbol> symbol_paths;
     std::string package_id;
     std::vector<Span> inactive_spans;
+    // The path runtime panics print: relative to the unit's module root, `/` separators
+    // (load_program fills it; empty -> lowering uses source->path).
+    std::string runtime_path;
 };
 struct CompilerPackage {
     std::filesystem::path root, source_root, entry;

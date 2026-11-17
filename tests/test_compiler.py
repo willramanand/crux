@@ -1682,6 +1682,52 @@ class CompilerTests(unittest.TestCase):
                 with self.subTest(body=body, mode=mode):
                     self.native('module tests::panic;\n' + body, panic=panic, mode=mode)
 
+    def test_panic_messages(self):
+        # Each category prints its own text; the location is relative to the module root, so a
+        # binary does not embed the directory it was built in.
+        source = self.module_fixture({
+            "main.cx": "module app;\nimport geometry::grid;\n"
+                          "fn main(): i32 {\n    return grid::cell(2);\n}\n",
+            "geometry/grid.cx": "module geometry::grid;\n"
+                                   "pub fn cell(i: usize): i32 {\n"
+                                   "    let a: u8[2] = [1, 2];\n    return a[i] as i32;\n}\n"})
+        executable = source.parent / ("program.exe" if os.name == "nt" else "program")
+        for mode in ([], ["--release"]):
+            with self.subTest(mode=mode):
+                result = self.invoke("build", source, "-o", executable, "--format", "json", *mode)
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+                run = subprocess.run([str(executable)], capture_output=True, text=True, timeout=10)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertEqual(run.stderr.splitlines()[0],
+                                 "geometry/grid.cx:4:12: P0006: index out of bounds")
+                binary = executable.read_bytes()
+                for spelling in {str(source.parent), source.parent.as_posix()}:
+                    self.assertNotIn(spelling.encode(), binary)
+        cases = [
+            ("fn f(x: i8): i8 { return x + 1; } fn main() { let x = f(127); }",
+             "P0001: integer overflow"),
+            ("fn f(x: i32): i32 { return 1 / x; } fn main() { let x = f(0); }",
+             "P0002: division by zero"),
+            ("fn f(x: i32): i32 { return 1 << x; } fn main() { let x = f(32); }",
+             "P0003: shift count out of range"),
+            ("fn f(x: f64): u8 { return x as u8; } fn main() { let x = f(256.0); }",
+             "P0004: conversion out of range"),
+        ]
+        for body, message in cases:
+            with self.subTest(body=body):
+                self.native("module main;\n" + body, panic="main.cx:2:")
+                source = self.fixture("module main;\n" + body)
+                executable = source.parent / ("program.exe" if os.name == "nt" else "program")
+                self.invoke("build", source, "-o", executable, "--format", "json")
+                run = subprocess.run([str(executable)], capture_output=True, text=True, timeout=10)
+                self.assertTrue(run.stderr.startswith("main.cx:2:"), run.stderr)
+                self.assertIn(": " + message + "\n", run.stderr)
+        # One message global per category per module, however many checks use it.
+        [ir] = self.generated_ir("module main; fn f(a: i32, b: i32): i32 { "
+                                 "return a + b + a + b; } fn main() { let x = f(1, 2) + 3; }")
+        self.assertEqual(ir.count("@.panic.P0001 = "), 1)
+        self.assertGreaterEqual(ir.count("ptr @.panic.P0001"), 3)
+
     def test_negative_cases(self):
         cases = [
             ("fn main(){let x:u8=256;}", "E0501"),
@@ -2823,9 +2869,10 @@ class CompilerTests(unittest.TestCase):
 
     def test_floating_cast_traps(self):
         programs=[
-            "fn f(x:f64):u8{return x as u8;} fn main(){let x=f(255.5);}",
-            "fn f(x:f64):u8{return x as u8;} fn main(){let x=f(-0.5);}",
-            "fn f(x:f64):i8{return x as i8;} fn main(){let x=f(-128.5);}",
+            "fn f(x:f64):u8{return x as u8;} fn main(){let x=f(256.0);}",
+            "fn f(x:f64):u8{return x as u8;} fn main(){let x=f(-1.0);}",
+            "fn f(x:f64):i8{return x as i8;} fn main(){let x=f(-129.0);}",
+            "fn f(x:f32):u8{return x as u8;} fn main(){let x=f(-1.0);}",
             "fn f(x:f64):i64{return x as i64;} fn main(){let x=f(9223372036854775808.0);}",
             "fn f(x:f64):u64{return x as u64;} fn main(){let x=f(18446744073709551616.0);}",
             "fn f(x:f32):i32{return x as i32;} fn main(){let x=f(2147483648.0);}",
@@ -2836,12 +2883,31 @@ class CompilerTests(unittest.TestCase):
         for body in programs:
             for mode in ("debug","release"):
                 with self.subTest(body=body,mode=mode): self.native("module float_traps; "+body,panic="P0004",mode=mode)
+        # Casts truncate toward zero, then check the range: runtime and constant folding agree.
+        truncating = """module float_values;
+fn u(x: f64): u8 { return x as u8; }
+fn s(x: f64): i8 { return x as i8; }
+fn w(x: f64): i64 { return x as i64; }
+fn h(x: f32): u8 { return x as u8; }
+fn main(): i32 {
+    if (u(255.5) != 255 || u(-0.5) != 0 || u(-0.999) != 0 || h(255.75) != 255) { return 1; }
+    if (s(-128.5) != -128 || s(127.9) != 127 || s(-0.5) != 0) { return 2; }
+    if (w(-9223372036854775808.0) != -9223372036854775807 - 1) { return 3; }
+    let a = (-0.5) as u8;
+    let b = 255.5 as u8;
+    let c = (-128.5) as i8;
+    if (a != 0 || b != 255 || c != -128) { return 4; }
+    return 42;
+}
+"""
+        for mode in ("debug","release"):
+            with self.subTest(mode=mode): self.native(truncating,42,mode=mode)
 
     def test_floating_diagnostics(self):
         cases=[
             ("let x=1e400;","E0501"),("let x:f32=1e100;","E0501"),
             ("let x=(0.0/0.0) as i32;","E0501"),("let x=256.0 as u8;","E0501"),
-            ("let x=1e300 as f32;","E0501"),("let x=1.0%2.0;","E0102"),
+            ("let x=1e300 as f32;","E0501"),("let x=(-1.0) as u8;","E0501"),("let x=(-129.0) as i8;","E0501"),("let x=1.0%2.0;","E0102"),
             ("let x=~1.0;","E0102"),("if(1.0){}","E0102"),
             ("let a:f32=1.0;let b:f64=a;","E0102"),
             ("let x=1e+;","E0003"),("let x=1._5;","E0003"),("let x=1e_2;","E0003"),

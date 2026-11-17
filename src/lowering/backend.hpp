@@ -20,7 +20,8 @@ class Backend {
     IrTypes types;
     ModuleBuilder module{types};
     FunctionBuilder fn{types, module};
-    int message_id = 0;
+    // One panic message global per category per module (`@.panic.Pxxxx`).
+    std::map<std::string, Addr> panic_messages;
     std::vector<std::pair<std::string, std::string>> loops;
     struct ResourceSlot {
         Addr pointer, flag;
