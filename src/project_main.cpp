@@ -321,10 +321,14 @@ int run_project(int argc, char** argv) {
                 destination = fs::absolute(destination);
                 for (const auto& [id, package] : graph.packages) {
                     (void)id;
-                    if (crux::same_path(destination, package.root / "crux.toml") ||
-                        crux::same_path(destination, package.root / "crux.lock") ||
-                        crux::same_path(destination, package.root / "cairn.toml") ||
-                        crux::same_path(destination, package.root / "cairn.lock")) {
+                    bool metadata = crux::same_path(destination, package.root / "crux.toml") ||
+                                    crux::same_path(destination, package.root / "crux.lock");
+                    for (const auto& format : cp::legacy_formats) {
+                        metadata = metadata ||
+                                   crux::same_path(destination, package.root / format.manifest) ||
+                                   crux::same_path(destination, package.root / format.lock);
+                    }
+                    if (metadata) {
                         throw cp::Error(
                             "PKG0003",
                             "output must not overwrite package metadata or a linked alias of it");
@@ -352,7 +356,7 @@ int run_project(int argc, char** argv) {
             std::vector<fs::path> files;
             if (fs::is_directory(root / "tests")) {
                 for (const auto& file : fs::directory_iterator(root / "tests")) {
-                    if (file.is_regular_file() && file.path().extension() == ".crn") {
+                    if (file.is_regular_file() && cp::legacy_source(file.path())) {
                         throw cp::Error("PKG0003", "legacy test sources require crux migrate");
                     }
                     if (file.is_regular_file() && file.path().extension() == ".cx") {

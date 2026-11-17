@@ -4,12 +4,15 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
-# Preserve an explicitly configured pre-rename toolchain. New names take precedence.
-foreach(setting LLVM_VERSION CLANG HOST_INCLUDE HOST_LIB LLD)
-  if(DEFINED CAIRN_${setting} AND NOT DEFINED CRUX_${setting})
-    set(CRUX_${setting} "${CAIRN_${setting}}" CACHE STRING "Migrated Cairn toolchain setting")
-    message(STATUS "Migrated CAIRN_${setting} to CRUX_${setting}")
-  endif()
+# Preserve an explicitly configured pre-rename toolchain: the interim name's settings, then
+# Cairn's. New names take precedence.
+foreach(legacy COVAL CAIRN) # rename-crux:keep
+  foreach(setting LLVM_VERSION CLANG HOST_INCLUDE HOST_LIB LLD)
+    if(DEFINED ${legacy}_${setting} AND NOT DEFINED CRUX_${setting})
+      set(CRUX_${setting} "${${legacy}_${setting}}" CACHE STRING "Migrated pre-rename toolchain setting")
+      message(STATUS "Migrated ${legacy}_${setting} to CRUX_${setting}")
+    endif()
+  endforeach()
 endforeach()
 set(CRUX_LLVM_VERSION "23.1.1" CACHE STRING "Tested LLVM release")
 find_program(CRUX_CLANG NAMES clang clang.exe HINTS "C:/Program Files/LLVM/bin" REQUIRED)

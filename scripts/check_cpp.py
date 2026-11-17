@@ -27,7 +27,7 @@ def find_tool(name, override, cache):
         if resolved: return resolved
         raise RuntimeError(f"tool not found: {override}")
     candidates=[]
-    configured=cache.get("CRUX_CLANG") or cache.get("CAIRN_CLANG")
+    configured=cache.get("CRUX_CLANG") or cache.get("COVAL_CLANG") or cache.get("CAIRN_CLANG")  # rename-crux:keep
     if configured:
         directory=Path(configured).parent
         candidates.extend((directory/(name+".exe"), directory/(name+"-23"), directory/name))

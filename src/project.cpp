@@ -7,6 +7,26 @@ namespace {
 [[noreturn]] void fail(const std::string& code, const std::string& message) {
     throw Error(code, message);
 }
+// The pre-rename manifest (or lock) in a directory; two legacy generations at once conflict.
+std::optional<fs::path> legacy_file(const fs::path& directory, bool lock) {
+    std::optional<fs::path> found;
+    for (const auto& format : legacy_formats) {
+        auto path = directory / (lock ? format.lock : format.manifest);
+        if (fs::exists(path)) {
+            if (found) {
+                fail("PKG0003", "multiple legacy " + std::string(lock ? "lockfiles" : "manifests") +
+                                    " at " + directory.string() + "; keep one and migrate it");
+            }
+            found = std::move(path);
+        }
+    }
+    return found;
+}
+bool has_manifest(const fs::path& directory) {
+    return fs::exists(directory / "crux.toml") ||
+           std::any_of(legacy_formats.begin(), legacy_formats.end(),
+                       [&](const auto& format) { return fs::exists(directory / format.manifest); });
+}
 std::string text(const toml::table& table) {
     std::ostringstream out;
     out << table;
@@ -62,17 +82,16 @@ fs::path contained(const fs::path& root, const std::string& relative) {
 Package package_at(const fs::path& root, const fs::path& workspace,
                    const toml::table* replacement = nullptr, bool migration = false,
                    const std::string& migrated_extension = {}) {
-    if (!migration && fs::exists(root / "cairn.toml")) {
+    const auto legacy = legacy_file(root, false);
+    if (!migration && legacy) {
         fail("PKG0003", "legacy or conflicting manifest at " + root.string() +
                             "; run crux migrate explicitly");
     }
-    if (migration && fs::exists(root / "cairn.toml") && fs::exists(root / "crux.toml")) {
+    if (migration && legacy && fs::exists(root / "crux.toml")) {
         fail("PKG0003", "both old and new manifests exist: " + root.string());
     }
-    auto data = replacement
-                    ? *replacement
-                    : document(root / (migration && fs::exists(root / "cairn.toml") ? "cairn.toml"
-                                                                                    : "crux.toml"));
+    auto data =
+        replacement ? *replacement : document(migration && legacy ? *legacy : root / "crux.toml");
     for (const auto& [key, unused] : data) {
         (void)unused;
         if (key.str() != "package" && key.str() != "dependencies" && key.str() != "tool" &&
@@ -103,13 +122,21 @@ Package package_at(const fs::path& root, const fs::path& workspace,
         contained(root, (*declaration)["source_root"].value_or(std::string{"src"}));
     std::string entry = (*declaration)["entry"].value_or(std::string{});
     if (entry.empty()) {
-        if (fs::is_regular_file(root / "src/main.cx")) {
-            entry = "src/main.cx";
-        } else if (migration && fs::is_regular_file(root / "src/main.crn")) {
-            entry = "src/main.crn";
-        } else {
-            entry = migration && fs::is_regular_file(root / "src/lib.crn") ? "src/lib.crn"
-                                                                           : "src/lib.cx";
+        entry = "src/lib.cx";
+        for (const std::string stem : {"src/main", "src/lib"}) {
+            std::vector<std::string> candidates{stem + ".cx"};
+            for (const auto& format : legacy_formats) {
+                if (migration) {
+                    candidates.push_back(stem + std::string(format.extension));
+                }
+            }
+            const auto found =
+                std::find_if(candidates.begin(), candidates.end(),
+                             [&](const auto& c) { return fs::is_regular_file(root / c); });
+            if (found != candidates.end()) {
+                entry = *found;
+                break;
+            }
         }
     }
     if (!migrated_extension.empty()) {
@@ -118,15 +145,24 @@ Package package_at(const fs::path& root, const fs::path& workspace,
         entry = selected.generic_string();
     }
     package.entry = contained(root, entry);
-    auto counterpart = package.entry;
-    counterpart.replace_extension(package.entry.extension() == ".crn" ? ".cx" : ".crn");
-    if (migration && fs::exists(package.entry) && fs::exists(counterpart)) {
+    // The same entry under the current or another legacy extension.
+    bool counterpart = false;
+    std::vector<std::string_view> extensions{".cx"};
+    for (const auto& format : legacy_formats) {
+        extensions.push_back(format.extension);
+    }
+    for (const auto extension : extensions) {
+        auto other = package.entry;
+        other.replace_extension(extension);
+        counterpart = counterpart || (other != package.entry && fs::is_regular_file(other));
+    }
+    if (migration && fs::exists(package.entry) && counterpart) {
         fail("PKG0003", "duplicate old/new entry sources: " + package.entry.string());
     }
-    if (!fs::is_regular_file(package.entry) && !(migration && fs::is_regular_file(counterpart))) {
+    if (!fs::is_regular_file(package.entry) && !(migration && counterpart)) {
         fail("PKG0002", "missing package entry: " + package.entry.string());
     }
-    if (package.entry.extension() != ".cx" && !(migration && package.entry.extension() == ".crn")) {
+    if (package.entry.extension() != ".cx" && !(migration && legacy_source(package.entry))) {
         fail("PKG0003", "package entries require .cx sources; run crux migrate explicitly");
     }
     if (data.contains("native")) {
@@ -586,13 +622,16 @@ fs::path discover(const fs::path& start) {
         fail("PKG0002", "requested manifest/directory does not exist: " + root.string());
     }
     if (fs::is_regular_file(root)) {
-        if (root.filename() != "crux.toml" && root.filename() != "cairn.toml") {
+        const auto name = root.filename().string();
+        if (name != "crux.toml" &&
+            std::none_of(legacy_formats.begin(), legacy_formats.end(),
+                         [&](const auto& format) { return format.manifest == name; })) {
             fail("PKG0001", "--manifest-path must name crux.toml or its containing directory");
         }
         root = root.parent_path();
     }
     for (;;) {
-        if (fs::exists(root / "cairn.toml")) {
+        if (legacy_file(root, false)) {
             fail("PKG0003", "legacy/conflicting project manifest at " + root.string() +
                                 "; run crux migrate explicitly");
         }
@@ -607,7 +646,7 @@ fs::path discover(const fs::path& start) {
 }
 Graph resolve(const fs::path& root, bool locked, bool prepare) {
     const auto lock = root / "crux.lock";
-    if (fs::exists(root / "cairn.lock")) {
+    if (legacy_file(root, true)) {
         fail("PKG0003", "legacy/conflicting lockfile; run crux migrate explicitly");
     }
     if (fs::is_regular_file(lock)) {
@@ -665,7 +704,7 @@ void add_dependency(const fs::path& root, const std::string& alias, const fs::pa
         fail("PKG0007",
              "add would change dependency resolution under --locked; no files were modified");
     }
-    if (fs::exists(root / "cairn.lock")) {
+    if (legacy_file(root, true)) {
         fail("PKG0003",
              "legacy/conflicting lockfile; migrate it explicitly before adding dependencies");
     }
@@ -733,7 +772,7 @@ void create(const fs::path& destination, bool library) {
 size_t migrate(const fs::path& root) {
     auto directory = fs::canonical(root);
     for (auto parent = directory;; parent = parent.parent_path()) {
-        if (fs::exists(parent / "cairn.toml") || fs::exists(parent / "crux.toml")) {
+        if (has_manifest(parent)) {
             directory = parent;
             break;
         }
@@ -741,15 +780,15 @@ size_t migrate(const fs::path& root) {
             break;
         }
     }
-    const auto old_manifest = directory / "cairn.toml", new_manifest = directory / "crux.toml";
-    const auto old_lock = directory / "cairn.lock", new_lock = directory / "crux.lock";
-    if ((fs::exists(old_manifest) && fs::exists(new_manifest)) ||
-        (fs::exists(old_lock) && fs::exists(new_lock))) {
+    const auto old_manifest = legacy_file(directory, false),
+               old_lock = legacy_file(directory, true);
+    const auto new_manifest = directory / "crux.toml", new_lock = directory / "crux.lock";
+    if ((old_manifest && fs::exists(new_manifest)) || (old_lock && fs::exists(new_lock))) {
         fail("PKG0003",
              "both legacy and Crux manifest/lock paths exist; resolve conflicts before migration");
     }
-    const auto manifest_path = fs::exists(old_manifest) ? old_manifest : new_manifest;
-    const auto lock_path = fs::exists(old_lock) ? old_lock : new_lock;
+    const auto manifest_path = old_manifest.value_or(new_manifest);
+    const auto lock_path = old_lock.value_or(new_lock);
     writable_metadata(manifest_path);
     writable_metadata(lock_path);
     std::optional<toml::table> manifest;
@@ -766,7 +805,7 @@ size_t migrate(const fs::path& root) {
         }
         auto* declaration = (*manifest)["package"].as_table();
         const auto entry = (*declaration)["entry"].value<std::string>();
-        if (entry && fs::path(*entry).extension() == ".crn") {
+        if (entry && legacy_source(fs::path(*entry))) {
             auto converted = fs::path(*entry);
             converted.replace_extension(".cx");
             declaration->insert_or_assign("entry", converted.generic_string());
@@ -780,9 +819,12 @@ size_t migrate(const fs::path& root) {
         }
         roots = {directory};
     }
-    static const std::set<std::string> ignored = {
-        ".git",   ".cairn", ".crux",         ".codex-attachments", "third_party",
-        "vendor", "build",  "build-release", "build-linux",        "build-linux-release"};
+    std::set<std::string> ignored = {".git",          ".crux",       ".codex-attachments",
+                                     "third_party",   "vendor",      "build",
+                                     "build-release", "build-linux", "build-linux-release"};
+    for (const auto& format : legacy_formats) {
+        ignored.insert("." + fs::path(format.manifest).stem().string()); // legacy cache directory
+    }
     for (const auto& source_root : roots) {
         if (!fs::is_directory(source_root)) {
             continue;
@@ -792,12 +834,11 @@ size_t migrate(const fs::path& root) {
             const auto& entry = *iterator;
             if (entry.is_directory() &&
                 (entry.is_symlink() || ignored.contains(entry.path().filename().string()) ||
-                 (entry.path() != directory && (fs::exists(entry.path() / "cairn.toml") ||
-                                                fs::exists(entry.path() / "crux.toml"))))) {
+                 (entry.path() != directory && has_manifest(entry.path())))) {
                 iterator.disable_recursion_pending();
                 continue;
             }
-            if ((entry.path().extension() == ".crn" || entry.path().extension() == ".cx") &&
+            if ((legacy_source(entry.path()) || entry.path().extension() == ".cx") &&
                 entry.is_regular_file()) {
                 if (entry.is_symlink()) {
                     fail("PKG0003", "symlinked legacy source requires explicit manual migration: " +
@@ -813,16 +854,17 @@ size_t migrate(const fs::path& root) {
         std::string before, after;
     };
     std::vector<SourceEdit> edits;
+    std::set<fs::path> destinations;
     for (const auto& source : sources) {
         auto destination = source;
-        const bool rename = source.extension() == ".crn";
+        const bool rename = legacy_source(source);
         if (rename) {
             destination.replace_extension(".cx");
         }
         contained(directory, portable(source, directory));
         contained(directory, portable(destination, directory));
         writable_metadata(source);
-        if (rename && fs::exists(destination)) {
+        if ((rename && fs::exists(destination)) || !destinations.insert(destination).second) {
             fail("PKG0003", "duplicate migrated source: " + destination.string());
         }
         if (rename) {
@@ -878,11 +920,11 @@ size_t migrate(const fs::path& root) {
         }
         lock_after = text(data);
     }
-    if (fs::is_regular_file(old_manifest)) {
-        moves.emplace_back(old_manifest, new_manifest);
+    if (old_manifest && fs::is_regular_file(*old_manifest)) {
+        moves.emplace_back(*old_manifest, new_manifest);
     }
-    if (fs::is_regular_file(old_lock)) {
-        moves.emplace_back(old_lock, new_lock);
+    if (old_lock && fs::is_regular_file(*old_lock)) {
+        moves.emplace_back(*old_lock, new_lock);
     }
     size_t completed = 0;
     try {

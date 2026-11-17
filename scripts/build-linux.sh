@@ -28,13 +28,18 @@ esac
 if [[ -n "$variant" && "$configuration" == "Release" ]]; then
   build_dir="$build_dir-release"
 fi
+# Pre-rename environment names (the interim name's, then CAIRN_*) apply only when CRUX_* is unset.
+cxx="${CRUX_CXX:-${COVAL_CXX:-${CAIRN_CXX:-/usr/bin/clang++-23}}}" # rename-crux:keep
+clang="${CRUX_CLANG:-${COVAL_CLANG:-${CAIRN_CLANG:-/usr/bin/clang-23}}}" # rename-crux:keep
+llvm_version="${CRUX_LLVM_VERSION:-${COVAL_LLVM_VERSION:-${CAIRN_LLVM_VERSION:-23.1.6}}}" # rename-crux:keep
+jobs="${CRUX_BUILD_JOBS:-${COVAL_BUILD_JOBS:-${CAIRN_BUILD_JOBS:-4}}}" # rename-crux:keep
 cmake -S "$repo_dir" -B "$build_dir" -G Ninja \
   -DCMAKE_BUILD_TYPE="$configuration" \
-  -DCMAKE_CXX_COMPILER="${CRUX_CXX:-${CAIRN_CXX:-/usr/bin/clang++-23}}" \
-  -DCRUX_CLANG="${CRUX_CLANG:-${CAIRN_CLANG:-/usr/bin/clang-23}}" \
-  -DCRUX_LLVM_VERSION="${CRUX_LLVM_VERSION:-${CAIRN_LLVM_VERSION:-23.1.6}}" \
+  -DCMAKE_CXX_COMPILER="$cxx" \
+  -DCRUX_CLANG="$clang" \
+  -DCRUX_LLVM_VERSION="$llvm_version" \
   "${options[@]}"
-cmake --build "$build_dir" --parallel "${CRUX_BUILD_JOBS:-${CAIRN_BUILD_JOBS:-4}}"
+cmake --build "$build_dir" --parallel "$jobs"
 if [[ "$variant" != "fuzz" && "$run_tests" == 1 ]]; then
   ctest --test-dir "$build_dir" --output-on-failure
 fi

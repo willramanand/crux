@@ -48,7 +48,7 @@ bash scripts/build-linux.sh
 bash scripts/build-linux.sh Release
 ~~~
 
-Use `CRUX_CLANG`, `CRUX_LLVM_VERSION`, and (Linux script) `CRUX_CXX` to select an explicit installation. Existing `CAIRN_*` toolchain settings migrate when their new names are absent; new explicit values take precedence. Existing LLVM directories need no rename. Installed Clang suffices for the subprocess backend; a full LLVM source build is optional. Cross compilation remains unsupported.
+Use `CRUX_CLANG`, `CRUX_LLVM_VERSION`, and (Linux script) `CRUX_CXX` to select an explicit installation. Existing `COVAL_*` and `CAIRN_*` toolchain settings migrate when their new names are absent; new explicit values take precedence. Existing LLVM directories need no rename. Installed Clang suffices for the subprocess backend; a full LLVM source build is optional. Cross compilation remains unsupported. <!-- rename-crux:keep -->
 
 ## Compile a source directly
 
@@ -96,7 +96,7 @@ fn main(): i32 {
 
 `crux.toml` declares local dependencies; versioned `crux.lock` records identities and edges with relative paths. Body edits invalidate compiler artifacts without rewriting locks. `fetch` prepares local resolution without compiling; `check`/`plan` require prepared metadata and never fetch or execute project code. `test` executes sorted standalone `tests/*.cx` programs; zero means success. Git/registry sources, native recipes, binding generation and C-call execution remain explicitly unsupported.
 
-Legacy projects require `crux migrate DIRECTORY`. It preflights conflicts, preserves TOML settings and recognized lock selections, and renames owned `.crn` sources. Unknown/stale locks fail without re-resolution or file changes. Direct `cruxc` temporarily accepts `.crn` inputs; duplicate old/new module files are diagnosed.
+Legacy projects require `crux migrate DIRECTORY`. It preflights conflicts, preserves TOML settings and recognized lock selections, and renames owned `.crn` and `.coval` sources (with `cairn.*` or `coval.*` metadata). Unknown/stale locks fail without re-resolution or file changes. Direct `cruxc` temporarily accepts `.crn` inputs; duplicate old/new module files are diagnosed. <!-- rename-crux:keep -->
 
 ## C++ quality and validation
 

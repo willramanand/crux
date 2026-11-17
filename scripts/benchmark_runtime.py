@@ -412,7 +412,9 @@ def main():
                 raise RuntimeError("baseline hardware/settings/work count differ")
             data["baseline_review"]={}
             for name,variant in data["variants"].items():
-                historical=baseline["workloads"][kind]["variants"].get(name)
+                recorded=baseline["workloads"][kind]["variants"]
+                # Baselines measured before the Crux rename name the checked variant coval_checked.  # rename-crux:keep
+                historical=recorded.get(name) or recorded.get(name.replace("crux", "coval"))  # rename-crux:keep
                 if historical:
                     limit=historical["summary"]["max_ms"]
                     data["baseline_review"][name]={"observed_limit_ms":limit,"status":"needs_repeat" if variant["summary"]["median_ms"]>limit else "within_observed_band"}

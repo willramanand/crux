@@ -14,6 +14,10 @@ COMPILER=Path(sys.argv[2]).resolve()
 WORK=Path(sys.argv[3]).resolve()
 WORK.mkdir(parents=True,exist_ok=True)
 sys.argv[1:]=sys.argv[4:]
+# The interim name before Crux (docs/Crux_Rename_Update.md); spelled in pieces so the rename
+# script never rewrites it.
+INTERIM='co'+'val'
+INTERIM_EXT='.'+INTERIM
 
 class ProjectTests(unittest.TestCase):
     def setUp(self):
@@ -254,6 +258,69 @@ class ProjectTests(unittest.TestCase):
         (app/'src/main.cx').write_text('module main; fn main(){}')
         before=self.snapshot(app)
         self.invoke('migrate',app,expected=1)
+        self.assertEqual(self.snapshot(app),before)
+
+    def interim_project(self, name, lock=True):
+        """A project in the interim pre-Crux format. With a lock, the manifest keeps the entry the
+        lock was resolved against (as the Cairn-era lock test does); without one, the manifest
+        names the interim-extension entry."""
+        app=self.new(name)
+        selections=tomllib.loads((app/'crux.lock').read_text())
+        manifest=(app/'crux.toml').read_text()
+        if lock:
+            (app/'crux.lock').rename(app/('%s.lock'%INTERIM))
+        else:
+            (app/'crux.lock').unlink()
+            manifest=manifest.replace('src/main.cx','src/main'+INTERIM_EXT)+'[tool.settings]\nkeep="unchanged"\n'
+        (app/('%s.toml'%INTERIM)).write_text(manifest)
+        (app/'crux.toml').unlink()
+        (app/'src/main.cx').rename(app/('src/main'+INTERIM_EXT))
+        return app,selections
+
+    def test_interim_name_lock_migration_preserves_selections(self):
+        app,selections=self.interim_project('interim')
+        self.invoke('migrate',app)
+        self.assertFalse((app/('%s.lock'%INTERIM)).exists())
+        self.assertEqual(tomllib.loads((app/'crux.lock').read_text()),selections)
+        self.invoke('run','--manifest-path',app/'crux.toml','--locked','--offline')
+
+    def test_interim_name_migration_renames_sources_and_settings(self):
+        app,_=self.interim_project('interim',lock=False)
+        (app/'tests').mkdir()
+        (app/('tests/answer'+INTERIM_EXT)).write_text('module answer; fn main():i32{return 0;}')
+        cache=app/('.'+INTERIM)/'compiler'
+        cache.mkdir(parents=True)
+        (cache/('stale'+INTERIM_EXT)).write_text('not a source')
+        before=self.snapshot(app)
+        for command in ('build','check','fetch'):
+            failed=self.invoke(command,'--manifest-path',app,'--offline',expected=1)
+            self.assertEqual(failed['diagnostics'][0]['code'],'PKG0003')
+            self.assertEqual(self.snapshot(app),before)
+        self.invoke('migrate',app)
+        self.assertFalse((app/('%s.toml'%INTERIM)).exists())
+        self.assertFalse((app/('src/main'+INTERIM_EXT)).exists())
+        self.assertTrue((app/'src/main.cx').is_file())
+        self.assertTrue((app/'tests/answer.cx').is_file())
+        self.assertTrue((cache/('stale'+INTERIM_EXT)).is_file())
+        manifest=tomllib.loads((app/'crux.toml').read_text())
+        self.assertEqual(manifest['package']['entry'],'src/main.cx')
+        self.assertEqual(manifest['tool']['settings']['keep'],'unchanged')
+        self.invoke('run','--manifest-path',app/'crux.toml','--offline')
+        self.assertEqual(len(self.invoke('test','--manifest-path',app/'crux.toml','--offline')['tests']),1)
+
+    def test_mixed_legacy_generations_are_nonmutating_conflicts(self):
+        app,_=self.interim_project('mixed')
+        (app/'cairn.toml').write_text((app/('%s.toml'%INTERIM)).read_text())
+        before=self.snapshot(app)
+        for command in (('migrate',app),('build','--manifest-path',app,'--offline')):
+            failed=self.invoke(*command,expected=1)
+            self.assertEqual(failed['diagnostics'][0]['code'],'PKG0003')
+            self.assertEqual(self.snapshot(app),before)
+        (app/'cairn.toml').unlink()
+        (app/'src/main.crn').write_text('module main; fn main(){}')
+        before=self.snapshot(app)
+        failed=self.invoke('migrate',app,expected=1)
+        self.assertEqual(failed['diagnostics'][0]['code'],'PKG0003')
         self.assertEqual(self.snapshot(app),before)
 
     def test_c_abi_integration_is_unavailable(self):
