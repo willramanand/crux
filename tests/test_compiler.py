@@ -2067,6 +2067,36 @@ class CompilerTests(unittest.TestCase):
         self.assertTrue((blocker/"keep").is_file())
         self.assertEqual(sorted(p.name for p in source.parent.glob(".program.coval-staged*")),[blocker.name])
 
+    def test_lock_wait_is_reported(self):
+        """A build blocked on another holder's output lock says what it waits for."""
+        source=self.fixture("module waiting; fn main():i32{return 5;}","lock wait")
+        output=source.parent/("program.exe" if os.name=="nt" else "program")
+        lock=source.parent/("."+output.name+".coval-lock")
+        holder=open(lock,"a+b")
+        try:
+            if os.name=="nt":
+                import msvcrt
+                holder.seek(0)
+                msvcrt.locking(holder.fileno(),msvcrt.LK_NBLCK,1)
+            else:
+                import fcntl
+                fcntl.flock(holder.fileno(),fcntl.LOCK_EX)
+            build=subprocess.Popen([str(COMPILER),"build",str(source),"-o",str(output),"--cache-root",
+                                    str(source.parent/"cache"),"--format","json"],
+                                   stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+            time.sleep(3.5)
+            self.assertIsNone(build.poll(),"the build must wait for the held lock")
+        finally:
+            if os.name=="nt":
+                holder.seek(0)
+                msvcrt.locking(holder.fileno(),msvcrt.LK_UNLCK,1)
+            holder.close()
+        stdout,stderr=build.communicate(timeout=120)
+        self.assertEqual(json.loads(stdout)["status"],"success",stdout)
+        self.assertIn("waiting for lock",stderr)
+        self.assertIn(lock.name,stderr)
+        self.assertEqual(subprocess.run([str(output)],timeout=10).returncode,5)
+
     @unittest.skipUnless(os.name=="nt","Windows refuses to replace a file held open")
     def test_publish_waits_for_brief_output_holds(self):
         """An output held open briefly (a just-exited program, an antivirus scan) is replaced."""

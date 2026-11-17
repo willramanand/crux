@@ -73,7 +73,8 @@ void publish_file(const std::filesystem::path& staged, const std::filesystem::pa
 // the path and the reason to stderr and returns false instead of throwing.
 bool remove_tree_or_warn(const std::filesystem::path& path);
 // Exclusive OS advisory lock (LockFileEx / flock) on a persistent lock file, held until
-// destruction; the OS releases it if the process dies. Lock files are never deleted.
+// destruction; the OS releases it if the process dies. Lock files are never deleted. A holder
+// that waits more than about 2 s says so on stderr ("waiting for lock <path>").
 class FileLock {
   public:
     explicit FileLock(const std::filesystem::path& path);

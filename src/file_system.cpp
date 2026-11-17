@@ -2,7 +2,9 @@
 // unit so the platform headers (windows.h, fcntl.h) never leak into the rest of the compiler.
 #include "coval.hpp"
 
+#include <chrono>
 #include <cstdio>
+#include <thread>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -146,6 +148,28 @@ std::string read_file(const std::filesystem::path& path, size_t limit) {
     }
     throw std::runtime_error("cannot read " + path.string());
 }
+namespace {
+enum class LockAttempt { Locked, Busy, Failed };
+// Polls a non-blocking lock for about 2 s, then says on stderr that this process is waiting
+// (another build holds the lock) and blocks. Returns false if locking fails outright.
+template <typename Attempt> bool acquire(const std::filesystem::path& path, Attempt attempt) {
+    using namespace std::chrono;
+    const auto deadline = steady_clock::now() + seconds(2);
+    while (true) {
+        const auto result = attempt(false);
+        if (result != LockAttempt::Busy) {
+            return result == LockAttempt::Locked;
+        }
+        if (steady_clock::now() >= deadline) {
+            break;
+        }
+        std::this_thread::sleep_for(milliseconds(20));
+    }
+    std::fprintf(stderr, "waiting for lock %s\n", path.string().c_str());
+    std::fflush(stderr);
+    return attempt(true) == LockAttempt::Locked;
+}
+} // namespace
 bool remove_tree_or_warn(const std::filesystem::path& path) {
     std::error_code error;
     std::filesystem::remove_all(path, error);
@@ -169,8 +193,16 @@ FileLock::FileLock(const std::filesystem::path& path) {
     if (file == INVALID_HANDLE_VALUE) {
         throw std::runtime_error("cannot open cache lock " + path.string());
     }
-    OVERLAPPED region{};
-    if (!LockFileEx(file, LOCKFILE_EXCLUSIVE_LOCK, 0, MAXDWORD, MAXDWORD, &region)) {
+    auto attempt = [&](bool wait) {
+        OVERLAPPED region{};
+        const DWORD flags = LOCKFILE_EXCLUSIVE_LOCK | (wait ? 0 : LOCKFILE_FAIL_IMMEDIATELY);
+        if (LockFileEx(file, flags, 0, MAXDWORD, MAXDWORD, &region)) {
+            return LockAttempt::Locked;
+        }
+        return !wait && GetLastError() == ERROR_LOCK_VIOLATION ? LockAttempt::Busy
+                                                               : LockAttempt::Failed;
+    };
+    if (!acquire(path, attempt)) {
         CloseHandle(file);
         throw std::runtime_error("cannot lock cache " + path.string());
     }
@@ -183,11 +215,17 @@ FileLock::FileLock(const std::filesystem::path& path) {
     if (file < 0) {
         throw std::runtime_error("cannot open cache lock " + path.string());
     }
-    int status = 0;
-    do {
-        status = ::flock(file, LOCK_EX);
-    } while (status != 0 && errno == EINTR);
-    if (status != 0) {
+    auto attempt = [&](bool wait) {
+        int status = 0;
+        do {
+            status = ::flock(file, LOCK_EX | (wait ? 0 : LOCK_NB));
+        } while (status != 0 && errno == EINTR);
+        if (status == 0) {
+            return LockAttempt::Locked;
+        }
+        return !wait && errno == EWOULDBLOCK ? LockAttempt::Busy : LockAttempt::Failed;
+    };
+    if (!acquire(path, attempt)) {
         ::close(file);
         throw std::runtime_error("cannot lock cache " + path.string());
     }
