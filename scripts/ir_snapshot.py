@@ -92,7 +92,7 @@ def snapshot(args):
 
 
 ALLOCA = re.compile(r"^  (%[\w.$]+) = alloca ")
-STORE = re.compile(r"^  store [^,]+, ptr (%[\w.$]+)$")
+STORE = re.compile(r"^  store .+, ptr (%[\w.$]+)$")
 FAMILY = re.compile(r"%(otlive|ot|match|defer)(\d+)(?!\d)")
 
 
