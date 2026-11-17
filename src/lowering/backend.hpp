@@ -59,8 +59,8 @@ class Backend {
     // reads a scratch copy after its statement ends or its scalar result is computed.
     std::vector<std::pair<std::string, std::string>> taken_scratch;
     // Pooled memory slots that live until the end of the statement that took them: match
-    // scrutinees, `if let` and arm bindings. A scalar expression never frees them early, since
-    // its result may point into one. They come from the same spare pool as scratch.
+    // scrutinees, `if let` and arm bindings, checker temporaries. A scalar expression never
+    // frees them early, since its result may point into one. They share the scratch spare pool.
     std::vector<std::pair<std::string, std::string>> statement_slots;
     // Symbols whose slot is a pooled statement slot rather than their own `%sN`.
     std::map<int, std::string> pooled_places;

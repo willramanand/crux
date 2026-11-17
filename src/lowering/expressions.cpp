@@ -28,19 +28,21 @@ std::string Backend::address(const Expr& e) {
                            ", i64 0, i64 " + index);
     }
     case Expr::Temporary: {
-        local_slot(e.symbol, e.type);
+        // A checker temporary (rvalue receiver, array base, owner dereference) lives until its
+        // statement ends, where pending temporaries are dropped: a statement slot when in memory.
+        statement_local(e.symbol, e.type);
         if (memory(e.type)) {
-            into(*e.args[0], slot(e.symbol));
+            into(*e.args[0], place(e.symbol));
         } else {
             auto value = expression(*e.args[0]);
-            line("store " + ty(e.type) + " " + value + ", ptr " + slot(e.symbol));
+            line("store " + ty(e.type) + " " + value + ", ptr " + place(e.symbol));
         }
         consume(*e.args[0]);
         if (e.type.needs_cleanup()) {
             line("store i1 true, ptr " + live(e.symbol));
             pending_temporaries.push_back(local_resource(e.symbol, e.type));
         }
-        return slot(e.symbol);
+        return place(e.symbol);
     }
     default:
         throw std::logic_error("internal error: non-place address requested");

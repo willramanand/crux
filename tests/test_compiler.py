@@ -3309,24 +3309,40 @@ fn main(): i32 { let w = Wide { a: 1, b: 2, c: 3, d: 4, e: 5 };
             "return s; }",
             "noinline fn bound(): u64 { var s: u64 = 0; " +
             "if let v = maybe(1) { s += v.tag; } " * len(sites) + "return s; }",
-            "fn main(): i32 { return ((viewed() % 100) + discarded() + matched() + bound()) as i32 + "
-            "deferred(20); }",
+            # Checker temporaries (rvalue receivers, array bases) die with their statement too;
+            # an owner dereference's temporary holds only the pointer.
+            "fn Big.tag_of(self: &Big): u64 { return self.tag; }",
+            "noinline fn received(): u64 { var s: u64 = 0; " + "s += make(1).tag_of(); " * len(sites) +
+            "return s; }",
+            "noinline fn table(t: u64): u64[37500][2] { var a: u64[37500][2] = [" + zeros(37500) +
+            ", " + zeros(37500) + "]; a[1][3] = t; return a; }",
+            "noinline fn indexed(): u64 { var s: u64 = 0; " + "s += table(1)[1][3]; " * len(sites) +
+            "return s; }",
+            "noinline fn owned(t: u64): own Big { return new Big { tag: t, d0: " + zeros(65535) +
+            ", d1: " + zeros(9465) + " }; }",
+            "noinline fn dereferenced(): u64 { var s: u64 = 0; " +
+            "s += (*owned(1)).tag; " * len(sites) + "return s; }",
+            "fn main(): i32 { return ((viewed() % 100) + discarded() + matched() + bound() + "
+            "received() + indexed() + dereferenced()) as i32 + deferred(20); }",
             ""])
         for mode in ("debug", "release"):
             with self.subTest(mode=mode):
-                self.native(text, 91 + 7 + 14 + 14 + 14, mode=mode)
-        functions = ("viewed", "discarded", "deferred", "matched", "bound")
+                self.native(text, 91 + 7 + 14 * 6, mode=mode)
+        functions = ("viewed", "discarded", "deferred", "matched", "bound", "received", "indexed")
         for ir in self.generated_ir(text):
             for function in functions:
                 with self.subTest(function=function):
                     body = ir[ir.index(f"@coval_fn_main${function}("):]
                     body = body[:body.index("\n}\n")]
                     slots = re.findall(r"(%[\w.$]+) = alloca %coval_user_main\.Big\b", body)
-                    self.assertEqual(len(slots), 1, slots)
+                    self.assertEqual(len(slots), 0 if function == "indexed" else 1, slots)
                     # At most one slot per large type: no site takes a slot of its own.
                     large = [t for t in re.findall(r"= alloca (.+)$", body, re.M)
-                             if "Big" in t or "Box" in t]
+                             if "Big" in t or "Box" in t or "37500" in t]
                     self.assertEqual(len(large), len(set(large)), large)
+            body = ir[ir.index("@coval_fn_main$dereferenced("):]
+            body = body[:body.index("\n}\n")]
+            self.assertNotRegex(body, r"alloca %coval_user_main\.Big\b")
             self.assertRegex(ir, r"%defer0\.result = alloca %coval_user_main\.Big\b")
 
     # An all-zero literal is a memset, not a global as large as the value: float +0.0 is all-zero

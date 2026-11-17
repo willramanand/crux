@@ -96,8 +96,9 @@ void Backend::local_slot(int symbol, const Type& type) {
         frame.flag(live(symbol));
     }
 }
-// A local that dies within its statement (an `if let` or arm binding): a memory value takes a
-// pooled statement slot, so sibling statements share one; its drop flag stays its own.
+// A local that dies within its statement (an `if let` or arm binding, a checker temporary): a
+// memory value takes a pooled statement slot, so sibling statements share one; its drop flag
+// stays its own.
 void Backend::statement_local(int symbol, const Type& type) {
     if (!memory(type)) {
         local_slot(symbol, type);
@@ -133,9 +134,11 @@ void Backend::discard(const Expr& e) {
 }
 // Scratch copies never outlive their statement: bindings, assignments, `if let` and match arms
 // copy out of them, and borrowed rvalues live in Temporary slots instead. Statement slots die
-// with their statement too: an `if let` or arm binding's scope closes inside it, and a match
-// scrutinee is copied out of or dropped in its arms. Slots taken by an enclosing statement (a
-// match scrutinee, an `if` condition) stay taken while its body runs.
+// with their statement too: an `if let` or arm binding's scope closes inside it, a match
+// scrutinee is copied out of or dropped in its arms, and a checker temporary is dropped with the
+// statement's pending temporaries (the checker rejects retaining a reference into one). Slots
+// taken by an enclosing statement (a match scrutinee, an `if` condition) stay taken while its
+// body runs.
 void Backend::statement(const Stmt& st) {
     if (ended) {
         return;
