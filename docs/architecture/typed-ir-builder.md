@@ -124,6 +124,8 @@ bounded IR dump at a printed path. IR text byte-identical across the whole refac
   - `ir-verify`: appends `define internal void @coval.fault()` with a use-before-def.
   - `ir-type`: passed in as `LoweringOptions` to `llvm_ir` (`coval.hpp:563`, default none). The Backend emits one
     mistyped `store` through the builder.
+  - `ir-width`: passed in as `LoweringOptions::width_fault`. Integer constants are produced as i64 whatever their
+    type, so `expression()` must report the width mismatch (E9000) where the value is produced.
   - Any kind set -> artifact validation skipped (forced miss), so a cached success can never hide it.
 
 ## File map
