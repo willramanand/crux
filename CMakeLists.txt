@@ -139,7 +139,9 @@ if(BUILD_TESTING OR COVAL_FUZZ)
     add_test(NAME fuzz-formatter-self-check COMMAND coval-fuzz-formatter-inject
              "${CMAKE_CURRENT_SOURCE_DIR}/tests/fuzz/regressions")
     set_tests_properties(fuzz-formatter-self-check PROPERTIES LABELS fast
-                         PASS_REGULAR_EXPRESSION "formatter self-check failed: injected")
+                         PASS_REGULAR_EXPRESSION "formatter self-check failed: injected"
+                         # Printed only when the replay ran to the end instead of failing.
+                         FAIL_REGULAR_EXPRESSION "replayed [0-9]+ inputs")
   endif()
 endif()
 if(BUILD_TESTING)
