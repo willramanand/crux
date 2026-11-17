@@ -1,5 +1,7 @@
 # Crux naming and toolchain separation update
 
+> History: this update first named the language **Coval** (compiler `covalc`, project tool `coval`, sources `.coval`, `coval.toml`, `coval.lock`). [Crux_Rename_Update.md](Crux_Rename_Update.md) renamed it to Crux on 2026-11-17; the text below uses the current names. <!-- rename-crux:keep -->
+
 Continue the existing language implementation. The language's selected name is now **Crux**, replacing Cairn. Preserve completed implementation, tests, and approved semantics. This is a naming and responsibility-boundary change, not authorization to restart the compiler.
 
 Apply this update before `Crux_Package_Management_Agent_Update.md`. Together they supersede earlier instructions that present the compiler and project/package manager as one undifferentiated executable.

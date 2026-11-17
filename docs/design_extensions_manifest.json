@@ -19,6 +19,7 @@
     "Cairn_Syntax_Addendum.md section 6",
     "Cairn_Performance_Agent_Update.md",
     "Crux_Rename_and_Toolchain_Update.md",
+    "Crux_Rename_Update.md",
     "Crux_Package_Management_Agent_Update.md",
     "Crux_Module_Syntax_Agent_Update.md"
   ],
@@ -60,8 +61,13 @@
     },
     {
       "name": "Crux_Rename_and_Toolchain_Update.md",
-      "bytes": 8487,
-      "sha256": "81a20f271458db0a68946972308a82814ccfa6c87184781906e3fd671acde919"
+      "bytes": 8781,
+      "sha256": "3c5190e842744b92c4405a5cf17cc971b98f8e5fcf497d37fa43f5b267ce42ae"
+    },
+    {
+      "name": "Crux_Rename_Update.md",
+      "bytes": 7804,
+      "sha256": "9040430b6601141ed61c3f602d40f20798a26c3d41b1c995a1f2b9114d0de131"
     },
     {
       "name": "Crux_Package_Management_Agent_Update.md",
@@ -118,7 +124,8 @@
         "Crux_Module_Syntax_Agent_Update.md",
         "User ownership refinements, 2026-11-16",
         "User early editor-tooling milestone, 2026-11-16",
-        "User std namespace and explicit-symbol-import amendment, 2026-11-16"
+        "User std namespace and explicit-symbol-import amendment, 2026-11-16",
+        "Crux_Rename_Update.md"
       ],
       "user_amendments": [
         {
