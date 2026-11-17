@@ -157,6 +157,9 @@ class ModuleBuilder {
     // Appends `name = <linkage> T init` to the globals; the address of the new global.
     Addr global(const std::string& name, const std::string& linkage, IrType type,
                 const std::string& init);
+    // Registers `body` (a literal struct) as the body of `named` and declares
+    // `%name = type <body>`.
+    void define_type(IrType named, IrType body);
     // Records a signature; registering a different one under the same name throws.
     void declare(const Callee& callee);
     const Callee& callee(const std::string& name) const;

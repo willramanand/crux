@@ -242,6 +242,15 @@ Addr ModuleBuilder::global(const std::string& name, const std::string& linkage, 
     globals << name << " = " << linkage << ' ' << type.text() << ' ' << init << '\n';
     return {name, type, name};
 }
+void ModuleBuilder::define_type(IrType named, IrType body) {
+    const auto* fields = types.fields(body);
+    if (!fields || body->named) {
+        throw std::logic_error("internal error: IR type mismatch: body of " + named.text() +
+                               ": expected a literal struct, got " + body.text());
+    }
+    types.set_body(named, *fields);
+    declarations << named.text() << " = type " << body.text() << '\n';
+}
 void ModuleBuilder::declare(const Callee& callee) {
     auto [found, inserted] = callees.emplace(callee.name, callee);
     if (!inserted && !(found->second == callee)) {

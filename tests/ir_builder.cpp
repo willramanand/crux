@@ -224,9 +224,24 @@ void goldens() {
                 "@.msg0 = private unnamed_addr constant [2 x i8] c\"a\\00\"\n",
             "global text " + f.module.globals.str());
     require(g.pointee == f.types.array(2, f.types.i8()) && g.root == "@.msg0", "global address");
+    // Type definitions: an enum body is spaced, a struct body tight.
+    Fixture d;
+    auto& t = d.types;
+    auto e = t.named("coval_user_E"), s = t.named("coval_user_S");
+    d.module.define_type(
+        e, t.literal({t.i32(), t.literal({t.i64(), t.i1()}, false), t.literal({}, false)}, true));
+    d.module.define_type(s, t.literal({}, false));
+    require(d.module.declarations.str() ==
+                "%coval_user_E = type { i32, {i64, i1}, {} }\n%coval_user_S = type {}\n",
+            "type definitions: " + d.module.declarations.str());
+    require(t.fields(e) && t.fields(e)->size() == 3 && t.fields(s) && t.fields(s)->empty(),
+            "definitions register the bodies");
 }
 
 void mismatches() {
+    expect_mismatch(
+        [](Fixture& f) { f.module.define_type(f.types.named("coval_user_X"), f.types.i32()); },
+        "body of %coval_user_X: expected a literal struct, got i32", "type body not a struct");
     expect_mismatch(
         [](Fixture& f) {
             auto slot = f.fn.stack_slot("%s0", f.types.i64());

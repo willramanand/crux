@@ -59,71 +59,52 @@ void Backend::jump(const std::string& target) {
 std::string Backend::instruction(const std::string& text) {
     return fn.instruction(text);
 }
-void Backend::guard(const std::string& failure, const std::string& category, Span span) {
-    auto fail = label(), ok = label();
-    auto [ln, col] = source->position(span.start);
-    std::string message = category + ": runtime safety check failed",
-                name = "@.msg" + std::to_string(message_id++);
-    globals << name << " = private unnamed_addr constant [" << message.size() + 1 << " x i8] c\""
-            << llvm_bytes(message) << "\"\n";
-    line("br i1 " + failure + ", label %" + fail + ", label %" + ok);
-    begin(fail);
-    line("call void @coval_panic(ptr " + name + ", ptr " + source_global + ", i32 " +
-         std::to_string(ln) + ", i32 " + std::to_string(col) + ")");
-    line("unreachable");
-    begin(ok);
+Addr Backend::bridge(const std::string& pointer, const Type& type) {
+    return {pointer, ir(type), pointer};
 }
-std::string size_of(const Type& t) {
-    return "ptrtoint (ptr getelementptr (" + ty(t) + ", ptr null, i32 1) to i64)";
+void Backend::guard(const std::string& failure, const std::string& category, Span span) {
+    auto [ln, col] = source->position(span.start);
+    std::string message = category + ": runtime safety check failed";
+    auto text = module.global(
+        "@.msg" + std::to_string(message_id++), "private unnamed_addr constant",
+        types.array(message.size() + 1, types.i8()), "c\"" + llvm_bytes(message) + "\"");
+    fn.guard({types.i1(), failure}, text, source_global, ln, col);
 }
 void Backend::copy(const std::string& dest, const std::string& from, const Type& type) {
-    if (intrinsics.insert("llvm.memcpy.p0.p0.i64").second) {
-        declarations << "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)\n";
-    }
-    line("call void @llvm.memcpy.p0.p0.i64(ptr " + dest + ", ptr " + from + ", i64 " +
-         size_of(type) + ", i1 false)");
+    fn.memcpy(bridge(dest, type), bridge(from, type));
 }
 // Copies one value of `type` between two slots, whichever representation it has.
 void Backend::transfer(const std::string& dest, const std::string& from, const Type& type) {
     if (memory(type)) {
         copy(dest, from, type);
     } else {
-        auto value = instruction("load " + ty(type) + ", ptr " + from);
-        line("store " + ty(type) + " " + value + ", ptr " + dest);
+        auto value = fn.load(bridge(from, type));
+        fn.store(value, bridge(dest, type));
     }
 }
 // Pointer to field `index` of the aggregate at `base`, then to `inner` within it if given.
 std::string Backend::member(const Type& type, const std::string& base, size_t index,
                             std::optional<size_t> inner) {
-    auto text =
-        "getelementptr " + ty(type) + ", ptr " + base + ", i32 0, i32 " + std::to_string(index);
-    if (inner) {
-        text += ", i32 " + std::to_string(*inner);
-    }
-    return instruction(text);
+    return fn.field(bridge(base, type), index, inner).ptr;
 }
 void Backend::zero(const std::string& dest, const Type& type) {
-    if (intrinsics.insert("llvm.memset.p0.i64").second) {
-        declarations << "declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)\n";
-    }
-    line("call void @llvm.memset.p0.i64(ptr " + dest + ", i8 0, i64 " + size_of(type) +
-         ", i1 false)");
+    fn.memset0(bridge(dest, type));
 }
 // An entry-block slot for an rvalue that has no owned temporary: a spare slot of the same type
 // when one is free, so -O0 frames do not grow with every call site.
-std::string Backend::spare_slot(const std::string& type_text) {
-    auto& spare = spare_scratch[type_text];
+std::string Backend::spare_slot(IrType type) {
+    auto& spare = spare_scratch[type.text()];
     if (spare.empty()) {
-        return fn.frame_slot("%agg" + std::to_string(scratch_id++), type_text);
+        return fn.stack_slot("%agg" + std::to_string(scratch_id++), type).ptr;
     }
     auto slot = spare.back();
     spare.pop_back();
     return slot;
 }
 std::string Backend::scratch(const Type& type) {
-    auto type_text = ty(type);
-    auto slot = spare_slot(type_text);
-    taken_scratch.emplace_back(std::move(type_text), slot);
+    auto type_ir = ir(type);
+    auto slot = spare_slot(type_ir);
+    taken_scratch.emplace_back(type_ir.text(), slot);
     return slot;
 }
 void Backend::release_scratch(size_t mark) {
@@ -133,9 +114,9 @@ void Backend::release_scratch(size_t mark) {
     taken_scratch.resize(mark);
 }
 std::string Backend::statement_slot(const Type& type) {
-    auto type_text = ty(type);
-    auto slot = spare_slot(type_text);
-    statement_slots.emplace_back(std::move(type_text), slot);
+    auto type_ir = ir(type);
+    auto slot = spare_slot(type_ir);
+    statement_slots.emplace_back(type_ir.text(), slot);
     return slot;
 }
 void Backend::release_statement_slots(size_t mark) {

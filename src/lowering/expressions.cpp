@@ -402,7 +402,7 @@ std::string Backend::expression_value(const Expr& e) {
         auto value = in_memory ? view(*e.args[0]) : expression(*e.args[0]);
         auto [ln, col] = source->position(e.span.start);
         auto pointer = instruction("call ptr @coval_allocate(i64 " + size_of(payload) + ", ptr " +
-                                   type_label(payload) + ", ptr " + source_global + ", i32 " +
+                                   type_label(payload) + ", ptr " + source_global.ptr + ", i32 " +
                                    std::to_string(ln) + ", i32 " + std::to_string(col) + ")");
         if (in_memory) {
             copy(pointer, value, payload);

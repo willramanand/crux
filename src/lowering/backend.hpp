@@ -5,18 +5,16 @@
 #include "lowering/ir.hpp"
 
 namespace coval::lowering {
-std::string ty(const Type& t);
-// The IR type of a Coval type; spelled exactly as ty() spells it.
+// The IR type of a Coval type, interned in `types`.
 IrType ir_type(IrTypes& types, const Type& t);
-// Allocation size of `t` as an LLVM constant expression.
-std::string size_of(const Type& t);
 
 class Backend {
     Source* source = nullptr;
     const Program& program;
     Type current_result;
     LoweringOptions options;
-    std::string source_global;
+    // The current unit's path, for panics.
+    Addr source_global;
     // The module's types and text, and the function being emitted (block, temporaries, labels,
     // entry-block slots).
     IrTypes types;
@@ -75,6 +73,9 @@ class Backend {
     // Starts the body of `name` (its header already written); `result` is what it returns.
     void open_function(const std::string& name, IrType result);
     void close_function();
+    // Migration bridge (counted by scripts/check_lowering_escapes.py, gone at step 9): the
+    // address of a `type` at a pointer that untyped callers pass as text.
+    Addr bridge(const std::string& pointer, const Type& type);
     std::string temp();
     std::string label();
     void line(const std::string& text);
@@ -90,7 +91,7 @@ class Backend {
     std::string scratch(const Type& type);
     // Returns the scratch slots taken after the first `mark` to the spare pool.
     void release_scratch(size_t mark);
-    std::string spare_slot(const std::string& type_text);
+    std::string spare_slot(IrType type);
     std::string statement_slot(const Type& type);
     // Returns the statement slots taken after the first `mark`; throws if a drop still reads one.
     void release_statement_slots(size_t mark);
@@ -100,6 +101,11 @@ class Backend {
     // types.cpp: named type declarations, constants, resource labels.
     std::string type_label(const Type& type);
     std::string drop_name(const Type& type);
+    // types.cpp: the IR type of a Coval type, its spelling, and its allocation size as an LLVM
+    // constant expression.
+    IrType ir(const Type& t);
+    std::string ty(const Type& t);
+    std::string size_of(const Type& t);
     void declare_types();
     void declare_constants(const Unit& unit);
 

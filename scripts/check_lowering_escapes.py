@@ -5,6 +5,8 @@
 Escapes (docs/architecture/typed-ir-builder.md):
   assume    Addr::assume(...): a pointer whose pointee the IR erases by design
   constant  .constant(...): constant text the builder cannot check
+  bridge    bridge(pointer, type): an Addr claimed for a pointer an unmigrated caller passes as
+            text (its checks are only as good as the caller's type; gone at step 9)
   raw       untyped emission not yet migrated: line( / instruction( / frame_line( / frame_slot( /
             frame_flag( calls and direct writes to the module text streams
 
@@ -19,6 +21,7 @@ from pathlib import Path
 PATTERNS = {
     "assume": re.compile(r"\bAddr::assume\("),
     "constant": re.compile(r"\.constant\("),
+    "bridge": re.compile(r"(?<![\w.>:])bridge\("),
     "raw": re.compile(r"(?<![\w.>])(?:fn\.)?(?:line|instruction|frame_line|frame_slot|frame_flag)\(|"
                       r"\b(?:code|globals|declarations)\s*<<"),
 }
@@ -27,10 +30,10 @@ PATTERNS = {
 MAXIMUM = {
     "abi.cpp": {"assume": 0, "constant": 0, "raw": 25},
     "expressions.cpp": {"assume": 0, "constant": 0, "raw": 96},
-    "ir.cpp": {"assume": 0, "constant": 0, "raw": 16},
-    "module.cpp": {"assume": 0, "constant": 0, "raw": 19},
+    "ir.cpp": {"assume": 0, "constant": 0, "bridge": 6, "raw": 4},
+    "module.cpp": {"assume": 0, "constant": 0, "raw": 18},
     "statements.cpp": {"assume": 0, "constant": 0, "raw": 31},
-    "types.cpp": {"assume": 0, "constant": 0, "raw": 10},
+    "types.cpp": {"assume": 0, "constant": 0, "raw": 0},
 }
 # The builder itself prints IR; it is the one place raw text is allowed.
 EXEMPT = {"builder.cpp"}
@@ -66,8 +69,8 @@ def main():
                 failures.append(f"{path.name}: escapes in a file without a recorded maximum")
             continue
         for kind, n in counts.items():
-            if n > limits[kind]:
-                failures.append(f"{path.name}: {kind} {n} exceeds the maximum {limits[kind]}")
+            if n > limits.get(kind, 0):
+                failures.append(f"{path.name}: {kind} {n} exceeds the maximum {limits.get(kind, 0)}")
     for failure in failures:
         print("lowering-escapes: " + failure, file=sys.stderr)
     if failures:

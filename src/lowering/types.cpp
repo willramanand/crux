@@ -1,32 +1,6 @@
 #include "lowering/backend.hpp"
 
 namespace coval::lowering {
-std::string ty(const Type& t) {
-    if (t.form == Type::Result) {
-        auto value = t.element->name == "void" ? std::string{} : ty(*t.element);
-        return "{ i32, {" + value + "}, {" + ty(*t.error) + "} }";
-    }
-    if (t.slice()) {
-        return "{ ptr, i64 }";
-    }
-    if (t.reference() || t.form == Type::Owner) {
-        return "ptr";
-    }
-    if (t.form == Type::Array) {
-        return "[" + std::to_string(t.length) + " x " + ty(*t.element) + "]";
-    }
-    if (t.form == Type::Optional) {
-        return "{ i1, " + ty(*t.element) + " }";
-    }
-    if (t.form != Type::Named) {
-        throw std::logic_error("internal error: unsupported type reached LLVM lowering");
-    }
-    return t.name == "void"  ? "void"
-           : t.name == "f32" ? "float"
-           : t.name == "f64" ? "double"
-           : t.bits()        ? "i" + std::to_string(t.bits())
-                             : "%coval_user_" + t.name;
-}
 IrType ir_type(IrTypes& types, const Type& t) {
     if (t.form == Type::Result) {
         std::vector<IrType> value;
@@ -58,6 +32,15 @@ IrType ir_type(IrTypes& types, const Type& t) {
            : t.bits()        ? types.integer(static_cast<unsigned>(t.bits()))
                              : types.named("coval_user_" + t.name);
 }
+IrType Backend::ir(const Type& t) {
+    return ir_type(types, t);
+}
+std::string Backend::ty(const Type& t) {
+    return ir(t).text();
+}
+std::string Backend::size_of(const Type& t) {
+    return fn.size_of(ir(t)).text;
+}
 std::string Backend::type_label(const Type& type) {
     auto found = type_labels.find(type.name);
     if (found != type_labels.end()) {
@@ -65,8 +48,9 @@ std::string Backend::type_label(const Type& type) {
     }
     auto name = "@.resource_type." + std::to_string(type_labels.size());
     type_labels[type.name] = name;
-    globals << name << " = private unnamed_addr constant [" << type.name.size() + 1 << " x i8] c\""
-            << llvm_bytes(type.name) << "\"\n";
+    module.global(name, "private unnamed_addr constant",
+                  types.array(type.name.size() + 1, types.i8()),
+                  "c\"" + llvm_bytes(type.name) + "\"");
     return name;
 }
 std::string Backend::drop_name(const Type& type) {
@@ -79,25 +63,30 @@ std::string Backend::drop_name(const Type& type) {
     drop_types.push_back(type);
     return name;
 }
+// Registers every named body, so field access through the builder is checked, and declares it:
+// an enum is `{ i32, {variant 0 fields}, ... }`, a struct `{field, ...}`.
 void Backend::declare_types() {
+    auto declare = [&](const Type& type, IrType body) { module.define_type(ir(type), body); };
     for (const auto& unit : program.units) {
         for (const auto& enumeration : unit->module.enumerations) {
-            declarations << ty(enumeration.type) << " = type { i32";
+            std::vector<IrType> fields{types.i32()};
             for (const auto& variant : enumeration.variants) {
-                declarations << ", {";
-                for (size_t i = 0; i < variant.fields.size(); ++i) {
-                    declarations << (i ? ", " : "") << ty(variant.fields[i].type);
+                std::vector<IrType> payload;
+                payload.reserve(variant.fields.size());
+                for (const auto& field : variant.fields) {
+                    payload.push_back(ir(field.type));
                 }
-                declarations << '}';
+                fields.push_back(types.literal(payload, false));
             }
-            declarations << " }\n";
+            declare(enumeration.type, types.literal(fields, true));
         }
         for (const auto& structure : unit->module.structures) {
-            declarations << ty(structure.type) << " = type {";
-            for (size_t i = 0; i < structure.fields.size(); ++i) {
-                declarations << (i ? ", " : "") << ty(structure.fields[i].type);
+            std::vector<IrType> fields;
+            fields.reserve(structure.fields.size());
+            for (const auto& field : structure.fields) {
+                fields.push_back(ir(field.type));
             }
-            declarations << "}\n";
+            declare(structure.type, types.literal(fields, false));
         }
     }
 }
@@ -105,8 +94,7 @@ void Backend::declare_constants(const Unit& unit) {
     for (const auto& c : unit.module.constants) {
         auto value = c.expr->floating_constant ? floating_bits(*c.expr->floating_constant)
                                                : number(*c.expr->constant);
-        globals << '@' << c.link_name << " = internal constant " << ty(c.type) << ' ' << value
-                << '\n';
+        module.global('@' + c.link_name, "internal constant", ir(c.type), value);
     }
 }
 } // namespace coval::lowering

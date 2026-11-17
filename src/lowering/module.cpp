@@ -84,16 +84,21 @@ void Backend::emit_drop(const Type& type) {
     close_function();
 }
 Backend::Backend(const Program& program, const LoweringOptions& options)
-    : program(program), options(options) {}
+    : program(program), options(options) {
+    // The runtime (runtime/panic.c); run() prints these declarations.
+    auto ptr = types.ptr(), i32 = types.i32();
+    module.declare({"coval_panic", types.void_type(), {ptr, ptr, i32, i32}, {}, {}});
+}
 std::string Backend::run() {
     declare_types();
     for (size_t index : program.order) {
         const auto& unit = *program.units[index];
         source = unit.source;
         declare_constants(unit);
-        source_global = "@.source." + std::to_string(index);
-        globals << source_global << " = private unnamed_addr constant [" << source->path.size() + 1
-                << " x i8] c\"" << llvm_bytes(source->path) << "\"\n";
+        source_global =
+            module.global("@.source." + std::to_string(index), "private unnamed_addr constant",
+                          types.array(source->path.size() + 1, types.i8()),
+                          "c\"" + llvm_bytes(source->path) + "\"");
         for (const auto& f : unit.module.functions) {
             current_result = f.result;
             fn.restart_temps();
