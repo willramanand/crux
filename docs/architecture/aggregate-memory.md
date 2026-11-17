@@ -244,7 +244,7 @@ and at step 8.
 
 ## Implementation notes
 
-Shipped in 0.3.8 (Windows; Linux validation pending at milestone end). Results: `docs/PERFORMANCE.md` "Aggregate
+Shipped in 0.3.8 (Windows + Linux). Results: `docs/PERFORMANCE.md` "Aggregate
 values in memory (R1b)", raw `benchmarks/performance/2026-11-17/`.
 
 - Steps 1-2: harness (`benchmark_compile.py`, `ir_snapshot.py`, aggregate runtime kernels), R1 baselines in
@@ -281,7 +281,8 @@ Deviations:
   below baseline. Verification target "O2 <= baseline" not met; recorded rather than chased (bounded, <= 3x value
   size, 8 MiB stack).
 - Kernel `struct_step` +1.6% median vs R1 in paired runs (inside the baseline's observed max band).
-- Linux Debug/Release ctest + Linux frames deferred to milestone end.
+- Linux Debug/Release ctest and Linux frames ran after the rebase onto the Q milestone (frames match Windows;
+  the harness's Linux frame probe needed `-fstack-size-section`). Linux runtime kernels not run.
 - Typed IR builder + clang-rejected-IR ICE (audit #6, ROADMAP R1b item 3) not done in this phase.
 - `benchmark_compile.py` subtracts 24 bytes (not 16) of header from the data array, so a given size label is 8 bytes
   smaller than in the 2026-11-16 baselines; negligible against 16 KiB+.
