@@ -164,6 +164,7 @@ struct TypeTraits {
     bool enumeration = false;
     bool results = false;
 };
+struct Expr;
 struct Type {
     enum Form {
         Named,
@@ -178,8 +179,10 @@ struct Type {
     static constexpr uint64_t unsized = UINT64_MAX;
     std::string name = "void";
     uint64_t length = 0;
-    // Unresolved array length spelling (literal digits or a constant path) from the parser.
+    // Unresolved array length spelling (display only) from the parser.
     std::string length_text;
+    // Unresolved array length: a constant expression folded during type resolution.
+    std::shared_ptr<const Expr> length_expr;
     std::shared_ptr<const Type> element;
     std::shared_ptr<const Type> error;
     std::shared_ptr<TypeTraits> traits;
@@ -192,6 +195,7 @@ struct Type {
         name.swap(value.name);
         std::swap(length, value.length);
         length_text.swap(value.length_text);
+        length_expr.swap(value.length_expr);
         element.swap(value.element);
         error.swap(value.error);
         traits.swap(value.traits);

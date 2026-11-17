@@ -332,17 +332,22 @@ class Parser {
                 s.fail("E0102", "unsized arrays exist only behind views; write Slice<T>",
                        opening.span);
             }
+            // The length is a constant expression folded during type resolution; keep its
+            // spelling for display before resolution.
+            const size_t first = pos;
+            std::shared_ptr<const Expr> length = expr();
             std::string text;
-            if (peek().kind == Token::Word) {
-                text = path();
-            } else if (peek().kind == Token::Number) {
-                text = take().text;
-            } else {
-                s.fail("E0003", "array length must be an integer literal or constant name",
-                       peek().span);
+            for (size_t i = first; i < pos; ++i) {
+                const auto& piece = ts[i].text;
+                if (i > first && piece != ")" && piece != "::" && ts[i - 1].text != "(" &&
+                    ts[i - 1].text != "::") {
+                    text += ' ';
+                }
+                text += piece;
             }
             need("]");
             result = Type::array(std::move(result), 0, std::move(text));
+            result.length_expr = std::move(length);
         }
         if (at("*")) {
             s.fail("E0901", "raw pointer types are not implemented", peek().span);

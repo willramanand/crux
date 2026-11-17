@@ -56,11 +56,164 @@ std::optional<std::pair<Module*, std::string>> module_member(Program& program, U
     return {};
 }
 void validate_array_storage(const Program& program, Source& source, const Type& type, Span span);
-Type resolve_type(Program& program, Unit& unit, const Type& type, Span span);
-Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span span) {
+// Answers whether a plain name is a local binding where a type is resolved inside a body.
+using LocalNames = std::function<bool(const std::string&)>;
+// Folds an array length: integer literals, integer const items and + - * / with parentheses.
+// Every operand and intermediate stays in [0, 2^64); recursion is bounded by the parser's
+// expression depth limit.
+Wide fold_length_value(Program& program, Unit& unit, const Expr& e, const LocalNames* locals) {
+    auto& source = *unit.source;
+    auto invalid = [&](const std::string& what) {
+        source.fail("E0501", "invalid array length arithmetic: " + what, e.span);
+    };
+    const Wide limit = (Wide{1} << 64) - 1;
+    switch (e.kind) {
+    case Expr::Integer: {
+        const auto& text = e.text;
+        unsigned base = 10;
+        size_t at = 0;
+        if (text.starts_with("0x") || text.starts_with("0b")) {
+            base = text[1] == 'x' ? 16 : 2;
+            at = 2;
+        }
+        if (at == text.size()) {
+            source.fail("E0003", "integer literal requires digits", e.span);
+        }
+        Wide value = 0;
+        bool previous_digit = false;
+        for (; at < text.size(); ++at) {
+            const char c = text[at];
+            if (c == '_') {
+                if (!previous_digit || at + 1 == text.size()) {
+                    source.fail("E0003", "numeric separators must occur between digits", e.span);
+                }
+                previous_digit = false;
+                continue;
+            }
+            const unsigned digit = c >= '0' && c <= '9'   ? static_cast<unsigned>(c - '0')
+                                   : c >= 'a' && c <= 'f' ? static_cast<unsigned>(c - 'a' + 10)
+                                   : c >= 'A' && c <= 'F' ? static_cast<unsigned>(c - 'A' + 10)
+                                                          : 99;
+            if (digit >= base) {
+                source.fail("E0003", "invalid array length literal", e.span);
+            }
+            value = value * base + digit;
+            if (value > limit) {
+                invalid("literal exceeds 2^64 - 1");
+            }
+            previous_digit = true;
+        }
+        return value;
+    }
+    case Expr::Name: {
+        const auto root = e.text.substr(0, e.text.find('.'));
+        if (locals && (*locals)(root)) {
+            source.fail("E0102",
+                        "array lengths name const items; '" + root + "' is a local binding",
+                        e.span);
+        }
+        Module* target = &unit.module;
+        std::string member = e.text;
+        if (auto selected = module_member(program, unit, e.text)) {
+            target = selected->first;
+            member = selected->second;
+        } else if (e.text.find('.') != std::string::npos) {
+            source.fail("E0110", "unknown module qualification in array length '" + e.text + "'",
+                        e.span);
+        }
+        for (const auto& constant : target->constants) {
+            if (constant.name != member) {
+                continue;
+            }
+            if (target != &unit.module && !constant.public_symbol) {
+                source.fail("E0111",
+                            "constant '" + e.text + "' is private to module " + target->name,
+                            e.span);
+            }
+            if (!constant.expr->constant) {
+                source.fail("E0102",
+                            "array length constant '" + e.text +
+                                "' must be declared before use with an integer value",
+                            e.span);
+            }
+            if (!constant.type.integer()) {
+                source.fail("E0102",
+                            "array length constant '" + e.text + "' must have an integer type",
+                            e.span);
+            }
+            const Wide value = *constant.expr->constant;
+            if (value < 0) {
+                invalid("constant '" + e.text + "' is negative");
+            }
+            return value;
+        }
+        source.fail("E0100", "unknown constant '" + e.text + "' in array length", e.span);
+    }
+    case Expr::Unary:
+        if (e.text == "-") {
+            if (fold_length_value(program, unit, *e.args[0], locals) != 0) {
+                invalid("negative result");
+            }
+            return 0;
+        }
+        break;
+    case Expr::Binary: {
+        const auto& op = e.text;
+        if (op != "+" && op != "-" && op != "*" && op != "/") {
+            break;
+        }
+        const Wide a = fold_length_value(program, unit, *e.args[0], locals);
+        const Wide b = fold_length_value(program, unit, *e.args[1], locals);
+        if (op == "+") {
+            if (a + b > limit) {
+                invalid("overflow");
+            }
+            return a + b;
+        }
+        if (op == "-") {
+            if (a < b) {
+                invalid("negative result");
+            }
+            return a - b;
+        }
+        if (op == "*") {
+            if (b != 0 && a > limit / b) {
+                invalid("overflow");
+            }
+            return a * b;
+        }
+        if (b == 0) {
+            invalid("division by zero");
+        }
+        return a / b;
+    }
+    case Expr::Call:
+    case Expr::MethodCall:
+        source.fail("E0901",
+                    "array lengths cannot call functions; const fn evaluation is not implemented",
+                    e.span);
+    default:
+        break;
+    }
+    source.fail("E0102",
+                "array length must be a constant expression of integer literals, const names and "
+                "+ - * /",
+                e.span);
+}
+uint64_t fold_length(Program& program, Unit& unit, const Expr& e, const LocalNames* locals) {
+    const Wide value = fold_length_value(program, unit, e, locals);
+    if (value > (Wide{1} << 31)) {
+        unit.source->fail("E0002", "prototype array length limit is 2^31 elements", e.span);
+    }
+    return static_cast<uint64_t>(value);
+}
+Type resolve_type(Program& program, Unit& unit, const Type& type, Span span,
+                  const LocalNames* locals = nullptr);
+Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span span,
+                        const LocalNames* locals) {
     if (type.form == Type::Result) {
-        auto value = resolve_type(program, unit, *type.element, span);
-        auto error = resolve_type(program, unit, *type.error, span);
+        auto value = resolve_type(program, unit, *type.element, span, locals);
+        auto error = resolve_type(program, unit, *type.error, span, locals);
         if (error.name == "void") {
             unit.source->fail("E0102", "a result requires a non-void error type", span);
         }
@@ -87,7 +240,7 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
         return result;
     }
     if (type.form == Type::Array) {
-        auto element = resolve_type(program, unit, *type.element, span);
+        auto element = resolve_type(program, unit, *type.element, span, locals);
         if (element.name == "void") {
             unit.source->fail("E0102", "array elements must be value types", span);
         }
@@ -97,47 +250,20 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
         if (type.length == Type::unsized) {
             return Type::array(std::move(element), Type::unsized);
         }
-        auto text = type.length_text;
-        std::erase(text, '_');
-        uint64_t length = 0;
-        int base = 10;
-        size_t at = 0;
-        if (text.size() > 2 && text[0] == '0' && (text[1] == 'x' || text[1] == 'b')) {
-            base = text[1] == 'x' ? 16 : 2;
-            at = 2;
-        }
-        // Decide literal vs constant name from the raw token: `_4` is a name, not `4`.
-        if (text.empty() || type.length_text.empty() ||
-            !std::isdigit(static_cast<unsigned char>(type.length_text[0]))) {
-            unit.source->fail("E0901",
-                              "array lengths must currently be integer literals; constant lengths "
-                              "are not implemented",
-                              span);
-        }
-        for (; at < text.size(); ++at) {
-            const char c = static_cast<char>(std::tolower(static_cast<unsigned char>(text[at])));
-            const int digit = c >= '0' && c <= '9'   ? c - '0'
-                              : c >= 'a' && c <= 'f' ? c - 'a' + 10
-                                                     : 99;
-            if (digit >= base) {
-                unit.source->fail("E0003", "invalid array length literal", span);
-            }
-            length = length * static_cast<uint64_t>(base) + static_cast<uint64_t>(digit);
-            if (length > (uint64_t{1} << 31)) {
-                unit.source->fail("E0002", "prototype array length limit is 2^31 elements", span);
-            }
-        }
+        // Parsed lengths carry an expression; internally composed array types are resolved.
+        const auto length =
+            type.length_expr ? fold_length(program, unit, *type.length_expr, locals) : type.length;
         return Type::array(std::move(element), length);
     }
     if (type.form == Type::Optional) {
-        auto element = resolve_type(program, unit, *type.element, span);
+        auto element = resolve_type(program, unit, *type.element, span, locals);
         if (element.name == "void") {
             unit.source->fail("E0102", "optional payload must be a value type", span);
         }
         return Type::compose(Type::Optional, std::move(element));
     }
     if (type.reference()) {
-        auto element = resolve_type(program, unit, *type.element, span);
+        auto element = resolve_type(program, unit, *type.element, span, locals);
         if (element.contains_result()) {
             unit.source->fail("E0902", "result handling through references is not implemented",
                               span);
@@ -152,7 +278,7 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
         return Type::compose(type.form, std::move(element));
     }
     if (type.form == Type::Owner) {
-        auto element = resolve_type(program, unit, *type.element, span);
+        auto element = resolve_type(program, unit, *type.element, span, locals);
         if (element.contains_result()) {
             unit.source->fail("E0902", "result obligations in owned storage are not implemented",
                               span);
@@ -202,8 +328,9 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
 }
 // Once nominal traits are final, every resolved type (including optional/result wrappers) is
 // checked against array element rules and the prototype value-size bound.
-Type resolve_type(Program& program, Unit& unit, const Type& type, Span span) {
-    auto resolved = resolve_type_shape(program, unit, type, span);
+Type resolve_type(Program& program, Unit& unit, const Type& type, Span span,
+                  const LocalNames* locals) {
+    auto resolved = resolve_type_shape(program, unit, type, span, locals);
     if (program.traits_final) {
         validate_array_storage(program, *unit.source, resolved, span);
     }
@@ -360,6 +487,7 @@ class Checker {
     std::map<std::string, Function*> functions;
     std::vector<std::map<std::string, Binding>> scopes{1};
     int next_id = 0, loops = 0;
+    bool constant_initializer = false;
     Type result;
     Enumeration* enum_named(const std::string& name, Span span) {
         Module* target = &module;
@@ -527,6 +655,19 @@ class Checker {
         }
         e.type = common.value_or(Type{"void"});
         e.terminates = all_return;
+    }
+    // Resolves a type written inside a body: array lengths must not name local bindings.
+    // The outermost scope holds the module's constants, which lengths may name.
+    Type resolve_local(const Type& type, Span span) {
+        const LocalNames locals = [this](const std::string& name) {
+            for (size_t i = 1; i < scopes.size(); ++i) {
+                if (scopes[i].contains(name)) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        return resolve_type(program, unit, type, span, &locals);
     }
     bool local_root(const std::string& name) const {
         auto root = name.substr(0, name.find('.'));
@@ -1132,7 +1273,7 @@ class Checker {
             return f ? std::optional<Type>{f->result} : std::optional<Type>{};
         }
         if (e->kind == Expr::Cast) {
-            return resolve_type(program, unit, e->cast_type, e->span);
+            return resolve_local(e->cast_type, e->span);
         }
         if (e->kind == Expr::Initializer && !e->text.empty()) {
             return resolve_type(program, unit, Type{e->text}, e->span);
@@ -1531,6 +1672,13 @@ class Checker {
         }
         case Expr::Call:
         case Expr::MethodCall: {
+            if (constant_initializer) {
+                // Signatures are not resolved yet while constants are checked.
+                s.fail("E0901",
+                       "constant requires a scalar constant expression; function evaluation is "
+                       "not implemented",
+                       e->span);
+            }
             if (e->kind == Expr::Call && local_root(e->text) &&
                 e->text.find('.') != std::string::npos) {
                 auto dot = e->text.find_last_of('.');
@@ -1591,7 +1739,7 @@ class Checker {
         }
         case Expr::Cast: {
             expression(e->args[0]);
-            e->type = resolve_type(program, unit, e->cast_type, e->span);
+            e->type = resolve_local(e->cast_type, e->span);
             if (!e->type.numeric() || !e->args[0]->type.numeric()) {
                 s.fail("E0102", "'as' requires numeric types", e->span);
             }
@@ -1794,7 +1942,7 @@ class Checker {
         }
         case Stmt::Binding:
             if (st.annotation) {
-                st.annotation = resolve_type(program, unit, *st.annotation, st.span);
+                st.annotation = resolve_local(*st.annotation, st.span);
             }
             expression(st.expr, st.annotation);
             st.type = st.expr->type;
@@ -1907,7 +2055,10 @@ class Checker {
   public:
     Checker(Program& program, Unit& unit)
         : s(*unit.source), module(unit.module), unit(unit), program(program) {}
-    void run(bool executable) {
+    // Runs before signatures resolve (units deps first) so array lengths can name constants
+    // declared anywhere in a module or in its imports. Forward const-to-const references stay
+    // unsupported.
+    void constants() {
         for (auto& f : module.functions) {
             if (!f.destructor_target.empty()) {
                 continue;
@@ -1921,7 +2072,13 @@ class Checker {
             if (functions.contains(c.name)) {
                 s.fail("E0101", "constant conflicts with function '" + c.name + "'", c.span);
             }
+            c.type = resolve_type(program, unit, c.type, c.span);
+            if (c.type.contains_borrow()) {
+                s.fail("E0204", "borrowed references cannot be stored in globals", c.span);
+            }
+            constant_initializer = true;
             expression(c.expr, c.type);
+            constant_initializer = false;
             if (!c.expr->constant && !c.expr->floating_constant) {
                 s.fail("E0901",
                        "constant requires a scalar constant expression; function evaluation is not "
@@ -1932,6 +2089,8 @@ class Checker {
                 bind(c.name, c.type, false, c.span, c.expr->constant, c.expr->floating_constant);
             scopes.back()[c.name].link_name = c.link_name;
         }
+    }
+    void run(bool executable) {
         if (executable) {
             auto it = functions.find("main");
             if (it == functions.end()) {
@@ -2013,6 +2172,23 @@ void check(Program& program, bool executable) {
             c.link_name = "crux_const_" + unit->module.name + '$' + c.name;
         }
     }
+    // Constants first (dependencies first): field, parameter and result array lengths may name
+    // them. Each unit's checker keeps its constant bindings for the body pass.
+    std::vector<std::unique_ptr<Checker>> checkers(program.units.size());
+    for (size_t index : program.order) {
+        auto& unit = *program.units[index];
+        try {
+            checkers[index] = std::make_unique<Checker>(program, unit);
+            checkers[index]->constants();
+        } catch (const Stop&) {
+            if (index != 0) {
+                program.units[0]->source->diagnostics.insert(
+                    program.units[0]->source->diagnostics.end(), unit.source->diagnostics.begin(),
+                    unit.source->diagnostics.end());
+            }
+            throw;
+        }
+    }
     // Resolve all signatures before bodies, including forward-declared value types.
     for (auto& unit : program.units) {
         try {
@@ -2071,13 +2247,6 @@ void check(Program& program, bool executable) {
                                                field.span);
                         }
                     }
-                }
-            }
-            for (auto& constant : unit->module.constants) {
-                constant.type = resolve_type(program, *unit, constant.type, constant.span);
-                if (constant.type.contains_borrow()) {
-                    unit->source->fail("E0204", "borrowed references cannot be stored in globals",
-                                       constant.span);
                 }
             }
             for (auto& f : unit->module.functions) {
@@ -2363,7 +2532,7 @@ void check(Program& program, bool executable) {
                     validate_result_storage(*unit.source, parameter.type, parameter.span);
                 }
             }
-            Checker(program, unit).run(executable && index == 0);
+            checkers[index]->run(executable && index == 0);
             for (const auto& shape : program.result_shapes) {
                 if (shape->module_name == unit.module.name) {
                     layout(shape->type, *unit.source, shape->span);

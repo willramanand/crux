@@ -3622,6 +3622,76 @@ fn main(): i32 { var h = Holder { inner: new Buffer { data: [1, 2, 3, 4], used: 
 fn main(): i32 { var a: u8[3] = [1, 2, 0]; a[a[2]] = 7; let s: Slice<u8> = &a; return s[s[2]] as i32; }
 """, 7)
 
+    def test_constant_array_lengths(self):
+        # Lengths fold constant expressions over const items, including ones declared later
+        # in the module and imported ones; struct S precedes N on purpose.
+        program = """module main;
+struct S { a: u8[N * 2]; b: u32[(N + 2) / 3 - 1]; }
+const N: usize = 4;
+const W: u8 = 3;
+fn sum(xs: &u8[N * 2]): u32 { var t: u32 = 0; for (var i: usize = 0; i < xs.len(); i += 1) { t += xs[i]; } return t; }
+fn main(): i32 {
+    var s = S { a: [1, 2, 3, 4, 5, 6, 7, 8], b: [9] };
+    if (s.a.len() != 8 || s.b.len() != 1) { return 1; }
+    let t: i64[W] = [1, 2, 3];
+    if (t.len() != 3) { return 2; }
+    let n = 5;
+    let c = 7 as u8;
+    if (sum(&s.a) != 36 || n != 5 || c != 7) { return 3; }
+    return 42;
+}
+"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+        self.import_program({
+            'main.cx': '''module app;
+                import sizes;
+                import sizes::Count;
+                struct Pair { a: u8[Count]; b: u8[sizes::Count + 1]; }
+                fn main(): i32 {
+                    let p = Pair { a: [1, 2], b: [3, 4, 5] };
+                    let q: u16[sizes::Count * Count] = [1, 2, 3, 4];
+                    return ((p.a.len() + p.b.len() + q.len()) as i32) * 4 + 6;
+                }''',
+            'sizes.cx': 'module sizes; pub const Count: u64 = 2;'})
+        cases = [
+            ("const N: usize = 4; fn f(a: u8[N - 5]) {}", "E0501"),
+            ("const N: usize = 4; fn f(a: u8[N / 0]) {}", "E0501"),
+            ("const M: i32 = -1; fn f(a: u8[M]) {}", "E0501"),
+            ("fn f(a: u8[-1]) {}", "E0501"),
+            ("fn f(a: u8[18446744073709551616]) {}", "E0501"),
+            ("fn f(a: u8[4294967296 * 4294967296]) {}", "E0501"),
+            ("fn f(a: u8[18446744073709551615 + 1]) {}", "E0501"),
+            ("fn g(): usize { return 4; } fn f(a: u8[g()]) {}", "E0901"),
+            ("const N: usize = 4; fn f(a: u8[N << 1]) {}", "E0102"),
+            ("const N: usize = 4; fn f(a: u8[N % 3]) {}", "E0102"),
+            ("const N: usize = 4; fn f(a: u8[N as usize]) {}", "E0102"),
+            ("const F: f64 = 4.0; fn f(a: u8[F]) {}", "E0102"),
+            ("const B: bool = true; fn f(a: u8[B]) {}", "E0102"),
+            ("fn f() { let N: usize = 4; let a: u8[N] = [1, 2, 3, 4]; }", "E0102"),
+            ("const N: usize = 4; fn f(N: usize) { let a: u8[N] = [1, 2, 3, 4]; }", "E0102"),
+            ("fn f(a: u8[0x8000_0001]) {}", "E0002"),
+            ("const N: usize = 0x4000_0000; fn f(a: u8[N * 2 + 1]) {}", "E0002"),
+            ("fn f(a: u8[Q]) {}", "E0100"),
+            ("const N: usize = 4; const M: usize = N; fn f(a: u8[M + 1]) { let b: u8[5] = a; }", None),
+            ("fn f(a: u8[4_]) {}", "E0003"),
+        ]
+        for declarations, code in cases:
+            with self.subTest(declarations=declarations):
+                if code is None:
+                    source = self.fixture("module main; " + declarations + " fn main() {}")
+                    data = self.envelope(self.invoke("check", source, "--format", "json"))
+                    self.assertEqual(data["status"], "success", data)
+                else:
+                    self.reject("module main; " + declarations + " fn main() {}", code,
+                                "unsupported" if code == "E0901" else "error")
+        self.module_fixture({'main.cx': 'module app; import hidden; fn f(a: u8[hidden::H]) {} fn main() {}',
+                             'hidden.cx': 'module hidden; const H: usize = 2;'})
+        data = self.envelope(self.invoke("check", RUN / f"case_{self.count}" / "main.cx",
+                                         "--format", "json"))
+        self.assertIn("E0111", [d["code"] for d in data["diagnostics"]], data)
+
     def test_array_and_slice_rejections(self):
         cases = [
             ("let a: u8[2] = [1, 2, 3];", "E0102"),
@@ -3647,7 +3717,7 @@ fn main(): i32 { var a: u8[3] = [1, 2, 0]; a[a[2]] = 7; let s: Slice<u8> = &a; r
             ("fn f(): Slice<u8> { let a: u8[1] = [1]; return &a; }", "E0204"),
             ("fn f(s: Slice<u8>) { let x = *s; }", "E0102"),
             ("fn f(a: u8[]) {}", "E0102"),
-            ("fn f(a: u8[N]) {}", "E0901"),
+            ("fn f(a: u8[N]) {}", "E0100"),
             ("fn f(a: (own i32)[2]) {}", "E0901"),
             ("struct Slice { x: i32; }", "E0101"),
             ("struct B { xs: A[2]; } struct A { o: own i32; }", "E0901"),
@@ -3660,7 +3730,7 @@ fn main(): i32 { var a: u8[3] = [1, 2, 0]; a[a[2]] = 7; let s: Slice<u8> = &a; r
              "E0002"),
             ("fn f(): Result<u8[1048576], i32> { return err(1); }", "E0002"),
             ("fn f(a: u64[18446744073709551615][2]) {}", "E0002"),
-            ("const _4: usize = 8; fn f() { let a: u8[_4] = [1, 2, 3, 4]; }", "E0901"),
+            ("const _4: usize = 8; fn f() { let a: u8[_4] = [1, 2, 3, 4]; }", "E0102"),
             ("struct SliceMut { x: i32; }", "E0101"),
             ("fn f(a: SliceMut<u8>) {}", "E0901"),
             ("fn f(): &u8 { let a: u8[1] = [1]; return &a[0]; }", "E0204"),
