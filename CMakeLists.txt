@@ -171,6 +171,10 @@ if(BUILD_TESTING)
     target_link_libraries(coval-cache-tests PRIVATE "${COVAL_BUILTINS}")
   endif()
   add_test(NAME runtime-cache COMMAND coval-cache-tests "${CMAKE_CURRENT_BINARY_DIR}/test-runtime-cache")
+  add_test(NAME build-id COMMAND "${CMAKE_COMMAND}"
+           "-DSCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/scripts/build_id.cmake"
+           "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/test-build-id"
+           -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/build_id_test.cmake")
   add_custom_target(format-check COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_cpp.py" --build-dir "${CMAKE_CURRENT_BINARY_DIR}" --format-only VERBATIM)
   add_custom_target(tidy COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_cpp.py" --build-dir "${CMAKE_CURRENT_BINARY_DIR}" --tidy-only VERBATIM)
   add_custom_target(quality COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_cpp.py" --build-dir "${CMAKE_CURRENT_BINARY_DIR}" VERBATIM)
@@ -184,6 +188,6 @@ if(BUILD_TESTING)
     CompilerTests.test_scalar_programs CompilerTests.test_negative_cases CompilerTests.test_runtime_checks
     CompilerTests.test_local_module_execution CompilerTests.test_cache_invalidation)
   # "fast" = everything but the full conformance run; .githooks/pre-push runs ctest -C Fast -L fast.
-  set_tests_properties(type-parser utf8-core utf8-oracle target-model runtime-cache project-tool formatter
-    conformance-smoke PROPERTIES LABELS fast)
+  set_tests_properties(type-parser utf8-core utf8-oracle target-model runtime-cache build-id project-tool
+    formatter conformance-smoke PROPERTIES LABELS fast)
 endif()
