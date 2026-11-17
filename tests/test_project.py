@@ -568,6 +568,27 @@ class ProjectTests(unittest.TestCase):
             self.assertTrue(os.path.islink(link))
             self.assertEqual(self.snapshot(app),before)
 
+    def test_migrate_refuses_directories_it_cannot_inspect(self):
+        # An unreadable status inside the scan used to count as a nested project, so the
+        # directory was pruned and its legacy sources were silently left unmigrated.
+        if sys.platform=='win32':
+            self.skipTest('POSIX permissions: a mode-0 directory still allows lookups on Windows')
+        if os.geteuid()==0:
+            self.skipTest('root bypasses directory permissions')
+        app=self.case_project('uninspectable')
+        locked=app/'tests/locked'
+        locked.mkdir()
+        (locked/('y'+INTERIM_EXT)).write_text('module y; public fn f(){}\n')
+        before=self.snapshot(app)
+        os.chmod(locked,0)
+        try:
+            failed=self.invoke('migrate',app,expected=1)
+        finally:
+            os.chmod(locked,0o755)
+        self.assertEqual(failed['diagnostics'][0]['code'],'PKG0003',failed)
+        self.assertIn('cannot inspect '+str(locked),failed['diagnostics'][0]['message'])
+        self.assertEqual(self.snapshot(app),before)
+
     def test_migrate_does_not_skip_dangling_symlinks(self):
         # The source scan, the legacy-manifest conflict check and the nested-project boundary
         # followed symlinks too, so a dangling one read as absent: a symlinked source was skipped,

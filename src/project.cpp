@@ -8,11 +8,19 @@ namespace {
     throw Error(code, message);
 }
 // Whether any entry occupies `path`. Unlike fs::exists this does not follow symlinks, so a
-// dangling one counts; an entry whose status cannot be read counts too, so migration checks
-// for a free destination fail closed.
+// dangling one counts. A status that cannot be read (say, a directory without search
+// permission) is an error, never an answer: either answer would let migration skip sources or
+// misreport a conflict.
 bool occupied(const fs::path& path) {
     std::error_code error;
-    return fs::symlink_status(path, error).type() != fs::file_type::not_found;
+    const auto status = fs::symlink_status(path, error);
+    if (status.type() == fs::file_type::not_found) {
+        return false;
+    }
+    if (error) {
+        fail("PKG0003", "cannot inspect " + path.string() + "; check its permissions");
+    }
+    return true;
 }
 // The pre-rename manifest (or lock) in a directory; two legacy generations at once conflict.
 // Any entry counts, a dangling symlink included: it is a conflict to resolve, not an absence.
