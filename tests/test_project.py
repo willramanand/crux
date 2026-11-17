@@ -534,7 +534,8 @@ class ProjectTests(unittest.TestCase):
             self.skipTest('cannot create symlinks here (Windows needs Developer Mode or '
                           'elevation): %s'%error)
         probe.unlink()
-        cases=[('source','tests/x.cx','duplicate migrated source'),
+        # A source destination is also a source name, so the source scan refuses the link first.
+        cases=[('source','tests/x.cx','symlinked legacy source'),
                ('manifest','crux.toml','both legacy and Crux manifest/lock paths exist'),
                ('lock','crux.lock','both legacy and Crux manifest/lock paths exist')]
         for kind,destination,message in cases:
@@ -552,6 +553,43 @@ class ProjectTests(unittest.TestCase):
                 self.assertTrue(os.path.islink(link))
                 self.assertEqual(os.readlink(link),target)
                 self.assertEqual(self.snapshot(app),before)
+
+    def test_migrate_does_not_skip_dangling_symlinks(self):
+        # The source scan, the legacy-manifest conflict check and the nested-project boundary
+        # followed symlinks too, so a dangling one read as absent: a symlinked source was skipped,
+        # a second legacy manifest went unnoticed and a nested project's sources were migrated.
+        missing=self.root/'missing-target'
+        probe=self.root/'symlink-probe'
+        try:
+            os.symlink(missing,probe)
+        except OSError as error:
+            self.skipTest('cannot create symlinks here (Windows needs Developer Mode or '
+                          'elevation): %s'%error)
+        probe.unlink()
+        refused=[('source','tests/y'+INTERIM_EXT,'symlinked legacy source'),
+                 ('manifest','cairn.toml','multiple legacy manifests')]
+        for kind,name,message in refused:
+            with self.subTest(kind=kind):
+                app,_=self.interim_project('skipped-'+kind,lock=False)
+                (app/'tests').mkdir()
+                (app/('tests/x'+INTERIM_EXT)).write_text('module x; public fn f(){}\n')
+                os.symlink(missing,app/name)
+                before=self.snapshot(app)
+                failed=self.invoke('migrate',app,expected=1)
+                self.assertEqual(failed['diagnostics'][0]['code'],'PKG0003',failed)
+                self.assertIn(message,failed['diagnostics'][0]['message'])
+                self.assertTrue(os.path.islink(app/name))
+                self.assertEqual(self.snapshot(app),before)
+        with self.subTest(kind='nested'):
+            app,_=self.interim_project('skipped-nested',lock=False)
+            nested=app/'tests/nested'
+            nested.mkdir(parents=True)
+            os.symlink(missing,nested/'crux.toml')
+            (nested/('z'+INTERIM_EXT)).write_text('module z; public fn f(){}\n')
+            self.invoke('migrate',app)
+            self.assertTrue((app/'crux.toml').is_file())
+            self.assertEqual((nested/('z'+INTERIM_EXT)).read_text(),'module z; public fn f(){}\n')
+            self.assertFalse((nested/'z.cx').exists())
 
     def test_legacy_lock_beside_crux_manifest_is_refused(self):
         app=self.new('app')

@@ -15,11 +15,12 @@ bool occupied(const fs::path& path) {
     return fs::symlink_status(path, error).type() != fs::file_type::not_found;
 }
 // The pre-rename manifest (or lock) in a directory; two legacy generations at once conflict.
+// Any entry counts, a dangling symlink included: it is a conflict to resolve, not an absence.
 std::optional<fs::path> legacy_file(const fs::path& directory, bool lock) {
     std::optional<fs::path> found;
     for (const auto& format : legacy_formats) {
         auto path = directory / (lock ? format.lock : format.manifest);
-        if (fs::exists(path)) {
+        if (occupied(path)) {
             if (found) {
                 fail("PKG0003", "multiple legacy " + std::string(lock ? "lockfiles" : "manifests") +
                                     " at " + directory.string() + "; keep one and migrate it");
@@ -29,10 +30,12 @@ std::optional<fs::path> legacy_file(const fs::path& directory, bool lock) {
     }
     return found;
 }
+// Migration's project boundary: a directory holding any manifest entry, a dangling symlink
+// included, is its own project, so its sources are never migrated as the parent's.
 bool has_manifest(const fs::path& directory) {
-    return fs::exists(directory / "crux.toml") ||
+    return occupied(directory / "crux.toml") ||
            std::any_of(legacy_formats.begin(), legacy_formats.end(),
-                       [&](const auto& format) { return fs::exists(directory / format.manifest); });
+                       [&](const auto& format) { return occupied(directory / format.manifest); });
 }
 std::string text(const toml::table& table) {
     std::ostringstream out;
@@ -860,11 +863,15 @@ size_t migrate(const fs::path& root, MigrateFault fault) {
                 iterator.disable_recursion_pending();
                 continue;
             }
-            if ((legacy_source(entry.path()) || entry.path().extension() == ".cx") &&
-                entry.is_regular_file()) {
+            if (legacy_source(entry.path()) || entry.path().extension() == ".cx") {
+                // Checked before the file type, which follows the link: a dangling symlinked
+                // source must not be skipped as if absent.
                 if (entry.is_symlink()) {
                     fail("PKG0003", "symlinked legacy source requires explicit manual migration: " +
                                         entry.path().string());
+                }
+                if (!entry.is_regular_file()) {
+                    continue;
                 }
                 sources.insert(entry.path());
                 if (sources.size() > migrate_source_limit) {
