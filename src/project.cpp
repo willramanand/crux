@@ -34,6 +34,8 @@ std::string text(const toml::table& table) {
 }
 // Manifest and lock inputs (prototype limit).
 constexpr size_t manifest_limit = size_t{1024} * 1024;
+// Sources one migration reads and holds (each at most source_size_limit) before writing any.
+constexpr size_t migrate_source_limit = 10000;
 toml::table document(const fs::path& path) {
     if (!fs::is_regular_file(path)) {
         fail("PKG0002",
@@ -854,6 +856,11 @@ size_t migrate(const fs::path& root) {
                                         entry.path().string());
                 }
                 sources.insert(entry.path());
+                if (sources.size() > migrate_source_limit) {
+                    fail("PKG0001", "migration found more than " +
+                                        std::to_string(migrate_source_limit) +
+                                        " source files (prototype limit); no files were changed");
+                }
             }
         }
     }

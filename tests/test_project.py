@@ -389,6 +389,17 @@ class ProjectTests(unittest.TestCase):
         os.link(lock,self.root/'linked.lock')
         refused(packer,'PKG0003','linked')
 
+    def test_migrate_caps_collected_sources(self):
+        app,_=self.interim_project('many-sources',lock=False)
+        (app/'tests').mkdir()
+        for index in range(10000):
+            (app/('tests/t%d%s'%(index,INTERIM_EXT))).write_bytes(b'module t; fn main(){}\n')
+        before=self.snapshot(app)
+        failed=self.invoke('migrate',app,expected=1)
+        self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
+        self.assertIn('10000 source files',failed['diagnostics'][0]['message'])
+        self.assertEqual(self.snapshot(app),before)
+
     def test_mixed_legacy_generations_are_nonmutating_conflicts(self):
         app,_=self.interim_project('mixed')
         (app/'cairn.toml').write_text((app/('%s.toml'%INTERIM)).read_text())
