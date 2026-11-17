@@ -3003,23 +3003,97 @@ fn main(): i32 {
     return n.leaf.tag + n.next.tag + held.leaf.tag + held.next.tag + n.leaf.data[0] as i32 + held.data[1] as i32 + held.next.data[0] as i32 + 7;
 }
 """, exit_code=37, frees=[5, 4, 2, 1, 3], drops=["Node", "Node"], mode=mode)
-        source = self.fixture(self.AGGREGATE_COPIES)
+        for ir in self.generated_ir(self.AGGREGATE_COPIES):
+            self.assert_memory_values(ir)
+            self.assertIn("@llvm.memcpy.p0.p0.i64", ir)
+            self.assertIn("private unnamed_addr constant [3 x i8] [i8 1, i8 2, i8 3]", ir)
+
+    def generated_ir(self, text):
+        source = self.fixture(text)
         executable = source.parent / ("program.exe" if os.name == "nt" else "program")
         result = self.invoke("build", source, "-o", executable, "--format", "json")
         self.assertEqual(result.returncode, 0, self.envelope(result))
         records = [path for path in (WORK / ".coval/compiler/cache").glob("*/metadata.json")
                    if json.loads(path.read_text())["output"] == str(executable)]
         self.assertTrue(records, "the lowering assertion must inspect a generated artifact")
-        for path in records:
-            ir = (path.parent / "module.ll").read_text()
-            # The program has no enums, so every %coval_user_ type here is a struct.
-            for line in ir.splitlines():
-                for operation in ("insertvalue", "extractvalue", "phi"):
-                    for aggregate in (" %coval_user_", " ["):
-                        self.assertNotIn(f"= {operation}{aggregate}", line,
-                                         "struct and array values must stay in memory")
-            self.assertIn("@llvm.memcpy.p0.p0.i64", ir)
-            self.assertIn("private unnamed_addr constant [3 x i8] [i8 1, i8 2, i8 3]", ir)
+        return [(path.parent / "module.ll").read_text() for path in records]
+
+    # Struct, enum, array, optional and result types; slices `{ ptr, i64 }` and overflow pairs
+    # `{ iN, i1 }` stay first-class.
+    MEMORY_TYPES = (" %coval_user_", " [", " { i1, ", " { i32, {")
+
+    def assert_memory_values(self, ir):
+        for line in ir.splitlines():
+            for operation in ("insertvalue", "extractvalue", "phi"):
+                for aggregate in self.MEMORY_TYPES:
+                    self.assertNotIn(f"= {operation}{aggregate}", line,
+                                     "aggregate values must stay in memory")
+
+    AGGREGATE_BRANCHES = """module main;
+struct S { x: i32; d: u8[3]; }
+enum Shape { dot { pos: S }, line { from: S, to: S }, none, }
+enum Fault { bad { code: i32 }, }
+fn make(x: i32): S { return S { x: x, d: [1, 2, 3] }; }
+fn pick(on: bool): S? { if (on) { return make(7); } return null; }
+fn bump(s: &mut S): i32 { s.x = s.x + 1; return s.x; }
+fn check(x: i32): Result<S, Fault> { if (x < 0) { return err(Fault.bad { code: x }); } return ok(make(x)); }
+fn sum(a: S, b: S): i32 { return a.x + b.x; }
+fn chain(x: i32): Result<i32, Fault> { let v = sum(make(1), try check(x)); return ok(v); }
+fn width(s: Shape): i32 {
+    return match s { .dot { pos } => pos.x, .line { from, to } => to.x - from.x, .none => 0, };
+}
+fn main(): i32 {
+    var shape = Shape.line { from: make(2), to: make(9) };
+    let chosen = match shape { .dot { pos } => pos, .line { from, to } => to, .none => make(0), };
+    shape = Shape.dot { pos: chosen };
+    if (width(shape) != 9 || chosen.d[2] != 3) { return 1; }
+    var s = make(3);
+    let seen = match (Shape.dot { pos: s }) { .dot { pos } => bump(&mut s) + pos.x, .line { from, to } => 0, .none => 0, };
+    if (seen != 7 || s.x != 4) { return 2; }
+    let a = pick(true) ?? make(1);
+    let b = pick(false) ?? make(5);
+    if (a.x != 7 || b.x != 5 || b.d[0] != 1) { return 3; }
+    var opt = pick(true);
+    if let v = opt { opt = null; if (v.x != 7) { return 4; } } else { return 5; }
+    if (opt != null) { return 6; }
+    let good = chain(4);
+    let bad = chain(-3);
+    let g = match good { ok(v) => v, err(e) => -100, };
+    let c = match bad { ok(v) => -100, err(e) => match e { .bad { code } => code, }, };
+    if (g - c != 8) { return 9; }
+    var maybe: u8[2]? = [4, 5];
+    if let arr = maybe { maybe = null; if (arr[1] != 5) { return 10; } }
+    return 42;
+}
+"""
+
+    def test_aggregate_branch_values(self):
+        # Enums, optionals and results live in memory too: match arms, `??` and `try` write
+        # their result into the destination instead of merging aggregates with phi.
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(self.AGGREGATE_BRANCHES, 42, mode=mode)
+                # Owned payloads: `??` fallbacks, `if let` over a condition with temporaries,
+                # and match arms moving a field out keep their allocation and drop order.
+                self.resources("""struct Item { n: i32; }
+struct Box { item: own Item; tag: i32; }
+enum Slot { full { item: own Item }, empty, }
+fn get(on: bool, n: i32): (own Item)? { if (on) { return new Item { n: n }; } return null; }
+fn boxed(n: i32): Box { return Box { item: new Item { n: n }, tag: n }; }
+fn fill(n: i32): Slot { if (n > 0) { return Slot.full { item: new Item { n: n } }; } return Slot.empty; }
+fn main(): i32 {
+    let a = get(false, 1) ?? new Item { n: 2 };
+    let b = get(true, 3) ?? new Item { n: 4 };
+    var total = a.n + b.n;
+    if let c = get(boxed(5).tag > 0, 6) { total = total + c.n; }
+    let s = match fill(7) { .full { item } => move item, .empty => new Item { n: 8 }, };
+    let t = match fill(0) { .full { item } => move item, .empty => new Item { n: 9 }, };
+    total = total + s.n + t.n;
+    return total + 13;
+}
+""", exit_code=40, frees=[3, 4, 6, 5, 2, 1], drops=["Box"], mode=mode)
+        for ir in self.generated_ir(self.AGGREGATE_BRANCHES):
+            self.assert_memory_values(ir)
 
     def test_storage_checks_scale_with_nested_structs(self):
         # Value-size checks once re-walked every nested struct per mention (2^16 leaves here,

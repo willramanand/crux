@@ -65,6 +65,9 @@ class Backend {
     void guard(const std::string& failure, const std::string& category, Span span);
     void copy(const std::string& dest, const std::string& from, const Type& type);
     void zero(const std::string& dest, const Type& type);
+    void transfer(const std::string& dest, const std::string& from, const Type& type);
+    std::string member(const Type& type, const std::string& base, size_t index,
+                       std::optional<size_t> inner = std::nullopt);
     std::string scratch(const Type& type);
 
     // types.cpp: named type declarations, constants, resource labels.
@@ -91,7 +94,8 @@ class Backend {
     void statement(const Stmt& st);
 
     // expressions.cpp: places, values, casts, arithmetic, match.
-    // Sized arrays and structs live in memory: built in place, copied with memcpy.
+    // Sized arrays, structs, enums, results and optionals live in memory: built in place,
+    // copied with memcpy.
     bool memory(const Type& type) const;
     std::string view(const Expr& e);
     std::string field(const Expr& e);
@@ -105,7 +109,11 @@ class Backend {
     std::string expression(const Expr& e);
     std::string expression_value(const Expr& e);
     const MatchSlot& match_slot(const Expr& e, const Enumeration& enumeration);
-    std::string matching(const Expr& e);
+    // Branching values: a memory-typed result is written into `dest`; otherwise the SSA value
+    // (a phi for `match` and `??`) is returned.
+    std::string matching(const Expr& e, const std::string& dest = {});
+    std::string coalesce(const Expr& e, const std::string& dest = {});
+    std::string attempt(const Expr& e, const std::string& dest = {});
 
     // module.cpp: drop helper synthesis.
     void emit_drop(const Type& type);

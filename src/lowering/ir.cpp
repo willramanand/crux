@@ -114,6 +114,25 @@ void Backend::copy(const std::string& dest, const std::string& from, const Type&
     line("call void @llvm.memcpy.p0.p0.i64(ptr " + dest + ", ptr " + from + ", i64 " +
          size_of(type) + ", i1 false)");
 }
+// Copies one value of `type` between two slots, whichever representation it has.
+void Backend::transfer(const std::string& dest, const std::string& from, const Type& type) {
+    if (memory(type)) {
+        copy(dest, from, type);
+    } else {
+        auto value = instruction("load " + ty(type) + ", ptr " + from);
+        line("store " + ty(type) + " " + value + ", ptr " + dest);
+    }
+}
+// Pointer to field `index` of the aggregate at `base`, then to `inner` within it if given.
+std::string Backend::member(const Type& type, const std::string& base, size_t index,
+                            std::optional<size_t> inner) {
+    auto text =
+        "getelementptr " + ty(type) + ", ptr " + base + ", i32 0, i32 " + std::to_string(index);
+    if (inner) {
+        text += ", i32 " + std::to_string(*inner);
+    }
+    return instruction(text);
+}
 void Backend::zero(const std::string& dest, const Type& type) {
     if (intrinsics.insert("llvm.memset.p0.i64").second) {
         declarations << "declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)\n";

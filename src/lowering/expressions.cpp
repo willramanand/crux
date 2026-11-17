@@ -197,7 +197,11 @@ bool Backend::memory(const Type& type) const {
     if (type.form == Type::Array) {
         return type.length != Type::unsized;
     }
-    return type.form == Type::Named && program.structures->count(type.name) != 0;
+    if (type.form == Type::Optional || type.form == Type::Result) {
+        return true;
+    }
+    return type.form == Type::Named && (program.structures->count(type.name) != 0 ||
+                                        program.enumerations->count(type.name) != 0);
 }
 // A pointer to `e`'s value, readable until other user code runs. Places are not copied.
 std::string Backend::view(const Expr& e) {
@@ -307,14 +311,42 @@ void Backend::construct(const Expr& e, const std::string& dest) {
     case Expr::Member:
         copy(dest, e.is_place ? address(e) : field(e), e.type);
         return;
+    case Expr::Variant:
+        // Inactive payload bytes stay uninitialised: drops and matches switch on the tag first.
+        line("store i32 " + std::to_string(e.symbol) + ", ptr " + member(e.type, dest, 0));
+        for (size_t i = 0; i < e.args.size(); ++i) {
+            into(*e.args[i],
+                 member(e.type, dest, static_cast<size_t>(e.symbol) + 1, e.field_indices[i]));
+        }
+        for (const auto& arg : e.args) {
+            consume(*arg);
+        }
+        return;
+    case Expr::Present:
+        line("store i1 true, ptr " + member(e.type, dest, 0));
+        into(*e.args[0], member(e.type, dest, 1));
+        consume(*e.args[0]);
+        return;
+    case Expr::Null:
+        line("store i1 false, ptr " + member(e.type, dest, 0));
+        return;
+    case Expr::Match:
+        matching(e, dest);
+        return;
+    case Expr::Try:
+        attempt(e, dest);
+        return;
+    case Expr::Binary:
+        coalesce(e, dest);
+        return;
     default:
-        // Calls, matches, `??` and `try` still yield SSA aggregates (shim until the ABI step).
+        // Calls still return SSA aggregates (shim until the ABI step).
         line("store " + ty(e.type) + " " + expression_value(e) + ", ptr " + dest);
     }
 }
 std::string Backend::expression(const Expr& e) {
     if (memory(e.type)) {
-        // Shim: calls, returns and enum/optional payloads still take aggregates as SSA.
+        // Shim: calls and returns still take aggregates as SSA.
         return instruction("load " + ty(e.type) + ", ptr " + view(e));
     }
     // Claim the owned slot before the operands so slot numbering stays pre-order.
@@ -336,56 +368,10 @@ std::string Backend::expression_value(const Expr& e) {
         return floating_bits(*e.floating_constant);
     }
     switch (e.kind) {
-    case Expr::Try: {
-        auto value = expression(*e.args[0]);
-        const auto& from = e.args[0]->type;
-        consume(*e.args[0]);
-        auto tag = instruction("extractvalue " + ty(from) + " " + value + ", 0");
-        auto failed = instruction("icmp eq i32 " + tag + ", 1");
-        auto error = label(), success = label();
-        line("br i1 " + failed + ", label %" + error + ", label %" + success);
-        begin(error);
-        auto payload = instruction("extractvalue " + ty(from) + " " + value + ", 2, 0");
-        auto result =
-            instruction("insertvalue " + ty(current_result) + " zeroinitializer, i32 1, 0");
-        result = instruction("insertvalue " + ty(current_result) + " " + result + ", " +
-                             ty(*from.error) + " " + payload + ", 2, 0");
-        auto temporaries = pending_temporaries;
-        flush_temporaries();
-        cleanup_from(0);
-        line("ret " + ty(current_result) + " " + result);
-        begin(success);
-        pending_temporaries = std::move(temporaries);
-        return e.type.name == "void"
-                   ? std::string{}
-                   : instruction("extractvalue " + ty(from) + " " + value + ", 1, 0");
-    }
+    case Expr::Try:
+        return attempt(e);
     case Expr::Match:
         return matching(e);
-    case Expr::Variant: {
-        auto value = instruction("insertvalue " + ty(e.type) + " zeroinitializer, i32 " +
-                                 std::to_string(e.symbol) + ", 0");
-        for (size_t i = 0; i < e.args.size(); ++i) {
-            auto field = expression(*e.args[i]);
-            std::string operation = "insertvalue ";
-            operation += ty(e.type);
-            operation += ' ';
-            operation += value;
-            operation += ", ";
-            operation += ty(e.args[i]->type);
-            operation += ' ';
-            operation += field;
-            operation += ", ";
-            operation += std::to_string(e.symbol + 1);
-            operation += ", ";
-            operation += std::to_string(e.field_indices[i]);
-            value = instruction(operation);
-        }
-        for (const auto& field : e.args) {
-            consume(*field);
-        }
-        return value;
-    }
     case Expr::New: {
         // The payload is fully built before allocation, so nested `new` allocates first.
         const auto& payload = *e.type.element;
@@ -416,6 +402,9 @@ std::string Backend::expression_value(const Expr& e) {
         return array_storage(*e.args[0]).second;
     case Expr::Initializer:
     case Expr::ArrayLiteral:
+    case Expr::Variant:
+    case Expr::Present:
+    case Expr::Null:
         throw std::logic_error("internal error: memory aggregate lowered as an SSA value");
     case Expr::Dereference:
         return instruction("load " + ty(e.type) + ", ptr " + address(e));
@@ -428,19 +417,9 @@ std::string Backend::expression_value(const Expr& e) {
     }
     case Expr::Temporary:
         return instruction("load " + ty(e.type) + ", ptr " + address(e));
-    case Expr::Null:
-        return "zeroinitializer";
-    case Expr::Present: {
-        auto value = expression(*e.args[0]);
-        auto present = instruction("insertvalue " + ty(e.type) + " zeroinitializer, i1 true, 0");
-        auto result = instruction("insertvalue " + ty(e.type) + " " + present + ", " +
-                                  ty(e.args[0]->type) + " " + value + ", 1");
-        consume(*e.args[0]);
-        return result;
-    }
     case Expr::OptionalTest: {
-        auto value = expression(*e.args[0]);
-        auto present = instruction("extractvalue " + ty(e.args[0]->type) + " " + value + ", 0");
+        auto optional = view(*e.args[0]);
+        auto present = instruction("load i1, ptr " + member(e.args[0]->type, optional, 0));
         return e.text == "!=" ? present : instruction("xor i1 " + present + ", true");
     }
     case Expr::Name:
@@ -492,25 +471,10 @@ std::string Backend::expression_value(const Expr& e) {
         return arithmetic(subtract, "0", a);
     }
     case Expr::Binary: {
-        auto a = expression(*e.args[0]);
         if (e.text == "??") {
-            auto present = instruction("extractvalue " + ty(e.args[0]->type) + " " + a + ", 0");
-            consume(*e.args[0]);
-            auto yes = label(), no = label(), end = label();
-            line("br i1 " + present + ", label %" + yes + ", label %" + no);
-            begin(yes);
-            auto payload = instruction("extractvalue " + ty(e.args[0]->type) + " " + a + ", 1");
-            auto yes_origin = current;
-            jump(end);
-            begin(no);
-            auto fallback = expression(*e.args[1]);
-            consume(*e.args[1]);
-            auto no_origin = current;
-            jump(end);
-            begin(end);
-            return instruction("phi " + ty(e.type) + " [ " + payload + ", %" + yes_origin +
-                               " ], [ " + fallback + ", %" + no_origin + " ]");
+            return coalesce(e);
         }
+        auto a = expression(*e.args[0]);
         if (e.text == "&&" || e.text == "||") {
             auto origin = current, rhs = label(), end = label();
             bool conjunction = e.text == "&&";
@@ -530,6 +494,70 @@ std::string Backend::expression_value(const Expr& e) {
     default:
         throw std::runtime_error("internal error: unchecked literal reached LLVM lowering");
     }
+}
+// `a ?? b`: the payload is copied on the present edge, the fallback built on the other.
+std::string Backend::coalesce(const Expr& e, const std::string& dest) {
+    const auto& optional_type = e.args[0]->type;
+    auto optional = view(*e.args[0]);
+    auto present = instruction("load i1, ptr " + member(optional_type, optional, 0));
+    consume(*e.args[0]);
+    auto yes = label(), no = label(), end = label();
+    line("br i1 " + present + ", label %" + yes + ", label %" + no);
+    begin(yes);
+    auto payload = member(optional_type, optional, 1);
+    if (dest.empty()) {
+        payload = instruction("load " + ty(e.type) + ", ptr " + payload);
+    } else {
+        copy(dest, payload, e.type);
+    }
+    auto yes_origin = current;
+    jump(end);
+    begin(no);
+    std::string fallback;
+    if (dest.empty()) {
+        fallback = expression(*e.args[1]);
+    } else {
+        into(*e.args[1], dest);
+    }
+    consume(*e.args[1]);
+    auto no_origin = current;
+    jump(end);
+    begin(end);
+    if (!dest.empty()) {
+        return {};
+    }
+    return instruction("phi " + ty(e.type) + " [ " + payload + ", %" + yes_origin + " ], [ " +
+                       fallback + ", %" + no_origin + " ]");
+}
+// `try r`: the error edge builds the function's error result before any cleanup runs.
+std::string Backend::attempt(const Expr& e, const std::string& dest) {
+    const auto& from = e.args[0]->type;
+    auto result = view(*e.args[0]);
+    consume(*e.args[0]);
+    auto tag = instruction("load i32, ptr " + member(from, result, 0));
+    auto failed = instruction("icmp eq i32 " + tag + ", 1");
+    auto error = label(), success = label();
+    line("br i1 " + failed + ", label %" + error + ", label %" + success);
+    begin(error);
+    auto returned = scratch(current_result);
+    line("store i32 1, ptr " + member(current_result, returned, 0));
+    transfer(member(current_result, returned, 2, 0), member(from, result, 2, 0), *from.error);
+    auto temporaries = pending_temporaries;
+    flush_temporaries();
+    cleanup_from(0);
+    auto value = instruction("load " + ty(current_result) + ", ptr " + returned);
+    line("ret " + ty(current_result) + " " + value);
+    begin(success);
+    pending_temporaries = std::move(temporaries);
+    if (e.type.name == "void") {
+        return {};
+    }
+    auto payload = member(from, result, 1, 0);
+    if (!dest.empty()) {
+        copy(dest, payload, e.type);
+        return {};
+    }
+    return instruction("load " + ty(e.type) + ", ptr " + payload);
 }
 // Spill slot and drop flags for an owned scrutinee, one set per match expression.
 const Backend::MatchSlot& Backend::match_slot(const Expr& e, const Enumeration& enumeration) {
@@ -552,22 +580,21 @@ const Backend::MatchSlot& Backend::match_slot(const Expr& e, const Enumeration& 
     }
     return matches.emplace(&e, std::move(storage)).first->second;
 }
-std::string Backend::matching(const Expr& e) {
+std::string Backend::matching(const Expr& e, const std::string& dest) {
     const bool borrowed = e.args[0]->type.reference();
     const auto& type = borrowed ? *e.args[0]->type.element : e.args[0]->type;
     const auto& enumeration = *program.enumerations->at(type.name);
     const auto* storage = borrowed ? nullptr : &match_slot(e, enumeration);
-    auto scrutinee = expression(*e.args[0]);
-    std::string tag;
+    // An owned scrutinee is snapshotted into its match slot; bindings copy out of that slot.
+    std::string scrutinee;
     if (borrowed) {
-        auto pointer = instruction("getelementptr " + ty(enumeration.type) + ", ptr " + scrutinee +
-                                   ", i32 0, i32 0");
-        tag = instruction("load i32, ptr " + pointer);
+        scrutinee = expression(*e.args[0]);
     } else {
-        line("store " + ty(enumeration.type) + " " + scrutinee + ", ptr " + storage->pointer);
+        scrutinee = storage->pointer;
+        into(*e.args[0], scrutinee);
         consume(*e.args[0]);
-        tag = instruction("extractvalue " + ty(enumeration.type) + " " + scrutinee + ", 0");
     }
+    auto tag = instruction("load i32, ptr " + member(enumeration.type, scrutinee, 0));
     auto end = label(), invalid = label();
     std::vector<std::string> arms;
     auto fallback = invalid;
@@ -620,16 +647,13 @@ std::string Backend::matching(const Expr& e) {
                 auto found = std::find(arm.field_indices.begin(), arm.field_indices.end(), i);
                 auto binding = static_cast<size_t>(found - arm.field_indices.begin());
                 if (found != arm.field_indices.end() && arm.symbols[binding] >= 0) {
-                    auto value = borrowed ? instruction("getelementptr " + ty(enumeration.type) +
-                                                        ", ptr " + scrutinee + ", i32 0, i32 " +
-                                                        std::to_string(arm.variant_index + 1) +
-                                                        ", i32 " + std::to_string(i))
-                                          : instruction("extractvalue " + ty(enumeration.type) +
-                                                        " " + scrutinee + ", " +
-                                                        std::to_string(arm.variant_index + 1) +
-                                                        ", " + std::to_string(i));
+                    auto pointer = member(enumeration.type, scrutinee, arm.variant_index + 1, i);
                     auto symbol = arm.symbols[binding];
-                    line("store " + ty(arm.types[binding]) + " " + value + ", ptr " + slot(symbol));
+                    if (borrowed) {
+                        line("store ptr " + pointer + ", ptr " + slot(symbol));
+                    } else {
+                        transfer(slot(symbol), pointer, arm.types[binding]);
+                    }
                     if (!borrowed && fields[i].type.needs_cleanup()) {
                         line("store i1 true, ptr " + live(symbol));
                         scopes.back().push_back(local_resource(symbol, fields[i].type));
@@ -648,6 +672,9 @@ std::string Backend::matching(const Expr& e) {
         std::string result;
         if (arm.body) {
             statement(*arm.body);
+        } else if (!dest.empty()) {
+            into(*arm.expr, dest);
+            consume(*arm.expr);
         } else {
             result = expression(*arm.expr);
             consume(*arm.expr);
@@ -674,7 +701,7 @@ std::string Backend::matching(const Expr& e) {
     }
     begin(end);
     std::string result;
-    if (e.type.name != "void") {
+    if (dest.empty() && e.type.name != "void") {
         std::string phi = "phi " + ty(e.type);
         for (size_t i = 0; i < incoming.size(); ++i) {
             phi += i ? ", [ " : " [ ";

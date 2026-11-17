@@ -218,13 +218,16 @@ void Backend::statement(const Stmt& st) {
         if (st.kind == Stmt::IfLet) {
             local_slot(st.symbol, st.type);
         }
-        auto value = expression(*st.condition);
-        auto cond =
-            st.kind == Stmt::IfLet
-                ? instruction("extractvalue " + ty(st.condition->type) + " " + value + ", 0")
-                : value;
+        std::string cond;
         if (st.kind == Stmt::IfLet) {
+            // The payload is copied before temporaries are flushed, present or not; it only
+            // becomes live on the present edge.
+            auto optional = view(*st.condition);
+            cond = instruction("load i1, ptr " + member(st.condition->type, optional, 0));
+            transfer(slot(st.symbol), member(st.condition->type, optional, 1), st.type);
             consume(*st.condition);
+        } else {
+            cond = expression(*st.condition);
         }
         flush_temporaries();
         auto yes = label(), no = label(), end = label();
@@ -232,9 +235,6 @@ void Backend::statement(const Stmt& st) {
         begin(yes);
         scopes.emplace_back();
         if (st.kind == Stmt::IfLet) {
-            auto payload =
-                instruction("extractvalue " + ty(st.condition->type) + " " + value + ", 1");
-            line("store " + ty(st.type) + " " + payload + ", ptr " + slot(st.symbol));
             if (st.type.needs_cleanup()) {
                 line("store i1 true, ptr " + live(st.symbol));
                 scopes.back().push_back(local_resource(st.symbol, st.type));
