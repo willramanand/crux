@@ -1,0 +1,406 @@
+{
+ "schema_version": "0.1",
+ "label": "R1 HEAD 67906b5 Release, scratch patch array_value_limit = 1<<20 (never committed), 1 MiB O2",
+ "invocation": [
+  "scripts/benchmark_compile.py",
+  "C:/Users/willr/AppData/Local/Temp/claude/a81c33e31edd8639/0abf3f5a-f083-4a09-b063-ac6afd08a87a/scratchpad/patched/build-release/covalc.exe",
+  "--work",
+  "C:/Users/willr/AppData/Local/Temp/claude/a81c33e31edd8639/0abf3f5a-f083-4a09-b063-ac6afd08a87a/scratchpad/cb-1m",
+  "--timeout",
+  "180",
+  "--sizes-kib",
+  "1024",
+  "--levels",
+  "O2",
+  "--samples",
+  "1",
+  "--label",
+  "R1 HEAD 67906b5 Release, scratch patch array_value_limit = 1<<20 (never committed), 1 MiB O2",
+  "--output",
+  "C:/repos/cairn/.claude/worktrees/agent-a3d7693b0da174466/benchmarks/performance/2026-11-16/windows-compile-baseline-patched-1mib.json"
+ ],
+ "started_utc": "2026-11-17T04:41:22.250530+00:00",
+ "compiler": "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\patched\\build-release\\covalc.exe",
+ "compiler_version": "0.3.7-prototype",
+ "compiler_sha256": "6cceffd866270ff1cda4d30ec079da604e23032b338e7e6ce2e3c196870830ce",
+ "harness_sha256": "5b2c5c4c49dbfa6c67e90acd4101343f0ff479266b97614bd6a76a5203e5a91b",
+ "clang": "C:/Program Files/LLVM/bin/clang.exe",
+ "host": "Windows-11-10.0.26300-SP0",
+ "logical_cpus": 32,
+ "method": "serial builds, fresh cache root per sample, process-tree wall time; stage times from --timings; frames from clang -S (.seh_stackalloc) or -stack-size-section",
+ "value": "struct Big { tag: u64; data: u64[(size - 16) / 8]; } (data split into fields of <= 65535 elements)",
+ "settings": {
+  "samples": 1,
+  "large_samples": 1,
+  "large_from_kib": 16,
+  "timeout_s": 180.0,
+  "memory_limit_mib": 16384,
+  "skip_after_failure": true
+ },
+ "runs": [
+  {
+   "shape": "binding",
+   "size_kib": 1024,
+   "value_bytes": 1048568,
+   "level": "O2",
+   "source_bytes": 393488,
+   "expected_exit": 3,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 3.947,
+     "peak_job_memory_bytes": 1123237888,
+     "milliseconds": {
+      "artifact_validation": 0.0149,
+      "compiler_identity": 3.0031,
+      "lex": 19.1185,
+      "link": 72.8347,
+      "llvm_ir": 13.388,
+      "load_modules": 0.173,
+      "object_generation": 3657.2,
+      "parse": 38.7777,
+      "read": 15.5544,
+      "reference_loans": 14.2276,
+      "resolve_and_typecheck": 19.4388,
+      "runtime_cache_validation": 0.0279,
+      "runtime_compilation": 53.1664
+     },
+     "ir_bytes": 921004,
+     "run_exit": 3,
+     "run_correct": true
+    }
+   ],
+   "frames": {
+    "max_bytes": 0,
+    "function": null,
+    "per_function": {}
+   },
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 3.947,
+    "min_wall_s": 3.947,
+    "max_wall_s": 3.947,
+    "median_llvm_ir_ms": 13.388,
+    "median_object_ms": 3657.2,
+    "ir_bytes": 921004,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "assign",
+   "size_kib": 1024,
+   "value_bytes": 1048568,
+   "level": "O2",
+   "source_bytes": 393464,
+   "expected_exit": 3,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 2.9293,
+     "peak_job_memory_bytes": 929583104,
+     "milliseconds": {
+      "artifact_validation": 0.0141,
+      "compiler_identity": 2.9792,
+      "lex": 18.7206,
+      "link": 76.1016,
+      "llvm_ir": 12.3129,
+      "load_modules": 0.1567,
+      "object_generation": 2627.61,
+      "parse": 38.9648,
+      "read": 26.0338,
+      "reference_loans": 13.5322,
+      "resolve_and_typecheck": 19.0588,
+      "runtime_cache_validation": 0.0231,
+      "runtime_compilation": 50.9121
+     },
+     "ir_bytes": 919975,
+     "run_exit": 3,
+     "run_correct": true
+    }
+   ],
+   "frames": {
+    "max_bytes": 0,
+    "function": null,
+    "per_function": {}
+   },
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 2.9293,
+    "min_wall_s": 2.9293,
+    "max_wall_s": 2.9293,
+    "median_llvm_ir_ms": 12.3129,
+    "median_object_ms": 2627.61,
+    "ir_bytes": 919975,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "param",
+   "size_kib": 1024,
+   "value_bytes": 1048568,
+   "level": "O2",
+   "source_bytes": 393519,
+   "expected_exit": 12,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 2.8238,
+     "peak_job_memory_bytes": 968269824,
+     "milliseconds": {
+      "artifact_validation": 0.0135,
+      "compiler_identity": 2.9378,
+      "lex": 19.0617,
+      "link": 71.1912,
+      "llvm_ir": 13.7788,
+      "load_modules": 0.1699,
+      "object_generation": 2534.51,
+      "parse": 38.3969,
+      "read": 16.88,
+      "reference_loans": 15.6199,
+      "resolve_and_typecheck": 19.858,
+      "runtime_cache_validation": 0.0224,
+      "runtime_compilation": 50.6658
+     },
+     "ir_bytes": 922428,
+     "run_exit": 12,
+     "run_correct": true
+    }
+   ],
+   "frames": {
+    "max_bytes": 40,
+    "function": "main",
+    "per_function": {
+     "main": 40
+    }
+   },
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 2.8238,
+    "min_wall_s": 2.8238,
+    "max_wall_s": 2.8238,
+    "median_llvm_ir_ms": 13.7788,
+    "median_object_ms": 2534.51,
+    "ir_bytes": 922428,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "return",
+   "size_kib": 1024,
+   "value_bytes": 1048568,
+   "level": "O2",
+   "source_bytes": 393562,
+   "expected_exit": 3,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.6842,
+     "peak_job_memory_bytes": 337944576,
+     "milliseconds": {
+      "artifact_validation": 0.0137,
+      "compiler_identity": 3.307,
+      "lex": 19.1713,
+      "link": 75.5556,
+      "llvm_ir": 12.6172,
+      "load_modules": 0.2158,
+      "object_generation": 367.454,
+      "parse": 39.0157,
+      "read": 29.6939,
+      "reference_loans": 17.5458,
+      "resolve_and_typecheck": 19.2103,
+      "runtime_cache_validation": 0.0208,
+      "runtime_compilation": 56.0019
+     },
+     "ir_bytes": 921199,
+     "run_exit": 3,
+     "run_correct": true
+    }
+   ],
+   "frames": {
+    "max_bytes": 0,
+    "function": null,
+    "per_function": {}
+   },
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 0.6842,
+    "min_wall_s": 0.6842,
+    "max_wall_s": 0.6842,
+    "median_llvm_ir_ms": 12.6172,
+    "median_object_ms": 367.454,
+    "ir_bytes": 921199,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "optional",
+   "size_kib": 1024,
+   "value_bytes": 1048568,
+   "level": "O2",
+   "source_bytes": 393560,
+   "expected_exit": 6,
+   "samples": [
+    {
+     "exit_kind": "crash",
+     "wall_s": 1.1826,
+     "peak_job_memory_bytes": 548605952,
+     "diagnostic": {
+      "code": "E9001",
+      "message": "LLVM object generation failed; see toolchain diagnostics"
+     },
+     "output_tail": [
+      "{\"schema_version\":\"1.0\",\"language_version\":\"0.2-draft\",\"compiler_version\":\"0.3.7-prototype\",\"command\":\"build\",\"status\":\"error\",\"target\":\"windows-x64\",\"checks\":{\"code_generation\":\"failed\",\"link\":\"not_run\",\"ownership\":\"passed\",\"syntax\":\"passed\",\"types\":\"passed\"},\"diagnostics\":[{\"code\":\"E9001\",\"severity\":\"error\",\"message\":\"LLVM object generation failed; see toolchain diagnostics\",\"primary_span\":{\"file\":\"C:\\\\Users\\\\willr\\\\AppData\\\\Local\\\\Temp\\\\claude\\\\a81c33e31edd8639\\\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\\\scratchpad\\\\cb-1m\\\\optional\\\\1024k\\\\main.coval\",\"start_byte\":0,\"end_byte\":0,\"start_line\":1,\"start_column\":1,\"end_line\":1,\"end_column\":1},\"related\":[],\"notes\":[],\"fixes\":[]}]}\n",
+      "VM\\bin\\clang.exe+0x1f6011e)\n#19 0x00007ff7d290589f (C:\\Program Files\\LLVM\\bin\\clang.exe+0x4c589f)\n#20 0x00007ff7d346b47d (C:\\Program Files\\LLVM\\bin\\clang.exe+0x102b47d)\n#21 0x00007ff7d2df1b45 (C:\\Program Files\\LLVM\\bin\\clang.exe+0x9b1b45)\n#22 0x00007ff7d2df1956 (C:\\Program Files\\LLVM\\bin\\clang.exe+0x9b1956)\n#23 0x00007ff7d2b97b9b (C:\\Program Files\\LLVM\\bin\\clang.exe+0x757b9b)\n#24 0x00007ff7d2b971c4 (C:\\Program Files\\LLVM\\bin\\clang.exe+0x7571c4)\n#25 0x00007ff7d2b953e2 (C:\\Program Files\\LLVM\\bin\\clang.exe+0x7553e2)\n#26 0x00007ff7d2b8dce6 (C:\\Program Files\\LLVM\\bin\\clang.exe+0x74dce6)\n#27 0x00007ff7d2b8aaf8 (C:\\Program Files\\LLVM\\bin\\clang.exe+0x74aaf8)\n#28 0x00007ff7d476ea08 (C:\\Program Files\\LLVM\\bin\\clang.exe+0x232ea08)\n#29 0x00007ffc423edda7 (C:\\WINDOWS\\System32\\KERNEL32.DLL+0x2dda7)\n#30 0x00007ffc43c59c5c (C:\\WINDOWS\\SYSTEM32\\ntdll.dll+0xc9c5c)\nclang: error: clang frontend command failed due to signal (use -v to see invocation)\nclang version 23.1.1 (https://github.com/llvm/llvm-project 6dfe1677ab8dffbc6ec13d53a1e0215d75147689)\nTarget: x86_64-pc-windows-msvc\nThread model: posix\nInstalledDir: C:\\Program Files\\LLVM\\bin\nBuild config: +alloc:rpmalloc\nclang: note: diagnostic msg: \n********************\n\nPLEASE ATTACH THE FOLLOWING CRASH REPRODUCER FILES TO THE BUG REPORT:\nclang: note: diagnostic msg: C:\\Users\\willr\\AppData\\Local\\Temp\\module-d4f313.ll\nclang: note: diagnostic msg: C:\\Users\\willr\\AppData\\Local\\Temp\\module-d4f313.sh\nclang: note: diagnostic msg: \n\n********************\n"
+     ]
+    }
+   ],
+   "exit_kind": "crash"
+  },
+  {
+   "shape": "enum_match",
+   "size_kib": 1024,
+   "value_bytes": 1048568,
+   "level": "O2",
+   "source_bytes": 393600,
+   "expected_exit": 3,
+   "samples": [
+    {
+     "exit_kind": "crash",
+     "wall_s": 0.9908,
+     "peak_job_memory_bytes": 474120192,
+     "diagnostic": {
+      "code": "E9001",
+      "message": "LLVM object generation failed; see toolchain diagnostics"
+     },
+     "output_tail": [
+      "{\"schema_version\":\"1.0\",\"language_version\":\"0.2-draft\",\"compiler_version\":\"0.3.7-prototype\",\"command\":\"build\",\"status\":\"error\",\"target\":\"windows-x64\",\"checks\":{\"code_generation\":\"failed\",\"link\":\"not_run\",\"ownership\":\"passed\",\"syntax\":\"passed\",\"types\":\"passed\"},\"diagnostics\":[{\"code\":\"E9001\",\"severity\":\"error\",\"message\":\"LLVM object generation failed; see toolchain diagnostics\",\"primary_span\":{\"file\":\"C:\\\\Users\\\\willr\\\\AppData\\\\Local\\\\Temp\\\\claude\\\\a81c33e31edd8639\\\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\\\scratchpad\\\\cb-1m\\\\enum_match\\\\1024k\\\\main.coval\",\"start_byte\":0,\"end_byte\":0,\"start_line\":1,\"start_column\":1,\"end_line\":1,\"end_column\":1},\"related\":[],\"notes\":[],\"fixes\":[]}]}\n",
+      "VM\\bin\\clang.exe+0x1f6011e)\n#19 0x00007ff7d290589f (C:\\Program Files\\LLVM\\bin\\clang.exe+0x4c589f)\n#20 0x00007ff7d346b47d (C:\\Program Files\\LLVM\\bin\\clang.exe+0x102b47d)\n#21 0x00007ff7d2df1b45 (C:\\Program Files\\LLVM\\bin\\clang.exe+0x9b1b45)\n#22 0x00007ff7d2df1956 (C:\\Program Files\\LLVM\\bin\\clang.exe+0x9b1956)\n#23 0x00007ff7d2b97b9b (C:\\Program Files\\LLVM\\bin\\clang.exe+0x757b9b)\n#24 0x00007ff7d2b971c4 (C:\\Program Files\\LLVM\\bin\\clang.exe+0x7571c4)\n#25 0x00007ff7d2b953e2 (C:\\Program Files\\LLVM\\bin\\clang.exe+0x7553e2)\n#26 0x00007ff7d2b8dce6 (C:\\Program Files\\LLVM\\bin\\clang.exe+0x74dce6)\n#27 0x00007ff7d2b8aaf8 (C:\\Program Files\\LLVM\\bin\\clang.exe+0x74aaf8)\n#28 0x00007ff7d476ea08 (C:\\Program Files\\LLVM\\bin\\clang.exe+0x232ea08)\n#29 0x00007ffc423edda7 (C:\\WINDOWS\\System32\\KERNEL32.DLL+0x2dda7)\n#30 0x00007ffc43c59c5c (C:\\WINDOWS\\SYSTEM32\\ntdll.dll+0xc9c5c)\nclang: error: clang frontend command failed due to signal (use -v to see invocation)\nclang version 23.1.1 (https://github.com/llvm/llvm-project 6dfe1677ab8dffbc6ec13d53a1e0215d75147689)\nTarget: x86_64-pc-windows-msvc\nThread model: posix\nInstalledDir: C:\\Program Files\\LLVM\\bin\nBuild config: +alloc:rpmalloc\nclang: note: diagnostic msg: \n********************\n\nPLEASE ATTACH THE FOLLOWING CRASH REPRODUCER FILES TO THE BUG REPORT:\nclang: note: diagnostic msg: C:\\Users\\willr\\AppData\\Local\\Temp\\module-544f37.ll\nclang: note: diagnostic msg: C:\\Users\\willr\\AppData\\Local\\Temp\\module-544f37.sh\nclang: note: diagnostic msg: \n\n********************\n"
+     ]
+    }
+   ],
+   "exit_kind": "crash"
+  },
+  {
+   "shape": "result_try",
+   "size_kib": 1024,
+   "value_bytes": 1048568,
+   "level": "O2",
+   "source_bytes": 393639,
+   "expected_exit": 3,
+   "samples": [
+    {
+     "exit_kind": "E0002",
+     "wall_s": 0.1037,
+     "peak_job_memory_bytes": 101806080,
+     "diagnostic": {
+      "code": "E0002",
+      "message": "prototype limit: a value containing arrays may occupy at most 1048576 bytes"
+     },
+     "output_tail": [
+      "{\"schema_version\":\"1.0\",\"language_version\":\"0.2-draft\",\"compiler_version\":\"0.3.7-prototype\",\"command\":\"build\",\"status\":\"error\",\"target\":\"windows-x64\",\"checks\":{\"ownership\":\"not_run\",\"syntax\":\"passed\",\"types\":\"failed\"},\"diagnostics\":[{\"code\":\"E0002\",\"severity\":\"error\",\"message\":\"prototype limit: a value containing arrays may occupy at most 1048576 bytes\",\"primary_span\":{\"file\":\"C:\\\\Users\\\\willr\\\\AppData\\\\Local\\\\Temp\\\\claude\\\\a81c33e31edd8639\\\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\\\scratchpad\\\\cb-1m\\\\result_try\\\\1024k\\\\main.coval\",\"start_byte\":393381,\"end_byte\":393478,\"start_line\":5,\"start_column\":1,\"end_line\":5,\"end_column\":98},\"related\":[],\"notes\":[],\"fixes\":[]}]}\n",
+      ""
+     ]
+    }
+   ],
+   "exit_kind": "E0002"
+  },
+  {
+   "shape": "zero_literal",
+   "size_kib": 1024,
+   "value_bytes": 1048568,
+   "level": "O2",
+   "source_bytes": 393444,
+   "expected_exit": 7,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.6335,
+     "peak_job_memory_bytes": 338210816,
+     "milliseconds": {
+      "artifact_validation": 0.0122,
+      "compiler_identity": 2.9289,
+      "lex": 18.4628,
+      "link": 70.8878,
+      "llvm_ir": 12.7208,
+      "load_modules": 0.1557,
+      "object_generation": 353.308,
+      "parse": 38.7323,
+      "read": 15.1836,
+      "reference_loans": 13.0898,
+      "resolve_and_typecheck": 18.7995,
+      "runtime_cache_validation": 0.0157,
+      "runtime_compilation": 49.0546
+     },
+     "ir_bytes": 920525,
+     "run_exit": 7,
+     "run_correct": true
+    }
+   ],
+   "frames": {
+    "max_bytes": 0,
+    "function": null,
+    "per_function": {}
+   },
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 0.6335,
+    "min_wall_s": 0.6335,
+    "max_wall_s": 0.6335,
+    "median_llvm_ir_ms": 12.7208,
+    "median_object_ms": 353.308,
+    "ir_bytes": 920525,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "const_literal",
+   "size_kib": 1024,
+   "value_bytes": 1048568,
+   "level": "O2",
+   "source_bytes": 786732,
+   "expected_exit": 9,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.7673,
+     "peak_job_memory_bytes": 447418368,
+     "milliseconds": {
+      "artifact_validation": 0.0113,
+      "compiler_identity": 3.0176,
+      "lex": 39.9128,
+      "link": 68.886,
+      "llvm_ir": 22.9027,
+      "load_modules": 0.1531,
+      "object_generation": 370.199,
+      "parse": 77.5182,
+      "read": 17.848,
+      "reference_loans": 25.7425,
+      "resolve_and_typecheck": 36.8501,
+      "runtime_cache_validation": 0.0233,
+      "runtime_compilation": 49.1018
+     },
+     "ir_bytes": 1838402,
+     "run_exit": 9,
+     "run_correct": true
+    }
+   ],
+   "frames": {
+    "max_bytes": 0,
+    "function": null,
+    "per_function": {}
+   },
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 0.7673,
+    "min_wall_s": 0.7673,
+    "max_wall_s": 0.7673,
+    "median_llvm_ir_ms": 22.9027,
+    "median_object_ms": 370.199,
+    "ir_bytes": 1838402,
+    "run_correct": true
+   }
+  }
+ ],
+ "cpu_model": "13th Gen Intel(R) Core(TM) i9-13900K",
+ "updated_utc": "2026-11-17T04:41:46.805816+00:00"
+}

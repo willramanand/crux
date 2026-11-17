@@ -1,0 +1,138 @@
+{
+ "schema_version": "0.1",
+ "label": "R1 by-value probe reproduction (u8 data), patched limit, quiet re-run",
+ "invocation": [
+  "scripts/benchmark_compile.py",
+  "C:/Users/willr/AppData/Local/Temp/claude/a81c33e31edd8639/0abf3f5a-f083-4a09-b063-ac6afd08a87a/scratchpad/patched/build-release/covalc.exe",
+  "--work",
+  "C:/Users/willr/AppData/Local/Temp/claude/a81c33e31edd8639/0abf3f5a-f083-4a09-b063-ac6afd08a87a/scratchpad/cb-u8b",
+  "--timeout",
+  "600",
+  "--element",
+  "u8",
+  "--shapes",
+  "param",
+  "--sizes-kib",
+  "32,64",
+  "--levels",
+  "O0",
+  "--samples",
+  "1",
+  "--large-from-kib",
+  "1",
+  "--no-frames",
+  "--no-skip",
+  "--label",
+  "R1 by-value probe reproduction (u8 data), patched limit, quiet re-run",
+  "--output",
+  "C:/repos/cairn/.claude/worktrees/agent-a3d7693b0da174466/benchmarks/performance/2026-11-16/windows-compile-baseline-patched-u8-rerun.json"
+ ],
+ "started_utc": "2026-11-17T04:31:46.793428+00:00",
+ "compiler": "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\patched\\build-release\\covalc.exe",
+ "compiler_version": "0.3.7-prototype",
+ "compiler_sha256": "6cceffd866270ff1cda4d30ec079da604e23032b338e7e6ce2e3c196870830ce",
+ "harness_sha256": "5b2c5c4c49dbfa6c67e90acd4101343f0ff479266b97614bd6a76a5203e5a91b",
+ "clang": "C:/Program Files/LLVM/bin/clang.exe",
+ "host": "Windows-11-10.0.26300-SP0",
+ "logical_cpus": 32,
+ "method": "serial builds, fresh cache root per sample, process-tree wall time; stage times from --timings; frames from clang -S (.seh_stackalloc) or -stack-size-section",
+ "value": "struct Big { tag: u64; data: u8[(size - 16) / 1]; } (data split into fields of <= 65535 elements)",
+ "settings": {
+  "samples": 1,
+  "large_samples": 1,
+  "large_from_kib": 1,
+  "timeout_s": 600.0,
+  "memory_limit_mib": 16384,
+  "skip_after_failure": false
+ },
+ "runs": [
+  {
+   "shape": "param",
+   "size_kib": 32,
+   "value_bytes": 32760,
+   "level": "O0",
+   "source_bytes": 98536,
+   "expected_exit": 12,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 92.3759,
+     "peak_job_memory_bytes": 676597760,
+     "milliseconds": {
+      "artifact_validation": 0.0183,
+      "compiler_identity": 3.217,
+      "lex": 4.9589,
+      "link": 78.3624,
+      "llvm_ir": 5.6678,
+      "load_modules": 0.2133,
+      "object_generation": 92149,
+      "parse": 9.2606,
+      "read": 19.0224,
+      "reference_loans": 2.8847,
+      "resolve_and_typecheck": 2.1243,
+      "runtime_cache_validation": 0.0312,
+      "runtime_compilation": 49.5257
+     },
+     "ir_bytes": 201391,
+     "run_exit": 12,
+     "run_correct": true
+    }
+   ],
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 92.3759,
+    "min_wall_s": 92.3759,
+    "max_wall_s": 92.3759,
+    "median_llvm_ir_ms": 5.6678,
+    "median_object_ms": 92149,
+    "ir_bytes": 201391,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "param",
+   "size_kib": 64,
+   "value_bytes": 65528,
+   "level": "O0",
+   "source_bytes": 196840,
+   "expected_exit": 12,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 482.1008,
+     "peak_job_memory_bytes": 1426931712,
+     "milliseconds": {
+      "artifact_validation": 0.0133,
+      "compiler_identity": 3.1118,
+      "lex": 8.8974,
+      "link": 85.6721,
+      "llvm_ir": 8.1338,
+      "load_modules": 0.1672,
+      "object_generation": 481811,
+      "parse": 18.3024,
+      "read": 13.7369,
+      "reference_loans": 6.1766,
+      "resolve_and_typecheck": 4.232,
+      "runtime_cache_validation": 0.0161,
+      "runtime_compilation": 57.9688
+     },
+     "ir_bytes": 397999,
+     "run_exit": 3221225725,
+     "run_correct": false
+    }
+   ],
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 482.1008,
+    "min_wall_s": 482.1008,
+    "max_wall_s": 482.1008,
+    "median_llvm_ir_ms": 8.1338,
+    "median_object_ms": 481811,
+    "ir_bytes": 397999,
+    "run_correct": false
+   }
+  }
+ ],
+ "cpu_model": "13th Gen Intel(R) Core(TM) i9-13900K",
+ "updated_utc": "2026-11-17T04:41:22.122647+00:00"
+}

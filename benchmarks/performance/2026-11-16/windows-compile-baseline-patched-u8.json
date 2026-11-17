@@ -1,0 +1,456 @@
+{
+ "schema_version": "0.1",
+ "label": "R1 by-value probe reproduction (u8 data), patched limit",
+ "invocation": [
+  "scripts/benchmark_compile.py",
+  "C:/Users/willr/AppData/Local/Temp/claude/a81c33e31edd8639/0abf3f5a-f083-4a09-b063-ac6afd08a87a/scratchpad/patched/build-release/covalc.exe",
+  "--work",
+  "C:/Users/willr/AppData/Local/Temp/claude/a81c33e31edd8639/0abf3f5a-f083-4a09-b063-ac6afd08a87a/scratchpad/cb-u8",
+  "--timeout",
+  "180",
+  "--element",
+  "u8",
+  "--shapes",
+  "param",
+  "--sizes-kib",
+  "4,8,16,32,64",
+  "--samples",
+  "1",
+  "--large-from-kib",
+  "1",
+  "--no-frames",
+  "--label",
+  "R1 by-value probe reproduction (u8 data), patched limit",
+  "--output",
+  "C:/repos/cairn/.claude/worktrees/agent-a3d7693b0da174466/benchmarks/performance/2026-11-16/windows-compile-baseline-patched-u8.json"
+ ],
+ "started_utc": "2026-11-17T04:25:50.213339+00:00",
+ "compiler": "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\patched\\build-release\\covalc.exe",
+ "compiler_version": "0.3.7-prototype",
+ "compiler_sha256": "6cceffd866270ff1cda4d30ec079da604e23032b338e7e6ce2e3c196870830ce",
+ "harness_sha256": "5b2c5c4c49dbfa6c67e90acd4101343f0ff479266b97614bd6a76a5203e5a91b",
+ "clang": "C:/Program Files/LLVM/bin/clang.exe",
+ "host": "Windows-11-10.0.26300-SP0",
+ "logical_cpus": 32,
+ "method": "serial builds, fresh cache root per sample, process-tree wall time; stage times from --timings; frames from clang -S (.seh_stackalloc) or -stack-size-section",
+ "value": "struct Big { tag: u64; data: u8[(size - 16) / 1]; } (data split into fields of <= 65535 elements)",
+ "settings": {
+  "samples": 1,
+  "large_samples": 1,
+  "large_from_kib": 1,
+  "timeout_s": 180.0,
+  "memory_limit_mib": 16384,
+  "skip_after_failure": true
+ },
+ "runs": [
+  {
+   "shape": "param",
+   "size_kib": 4,
+   "value_bytes": 4088,
+   "level": "O0",
+   "source_bytes": 12519,
+   "expected_exit": 12,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 1.7389,
+     "peak_job_memory_bytes": 179011584,
+     "milliseconds": {
+      "artifact_validation": 0.0158,
+      "compiler_identity": 3.2067,
+      "lex": 0.7008,
+      "link": 83.3528,
+      "llvm_ir": 3.0449,
+      "load_modules": 0.1399,
+      "object_generation": 1562.33,
+      "parse": 1.1617,
+      "read": 6.2183,
+      "reference_loans": 0.3303,
+      "resolve_and_typecheck": 0.3134,
+      "runtime_cache_validation": 0.0158,
+      "runtime_compilation": 48.6477
+     },
+     "ir_bytes": 29349,
+     "run_exit": 12,
+     "run_correct": true
+    }
+   ],
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 1.7389,
+    "min_wall_s": 1.7389,
+    "max_wall_s": 1.7389,
+    "median_llvm_ir_ms": 3.0449,
+    "median_object_ms": 1562.33,
+    "ir_bytes": 29349,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "param",
+   "size_kib": 8,
+   "value_bytes": 8184,
+   "level": "O0",
+   "source_bytes": 24807,
+   "expected_exit": 12,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 5.3057,
+     "peak_job_memory_bytes": 206422016,
+     "milliseconds": {
+      "artifact_validation": 0.0137,
+      "compiler_identity": 3.0284,
+      "lex": 1.1557,
+      "link": 77.1236,
+      "llvm_ir": 3.4827,
+      "load_modules": 0.1971,
+      "object_generation": 5121.46,
+      "parse": 2.0691,
+      "read": 6.4112,
+      "reference_loans": 0.6214,
+      "resolve_and_typecheck": 0.5285,
+      "runtime_cache_validation": 0.0288,
+      "runtime_compilation": 55.1342
+     },
+     "ir_bytes": 53925,
+     "run_exit": 12,
+     "run_correct": true
+    }
+   ],
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 5.3057,
+    "min_wall_s": 5.3057,
+    "max_wall_s": 5.3057,
+    "median_llvm_ir_ms": 3.4827,
+    "median_object_ms": 5121.46,
+    "ir_bytes": 53925,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "param",
+   "size_kib": 16,
+   "value_bytes": 16376,
+   "level": "O0",
+   "source_bytes": 49384,
+   "expected_exit": 12,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 19.2764,
+     "peak_job_memory_bytes": 365641728,
+     "milliseconds": {
+      "artifact_validation": 0.0115,
+      "compiler_identity": 2.9094,
+      "lex": 2.2867,
+      "link": 77.9939,
+      "llvm_ir": 3.9677,
+      "load_modules": 0.2351,
+      "object_generation": 19081.8,
+      "parse": 4.3656,
+      "read": 13.8108,
+      "reference_loans": 1.2475,
+      "resolve_and_typecheck": 1.0234,
+      "runtime_cache_validation": 0.0146,
+      "runtime_compilation": 48.0234
+     },
+     "ir_bytes": 103084,
+     "run_exit": 12,
+     "run_correct": true
+    }
+   ],
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 19.2764,
+    "min_wall_s": 19.2764,
+    "max_wall_s": 19.2764,
+    "median_llvm_ir_ms": 3.9677,
+    "median_object_ms": 19081.8,
+    "ir_bytes": 103084,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "param",
+   "size_kib": 32,
+   "value_bytes": 32760,
+   "level": "O0",
+   "source_bytes": 98536,
+   "expected_exit": 12,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 121.8512,
+     "peak_job_memory_bytes": 672649216,
+     "milliseconds": {
+      "artifact_validation": 0.0138,
+      "compiler_identity": 3.2315,
+      "lex": 5.0662,
+      "link": 75.3582,
+      "llvm_ir": 5.4316,
+      "load_modules": 0.228,
+      "object_generation": 121624,
+      "parse": 9.0692,
+      "read": 18.4253,
+      "reference_loans": 3.3745,
+      "resolve_and_typecheck": 2.4561,
+      "runtime_cache_validation": 0.0176,
+      "runtime_compilation": 52.2357
+     },
+     "ir_bytes": 201388,
+     "run_exit": 12,
+     "run_correct": true
+    }
+   ],
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 121.8512,
+    "min_wall_s": 121.8512,
+    "max_wall_s": 121.8512,
+    "median_llvm_ir_ms": 5.4316,
+    "median_object_ms": 121624,
+    "ir_bytes": 201388,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "param",
+   "size_kib": 64,
+   "value_bytes": 65528,
+   "level": "O0",
+   "source_bytes": 196840,
+   "expected_exit": 12,
+   "samples": [
+    {
+     "exit_kind": "timeout",
+     "wall_s": 180.0082,
+     "peak_job_memory_bytes": 642588672,
+     "output_tail": [
+      "",
+      ""
+     ]
+    }
+   ],
+   "exit_kind": "timeout"
+  },
+  {
+   "shape": "param",
+   "size_kib": 4,
+   "value_bytes": 4088,
+   "level": "O2",
+   "source_bytes": 12519,
+   "expected_exit": 12,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.3204,
+     "peak_job_memory_bytes": 178675712,
+     "milliseconds": {
+      "artifact_validation": 0.012,
+      "compiler_identity": 3.2899,
+      "lex": 0.7479,
+      "link": 83.5706,
+      "llvm_ir": 3.8114,
+      "load_modules": 0.1884,
+      "object_generation": 92.7652,
+      "parse": 1.5239,
+      "read": 11.145,
+      "reference_loans": 0.411,
+      "resolve_and_typecheck": 0.4919,
+      "runtime_cache_validation": 0.0209,
+      "runtime_compilation": 61.0925
+     },
+     "ir_bytes": 29349,
+     "run_exit": 12,
+     "run_correct": true
+    }
+   ],
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 0.3204,
+    "min_wall_s": 0.3204,
+    "max_wall_s": 0.3204,
+    "median_llvm_ir_ms": 3.8114,
+    "median_object_ms": 92.7652,
+    "ir_bytes": 29349,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "param",
+   "size_kib": 8,
+   "value_bytes": 8184,
+   "level": "O2",
+   "source_bytes": 24807,
+   "expected_exit": 12,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.3526,
+     "peak_job_memory_bytes": 181559296,
+     "milliseconds": {
+      "artifact_validation": 0.0119,
+      "compiler_identity": 3.0761,
+      "lex": 1.2267,
+      "link": 84.1606,
+      "llvm_ir": 4.0001,
+      "load_modules": 0.1802,
+      "object_generation": 148.179,
+      "parse": 2.1693,
+      "read": 10.8565,
+      "reference_loans": 0.6576,
+      "resolve_and_typecheck": 0.5498,
+      "runtime_cache_validation": 0.0174,
+      "runtime_compilation": 62.7742
+     },
+     "ir_bytes": 53925,
+     "run_exit": 12,
+     "run_correct": true
+    }
+   ],
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 0.3526,
+    "min_wall_s": 0.3526,
+    "max_wall_s": 0.3526,
+    "median_llvm_ir_ms": 4.0001,
+    "median_object_ms": 148.179,
+    "ir_bytes": 53925,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "param",
+   "size_kib": 16,
+   "value_bytes": 16376,
+   "level": "O2",
+   "source_bytes": 49384,
+   "expected_exit": 12,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.5179,
+     "peak_job_memory_bytes": 188772352,
+     "milliseconds": {
+      "artifact_validation": 0.0202,
+      "compiler_identity": 3.0865,
+      "lex": 2.5643,
+      "link": 82.8823,
+      "llvm_ir": 5.3597,
+      "load_modules": 0.1788,
+      "object_generation": 286.499,
+      "parse": 4.4334,
+      "read": 12.6061,
+      "reference_loans": 2.2366,
+      "resolve_and_typecheck": 1.3291,
+      "runtime_cache_validation": 0.0404,
+      "runtime_compilation": 54.6749
+     },
+     "ir_bytes": 103084,
+     "run_exit": 12,
+     "run_correct": true
+    }
+   ],
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 0.5179,
+    "min_wall_s": 0.5179,
+    "max_wall_s": 0.5179,
+    "median_llvm_ir_ms": 5.3597,
+    "median_object_ms": 286.499,
+    "ir_bytes": 103084,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "param",
+   "size_kib": 32,
+   "value_bytes": 32760,
+   "level": "O2",
+   "source_bytes": 98536,
+   "expected_exit": 12,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 0.8081,
+     "peak_job_memory_bytes": 266821632,
+     "milliseconds": {
+      "artifact_validation": 0.0295,
+      "compiler_identity": 3.3401,
+      "lex": 5.0611,
+      "link": 81.8427,
+      "llvm_ir": 5.6574,
+      "load_modules": 0.1933,
+      "object_generation": 586.229,
+      "parse": 8.8243,
+      "read": 19.5089,
+      "reference_loans": 3.4031,
+      "resolve_and_typecheck": 2.2738,
+      "runtime_cache_validation": 0.0202,
+      "runtime_compilation": 58.3647
+     },
+     "ir_bytes": 201388,
+     "run_exit": 12,
+     "run_correct": true
+    }
+   ],
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 0.8081,
+    "min_wall_s": 0.8081,
+    "max_wall_s": 0.8081,
+    "median_llvm_ir_ms": 5.6574,
+    "median_object_ms": 586.229,
+    "ir_bytes": 201388,
+    "run_correct": true
+   }
+  },
+  {
+   "shape": "param",
+   "size_kib": 64,
+   "value_bytes": 65528,
+   "level": "O2",
+   "source_bytes": 196840,
+   "expected_exit": 12,
+   "samples": [
+    {
+     "exit_kind": "ok",
+     "wall_s": 1.5418,
+     "peak_job_memory_bytes": 509214720,
+     "milliseconds": {
+      "artifact_validation": 0.0279,
+      "compiler_identity": 3.1804,
+      "lex": 9.45,
+      "link": 81.4714,
+      "llvm_ir": 9.0371,
+      "load_modules": 0.1819,
+      "object_generation": 1289.19,
+      "parse": 19.1003,
+      "read": 23.1005,
+      "reference_loans": 6.6351,
+      "resolve_and_typecheck": 4.5755,
+      "runtime_cache_validation": 0.0319,
+      "runtime_compilation": 58.1085
+     },
+     "ir_bytes": 397996,
+     "run_exit": 12,
+     "run_correct": true
+    }
+   ],
+   "exit_kind": "ok",
+   "summary": {
+    "median_wall_s": 1.5418,
+    "min_wall_s": 1.5418,
+    "max_wall_s": 1.5418,
+    "median_llvm_ir_ms": 9.0371,
+    "median_object_ms": 1289.19,
+    "ir_bytes": 397996,
+    "run_correct": true
+   }
+  }
+ ],
+ "cpu_model": "13th Gen Intel(R) Core(TM) i9-13900K",
+ "updated_utc": "2026-11-17T04:31:23.490801+00:00"
+}
