@@ -111,7 +111,7 @@ A refused document gets one error diagnostic (`E0002`) and a type 1 `showMessage
 - Semantic checking reports only the first error per analysis. The parser recovers at statement level, so several syntax errors can appear together.
 - Analysis is synchronous on one thread. A long analysis delays request handling. The reader thread keeps framing input meanwhile, and cancellations take effect when the analysis returns.
 - No completion, signature help, references, rename, semantic tokens or code actions. Those are stages E2/E3.
-- Validated on Windows x64 only so far; the Linux build links `Threads::Threads` but has not been run.
+- `tests/test_lsp.py` passes on Windows x64 and on WSL Ubuntu (Linux x64 Debug, clang 23). The rest of the CTest suite was run on Windows only for this stage.
 - Only `file:` URIs are supported. On Windows the frontend keeps narrow (code-page) paths, so a path containing characters outside the active code page gets an `E9000` diagnostic instead of analysis.
 - No last-good-analysis fallback: hover and definition on text that fails early return `null`.
 - Requirements for the editor packages (`editors/`) and acceptance in real editors are tracked separately. Protocol tests alone do not pass the E1a/E1b milestone.
