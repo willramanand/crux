@@ -3,60 +3,53 @@
 namespace coval::lowering {
 void Backend::emit_drop(const Type& type) {
     fn.restart_temps();
-    code << "define internal void @" << drop_names.at(type.name) << "(ptr %object) {\n";
-    open_function(drop_names.at(type.name), types.void_type());
+    const auto& name = drop_names.at(type.name);
+    module.code << "define internal void @" << name << "(ptr %object) {\n";
+    open_function(name, types.void_type());
+    const auto object = fn.parameter("%object", ir(type));
+    // coval_note_drop(label) under --trace-resources.
+    auto note = [&] {
+        auto label_text = Value{types.ptr(), type_label(type)};
+        fn.call(module.callee("coval_note_drop"), {label_text});
+    };
     if (type.form == Type::Owner) {
-        auto payload = instruction("load ptr, ptr %object");
-        drop_at(*type.element, payload);
-        line("call void @coval_deallocate(ptr " + payload + ", ptr " + type_label(*type.element) +
-             ")");
+        auto payload = fn.load(object);
+        drop_at(*type.element, payload.text);
+        auto label_text = Value{types.ptr(), type_label(*type.element)};
+        fn.call(module.callee("coval_deallocate"), {payload, label_text});
     } else if (type.form == Type::Optional) {
-        auto tag = instruction("getelementptr " + ty(type) + ", ptr %object, i32 0, i32 0");
-        auto active = instruction("load i1, ptr " + tag);
+        auto tag = fn.field(object, 0);
+        auto active = fn.load(tag);
         auto yes = label(), end = label();
-        std::string branch = "br i1 ";
-        branch += active;
-        branch += ", label %";
-        branch += yes;
-        branch += ", label %";
-        branch += end;
-        line(branch);
+        fn.br(active, yes, end);
         begin(yes);
-        auto payload = instruction("getelementptr " + ty(type) + ", ptr %object, i32 0, i32 1");
-        drop_at(*type.element, payload);
+        auto payload = fn.field(object, 1);
+        drop_at(*type.element, payload.ptr);
         jump(end);
         begin(end);
     } else if (type.traits && type.traits->enumeration) {
         if (options.trace_resources && type.form != Type::Result) {
-            line("call void @coval_note_drop(ptr " + type_label(type) + ")");
+            note();
         }
         const auto& enumeration = *program.enumerations->at(type.name);
-        auto tag_pointer = instruction("getelementptr " + ty(type) + ", ptr %object, i32 0, i32 0");
-        auto tag = instruction("load i32, ptr " + tag_pointer);
+        auto tag_pointer = fn.field(object, 0);
+        auto tag = fn.load(tag_pointer);
         auto end = label(), invalid = label();
-        std::vector<std::string> variants;
-        std::string dispatch = "switch i32 ";
-        dispatch += tag;
-        dispatch += ", label %";
-        dispatch += invalid;
-        dispatch += " [";
+        std::vector<std::pair<Value, std::string>> variants;
+        variants.reserve(enumeration.variants.size());
         for (size_t v = 0; v < enumeration.variants.size(); ++v) {
-            variants.push_back(label());
-            dispatch += " i32 " + std::to_string(v) + ", label %" + variants.back();
+            variants.emplace_back(fn.integer(types.i32(), std::to_string(v)), label());
         }
-        dispatch += " ]";
-        line(dispatch);
+        fn.switch_(tag, invalid, variants);
         begin(invalid);
-        line("unreachable");
+        fn.unreachable();
         for (size_t v = 0; v < enumeration.variants.size(); ++v) {
-            begin(variants[v]);
+            begin(variants[v].second);
             const auto& fields = enumeration.variants[v].fields;
             for (size_t f = fields.size(); f > 0; --f) {
                 if (fields[f - 1].type.needs_cleanup()) {
-                    auto pointer =
-                        instruction("getelementptr " + ty(type) + ", ptr %object, i32 0, i32 " +
-                                    std::to_string(v + 1) + ", i32 " + std::to_string(f - 1));
-                    drop_at(fields[f - 1].type, pointer);
+                    auto pointer = fn.field(object, v + 1, f - 1);
+                    drop_at(fields[f - 1].type, pointer.ptr);
                 }
             }
             jump(end);
@@ -64,30 +57,33 @@ void Backend::emit_drop(const Type& type) {
         begin(end);
     } else {
         if (options.trace_resources) {
-            line("call void @coval_note_drop(ptr " + type_label(type) + ")");
+            note();
         }
         const auto& structure = *program.structures->at(type.name);
         if (structure.destructor) {
-            line("call void @" + structure.destructor->link_name + "(ptr %object)");
+            const auto& link = structure.destructor->link_name;
+            module.declare({link, types.void_type(), {types.ptr()}, {}, {}});
+            fn.call(module.callee(link), {object.value(types)});
         }
         for (size_t field = structure.fields.size(); field > 0; --field) {
             const auto& member = structure.fields[field - 1];
             if (member.type.needs_cleanup()) {
-                auto pointer =
-                    instruction("getelementptr " + ty(type) + ", ptr %object, i32 0, i32 " +
-                                std::to_string(field - 1));
-                drop_at(member.type, pointer);
+                auto pointer = fn.field(object, field - 1);
+                drop_at(member.type, pointer.ptr);
             }
         }
     }
-    line("ret void");
+    fn.ret();
     close_function();
 }
 Backend::Backend(const Program& program, const LoweringOptions& options)
     : program(program), options(options) {
     // The runtime (runtime/panic.c); run() prints these declarations.
-    auto ptr = types.ptr(), i32 = types.i32();
-    module.declare({"coval_panic", types.void_type(), {ptr, ptr, i32, i32}, {}, {}});
+    auto ptr = types.ptr(), i32 = types.i32(), none = types.void_type();
+    module.declare({"coval_panic", none, {ptr, ptr, i32, i32}, {}, {}});
+    module.declare({"coval_allocate", ptr, {types.i64(), ptr, ptr, i32, i32}, {}, {}});
+    module.declare({"coval_deallocate", none, {ptr, ptr}, {}, {}});
+    module.declare({"coval_note_drop", none, {ptr}, {}, {}});
 }
 std::string Backend::run() {
     declare_types();
@@ -121,7 +117,11 @@ std::string Backend::run() {
             statement(*f.body);
             if (!fn.ended()) {
                 cleanup_from(0);
-                line(f.result.name == "void" ? "ret void" : "unreachable");
+                if (f.result.name == "void") {
+                    fn.ret();
+                } else {
+                    fn.unreachable();
+                }
             }
             close_function();
         }
@@ -134,11 +134,11 @@ std::string Backend::run() {
     }
     return "; Coval typed value lowering; runtime checks precede optimization\n" +
            std::string("target triple = \"") + program.target->llvm_triple + "\"\n" +
-           globals.str() + "\ndeclare void @coval_panic(ptr, ptr, i32, i32) noreturn\n" +
+           module.globals.str() + "\ndeclare void @coval_panic(ptr, ptr, i32, i32) noreturn\n" +
            "declare ptr @coval_allocate(i64, ptr, ptr, i32, i32)\n"
            "declare void @coval_deallocate(ptr, ptr)\n"
            "declare void @coval_note_drop(ptr)\n" +
-           declarations.str() + "\n" + code.str();
+           module.declarations.str() + "\n" + module.code.str();
 }
 } // namespace coval::lowering
 

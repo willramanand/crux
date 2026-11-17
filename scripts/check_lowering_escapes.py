@@ -31,7 +31,7 @@ MAXIMUM = {
     "abi.cpp": {"assume": 0, "constant": 0, "raw": 25},
     "expressions.cpp": {"assume": 0, "constant": 0, "raw": 96},
     "ir.cpp": {"assume": 0, "constant": 0, "bridge": 6, "raw": 4},
-    "module.cpp": {"assume": 0, "constant": 0, "raw": 18},
+    "module.cpp": {"assume": 0, "constant": 0, "raw": 1},
     "statements.cpp": {"assume": 0, "constant": 0, "raw": 31},
     "types.cpp": {"assume": 0, "constant": 0, "raw": 0},
 }
