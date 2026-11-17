@@ -130,6 +130,17 @@ if(BUILD_TESTING OR COVAL_FUZZ)
     endif()
     math(EXPR COVAL_FUZZ_STAGE_INDEX "${COVAL_FUZZ_STAGE_INDEX} + 1")
   endforeach()
+  if(BUILD_TESTING AND NOT COVAL_FUZZ)
+    # Harness self-test: a formatter self-check failure (E0902) must fail the replay.
+    add_executable(coval-fuzz-formatter-inject tests/fuzz/fuzz_frontend.cpp)
+    target_link_libraries(coval-fuzz-formatter-inject PRIVATE coval_frontend)
+    target_compile_definitions(coval-fuzz-formatter-inject PRIVATE COVAL_FUZZ_STAGE=4
+                               COVAL_FUZZ_INJECT_E0902)
+    add_test(NAME fuzz-formatter-self-check COMMAND coval-fuzz-formatter-inject
+             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fuzz/regressions")
+    set_tests_properties(fuzz-formatter-self-check PROPERTIES LABELS fast
+                         PASS_REGULAR_EXPRESSION "formatter self-check failed: injected")
+  endif()
 endif()
 if(BUILD_TESTING)
   find_package(Python3 3.11 REQUIRED COMPONENTS Interpreter)

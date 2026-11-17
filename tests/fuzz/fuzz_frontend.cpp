@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 
 #ifndef COVAL_FUZZ_STAGE
 #error "define COVAL_FUZZ_STAGE"
@@ -23,11 +24,40 @@ const std::filesystem::path& empty_module_root() {
     }();
     return root;
 }
+// A harness-detected bug. libFuzzer records abort() as a crash with its input; the replay main
+// exits non-zero instead, which never opens a Windows abort dialog under ctest. Only the
+// formatter stage uses it.
+[[noreturn, maybe_unused]] void crash() {
+#ifdef COVAL_LIBFUZZER
+    std::abort();
+#else
+    std::fflush(stderr);
+    std::_Exit(3);
+#endif
+}
 void run_stage(coval::Source& source) {
     using namespace coval;
     source.validate();
     if constexpr (COVAL_FUZZ_STAGE == 4) {
-        (void)format_source(source);
+        try {
+#ifdef COVAL_FUZZ_INJECT_E0902
+            // Self-test build: proves a self-check failure fails the harness.
+            source.fail("E0902", "injected formatter self-check failure", {0, 0});
+#else
+            (void)format_source(source);
+#endif
+        } catch (const Stop&) {
+            // E0902 is the formatter's self-check failing (its output does not reparse or does
+            // not preserve the syntax): a formatter bug, not a diagnosis of the input.
+            for (const auto& diagnostic : source.diagnostics) {
+                if (diagnostic.code == "E0902") {
+                    std::fprintf(stderr, "formatter self-check failed: %s\n",
+                                 diagnostic.message.c_str());
+                    crash();
+                }
+            }
+            throw;
+        }
         return;
     }
     auto tokens = lex(source);
