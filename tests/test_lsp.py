@@ -1,0 +1,609 @@
+"""`crux lsp` acceptance over real stdio pipes: framing, bounds, overlays, positions, features.
+
+Analysis never generates code; every test checks the server stays alive after bounded input.
+"""
+import json
+import os
+from pathlib import Path
+import queue
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from urllib.parse import quote, unquote, urlparse
+
+TOOL=Path(sys.argv[1]).resolve()
+WORK=Path(sys.argv[2]).resolve()
+WORK.mkdir(parents=True,exist_ok=True)
+sys.argv[1:]=sys.argv[3:]
+TIMEOUT=30
+
+def uri(path):
+    text=Path(path).resolve().as_posix()
+    return 'file://'+('' if text.startswith('/') else '/')+quote(text,safe='/:')
+
+def uri_key(value):
+    path=unquote(urlparse(value).path)
+    if os.name=='nt' and len(path)>2 and path[0]=='/' and path[2]==':': path=path[1:]
+    return os.path.normcase(os.path.normpath(path))
+
+def frame(message):
+    body=json.dumps(message).encode() if not isinstance(message,bytes) else message
+    return b'Content-Length: %d\r\n\r\n'%len(body)+body
+
+class Client:
+    def __init__(self,cwd):
+        self.log=open(Path(cwd)/'server-stderr.txt','ab')
+        self.process=subprocess.Popen([str(TOOL),'lsp','--stdio'],stdin=subprocess.PIPE,
+                                      stdout=subprocess.PIPE,stderr=self.log,cwd=cwd)
+        self.inbox=queue.Queue()
+        self.seen=[]
+        self.next_id=0
+        threading.Thread(target=self.read,daemon=True).start()
+
+    def read(self):
+        stream=self.process.stdout
+        try:
+            while True:
+                length=None
+                while True:
+                    line=stream.readline()
+                    if not line: self.inbox.put(None); return
+                    if line==b'\r\n': break
+                    name,_,value=line.decode().partition(':')
+                    if name.lower()=='content-length': length=int(value)
+                body=stream.read(length)
+                self.inbox.put(json.loads(body))
+        except Exception:
+            self.inbox.put(None)
+
+    def write(self,data):
+        self.process.stdin.write(data)
+        self.process.stdin.flush()
+
+    def send(self,*messages):
+        self.write(b''.join(frame(m) for m in messages))
+
+    def notify(self,method,params):
+        self.send({'jsonrpc':'2.0','method':method,'params':params})
+
+    def request_message(self,method,params):
+        self.next_id+=1
+        return self.next_id,{'jsonrpc':'2.0','id':self.next_id,'method':method,'params':params}
+
+    def wait(self,predicate,timeout=TIMEOUT):
+        for message in self.seen:
+            if predicate(message):
+                self.seen.remove(message)
+                return message
+        while True:
+            try: message=self.inbox.get(timeout=timeout)
+            except queue.Empty: raise AssertionError('timed out waiting for server message')
+            if message is None: raise AssertionError('server closed its output')
+            if predicate(message): return message
+            self.seen.append(message)
+
+    def response(self,id):
+        return self.wait(lambda m: m.get('id')==id and 'method' not in m)
+
+    def request(self,method,params):
+        id,message=self.request_message(method,params)
+        self.send(message)
+        return self.response(id)
+
+    def result(self,method,params):
+        response=self.request(method,params)
+        assert 'error' not in response,response
+        return response['result']
+
+    def diagnostics(self,path,version=None):
+        key=uri_key(uri(path))
+        def match(m):
+            if m.get('method')!='textDocument/publishDiagnostics': return False
+            p=m['params']
+            return uri_key(p['uri'])==key and (version is None or p.get('version')==version)
+        return self.wait(match)['params']
+
+    def published(self):
+        return [m for m in self.seen if m.get('method')=='textDocument/publishDiagnostics']
+
+    def initialize(self,encodings=None,options=None):
+        capabilities={'general':{'positionEncodings':encodings}} if encodings is not None else {}
+        params={'processId':None,'rootUri':None,'capabilities':capabilities}
+        if options is not None: params['initializationOptions']=options
+        result=self.result('initialize',params)
+        self.notify('initialized',{})
+        return result
+
+    def open(self,path,text,version=1):
+        self.notify('textDocument/didOpen',{'textDocument':{'uri':uri(path),'languageId':'crux',
+                                                            'version':version,'text':text}})
+
+    def alive(self):
+        id,message=self.request_message('crux/ping',{})
+        self.send(message)
+        response=self.response(id)
+        assert response['error']['code']==-32601,response
+
+    def exit_code(self,timeout=TIMEOUT):
+        try: return self.process.wait(timeout=timeout)
+        finally: self.close()
+
+    def stop(self):
+        if self.process.poll() is None:
+            try:
+                self.request('shutdown',None)
+                self.notify('exit',None)
+            except (OSError,AssertionError):
+                pass
+        code=self.exit_code()
+        return code
+
+    def close(self):
+        if self.process.poll() is None: self.process.kill(); self.process.wait()
+        for stream in (self.process.stdin,self.process.stdout):
+            try: stream.close()
+            except OSError: pass
+        self.log.close()
+
+def errors(params):
+    return [d for d in params['diagnostics'] if d.get('severity')==1]
+
+def position(text,offset,utf8):
+    """LSP position of a character offset in a Python string."""
+    before=text[:offset]
+    line=before.count('\n')
+    start=before.rfind('\n')+1
+    prefix=before[start:]
+    units=len(prefix.encode('utf-8')) if utf8 else len(prefix.encode('utf-16-le'))//2
+    return {'line':line,'character':units}
+
+class LspTests(unittest.TestCase):
+    def setUp(self):
+        self.root=Path(tempfile.mkdtemp(prefix='lsp work-',dir=WORK)).resolve()
+        self.clients=[]
+
+    def tearDown(self):
+        for client in self.clients:
+            if client.process.poll() is None: client.close()
+
+    def client(self,**initialize):
+        client=Client(self.root)
+        self.clients.append(client)
+        if initialize is not None: client.initialize(**initialize)
+        return client
+
+    def raw_client(self):
+        client=Client(self.root)
+        self.clients.append(client)
+        return client
+
+    def write(self,name,text):
+        path=self.root/name
+        path.parent.mkdir(parents=True,exist_ok=True)
+        path.write_bytes(text.encode())
+        return path
+
+    def snapshot(self):
+        return {str(p.relative_to(self.root)):p.read_bytes() for p in self.root.rglob('*')
+                if p.is_file() and p.name!='server-stderr.txt'}
+
+    # ----- lifecycle and framing -----
+    def test_lifecycle_and_encoding_negotiation(self):
+        client=self.raw_client()
+        early=client.request('textDocument/hover',{})
+        self.assertEqual(early['error']['code'],-32002)
+        capabilities=client.initialize()['capabilities']
+        self.assertEqual(capabilities['positionEncoding'],'utf-16')
+        self.assertEqual(capabilities['textDocumentSync']['change'],2)
+        for name in ('hoverProvider','definitionProvider','documentSymbolProvider',
+                     'documentFormattingProvider','documentRangeFormattingProvider'):
+            self.assertTrue(capabilities[name],name)
+        self.assertEqual(client.request('initialize',{'capabilities':{}})['error']['code'],-32600)
+        self.assertEqual(client.request('workspace/symbol',{'query':''})['error']['code'],-32601)
+        client.notify('crux/unknownNotification',{})
+        client.notify('$/setTrace',{'value':'off'})
+        self.assertIsNone(client.result('shutdown',None))
+        self.assertEqual(client.request('textDocument/hover',{})['error']['code'],-32600)
+        client.notify('exit',None)
+        self.assertEqual(client.exit_code(),0)
+        utf8=self.client(encodings=['utf-16','utf-8'])
+        utf8.alive()
+        utf8.notify('exit',None)
+        self.assertEqual(utf8.exit_code(),1,'exit without shutdown reports failure')
+        other=self.client(encodings=['utf-32'])
+        other.stop()
+
+    def test_end_of_input_exits(self):
+        client=self.client()
+        client.process.stdin.close()
+        self.assertEqual(client.exit_code(),1)
+
+    def test_framing_bounds_are_fatal_without_hang(self):
+        cases={
+            'oversized length':b'Content-Length: 16777217\r\n\r\n',
+            'missing length':b'Content-Type: application/vscode-jsonrpc\r\n\r\n{}',
+            'malformed header':b'Content-Length 2\r\n\r\n{}',
+            'invalid length':b'Content-Length: -4\r\n\r\n',
+            'duplicate length':b'Content-Length: 2\r\nContent-Length: 2\r\n\r\n{}',
+            'oversized header':b'X-Padding: '+b'a'*9000,
+        }
+        for name,data in cases.items():
+            with self.subTest(name):
+                client=self.raw_client()
+                client.write(data)
+                self.assertEqual(client.exit_code(),2,name)
+
+    def test_json_bounds_reject_and_stay_alive(self):
+        client=self.client()
+        cases={
+            'invalid':b'{"jsonrpc":',
+            'depth':b'['*65+b']'*65,
+            'array':b'['+b','.join([b'0']*100001)+b']',
+            'members':b'{'+b','.join(b'"k%d":0'%i for i in range(4097))+b'}',
+            'string':json.dumps({'jsonrpc':'2.0','method':'x','params':{'s':'a'*(8*1024*1024+1)}}).encode(),
+            'utf8':b'{"jsonrpc":"2.0","method":"\xff"}',
+            'surrogate':b'{"s":"\\ud800"}',
+        }
+        for name,body in cases.items():
+            with self.subTest(name):
+                client.write(frame(body))
+                response=client.wait(lambda m: 'error' in m and m.get('id') is None)
+                self.assertEqual(response['error']['code'],-32700,name)
+                client.alive()
+        ok_depth=b'{"jsonrpc":"2.0","method":"crux/nested","params":{"a":'+b'['*60+b']'*60+b'}}'
+        client.write(frame(ok_depth))
+        client.alive()
+        client.send({'jsonrpc':'2.0','id':{'bad':1},'method':'x'})
+        self.assertEqual(client.wait(lambda m: m.get('id') is None and 'error' in m)['error']['code'],-32600)
+        client.alive()
+        self.assertEqual(client.stop(),0)
+
+    def test_document_bounds(self):
+        client=self.client()
+        big=self.root/'big.cx'
+        client.open(big,'module big;\n'+'// '+'x'*(4*1024*1024)+'\n')
+        message=client.wait(lambda m: m.get('method')=='window/showMessage')
+        self.assertIn('4 MiB',message['params']['message'])
+        refused=client.diagnostics(big)
+        self.assertEqual(refused['diagnostics'][0]['code'],'E0002')
+        self.assertIsNone(client.result('textDocument/hover',{'textDocument':{'uri':uri(big)},
+                                                              'position':{'line':0,'character':0}}))
+        # A full-text replacement under the limit restores analysis.
+        client.notify('textDocument/didChange',{'textDocument':{'uri':uri(big),'version':2},
+                                                'contentChanges':[{'text':'module big;\n'}]})
+        self.assertEqual(errors(client.diagnostics(big,2)),[])
+        # More than 1024 edits in one change refuses the document.
+        edits=[{'range':{'start':{'line':0,'character':0},'end':{'line':0,'character':0}},'text':''}]*1025
+        client.notify('textDocument/didChange',{'textDocument':{'uri':uri(big),'version':3},
+                                                'contentChanges':edits})
+        self.assertIn('1024',client.diagnostics(big,3)['diagnostics'][0]['message'])
+        client.alive()
+        # Growing past the limit incrementally is refused too.
+        client.notify('textDocument/didChange',{'textDocument':{'uri':uri(big),'version':4},
+                                                'contentChanges':[{'text':'module big;\n'}]})
+        client.diagnostics(big,4)
+        grow={'range':{'start':{'line':1,'character':0},'end':{'line':1,'character':0}},
+              'text':'// '+'y'*(4*1024*1024)}
+        client.notify('textDocument/didChange',{'textDocument':{'uri':uri(big),'version':5},
+                                                'contentChanges':[grow]})
+        self.assertEqual(client.diagnostics(big,5)['diagnostics'][0]['code'],'E0002')
+        self.assertEqual(client.stop(),0)
+
+    def test_open_document_limit(self):
+        client=self.client()
+        for i in range(256):
+            client.open(self.root/f'm{i}.cx',f'module m{i};\n')
+        extra=self.root/'extra.cx'
+        client.open(extra,'module extra;\n')
+        message=client.wait(lambda m: m.get('method')=='window/showMessage' and
+                            'open-document limit' in m['params']['message'])
+        self.assertIn('256',message['params']['message'])
+        response=client.request('textDocument/hover',{'textDocument':{'uri':uri(extra)},
+                                                      'position':{'line':0,'character':0}})
+        self.assertEqual(response['error']['code'],-32602)
+        client.notify('textDocument/didClose',{'textDocument':{'uri':uri(self.root/'m0.cx')}})
+        client.open(extra,'module extra;\n')
+        self.assertEqual(errors(client.diagnostics(extra)),[])
+        self.assertEqual(client.stop(),0)
+
+    # ----- analysis -----
+    def test_overlay_shadows_disk_and_close_restores_it(self):
+        self.write('util.cx','module util;\npub fn value(): i32 { return 1; }\n')
+        main=self.write('main.cx','module main;\nimport util;\nfn main(): i32 { return util::value(); }\n')
+        before=self.snapshot()
+        client=self.client()
+        text='module main;\nimport util;\nfn main(): i32 { return util::extra(); }\n'
+        client.open(main,text)
+        self.assertTrue(errors(client.diagnostics(main)),'disk util has no extra()')
+        util=self.root/'util.cx'
+        client.open(util,'module util;\npub fn value(): i32 { return 1; }\npub fn extra(): i32 { return 2; }\n')
+        self.assertEqual(errors(client.diagnostics(util)),[])
+        self.assertEqual(errors(client.diagnostics(main)),[],'unsaved util overlay is used')
+        definition=client.result('textDocument/definition',{'textDocument':{'uri':uri(main)},
+            'position':position(text,text.index('extra'),False)})
+        self.assertEqual(uri_key(definition['uri']),uri_key(uri(util)))
+        self.assertEqual(definition['range']['start'],{'line':2,'character':7})
+        client.notify('textDocument/didClose',{'textDocument':{'uri':uri(util)}})
+        self.assertEqual(client.diagnostics(util)['diagnostics'],[])
+        self.assertTrue(errors(client.diagnostics(main)),'closing restores the disk text')
+        self.assertEqual(client.stop(),0)
+        self.assertEqual(self.snapshot(),before,'analysis writes no files')
+        for pattern in ('*.o','*.obj','*.ll','*.exe','*.lock','.crux'):
+            self.assertEqual(list(self.root.rglob(pattern)),[],pattern)
+
+    def test_refused_import_is_not_read_from_disk(self):
+        self.write('util.cx','module util;\npub fn value(): i32 { return 1; }\n')
+        main=self.root/'main.cx'
+        client=self.client()
+        client.open(self.root/'util.cx','module util;\n// '+'x'*(4*1024*1024)+'\n')
+        client.open(main,'module main;\nimport util;\nfn main(): i32 { return util::value(); }\n')
+        diagnostics=errors(client.diagnostics(main))
+        self.assertTrue(diagnostics)
+        self.assertIn('editor analysis disabled',diagnostics[0]['message'])
+        self.assertEqual(client.stop(),0)
+
+    def test_coalesced_changes_never_publish_superseded_versions(self):
+        path=self.root/'main.cx'
+        client=self.client()
+        client.open(path,'module main;\nfn main(): i32 { return 0; }\n')
+        self.assertEqual(client.diagnostics(path,1)['version'],1)
+        change=lambda v,text: {'jsonrpc':'2.0','method':'textDocument/didChange','params':{
+            'textDocument':{'uri':uri(path),'version':v},'contentChanges':[{'text':text}]}}
+        client.send(change(2,'module main;\nfn main(): i32 { return 2 }\n'),
+                    change(3,'module main;\nfn main(): i32 { return 3; }\n'),
+                    change(3,'module main;\nfn broken( {\n'),
+                    change(1,'module main;\nfn broken( {\n'))
+        final=client.diagnostics(path,3)
+        self.assertEqual(errors(final),[],'stale or repeated versions are ignored')
+        client.alive()
+        self.assertNotIn(2,[m['params'].get('version') for m in client.published()])
+        self.assertEqual(client.stop(),0)
+
+    def test_cancellation(self):
+        path=self.root/'main.cx'
+        client=self.client()
+        client.open(path,'module main;\nfn main(): i32 { return 0; }\n')
+        client.diagnostics(path)
+        id,message=client.request_message('textDocument/hover',{'textDocument':{'uri':uri(path)},
+                                                                'position':{'line':1,'character':4}})
+        client.send(message,{'jsonrpc':'2.0','method':'$/cancelRequest','params':{'id':id}})
+        self.assertEqual(client.response(id)['error']['code'],-32800)
+        client.send({'jsonrpc':'2.0','method':'$/cancelRequest','params':{'id':999}})
+        self.assertIn('contents',client.result('textDocument/hover',{'textDocument':{'uri':uri(path)},
+                                                                     'position':{'line':1,'character':4}}))
+        self.assertEqual(client.stop(),0)
+
+    def test_positions_utf16_utf8_non_bmp_crlf(self):
+        original=('module main;\r\nfn main(): i32 {\r\n    /* \U0001F600é */ let value = 1;\r\n'
+                  '    return valu;\r\n}\r\n')
+        for encoding,utf8 in (('utf-16',False),('utf-8',True)):
+            with self.subTest(encoding):
+                path=self.root/f'{encoding}.cx'
+                client=self.client(encodings=[encoding])
+                text=original.replace('module main','module m'+encoding.replace('-',''))
+                client.open(path,text)
+                broken=errors(client.diagnostics(path,1))
+                self.assertTrue(broken)
+                # The diagnostic range is on line 3 and excludes the CR.
+                self.assertEqual(broken[0]['range']['start']['line'],3)
+                # Incremental edit after a non-BMP scalar on the same line: replace `1` with `2`.
+                at=text.index('1;\r\n    return')
+                client.notify('textDocument/didChange',{'textDocument':{'uri':uri(path),'version':2},
+                    'contentChanges':[{'range':{'start':position(text,at,utf8),
+                                                'end':position(text,at+1,utf8)},'text':'2'}]})
+                text=text[:at]+'2'+text[at+1:]
+                # Fix the typo: insert `e` at the end of `valu` (line ending is CRLF).
+                end=text.index('valu;')+4
+                client.notify('textDocument/didChange',{'textDocument':{'uri':uri(path),'version':3},
+                    'contentChanges':[{'range':{'start':position(text,end,utf8),
+                                                'end':position(text,end,utf8)},'text':'e'}]})
+                text=text[:end]+'e'+text[end:]
+                self.assertEqual(errors(client.diagnostics(path,3)),[],text)
+                use=text.index('value;')
+                hover=client.result('textDocument/hover',{'textDocument':{'uri':uri(path)},
+                                                          'position':position(text,use+2,utf8)})
+                self.assertIn('let value: i32',hover['contents']['value'])
+                self.assertEqual(hover['range']['start'],position(text,use,utf8))
+                declared=text.index('value = 2')
+                definition=client.result('textDocument/definition',{'textDocument':{'uri':uri(path)},
+                                                                    'position':position(text,use,utf8)})
+                self.assertEqual(definition['range'],{'start':position(text,declared,utf8),
+                                                      'end':position(text,declared+5,utf8)})
+                # Past-the-end characters clamp to the line end, before the CR.
+                clamp=client.result('textDocument/hover',{'textDocument':{'uri':uri(path)},
+                                                          'position':{'line':2,'character':500}})
+                self.assertIsNone(clamp)
+                self.assertEqual(client.stop(),0)
+
+    def test_incomplete_syntax_reports_without_crash(self):
+        path=self.root/'main.cx'
+        client=self.client()
+        for version,text in enumerate(('module main;\nfn main(): i32 { return',
+                                       'module main;\nstruct S { a: i32\nfn',
+                                       'module',
+                                       '\x00\x01',
+                                       'module main; fn f() { '+'('*5000+' }'),start=1):
+            if version==1: client.open(path,text)
+            else:
+                client.notify('textDocument/didChange',{'textDocument':{'uri':uri(path),'version':version},
+                                                        'contentChanges':[{'text':text}]})
+            self.assertTrue(errors(client.diagnostics(path,version)),text[:40])
+            for method in ('textDocument/hover','textDocument/definition'):
+                client.request(method,{'textDocument':{'uri':uri(path)},'position':{'line':1,'character':3}})
+            # Recovered syntax trees still list symbols; an unparseable text lists none.
+            symbols=client.result('textDocument/documentSymbol',{'textDocument':{'uri':uri(path)}})
+            self.assertIsInstance(symbols,list)
+            self.assertEqual(client.result('textDocument/formatting',{'textDocument':{'uri':uri(path)},
+                                           'options':{'tabSize':4,'insertSpaces':True}}),[])
+        self.assertEqual(client.stop(),0)
+
+    def test_cross_module_definition_through_alias_and_privacy(self):
+        library=self.write('shapes/geometry.cx',
+            'module shapes::geometry;\n\npub struct Box {\n    pub width: i32;\n}\n\n'
+            'pub fn area(b: &Box): i32 {\n    return b.width;\n}\n\nfn hidden(): i32 {\n    return 1;\n}\n')
+        text=('module main;\nimport shapes::geometry::Box as Crate;\nimport shapes::geometry as geo;\n\n'
+              'fn main(): i32 {\n    let item = Crate { width: 3 };\n    return geo::area(&item) + item.width;\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        def at(needle,occurrence=0,shift=0):
+            index=-1
+            for _ in range(occurrence+1): index=text.index(needle,index+1)
+            return {'textDocument':{'uri':uri(main)},'position':position(text,index+shift,False)}
+        library_text=library.read_text()
+        def declared(needle):
+            index=library_text.index(needle)
+            return {'start':position(library_text,index,False),'end':position(library_text,index+len(needle),False)}
+        cases=(('Crate',1,'Box','struct Box'),('area',0,'area','fn area'),('width',0,'width','width: i32'),
+               ('width',1,'width','width: i32'),('geo',1,None,'module shapes::geometry'))
+        for needle,occurrence,target,detail in cases:
+            with self.subTest(needle=needle,occurrence=occurrence):
+                definition=client.result('textDocument/definition',at(needle,occurrence))
+                self.assertEqual(uri_key(definition['uri']),uri_key(uri(library)))
+                if target: self.assertEqual(definition['range'],declared(target))
+                hover=client.result('textDocument/hover',at(needle,occurrence))
+                self.assertIn(detail,hover['contents']['value'])
+        # The alias in the import itself names the imported struct.
+        imported=client.result('textDocument/hover',at('Box'))
+        self.assertIn('struct Box',imported['contents']['value'])
+        # Privacy: a private function is not visible through the module.
+        changed=text.replace('geo::area(&item)','geo::hidden()')
+        client.notify('textDocument/didChange',{'textDocument':{'uri':uri(main),'version':2},
+                                                'contentChanges':[{'text':changed}]})
+        problems=errors(client.diagnostics(main,2))
+        self.assertTrue(problems)
+        self.assertIn('hidden',problems[0]['message'])
+        symbols=client.result('textDocument/documentSymbol',{'textDocument':{'uri':uri(main)}})
+        self.assertEqual(symbols[0]['name'],'main')
+        self.assertEqual([s['name'] for s in symbols[0]['children']],['main'])
+        self.assertEqual(client.stop(),0)
+
+    def test_document_symbols(self):
+        text=('module app::shapes;\n\nconst limit: i32 = 4;\n\nstruct Point {\n    x: i32;\n    y: i32;\n}\n\n'
+              'fn Point.sum(self: &Point): i32 {\n    return self.x + self.y;\n}\n\n'
+              'enum Kind {\n    small,\n    large { size: i32 },\n}\n\nfn main(): i32 {\n    return limit;\n}\n')
+        path=self.write('shapes.cx',text)
+        client=self.client()
+        client.open(path,text)
+        client.diagnostics(path)
+        symbols=client.result('textDocument/documentSymbol',{'textDocument':{'uri':uri(path)}})
+        self.assertEqual(len(symbols),1)
+        root=symbols[0]
+        self.assertEqual((root['name'],root['kind']),('app::shapes',2))
+        children={s['name']:s for s in root['children']}
+        self.assertEqual(children['Point']['kind'],23)
+        self.assertEqual([c['name'] for c in children['Point']['children']],['x','y','sum'])
+        self.assertEqual(children['Point']['children'][2]['kind'],6)
+        self.assertEqual(children['Kind']['kind'],10)
+        self.assertEqual([c['name'] for c in children['Kind']['children']],['small','large'])
+        self.assertEqual(children['main']['kind'],12)
+        self.assertEqual(children['limit']['kind'],14)
+        self.assertEqual(children['Point']['selectionRange']['start'],{'line':4,'character':7})
+        self.assertEqual(client.stop(),0)
+
+    def test_formatting(self):
+        self.write('crux-fmt.toml','')
+        text='module main;\nfn main(): i32 {\n  return 0;\n}\n\nfn other(): i32 {\n    return 1;\n}\n'
+        path=self.write('main.cx',text)
+        client=self.client()
+        client.open(path,text)
+        options={'tabSize':4,'insertSpaces':True}
+        edits=client.result('textDocument/formatting',{'textDocument':{'uri':uri(path)},'options':options})
+        self.assertEqual(len(edits),1)
+        self.assertIn('    return 0;',edits[0]['newText'])
+        ranged=client.result('textDocument/rangeFormatting',{'textDocument':{'uri':uri(path)},'options':options,
+            'range':{'start':{'line':1,'character':0},'end':{'line':3,'character':1}}})
+        self.assertEqual(ranged,[{'range':{'start':{'line':2,'character':0},'end':{'line':3,'character':0}},
+                                  'newText':'    return 0;\n'}])
+        outside=client.result('textDocument/rangeFormatting',{'textDocument':{'uri':uri(path)},'options':options,
+            'range':{'start':{'line':5,'character':0},'end':{'line':7,'character':1}}})
+        self.assertEqual(outside,[])
+        self.assertEqual(path.read_text(),text,'formatting never writes the file')
+        self.assertEqual(client.stop(),0)
+
+    def test_target_configuration_changes_diagnostics(self):
+        text=('module main;\n@target::os("linux") fn only_linux(): i32 { return 1; }\n'
+              'fn main(): i32 { return only_linux(); }\n')
+        path=self.write('main.cx',text)
+        client=self.client(options={'crux':{'target':'windows-x64'}})
+        client.open(path,text)
+        windows=client.diagnostics(path)
+        self.assertTrue(errors(windows),'only_linux is inactive on windows')
+        inactive=[d for d in windows['diagnostics'] if d.get('code')=='inactive-target']
+        self.assertEqual(len(inactive),1)
+        self.assertEqual(inactive[0]['tags'],[1])
+        self.assertEqual(inactive[0]['range']['start']['line'],1)
+        client.notify('workspace/didChangeConfiguration',{'settings':{'crux':{'target':'linux-x64'}}})
+        linux=client.diagnostics(path)
+        self.assertEqual(linux['diagnostics'],[])
+        client.notify('workspace/didChangeConfiguration',{'settings':{'crux':{'target':'plan9'}}})
+        message=client.wait(lambda m: m.get('method')=='window/showMessage')
+        self.assertIn('plan9',message['params']['message'])
+        client.alive()
+        client.notify('workspace/didChangeConfiguration',{'settings':{'crux.target':'macos-arm64'}})
+        self.assertTrue(errors(client.diagnostics(path)))
+        self.assertEqual(client.stop(),0)
+
+    def test_project_path_dependency_definition(self):
+        app=self.root/'app'; library=self.root/'shared'
+        for path,kind in ((app,[]),(library,['--lib'])):
+            subprocess.run([str(TOOL),'new',str(path),*kind],check=True,capture_output=True,timeout=60)
+        subprocess.run([str(TOOL),'add','shared','--path',str(library),'--manifest-path',str(app/'crux.toml'),
+                        '--offline'],check=True,capture_output=True,timeout=60)
+        lib_text='module lib;\n\npub fn answer(): i32 {\n    return 42;\n}\n'
+        (library/'src/lib.cx').write_text(lib_text)
+        helper_text='module helper;\n\npub fn twice(value: i32): i32 {\n    return value * 2;\n}\n'
+        helper=app/'src/helper.cx'
+        helper.write_text(helper_text)
+        text='module main;\nimport shared;\nimport helper;\n\nfn main(): i32 {\n    return helper::twice(shared::answer());\n}\n'
+        main=app/'src/main.cx'
+        main.write_text(text)
+        before=self.snapshot()
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(client.diagnostics(main)['diagnostics'],[])
+        index=text.index('answer')
+        definition=client.result('textDocument/definition',{'textDocument':{'uri':uri(main)},
+                                                            'position':position(text,index,False)})
+        self.assertEqual(uri_key(definition['uri']),uri_key(uri(library/'src/lib.cx')))
+        self.assertEqual(definition['range']['start'],{'line':2,'character':7})
+        # A non-entry module of the package is analyzed in the same project context.
+        client.open(helper,helper_text)
+        self.assertEqual(client.diagnostics(helper)['diagnostics'],[])
+        # Without a lock the project needs preparation: single-file analysis with a note.
+        (app/'crux.lock').unlink()
+        client.notify('textDocument/didSave',{'textDocument':{'uri':uri(main)}})
+        degraded=client.diagnostics(main)
+        notes=[d for d in degraded['diagnostics'] if d.get('code')=='project-context']
+        self.assertEqual(len(notes),1,degraded)
+        self.assertIn('standalone',notes[0]['message'])
+        self.assertEqual(client.stop(),0)
+        after=self.snapshot()
+        del before['app/crux.lock'.replace('/',os.sep)]
+        self.assertEqual(after,before,'analysis writes no lock, cache or build output')
+
+    def test_non_ascii_path(self):
+        path=self.root/'数é'/'main.cx'
+        path.parent.mkdir()
+        text='module main;\nfn main(): i32 { return 0; }\n'
+        path.write_text(text)
+        client=self.client()
+        client.open(path,text)
+        published=client.diagnostics(path)['diagnostics']
+        hover=client.result('textDocument/hover',{'textDocument':{'uri':uri(path)},
+                                                  'position':{'line':1,'character':4}})
+        if published:
+            # The frontend keeps narrow paths; a path outside the code page is reported, not fatal.
+            self.assertEqual([d['code'] for d in published],['E9000'])
+            self.assertIn('cannot analyze this document path',published[0]['message'])
+        else:
+            self.assertIn('fn main',hover['contents']['value'])
+        client.alive()
+        self.assertEqual(client.stop(),0)
+
+if __name__=='__main__':
+    unittest.main(verbosity=2)

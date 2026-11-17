@@ -394,6 +394,8 @@ if(BUILD_TESTING)
                        FAIL_REGULAR_EXPRESSION "skipped")
   add_test(NAME project-tool COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_project.py" "$<TARGET_FILE:crux>" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-project-work")
   add_test(NAME formatter COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_formatter.py" "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-formatter-work")
+  add_test(NAME lsp COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_lsp.py" "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-lsp-work")
+  set_tests_properties(lsp PROPERTIES TIMEOUT 300)
   # Benchmark project generator (docs/architecture/fast-builds.md step 1): 10 builds, so not "fast".
   # The C twin links with plain clang, so it gets the configured SDK paths ("|"-joined: a CMake
   # list would split into separate arguments; prefixed so an empty value is never dropped) and
