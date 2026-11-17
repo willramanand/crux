@@ -42,15 +42,15 @@ void Backend::cleanup_deferred(const Stmt& st) {
     begin(yes);
     line("store i1 false, ptr " + deferred.flag);
     // The captured argument slots are fresh copies: Indirect ones are handed over as is.
-    std::vector<std::string> captured;
+    std::vector<Arg> captured;
     captured.reserve(call.args.size());
     for (size_t i = 0; i < call.args.size(); ++i) {
         const auto& type = call.args[i]->type;
+        auto slot = bridge(deferred.arguments[i], type);
         if (passing(type) == Passing::Indirect) {
-            captured.push_back("ptr " + deferred.arguments[i]);
+            captured.emplace_back(slot, types);
         } else {
-            captured.push_back(ty(type) + ' ' +
-                               instruction("load " + ty(type) + ", ptr " + deferred.arguments[i]));
+            captured.emplace_back(fn.load(slot));
         }
     }
     // The result is discarded; one that needs cleanup is dropped at once.

@@ -121,14 +121,15 @@ class Backend {
     Passing passing(const Type& type) const;
     // Where the current function builds its result: `%ret` (sret) or `%retslot` (Direct).
     std::string result_slot;
+    // The IR signature of `f`; run() registers every one before any body is lowered.
+    Callee signature(const Function& f);
     void begin_function(const Function& f);
     // Calls `f` with arguments already evaluated to IR operands; an Indirect result is
     // written into `dest`, otherwise the SSA result (or nothing for void) is returned.
-    std::string invoke(const Expr& f, const std::vector<std::string>& operands,
-                       const std::string& dest);
+    std::string invoke(const Expr& f, const std::vector<Arg>& operands, const std::string& dest);
     // Evaluates the arguments of `call` in order (a Direct load or an Indirect copy each), then
     // consumes them.
-    std::vector<std::string> operands(const Expr& call);
+    std::vector<Arg> operands(const Expr& call);
     // operands() + invoke() for a call expression; the Indirect argument copies, owned by the
     // callee and dead once it returns, become spare scratch.
     std::string call_value(const Expr& call, const std::string& dest);

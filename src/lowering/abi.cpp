@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <iterator>
+#include <optional>
 
 namespace coval::lowering {
 Backend::Passing Backend::passing(const Type& type) const {
@@ -11,6 +12,22 @@ Backend::Passing Backend::passing(const Type& type) const {
     return !contains_array(program, type) && storage_layout(program, type).size <= direct_limit
                ? Passing::Direct
                : Passing::Indirect;
+}
+// The IR signature of `f`: an Indirect result becomes a leading sret pointer, an Indirect
+// parameter a pointer to the caller's copy. Computes types only; prints nothing.
+Callee Backend::signature(const Function& f) {
+    const auto result = passing(f.result);
+    Callee callee{f.link_name,
+                  result == Passing::Indirect ? types.void_type() : ir(f.result),
+                  {},
+                  {},
+                  result == Passing::Indirect ? ir(f.result) : IrType()};
+    for (const auto& p : f.parameters) {
+        const bool indirect = passing(p.type) == Passing::Indirect;
+        callee.params.push_back(indirect ? types.ptr() : ir(p.type));
+        callee.pointees.push_back(indirect ? ir(p.type) : IrType());
+    }
+    return callee;
 }
 void Backend::begin_function(const Function& f) {
     const auto result = passing(f.result);
@@ -48,45 +65,48 @@ void Backend::begin_function(const Function& f) {
         code << " \"probe-stack\"=\"inline-asm\"";
     }
     code << " {\n";
-    open_function(f.link_name,
-                  result == Passing::Indirect ? types.void_type() : ir_type(types, f.result));
+    const auto& callee = module.callee(f.link_name);
+    open_function(f.link_name, callee.result);
     result_slot.clear();
     if (result == Passing::Indirect) {
-        result_slot = "%ret";
+        result_slot = fn.parameter("%ret", callee.sret).ptr;
     } else if (result == Passing::Direct) {
-        result_slot = fn.frame_slot("%retslot", ty(f.result));
+        result_slot = fn.stack_slot("%retslot", callee.result).ptr;
     }
     for (size_t i = 0; i < f.parameters.size(); ++i) {
         const auto& p = f.parameters[i];
         if (passing(p.type) != Passing::Indirect) {
-            fn.frame_slot(slot(p.symbol), ty(p.type));
-            fn.frame_line("store " + ty(p.type) + " %arg" + std::to_string(i) + ", ptr " +
-                          slot(p.symbol));
+            auto spill = fn.stack_slot(slot(p.symbol), callee.params[i]);
+            fn.frame_store({callee.params[i], "%arg" + std::to_string(i)}, spill);
         }
         if (p.type.needs_cleanup()) {
-            fn.frame_slot(live(p.symbol), "i1");
-            fn.frame_line("store i1 true, ptr " + live(p.symbol));
+            auto flag = fn.stack_slot(live(p.symbol), types.i1());
+            fn.frame_store(fn.boolean(true), flag);
             scopes.back().push_back(local_resource(p.symbol, p.type));
         }
     }
 }
-std::vector<std::string> Backend::operands(const Expr& call) {
-    std::vector<std::string> out;
+std::vector<Arg> Backend::operands(const Expr& call) {
+    std::vector<Arg> out;
     out.reserve(call.args.size());
     for (const auto& arg : call.args) {
         const auto& type = arg->type;
         switch (passing(type)) {
-        case Passing::Scalar:
-            out.push_back(ty(type) + ' ' + expression(*arg));
+        case Passing::Scalar: {
+            auto value = expression(*arg);
+            out.emplace_back(Value{ir(type), value});
             break;
-        case Passing::Direct:
+        }
+        case Passing::Direct: {
             // Read at the argument's position: later arguments may mutate the place.
-            out.push_back(ty(type) + ' ' + instruction("load " + ty(type) + ", ptr " + view(*arg)));
+            auto place = view(*arg);
+            out.emplace_back(fn.load(bridge(place, type)));
             break;
+        }
         case Passing::Indirect: {
             auto copy = scratch(type);
             into(*arg, copy);
-            out.push_back("ptr " + copy);
+            out.emplace_back(bridge(copy, type), types);
             break;
         }
         }
@@ -101,7 +121,7 @@ std::string Backend::call_value(const Expr& call, const std::string& dest) {
     auto value = invoke(call, args, dest);
     for (size_t i = 0; i < call.args.size(); ++i) {
         if (passing(call.args[i]->type) == Passing::Indirect) {
-            auto slot = args[i].substr(4); // "ptr %aggN"
+            auto slot = args[i].value.text;
             auto taken = std::find_if(taken_scratch.rbegin(), taken_scratch.rend(),
                                       [&](const auto& entry) { return entry.second == slot; });
             if (taken == taken_scratch.rend()) {
@@ -113,32 +133,26 @@ std::string Backend::call_value(const Expr& call, const std::string& dest) {
     }
     return value;
 }
-std::string Backend::invoke(const Expr& f, const std::vector<std::string>& operands,
+std::string Backend::invoke(const Expr& f, const std::vector<Arg>& operands,
                             const std::string& dest) {
-    const bool indirect = passing(f.type) == Passing::Indirect;
-    std::string args;
-    if (indirect) {
-        args = "ptr noalias sret(" + ty(f.type) + ") " + dest;
+    const auto& callee = module.callee(f.link_name);
+    std::optional<Value> result;
+    if (callee.sret) {
+        auto sret = bridge(dest, f.type);
+        result = fn.call(callee, operands, &sret);
+    } else {
+        result = fn.call(callee, operands);
     }
-    for (const auto& operand : operands) {
-        args.append(args.empty() ? "" : ", ").append(operand);
-    }
-    auto text = "call " + (indirect ? std::string{"void"} : ty(f.type)) + " @" + f.link_name + "(" +
-                args + ")";
-    if (indirect || f.type.name == "void") {
-        line(text);
-        return {};
-    }
-    return instruction(text);
+    return result ? result->text : std::string{};
 }
 void Backend::finish_return() {
     flush_temporaries();
     cleanup_from(0);
     if (result_slot == "%ret") {
-        line("ret void");
+        fn.ret();
     } else {
-        auto value = instruction("load " + ty(current_result) + ", ptr " + result_slot);
-        line("ret " + ty(current_result) + " " + value);
+        auto value = fn.load(bridge(result_slot, current_result));
+        fn.ret(value);
     }
 }
 void Backend::emit_entry_point() {

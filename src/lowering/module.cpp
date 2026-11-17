@@ -62,8 +62,7 @@ void Backend::emit_drop(const Type& type) {
         const auto& structure = *program.structures->at(type.name);
         if (structure.destructor) {
             const auto& link = structure.destructor->link_name;
-            module.declare({link, types.void_type(), {types.ptr()}, {}, {}});
-            fn.call(module.callee(link), {object.value(types)});
+            fn.call(module.callee(link), {Arg(object, types)});
         }
         for (size_t field = structure.fields.size(); field > 0; --field) {
             const auto& member = structure.fields[field - 1];
@@ -87,6 +86,12 @@ Backend::Backend(const Program& program, const LoweringOptions& options)
 }
 std::string Backend::run() {
     declare_types();
+    // Every signature first, so calls and drop helpers find their callee before its definition.
+    for (size_t index : program.order) {
+        for (const auto& f : program.units[index]->module.functions) {
+            module.declare(signature(f));
+        }
+    }
     for (size_t index : program.order) {
         const auto& unit = *program.units[index];
         source = unit.source;
