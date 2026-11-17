@@ -394,7 +394,18 @@ static int run_compiler(int argc, char** argv) {
                         {0, 0});
         }
         const char* const triple = selected->llvm_triple;
-        timings.measure("read", [&] { source.text = read_file(input); });
+        auto entry =
+            timings.measure("read", [&] { return read_bounded(input, source_size_limit); });
+        if (entry.status == BoundedRead::TooLarge) {
+            source.fail("E0002", "prototype source limit is 4 MiB", {0, 0});
+        }
+        if (entry.status == BoundedRead::NotRegular) {
+            source.fail("E0005", "source input must be a regular file", {0, 0});
+        }
+        if (entry.status != BoundedRead::Ok) {
+            throw std::runtime_error("cannot read " + input.string());
+        }
+        source.text = std::move(entry.text);
         active = "syntax";
         auto tokens = timings.measure("lex", [&] {
             source.validate();
@@ -515,7 +526,7 @@ static int run_compiler(int argc, char** argv) {
                 "\nlinker=" + linker_path.string() + '\n' +
                 std::to_string(fs::last_write_time(linker_path).time_since_epoch().count());
         }
-        std::string key = "coval-cache-2\n" + toolchain + "\n" + triple + "\n" + option + "\n" +
+        std::string key = "coval-cache-3\n" + toolchain + "\n" + triple + "\n" + option + "\n" +
                           fs::canonical(module_root).string() + "\n" + output.string() + "\n" +
                           program_inputs(program) + "\n" + runtime +
                           "\ntrace=" + (trace_resources ? "1" : "0");
@@ -537,7 +548,7 @@ static int run_compiler(int argc, char** argv) {
         std::optional<ScratchDirectory> staging_scope;
         staging_scope.emplace(cache / "staging");
         const auto& staging = *staging_scope;
-        auto runtime_context = "coval-runtime-2\n" + toolchain + '\n' + triple + '\n' + option +
+        auto runtime_context = "coval-runtime-3\n" + toolchain + '\n' + triple + '\n' + option +
                                '\n' + runtime + "\ntrace=" + (trace_resources ? "1" : "0");
         const auto runtime_id = fingerprint(runtime_context);
         // The panic runtime depends only on its context, so builds share one slot per context

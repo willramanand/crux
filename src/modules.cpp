@@ -123,8 +123,24 @@ class Loader {
             unit.source->fail("E0114", "module resolves outside the declared module root",
                               import.span);
         }
+        auto read = read_bounded(path, source_size_limit);
+        if (read.status == BoundedRead::TooLarge) {
+            unit.source->fail("E0002",
+                              "imported module '" + import_spelling(import.path) +
+                                  "' exceeds the prototype source limit of 4 MiB",
+                              import.span);
+        }
+        if (read.status == BoundedRead::NotRegular) {
+            unit.source->fail("E0110",
+                              "module import '" + import_spelling(import.path) +
+                                  "' does not resolve to a regular file",
+                              import.span);
+        }
+        if (read.status != BoundedRead::Ok) {
+            throw std::runtime_error("cannot read " + path.string());
+        }
         auto loaded = std::make_unique<Unit>();
-        loaded->storage = std::make_unique<Source>(Source{path.string(), read_file(path), {}});
+        loaded->storage = std::make_unique<Source>(Source{path.string(), std::move(read.text), {}});
         loaded->source = loaded->storage.get();
         total_bytes += loaded->source->text.size();
         if (total_bytes > size_t{16} * 1024 * 1024) {

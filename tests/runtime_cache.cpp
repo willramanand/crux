@@ -43,6 +43,34 @@ int main(int argc, char** argv) {
             require(coval::read_file(input) == bytes,
                     "buffered reads must preserve all bytes across block boundaries");
         }
+        // Bounded reads: exact limit accepted, limit + 1 refused, only regular files are read.
+        coval::write_file(input, std::string(1000, 'a'));
+        auto bounded = coval::read_bounded(input, 1000);
+        require(bounded.status == coval::BoundedRead::Ok && bounded.text.size() == 1000,
+                "a file of exactly the limit must be read");
+        require(coval::read_bounded(input, 999).status == coval::BoundedRead::TooLarge,
+                "a file over the limit must be refused before reading");
+        require(coval::read_bounded(input, 0).status == coval::BoundedRead::TooLarge,
+                "a zero limit admits only empty files");
+        require(coval::read_bounded(directory, 1 << 20).status == coval::BoundedRead::NotRegular,
+                "directories must be refused");
+        require(coval::read_bounded(directory / "missing", 1 << 20).status ==
+                    coval::BoundedRead::Unreadable,
+                "missing files must be reported as unreadable");
+        bool refused = false;
+        try {
+            (void)coval::read_file(input, 10);
+        } catch (const std::runtime_error&) {
+            refused = true;
+        }
+        require(refused, "read_file must throw when the limit is exceeded");
+        // Fingerprints are fixed width, so concatenated fingerprints cannot alias.
+        // "k0" has a leading zero nibble that the legacy spelling dropped (31 digits).
+        for (const char* text : {"", "a", "k0", "fingerprint"}) {
+            require(coval::fingerprint(text).size() == 32, "fingerprints must be 32 hex digits");
+        }
+        require(coval::lock_fingerprint("k0") == "8be0e07b562230e9e1ef7d8db262d99",
+                "lock fingerprints keep the coval.lock format_version 1 spelling");
         const auto header = directory / "header # with $ spaces.h";
         const auto object = directory / "runtime.o";
         const auto dependencies = directory / "runtime.d";

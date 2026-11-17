@@ -47,7 +47,19 @@ struct Source {
                 const std::string& command, const std::string& target) const;
 };
 std::string json_string(const std::string& value);
-std::string read_file(const std::filesystem::path& path);
+// Per-file prototype source limit (entry file and every imported module).
+constexpr size_t source_size_limit = size_t{4} * 1024 * 1024;
+struct BoundedRead {
+    enum Status { Ok, TooLarge, NotRegular, Unreadable } status = Unreadable;
+    std::string text;
+};
+// Reads a regular file of at most `limit` bytes. The type is checked before and after opening
+// (no FIFOs, devices or directories) and at most limit + 1 bytes are ever read, so neither a
+// huge nor a growing/swapped file can force an unbounded allocation.
+BoundedRead read_bounded(const std::filesystem::path& path, size_t limit);
+// read_bounded that throws on any failure; the default limit only guards against pathological
+// inputs (cache records, build products, manifests).
+std::string read_file(const std::filesystem::path& path, size_t limit = size_t{256} * 1024 * 1024);
 bool same_path(const std::filesystem::path& a, const std::filesystem::path& b);
 std::optional<std::string> runtime_record(const std::filesystem::path& dependencies,
                                           const std::filesystem::path& object,
@@ -82,6 +94,8 @@ struct ProcessOutput {
 ProcessOutput capture_process(const std::vector<std::string>& arguments,
                               size_t limit = size_t{4} * 1024 * 1024);
 std::string fingerprint(const std::string& text);
+// Legacy variable-width spelling persisted in coval.lock (format_version 1); do not change.
+std::string lock_fingerprint(const std::string& text);
 std::filesystem::path executable_path();
 
 struct Token {

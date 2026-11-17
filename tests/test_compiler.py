@@ -2267,6 +2267,43 @@ class CompilerTests(unittest.TestCase):
         self.assertNotEqual(snapshots[0]['source_fingerprint'],snapshots[2]['source_fingerprint'])
         self.assertEqual({item['name'] for item in snapshots[-1]['modules']},{'app','left','right'})
 
+    def test_bounded_source_reads(self):
+        """Entry and imported sources are size-checked before reading and must be regular files."""
+        limit=4*1024*1024
+        padding="// "+"x"*(limit)+"\n"
+        oversized=self.fixture("module big; fn main(){}\n"+padding)
+        data=self.envelope(self.invoke("check",oversized,"--format","json"))
+        self.assertEqual([d["code"] for d in data["diagnostics"]],["E0002"],data)
+        exact=self.fixture(("module edge; fn main(){}\n//").ljust(limit-1,"x")+"\n")
+        self.assertEqual(exact.stat().st_size,limit)
+        self.assertEqual(self.envelope(self.invoke("check",exact,"--format","json"))["status"],"success")
+        # A directory named like a source is refused with a usage diagnostic, not an I/O error.
+        folder=self.fixture("module unused; fn main(){}").parent/"folder.coval"
+        folder.mkdir()
+        data=self.envelope(self.invoke("check",folder,"--format","json"))
+        self.assertEqual([d["code"] for d in data["diagnostics"]],["E0005"],data)
+        # An oversized import is reported at the importing declaration.
+        source=self.module_fixture({"main.coval":"module app; import dep; fn main(){}","dep.coval":"module dep;\n"+padding})
+        data=self.envelope(self.invoke("check",source,"--format","json"))
+        self.assertEqual(data["diagnostics"][0]["code"],"E0002",data)
+        self.assertEqual(Path(data["diagnostics"][0]["primary_span"]["file"]),source,data)
+        # An import resolving to a directory is not a module.
+        source=self.module_fixture({"main.coval":"module app; import dep; fn main(){}"})
+        (source.parent/"dep.coval").mkdir()
+        self.assertEqual(self.envelope(self.invoke("check",source,"--format","json"))["diagnostics"][0]["code"],"E0110")
+
+    @unittest.skipIf(os.name=="nt","POSIX FIFO regression")
+    def test_fifo_sources_do_not_block(self):
+        folder=self.fixture("module unused; fn main(){}").parent
+        fifo=folder/"pipe.coval"
+        os.mkfifo(fifo)
+        # Opening a FIFO for reading blocks until a writer appears; the compiler must refuse it.
+        data=self.envelope(self.invoke("check",fifo,"--format","json"))
+        self.assertEqual([d["code"] for d in data["diagnostics"]],["E0005"],data)
+        source=self.module_fixture({"main.coval":"module app; import dep; fn main(){}"})
+        os.mkfifo(source.parent/"dep.coval")
+        self.assertEqual(self.envelope(self.invoke("check",source,"--format","json"))["diagnostics"][0]["code"],"E0110")
+
     def test_symbol_import_missing_modules_and_cycles(self):
         cases=[({'dep.coval':'module wrong; pub struct Value{}'}, 'import dep::Value;', 'E0112'),
                ({'dep.coval':'module dep; import app::value; pub struct Value{}'}, 'import dep::Value;', 'E0901'),

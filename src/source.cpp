@@ -37,7 +37,7 @@ Location Source::locate(Span span) const {
     return {path, span, position(span.start), position(span.end)};
 }
 void Source::validate() {
-    if (text.size() > size_t{4} * 1024 * 1024) {
+    if (text.size() > source_size_limit) {
         fail("E0002", "prototype source limit is 4 MiB", {0, 0});
     }
     const auto validation =
@@ -194,22 +194,6 @@ void Source::report(bool json, const std::map<std::string, std::string>& checks,
     }
     std::cout << "]}\n";
 }
-std::string read_file(const std::filesystem::path& path) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) {
-        throw std::runtime_error("cannot read " + path.string());
-    }
-    std::string contents;
-    std::array<char, 8192> buffer;
-    while (in) {
-        in.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
-        contents.append(buffer.data(), static_cast<size_t>(in.gcount()));
-    }
-    if (in.bad() || !in.eof()) {
-        throw std::runtime_error("cannot completely read " + path.string());
-    }
-    return contents;
-}
 bool same_path(const std::filesystem::path& a, const std::filesystem::path& b) {
     std::error_code error;
     if (std::filesystem::exists(a) && std::filesystem::exists(b) &&
@@ -302,14 +286,28 @@ int process(const std::vector<std::string>& arguments) {
     return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
 #endif
 }
-std::string fingerprint(const std::string& text) {
-    // Deterministic non-cryptographic cache fingerprint, not a fix-edit content hash.
+namespace {
+std::pair<uint64_t, uint64_t> fnv_pair(const std::string& text) {
     uint64_t a = 14695981039346656037ull, b = 7809847782465536322ull;
     for (char raw : text) {
         auto c = static_cast<unsigned char>(raw);
         a = (a ^ c) * 1099511628211ull;
         b = (b ^ c) * 14029467366897019727ull;
     }
+    return {a, b};
+}
+} // namespace
+std::string fingerprint(const std::string& text) {
+    // Deterministic non-cryptographic cache fingerprint, not a fix-edit content hash.
+    // Fixed width (2 x 16 hex digits): concatenated fingerprints stay unambiguous.
+    const auto [a, b] = fnv_pair(text);
+    std::ostringstream s;
+    s << std::hex << std::setfill('0') << std::setw(16) << a << std::setw(16) << b;
+    return s.str();
+}
+std::string lock_fingerprint(const std::string& text) {
+    // Unpadded legacy spelling, frozen by coval.lock format_version 1 package ids/declarations.
+    const auto [a, b] = fnv_pair(text);
     std::ostringstream s;
     s << std::hex << a << b;
     return s.str();

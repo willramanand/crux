@@ -161,9 +161,10 @@ Package package_at(const fs::path& root, const fs::path& workspace,
         }
     }
     resolution.insert("dependencies", std::move(requirements));
-    package.declaration = fingerprint(text(resolution));
-    package.id = "p_" + fingerprint(package.name + '\n' + package.version + '\n' +
-                                    portable(package.root, workspace));
+    // Persisted in coval.lock: keep the legacy spelling so existing locks stay valid.
+    package.declaration = lock_fingerprint(text(resolution));
+    package.id = "p_" + lock_fingerprint(package.name + '\n' + package.version + '\n' +
+                                         portable(package.root, workspace));
     return package;
 }
 toml::table locked_graph(const Graph& graph) {
