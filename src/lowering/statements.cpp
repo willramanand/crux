@@ -121,8 +121,12 @@ void Backend::statement(const Stmt& st) {
         break;
     case Stmt::Binding: {
         local_slot(st.symbol, st.type);
-        auto value = expression(*st.expr);
-        line("store " + ty(st.type) + " " + value + ", ptr " + slot(st.symbol));
+        if (memory(st.type)) {
+            into(*st.expr, slot(st.symbol));
+        } else {
+            auto value = expression(*st.expr);
+            line("store " + ty(st.type) + " " + value + ", ptr " + slot(st.symbol));
+        }
         consume(*st.expr);
         if (st.type.needs_cleanup()) {
             line("store i1 true, ptr " + live(st.symbol));
@@ -134,7 +138,12 @@ void Backend::statement(const Stmt& st) {
     case Stmt::Assign: {
         auto target = address(*st.place);
         std::string value;
-        if (st.op == "=") {
+        const bool in_memory = memory(st.type);
+        if (in_memory) {
+            // The target is live and may be read by the right side (`p = P{a: p.b, b: p.a}`).
+            value = scratch(st.type);
+            into(*st.expr, value);
+        } else if (st.op == "=") {
             value = expression(*st.expr);
         } else {
             auto old = instruction("load " + ty(st.type) + ", ptr " + target);
@@ -150,7 +159,11 @@ void Backend::statement(const Stmt& st) {
             }
             consume(*st.expr);
         }
-        line("store " + ty(st.type) + " " + value + ", ptr " + target);
+        if (in_memory) {
+            copy(target, value, st.type);
+        } else {
+            line("store " + ty(st.type) + " " + value + ", ptr " + target);
+        }
         flush_temporaries();
         break;
     }
@@ -174,9 +187,7 @@ void Backend::statement(const Stmt& st) {
         }
         const auto& deferred = deferred_calls.emplace(&st, std::move(slots)).first->second;
         for (size_t i = 0; i < st.expr->args.size(); ++i) {
-            const auto& argument = *st.expr->args[i];
-            auto value = expression(argument);
-            line("store " + ty(argument.type) + " " + value + ", ptr " + deferred.arguments[i]);
+            into(*st.expr->args[i], deferred.arguments[i]);
         }
         for (const auto& argument : st.expr->args) {
             consume(*argument);

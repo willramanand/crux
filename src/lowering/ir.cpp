@@ -104,4 +104,25 @@ void Backend::guard(const std::string& failure, const std::string& category, Spa
     line("unreachable");
     begin(ok);
 }
+std::string size_of(const Type& t) {
+    return "ptrtoint (ptr getelementptr (" + ty(t) + ", ptr null, i32 1) to i64)";
+}
+void Backend::copy(const std::string& dest, const std::string& from, const Type& type) {
+    if (intrinsics.insert("llvm.memcpy.p0.p0.i64").second) {
+        declarations << "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)\n";
+    }
+    line("call void @llvm.memcpy.p0.p0.i64(ptr " + dest + ", ptr " + from + ", i64 " +
+         size_of(type) + ", i1 false)");
+}
+void Backend::zero(const std::string& dest, const Type& type) {
+    if (intrinsics.insert("llvm.memset.p0.i64").second) {
+        declarations << "declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)\n";
+    }
+    line("call void @llvm.memset.p0.i64(ptr " + dest + ", i8 0, i64 " + size_of(type) +
+         ", i1 false)");
+}
+// A fresh entry-block slot for an rvalue that has no owned temporary.
+std::string Backend::scratch(const Type& type) {
+    return frame.slot("%agg" + std::to_string(scratch_id++), ty(type));
+}
 } // namespace coval::lowering

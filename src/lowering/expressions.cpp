@@ -29,8 +29,12 @@ std::string Backend::address(const Expr& e) {
     }
     case Expr::Temporary: {
         local_slot(e.symbol, e.type);
-        auto value = expression(*e.args[0]);
-        line("store " + ty(e.type) + " " + value + ", ptr " + slot(e.symbol));
+        if (memory(e.type)) {
+            into(*e.args[0], slot(e.symbol));
+        } else {
+            auto value = expression(*e.args[0]);
+            line("store " + ty(e.type) + " " + value + ", ptr " + slot(e.symbol));
+        }
         consume(*e.args[0]);
         if (e.type.needs_cleanup()) {
             line("store i1 true, ptr " + live(e.symbol));
@@ -189,7 +193,130 @@ std::string Backend::arithmetic(const Expr& e, const std::string& a, const std::
                              : (t.signed_int() ? "sge" : "uge");
     return instruction("icmp " + std::string(pred) + " " + type + " " + a + ", " + b);
 }
+bool Backend::memory(const Type& type) const {
+    if (type.form == Type::Array) {
+        return type.length != Type::unsized;
+    }
+    return type.form == Type::Named && program.structures->count(type.name) != 0;
+}
+// A pointer to `e`'s value, readable until other user code runs. Places are not copied.
+std::string Backend::view(const Expr& e) {
+    if (e.is_place) {
+        return address(e);
+    }
+    if (e.type.needs_cleanup()) {
+        // The owned temporary stays authoritative until a consumer clears its flag.
+        const auto& resource = owned_temporary(e);
+        construct(e, resource.pointer);
+        line("store i1 true, ptr " + resource.flag);
+        pending_temporaries.push_back(resource);
+        return resource.pointer;
+    }
+    if (e.kind == Expr::Member) {
+        return field(e);
+    }
+    auto dest = scratch(e.type);
+    construct(e, dest);
+    return dest;
+}
+// The field of an rvalue struct, read in place from its materialised base.
+std::string Backend::field(const Expr& e) {
+    auto base = view(*e.args[0]);
+    return instruction("getelementptr " + ty(e.args[0]->type) + ", ptr " + base + ", i32 0, i32 " +
+                       std::to_string(e.field_indices[0]));
+}
+// Writes `e`'s value into `dest`, which nothing else can reach until the consumer marks it live.
+void Backend::into(const Expr& e, const std::string& dest) {
+    if (!memory(e.type)) {
+        line("store " + ty(e.type) + " " + expression(e) + ", ptr " + dest);
+    } else if (e.is_place || e.type.needs_cleanup()) {
+        copy(dest, view(e), e.type);
+    } else {
+        construct(e, dest);
+    }
+}
+// LLVM constant text for a literal built only from compile-time scalars.
+std::optional<std::string> Backend::constant_text(const Expr& e) {
+    if (e.constant) {
+        return number(*e.constant);
+    }
+    if (e.floating_constant) {
+        return floating_bits(*e.floating_constant);
+    }
+    if (e.kind != Expr::ArrayLiteral) {
+        return std::nullopt;
+    }
+    if (e.args.empty()) {
+        return "zeroinitializer";
+    }
+    const auto element_type = ty(*e.type.element);
+    std::string aggregate = "[";
+    for (size_t i = 0; i < e.args.size(); ++i) {
+        auto element = constant_text(*e.args[i]);
+        if (!element) {
+            return std::nullopt;
+        }
+        aggregate.append(i ? ", " : "").append(element_type).append(" ").append(*element);
+    }
+    return aggregate + "]";
+}
+// Builds the memory-typed rvalue `e` in the fresh slot `dest`.
+void Backend::construct(const Expr& e, const std::string& dest) {
+    switch (e.kind) {
+    case Expr::Initializer:
+        if (e.args.empty()) {
+            zero(dest, e.type);
+            return;
+        }
+        for (size_t i = 0; i < e.args.size(); ++i) {
+            into(*e.args[i], instruction("getelementptr " + ty(e.type) + ", ptr " + dest +
+                                         ", i32 0, i32 " + std::to_string(e.field_indices[i])));
+        }
+        for (const auto& arg : e.args) {
+            consume(*arg);
+        }
+        return;
+    case Expr::ArrayLiteral: {
+        if (e.args.empty()) {
+            zero(dest, e.type);
+            return;
+        }
+        // A constant literal is one shared global copied in: no per-element stores.
+        if (auto constant = constant_text(e)) {
+            auto text = ty(e.type) + ' ' + *constant;
+            auto [found, added] = array_constants.try_emplace(
+                text, "@.array." + std::to_string(array_constants.size()));
+            if (added) {
+                globals << found->second << " = private unnamed_addr constant " << text << '\n';
+            }
+            copy(dest, found->second, e.type);
+            return;
+        }
+        for (size_t i = 0; i < e.args.size(); ++i) {
+            into(*e.args[i], instruction("getelementptr inbounds " + ty(e.type) + ", ptr " + dest +
+                                         ", i64 0, i64 " + std::to_string(i)));
+        }
+        return;
+    }
+    case Expr::Move:
+        into(*e.args[0], dest);
+        if (e.type.needs_cleanup()) {
+            line("store i1 false, ptr " + live(e.args[0]->symbol));
+        }
+        return;
+    case Expr::Member:
+        copy(dest, e.is_place ? address(e) : field(e), e.type);
+        return;
+    default:
+        // Calls, matches, `??` and `try` still yield SSA aggregates (shim until the ABI step).
+        line("store " + ty(e.type) + " " + expression_value(e) + ", ptr " + dest);
+    }
+}
 std::string Backend::expression(const Expr& e) {
+    if (memory(e.type)) {
+        // Shim: calls, returns and enum/optional payloads still take aggregates as SSA.
+        return instruction("load " + ty(e.type) + ", ptr " + view(e));
+    }
     // Claim the owned slot before the operands so slot numbering stays pre-order.
     const bool owned = e.kind != Expr::Temporary && e.type.needs_cleanup() && !e.is_place;
     const ResourceSlot* resource = owned ? &owned_temporary(e) : nullptr;
@@ -260,14 +387,19 @@ std::string Backend::expression_value(const Expr& e) {
         return value;
     }
     case Expr::New: {
-        auto value = expression(*e.args[0]);
+        // The payload is fully built before allocation, so nested `new` allocates first.
         const auto& payload = *e.type.element;
+        const bool in_memory = memory(payload);
+        auto value = in_memory ? view(*e.args[0]) : expression(*e.args[0]);
         auto [ln, col] = source->position(e.span.start);
-        auto size = "ptrtoint (ptr getelementptr (" + ty(payload) + ", ptr null, i32 1) to i64)";
-        auto pointer = instruction("call ptr @coval_allocate(i64 " + size + ", ptr " +
+        auto pointer = instruction("call ptr @coval_allocate(i64 " + size_of(payload) + ", ptr " +
                                    type_label(payload) + ", ptr " + source_global + ", i32 " +
                                    std::to_string(ln) + ", i32 " + std::to_string(col) + ")");
-        line("store " + ty(payload) + " " + value + ", ptr " + pointer);
+        if (in_memory) {
+            copy(pointer, value, payload);
+        } else {
+            line("store " + ty(payload) + " " + value + ", ptr " + pointer);
+        }
         consume(*e.args[0]);
         return pointer;
     }
@@ -282,38 +414,9 @@ std::string Backend::expression_value(const Expr& e) {
         return instruction("load " + ty(e.type) + ", ptr " + address(e));
     case Expr::Length:
         return array_storage(*e.args[0]).second;
-    case Expr::ArrayLiteral: {
-        if (e.args.empty()) {
-            return "zeroinitializer";
-        }
-        // Constant elements form one constant aggregate; a long insertvalue chain makes LLVM's
-        // instruction selection superlinear (4096 elements took 20 s at -O0).
-        std::vector<std::string> values;
-        values.reserve(e.args.size());
-        bool constant = true;
-        for (const auto& element : e.args) {
-            values.push_back(expression(*element));
-            constant = constant && values.back().front() != '%';
-        }
-        const auto element_type = ty(*e.type.element);
-        if (constant) {
-            std::string aggregate = "[";
-            for (size_t i = 0; i < values.size(); ++i) {
-                aggregate += (i ? ", " : "") + element_type + " " + values[i];
-            }
-            return aggregate + "]";
-        }
-        const auto array_type = ty(e.type);
-        std::string aggregate = "poison";
-        for (size_t i = 0; i < values.size(); ++i) {
-            std::string text = "insertvalue ";
-            text.append(array_type).append(" ").append(aggregate).append(", ");
-            text.append(element_type).append(" ").append(values[i]).append(", ");
-            text.append(std::to_string(i));
-            aggregate = instruction(text);
-        }
-        return aggregate;
-    }
+    case Expr::Initializer:
+    case Expr::ArrayLiteral:
+        throw std::logic_error("internal error: memory aggregate lowered as an SSA value");
     case Expr::Dereference:
         return instruction("load " + ty(e.type) + ", ptr " + address(e));
     case Expr::Move: {
@@ -342,35 +445,8 @@ std::string Backend::expression_value(const Expr& e) {
     }
     case Expr::Name:
         return instruction("load " + ty(e.type) + ", ptr " + address(e));
-    case Expr::Initializer: {
-        std::string aggregate = "poison";
-        for (size_t i = 0; i < e.args.size(); ++i) {
-            auto value = expression(*e.args[i]);
-            std::string operation = "insertvalue ";
-            operation += ty(e.type);
-            operation += ' ';
-            operation += aggregate;
-            operation += ", ";
-            operation += ty(e.args[i]->type);
-            operation += ' ';
-            operation += value;
-            operation += ", ";
-            operation += std::to_string(e.field_indices[i]);
-            aggregate = instruction(operation);
-        }
-        for (const auto& arg : e.args) {
-            consume(*arg);
-        }
-        return e.args.empty() ? "zeroinitializer" : aggregate;
-    }
-    case Expr::Member: {
-        if (e.is_place) {
-            return instruction("load " + ty(e.type) + ", ptr " + address(e));
-        }
-        auto aggregate = expression(*e.args[0]);
-        return instruction("extractvalue " + ty(e.args[0]->type) + " " + aggregate + ", " +
-                           std::to_string(e.field_indices[0]));
-    }
+    case Expr::Member:
+        return instruction("load " + ty(e.type) + ", ptr " + (e.is_place ? address(e) : field(e)));
     case Expr::Call: {
         std::string args;
         for (const auto& arg : e.args) {

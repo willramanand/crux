@@ -5,6 +5,8 @@
 
 namespace coval::lowering {
 std::string ty(const Type& t);
+// Allocation size of `t` as an LLVM constant expression.
+std::string size_of(const Type& t);
 
 class Backend {
     Source* source = nullptr;
@@ -47,9 +49,11 @@ class Backend {
     std::vector<ResourceSlot> pending_temporaries;
     std::map<std::string, std::string> drop_names, type_labels;
     std::vector<Type> drop_types;
-    int owned_temporary_id = 0;
+    int owned_temporary_id = 0, scratch_id = 0;
+    // Constant array literals by type + value text, each emitted once per module.
+    std::map<std::string, std::string> array_constants;
 
-    // ir.cpp: function framing, instruction stream, labels, runtime guards.
+    // ir.cpp: function framing, instruction stream, labels, runtime guards, memory helpers.
     void open_function();
     void close_function();
     std::string temp();
@@ -59,6 +63,9 @@ class Backend {
     void jump(const std::string& target);
     std::string instruction(const std::string& text);
     void guard(const std::string& failure, const std::string& category, Span span);
+    void copy(const std::string& dest, const std::string& from, const Type& type);
+    void zero(const std::string& dest, const Type& type);
+    std::string scratch(const Type& type);
 
     // types.cpp: named type declarations, constants, resource labels.
     std::string type_label(const Type& type);
@@ -84,6 +91,13 @@ class Backend {
     void statement(const Stmt& st);
 
     // expressions.cpp: places, values, casts, arithmetic, match.
+    // Sized arrays and structs live in memory: built in place, copied with memcpy.
+    bool memory(const Type& type) const;
+    std::string view(const Expr& e);
+    std::string field(const Expr& e);
+    void into(const Expr& e, const std::string& dest);
+    void construct(const Expr& e, const std::string& dest);
+    std::optional<std::string> constant_text(const Expr& e);
     std::string address(const Expr& e);
     std::pair<std::string, std::string> array_storage(const Expr& base);
     std::string cast(const std::string& value, const Type& from, const Type& to, Span span);

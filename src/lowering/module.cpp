@@ -98,6 +98,7 @@ std::string Backend::run() {
             current_result = f.result;
             temporary = 0;
             owned_temporary_id = 0;
+            scratch_id = 0;
             owned_temporaries.clear();
             deferred_calls.clear();
             matches.clear();

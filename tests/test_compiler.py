@@ -2944,6 +2944,83 @@ fn main(): i32 { var a: u8[2] = [1, 2]; var i: usize = 2; a[i] = 0; return 0; }
                     "]; a[5] = 2; return a[5] as i32; }", 2)
         self.assertLess(time.monotonic() - started, 8.0)
 
+    AGGREGATE_COPIES = """module main;
+struct Inner { v: u8[3]; w: i32; }
+struct S { x: i32; d: u8[3]; inner: Inner; }
+struct P { a: S; b: S; }
+fn make(x: i32): S { return S { x: x, d: [1, 2, 3], inner: Inner { v: [4, 5, 6], w: x } }; }
+fn alias(s: S, m: &mut S): i32 { m.x = 100; m.d[0] = 50; return s.x + s.d[0] as i32; }
+fn record(out: &mut i32, s: S) { *out = s.x * 10 + s.d[1] as i32; }
+fn captured(out: &mut i32) { var x = make(3); defer record(out, x); x.x = 9; x.d[1] = 9; }
+fn main(): i32 {
+    var a = make(1);
+    var b = a;
+    b.x = 5; b.d[0] = 9; b.inner.v[2] = 0;
+    if (a.x != 1 || a.d[0] != 1 || a.inner.v[2] != 6) { return 1; }
+    let c = b.inner;
+    b.inner.w = 77;
+    if (c.w != 1 || c.v[2] != 0) { return 2; }
+    var s = make(4);
+    if (alias(s, &mut s) != 5 || s.x != 100 || s.d[0] != 50) { return 3; }
+    var p = P { a: make(1), b: make(2) };
+    p = P { a: p.b, b: p.a };
+    if (p.a.x != 2 || p.b.x != 1) { return 4; }
+    p.a = p.b;
+    p.b.x = 8;
+    if (p.a.x != 1) { return 5; }
+    var arr: u8[3] = [1, 2, 3];
+    var arr2 = arr;
+    arr2[0] = 7;
+    arr = arr2;
+    arr2[1] = 0;
+    if (arr[0] != 7 || arr[1] != 2) { return 6; }
+    var grid: u8[2][2] = [[1, 2], [arr[0], 4]];
+    let row = grid[1];
+    grid[1][0] = 0;
+    if (row[0] != 7 || grid[0][1] != 2) { return 7; }
+    var out: i32 = 0;
+    captured(&mut out);
+    if (out != 32) { return 8; }
+    if (make(6).inner.w != 6 || make(6).d[2] != 3) { return 9; }
+    return 42;
+}
+"""
+
+    def test_aggregate_copy_semantics(self):
+        # Arrays and structs live in memory; every by-value read must still be a snapshot.
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(self.AGGREGATE_COPIES, 42, mode=mode)
+                # A `new` payload is built before its own allocation, so nested `new` goes first.
+                self.resources("""struct Leaf { data: u8[4]; tag: i32; }
+struct Node { leaf: own Leaf; data: u8[4]; next: own Leaf; }
+fn leaf(tag: i32): Leaf { return Leaf { data: [1, 2, 3, 4], tag: tag }; }
+fn main(): i32 {
+    let n = new Node { leaf: new Leaf { data: [5, 6, 7, 8], tag: 1 }, data: [9, 9, 9, 9], next: new Leaf { data: [0, 0, 0, 0], tag: 2 } };
+    var copy = n.leaf.data;
+    copy[0] = 0;
+    let held = Node { leaf: new Leaf { data: leaf(3).data, tag: 3 }, data: copy, next: new Leaf { data: n.data, tag: 4 } };
+    return n.leaf.tag + n.next.tag + held.leaf.tag + held.next.tag + n.leaf.data[0] as i32 + held.data[1] as i32 + held.next.data[0] as i32 + 7;
+}
+""", exit_code=37, frees=[5, 4, 2, 1, 3], drops=["Node", "Node"], mode=mode)
+        source = self.fixture(self.AGGREGATE_COPIES)
+        executable = source.parent / ("program.exe" if os.name == "nt" else "program")
+        result = self.invoke("build", source, "-o", executable, "--format", "json")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        records = [path for path in (WORK / ".coval/compiler/cache").glob("*/metadata.json")
+                   if json.loads(path.read_text())["output"] == str(executable)]
+        self.assertTrue(records, "the lowering assertion must inspect a generated artifact")
+        for path in records:
+            ir = (path.parent / "module.ll").read_text()
+            # The program has no enums, so every %coval_user_ type here is a struct.
+            for line in ir.splitlines():
+                for operation in ("insertvalue", "extractvalue", "phi"):
+                    for aggregate in (" %coval_user_", " ["):
+                        self.assertNotIn(f"= {operation}{aggregate}", line,
+                                         "struct and array values must stay in memory")
+            self.assertIn("@llvm.memcpy.p0.p0.i64", ir)
+            self.assertIn("private unnamed_addr constant [3 x i8] [i8 1, i8 2, i8 3]", ir)
+
     def test_storage_checks_scale_with_nested_structs(self):
         # Value-size checks once re-walked every nested struct per mention (2^16 leaves here,
         # 38 s in Debug); per-type memoization keeps this linear.
