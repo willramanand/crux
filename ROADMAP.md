@@ -54,7 +54,7 @@ conformance vectors, safe API (untrusted input -> errors, bounded), fuzzing, per
 - [x] Per-code panic messages, one global per category, module-relative paths (audit #9)
 - [x] Spec clarifications: float casts truncate then check; `while (true)` w/o `break` diverges
 - [x] Formatter accepts new syntax (grammars + LSP: R3, `r1c-array-view.md` R3 merge checklist)
-- [ ] Phase-end review (high: borrow/security) + merge (0.3.10)
+- [x] Phase-end review (high: borrow/security) + merge (0.3.10): reviewer PASS, verifier PASS, merged 9efb6c0
 
 ## P1 Fast builds I (core project goal: edit-build far faster than C++/Rust) — design doc first
 
