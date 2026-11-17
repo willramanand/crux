@@ -23,8 +23,8 @@ class ProjectTests(unittest.TestCase):
     def setUp(self):
         self.root=Path(tempfile.mkdtemp(prefix='packages $ & with spaces-',dir=WORK))
 
-    def invoke(self,*args,expected=0,tool=TOOL):
-        run=subprocess.run([str(tool),*map(str,args),'--format','json'],cwd=self.root,capture_output=True,text=True,timeout=45)
+    def invoke(self,*args,expected=0,tool=TOOL,env=None):
+        run=subprocess.run([str(tool),*map(str,args),'--format','json'],cwd=self.root,capture_output=True,text=True,timeout=45,env=env)
         self.assertEqual(run.returncode,expected,run.stdout+run.stderr)
         data=json.loads(run.stdout)
         self.assertEqual(data['schema_version'],'1.0')
@@ -498,6 +498,30 @@ class ProjectTests(unittest.TestCase):
             self.assertEqual({path:content for path,(content,_) in self.snapshot(app).items()},before)
         finally:
             os.chmod(locked,0o644)
+
+    def test_incomplete_rollback_names_the_file_left_changed(self):
+        # A restore that fails before its rename is reversed leaves the migrated text under the
+        # legacy name; the report used to name the migrated path, which no longer exists.
+        app=self.case_project('restore-fault')
+        legacy=app/('tests/x'+INTERIM_EXT)
+        legacy.write_text('module x; public fn f(){}\n')
+        manifest=(app/('%s.toml'%INTERIM)).read_bytes()
+        entry=(app/('src/main'+INTERIM_EXT)).read_bytes()
+        env={k:v for k,v in os.environ.items() if k!='CRUX_INTERNAL_MIGRATE_FAULT'}
+        env['CRUX_INTERNAL_MIGRATE_FAULT']='restore'
+        failed=self.invoke('migrate',app,expected=1,env=env)
+        message=failed['diagnostics'][0]['message']
+        self.assertEqual(failed['diagnostics'][0]['code'],'PKG0003',failed)
+        self.assertIn('rollback is incomplete',message)
+        # Only the injected restore failed: every rename was reversed and the rest restored.
+        self.assertFalse((app/'tests/x.cx').exists())
+        self.assertEqual(legacy.read_text(),'module x; pub fn f(){}\n')
+        self.assertEqual((app/('%s.toml'%INTERIM)).read_bytes(),manifest)
+        self.assertEqual((app/('src/main'+INTERIM_EXT)).read_bytes(),entry)
+        self.assertFalse((app/'crux.toml').exists())
+        self.assertIn(str(legacy)+': contents not restored',message)
+        self.assertIn('restore its original contents',message)
+        self.assertNotIn(str(app/'tests/x.cx'),message)
 
     def test_legacy_lock_beside_crux_manifest_is_refused(self):
         app=self.new('app')

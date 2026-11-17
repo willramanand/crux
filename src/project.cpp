@@ -989,6 +989,9 @@ size_t migrate(const fs::path& root, MigrateFault fault) {
         // Per-file moves are reversible; this is not a crash-atomic filesystem transaction.
         // Every step is attempted even when an earlier one fails, and failures are reported.
         const auto original = std::current_exception();
+        // A file whose contents could not be restored is still renamed back, so it is reported
+        // under the name it ends up with, not the one it had when the restore failed.
+        std::vector<fs::path> unwritten;
         std::vector<std::string> unrestored;
         bool inject_restore_fault = fault == MigrateFault::Restore;
         for (auto step = written.rbegin(); step != written.rend(); ++step) {
@@ -998,7 +1001,7 @@ size_t migrate(const fs::path& root, MigrateFault fault) {
                 }
                 write_changed(step->first, *step->second);
             } catch (const std::exception&) {
-                unrestored.push_back(step->first.string());
+                unwritten.push_back(step->first);
             }
         }
         while (completed) {
@@ -1006,8 +1009,16 @@ size_t migrate(const fs::path& root, MigrateFault fault) {
             std::error_code error;
             fs::rename(to, from, error);
             if (error) {
-                unrestored.push_back(to.string() + " -> " + from.string());
+                unrestored.push_back(to.string() + ": not renamed back; rename it to " +
+                                     from.string());
+            } else {
+                std::replace(unwritten.begin(), unwritten.end(), to, from);
             }
+        }
+        for (const auto& path : unwritten) {
+            unrestored.push_back(path.string() +
+                                 ": contents not restored (it still holds the migrated text); "
+                                 "restore its original contents, e.g. from version control");
         }
         if (unrestored.empty()) {
             std::rethrow_exception(original);
@@ -1021,11 +1032,11 @@ size_t migrate(const fs::path& root, MigrateFault fault) {
             reason = "unknown error";
         }
         std::string list;
-        for (const auto& path : unrestored) {
-            list += (list.empty() ? "" : ", ") + path;
+        for (const auto& item : unrestored) {
+            list += (list.empty() ? "" : "; ") + item;
         }
         fail("PKG0003", "migration failed (" + reason +
-                            ") and its rollback is incomplete; restore by hand: " + list);
+                            ") and its rollback is incomplete; fix by hand: " + list);
     }
     return moves.size() + edits.size();
 }
