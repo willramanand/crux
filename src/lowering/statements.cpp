@@ -287,7 +287,6 @@ void Backend::lower_statement(const Stmt& st) {
             auto optional = view(*st.condition);
             cond = fn.load(fn.field(optional, 0));
             transfer(place(st.symbol), fn.field(optional, 1), st.type);
-
             consume(*st.condition);
         } else {
             cond = expression(*st.condition);

@@ -718,7 +718,6 @@ Value Backend::matching(const Expr& e, const Addr& dest) {
     if (dest.ptr.empty() && e.type.name != "void") {
         result = fn.phi(ir(e.type), incoming);
     }
-
     if (e.statement_match) {
         cleanup_from(scopes.size() - 1);
         scopes.pop_back();
