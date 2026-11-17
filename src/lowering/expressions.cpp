@@ -482,13 +482,13 @@ std::string Backend::expression_value(const Expr& e) {
         }
         auto a = expression(*e.args[0]);
         if (e.text == "&&" || e.text == "||") {
-            auto origin = current, rhs = label(), end = label();
+            auto origin = fn.current(), rhs = label(), end = label();
             bool conjunction = e.text == "&&";
             line("br i1 " + a + ", label %" + (conjunction ? rhs : end) + ", label %" +
                  (conjunction ? end : rhs));
             begin(rhs);
             auto b = expression(*e.args[1]);
-            auto right_origin = current;
+            auto right_origin = fn.current();
             jump(end);
             begin(end);
             return instruction("phi i1 [ " + std::string(conjunction ? "false" : "true") + ", %" +
@@ -516,7 +516,7 @@ std::string Backend::coalesce(const Expr& e, const std::string& dest) {
     } else {
         copy(dest, payload, e.type);
     }
-    auto yes_origin = current;
+    auto yes_origin = fn.current();
     jump(end);
     begin(no);
     std::string fallback;
@@ -526,7 +526,7 @@ std::string Backend::coalesce(const Expr& e, const std::string& dest) {
         into(*e.args[1], dest);
     }
     consume(*e.args[1]);
-    auto no_origin = current;
+    auto no_origin = fn.current();
     jump(end);
     begin(end);
     if (!dest.empty()) {
@@ -574,13 +574,13 @@ const Backend::MatchSlot& Backend::match_slot(const Expr& e, const Enumeration& 
         throw std::logic_error("internal error: match lowered twice");
     }
     auto name = "%match" + std::to_string(matches.size());
-    MatchSlot storage{statement_slot(enumeration.type), frame.flag(name + ".live"), {}};
+    MatchSlot storage{statement_slot(enumeration.type), fn.frame_flag(name + ".live"), {}};
     for (size_t v = 0; v < enumeration.variants.size(); ++v) {
         std::vector<std::string> flags;
         for (size_t f = 0; f < enumeration.variants[v].fields.size(); ++f) {
             auto flag = name + ".field" + std::to_string(v) + "." + std::to_string(f);
             if (enumeration.variants[v].fields[f].type.needs_cleanup()) {
-                frame.flag(flag);
+                fn.frame_flag(flag);
             }
             flags.push_back(std::move(flag));
         }
@@ -687,13 +687,13 @@ std::string Backend::matching(const Expr& e, const std::string& dest) {
             result = expression(*arm.expr);
             consume(*arm.expr);
         }
-        if (!ended) {
+        if (!fn.ended()) {
             while (pending_temporaries.size() > outer_temporaries.size()) {
                 guarded_drop(pending_temporaries.back());
                 pending_temporaries.pop_back();
             }
             cleanup_from(scopes.size() - 1);
-            incoming.emplace_back(result, current);
+            incoming.emplace_back(result, fn.current());
             normal = true;
             jump(end);
         }
@@ -704,7 +704,7 @@ std::string Backend::matching(const Expr& e, const std::string& dest) {
         if (e.statement_match) {
             scopes.pop_back();
         }
-        ended = true;
+        fn.set_ended(true);
         return {};
     }
     begin(end);

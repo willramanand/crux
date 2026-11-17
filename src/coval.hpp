@@ -560,12 +560,18 @@ void select_target(Source& source, Module& module, const TargetDescription& targ
 void check(Program& program, bool executable);
 void check_borrows(Program& program);
 std::string program_inputs(const Program& program);
-std::string llvm_ir(const Program& program, bool trace_resources = false);
+struct LoweringOptions {
+    bool trace_resources = false;
+    // Fault injection: lowering emits one mistyped store, which the IR builder must reject.
+    bool type_fault = false;
+};
+std::string llvm_ir(const Program& program, const LoweringOptions& options = {});
 // Internal fault injection (src/ir_failure.cpp): COVAL_INTERNAL_IR_FAULT makes the driver hand
 // clang a module it must reject, so the rejected-IR path is testable in every build type.
-// ir-text appends a parse error, ir-verify a function the IR verifier rejects. Any other value
+// ir-text appends a parse error, ir-verify a function the IR verifier rejects; ir-type makes
+// lowering itself emit a mistyped instruction (LoweringOptions::type_fault). Any other value
 // (or none) injects nothing.
-enum class IrFault { None, Text, Verify };
+enum class IrFault { None, Text, Verify, Type };
 IrFault ir_fault(const std::optional<std::string>& value);
 void inject_ir_fault(std::string& ir, IrFault fault);
 // Rejected-IR report (src/ir_failure.cpp). llvm_rejected_ir: did a clang verify run reject its

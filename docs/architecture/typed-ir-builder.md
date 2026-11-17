@@ -44,7 +44,7 @@ bounded IR dump at a printed path. IR text byte-identical across the whole refac
 
 - Memory: `load(Addr)` -> `Value` of the pointee type. `store(Value, Addr)` asserts value type == pointee.
   `memcpy(Addr dst, Addr src)` asserts the pointees match (size = `size_of(pointee)`). `memset0(Addr)`.
-  `alloca(name, IrType)` / `flag(name)` replace `Frame::slot` / `flag` (`ir.hpp:14-28`; line text unchanged).
+  `stack_slot(name, IrType)` (not `alloca`: glibc defines that as a macro) / `flag(name)` replace `Frame::slot` / `flag` (`ir.hpp:14-28`; line text unchanged).
 - Addressing:
   - `field(Addr, i, optional inner)`: `gep T, ptr, i32 0, i32 i[, i32 j]`; asserts struct kind + range.
   - `element(Addr arr, Value i64, inbounds)`: `[N x T]` -> T.

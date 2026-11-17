@@ -48,23 +48,24 @@ void Backend::begin_function(const Function& f) {
         code << " \"probe-stack\"=\"inline-asm\"";
     }
     code << " {\n";
-    open_function();
+    open_function(f.link_name,
+                  result == Passing::Indirect ? types.void_type() : ir_type(types, f.result));
     result_slot.clear();
     if (result == Passing::Indirect) {
         result_slot = "%ret";
     } else if (result == Passing::Direct) {
-        result_slot = frame.slot("%retslot", ty(f.result));
+        result_slot = fn.frame_slot("%retslot", ty(f.result));
     }
     for (size_t i = 0; i < f.parameters.size(); ++i) {
         const auto& p = f.parameters[i];
         if (passing(p.type) != Passing::Indirect) {
-            frame.slot(slot(p.symbol), ty(p.type));
-            frame.line("store " + ty(p.type) + " %arg" + std::to_string(i) + ", ptr " +
-                       slot(p.symbol));
+            fn.frame_slot(slot(p.symbol), ty(p.type));
+            fn.frame_line("store " + ty(p.type) + " %arg" + std::to_string(i) + ", ptr " +
+                          slot(p.symbol));
         }
         if (p.type.needs_cleanup()) {
-            frame.slot(live(p.symbol), "i1");
-            frame.line("store i1 true, ptr " + live(p.symbol));
+            fn.frame_slot(live(p.symbol), "i1");
+            fn.frame_line("store i1 true, ptr " + live(p.symbol));
             scopes.back().push_back(local_resource(p.symbol, p.type));
         }
     }

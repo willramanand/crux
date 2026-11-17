@@ -86,7 +86,7 @@ add_custom_command(
           "${CMAKE_CURRENT_BINARY_DIR}/generated/identity-context.txt"
   COMMENT "Computing compiler build identity"
   VERBATIM)
-add_library(coval_frontend STATIC src/source.cpp src/file_system.cpp src/process_capture.cpp src/source_plan.cpp src/runtime_cache.cpp src/ir_failure.cpp src/parser.cpp src/modules.cpp src/checker.cpp src/borrowing.cpp src/lowering/ir.cpp src/lowering/types.cpp src/lowering/abi.cpp src/lowering/expressions.cpp src/lowering/statements.cpp src/lowering/module.cpp src/formatter.cpp src/formatter_config.cpp src/target.cpp)
+add_library(coval_frontend STATIC src/source.cpp src/file_system.cpp src/process_capture.cpp src/source_plan.cpp src/runtime_cache.cpp src/ir_failure.cpp src/parser.cpp src/modules.cpp src/checker.cpp src/borrowing.cpp src/lowering/builder.cpp src/lowering/ir.cpp src/lowering/types.cpp src/lowering/abi.cpp src/lowering/expressions.cpp src/lowering/statements.cpp src/lowering/module.cpp src/formatter.cpp src/formatter_config.cpp src/target.cpp)
 target_include_directories(coval_frontend PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_include_directories(coval_frontend SYSTEM PRIVATE third_party/tomlplusplus)
 target_compile_options(coval_frontend PRIVATE -Wall -Wextra -Wconversion -Wshadow)
@@ -171,6 +171,11 @@ if(BUILD_TESTING)
   target_link_libraries(coval-ir-failure-tests PRIVATE coval_frontend)
   target_compile_options(coval-ir-failure-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)
   add_test(NAME ir-failure COMMAND coval-ir-failure-tests "${CMAKE_CURRENT_BINARY_DIR}/test-ir-failure")
+  add_executable(coval-ir-builder-tests tests/ir_builder.cpp)
+  target_link_libraries(coval-ir-builder-tests PRIVATE coval_frontend)
+  target_compile_options(coval-ir-builder-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)
+  add_test(NAME ir-builder COMMAND coval-ir-builder-tests)
+  add_test(NAME lowering-escapes COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_lowering_escapes.py" "${CMAKE_CURRENT_SOURCE_DIR}/src/lowering")
   add_executable(coval-cache-tests tests/runtime_cache.cpp src/runtime_cache.cpp src/source.cpp src/file_system.cpp)
   target_include_directories(coval-cache-tests PRIVATE src "${CMAKE_CURRENT_BINARY_DIR}/generated")
   target_compile_options(coval-cache-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)
@@ -201,6 +206,6 @@ if(BUILD_TESTING)
     CompilerTests.test_aggregate_copy_semantics CompilerTests.test_aggregate_branch_values
     CompilerTests.test_aggregate_ir_gate CompilerTests.test_aggregate_scratch_reuse)
   # "fast" = everything but the full conformance run; .githooks/pre-push runs ctest -C Fast -L fast.
-  set_tests_properties(type-parser utf8-core utf8-oracle target-model ir-failure runtime-cache build-id project-tool
+  set_tests_properties(type-parser utf8-core utf8-oracle target-model ir-failure ir-builder lowering-escapes runtime-cache build-id project-tool
     formatter conformance-smoke PROPERTIES LABELS fast)
 endif()

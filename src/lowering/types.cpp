@@ -27,6 +27,37 @@ std::string ty(const Type& t) {
            : t.bits()        ? "i" + std::to_string(t.bits())
                              : "%coval_user_" + t.name;
 }
+IrType ir_type(IrTypes& types, const Type& t) {
+    if (t.form == Type::Result) {
+        std::vector<IrType> value;
+        if (t.element->name != "void") {
+            value.push_back(ir_type(types, *t.element));
+        }
+        auto ok = types.literal(value, false);
+        auto error = types.literal({ir_type(types, *t.error)}, false);
+        return types.literal({types.i32(), ok, error}, true);
+    }
+    if (t.slice()) {
+        return types.literal({types.ptr(), types.i64()}, true);
+    }
+    if (t.reference() || t.form == Type::Owner) {
+        return types.ptr();
+    }
+    if (t.form == Type::Array) {
+        return types.array(t.length, ir_type(types, *t.element));
+    }
+    if (t.form == Type::Optional) {
+        return types.literal({types.i1(), ir_type(types, *t.element)}, true);
+    }
+    if (t.form != Type::Named) {
+        throw std::logic_error("internal error: unsupported type reached LLVM lowering");
+    }
+    return t.name == "void"  ? types.void_type()
+           : t.name == "f32" ? types.f32()
+           : t.name == "f64" ? types.f64()
+           : t.bits()        ? types.integer(static_cast<unsigned>(t.bits()))
+                             : types.named("coval_user_" + t.name);
+}
 std::string Backend::type_label(const Type& type) {
     auto found = type_labels.find(type.name);
     if (found != type_labels.end()) {

@@ -35,61 +35,29 @@ std::string llvm_bytes(const std::string& bytes) {
     out << "\\00";
     return out.str();
 }
-std::string Frame::slot(const std::string& name, const std::string& type) {
-    if (names.insert(name).second) {
-        line(name + " = alloca " + type);
-    }
-    return name;
-}
-std::string Frame::flag(const std::string& name) {
-    if (names.insert(name).second) {
-        line(name + " = alloca i1");
-        line("store i1 false, ptr " + name);
-    }
-    return name;
-}
-void Frame::line(const std::string& text_line) {
-    text << "  " << text_line << '\n';
-}
-std::string Frame::take() {
-    auto out = text.str();
-    text.str("");
-    names.clear();
-    return out;
-}
-void Backend::open_function() {
-    code << "entry:\n";
-    current = "entry";
-    ended = false;
+void Backend::open_function(const std::string& name, IrType result) {
+    fn.open(name, result);
 }
 void Backend::close_function() {
-    code << frame.take() << instructions.str() << "}\n\n";
-    instructions.str("");
+    fn.close();
 }
 std::string Backend::temp() {
-    return "%v" + std::to_string(temporary++);
+    return fn.temp();
 }
 std::string Backend::label() {
-    return "b" + std::to_string(label_id++);
+    return fn.label();
 }
 void Backend::line(const std::string& text) {
-    instructions << "  " << text << '\n';
+    fn.line(text);
 }
 void Backend::begin(const std::string& name) {
-    instructions << name << ":\n";
-    current = name;
-    ended = false;
+    fn.begin(name);
 }
 void Backend::jump(const std::string& target) {
-    if (!ended) {
-        line("br label %" + target);
-        ended = true;
-    }
+    fn.jump(target);
 }
 std::string Backend::instruction(const std::string& text) {
-    auto v = temp();
-    line(v + " = " + text);
-    return v;
+    return fn.instruction(text);
 }
 void Backend::guard(const std::string& failure, const std::string& category, Span span) {
     auto fail = label(), ok = label();
@@ -146,7 +114,7 @@ void Backend::zero(const std::string& dest, const Type& type) {
 std::string Backend::spare_slot(const std::string& type_text) {
     auto& spare = spare_scratch[type_text];
     if (spare.empty()) {
-        return frame.slot("%agg" + std::to_string(scratch_id++), type_text);
+        return fn.frame_slot("%agg" + std::to_string(scratch_id++), type_text);
     }
     auto slot = spare.back();
     spare.pop_back();

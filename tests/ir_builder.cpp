@@ -1,0 +1,343 @@
+// Unit tests for the typed IR builder (src/lowering/builder.cpp): every operation prints the
+// text lowering printed by hand (goldens taken from IR snapshots), and every mismatch class throws
+// the type-mismatch internal error.
+#include "lowering/builder.hpp"
+
+#include <cstdio>
+#include <functional>
+#include <stdexcept>
+#include <string>
+
+using namespace coval::lowering;
+
+namespace {
+void require(bool condition, const std::string& message) {
+    if (!condition) {
+        throw std::runtime_error(message);
+    }
+}
+
+// A module with one open function `@f` returning `result`, and the coval_panic signature.
+struct Fixture {
+    IrTypes types;
+    ModuleBuilder module{types};
+    FunctionBuilder fn{types, module};
+    explicit Fixture(bool void_result = false) {
+        auto ptr = types.ptr(), i32 = types.i32();
+        module.declare(
+            {"coval_panic", types.void_type(), {ptr, ptr, i32, i32}, {{}, {}, {}, {}}, {}});
+        fn.open("f", void_result ? types.void_type() : i32);
+    }
+    // The body text emitted so far (the function is closed).
+    std::string body() {
+        fn.close();
+        auto text = module.code.str();
+        module.code.str("");
+        return text;
+    }
+};
+
+void expect_text(const std::function<void(Fixture&)>& emit, const std::string& golden,
+                 const std::string& what) {
+    Fixture f;
+    emit(f);
+    auto text = f.body();
+    require(text == golden, what + ": got\n" + text + "expected\n" + golden);
+}
+
+void expect_mismatch(const std::function<void(Fixture&)>& emit, const std::string& fragment,
+                     const std::string& what) {
+    Fixture f;
+    try {
+        emit(f);
+    } catch (const std::logic_error& error) {
+        std::string message = error.what();
+        require(message.rfind("internal error: IR type mismatch: ", 0) == 0,
+                what + ": wrong message " + message);
+        require(message.find(fragment) != std::string::npos,
+                what + ": message lacks '" + fragment + "': " + message);
+        return;
+    }
+    throw std::runtime_error(what + ": no mismatch reported");
+}
+
+void types() {
+    IrTypes t;
+    require(t.integer(32) == t.i32(), "integers interned");
+    auto p = t.named("coval_user_P");
+    require(p.text() == "%coval_user_P", "named spelling");
+    require(t.fields(p) == nullptr, "no body before set_body");
+    t.set_body(p, {t.i32(), t.i64()});
+    require(t.fields(p) && t.fields(p)->size() == 2, "body registered");
+    auto result = t.literal({t.i32(), t.literal({t.i32()}, false), t.literal({p}, false)}, true);
+    require(result.text() == "{ i32, {i32}, {%coval_user_P} }", "Result spelling " + result.text());
+    require(t.literal({}, false).text() == "{}", "empty literal");
+    require(t.literal({t.i1(), t.i32()}, true).text() == "{ i1, i32 }", "optional spelling");
+    require(t.literal({t.i1(), t.i32()}, false) != t.literal({t.i1(), t.i32()}, true),
+            "spaced and tight literals differ");
+    require(t.array(4, t.i8()).text() == "[4 x i8]", "array spelling");
+    require(t.literal({t.ptr(), t.i64()}, true).text() == "{ ptr, i64 }", "slice spelling");
+    bool threw = false;
+    try {
+        t.set_body(p, {t.i32()});
+    } catch (const std::logic_error&) {
+        threw = true;
+    }
+    require(threw, "a different second body throws");
+}
+
+void goldens() {
+    const std::string head = "entry:\n";
+    expect_text(
+        [](Fixture& f) {
+            auto slot = f.fn.stack_slot("%s0", f.types.i32());
+            f.fn.store(f.fn.integer(f.types.i32(), "42"), slot);
+            auto v = f.fn.load(slot);
+            f.fn.ret(v);
+        },
+        head + "  %s0 = alloca i32\n  store i32 42, ptr %s0\n  %v0 = load i32, ptr %s0\n  ret i32 "
+               "%v0\n}\n\n",
+        "alloca/store/load/ret");
+    expect_text(
+        [](Fixture& f) {
+            auto& t = f.types;
+            auto p = t.named("coval_user_P");
+            t.set_body(p, {t.i32(), t.literal({t.i64(), t.i1()}, false)});
+            auto a = f.fn.stack_slot("%agg0", p);
+            auto b = f.fn.stack_slot("%agg1", p);
+            f.fn.memcpy(a, b);
+            f.fn.memset0(b);
+            auto inner = f.fn.field(a, 1, 0);
+            require(inner.pointee == t.i64() && inner.root == "%agg0", "field type and root");
+            f.fn.unreachable();
+        },
+        head + "  %agg0 = alloca %coval_user_P\n  %agg1 = alloca %coval_user_P\n"
+               "  call void @llvm.memcpy.p0.p0.i64(ptr %agg0, ptr %agg1, i64 ptrtoint (ptr "
+               "getelementptr (%coval_user_P, ptr null, i32 1) to i64), i1 false)\n"
+               "  call void @llvm.memset.p0.i64(ptr %agg1, i8 0, i64 ptrtoint (ptr getelementptr "
+               "(%coval_user_P, ptr null, i32 1) to i64), i1 false)\n"
+               "  %v0 = getelementptr %coval_user_P, ptr %agg0, i32 0, i32 1, i32 0\n  "
+               "unreachable\n}\n\n",
+        "memcpy/memset/field");
+    expect_text(
+        [](Fixture& f) {
+            auto& t = f.types;
+            auto arr = f.fn.stack_slot("%s1", t.array(3, t.i8()));
+            auto e = f.fn.element(arr, f.fn.integer(t.i64(), "2"), true);
+            auto o = f.fn.offset(e, f.fn.integer(t.i64(), "1"));
+            require(o.pointee == t.i8(), "offset keeps the element type");
+            f.fn.unreachable();
+        },
+        head + "  %s1 = alloca [3 x i8]\n  %v0 = getelementptr inbounds [3 x i8], ptr %s1, i64 0, "
+               "i64 2\n"
+               "  %v1 = getelementptr inbounds i8, ptr %v0, i64 1\n  unreachable\n}\n\n",
+        "element/offset");
+    expect_text(
+        [](Fixture& f) {
+            auto& t = f.types;
+            auto a = f.fn.integer(t.i32(), "1"), b = f.fn.integer(t.i32(), "2");
+            auto pair = f.fn.overflow(Overflow::SAdd, a, b);
+            auto value = f.fn.extract(pair, 0);
+            auto flag = f.fn.extract(pair, 1);
+            f.fn.guard(flag, Addr{"@.msg0", t.array(1, t.i8()), "@.msg0"},
+                       Addr{"@.source.0", t.array(1, t.i8()), "@.source.0"}, 3, 7);
+            auto lt = f.fn.icmp(Pred::Slt, value, b);
+            auto x = f.fn.binary(BinOp::Xor, lt, f.fn.boolean(true));
+            auto w = f.fn.cast(CastOp::Zext, x, t.i32());
+            f.fn.ret(w);
+        },
+        head + "  %v0 = call { i32, i1 } @llvm.sadd.with.overflow.i32(i32 1, i32 2)\n"
+               "  %v1 = extractvalue { i32, i1 } %v0, 0\n  %v2 = extractvalue { i32, i1 } %v0, 1\n"
+               "  br i1 %v2, label %b0, label %b1\nb0:\n"
+               "  call void @coval_panic(ptr @.msg0, ptr @.source.0, i32 3, i32 7)\n  "
+               "unreachable\nb1:\n"
+               "  %v3 = icmp slt i32 %v1, 2\n  %v4 = xor i1 %v3, true\n  %v5 = zext i1 %v4 to i32\n"
+               "  ret i32 %v5\n}\n\n",
+        "overflow/extract/guard/icmp/xor/zext");
+    expect_text(
+        [](Fixture& f) {
+            auto& t = f.types;
+            auto d = f.fn.constant(t.f64(), "0x4045000000000000");
+            auto n = f.fn.fneg(d);
+            auto c = f.fn.fcmp(FPred::Uno, n, n);
+            auto s = f.fn.cast(CastOp::FPToSI, n, t.i32());
+            auto end = f.fn.label(), other = f.fn.label();
+            f.fn.br(c, end, other);
+            f.fn.begin(other);
+            f.fn.jump(end);
+            f.fn.begin(end);
+            auto p = f.fn.phi(t.i32(), {{s, "entry"}, {f.fn.integer(t.i32(), "0"), other}});
+            f.fn.switch_(p, end,
+                         {{f.fn.integer(t.i32(), "0"), other}, {f.fn.integer(t.i32(), "1"), end}});
+        },
+        head + "  %v0 = fneg double 0x4045000000000000\n  %v1 = fcmp uno double %v0, %v0\n"
+               "  %v2 = fptosi double %v0 to i32\n  br i1 %v1, label %b0, label %b1\nb1:\n  br "
+               "label %b0\nb0:\n"
+               "  %v3 = phi i32 [ %v2, %entry ], [ 0, %b1 ]\n"
+               "  switch i32 %v3, label %b0 [ i32 0, label %b1 i32 1, label %b0 ]\n}\n\n",
+        "fneg/fcmp/cast/br/jump/phi/switch");
+    expect_text(
+        [](Fixture& f) {
+            auto& t = f.types;
+            auto slice = t.literal({t.ptr(), t.i64()}, true);
+            auto v = f.fn.insert(f.fn.poison(slice), Value{t.ptr(), "%p"}, 0);
+            auto w = f.fn.insert(v, f.fn.integer(t.i64(), "3"), 1);
+            auto big = t.named("coval_user_Big");
+            t.set_body(big, {t.array(4096, t.i8())});
+            f.module.declare({"g", t.void_type(), {slice, t.ptr()}, {{}, big}, big});
+            auto ret = f.fn.stack_slot("%agg0", big), copy = f.fn.stack_slot("%agg1", big);
+            f.fn.call(f.module.callee("g"), {w, Arg(copy, t)}, &ret);
+            f.fn.unreachable();
+        },
+        head +
+            "  %agg0 = alloca %coval_user_Big\n  %agg1 = alloca %coval_user_Big\n"
+            "  %v0 = insertvalue { ptr, i64 } poison, ptr %p, 0\n  %v1 = insertvalue { ptr, i64 } "
+            "%v0, i64 3, 1\n"
+            "  call void @g(ptr noalias sret(%coval_user_Big) %agg0, { ptr, i64 } %v1, ptr %agg1)\n"
+            "  unreachable\n}\n\n",
+        "insert/call sret");
+    expect_text(
+        [](Fixture& f) {
+            auto& t = f.types;
+            f.fn.counter_loop(f.fn.integer(t.i64(), "8"),
+                              [&](const Value& i) { f.fn.binary(BinOp::Mul, i, i); });
+            f.fn.unreachable();
+        },
+        head + "  %counter0 = alloca i64\n  store i64 0, ptr %counter0\n  br label %b0\nb0:\n"
+               "  %v0 = load i64, ptr %counter0\n  %v1 = icmp ult i64 %v0, 8\n  br i1 %v1, label "
+               "%b1, label %b2\nb1:\n"
+               "  %v2 = mul i64 %v0, %v0\n  %v3 = add i64 %v0, 1\n  store i64 %v3, ptr %counter0\n "
+               " br label %b0\nb2:\n"
+               "  unreachable\n}\n\n",
+        "counter_loop");
+    // Declarations: an intrinsic is declared once, at first use.
+    Fixture f;
+    auto a = f.fn.integer(f.types.i64(), "1");
+    f.fn.overflow(Overflow::UAdd, a, a);
+    f.fn.overflow(Overflow::UAdd, a, a);
+    require(f.module.declarations.str() ==
+                "declare { i64, i1 } @llvm.uadd.with.overflow.i64(i64, i64)\n",
+            "intrinsic declared once: " + f.module.declarations.str());
+    auto g = f.module.global("@.msg0", "private unnamed_addr constant",
+                             f.types.array(2, f.types.i8()), "c\"a\\00\"");
+    require(f.module.globals.str() ==
+                "@.msg0 = private unnamed_addr constant [2 x i8] c\"a\\00\"\n",
+            "global text " + f.module.globals.str());
+    require(g.pointee == f.types.array(2, f.types.i8()) && g.root == "@.msg0", "global address");
+}
+
+void mismatches() {
+    expect_mismatch(
+        [](Fixture& f) {
+            auto slot = f.fn.stack_slot("%s0", f.types.i64());
+            f.fn.store(f.fn.integer(f.types.i32(), "1"), slot);
+        },
+        "store: expected i64, got i32 in @f", "store width");
+    expect_mismatch(
+        [](Fixture& f) {
+            f.fn.icmp(Pred::Eq, f.fn.integer(f.types.i32(), "1"), f.fn.integer(f.types.i64(), "1"));
+        },
+        "icmp: expected i32, got i64", "icmp mixed");
+    expect_mismatch(
+        [](Fixture& f) {
+            f.fn.icmp(Pred::Eq, f.fn.constant(f.types.f64(), "0.0"),
+                      f.fn.constant(f.types.f64(), "0.0"));
+        },
+        "icmp: expected an integer or ptr, got double", "icmp on floats");
+    expect_mismatch(
+        [](Fixture& f) {
+            f.fn.phi(f.types.i32(),
+                     {{f.fn.integer(f.types.i32(), "1"), "a"}, {f.fn.boolean(true), "b"}});
+        },
+        "phi: expected i32, got i1", "phi incoming");
+    expect_mismatch(
+        [](Fixture& f) {
+            f.fn.call(f.module.callee("coval_panic"), {f.fn.integer(f.types.i32(), "1")});
+        },
+        "call @coval_panic: expected 4 arguments, got 1", "call arity");
+    expect_mismatch(
+        [](Fixture& f) {
+            auto& t = f.types;
+            f.fn.call(f.module.callee("coval_panic"),
+                      {Value{t.ptr(), "@a"}, Value{t.ptr(), "@b"}, f.fn.integer(t.i64(), "1"),
+                       f.fn.integer(t.i32(), "1")});
+        },
+        "call @coval_panic argument 2: expected i32, got i64", "call argument");
+    expect_mismatch(
+        [](Fixture& f) {
+            auto& t = f.types;
+            auto big = t.named("coval_user_Big");
+            t.set_body(big, {t.array(4096, t.i8())});
+            f.module.declare({"g", t.void_type(), {}, {}, big});
+            auto wrong = f.fn.stack_slot("%agg0", t.array(4096, t.i8()));
+            f.fn.call(f.module.callee("g"), {}, &wrong);
+        },
+        "call @g sret: expected %coval_user_Big, got [4096 x i8]", "call sret");
+    expect_mismatch(
+        [](Fixture& f) {
+            auto& t = f.types;
+            auto big = t.named("coval_user_Big");
+            t.set_body(big, {t.i64()});
+            f.module.declare({"h", t.void_type(), {t.ptr()}, {big}, {}});
+            auto wrong = f.fn.stack_slot("%agg0", t.i64());
+            f.fn.call(f.module.callee("h"), {Arg(wrong, t)});
+        },
+        "call @h argument 0: expected %coval_user_Big, got i64", "call argument pointee");
+    expect_mismatch(
+        [](Fixture& f) {
+            auto& t = f.types;
+            auto p = t.named("coval_user_P");
+            t.set_body(p, {t.i32()});
+            f.fn.field(f.fn.stack_slot("%s0", p), 1);
+        },
+        "field 1: expected a field index of, got %coval_user_P", "gep range");
+    expect_mismatch(
+        [](Fixture& f) {
+            f.fn.field(f.fn.stack_slot("%s0", f.types.named("coval_user_Opaque")), 0);
+        },
+        "field: expected a struct with a body, got %coval_user_Opaque", "field on bodyless struct");
+    expect_mismatch([](Fixture& f) { f.fn.ret(f.fn.integer(f.types.i64(), "0")); },
+                    "ret: expected i32, got i64", "ret type");
+    expect_mismatch([](Fixture& f) { f.fn.ret(); }, "ret: expected i32, got void",
+                    "ret void in i32 function");
+    expect_mismatch([](Fixture& f) { f.fn.br(f.fn.integer(f.types.i32(), "1"), "a", "b"); },
+                    "br: expected i1, got i32", "br non-i1");
+    expect_mismatch(
+        [](Fixture& f) {
+            f.fn.cast(CastOp::Sext, f.fn.integer(f.types.i64(), "1"), f.types.i32());
+        },
+        "sext to i32: expected a convertible type, got i64", "cast direction");
+    expect_mismatch(
+        [](Fixture& f) {
+            f.fn.memcpy(f.fn.stack_slot("%a", f.types.i32()), f.fn.stack_slot("%b", f.types.i64()));
+        },
+        "memcpy: expected i32, got i64", "memcpy pointees");
+    expect_mismatch([](Fixture& f) { f.fn.extract(f.fn.integer(f.types.i32(), "1"), 0); },
+                    "extractvalue 0: expected a struct with that field, got i32",
+                    "extract from scalar");
+    expect_mismatch(
+        [](Fixture& f) {
+            f.fn.binary(BinOp::Add, f.fn.integer(f.types.i32(), "1"),
+                        f.fn.integer(f.types.i8(), "1"));
+        },
+        "add: expected i32, got i8", "binary mixed");
+    expect_mismatch(
+        [](Fixture& f) { f.module.declare({"coval_panic", f.types.void_type(), {}, {}, {}}); },
+        "two signatures for @coval_panic", "conflicting signature");
+    expect_mismatch([](Fixture& f) { f.module.callee("missing"); }, "undeclared @missing",
+                    "undeclared callee");
+}
+} // namespace
+
+int main() {
+    try {
+        types();
+        goldens();
+        mismatches();
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "ir-builder: %s\n", error.what());
+        return 1;
+    }
+    std::puts("ir-builder: ok");
+    return 0;
+}

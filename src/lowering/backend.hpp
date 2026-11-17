@@ -1,10 +1,13 @@
 #pragma once
 
 // Internal to src/lowering: the typed LLVM IR emitter behind coval::llvm_ir().
+#include "lowering/builder.hpp"
 #include "lowering/ir.hpp"
 
 namespace coval::lowering {
 std::string ty(const Type& t);
+// The IR type of a Coval type; spelled exactly as ty() spells it.
+IrType ir_type(IrTypes& types, const Type& t);
 // Allocation size of `t` as an LLVM constant expression.
 std::string size_of(const Type& t);
 
@@ -12,16 +15,17 @@ class Backend {
     Source* source = nullptr;
     const Program& program;
     Type current_result;
-    bool trace_resources;
+    LoweringOptions options;
     std::string source_global;
-    std::ostringstream globals, declarations, code;
-    // Current function: entry-block allocas and the instructions after them.
-    Frame frame;
-    std::ostringstream instructions;
+    // The module's types and text, and the function being emitted (block, temporaries, labels,
+    // entry-block slots).
+    IrTypes types;
+    ModuleBuilder module{types};
+    FunctionBuilder fn{types, module};
+    std::ostringstream &globals = module.globals, &declarations = module.declarations,
+                       &code = module.code;
     std::set<std::string> intrinsics;
-    int temporary = 0, label_id = 0, message_id = 0;
-    bool ended = false;
-    std::string current;
+    int message_id = 0;
     std::vector<std::pair<std::string, std::string>> loops;
     struct ResourceSlot {
         std::string pointer, flag;
@@ -68,7 +72,8 @@ class Backend {
     std::map<std::string, std::string> array_constants;
 
     // ir.cpp: function framing, instruction stream, labels, runtime guards, memory helpers.
-    void open_function();
+    // Starts the body of `name` (its header already written); `result` is what it returns.
+    void open_function(const std::string& name, IrType result);
     void close_function();
     std::string temp();
     std::string label();
@@ -168,7 +173,7 @@ class Backend {
     void emit_drop(const Type& type);
 
   public:
-    explicit Backend(const Program& program, bool trace_resources);
+    Backend(const Program& program, const LoweringOptions& options);
     std::string run();
 };
 } // namespace coval::lowering

@@ -40,6 +40,9 @@ IrFault ir_fault(const std::optional<std::string>& value) {
     if (value == "ir-verify") {
         return IrFault::Verify;
     }
+    if (value == "ir-type") {
+        return IrFault::Type;
+    }
     return IrFault::None;
 }
 void inject_ir_fault(std::string& ir, IrFault fault) {

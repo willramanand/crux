@@ -649,7 +649,7 @@ static int run_compiler(int argc, char** argv) {
                                              ("." + output.stem().string() + ".coval-staged-" +
                                               unique_suffix() + output.extension().string()));
             timings.measure("llvm_ir", [&] {
-                auto ir_text = llvm_ir(program, trace_resources);
+                auto ir_text = llvm_ir(program, {trace_resources, fault == IrFault::Type});
                 inject_ir_fault(ir_text, fault);
                 write_file(staged_ir, ir_text);
             });

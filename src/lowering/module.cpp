@@ -2,9 +2,9 @@
 
 namespace coval::lowering {
 void Backend::emit_drop(const Type& type) {
-    temporary = 0;
+    fn.restart_temps();
     code << "define internal void @" << drop_names.at(type.name) << "(ptr %object) {\n";
-    open_function();
+    open_function(drop_names.at(type.name), types.void_type());
     if (type.form == Type::Owner) {
         auto payload = instruction("load ptr, ptr %object");
         drop_at(*type.element, payload);
@@ -27,7 +27,7 @@ void Backend::emit_drop(const Type& type) {
         jump(end);
         begin(end);
     } else if (type.traits && type.traits->enumeration) {
-        if (trace_resources && type.form != Type::Result) {
+        if (options.trace_resources && type.form != Type::Result) {
             line("call void @coval_note_drop(ptr " + type_label(type) + ")");
         }
         const auto& enumeration = *program.enumerations->at(type.name);
@@ -63,7 +63,7 @@ void Backend::emit_drop(const Type& type) {
         }
         begin(end);
     } else {
-        if (trace_resources) {
+        if (options.trace_resources) {
             line("call void @coval_note_drop(ptr " + type_label(type) + ")");
         }
         const auto& structure = *program.structures->at(type.name);
@@ -83,8 +83,8 @@ void Backend::emit_drop(const Type& type) {
     line("ret void");
     close_function();
 }
-Backend::Backend(const Program& program, bool trace_resources)
-    : program(program), trace_resources(trace_resources) {}
+Backend::Backend(const Program& program, const LoweringOptions& options)
+    : program(program), options(options) {}
 std::string Backend::run() {
     declare_types();
     for (size_t index : program.order) {
@@ -96,7 +96,7 @@ std::string Backend::run() {
                 << " x i8] c\"" << llvm_bytes(source->path) << "\"\n";
         for (const auto& f : unit.module.functions) {
             current_result = f.result;
-            temporary = 0;
+            fn.restart_temps();
             owned_temporary_id = 0;
             scratch_id = 0;
             spare_scratch.clear();
@@ -109,8 +109,12 @@ std::string Backend::run() {
             pending_temporaries.clear();
             scopes = {{}};
             begin_function(f);
+            if (options.type_fault) {
+                // Fault injection: an i64 stored through a pointer to i32 must never print.
+                fn.store(fn.integer(types.i64(), "0"), fn.stack_slot("%coval.fault", types.i32()));
+            }
             statement(*f.body);
-            if (!ended) {
+            if (!fn.ended()) {
                 cleanup_from(0);
                 line(f.result.name == "void" ? "ret void" : "unreachable");
             }
@@ -134,7 +138,7 @@ std::string Backend::run() {
 } // namespace coval::lowering
 
 namespace coval {
-std::string llvm_ir(const Program& program, bool trace_resources) {
-    return lowering::Backend(program, trace_resources).run();
+std::string llvm_ir(const Program& program, const LoweringOptions& options) {
+    return lowering::Backend(program, options).run();
 }
 } // namespace coval

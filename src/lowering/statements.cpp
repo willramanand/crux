@@ -91,9 +91,9 @@ void Backend::consume(const Expr& e) {
     }
 }
 void Backend::local_slot(int symbol, const Type& type) {
-    frame.slot(slot(symbol), ty(type));
+    fn.frame_slot(slot(symbol), ty(type));
     if (type.needs_cleanup()) {
-        frame.flag(live(symbol));
+        fn.frame_flag(live(symbol));
     }
 }
 // A local that dies within its statement (an `if let` or arm binding, a checker temporary): a
@@ -109,7 +109,7 @@ void Backend::statement_local(int symbol, const Type& type) {
     }
     pooled_places.emplace(symbol, statement_slot(type));
     if (type.needs_cleanup()) {
-        frame.flag(live(symbol));
+        fn.frame_flag(live(symbol));
     }
 }
 // The slot that keeps an owned (non-place) value droppable until it is consumed. A memory value
@@ -123,9 +123,9 @@ const Backend::ResourceSlot& Backend::owned_temporary(const Expr& e, bool pooled
         if (pooled && memory(e.type)) {
             resource.pointer = statement_slot(e.type);
         } else {
-            frame.slot(resource.pointer, ty(e.type));
+            fn.frame_slot(resource.pointer, ty(e.type));
         }
-        frame.flag(resource.flag);
+        fn.frame_flag(resource.flag);
         found = owned_temporaries.emplace(&e, std::move(resource)).first;
     }
     return found->second;
@@ -146,7 +146,7 @@ void Backend::discard(const Expr& e) {
 // taken by an enclosing statement (a match scrutinee, an `if` condition) stay taken while its
 // body runs.
 void Backend::statement(const Stmt& st) {
-    if (ended) {
+    if (fn.ended()) {
         return;
     }
     const auto mark = taken_scratch.size();
@@ -162,7 +162,7 @@ void Backend::lower_statement(const Stmt& st) {
         for (const auto& child : st.statements) {
             statement(*child);
         }
-        if (!ended) {
+        if (!fn.ended()) {
             cleanup_from(scopes.size() - 1);
         }
         scopes.pop_back();
@@ -222,20 +222,20 @@ void Backend::lower_statement(const Stmt& st) {
         break;
     case Stmt::Match:
         discard(*st.expr);
-        if (!ended) {
+        if (!fn.ended()) {
             flush_temporaries();
         }
         break;
     case Stmt::Defer: {
         auto name = "%defer" + std::to_string(deferred_calls.size());
-        DeferredSlot slots{frame.flag(name + ".live"), {}, {}};
+        DeferredSlot slots{fn.frame_flag(name + ".live"), {}, {}};
         for (size_t i = 0; i < st.expr->args.size(); ++i) {
             slots.arguments.push_back(
-                frame.slot(name + ".arg" + std::to_string(i), ty(st.expr->args[i]->type)));
+                fn.frame_slot(name + ".arg" + std::to_string(i), ty(st.expr->args[i]->type)));
         }
         const auto& result = st.expr->type;
         if (passing(result) == Passing::Indirect && !result.needs_cleanup()) {
-            slots.result = frame.slot(name + ".result", ty(result));
+            slots.result = fn.frame_slot(name + ".result", ty(result));
         }
         const auto& deferred = deferred_calls.emplace(&st, std::move(slots)).first->second;
         for (size_t i = 0; i < st.expr->args.size(); ++i) {
@@ -266,7 +266,7 @@ void Backend::lower_statement(const Stmt& st) {
             cleanup_from(0);
             line("ret void");
         }
-        ended = true;
+        fn.set_ended(true);
         break;
     }
     case Stmt::If:
@@ -297,8 +297,8 @@ void Backend::lower_statement(const Stmt& st) {
             }
         }
         statement(*st.body);
-        bool a = ended;
-        if (!ended) {
+        bool a = fn.ended();
+        if (!fn.ended()) {
             cleanup_from(scopes.size() - 1);
         }
         scopes.pop_back();
@@ -307,10 +307,10 @@ void Backend::lower_statement(const Stmt& st) {
         if (st.otherwise) {
             statement(*st.otherwise);
         }
-        bool b = ended;
+        bool b = fn.ended();
         jump(end);
         if (a && b) {
-            ended = true;
+            fn.set_ended(true);
         } else {
             begin(end);
         }

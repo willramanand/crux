@@ -1300,6 +1300,31 @@ class CompilerTests(unittest.TestCase):
         self.assertEqual(dumps(), [])
         self.assertEqual(subprocess.run([str(output)]).returncode, 42)
 
+    def test_builder_type_mismatch_is_internal_error(self):
+        source = self.fixture("module main; fn main():i32{return 42;}", "builder mismatch")
+        output = source.parent / ("program.exe" if os.name == "nt" else "program")
+        cache_root = source.parent / "cache"
+        def build(fault=None):
+            env = {k: v for k, v in os.environ.items() if k != "COVAL_INTERNAL_IR_FAULT"}
+            if fault:
+                env["COVAL_INTERNAL_IR_FAULT"] = fault
+            return subprocess.run([str(COMPILER), "build", str(source), "-o", str(output), "--cache-root",
+                                   str(cache_root), "--format", "json"], cwd=WORK, env=env,
+                                  capture_output=True, text=True, timeout=60)
+        # A cached success must not hide the fault.
+        self.assertEqual(build().returncode, 0)
+        result = build("ir-type")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        diagnostic = json.loads(result.stdout)["diagnostics"][0]
+        self.assertEqual(diagnostic["code"], "E9000", diagnostic)
+        self.assertEqual(diagnostic["message"],
+                         "internal error: IR type mismatch: store: expected i32, got i64 in @coval_fn_main$main", diagnostic)
+        # The builder stops lowering before any IR is written: nothing reaches clang, nothing is dumped.
+        self.assertEqual(sorted(cache_root.rglob("failed-module.ll")), [])
+        result = build()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(subprocess.run([str(output)]).returncode, 42)
+
     def test_struct_rejections(self):
         cases = [
             ("struct Pair{x:i32;y:i32;} fn main(){let p:Pair={x:1};}","E0103"),
