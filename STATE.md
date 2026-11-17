@@ -4,9 +4,10 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Coval_Arrays_Text_Amendment.md`. Audit: 
 
 ## Current
 
-- R1 arrays/slices: committed on `r1-arrays` (3b5b1c0). Milestone review running. Blocker before merge: audit #1
-  (`[N]` suffix depth crash) -> lead fixes with review findings, then merge to `main` (local, no push).
-- R1b steps 1-2 (benchmark harness, `src/lowering/` split + Frame): builder running, own worktree.
+- R1 arrays/slices: done, verified, merged to local `main` (75ee66b, not pushed).
+- R1b: steps 1-2 done on `r1b-harness-frame` (bench harness, `ir_snapshot.py`, `src/lowering/` split, Frame).
+  Builder rebasing onto 75ee66b, then step 3. Milestone end: review commit B (heredoc-edited), Linux frame path
+  (`-stack-size-section`), baselines in `benchmarks/performance/2026-11-16/`.
 - Q quality infra (fast suite, cache lock, bounded reads, sanitizers/fuzz, pre-push tests): builder running.
 - R3 editors: branch `worktree-agent-a444167fd8d926c81` done, unreviewed. Bump Zed grammar `rev` if 350116e rewritten.
 - R3 LSP: branch `worktree-agent-a414fa39c8e133a83` (54c0b72) done, unreviewed. Merge note: `Program` gains both
@@ -15,7 +16,7 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Coval_Arrays_Text_Amendment.md`. Audit: 
 
 ## Next
 
-1. R1 fix-up + merge. 2. Merge Q, R1b steps 3-8. 3. R1c. 4. R2. 5. R3 step 0 (multi-error) + review/merge editors/LSP.
+1. Merge Q, R1b steps 3-8. 2. R1c. 3. R2. 4. R3 step 0 (multi-error) + review/merge editors/LSP.
 
 ## Gotchas
 
