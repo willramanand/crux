@@ -2920,6 +2920,10 @@ class CompilerTests(unittest.TestCase):
             "fn f(x:f64):i64{return x as i64;} fn main(){let x=f(9223372036854775808.0);}",
             "fn f(x:f64):u64{return x as u64;} fn main(){let x=f(18446744073709551616.0);}",
             "fn f(x:f32):i32{return x as i32;} fn main(){let x=f(2147483648.0);}",
+            # Lower bounds where min - 1 is not exact (the `v < min` test) and -infinity.
+            "fn f(x:f64):i64{return x as i64;} fn main(){let x=f(-9223372036854777856.0);}",
+            "fn f(x:f32):i32{return x as i32;} fn main(){let x=f(-2147483904.0);}",
+            "fn f(x:f64):i32{return x as i32;} fn main(){let x=f(-1.0/0.0);}",
             "fn f(x:f64):i32{return x as i32;} fn main(){let x=f(0.0/0.0);}",
             "fn f(x:f64):i32{return x as i32;} fn main(){let x=f(1.0/0.0);}",
             "fn f(x:f64):f32{return x as f32;} fn main(){let x=f(1e300);}",
@@ -3905,7 +3909,8 @@ fn main(): i32 {
     let one: u8[1] = [5; 1];
     let zero: u8[4][4] = [[0; 4]; 4];
     let negative: f64[2] = [-0.0; 2];
-    if (one[0] != 5 || zero[3][3] != 0 || negative[1] != 0.0) { return 7; }
+    // -0.0 is not all-zero bits: the repeat must keep the sign (1 / -0 = -inf).
+    if (one[0] != 5 || zero[3][3] != 0 || 1.0 / negative[1] >= 0.0) { return 7; }
     var counts: i32[3][2] = [[next(&mut c); 3]; 2];
     counts[0][1] = 0;
     if (c != 5 || counts[0][1] != 0 || counts[1][1] != 5) { return 8; }
