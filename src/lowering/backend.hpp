@@ -22,7 +22,6 @@ class Backend {
     FunctionBuilder fn{types, module};
     std::ostringstream &globals = module.globals, &declarations = module.declarations,
                        &code = module.code;
-    std::set<std::string> intrinsics;
     int message_id = 0;
     std::vector<std::pair<std::string, std::string>> loops;
     struct ResourceSlot {

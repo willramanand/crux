@@ -64,136 +64,130 @@ std::string Backend::cast(const std::string& value, const Type& from, const Type
     if (from == to) {
         return value;
     }
+    const Value v{ir(from), value};
+    const auto target = ir(to);
+    auto bits = [&](IrType type, double x) { return fn.constant(type, floating_bits(x)); };
     if (from.integer() && to.floating()) {
-        return instruction(std::string(from.signed_int() ? "sitofp " : "uitofp ") + ty(from) + " " +
-                           value + " to " + ty(to));
+        return fn.cast(from.signed_int() ? CastOp::SIToFP : CastOp::UIToFP, v, target).text;
     }
     if (from.floating() && to.integer()) {
-        auto low = instruction("fcmp olt " + ty(from) + " " + value + ", " +
-                               floating_bits(static_cast<double>(minimum(to))));
+        auto low = fn.fcmp(FPred::Olt, v, bits(v.type, static_cast<double>(minimum(to))));
         int precision = from.name == "f32" ? 24 : 53,
             value_bits = to.bits() - (to.signed_int() ? 1 : 0);
         bool exclusive = value_bits > precision;
         double upper = exclusive ? std::ldexp(1.0, value_bits) : static_cast<double>(maximum(to));
-        auto high = instruction(std::string(exclusive ? "fcmp oge " : "fcmp ogt ") + ty(from) +
-                                " " + value + ", " + floating_bits(upper));
-        auto nan = instruction("fcmp uno " + ty(from) + " " + value + ", " + value);
-        auto range = instruction("or i1 " + low + ", " + high);
-        auto invalid = instruction("or i1 " + nan + ", " + range);
-        guard(invalid, "P0004", span);
-        return instruction(std::string(to.signed_int() ? "fptosi " : "fptoui ") + ty(from) + " " +
-                           value + " to " + ty(to));
+        auto high = fn.fcmp(exclusive ? FPred::Oge : FPred::Ogt, v, bits(v.type, upper));
+        auto nan = fn.fcmp(FPred::Uno, v, v);
+        auto range = fn.binary(BinOp::Or, low, high);
+        auto invalid = fn.binary(BinOp::Or, nan, range);
+        guard(invalid.text, "P0004", span);
+        return fn.cast(to.signed_int() ? CastOp::FPToSI : CastOp::FPToUI, v, target).text;
     }
     if (from.floating() && to.floating()) {
         if (to.name == "f32") {
-            auto lower = instruction("fcmp olt double " + value + ", " +
-                                     floating_bits(-std::numeric_limits<float>::max()));
-            auto upper = instruction("fcmp ogt double " + value + ", " +
-                                     floating_bits(std::numeric_limits<float>::max()));
-            auto beyond = instruction("or i1 " + lower + ", " + upper);
-            auto pos_inf = instruction("fcmp oeq double " + value + ", " +
-                                       floating_bits(std::numeric_limits<double>::infinity()));
-            auto neg_inf = instruction("fcmp oeq double " + value + ", " +
-                                       floating_bits(-std::numeric_limits<double>::infinity()));
-            auto infinite = instruction("or i1 " + pos_inf + ", " + neg_inf);
-            auto finite = instruction("xor i1 " + infinite + ", true");
-            auto invalid = instruction("and i1 " + beyond + ", " + finite);
-            guard(invalid, "P0004", span);
+            auto lower = fn.fcmp(FPred::Olt, v, bits(v.type, -std::numeric_limits<float>::max()));
+            auto upper = fn.fcmp(FPred::Ogt, v, bits(v.type, std::numeric_limits<float>::max()));
+            auto beyond = fn.binary(BinOp::Or, lower, upper);
+            auto pos_inf =
+                fn.fcmp(FPred::Oeq, v, bits(v.type, std::numeric_limits<double>::infinity()));
+            auto neg_inf =
+                fn.fcmp(FPred::Oeq, v, bits(v.type, -std::numeric_limits<double>::infinity()));
+            auto infinite = fn.binary(BinOp::Or, pos_inf, neg_inf);
+            auto finite = fn.binary(BinOp::Xor, infinite, fn.boolean(true));
+            auto invalid = fn.binary(BinOp::And, beyond, finite);
+            guard(invalid.text, "P0004", span);
         }
-        return instruction(std::string(from.bits() > to.bits() ? "fptrunc " : "fpext ") + ty(from) +
-                           " " + value + " to " + ty(to));
+        return fn.cast(from.bits() > to.bits() ? CastOp::FPTrunc : CastOp::FPExt, v, target).text;
     }
     // Compare in i128 before truncation or sign change, so checks cannot themselves overflow.
     if (minimum(to) > minimum(from) || maximum(to) < maximum(from)) {
-        auto wide = instruction(std::string(from.signed_int() ? "sext " : "zext ") + ty(from) +
-                                " " + value + " to i128");
-        auto low = instruction("icmp slt i128 " + wide + ", " + number(minimum(to)));
-        auto high = instruction("icmp sgt i128 " + wide + ", " + number(maximum(to)));
-        auto invalid = instruction("or i1 " + low + ", " + high);
-        guard(invalid, "P0004", span);
+        auto i128 = types.integer(128);
+        auto wide = fn.cast(from.signed_int() ? CastOp::Sext : CastOp::Zext, v, i128);
+        auto low = fn.icmp(Pred::Slt, wide, fn.integer(i128, number(minimum(to))));
+        auto high = fn.icmp(Pred::Sgt, wide, fn.integer(i128, number(maximum(to))));
+        auto invalid = fn.binary(BinOp::Or, low, high);
+        guard(invalid.text, "P0004", span);
     }
     if (from.bits() == to.bits()) {
         return value;
     }
-    return instruction(std::string(from.bits() > to.bits() ? "trunc "
-                                   : from.signed_int()     ? "sext "
-                                                           : "zext ") +
-                       ty(from) + " " + value + " to " + ty(to));
+    return fn
+        .cast(from.bits() > to.bits() ? CastOp::Trunc
+              : from.signed_int()     ? CastOp::Sext
+                                      : CastOp::Zext,
+              v, target)
+        .text;
 }
 std::string Backend::arithmetic(const Expr& e, const std::string& a, const std::string& b) {
-    auto t = e.args[0]->type;
-    auto type = ty(t);
-    auto op = e.text;
+    const auto& t = e.args[0]->type;
+    const Value x{ir(t), a};
+    const auto& op = e.text;
     if (t.floating()) {
+        const Value y{x.type, b};
         if (op == "+" || op == "-" || op == "*" || op == "/") {
-            return instruction(std::string(op == "+"   ? "fadd "
-                                           : op == "-" ? "fsub "
-                                           : op == "*" ? "fmul "
-                                                       : "fdiv ") +
-                               type + " " + a + ", " + b);
+            return fn
+                .binary(op == "+"   ? BinOp::FAdd
+                        : op == "-" ? BinOp::FSub
+                        : op == "*" ? BinOp::FMul
+                                    : BinOp::FDiv,
+                        x, y)
+                .text;
         }
-        auto predicate = op == "=="   ? "oeq"
-                         : op == "!=" ? "une"
-                         : op == "<"  ? "olt"
-                         : op == "<=" ? "ole"
-                         : op == ">"  ? "ogt"
-                                      : "oge";
-        return instruction("fcmp " + std::string(predicate) + " " + type + " " + a + ", " + b);
+        auto predicate = op == "=="   ? FPred::Oeq
+                         : op == "!=" ? FPred::Une
+                         : op == "<"  ? FPred::Olt
+                         : op == "<=" ? FPred::Ole
+                         : op == ">"  ? FPred::Ogt
+                                      : FPred::Oge;
+        return fn.fcmp(predicate, x, y).text;
     }
+    const bool is_signed = t.signed_int();
     if (op == "+" || op == "-" || op == "*") {
-        auto stem = std::string(t.signed_int() ? "s" : "u") + (op == "+"   ? "add"
-                                                               : op == "-" ? "sub"
-                                                                           : "mul");
-        auto intrinsic = "llvm." + stem + ".with.overflow." + type;
-        if (intrinsics.insert(intrinsic).second) {
-            declarations << "declare { " << type << ", i1 } @" << intrinsic << '(' << type << ", "
-                         << type << ")\n";
-        }
-        auto pair = instruction("call { " + type + ", i1 } @" + intrinsic + "(" + type + " " + a +
-                                ", " + type + " " + b + ")");
-        auto value = instruction("extractvalue { " + type + ", i1 } " + pair + ", 0");
-        auto overflow = instruction("extractvalue { " + type + ", i1 } " + pair + ", 1");
-        guard(overflow, "P0001", e.span);
-        return value;
+        auto kind = op == "+"   ? (is_signed ? Overflow::SAdd : Overflow::UAdd)
+                    : op == "-" ? (is_signed ? Overflow::SSub : Overflow::USub)
+                                : (is_signed ? Overflow::SMul : Overflow::UMul);
+        auto pair = fn.overflow(kind, x, {x.type, b});
+        auto value = fn.extract(pair, 0);
+        auto overflow = fn.extract(pair, 1);
+        guard(overflow.text, "P0001", e.span);
+        return value.text;
     }
     if (op == "/" || op == "%") {
-        auto zero = instruction("icmp eq " + type + " " + b + ", 0");
-        guard(zero, "P0002", e.span);
-        if (t.signed_int()) {
-            auto low = instruction("icmp eq " + type + " " + a + ", " + number(minimum(t)));
-            auto neg = instruction("icmp eq " + type + " " + b + ", -1");
-            auto invalid = instruction("and i1 " + low + ", " + neg);
-            guard(invalid, "P0001", e.span);
+        const Value y{x.type, b};
+        auto zero = fn.icmp(Pred::Eq, y, fn.integer(x.type, "0"));
+        guard(zero.text, "P0002", e.span);
+        if (is_signed) {
+            auto low = fn.icmp(Pred::Eq, x, fn.integer(x.type, number(minimum(t))));
+            auto neg = fn.icmp(Pred::Eq, y, fn.integer(x.type, "-1"));
+            auto invalid = fn.binary(BinOp::And, low, neg);
+            guard(invalid.text, "P0001", e.span);
         }
-        return instruction(std::string(t.signed_int() ? "s" : "u") + (op == "/" ? "div " : "rem ") +
-                           type + " " + a + ", " + b);
+        auto kind = op == "/" ? (is_signed ? BinOp::SDiv : BinOp::UDiv)
+                              : (is_signed ? BinOp::SRem : BinOp::URem);
+        return fn.binary(kind, x, y).text;
     }
     if (op == "<<" || op == ">>") {
-        auto count = e.args[1]->type;
-        auto wide = instruction(std::string(count.signed_int() ? "sext " : "zext ") + ty(count) +
-                                " " + b + " to i128");
+        const auto& count = e.args[1]->type;
+        auto i128 = types.integer(128);
+        auto wide = fn.cast(count.signed_int() ? CastOp::Sext : CastOp::Zext, {ir(count), b}, i128);
         // Unsigned compare rejects negative sign-extended counts as well.
-        auto invalid = instruction("icmp uge i128 " + wide + ", " + std::to_string(t.bits()));
-        guard(invalid, "P0003", e.span);
-        auto narrowed = instruction("trunc i128 " + wide + " to " + type);
-        return instruction(std::string(op == "<<"       ? "shl "
-                                       : t.signed_int() ? "ashr "
-                                                        : "lshr ") +
-                           type + " " + a + ", " + narrowed);
+        auto invalid = fn.icmp(Pred::Uge, wide, fn.integer(i128, std::to_string(t.bits())));
+        guard(invalid.text, "P0003", e.span);
+        auto narrowed = fn.cast(CastOp::Trunc, wide, x.type);
+        auto kind = op == "<<" ? BinOp::Shl : is_signed ? BinOp::AShr : BinOp::LShr;
+        return fn.binary(kind, x, narrowed).text;
     }
+    const Value y{x.type, b};
     if (op == "&" || op == "|" || op == "^") {
-        return instruction(std::string(op == "&"   ? "and "
-                                       : op == "|" ? "or "
-                                                   : "xor ") +
-                           type + " " + a + ", " + b);
+        return fn.binary(op == "&" ? BinOp::And : op == "|" ? BinOp::Or : BinOp::Xor, x, y).text;
     }
-    auto pred = op == "=="   ? "eq"
-                : op == "!=" ? "ne"
-                : op == "<"  ? (t.signed_int() ? "slt" : "ult")
-                : op == "<=" ? (t.signed_int() ? "sle" : "ule")
-                : op == ">"  ? (t.signed_int() ? "sgt" : "ugt")
-                             : (t.signed_int() ? "sge" : "uge");
-    return instruction("icmp " + std::string(pred) + " " + type + " " + a + ", " + b);
+    auto pred = op == "=="   ? Pred::Eq
+                : op == "!=" ? Pred::Ne
+                : op == "<"  ? (is_signed ? Pred::Slt : Pred::Ult)
+                : op == "<=" ? (is_signed ? Pred::Sle : Pred::Ule)
+                : op == ">"  ? (is_signed ? Pred::Sgt : Pred::Ugt)
+                             : (is_signed ? Pred::Sge : Pred::Uge);
+    return fn.icmp(pred, x, y).text;
 }
 bool Backend::memory(const Type& type) const {
     if (type.form == Type::Array) {
@@ -434,16 +428,17 @@ std::string Backend::expression_value(const Expr& e) {
     case Expr::Move: {
         auto value = expression(*e.args[0]);
         if (e.type.needs_cleanup()) {
-            line("store i1 false, ptr " + live(e.args[0]->symbol));
+            fn.store(fn.boolean(false), locals.at(e.args[0]->symbol).live);
         }
         return value;
     }
     case Expr::Temporary:
         return instruction("load " + ty(e.type) + ", ptr " + address(e));
     case Expr::OptionalTest: {
-        auto optional = view(*e.args[0]);
-        auto present = instruction("load i1, ptr " + member(e.args[0]->type, optional, 0));
-        return e.text == "!=" ? present : instruction("xor i1 " + present + ", true");
+        auto optional = bridge(view(*e.args[0]), e.args[0]->type);
+        auto present = fn.load(fn.field(optional, 0));
+        return e.text == "!=" ? present.text
+                              : fn.binary(BinOp::Xor, present, fn.boolean(true)).text;
     }
     case Expr::Name:
         return instruction("load " + ty(e.type) + ", ptr " + address(e));
@@ -455,18 +450,18 @@ std::string Backend::expression_value(const Expr& e) {
         return cast(expression(*e.args[0]), e.args[0]->type, e.type, e.span);
     case Expr::Unary: {
         auto a = expression(*e.args[0]);
-        auto type = ty(e.type);
         if (e.text == "+") {
             return a;
         }
+        const Value operand{ir(e.type), a};
         if (e.text == "!") {
-            return instruction("xor i1 " + a + ", true");
+            return fn.binary(BinOp::Xor, operand, fn.boolean(true)).text;
         }
         if (e.text == "~") {
-            return instruction("xor " + type + " " + a + ", -1");
+            return fn.binary(BinOp::Xor, operand, fn.integer(operand.type, "-1")).text;
         }
         if (e.type.floating()) {
-            return instruction("fneg " + type + " " + a);
+            return fn.fneg(operand).text;
         }
         Expr subtract;
         subtract.text = "-";
@@ -484,15 +479,16 @@ std::string Backend::expression_value(const Expr& e) {
         if (e.text == "&&" || e.text == "||") {
             auto origin = fn.current(), rhs = label(), end = label();
             bool conjunction = e.text == "&&";
-            line("br i1 " + a + ", label %" + (conjunction ? rhs : end) + ", label %" +
-                 (conjunction ? end : rhs));
+            fn.br({types.i1(), a}, conjunction ? rhs : end, conjunction ? end : rhs);
             begin(rhs);
             auto b = expression(*e.args[1]);
             auto right_origin = fn.current();
             jump(end);
             begin(end);
-            return instruction("phi i1 [ " + std::string(conjunction ? "false" : "true") + ", %" +
-                               origin + " ], [ " + b + ", %" + right_origin + " ]");
+            return fn
+                .phi(types.i1(),
+                     {{fn.boolean(!conjunction), origin}, {{types.i1(), b}, right_origin}})
+                .text;
         }
         auto b = expression(*e.args[1]);
         return arithmetic(e, a, b);
