@@ -1,7 +1,8 @@
 # Fast builds I (P1)
 
 Core goal: edit-build far faster than C++/Rust. Roadmap `ROADMAP.md:58-71`. Self-hosting S3 reuses the LLVM layer
-(`ROADMAP.md:144`). Seams cite main @21ad098.
+(`ROADMAP.md:144`). Seams cite main @21ad098 (pre-R1c): line refs approximate, locate by symbol.
+Measurements = 0.3.9; step 2 re-baselines on current main.
 
 ## Problem
 

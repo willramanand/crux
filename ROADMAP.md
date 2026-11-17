@@ -61,15 +61,18 @@ conformance vectors, safe API (untrusted input -> errors, bounded), fuzzing, per
 Baseline 2026-11-17 Win: `lowering_mix` (271 KB src) llvm_ir 441 ms, obj 565 ms O0 / 3.6 s O2; link ~70 ms
 every build; frontend fast (52 ms). Data: `docs/PERFORMANCE.md`, `benchmarks/performance/2026-11-17/`.
 
-- [ ] Budgets + gates: synthetic large-project generator (10k/100k/1M lines, many modules); targets for cold,
-      no-op, one-body edit, public edit (O0); CI/pre-push regression gate; Linux compile-stage parity
-- [ ] In-process LLVM (C/C++ API, no clang subprocess, no IR text round trip); IR builder emits LLVM objects
-- [ ] Parallel codegen: per-module / split codegen units across cores; frontend parallel per module
-- [ ] Incremental: per-module object cache keyed by interface + body hashes; selective dependent rebuild
-- [ ] Linker: in-process lld or incremental link; measure and cut per-build fixed cost (runtime, CRT, link)
-- [ ] O2 object time: find why `lowering_mix` O2 = 3.6 s (constant data? IR shape) and fix
-- [ ] Runtime bench sanity: prove `struct_step` (12x faster than C) measures real work
-- [ ] Sign-off: user edits a 100k-line generated project; one-body edit rebuild feels instant
+Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks in doc "Steps"):
+
+- [ ] P1a measure + cheap wins (0.3.11): generator + twins, `benchmark_builds.py`, counter gate in pre-push,
+      `struct_step` sanity, direct lld + embedded runtime, O0 IR shape for FastISel (steps 1-6)
+- [ ] P1b in-process LLVM via C API (0.3.12): `llvm_ir` profile, LLVM supply, `TextSink` / `LlvmSink`, driver
+      switch + ICE rework, security review (steps 7-11)
+- [ ] P1c parallel + incremental codegen (0.3.13): CGUs, parallel codegen, per-CGU cache (keyed BLAKE3, deep
+      interface hash, security review), no-op manifest, differential fuzz (steps 12-16)
+- [ ] P1d frontend scale (0.3.14): throughput >= 20 MB/s/thread, parallel frontend, body skip only on budget miss
+      (steps 17-19)
+- [ ] P1e O2 + link + sign-off (0.3.15): O2 strategy A/B, link scaling / in-process lld decision (steps 20-22)
+- [ ] Sign-off: user edits a 100k-line generated project; one-body edit rebuild feels instant (<= 150 ms)
 
 ## R2 Bounded text slice (allocation-free)
 

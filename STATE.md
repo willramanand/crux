@@ -10,8 +10,8 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
   Follow-ups (verifier shoulds, verify at next milestone end): src/project.cpp:992 restore-fail message names
   wrong path; :892/:968 dangling symlink `.cx` replaced silently (use `symlink_status`).
 - R1c: merged (9efb6c0, 0.3.10), review PASS + fixes verified. Linux Release not re-run after rename replay
-  (green before). Backups `r1c-phase2-pre-crux`, `r1c-pre-step9-rebase`, `r1c-pre-squash` -> delete.
-- P1: design doc `docs/architecture/fast-builds.md` (22 steps, P1a-P1e). Planner scratch `C:\p1` -> delete.
+  (tier = Win Release + Linux Debug, both green). Old branches archived as 7 `backup/*` tags, deleted.
+- P1: design doc `docs/architecture/fast-builds.md` (22 steps, P1a-P1e).
 - R3 editors: branch `worktree-agent-a444167fd8d926c81` done, unreviewed. Bump Zed grammar `rev` if 350116e rewritten.
 - R3 LSP: branch `worktree-agent-a414fa39c8e133a83` (54c0b72) done, unreviewed. Merge note: `Program` gains both
   `resolutions` and `traits_final`; add `case Type::Array` to `display_type` in `src/resolution.cpp`; then fix
@@ -19,10 +19,9 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
 
 ## Next
 
-1. P1a step 1 (generator) + rename follow-ups (parallel builders); doc "Steps" section.
+1. P1a step 1 (generator) + rename follow-ups: builders running. Then steps 2-6 (doc "Steps").
 2. R2 text (std bar applies). 3. R3 step 0 + review/merge editors/LSP (rename script first).
-Cleanup: branches `rename-crux` (superseded), r1c/r1b backups, `q-prepush-fix`, old worktrees, `build-step9/`,
-WSL `~/crux-rename*`, `C:\r1c2`, `C:\v1c`, `C:\vrn`.
+Cleanup (user OK needed, top-level dirs): `C:\r1c2`, `C:\v1c`, `C:\vrn`, `C:\p1`; WSL `~/crux-rename*`; `build-step9/`.
 
 ## Gotchas
 
