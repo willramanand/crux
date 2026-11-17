@@ -6,15 +6,23 @@
 #include "lsp_json.hpp"
 #include "project.hpp"
 
+#include <algorithm>
 #include <array>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
+#include <filesystem>
+#include <map>
+#include <memory>
 #include <mutex>
+#include <optional>
+#include <set>
+#include <string>
 #include <thread>
 #include <unordered_set>
 #include <variant>
+#include <vector>
 
 #ifdef _WIN32
 #include <fcntl.h>
@@ -306,6 +314,14 @@ class LineIndex {
 
 std::string from_u8(const std::u8string& text) {
     return {text.begin(), text.end()};
+}
+// Display name for syntax-only work (symbols, formatting); never used to locate files.
+std::string display_path(const fs::path& path) {
+    try {
+        return path.string();
+    } catch (const std::exception&) {
+        return from_u8(path.generic_u8string());
+    }
 }
 std::string path_key(const fs::path& path) {
     std::error_code error;
@@ -1106,7 +1122,7 @@ class Server {
         return result;
     }
     Json document_symbols(const Document& document) const {
-        Source source{document.path.string(), document.text, {}};
+        Source source{display_path(document.path), document.text, {}};
         Module module;
         try {
             source.validate();
@@ -1285,7 +1301,7 @@ class Server {
     std::optional<std::string> formatted(const Document& document) {
         try {
             auto configuration = format_configuration(document.path);
-            Source source{document.path.string(), document.text, {}};
+            Source source{display_path(document.path), document.text, {}};
             return format_source(source, configuration.options);
         } catch (const FormatError& error) {
             show_message(2, "Crux formatting refused (" + error.code + "): " + error.what());
