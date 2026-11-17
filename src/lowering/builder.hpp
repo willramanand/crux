@@ -27,7 +27,12 @@ class IrType {
   public:
     IrType() = default;
     explicit IrType(const IrTypeNode* node) : node(node) {}
+    // A default (null) type is a lowering bug: both accessors throw the type-mismatch internal
+    // error rather than crash.
     const IrTypeNode* operator->() const {
+        if (!node) {
+            null_type();
+        }
         return node;
     }
     bool operator==(IrType other) const {
@@ -42,6 +47,7 @@ class IrType {
     const std::string& text() const;
 
   private:
+    [[noreturn]] static void null_type();
     const IrTypeNode* node = nullptr;
 };
 

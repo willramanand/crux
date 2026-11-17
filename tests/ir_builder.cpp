@@ -380,6 +380,12 @@ void mismatches() {
         "entry point @wide: expected () -> void or i32, got i64", "entry point result");
     expect_mismatch([](Fixture& f) { f.module.callee("missing"); }, "undeclared @missing",
                     "undeclared callee");
+    // A default Addr/Value carries a null type: an internal error, not a crash.
+    expect_mismatch(
+        [](Fixture& f) { f.fn.element(Addr{}, f.fn.integer(f.types.i64(), "0"), true); },
+        "use of a null IR type", "element on a default Addr");
+    expect_mismatch([](Fixture& f) { f.fn.icmp(Pred::Eq, Value{}, Value{}); },
+                    "use of a null IR type", "icmp on a default Value");
 }
 } // namespace
 

@@ -145,9 +145,12 @@ const char* text(Overflow op) {
 }
 } // namespace
 
+void IrType::null_type() {
+    throw std::logic_error("internal error: IR type mismatch: use of a null IR type");
+}
 const std::string& IrType::text() const {
     if (!node) {
-        throw std::logic_error("internal error: IR type mismatch: use of a null IR type");
+        null_type();
     }
     return node->spelling;
 }
