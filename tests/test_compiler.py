@@ -3129,6 +3129,8 @@ fn pick(o: Holder?, i: usize): u8 { if let h = o { return h.d[i]; } return 0; }
 fn record(out: &mut i64, b: Big) { *out = b.x * 10 + b.z; }
 fn deferred(out: &mut i64) { var b = Big { x: 1, y: 2, z: 3, w: 0, v: 0 }; defer record(out, b); b.x = 9; }
 fn ignored(out: &mut i64) { defer grow(Big { x: 1, y: 1, z: 1, w: 0, v: 0 }, 1); *out = 5; }
+fn step(var b: Big): Big { b.x = b.x + 1; b.v = b.x * 2; return b; }
+fn idv(b: Big): Big { return b; }
 fn main(): i32 {
     let p = swap(Pair { a: 1, b: 2 });
     if (p.a != 2 || p.b != 1) { return 1; }
@@ -3157,6 +3159,10 @@ fn main(): i32 {
     if (out != 13) { return 10; }
     ignored(&mut out);
     if (out != 5) { return 11; }
+    var w = Big { x: 1, y: 2, z: 3, w: 4, v: 5 };
+    w = step(w);
+    w = idv(w);
+    if (w.x != 2 || w.v != 4 || w.y != 2 || w.w != 4) { return 13; }
     return 42;
 }
 """
@@ -3257,7 +3263,9 @@ fn main(): i32 { var i: usize = 4; return pick(Holder { n: 1, d: [5, 6, 7, 8] },
                     r"ptr noalias %s\d+\)",
                     r"\{ i32, \{i32\}, \{i32\} \} @coval_fn_main\$half\(i32 %arg0\)",
                     r"i8 @coval_fn_main\$pick\(ptr noalias readonly captures\(none\) %s\d+, "
-                    r"i64 %arg1\)"):
+                    r"i64 %arg1\)",
+                    r"void @coval_fn_main\$idv\(ptr noalias sret\(%coval_user_main\.Big\) %ret, "
+                    r"ptr noalias readonly captures\(none\) %s\d+\)"):
                 self.assertRegex(ir, "define internal " + signature + " ")
         # An argument copy is dead once its call returns: four calls in one expression share
         # one copy slot, so -O0 frames stay bounded by the live values.
