@@ -2013,6 +2013,32 @@ class CompilerTests(unittest.TestCase):
             for target in outputs:
                 self.assertEqual(subprocess.run([str(target)],timeout=10).returncode,second,f"round {round}")
 
+    def test_cross_root_builds_share_output_lock(self):
+        """Builds with different cache roots writing one output must never cache each other's binary."""
+        folder=self.fixture("module unused; fn main(){}","cross root").parent
+        suffix=".exe" if os.name=="nt" else ""
+        shared=folder/("shared"+suffix)
+        a_source,b_source=folder/"a.coval",folder/"b.coval"
+        b_source.write_text("module b; fn main():i32{return 2;}",encoding="utf-8")
+        def build(source,root):
+            return subprocess.Popen([str(COMPILER),"build",str(source),"-o",str(shared),"--cache-root",str(folder/root),"--format","json"],
+                                    cwd=WORK,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+        def finish(process):
+            out,err=process.communicate(timeout=60)
+            self.assertEqual(process.returncode,0,out+err)
+        for round in range(12):
+            expected=10+round
+            a_source.write_text(f"module a; fn main():i32{{return {expected};}}",encoding="utf-8")
+            first,second=build(a_source,"ra"),build(b_source,"rb")
+            if round%2:
+                first,second=second,first
+            finish(first);finish(second)
+            # Whatever won the race, each root's next build must yield its own program.
+            finish(build(a_source,"ra"))
+            self.assertEqual(subprocess.run([str(shared)],timeout=10).returncode,expected,f"round {round}: root ra")
+            finish(build(b_source,"rb"))
+            self.assertEqual(subprocess.run([str(shared)],timeout=10).returncode,2,f"round {round}: root rb")
+
     def test_public_interface_metadata(self):
         source=self.fixture("module api; pub const answer:i32=1+1; fn hidden():i32{return 0;} fn main():i32{return answer;}")
         output=source.parent/"metadata.exe"

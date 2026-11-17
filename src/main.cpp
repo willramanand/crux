@@ -229,18 +229,6 @@ struct RemoveOnExit {
     RemoveOnExit(const RemoveOnExit&) = delete;
     RemoveOnExit& operator=(const RemoveOnExit&) = delete;
 };
-// Lock identity of an output path; Windows paths compare case-insensitively.
-std::string output_identity(const fs::path& output) {
-    auto text = output.lexically_normal().string();
-#ifdef _WIN32
-    for (auto& c : text) {
-        if (c >= 'A' && c <= 'Z') {
-            c = static_cast<char>(c - 'A' + 'a');
-        }
-    }
-#endif
-    return text;
-}
 std::optional<std::string> environment_value(const char* name) {
 #ifdef _WIN32
     char* value = nullptr;
@@ -532,11 +520,14 @@ static int run_compiler(int argc, char** argv) {
                           "\ntrace=" + (trace_resources ? "1" : "0");
         // Concurrency protocol: every build writing `output` holds that output's lock while it
         // validates, builds and publishes, so its per-output cache directories are never shared
-        // with a concurrent writer. Locks are always taken output first, then runtime slot.
+        // with a concurrent writer. The output lock lives beside the output, not under the cache
+        // root: builds with different --cache-root values (or working directories) that write
+        // the same output must still serialize. Locks are always taken output first, then
+        // runtime slot.
         const auto lock_directory = fs::absolute(cache_root / "locks");
         std::optional<FileLock> output_lock;
-        output_lock.emplace(lock_directory /
-                            ("output-" + fingerprint(output_identity(output)) + ".lock"));
+        output_lock.emplace(fs::absolute(output).parent_path() /
+                            ("." + output.filename().string() + ".coval-lock"));
         auto cache = fs::absolute(cache_root / "cache" /
                                   fingerprint(source.path + '\n' + output.string() + '\n' + option +
                                               "\ntrace=" + (trace_resources ? "1" : "0")));
@@ -676,10 +667,15 @@ static int run_compiler(int argc, char** argv) {
                             "native link failed; install/configure the host C SDK and linker",
                             {0, 0});
             }
+            // Record what this build produced, fingerprinted before publication: re-reading the
+            // published paths afterwards could fingerprint another writer's file.
+            const auto produced = file_fingerprint(staged_output.path) +
+                                  file_fingerprint(staged_object) + file_fingerprint(runtime_copy) +
+                                  file_fingerprint(staged_ir);
             publish_file(staged_ir, ir);
             publish_file(staged_object, object);
             publish_file(staged_output.path, output);
-            replace_file(artifact_file, artifacts());
+            replace_file(artifact_file, produced);
         } else {
             timings.hit = true;
         }
