@@ -11,7 +11,7 @@ The active [Crux specification](docs/Crux_Language_Spec_v0.md) incorporates the 
 
 This is partial M0/M1/M2 implementation: checked scalars, modules/privacy, structs, references/loans, input-dependent returned references, unique ownership, cleanup, methods, destructors/defer, optionals, enums, and results including fields in by-value aggregates. Full ownership conformance, collections/text, interfaces, C interoperability, concurrency and the standard library remain unfinished. See [implementation status](docs/IMPLEMENTATION.md) and [toolchain contracts](docs/TOOLCHAIN.md).
 
-First-class Zed and VS Code support is an [early parallel milestone](docs/Crux_Editor_Tooling_Requirements.md). The shared [formatter](docs/FORMATTING.md) now supports `crux fmt FILE...`, `--check`, stdin and project style configuration without type checking or builds. Language-server services and editor extensions remain unfinished.
+First-class Zed and VS Code support is an [early parallel milestone](docs/Crux_Editor_Tooling_Requirements.md). The shared [formatter](docs/FORMATTING.md) now supports `crux fmt FILE...`, `--check`, stdin and project style configuration without type checking or builds. `crux lsp` provides compiler-backed diagnostics, symbols, hover, definition and formatting over stdio ([LSP.md](docs/LSP.md)); editor extensions and in-editor acceptance remain unfinished.
 
 Declarations and fields are private to their module by default. Use `pub fn`, `pub struct`, `pub const` or `pub field: Type` to expose them; an exposed type does not automatically expose its fields or methods. Legacy `public` declarations require explicit migration to `pub`.
 
