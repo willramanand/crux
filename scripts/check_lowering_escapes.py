@@ -8,6 +8,8 @@ Escapes (docs/architecture/typed-ir-builder.md):
   raw       untyped emission: line( / instruction( / frame_line( / frame_slot( / frame_flag(
             calls and direct writes to the module text streams. Sealed at 0: the builder keeps
             these private, so this count only guards against a new public path.
+  value     a hand-built Value: Value{type, text}, `Value name{type, text}`, or a braced
+            {type, "%name"} argument. Its type is asserted, not produced by an instruction.
 
 The maxima only ever go down; a kind missing from a file's entry is 0.
 --report prints the counts without checking them.
@@ -22,16 +24,21 @@ PATTERNS = {
     "constant": re.compile(r"\.constant\("),
     "raw": re.compile(r"(?<![\w.>])(?:fn\.)?(?:line|instruction|frame_line|frame_slot|frame_flag)\(|"
                       r"\b(?:code|globals|declarations)\s*<<"),
+    # Value{} (no value) has no comma and is not counted. A braced argument counts when its
+    # second element is an SSA name literal and its first is not a string (a parameter pair).
+    "value": re.compile(r"\bValue\s*(?:\w+\s*)?\{[^{}]*,|\(\s*\{\s*[^\"{}\s][^{}]*,\s*\"%"),
 }
 
 # Per file: the most escapes of each kind allowed (final counts since step 9).
 MAXIMUM = {
-    "abi.cpp": {},
-    # Dereference, slice data, coval_allocate result, borrowed match scrutinee.
-    "expressions.cpp": {"assume": 4},
+    # Value: an incoming %argN spilled to its frame slot.
+    "abi.cpp": {"value": 1},
+    # Assume: dereference, slice data, coval_allocate result, borrowed match scrutinee.
+    # Value: a type label global for a payload.
+    "expressions.cpp": {"assume": 4, "value": 1},
     "ir.cpp": {},
-    # An Owner's payload in its drop helper.
-    "module.cpp": {"assume": 1},
+    # Assume: an Owner's payload in its drop helper. Value: two type label globals.
+    "module.cpp": {"assume": 1, "value": 2},
     "statements.cpp": {},
     "types.cpp": {},
 }

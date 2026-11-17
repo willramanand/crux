@@ -308,7 +308,8 @@ compile error (probe: `fn.line(...)` / `module.code <<` compile on 9a, fail on t
 
 - Final escapes (`lowering-escapes`, maxima = counts): `assume` 5 (expressions: dereference, slice data,
   `coval_allocate` result, borrowed match scrutinee; module: Owner payload in its drop helper), `constant` 0
-  (floating bits go through the kind-checked `floating_constant`), raw 0, bridge removed.
+  (floating bits go through the kind-checked `floating_constant`), raw 0, `value` 4 (hand-built `Value`s whose
+  type is asserted: abi `%argN` spill; expressions and module type label globals), bridge removed.
 - Typed producers (review fix): `expression`, `expression_value`, `cast`, `arithmetic`, `invoke`, `call_value`,
   `matching`, `coalesce`, `attempt` return the `Value` their producing instruction made, so no caller re-wraps text
   as `Value{ir(e.type), text}` (each re-wrap was an uncounted assume). `expression()` checks the producer's type
