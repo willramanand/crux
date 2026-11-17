@@ -277,8 +277,8 @@ compare unsigned before subtracting. Each mitigation tested.
 
 ### Phase R1c-1 (steps 1-7, frontend)
 
-Commits: a1b031e lengths, 16d2b0e repeat, aecf758 SliceMut, 3e81e38 slice(), f3440bb aliases, 6cf6c97 while (true),
-0f3ddaf formatter. No `src/lowering/*` / `llvm_backend.cpp` edits.
+Commits (rebased onto main b79172a): 9089832 lengths, 618f1be repeat, f73f5b9 SliceMut, 8fcc33e slice(), 3c2f17e
+aliases, 218fc54 while (true), ad02f21 formatter. No `src/lowering/*` / `llvm_backend.cpp` edits.
 
 - Lengths: `Type::length_expr` keeps the parsed expression; `fold_length` (checked u64, + - * /, consts any integer
   type) runs in `resolve_type`. Const pass hoisted before signatures (`Checker::constants()`, `program.order`), so const
