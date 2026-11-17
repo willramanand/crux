@@ -44,6 +44,16 @@ void verdict() {
     require(!llvm_rejected_ir(ProcessOutput{
                 1, "", "error: unable to open output file 'v.ll': 'Permission denied'\n"}),
             "an unwritable verify output is no verdict");
+    require(llvm_rejected_ir(ProcessOutput{
+                1, "",
+                "C:/cache/unable to open output file/m.ll:3:1: error: expected top-level "
+                "entity\nunable to open output file 'x'\n^\n"}),
+            "a rejection whose path or echoed IR holds the phrase is still a rejection");
+    require(llvm_rejected_ir(
+                ProcessOutput{1, "",
+                              "m.ll:2:9: error: use of undefined value '%x'\n"
+                              "  call void @\"error: unable to open output file 'q'\"()\n"}),
+            "echoed IR naming the output error mid-line is still a rejection");
 }
 
 void excerpt() {
