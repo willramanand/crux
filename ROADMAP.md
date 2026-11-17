@@ -83,6 +83,7 @@ every build; frontend fast (52 ms). Data: `docs/PERFORMANCE.md`, `benchmarks/per
 ## R3 Editor tooling E0/E1 (LSP + Zed + VS Code) — main focus after R2
 
 - [ ] E1a grammars: Tree-sitter + Zed extension, TextMate + VS Code extension
+- [ ] R1c syntax in grammars + LSP (`r1c-array-view.md` R3 merge checklist)
 - [ ] Source-provider/overlay boundary in frontend (unsaved buffers, no disk reads for open docs)
 - [ ] `crux lsp`: bounded framing/JSON, lifecycle, versions, cancellation, UTF-16/UTF-8 position mapping
 - [ ] Diagnostics, document symbols, hover, go-to-definition, formatting (shared formatter)

@@ -319,7 +319,8 @@ slice(), af0b8bd aliases, 812c3b6 while (true), 6b02c1a formatter. No `src/lower
 ### Phase R1c-2 (steps 8-11, lowering)
 
 Commits (on 697bfb5, typed IR builder; pre-rebase backup branch `r1c-pre-step9-rebase` = bb881c6): d9603fd repeat
-lowering, 642f98b subslice, 23c7c0f float casts + panic text, then the step-11 phase-end commit. No new builder
+lowering, 642f98b subslice, 23c7c0f float casts + panic text, abae9dd phase end (capabilities, 0.3.10, docs), b6b0655
+clang-format (steps 9-10 commits are not format-clean alone; HEAD is). No new builder
 escapes (`check_lowering_escapes.py`: assume 5, constant 0, raw 0, value 4, unchanged).
 
 - Repeat `[v; N]` (`Backend::repeat`, `construct` beside ArrayLiteral): an all-zero constant element folds to
