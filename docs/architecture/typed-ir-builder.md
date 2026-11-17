@@ -297,4 +297,29 @@ Each mitigation has a test (step 2 list).
 
 ## Implementation notes
 
-(fill when done)
+Done 2026-11-17 (0.3.9). Every lowering file emits through `FunctionBuilder` / `ModuleBuilder`; the raw helpers
+(`line`, `instruction`, `temp`, `frame_*`) and the module text streams are private, so new untyped emission is a
+compile error (probe: `fn.line(...)` / `module.code <<` compile on 9a, fail on the sealed head with "private member").
+
+- Final escapes (`lowering-escapes`, maxima = counts): `assume` 5 (expressions: dereference, slice data,
+  `coval_allocate` result, borrowed match scrutinee; module: Owner payload in its drop helper), `constant` 1
+  (floating bits), raw 0, bridge removed.
+- Deviations from the plan:
+  - `FunctionBuilder::define(linkage, callee, parameters, attributes)` and `ModuleBuilder::entry_point(main)`
+    (not in the API list): function headers and the `main` wrapper were the last raw text. Headers now come from the
+    registered signature, so a definition cannot disagree with its calls. Function attribute strings stay plain
+    strings (escape list above), not counted.
+  - `alloca` is `stack_slot`: glibc defines `alloca` as a function-like macro.
+  - Guard line / column are `size_t` (Linux `-Wshorten-64-to-32`).
+  - `Backend::label` / `begin` / `jump` / `close_function` remain as one-line forwards (typed control flow).
+- Root guard: `release_statement_slots` compares `Addr::root`, not text. Fail-on-old shown with a mutant that
+  registers an unbound owned field's drop in the outer scope: root guard -> E9000 "statement slot released with a
+  pending drop"; old text compare -> LLVM "Instruction does not dominate all uses" (E9000 via the ICE path).
+- Lowering arms no corpus program reaches (kept, typed, unverified by the snapshot): the `module.cpp` unreachable
+  terminator of a non-returning body, `new` with a scalar payload, `consume` of a Temporary, the throw lines
+  (`internal error: ...`), the `--trace-resources` + Result branch.
+- Gates (head): snapshot 2018/2018 Win, 2016/2016 Linux byte-identical vs step-1 base; `llvm-as` 0 rejected;
+  ctest 18/18 Win Debug + Release, Linux Debug + Release; `check_cpp` (format + tidy) clean.
+- Perf (Win Release, interleaved base/9b x2, 7 samples, 64 KiB): `lowering_mix` `llvm_ir` median 436 / 436 ms
+  base vs 441 / 438 ms sealed (+0.6-1.1%, gate 5%); wall 1.21-1.23 s both; all 10 shapes within noise
+  (`benchmarks/performance/2026-11-17/windows-compile-ir-builder-{base,9b}.json`).
