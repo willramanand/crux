@@ -38,7 +38,8 @@ Output JSON (schema "crux-build-benchmark/1"), default
 benchmarks/performance/<UTC date>/<os>-builds-<label>.json:
   schema_version, label, invocation, started_utc, finished_utc, harness_sha256
   host: {os, platform, machine, cpu_model, logical_cpus, memory_bytes, python, wsl}
-  load: [{when, size, opt, cpu_percent | loadavg, busy_processes, contended, waited_s}] per block
+  load: [{when, size, opt, cpu_percent, loadavg (Linux, info only), busy_processes, contended,
+          waited_s}] per block
   settings: {seed, sizes, opts, scenarios, samples, samples_1m, order_seed, timeout_s, wait_idle,
              max_wait_s, quiet_cpu}
   contended: [[size, opt, scenario, tool]] results whose load samples saw another build tool or
@@ -76,6 +77,7 @@ import platform
 import random
 import re
 import shutil
+import signal
 import statistics
 import subprocess
 import sys
@@ -165,7 +167,7 @@ if os.name == "nt":
             _ntdll.NtResumeProcess(handle)
             try:
                 stdout, stderr = process.communicate(timeout=timeout)
-            except subprocess.TimeoutExpired:
+            except BaseException:  # timeout or Ctrl-C: never leave the build tree running
                 _kernel32.TerminateJobObject(job, 1)
                 process.communicate()
                 raise
@@ -188,7 +190,7 @@ else:
                                    text=True, start_new_session=True)
         try:
             stdout, stderr = process.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
+        except BaseException:  # timeout, or SIGTERM / Ctrl-C: never leave the build tree running
             os.killpg(process.pid, 9)
             process.communicate()
             raise
@@ -552,6 +554,22 @@ def host_info():
     return info
 
 
+def proc_stat_busy(interval=1.0):
+    """Linux: busy CPU % over the next `interval` seconds from /proc/stat (None if unreadable)."""
+    def snapshot():
+        fields = [int(v) for v in Path("/proc/stat").read_text().split("\n", 1)[0].split()[1:]]
+        idle = fields[3] + (fields[4] if len(fields) > 4 else 0)  # idle + iowait
+        return sum(fields), idle
+    try:
+        total0, idle0 = snapshot()
+        time.sleep(interval)
+        total1, idle1 = snapshot()
+    except (OSError, ValueError, IndexError):
+        return None
+    total = total1 - total0
+    return round(100.0 * (total - (idle1 - idle0)) / total, 1) if total > 0 else None
+
+
 def host_load():
     """CPU load + other heavy build processes running now (our own builds are never concurrent)."""
     load = {"busy_processes": {}}
@@ -564,7 +582,9 @@ def host_load():
             load["cpu_percent"] = None
         names = powershell("Get-Process | ForEach-Object { $_.ProcessName }").splitlines()
     else:
+        # loadavg is informational only: its 1-min decay still carries our own previous build.
         load["loadavg"] = list(os.getloadavg())
+        load["cpu_percent"] = proc_stat_busy()
         try:
             run = subprocess.run(["ps", "-eo", "comm="], capture_output=True, text=True, timeout=60)
             names = run.stdout.splitlines()
@@ -578,14 +598,13 @@ def host_load():
 
 
 def contended(load, threshold):
-    """Another build tool is running, or CPU load (Windows %, Linux 1-min loadavg per core) is over
-    `threshold`. Sampled only between our builds, so none of the processes counted are ours."""
+    """Another build tool is running, or busy CPU % right now (Windows: processor LoadPercentage;
+    Linux: /proc/stat over 1 s) is over `threshold`. Sampled only between our builds, so none of the
+    processes counted are ours."""
     if load["busy_processes"]:
         return True
     if load.get("cpu_percent") is not None:
         return load["cpu_percent"] > threshold
-    if "loadavg" in load:
-        return 100.0 * load["loadavg"][0] / (os.cpu_count() or 1) > threshold
     return False
 
 
@@ -894,8 +913,8 @@ def main(argv=None):
     parser.add_argument("--include", help="INCLUDE for clang (Windows SDK), '|'-separated")
     parser.add_argument("--lib", help="LIB for clang (Windows SDK), '|'-separated")
     parser.add_argument("--wait-idle", type=float, metavar="PCT",
-                        help="before each sample wait until no other build tool runs and CPU load <= PCT %% "
-                             "(Windows) / 1-min loadavg per core (Linux)")
+                        help="before each sample wait until no other build tool runs and busy CPU <= PCT %% "
+                             "(Windows LoadPercentage / Linux /proc/stat over 1 s)")
     parser.add_argument("--max-wait", type=float, metavar="S",
                         help="with --wait-idle: wait at most S seconds per sample, then run it flagged contended "
                              "(default: wait as long as it takes)")
@@ -916,6 +935,9 @@ def main(argv=None):
                         help="merge into an existing --out file: results of this run replace the same "
                              "(size, opt, scenario, tool) rows; the run is logged under 'reruns'")
     args = parser.parse_args(argv)
+    if hasattr(signal, "SIGTERM"):
+        # Default SIGTERM skips `finally`; raise instead so a killed run still drops its host lease.
+        signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(128 + signum))
     args.sizes = args.sizes.split(",")
     args.opts = args.opts.split(",")
     args.scenarios = args.scenarios.split(",")
