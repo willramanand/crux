@@ -3607,7 +3607,7 @@ fn main(): i32 {
 
     def test_alias_and_constant_lookups_scale(self):
         # Alias, `Enum.variant` and array-length constant lookups once scanned the whole module
-        # per use (30k items, Debug: aliases ~17 s, constants 11.8 s vs 2.7 s without); name
+        # per use (30k items, Debug: aliases 28 s vs 1 s, constants 11.8 s vs 2.7 s without); name
         # indexes keep them near linear. Each shape is timed against the same program without
         # the indexed lookups.
         n = 30000
@@ -3628,8 +3628,9 @@ fn main(): i32 {
 
         calls = "fn k(e: E) {} fn h() { " + "k(E.a); " * n + "} "
         shapes = {
+            # Same declarations; a builtin target skips the named-type lookup.
             "aliases": ("struct S { x: u8; } " + "".join(f"type A{i} = S; " for i in range(n)),
-                        "struct S { x: u8; } "),
+                        "struct S { x: u8; } " + "".join(f"type A{i} = u8; " for i in range(n))),
             "constants": (constants + params(lambda i: f"C{i}"), constants + params(lambda i: "2")),
             "enum uses": ("enum E { a, b } " + "".join(f"type A{i} = u8; " for i in range(n))
                           + calls, "enum E { a, b } " + calls),
