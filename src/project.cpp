@@ -784,7 +784,7 @@ void create(const fs::path& destination, bool library) {
     write_file(destination / ".gitignore", "/.crux/\n");
     resolve(fs::canonical(destination), false, true);
 }
-size_t migrate(const fs::path& root) {
+size_t migrate(const fs::path& root, MigrateFault fault) {
     auto directory = fs::canonical(root);
     for (auto parent = directory;; parent = parent.parent_path()) {
         if (has_manifest(parent)) {
@@ -982,13 +982,20 @@ size_t migrate(const fs::path& root) {
         for (const auto& edit : edits) {
             rewrite(edit.path, edit.before, edit.after);
         }
+        if (fault == MigrateFault::Restore) {
+            fail("PKG0003", "injected migration fault");
+        }
     } catch (...) {
         // Per-file moves are reversible; this is not a crash-atomic filesystem transaction.
         // Every step is attempted even when an earlier one fails, and failures are reported.
         const auto original = std::current_exception();
         std::vector<std::string> unrestored;
+        bool inject_restore_fault = fault == MigrateFault::Restore;
         for (auto step = written.rbegin(); step != written.rend(); ++step) {
             try {
+                if (std::exchange(inject_restore_fault, false)) {
+                    throw std::runtime_error("injected restore fault");
+                }
                 write_changed(step->first, *step->second);
             } catch (const std::exception&) {
                 unrestored.push_back(step->first.string());
