@@ -18,7 +18,9 @@ compiler parses is promoted into it.
 Queries: every editors/tree-sitter-crux/queries/*.scm and editors/zed/languages/crux/*.scm
 must compile against the grammar and capture something over the gated files.
 
-The VS Code TextMate grammar is checked separately by editors/vscode (npm test).
+The VS Code TextMate grammar is checked by editors/vscode (npm test) over the example and
+formatter files; with --vscode the gated extracted fixtures are tokenized by it as well
+(editors/vscode/test/check-grammar.mjs; needs `npm ci` in editors/vscode).
 
 Requires `npm ci` in editors/tree-sitter-crux (local tree-sitter-cli) and a C compiler
 that tree-sitter can find. Exit status: 0 pass, 1 grammar failures, 2 setup error.
@@ -207,6 +209,8 @@ def main() -> int:
     parser.add_argument("--verbose", action="store_true", help="list report-only failures")
     parser.add_argument("--extra", type=Path, nargs="*", default=[],
                         help="additional files that must parse cleanly (negative controls)")
+    parser.add_argument("--vscode", action="store_true",
+                        help="also tokenize the gated extracted fixtures with the VS Code grammar")
     args = parser.parse_args()
 
     binary = tree_sitter_binary()
@@ -278,8 +282,31 @@ def main() -> int:
     query_problems = check_queries(binary, files_gate)
     for problem in query_problems:
         print(f"FAIL {problem}")
+    textmate_failed = args.vscode and check_textmate(
+        gate_extracted + [p.resolve() for p in args.extra])
     shutil.rmtree(work, ignore_errors=True)
-    return 1 if gate_failures or query_problems else 0
+    return 1 if gate_failures or query_problems or textmate_failed else 0
+
+
+def check_textmate(files: list[Path]) -> bool:
+    """Run the VS Code TextMate corpus check over `files` (plus its own corpus); True on failure."""
+    script = ROOT / "editors" / "vscode" / "test" / "check-grammar.mjs"
+    if not (ROOT / "editors" / "vscode" / "node_modules").exists():
+        sys.exit("setup: editors/vscode/node_modules missing; run `npm ci` in editors/vscode")
+    node = shutil.which("node")
+    if not node:
+        sys.exit("setup: node not found on PATH")
+    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as listing:
+        listing.write("\n".join(str(f) for f in files))
+    try:
+        result = subprocess.run([node, str(script), "--paths", listing.name], cwd=script.parent.parent,
+                                capture_output=True, text=True, encoding="utf-8", timeout=600)
+    finally:
+        os.unlink(listing.name)
+    print(result.stdout.rstrip())
+    if result.returncode not in (0, 1):
+        print(result.stderr.rstrip())
+    return result.returncode != 0
 
 
 if __name__ == "__main__":

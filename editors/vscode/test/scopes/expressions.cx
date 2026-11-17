@@ -1,0 +1,97 @@
+// SYNTAX TEST "source.crux" "statements, expressions, literals, arrays"
+fn main(): i32 fails Error {
+    let a: u8 = 42u8;
+//              ^^ constant.numeric.decimal.crux
+//                ^^ storage.type.numeric.crux
+    var b = 0x2a_i32 + 0b1010 + 1_000_000;
+//  ^^^ storage.type.binding.crux
+//          ^^^^ constant.numeric.hex.crux
+//              ^^^^ storage.type.numeric.crux
+//                     ^^^^^^ constant.numeric.binary.crux
+//                              ^^^^^^^^^ constant.numeric.decimal.crux
+    let c = 1.5e-3 + 2.0f64 + 3e8;
+//          ^^^^^^ constant.numeric.float.crux
+//                   ^^^^^^ constant.numeric.float.crux
+//                            ^^^ constant.numeric.float.crux
+    let s = "tab\t quote\" uni\u{1F600} nul\0";
+//          ^^^^ string.quoted.double.crux
+//              ^^ constant.character.escape.crux
+//                      ^^ constant.character.escape.crux
+//                            ^^^^^^^^^ constant.character.escape.unicode.crux
+//                                         ^^ constant.character.escape.crux
+    let after = true;
+//      ^^^^^ variable.other.crux
+//              ^^^^ constant.language.boolean.crux
+    let maybe: i32? = null;
+//                ^ keyword.operator.optional.crux
+//                    ^^^^ constant.language.null.crux
+    let value = maybe ?? 0;
+//                    ^^ keyword.operator.null-coalescing.crux
+    let r: Result<i32, Error> = ok(1);
+//         ^^^^^^ entity.name.type.crux
+//               ^ keyword.operator.crux
+//                              ^^ support.function.builtin.crux
+    let e = err(.invalid);
+//          ^^^ support.function.builtin.crux
+//               ^^^^^^^ variable.other.enummember.crux
+    let ok_count = ok_total;
+//      ^^^^^^^^ variable.other.crux
+//                 ^^^^^^^^ variable.other.crux
+    let n = try parse(text);
+//          ^^^ keyword.control.exception.crux
+//              ^^^^^ entity.name.function.call.crux
+    discard compute();
+//  ^^^^^^^ keyword.other.crux
+    defer close(&mut file);
+//  ^^^^^ keyword.other.crux
+    let moved = move owner;
+//              ^^^^ keyword.other.crux
+    let wide = n as i64;
+//               ^^ keyword.operator.expression.as.crux
+//                  ^^^ storage.type.primitive.crux
+    match event {
+//  ^^^^^ keyword.control.conditional.crux
+        .none => { return 0; }
+//      ^ punctuation.accessor.crux
+//       ^^^^ variable.other.enummember.crux
+//            ^^ keyword.operator.arrow.crux
+        .count { value } => value,
+//       ^^^^^ variable.other.enummember.crux
+    }
+    let ev = Event.none;
+//           ^^^^^ entity.name.type.crux
+//                 ^^^^ variable.other.property.crux
+    if let v = selected(&mut ev) {
+//  ^^ keyword.control.conditional.crux
+//     ^^^ storage.type.binding.crux
+//             ^^^^^^^^ entity.name.function.call.crux
+    }
+    var grid: i32[2][3] = [[1, 2], [3, 4], [5, 6]];
+//            ^^^ storage.type.primitive.crux
+//                ^ constant.numeric.decimal.crux
+//                        ^^ punctuation.brackets.square.crux
+    grid[0][1] = 7;
+//  ^^^^ variable.other.crux
+//             ^ keyword.operator.assignment.crux
+    let view: Slice<u8> = values;
+//            ^^^^^ entity.name.type.crux
+    for (var i: usize = 0; i < values.len(); i += 1) {
+//  ^^^ keyword.control.loop.crux
+//              ^^^^^ storage.type.primitive.crux
+//                                    ^^^ entity.name.function.member.crux
+//                                             ^^ keyword.operator.assignment.compound.crux
+        total += values[i];
+    }
+    while (a >= b && !done || x != y) { break; }
+//  ^^^^^ keyword.control.loop.crux
+//           ^^ keyword.operator.comparison.crux
+//                ^^ keyword.operator.logical.crux
+//                   ^ keyword.operator.logical.crux
+//                                      ^^^^^ keyword.control.loop.crux
+    let p = path::join(a, b);
+//          ^^^^ entity.name.namespace.crux
+//              ^^ punctuation.separator.namespace.crux
+//                ^^^^ entity.name.function.call.crux
+    return value << 2;
+//               ^^ keyword.operator.bitwise.shift.crux
+}

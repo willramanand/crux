@@ -1,0 +1,100 @@
+// SYNTAX TEST "source.crux" "declarations, imports, annotations, comments"
+module app::net;
+// <------ keyword.other.module.crux
+//     ^^^^^^^^ entity.name.namespace.crux
+
+import std::collection::Array;
+// <------ keyword.control.import.crux
+//     ^^^^^^^^^^^^^^^^^ entity.name.namespace.crux
+//                      ^^^^^ entity.name.type.crux
+import std::io;
+//     ^^^^^^^ entity.name.namespace.crux
+import geometry::Point as P;
+//                     ^^ keyword.operator.expression.as.crux
+//               ^ entity.name.type.crux
+
+/// Documentation comment.
+// <--- comment.line.documentation.crux
+//  ^^^^^^^^^^^^^ comment.line.documentation.crux
+// Plain comment.
+// ^^^^^ comment.line.double-slash.crux
+/* block
+   comment */
+// ^^^^^^^ comment.block.crux
+//         ^^ punctuation.definition.comment.end.crux
+let after_block = 1; /* inline */ let tail = 2;
+// <--- storage.type.binding.crux
+//                      ^^^^^^ comment.block.crux
+//                                    ^^^^ variable.other.crux
+
+@target::os("windows")
+// <- punctuation.definition.annotation.crux
+// <~---------- entity.name.function.decorator.crux
+//          ^^^^^^^^^ string.quoted.double.crux
+pub fn open(path: &String, mode: u32): own File fails Error {
+// <--- storage.modifier.crux
+//  ^^ storage.type.function.crux
+//     ^^^^ entity.name.function.crux
+//                 ^^^^^^ entity.name.type.crux
+//                               ^^^ storage.type.primitive.crux
+//                                     ^^^ storage.modifier.crux
+//                                         ^^^^ entity.name.type.crux
+//                                              ^^^^^ keyword.control.exception.crux
+//                                                    ^^^^^ entity.name.type.crux
+    return new File { path: path };
+//  ^^^^^^ keyword.control.flow.return.crux
+//         ^^^ keyword.other.crux
+}
+
+fn first(items: &Array<u8>): &u8 from items {
+//                               ^^^^ keyword.other.from.crux
+//                                    ^^^^^ variable.other.crux
+//                     ^^ storage.type.primitive.crux
+    return items.get(0);
+//               ^^^ entity.name.function.member.crux
+}
+
+fn File.close(self: &mut File) {}
+// ^^^^ entity.name.type.crux
+//      ^^^^^ entity.name.function.crux
+//            ^^^^ variable.language.self.crux
+//                   ^^^ storage.modifier.crux
+
+drop fn File(self: &mut File) {}
+// <---- keyword.other.drop.crux
+//   ^^ storage.type.function.crux
+//      ^^^^ entity.name.type.crux
+
+c struct Header {
+// <- storage.modifier.layout.crux
+//^^^^^^ storage.type.struct.crux
+//       ^^^^^^ entity.name.type.crux
+    size: u32;
+//  ^^^^ variable.other.crux
+}
+
+c enum Status: u32 { ok = 0, failed = 1 }
+//^^^^ storage.type.enum.crux
+//     ^^^^^^ entity.name.type.crux
+//                   ^^ variable.other.crux
+
+enum Event {
+    none,
+    count { value: i32 },
+}
+
+type Bytes = Array<u8>;
+// <---- storage.type.type.crux
+//   ^^^^^ entity.name.type.crux
+
+extern C fn puts(text: c_char*): c_int;
+// <------ storage.modifier.linkage.crux
+//     ^ storage.modifier.linkage.crux
+//                     ^^^^^^ storage.type.primitive.crux
+//                           ^ keyword.operator.crux
+//                               ^^^^^ storage.type.primitive.crux
+
+fn from_bytes(from: u8): u8 { return from; }
+// ^^^^^^^^^^ entity.name.function.crux
+//            ^^^^ variable.other.crux
+//                                   ^^^^ variable.other.crux

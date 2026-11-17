@@ -1,0 +1,45 @@
+# Crux for VS Code
+
+Syntax support for the Crux language plus a thin client for the Crux language server.
+
+- `syntaxes/crux.tmLanguage.json`: TextMate grammar (highlighting only, no name resolution).
+- `language-configuration.json`: `//` and `/* */` comments, brackets, auto-closing pairs,
+  indentation and on-enter rules (`///` doc comments continue on Enter).
+- `src/extension.ts`: starts `crux lsp` over stdio. All language logic lives in the server; the
+  extension does no formatting or analysis of its own.
+
+## Settings
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `crux.server.path` | `crux` | `crux` executable; a bare name is looked up on `PATH`, a relative path is resolved against the first workspace folder. |
+| `crux.server.enabled` | `true` | Start the language server. |
+
+If the executable is missing, or exits at once (a `crux` build without the `lsp` subcommand), the
+extension warns once and keeps the syntax features. It never restarts the server in a loop; run
+**Crux: Restart Language Server** after installing or fixing it.
+
+## Build, test, package
+
+```sh
+npm ci
+npm run compile     # type-check (tsc --noEmit) + bundle to dist/extension.js (esbuild)
+npm test            # corpus check + scope assertions, see below
+npm run package     # crux.vsix
+code --install-extension crux.vsix
+```
+
+For development open this folder in VS Code and press F5 (Extension Development Host); run
+`npm run watch` alongside.
+
+## Grammar tests
+
+- `test/check-grammar.mjs` tokenizes every `examples/**/*.cx`, `tests/formatter/*.cx` and
+  `test/scopes/*.cx` (except `invalid*.cx`) and fails on `invalid.*` tokens, strings not
+  closed on their line, block comments open at end of file, unscoped code characters, or a key
+  scope (keywords, types, numbers, strings, annotations, ...) never produced.
+  `python scripts/check-editor-grammars.py --vscode` (repository root) adds the accepted-program
+  fixtures extracted from `tests/test_compiler.py` and `docs/*_cases.json`.
+- `test/scopes/*.cx` are [vscode-tmgrammar-test](https://github.com/PanAeon/vscode-tmgrammar-test)
+  assertion files: a `// ^^^ scope` line asserts the scope of the columns above it in the nearest
+  preceding code line, `// <--- scope` starts at column 0.
