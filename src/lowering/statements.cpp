@@ -57,7 +57,7 @@ void Backend::cleanup_deferred(const Stmt& st) {
     const bool owned = call.type.needs_cleanup();
     std::string dest;
     if (passing(call.type) == Passing::Indirect) {
-        dest = owned ? owned_temporary(call).pointer : scratch(call.type);
+        dest = owned ? owned_temporary(call).pointer : deferred.result;
     }
     auto result = invoke(call, captured, dest);
     if (owned) {
@@ -116,10 +116,18 @@ void Backend::discard(const Expr& e) {
         expression(e);
     }
 }
+// Scratch copies never outlive their statement: bindings, assignments, `if let` and match arms
+// copy out of them, and borrowed rvalues live in Temporary slots instead. Slots taken by an
+// enclosing statement (a match scrutinee, an `if` condition) stay taken while its body runs.
 void Backend::statement(const Stmt& st) {
     if (ended) {
         return;
     }
+    const auto mark = taken_scratch.size();
+    lower_statement(st);
+    release_scratch(mark);
+}
+void Backend::lower_statement(const Stmt& st) {
     switch (st.kind) {
     case Stmt::Block:
         scopes.emplace_back();
@@ -192,10 +200,14 @@ void Backend::statement(const Stmt& st) {
         break;
     case Stmt::Defer: {
         auto name = "%defer" + std::to_string(deferred_calls.size());
-        DeferredSlot slots{frame.flag(name + ".live"), {}};
+        DeferredSlot slots{frame.flag(name + ".live"), {}, {}};
         for (size_t i = 0; i < st.expr->args.size(); ++i) {
             slots.arguments.push_back(
                 frame.slot(name + ".arg" + std::to_string(i), ty(st.expr->args[i]->type)));
+        }
+        const auto& result = st.expr->type;
+        if (passing(result) == Passing::Indirect && !result.needs_cleanup()) {
+            slots.result = frame.slot(name + ".result", ty(result));
         }
         const auto& deferred = deferred_calls.emplace(&st, std::move(slots)).first->second;
         for (size_t i = 0; i < st.expr->args.size(); ++i) {

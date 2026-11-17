@@ -100,6 +100,7 @@ std::string Backend::run() {
             owned_temporary_id = 0;
             scratch_id = 0;
             spare_scratch.clear();
+            taken_scratch.clear();
             owned_temporaries.clear();
             deferred_calls.clear();
             matches.clear();

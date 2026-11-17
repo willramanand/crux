@@ -3273,6 +3273,36 @@ fn main(): i32 { let w = Wide { a: 1, b: 2, c: 3, d: 4, e: 5 };
             body = body[:body.index("\n}\n")]
             self.assertEqual(len(re.findall(r"= alloca %coval_user_main\.Wide\b", body)), 2, body)
 
+    # A scratch copy (a discarded or viewed rvalue, a deferred call's result) is dead once its
+    # statement ends or its scalar is read, so frames grow with the values live at once, not with
+    # call sites: 14 sites of a ~600 KB value once took 14 slots and overflowed the stack.
+    def test_aggregate_scratch_reuse(self):
+        zeros = lambda count: "[" + ", ".join(["0"] * count) + "]"
+        sites = range(14)
+        text = "\n".join([
+            "module main;",
+            "struct Big { tag: u64; d0: u64[65535]; d1: u64[9465]; }",
+            "noinline fn make(t: u64): Big { return Big { tag: t, d0: " + zeros(65535) +
+            ", d1: " + zeros(9465) + " }; }",
+            "noinline fn viewed(): u64 { return " +
+            " + ".join(f"make({i}).tag" for i in sites) + "; }",
+            "noinline fn discarded(): u64 { " + "make(1); " * len(sites) + "return 7; }",
+            "noinline fn deferred(x: i32): i32 { defer make(1); " +
+            " ".join(f"if (x == {i}) {{ return {i}; }}" for i in sites) + " return 14; }",
+            "fn main(): i32 { return ((viewed() % 100) + discarded()) as i32 + deferred(20); }",
+            ""])
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(text, 91 + 7 + 14, mode=mode)
+        for ir in self.generated_ir(text):
+            for function in ("viewed", "discarded", "deferred"):
+                with self.subTest(function=function):
+                    body = ir[ir.index(f"@coval_fn_main${function}("):]
+                    body = body[:body.index("\n}\n")]
+                    slots = re.findall(r"(%[\w.$]+) = alloca %coval_user_main\.Big\b", body)
+                    self.assertEqual(len(slots), 1, slots)
+            self.assertRegex(ir, r"%defer0\.result = alloca %coval_user_main\.Big\b")
+
     def assert_call_boundaries(self, ir):
         # A memory value is loaded or stored whole only to cross a call or return: loaded right
         # before it is passed or returned, stored from a parameter or a call result. Arrays never

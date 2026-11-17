@@ -36,6 +36,8 @@ class Backend {
     struct DeferredSlot {
         std::string flag;
         std::vector<std::string> arguments;
+        // Where an Indirect result without cleanup lands, shared by every exit's emission.
+        std::string result;
     };
     std::vector<std::vector<CleanupAction>> scopes;
     std::map<const Stmt*, DeferredSlot> deferred_calls;
@@ -50,8 +52,12 @@ class Backend {
     std::map<std::string, std::string> drop_names, type_labels;
     std::vector<Type> drop_types;
     int owned_temporary_id = 0, scratch_id = 0;
-    // Indirect argument copies whose call has returned, by IR type: free for the next scratch.
+    // Scratch slots by IR type that hold nothing live: free for the next scratch().
     std::map<std::string, std::vector<std::string>> spare_scratch;
+    // Scratch slots in use, as (IR type, slot), in the order taken. A statement or a scalar
+    // expression hands back every slot taken since it began (release_scratch), since nothing
+    // reads a scratch copy after its statement ends or its scalar result is computed.
+    std::vector<std::pair<std::string, std::string>> taken_scratch;
     // Constant array literals by type + value text, each emitted once per module.
     std::map<std::string, std::string> array_constants;
 
@@ -71,6 +77,8 @@ class Backend {
     std::string member(const Type& type, const std::string& base, size_t index,
                        std::optional<size_t> inner = std::nullopt);
     std::string scratch(const Type& type);
+    // Returns the scratch slots taken after the first `mark` to the spare pool.
+    void release_scratch(size_t mark);
 
     // types.cpp: named type declarations, constants, resource labels.
     std::string type_label(const Type& type);
@@ -117,7 +125,9 @@ class Backend {
     void flush_temporaries();
     void consume(const Expr& e);
     void discard(const Expr& e);
+    // Lowers `st` (lower_statement), then frees the scratch slots it took.
     void statement(const Stmt& st);
+    void lower_statement(const Stmt& st);
 
     // expressions.cpp: places, values, casts, arithmetic, match.
     // Sized arrays, structs, enums, results and optionals live in memory: built in place,

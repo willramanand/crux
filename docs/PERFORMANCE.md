@@ -165,15 +165,16 @@ Largest stack frame at 64 KiB, as a multiple of the value size (R1 in parenthese
 
 | Shape | -O0 | -O2 |
 | --- | ---: | ---: |
-| binding / assign | 5 (11) | 1 (0) |
+| binding | 5 (11) | 1 (0) |
+| assign | 4 (11) | 1 (0) |
 | param | 2 (8) | 1 (0) |
 | return | 1 (3) | 1 (0) |
-| optional | 4 (11) | 3 (1) |
+| optional | 3 (11) | 2 (1) |
 | enum_match | 2 (4) | 1 (1) |
 | result_try | 2 (3) | 0 (0) |
 | literals | 1 (3) | 1 (0) |
 
--O0 frames shrank on every shape: copies are built straight into their destination and argument copies are reused once their call returns (-O0 has no stack colouring, so lifetime markers would not help). -O2 frames are larger than R1's on several shapes: with SSA returns LLVM deleted dead whole-value copies outright, while a memory slot keeps one. This misses the design's "-O2 <= baseline" target; it is bounded (<= 3x value size against the 8 MiB stack R1b reserves on Windows) and recorded rather than tuned.
+-O0 frames shrank on every shape: copies are built straight into their destination, and a scratch copy (argument copy, discarded or viewed rvalue, assignment source) goes back to a per-function pool once its call returns, its scalar is read or its statement ends (-O0 has no stack colouring, so lifetime markers would not help). The -O0 frame is therefore one slot per binding, match, defer and owned temporary plus the most scratch copies live within one statement, not one per call site: the milestone review's 14 discarded or viewed calls of a ~600 KB value, or one such `defer` re-emitted at 14 returns, took 14-15 slots and overflowed the stack, and now take one (`test_aggregate_scratch_reuse`). Bindings do not share slots across scopes, so a function with many large locals still grows with them (binding 5x = five locals). Measured after that fix ([raw](../benchmarks/performance/2026-11-17/windows-frames-scratch-reuse.json), same multiples at 1 MiB): assign 5x -> 4x and optional 4x -> 3x at -O0, optional 3x -> 2x at -O2, the rest unchanged. -O2 frames are larger than R1's on several shapes: with SSA returns LLVM deleted dead whole-value copies outright, while a memory slot keeps one. This misses the design's "-O2 <= baseline" target; on these shapes it is at most 2x value size against the 8 MiB stack R1b reserves on Windows, and is recorded rather than tuned.
 
 Runtime kernels (`benchmark_runtime.py --workload aggregates`, O2, CPU 2, 7 samples + 2 warmup, medians in ms). The internal Direct limit was chosen by A/B:
 
@@ -199,7 +200,7 @@ All medians are at or below R1's observed maximum. A separate 7-sample `--baseli
 
 Conformance wall time, Windows Release, the R1 suite (`tests/test_compiler.py` at `75ee66b`, 151 test groups, O0 + O2), two alternating rounds: R1 281.5 s / 263.0 s, R1b 256.5 s / 268.2 s. The difference is within round-to-round noise. The only R1b failures are R1's 4096-byte rejection cases, which R1b now accepts; the R1 benchmark binary predates the R1 milestone-review fixes and fails those ten cases (all fast rejections). The current suite (155 groups, including the 64 KiB and 1 MiB aggregate tests) took 258.7 s on R1b.
 
-Linux (WSL, ext4 build dir, clang 23, Release host compiler, 3 samples at 64 KiB and 1 MiB): every shape compiles and runs at both levels in at most 0.27 s. Frames from `-fstack-size-section` + `llvm-readobj --stack-sizes` match the Windows multiples above on every shape except `result_try` at -O2 (1x on Linux, 0x on Windows). [Raw Linux runs](../benchmarks/performance/2026-11-17/linux-compile-r1b.json). Linux runtime kernels were not run.
+Linux (WSL, ext4 build dir, clang 23, Release host compiler, 3 samples at 64 KiB and 1 MiB): every shape compiles and runs at both levels in at most 0.27 s. Frames from `-fstack-size-section` + `llvm-readobj --stack-sizes`, measured before the scratch-pool fix, match the Windows multiples from before it on every shape except `result_try` at -O2 (1x on Linux, 0x on Windows). [Raw Linux runs](../benchmarks/performance/2026-11-17/linux-compile-r1b.json). Linux runtime kernels were not run.
 
 ## Reproduce
 

@@ -365,7 +365,11 @@ std::string Backend::expression(const Expr& e) {
     // Claim the owned slot before the operands so slot numbering stays pre-order.
     const bool owned = e.kind != Expr::Temporary && e.type.needs_cleanup() && !e.is_place;
     const ResourceSlot* resource = owned ? &owned_temporary(e) : nullptr;
+    // A scalar result never points into scratch (borrows reach places or Temporary slots), so
+    // the copies built for it, such as `make().tag`'s struct, are dead once it is computed.
+    const auto mark = taken_scratch.size();
     auto value = expression_value(e);
+    release_scratch(mark);
     if (resource) {
         line("store " + ty(e.type) + " " + value + ", ptr " + resource->pointer);
         line("store i1 true, ptr " + resource->flag);

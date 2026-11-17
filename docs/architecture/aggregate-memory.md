@@ -268,18 +268,26 @@ values in memory (R1b)", raw `benchmarks/performance/2026-11-17/`.
     decision 3; corpus scans (941 + 16595 IR files) found no store / memcpy-memset destination / sret through one.
   - Scratch reuse instead of lifetime markers: Indirect argument copies return to a per-function spare pool (by LLVM
     type) once the call returns; `scratch()` takes a spare first. -O0 has no stack colouring, so markers would not
-    shrink -O0 frames; the pool does (64 KiB param shape 5x -> 2x value size). Every shape now meets the step-7
-    bound (live copies + 2) x value size: binding 5x = five live locals, assign 5x = three locals + two scratch,
-    optional 4x = two locals + two scratch, param 2x = one local + one reused argument copy.
+    shrink -O0 frames; the pool does (64 KiB param shape 5x -> 2x value size).
+  - Review fix: the step-7 pool held only argument copies, so discarded / viewed rvalues and each defer emission
+    took a fresh slot per call site (14 sites of ~600 KB overflowed the stack; 4100 discards at 1 MiB = 4.29 GB
+    frame). Every scratch slot is now recorded; a statement frees the slots it took when it ends, a scalar
+    expression frees its own once computed, and each defer has one `%deferN.result` shared by every exit. Safe
+    because nothing reads scratch after that point (bindings / assign / if-let / match arms copy out; borrowed
+    rvalues are Temporary slots; no scalar result points into scratch); slots of an enclosing statement stay taken
+    while its body runs. Measured -O0 bound: frame <= (bindings + match / defer / owned-temporary slots + most
+    scratch live in one statement) x value size. 64 KiB shapes: binding 5x = five locals, assign 4x = three locals
+    + one scratch, optional 3x = two locals + one scratch, param 2x = one local + one argument copy.
 - Step 8: compile A/B table, conformance wall time, kernels and frames in PERFORMANCE.md; CMake 0.3.8.
 
 Deviations:
 
 - Cap lifted at step 6 as this doc orders (coordinator brief named step 8; step 8 here only measures).
-- -O2 frames exceed the R1 baseline on some shapes (64 KiB: binding/param/return/literals 1x vs 0x, optional 3x vs
+- -O2 frames exceed the R1 baseline on some shapes (64 KiB: binding/param/return/literals 1x vs 0x, optional 2x vs
   1x). The baseline's SSA returns let LLVM delete dead copies outright; memory slots keep one. -O0 frames are all
-  below baseline. Verification target "O2 <= baseline" not met; recorded rather than chased (bounded, <= 3x value
-  size, 8 MiB stack).
+  below baseline. Verification target "O2 <= baseline" not met; recorded rather than chased. -O2 frames follow the
+  same per-function bound as -O0 (no lifetime markers, so no guaranteed colouring); on the 9 benchmark shapes they
+  are <= 2x value size against the 8 MiB stack.
 - Kernel `struct_step` +1.6% median vs R1 in paired runs (inside the baseline's observed max band).
 - Linux Debug/Release ctest and Linux frames ran after the rebase onto the Q milestone (frames match Windows;
   the harness's Linux frame probe needed `-fstack-size-section`). Linux runtime kernels not run.

@@ -1,5 +1,8 @@
 #include "lowering/backend.hpp"
 
+#include <algorithm>
+#include <iterator>
+
 namespace coval::lowering {
 Backend::Passing Backend::passing(const Type& type) const {
     if (!memory(type)) {
@@ -97,7 +100,14 @@ std::string Backend::call_value(const Expr& call, const std::string& dest) {
     auto value = invoke(call, args, dest);
     for (size_t i = 0; i < call.args.size(); ++i) {
         if (passing(call.args[i]->type) == Passing::Indirect) {
-            spare_scratch[ty(call.args[i]->type)].push_back(args[i].substr(4)); // "ptr %aggN"
+            auto slot = args[i].substr(4); // "ptr %aggN"
+            auto taken = std::find_if(taken_scratch.rbegin(), taken_scratch.rend(),
+                                      [&](const auto& entry) { return entry.second == slot; });
+            if (taken == taken_scratch.rend()) {
+                throw std::logic_error("internal error: argument copy released twice");
+            }
+            taken_scratch.erase(std::next(taken).base());
+            spare_scratch[ty(call.args[i]->type)].push_back(std::move(slot));
         }
     }
     return value;
