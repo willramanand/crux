@@ -1631,6 +1631,18 @@ class CompilerTests(unittest.TestCase):
         for escape in ('\\u{}','\\u{d800}','\\u{dfff}','\\u{110000}','\\u{1234567}'):
             self.reject(f'module unicode; @target::os("{escape}") fn selected(){{}}','E0007')
 
+    def test_over_long_import_is_diagnosed(self):
+        # Fuzz finding: a module name longer than the host's NAME_MAX made the import probe throw
+        # filesystem_error ("File name too long"), reported as internal error E9000.
+        for name in ("a"*300, "a::"+"b"*300):
+            source = self.fixture("module long_import; import "+name+"; fn main(){}")
+            result = self.invoke("check", source, "--format", "json")
+            data = self.envelope(result)
+            self.assertNotEqual(result.returncode, 0)
+            codes = [d["code"] for d in data["diagnostics"]]
+            self.assertNotIn("E9000", codes, data)
+            self.assertTrue({"E0002", "E0110"} & set(codes), data)
+
     def test_nesting_and_malformed_smoke(self):
         self.reject("module types; fn f(x:"+"("*300+"i32"+")"*300+"){}", "E0002")
         self.reject("module types; fn f(x:"+"& "*300+"i32){}", "E0002")

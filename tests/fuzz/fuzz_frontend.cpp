@@ -62,9 +62,6 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     } catch (const coval::FormatError&) {
         // Formatter refusal (syntax errors, unsupported layout) is a diagnosed outcome too.
         ++diagnosed_inputs;
-    } catch (const std::filesystem::filesystem_error&) {
-        // Import resolution against the empty module root.
-        ++diagnosed_inputs;
     }
     // Any other exception escapes: libFuzzer reports it as a crash (an internal compiler error).
     return 0;

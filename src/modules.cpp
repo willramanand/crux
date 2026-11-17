@@ -50,7 +50,7 @@ class Loader {
             if (auto found = owner.dependencies.find(alias); found != owner.dependencies.end()) {
                 auto local = name;
                 std::replace(local.begin(), local.end(), '.', '/');
-                if (fs::exists(result.module_root / (local + ".coval")) ||
+                if (probe(unit, import, result.module_root / (local + ".coval")) ||
                     names.contains(unit.package_id + '.' + name)) {
                     unit.source->fail(
                         "E0113", "dependency alias conflicts with a local module: '" + alias + "'",
@@ -85,10 +85,33 @@ class Loader {
         result.replace_extension(extension == ".crn" ? ".coval" : ".crn");
         return result;
     }
-    bool available(const Request& requested) const {
+    // Filesystem probes on import-derived paths never throw: a name the host cannot represent
+    // (too long, invalid) is a diagnosis at the import, not an internal compiler error.
+    [[noreturn]] static void unusable(Unit& unit, const Import& import,
+                                      const std::error_code& error) {
+        if (error == std::errc::filename_too_long) {
+            unit.source->fail("E0002",
+                              "module import '" + import_spelling(import.path) +
+                                  "' names a path longer than the host allows",
+                              import.span);
+        }
+        unit.source->fail("E0110",
+                          "cannot resolve module import '" + import_spelling(import.path) +
+                              "': " + error.message(),
+                          import.span);
+    }
+    static bool probe(Unit& unit, const Import& import, const fs::path& path) {
+        std::error_code error;
+        const bool found = fs::exists(path, error);
+        if (error) {
+            unusable(unit, import, error);
+        }
+        return found;
+    }
+    bool available(Unit& unit, const Import& import, const Request& requested) const {
         return names.contains(requested.key) ||
-               (!requested.path.empty() &&
-                (fs::exists(requested.path) || fs::exists(counterpart(requested.path))));
+               (!requested.path.empty() && (probe(unit, import, requested.path) ||
+                                            probe(unit, import, counterpart(requested.path))));
     }
     size_t load(Unit& unit, const Import& import, const Request& requested) {
         if (names.contains(requested.key)) {
@@ -104,21 +127,28 @@ class Loader {
                 "this dependency has no Coval entry module; prepare supported bindings explicitly",
                 import.span);
         }
-        if (fs::exists(path) && fs::exists(counterpart(path))) {
+        if (probe(unit, import, path) && probe(unit, import, counterpart(path))) {
             unit.source->fail("E0115",
                               "both legacy and Coval sources exist for module '" +
                                   import_spelling(import.path) +
                                   "'; run coval migrate after resolving the conflict",
                               import.span);
         }
-        if (!fs::is_regular_file(path)) {
+        std::error_code error;
+        if (!probe(unit, import, path) || !fs::is_regular_file(path, error)) {
+            if (error) {
+                unusable(unit, import, error);
+            }
             unit.source->fail("E0110",
                               "cannot find module or symbol import '" +
                                   import_spelling(import.path) + "' under " +
                                   requested.module_root.string(),
                               import.span);
         }
-        path = fs::canonical(path);
+        path = fs::canonical(path, error);
+        if (error) {
+            unusable(unit, import, error);
+        }
         if (!within_root(path, requested.allowed_root)) {
             unit.source->fail("E0114", "module resolves outside the declared module root",
                               import.span);
@@ -251,11 +281,11 @@ class Loader {
                 std::pair{import.span, "import '" + import_spelling(import.path) + "'"});
             auto selected = request(unit, import, import.path);
             std::string member;
-            if (!selected.package_entry && !available(selected)) {
+            if (!selected.package_entry && !available(unit, import, selected)) {
                 const auto dot = import.path.find_last_of('.');
                 if (dot != std::string::npos) {
                     auto parent = request(unit, import, import.path.substr(0, dot));
-                    if (available(parent) || parent.package_entry) {
+                    if (available(unit, import, parent) || parent.package_entry) {
                         member = import.path.substr(dot + 1);
                         selected = std::move(parent);
                     }
