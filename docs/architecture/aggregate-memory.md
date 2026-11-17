@@ -276,11 +276,23 @@ values in memory (R1b)", raw `benchmarks/performance/2026-11-17/`.
     expression frees its own once computed, and each defer has one `%deferN.result` shared by every exit. Safe
     because nothing reads scratch after that point (bindings / assign / if-let / match arms copy out; borrowed
     rvalues are Temporary slots; no scalar result points into scratch); slots of an enclosing statement stay taken
-    while its body runs. Measured -O0 bound: frame <= (bindings incl. match-arm bindings + match-scrutinee /
-    defer / owned-temporary / checker-temporary slots + most scratch taken within one statement or scalar
-    subexpression) x value size. Open: those per-slot kinds still grow per site (14 `match boxed(1) { .full { v }
-    => v.tag, ... }` over ~600 KB still overflow); pooling them is a follow-up. 64 KiB shapes: binding 5x = five locals, assign 4x = three locals
-    + one scratch, optional 3x = two locals + one scratch, param 2x = one local + one argument copy.
+    while its body runs.
+  - Review fix 2: statement slots. Match scrutinees, `if let` / arm bindings, memory checker temporaries (rvalue
+    receivers, rvalue array bases) and memory owned temporaries still took one slot per site (14 sites of ~600 KB
+    overflowed). They now come from the same pool (`statement_slot`; symbols map to it through `place()`), freed
+    only at statement end, never at scalar end (a scalar may point into a Temporary). Safe because each dies in its
+    statement: if-let / arm binding scopes close inside it, the checker rejects a reference escaping them (E0204)
+    or retained into a temporary (E0204 / E0902), scrutinees are copied out of or dropped in the arms, and
+    temporaries / owned temporaries are consumed or dropped with the statement's pending temporaries, which every
+    try / return / break / continue edge flushes first. `release_statement_slots` throws if a pending temporary or
+    scope cleanup still names the slot. Kept per site, with reasons: block `let` / `var` locals (live to block
+    end; sharing needs liveness, not lexical marks), parameters, `defer` captured arguments and its owned result
+    (re-emitted at every exit, after the statements that took pool slots have ended), and scalar slots (<= 8 B:
+    borrowed arm bindings, owner pointers such as an owner dereference's temporary, drop flags).
+  - Measured -O0 bound: frame <= (block locals + defer slots + most pooled slots held at once by one statement and
+    its enclosing statements) x value size, plus 8 B per scalar site. 64 KiB shapes (unchanged by review fix 2):
+    binding 5x = five locals, assign 4x = three locals + one scratch, optional 3x = two locals + one scratch, param
+    2x = one local + one argument copy.
 - Step 8: compile A/B table, conformance wall time, kernels and frames in PERFORMANCE.md; CMake 0.3.8.
 
 Deviations:
