@@ -1,25 +1,26 @@
 # Coval status
 
-Roadmap: `ROADMAP.md`. Spec gaps resolved 2026-11-16: `docs/Coval_Arrays_Text_Amendment.md`.
+Roadmap: `ROADMAP.md`. Spec gaps: `docs/Coval_Arrays_Text_Amendment.md`. Audit: `docs/audits/2026-11-16-project-audit.md`.
 
 ## Current
 
-- R1 arrays/slices: done on branch `r1-arrays` (Windows Debug/Release + Linux Debug ctest 8/8, check-cpp clean).
-  Milestone review pending, then merge to `main` (local, no push).
-- R1b aggregate memory: planner running -> save as `docs/architecture/aggregate-memory.md` -> builder.
-- R3 editors: branch `worktree-agent-a444167fd8d926c81` (tree-sitter, Zed, VS Code) done, unreviewed. After merge
-  bump Zed grammar `rev` if 350116e rewritten.
-- R3 LSP: builder running (`coval lsp`).
-- Project audit: reviewer running -> findings into ROADMAP.
+- R1 arrays/slices: committed on `r1-arrays` (3b5b1c0). Milestone review running. Blocker before merge: audit #1
+  (`[N]` suffix depth crash) -> lead fixes with review findings, then merge to `main` (local, no push).
+- R1b steps 1-2 (benchmark harness, `src/lowering/` split + Frame): builder running, own worktree.
+- Q quality infra (fast suite, cache lock, bounded reads, sanitizers/fuzz, pre-push tests): builder running.
+- R3 editors: branch `worktree-agent-a444167fd8d926c81` done, unreviewed. Bump Zed grammar `rev` if 350116e rewritten.
+- R3 LSP: branch `worktree-agent-a414fa39c8e133a83` (54c0b72) done, unreviewed. Merge note: `Program` gains both
+  `resolutions` and `traits_final`; add `case Type::Array` to `display_type` in `src/resolution.cpp`; then fix
+  IMPLEMENTATION.md "no LSP" lines 45 + 336. Requirements-doc status line skipped (hash-pinned).
 
 ## Next
 
-1. R1 review -> merge. 2. R1b build. 3. R1c (repeat literal, const lengths, SliceMut/slice(), type aliases).
-4. R2 text (minimal unsafe retype). 5. R3 review + merge editors/LSP.
+1. R1 fix-up + merge. 2. Merge Q, R1b steps 3-8. 3. R1c. 4. R2. 5. R3 step 0 (multi-error) + review/merge editors/LSP.
 
 ## Gotchas
 
-- Crew: max 2 concurrent builders; reviewer/verifier only at milestone end.
+- Crew: max 2 concurrent builders; reviewer/verifier only at milestone end. Test tiers: memory `test-tiers`.
+- Agents must not run `build/covalc.exe` (locks lead rebuilds) -> private copies.
 - Values containing arrays capped at 4096 bytes (E0002) until R1b.
 - Stash `659cf830860a62874c3042baff7de083be069f0c` = old text prototype, local only. Never apply unchanged; don't
-  reuse its native scalar routines. Its `type` alias is now spec-approved but re-implement per amendment.
+  reuse its native scalar routines; re-implement `type` alias per amendment.
