@@ -5,9 +5,10 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Coval_Arrays_Text_Amendment.md`. Audit: 
 ## Current
 
 - R1 arrays/slices: done, verified, pushed.
-- R1b: steps 1-8 + review fixes on `r1b-harness-frame` (d742482): aggregates in memory, Direct<=32 B / Indirect
-  noalias+sret, cap 1 MiB, scratch + statement-slot pools (frame no longer grows per call site). Review PASS ->
-  fixes -> fresh verifier running -> merge + push + notify. Defaults: Windows exe /STACK 8 MiB; Direct 32 B.
+- R1b: steps 1-8 + review fixes merged to main (d742482), verified, pushed: aggregates in memory, Direct<=32 B /
+  Indirect noalias+sret, cap 1 MiB, scratch + statement-slot pools. Defaults: Windows exe /STACK 8 MiB; Direct 32 B.
+  Verifier nits: N large temps in one statement = N slots (doc'd); `release_statement_slots` guard ignores
+  field ptrs derived from slot.
   Open: slot pool keyed by IR type (size-class pool = open item in aggregate-memory.md). Audit #6 (typed IR
   builder) -> R1b step 9 after merge, before R1c-2.
 - Q quality infra: done, reviewed, verified, pushed (29fad86 incl. pre-push build-first fix). User review: Windows publish retry
@@ -22,12 +23,11 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Coval_Arrays_Text_Amendment.md`. Audit: 
 
 ## Next
 
-1. R1b milestone review + merge. 2. R1b step 9 (typed IR builder). 3. R1c phase 2. 4. R2. 5. R3 step 0 (multi-error) + review/merge editors/LSP.
+1. R1c rebase onto main. 2. R1b step 9 (typed IR builder). 3. R1c phase 2. 4. R2. 5. R3 step 0 (multi-error) + review/merge editors/LSP.
 
 ## Gotchas
 
 - Crew: max 2 concurrent builders; reviewer/verifier only at milestone end. Test tiers: memory `test-tiers`.
 - Agents must not run `build/covalc.exe` (locks lead rebuilds) -> private copies.
-- main: values with arrays capped 4096 B until R1b merges (then 1 MiB).
 - Stash `659cf830860a62874c3042baff7de083be069f0c` = old text prototype, local only. Never apply unchanged; don't
   reuse its native scalar routines; re-implement `type` alias per amendment.
