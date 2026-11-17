@@ -4,10 +4,12 @@
 
 #include <array>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <iomanip>
 #include <limits>
+#include <thread>
 #ifdef _WIN32
 #include <process.h>
 #else
@@ -217,6 +219,16 @@ void write_file(const std::filesystem::path& path, const std::string& text) {
 void publish_file(const std::filesystem::path& staged, const std::filesystem::path& destination) {
     std::error_code error;
     std::filesystem::rename(staged, destination, error);
+#ifdef _WIN32
+    // Windows refuses to replace a file another process still holds open without delete
+    // sharing: an executable that has just exited, an antivirus scan, an indexer. Those holds
+    // are brief, so retry for up to about 3 s before reporting the output as unreplaceable.
+    for (int attempt = 0; error == std::errc::permission_denied && attempt < 30; ++attempt) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        error.clear();
+        std::filesystem::rename(staged, destination, error);
+    }
+#endif
     if (error) {
         std::error_code ignored;
         std::filesystem::remove(staged, ignored);

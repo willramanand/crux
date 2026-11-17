@@ -7,6 +7,7 @@ import random
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -2065,6 +2066,26 @@ class CompilerTests(unittest.TestCase):
         self.assertEqual(subprocess.run([str(output)],timeout=10).returncode,7)
         self.assertTrue((blocker/"keep").is_file())
         self.assertEqual(sorted(p.name for p in source.parent.glob(".program.coval-staged*")),[blocker.name])
+
+    @unittest.skipUnless(os.name=="nt","Windows refuses to replace a file held open")
+    def test_publish_waits_for_brief_output_holds(self):
+        """An output held open briefly (a just-exited program, an antivirus scan) is replaced."""
+        source=self.fixture("module held; fn main():i32{return 3;}","held output")
+        output=source.parent/"program.exe"
+        cache=source.parent/"cache"
+        self.envelope(self.invoke("build",source,"-o",output,"--cache-root",cache,"--format","json"))
+        source.write_text(source.read_text().replace("return 3;","return 4;"))
+        # Python opens files without delete sharing, which blocks a rename over the output.
+        holder=open(output,"rb")
+        release=threading.Timer(1.0,holder.close)
+        release.start()
+        try:
+            data=self.envelope(self.invoke("build",source,"-o",output,"--cache-root",cache,"--format","json"))
+            self.assertEqual(data["status"],"success",data)
+        finally:
+            release.join()
+            holder.close()
+        self.assertEqual(subprocess.run([str(output)],timeout=10).returncode,4)
 
     def test_public_interface_metadata(self):
         source=self.fixture("module api; pub const answer:i32=1+1; fn hidden():i32{return 0;} fn main():i32{return answer;}")
