@@ -162,7 +162,8 @@ IR size stays O(source), never O(array length): no per-element unrolled copies o
 3. [O] Memory repr for arrays + structs (Initializer, ArrayLiteral global/memset, Member, Index, Name, Deref,
    Temporary, Move, New, Binding, Assign, Return, defer capture, owned temps). Boundaries via shims. ~350 lines,
    medium risk. Check: full suite Win Debug; new `test_aggregate_copy_semantics` O0 + O2 (copy independence,
-   `f(s, &mut s)`, swap-assign, `defer bump(&mut x); return x;`, defer arg mutated after capture, New alloc order via
+   `f(s, &mut s)`, swap-assign, defer arg mutated after capture (`defer bump(&mut x); return x;` is
+   checker-guarded: E0202, the deferred loan conflicts with the return's read), New alloc order via
    `resources()`); IR grep: no insertvalue/extractvalue/phi on struct/array types.
 4. [O] Optionals + enums + results (Present, Null, OptionalTest, `??`, IfLet, Variant, match slots/bindings/arm
    results, Try payloads). ~350 lines, medium-high risk. Check: suite (`resources()` tests assert exact drop/free

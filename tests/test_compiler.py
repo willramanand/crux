@@ -331,6 +331,9 @@ class CompilerTests(unittest.TestCase):
         cases=[
             ("fn main(){var x=1;defer inspect(&x);x=2;}","E0202","error"),
             ("fn main(){var x=1;defer edit(&mut x);let y=x;}","E0202","error"),
+            # Returning a value a defer still mutably borrows is rejected, so no copy-timing rule
+            # for it is needed (docs/architecture/aggregate-memory.md step 3).
+            ("struct W{a:i64;b:u8[4];} fn bump(w:&mut W){w.a+=1;} fn f():W{var x=W{a:1,b:[1,2,3,4]};defer bump(&mut x);return x;} fn main(){}","E0202","error"),
             ("fn main(){var x=1;let r=&mut x;defer edit(r);*r=2;}","E0202","error"),
             ("struct Item{value:i32;} fn main(){var x=new Item{value:1};defer inspect(&x.value);let y=move x;}","E0202","error"),
             ("struct Item{value:i32;} fn main(){var x=new Item{value:1};defer inspect(&x.value);x=new Item{value:2};}","E0202","error"),
