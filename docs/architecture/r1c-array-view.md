@@ -268,4 +268,35 @@ compare unsigned before subtracting. Each mitigation tested.
 
 ## Implementation notes
 
-(fill when done)
+### Phase R1c-1 (steps 1-7, frontend)
+
+Commits: a1b031e lengths, 16d2b0e repeat, aecf758 SliceMut, 3e81e38 slice(), 5422e8e aliases, ad580c3 while (true),
+46f9073 formatter. No `src/lowering/*` / `llvm_backend.cpp` edits.
+
+- Lengths: `Type::length_expr` keeps the parsed expression; `fold_length` (checked u64, + - * /, consts any integer
+  type) runs in `resolve_type`. Const pass hoisted before signatures (`Checker::constants()`, `program.order`), so const
+  diagnostics now precede signature diagnostics. Const initializer call: unknown callee E0100, known callee E0901
+  (Calls #11).
+- Repeat `[v; N]`: `Expr::ArrayRepeat` + `count`; needs an expected fixed `T[N]` (else E0102), copyable T. Borrow
+  checker evaluates `v` once. Building one -> E9000 "unchecked literal reached LLVM lowering" until R1c-2.
+- SliceMut: `Type::slice()` = any reference to an unsized array. SliceMut -> Slice coercion = `&*e` shared reborrow, so
+  the borrow checker freezes the mutable view while the shared one lives. Native SliceMut needed no backend change.
+- `x.slice(s, e)`: `Expr::Subslice`. Result inherits the operand's loans when the base is a view (deref of a
+  reference) and the result is shared or not a place; otherwise a new loan on the base place. Start/end run while the
+  base reservation is held. Findings: `m = (move m).slice(1, n)` in a loop passes (Calls #10 satisfied);
+  `m = m.slice(..)` in a loop is E0902 (reborrow of itself). Return elision follows existing rules (one view param ->
+  elided `from`). `slice()` with no args is E0102.
+- Aliases: resolved once in the declaring unit, memoized (`TypeAlias::resolved`), pre-resolved at the end of each
+  unit's const pass so unused aliases still report cycles. Display-only `Type::spelling`; mismatch text
+  `Bytes (= u8[4])`. `Alias.variant` works via `enum_named`. Bounds + measurements: Calls #12. `interface_text`
+  emits `type Name=<canonical>` for pub aliases (fingerprint changes when the target does; tested).
+- `while (true)`: per-loop break-flag stack; break inside an `if` still counts. Native O0/O2 return from inside the loop
+  works; result obligations and drops behave (lowering already tolerates the unreachable exit block).
+- Formatter: `;` in a List -> space; no inserted trailing comma in a repeat literal. Pre-existing bug fixed: signature
+  ignored trailing commas only before `)`/`}`, so `trailing_commas="multiline"` refused every wrapped array literal
+  (`]` added). arrays + aliases joined the config matrix; `examples/arrays_views.cx` seeds idempotence + fuzz
+  replay.
+- Verification: every new test shown failing on the previous step's binary. Ad hoc formatter fuzz (token re-spacing,
+  comments, 3 configs, 450 cases on the new fixtures): 0 crashes, 0 unstable outputs; 56 safe refusals (E0902),
+  fewer than the same fuzz on the old scalars/results fixtures (148/300), so not new-syntax specific.
+- Not validated: grammars + LSP (R3 merge checklist); `R.ok(..)` through a Result alias (E0110, Calls #13).
