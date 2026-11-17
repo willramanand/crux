@@ -2,6 +2,7 @@
 #include "crux.hpp"
 #include "utf8.h"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <chrono>
@@ -23,16 +24,22 @@ namespace crux {
     throw Stop{};
 }
 std::pair<size_t, size_t> Source::position(size_t byte) const {
-    size_t line = 1, column = 1;
-    for (size_t i = 0; i < std::min(byte, text.size()); ++i) {
-        auto c = static_cast<unsigned char>(text[i]);
-        if (c == '\n') {
-            ++line;
-            column = 1;
-        } else if ((c & 0xc0) != 0x80) {
-            ++column;
-        }
+    if (line_starts.empty() || indexed_data != text.data() || indexed_size != text.size()) {
+        line_starts.assign(1, 0);
+        for (size_t i = 0; i < text.size(); ++i)
+            if (text[i] == '\n')
+                line_starts.push_back(i + 1);
+        indexed_data = text.data();
+        indexed_size = text.size();
     }
+    const size_t end = std::min(byte, text.size());
+    // Last line start <= end; a '\n' at end - 1 starts the line at end, as the old scan did.
+    auto it = std::upper_bound(line_starts.begin(), line_starts.end(), end);
+    const size_t line = static_cast<size_t>(it - line_starts.begin());
+    size_t column = 1;
+    for (size_t i = *(it - 1); i < end; ++i)
+        if ((static_cast<unsigned char>(text[i]) & 0xc0) != 0x80)
+            ++column;
     return {line, column};
 }
 Location Source::locate(Span span) const {

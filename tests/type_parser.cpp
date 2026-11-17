@@ -1,7 +1,9 @@
 #include "crux.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdio>
+#include <utility>
 
 static_assert(alignof(decltype(crux::Expr::constant)) >= 16,
               "compiler constant storage must retain the alignment of its 128-bit value");
@@ -22,7 +24,41 @@ Type parameter(const std::string& spelling) {
     return module.functions.at(0).parameters.at(0).type;
 }
 
+// Reference: the original scan-from-start definition of Source::position.
+std::pair<size_t, size_t> scanned_position(const std::string& text, size_t byte) {
+    size_t line = 1, column = 1;
+    for (size_t i = 0; i < std::min(byte, text.size()); ++i) {
+        auto c = static_cast<unsigned char>(text[i]);
+        if (c == '\n') {
+            ++line;
+            column = 1;
+        } else if ((c & 0xc0) != 0x80) {
+            ++column;
+        }
+    }
+    return {line, column};
+}
+
+void source_positions() {
+    const std::string first = "\n\nmodule caf\xc3\xa9;\r\n// \xe2\x82\xac x\n\nfn f(){}\n";
+    crux::Source source{"positions.cx", first, {}};
+    // Every byte, including one just after each '\n' and positions past the end.
+    for (size_t byte = 0; byte <= first.size() + 3; ++byte)
+        require(source.position(byte) == scanned_position(first, byte),
+                "indexed position must match a scan from the start of the file");
+    require(source.position(first.size() + 100) == source.position(first.size()),
+            "positions past the end must clamp to the end");
+    // Replacing the text after a first lookup (as `main` does for the entry) must re-index.
+    source.text = "module x;\nfn g(){}";
+    for (size_t byte = 0; byte <= source.text.size() + 1; ++byte)
+        require(source.position(byte) == scanned_position(source.text, byte),
+                "position must re-index after the text is replaced");
+    source.text.clear();
+    require(source.position(5) == std::pair<size_t, size_t>{1, 1}, "empty text is line 1 column 1");
+}
+
 void run() {
+    source_positions();
     crux::Source preserved{
         "syntax-layout.cx",
         "\xef\xbb\xbfmodule syntax; // café\r\n/* keep\n * text */\nfn "

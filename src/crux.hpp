@@ -45,6 +45,12 @@ struct Source {
     void validate();
     void report(bool json, const std::map<std::string, std::string>& checks,
                 const std::string& command, const std::string& target) const;
+    // Line-start index for position(): built on first use, rebuilt if text is replaced, so a
+    // lookup costs O(log lines + column) instead of a scan from the start of the file. Staleness
+    // is detected by data pointer + size; callers replace text wholesale, never edit it in place.
+    mutable std::vector<size_t> line_starts = {};
+    mutable const char* indexed_data = nullptr;
+    mutable size_t indexed_size = 0;
 };
 std::string json_string(const std::string& value);
 // Per-file source bound (entry file, every imported module, `crux fmt` input and output). Not a
