@@ -50,10 +50,8 @@ void Backend::jump(const std::string& target) {
 // The fixed text of each runtime check category (P0005 lives in the runtime allocator).
 static const char* panic_text(const std::string& category) {
     static const std::map<std::string, const char*> texts{
-        {"P0001", "integer overflow"},
-        {"P0002", "division by zero"},
-        {"P0003", "shift count out of range"},
-        {"P0004", "conversion out of range"},
+        {"P0001", "integer overflow"},         {"P0002", "division by zero"},
+        {"P0003", "shift count out of range"}, {"P0004", "conversion out of range"},
         {"P0006", "index out of bounds"},
     };
     auto found = texts.find(category);
@@ -67,9 +65,9 @@ void Backend::guard(const Value& failure, const std::string& category, Span span
     auto found = panic_messages.find(category);
     if (found == panic_messages.end()) {
         const std::string message = category + ": " + panic_text(category);
-        auto global = module.global(
-            "@.panic." + category, "private unnamed_addr constant",
-            types.array(message.size() + 1, types.i8()), "c\"" + llvm_bytes(message) + "\"");
+        auto global = module.global("@.panic." + category, "private unnamed_addr constant",
+                                    types.array(message.size() + 1, types.i8()),
+                                    "c\"" + llvm_bytes(message) + "\"");
         found = panic_messages.emplace(category, global).first;
     }
     fn.guard(failure, found->second, source_global, ln, col);

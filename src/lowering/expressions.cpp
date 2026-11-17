@@ -585,7 +585,7 @@ Value Backend::subslice(const Expr& e) {
     guard(outside, "P0006", e.span);
     const auto count = fn.binary(BinOp::Sub, end, start);
     const auto data = base.type.length == Type::unsized ? fn.offset(pointer, start)
-                                                         : fn.element(pointer, start, true);
+                                                        : fn.element(pointer, start, true);
     const auto empty = fn.poison(ir(e.type));
     const auto view = fn.insert(empty, data.value(types), 0);
     return fn.insert(view, count, 1);

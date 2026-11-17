@@ -96,10 +96,9 @@ std::string Backend::run() {
         source = unit.source;
         declare_constants(unit);
         const auto& path = unit.runtime_path.empty() ? source->path : unit.runtime_path;
-        source_global =
-            module.global("@.source." + std::to_string(index), "private unnamed_addr constant",
-                          types.array(path.size() + 1, types.i8()),
-                          "c\"" + llvm_bytes(path) + "\"");
+        source_global = module.global(
+            "@.source." + std::to_string(index), "private unnamed_addr constant",
+            types.array(path.size() + 1, types.i8()), "c\"" + llvm_bytes(path) + "\"");
         for (const auto& f : unit.module.functions) {
             current_result = f.result;
             fn.restart_temps();
