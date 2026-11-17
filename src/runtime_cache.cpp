@@ -52,7 +52,7 @@ std::optional<std::string> runtime_record(const fs::path& dependencies, const fs
         if (paths.empty() || paths.size() > 4096) {
             return {};
         }
-        std::string record = context + '\n' + fingerprint(read_file(object)) + '\n';
+        std::string record = context + '\n' + file_fingerprint(object) + '\n';
         for (const auto& dependency : paths) {
             if (!fs::is_regular_file(dependency)) {
                 return {};

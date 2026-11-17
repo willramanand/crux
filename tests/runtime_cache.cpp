@@ -42,7 +42,33 @@ int main(int argc, char** argv) {
             coval::write_file(input, bytes);
             require(coval::read_file(input) == bytes,
                     "buffered reads must preserve all bytes across block boundaries");
+            require(coval::file_fingerprint(input) == coval::fingerprint(bytes),
+                    "streamed fingerprints must equal fingerprints of the bytes");
         }
+        // Artifacts are fingerprinted by streaming: an executable over read_file's default limit
+        // (which the cache used to read whole) must still fingerprint. Sparse, so it is cheap.
+        {
+            const auto large = directory / "large artifact.bin";
+            coval::write_file(large, "");
+            fs::resize_file(large, (uintmax_t{257} << 20));
+            bool read_refused = false;
+            try {
+                (void)coval::read_file(large);
+            } catch (const std::runtime_error&) {
+                read_refused = true;
+            }
+            require(read_refused, "read_file must refuse files over its default limit");
+            require(coval::file_fingerprint(large).size() == 32,
+                    "large artifacts must fingerprint without a read limit");
+            fs::remove(large);
+        }
+        bool missing_refused = false;
+        try {
+            (void)coval::file_fingerprint(directory / "missing");
+        } catch (const std::runtime_error&) {
+            missing_refused = true;
+        }
+        require(missing_refused, "fingerprinting a missing artifact must throw");
         // Bounded reads: exact limit accepted, limit + 1 refused, only regular files are read.
         coval::write_file(input, std::string(1000, 'a'));
         auto bounded = coval::read_bounded(input, 1000);

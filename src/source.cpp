@@ -287,23 +287,48 @@ int process(const std::vector<std::string>& arguments) {
 #endif
 }
 namespace {
-std::pair<uint64_t, uint64_t> fnv_pair(const std::string& text) {
-    uint64_t a = 14695981039346656037ull, b = 7809847782465536322ull;
-    for (char raw : text) {
-        auto c = static_cast<unsigned char>(raw);
+constexpr uint64_t fnv_seed_a = 14695981039346656037ull, fnv_seed_b = 7809847782465536322ull;
+void fnv_update(uint64_t& a, uint64_t& b, const char* data, size_t size) {
+    for (size_t i = 0; i < size; ++i) {
+        auto c = static_cast<unsigned char>(data[i]);
         a = (a ^ c) * 1099511628211ull;
         b = (b ^ c) * 14029467366897019727ull;
     }
+}
+std::pair<uint64_t, uint64_t> fnv_pair(const std::string& text) {
+    uint64_t a = fnv_seed_a, b = fnv_seed_b;
+    fnv_update(a, b, text.data(), text.size());
     return {a, b};
+}
+std::string fixed_width(uint64_t a, uint64_t b) {
+    std::ostringstream s;
+    s << std::hex << std::setfill('0') << std::setw(16) << a << std::setw(16) << b;
+    return s.str();
 }
 } // namespace
 std::string fingerprint(const std::string& text) {
     // Deterministic non-cryptographic cache fingerprint, not a fix-edit content hash.
     // Fixed width (2 x 16 hex digits): concatenated fingerprints stay unambiguous.
     const auto [a, b] = fnv_pair(text);
-    std::ostringstream s;
-    s << std::hex << std::setfill('0') << std::setw(16) << a << std::setw(16) << b;
-    return s.str();
+    return fixed_width(a, b);
+}
+std::string file_fingerprint(const std::filesystem::path& path) {
+    // Streams the file, so artifacts of any size (large executables) can be fingerprinted
+    // without a read limit; equals fingerprint() of the file's bytes.
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        throw std::runtime_error("cannot read " + path.string());
+    }
+    uint64_t a = fnv_seed_a, b = fnv_seed_b;
+    std::vector<char> buffer(size_t{1} << 16);
+    while (in) {
+        in.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+        fnv_update(a, b, buffer.data(), static_cast<size_t>(in.gcount()));
+    }
+    if (in.bad()) {
+        throw std::runtime_error("cannot read " + path.string());
+    }
+    return fixed_width(a, b);
 }
 std::string lock_fingerprint(const std::string& text) {
     // Unpadded legacy spelling, frozen by coval.lock format_version 1 package ids/declarations.

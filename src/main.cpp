@@ -617,9 +617,10 @@ static int run_compiler(int argc, char** argv) {
             }
             fs::copy_file(runtime_object, runtime_copy, fs::copy_options::overwrite_existing);
         }
+        // Streamed: artifacts have no size limit (a large executable must not fail every build).
         auto artifacts = [&] {
-            return fingerprint(read_file(output)) + fingerprint(read_file(object)) +
-                   fingerprint(read_file(runtime_copy)) + fingerprint(read_file(ir));
+            return file_fingerprint(output) + file_fingerprint(object) +
+                   file_fingerprint(runtime_copy) + file_fingerprint(ir);
         };
         const bool hit = timings.measure("artifact_validation", [&] {
             if (!timings.runtime_hit || !fs::is_regular_file(key_file) ||

@@ -94,6 +94,8 @@ struct ProcessOutput {
 ProcessOutput capture_process(const std::vector<std::string>& arguments,
                               size_t limit = size_t{4} * 1024 * 1024);
 std::string fingerprint(const std::string& text);
+// fingerprint() of a file's bytes, streamed (no size limit); throws if it cannot be read.
+std::string file_fingerprint(const std::filesystem::path& path);
 // Legacy variable-width spelling persisted in coval.lock (format_version 1); do not change.
 std::string lock_fingerprint(const std::string& text);
 std::filesystem::path executable_path();
