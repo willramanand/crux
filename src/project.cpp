@@ -831,7 +831,14 @@ size_t migrate(const fs::path& root) {
         if (rename) {
             moves.emplace_back(source, destination);
         }
-        const auto before = read_file(source, source_size_limit);
+        auto input = read_bounded(source, source_size_limit);
+        if (input.status == BoundedRead::TooLarge) {
+            fail("PKG0001", "source exceeds the 4 MiB source limit: " + source.string());
+        }
+        if (input.status != BoundedRead::Ok) {
+            fail("PKG0003", "cannot read source: " + source.string());
+        }
+        const auto before = std::move(input.text);
         const auto after = migrate_module_paths(migrate_visibility(before), source);
         if (before != after) {
             edits.push_back({destination, before, after});

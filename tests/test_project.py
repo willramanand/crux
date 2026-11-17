@@ -327,6 +327,15 @@ class ProjectTests(unittest.TestCase):
         manifest.write_bytes(manifest.read_bytes()+b'#'*(1024*1024))
         self.manifest_limit(app)
 
+    def test_migrate_refuses_oversized_sources(self):
+        app=self.new('large-source')
+        (app/'src/main.coval').write_bytes(b'module main; fn main(){}\n//'+b'x'*(4*1024*1024)+b'\n')
+        before=self.snapshot(app)
+        failed=self.invoke('migrate',app,expected=1)
+        self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
+        self.assertIn('4 MiB',failed['diagnostics'][0]['message'])
+        self.assertEqual(self.snapshot(app),before)
+
     @unittest.skipUnless(sys.platform.startswith('linux'),'needs a /proc file that reports size 0')
     def test_manifest_limit_counts_bytes_read(self):
         # /proc/kallsyms reports st_size 0 but holds megabytes: the stat-based check passed it,
