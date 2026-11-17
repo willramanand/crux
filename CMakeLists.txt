@@ -125,6 +125,7 @@ if(BUILD_TESTING OR COVAL_FUZZ)
       target_link_options(coval-fuzz-${stage} PRIVATE -fsanitize=fuzzer)
     elseif(BUILD_TESTING)
       add_test(NAME fuzz-replay-${stage} COMMAND coval-fuzz-${stage} "${CMAKE_CURRENT_SOURCE_DIR}/examples")
+      set_tests_properties(fuzz-replay-${stage} PROPERTIES LABELS fast)
     endif()
     math(EXPR COVAL_FUZZ_STAGE_INDEX "${COVAL_FUZZ_STAGE_INDEX} + 1")
   endforeach()
@@ -164,4 +165,11 @@ if(BUILD_TESTING)
   add_test(NAME conformance COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compiler.py" "$<TARGET_FILE:covalc>" "${CMAKE_CURRENT_BINARY_DIR}/test-work")
   add_test(NAME project-tool COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_project.py" "$<TARGET_FILE:coval>" "$<TARGET_FILE:covalc>" "${CMAKE_CURRENT_BINARY_DIR}/test-project-work")
   add_test(NAME formatter COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_formatter.py" "$<TARGET_FILE:coval>" "${CMAKE_CURRENT_BINARY_DIR}/test-formatter-work")
+  # A few end-to-end compiles (codegen, link, run, diagnostics, cache) for the pre-push subset.
+  add_test(NAME conformance-smoke COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compiler.py" "$<TARGET_FILE:covalc>" "${CMAKE_CURRENT_BINARY_DIR}/test-smoke-work"
+    CompilerTests.test_scalar_programs CompilerTests.test_negative_cases CompilerTests.test_runtime_checks
+    CompilerTests.test_local_module_execution CompilerTests.test_cache_invalidation)
+  # "fast" = everything but the full conformance run; .githooks/pre-push runs ctest -L fast.
+  set_tests_properties(type-parser utf8-core utf8-oracle target-model runtime-cache project-tool formatter
+    conformance-smoke PROPERTIES LABELS fast)
 endif()
