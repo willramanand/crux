@@ -2653,6 +2653,14 @@ class Checker {
                            "new") == 0) {
             segments.erase(segments.begin());
         }
+        // The root of an expanded `local.field` path carries the whole path span; keep its prefix.
+        if (segments.size() > parts.size()) {
+            const auto gap_start = segments[parts.size() - 1].end;
+            const auto gap = s.text.substr(gap_start, segments[parts.size()].start - gap_start);
+            if (gap.find(':') == std::string::npos) {
+                segments.resize(parts.size());
+            }
+        }
         if (segments.size() != parts.size()) {
             return {};
         }

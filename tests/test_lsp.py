@@ -482,6 +482,88 @@ class LspTests(unittest.TestCase):
         self.assertEqual([s['name'] for s in symbols[0]['children']],['main'])
         self.assertEqual(client.stop(),0)
 
+    FEATURE_LIBRARY=('module shapes::geometry;\n\npub const limit: i32 = 7;\n\n'
+                     'pub struct Box {\n    pub width: i32;\n}\n')
+    FEATURE_MAIN=('module main;\nimport shapes::geometry::Box as Crate;\nimport shapes::geometry as geo;\n\n'
+                  'const local_limit: i32 = 3;\n\nstruct Point {\n    x: i32;\n}\n\n'
+                  'fn Point.sum(self: &Point): i32 {\n    return self.x;\n}\n\n'
+                  'enum Kind {\n    small,\n    large { size: i32 },\n}\n\n'
+                  'fn measure(item: &Crate, count: i32): i32 {\n'
+                  '    return item.width + count + local_limit + geo::limit;\n}\n\n'
+                  'fn pick(kind: Kind): i32 {\n    return match kind {\n        .small => 0,\n'
+                  '        .large { size } => size,\n    };\n}\n\n'
+                  'fn main(): i32 {\n    let pt = Point { x: 1 };\n    let k = Kind.large { size: 2 };\n'
+                  '    let c = Crate { width: 1 };\n    return pt.sum() + measure(&c, 2) + pick(k);\n}\n')
+
+    def test_hover_and_definition_cover_each_symbol_kind(self):
+        library_text=self.FEATURE_LIBRARY
+        library=self.write('shapes/geometry.cx',library_text)
+        text=self.FEATURE_MAIN
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        def find(source,needle,occurrence):
+            index=-1
+            for _ in range(occurrence+1): index=source.index(needle,index+1)
+            return index
+        def span(source,needle,occurrence):
+            index=find(source,needle,occurrence)
+            return {'start':position(source,index,False),'end':position(source,index+len(needle),False)}
+        # (use needle, occurrence, defining file, declaration needle, occurrence, hover text)
+        cases=(
+            ('count',1,main,'count',0,'let count: i32'),                 # parameter use
+            ('item',1,main,'item',0,'let item: &shapes::geometry::Box'),                   # parameter of aliased type
+            ('sum',1,main,'sum',0,'fn Point.sum'),                       # method call
+            ('large',2,main,'large',0,'large'),                          # variant construction
+            ('large',1,main,'large',0,'large'),                          # variant in a match arm
+            ('local_limit',1,main,'local_limit',0,'const local_limit: i32'),
+            ('limit',2,library,'limit',0,'pub const limit: i32'),       # geo::limit
+            ('Crate',1,library,'Box',0,'struct Box'),                    # aliased type in a signature
+            ('Point',2,main,'Point',0,'struct Point'),                   # type in a parameter
+            ('self',1,main,'self',0,'let self: &main::Point'),               # receiver in a member path
+            ('pt',1,main,'pt',0,'let pt: main::Point'),                        # local in a method call
+            ('Kind',1,main,'Kind',0,'enum Kind'),                        # local type in a signature
+            ('Crate',0,library,'Box',0,'struct Box'),                    # alias on the import line
+        )
+        for needle,occurrence,target,declaration,declared,detail in cases:
+            with self.subTest(needle=needle,occurrence=occurrence):
+                request={'textDocument':{'uri':uri(main)},
+                         'position':position(text,find(text,needle,occurrence)+1,False)}
+                hover=client.result('textDocument/hover',request)
+                self.assertIsNotNone(hover)
+                self.assertIn(detail,hover['contents']['value'])
+                self.assertEqual(hover['range'],span(text,needle,occurrence))
+                definition=client.result('textDocument/definition',request)
+                self.assertEqual(uri_key(definition['uri']),uri_key(uri(target)))
+                source=library_text if target==library else text
+                self.assertEqual(definition['range'],span(source,declaration,declared))
+        client.alive()
+        self.assertEqual(client.stop(),0)
+
+    def test_hover_after_a_semantic_error(self):
+        self.write('shapes/geometry.cx',self.FEATURE_LIBRARY)
+        text=self.FEATURE_MAIN.replace('pick(k);','pick(k) + missing;')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        problems=errors(client.diagnostics(main))
+        self.assertEqual(len(problems),1)
+        self.assertIn('missing',problems[0]['message'])
+        def hover(needle,occurrence=0):
+            index=-1
+            for _ in range(occurrence+1): index=text.index(needle,index+1)
+            return client.result('textDocument/hover',{'textDocument':{'uri':uri(main)},
+                                                       'position':position(text,index+1,False)})
+        self.assertIn('let count: i32',hover('count',1)['contents']['value'],'checked before the error')
+        self.assertIn('struct Point',hover('Point',0)['contents']['value'],'declarations stay indexed')
+        self.assertIsNone(hover('missing'))
+        for needle,occurrence in (('pt.sum',0),('measure',1),('pick',1),('k)',0)):
+            client.result('textDocument/definition',{'textDocument':{'uri':uri(main)},
+                'position':position(text,text.index(needle)+1,False)})
+        client.alive()
+        self.assertEqual(client.stop(),0)
+
     def test_document_symbols(self):
         text=('module app::shapes;\n\nconst limit: i32 = 4;\n\nstruct Point {\n    x: i32;\n    y: i32;\n}\n\n'
               'fn Point.sum(self: &Point): i32 {\n    return self.x + self.y;\n}\n\n'
