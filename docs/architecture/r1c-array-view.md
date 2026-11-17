@@ -277,8 +277,8 @@ compare unsigned before subtracting. Each mitigation tested.
 
 ### Phase R1c-1 (steps 1-7, frontend)
 
-Commits (rebased onto main 697bfb5 for phase 2): 5f9c46c lengths, 618f6da repeat, 4e1a51b SliceMut, 13d5094
-slice(), af0b8bd aliases, 812c3b6 while (true), 6b02c1a formatter. No `src/lowering/*` / `llvm_backend.cpp` edits.
+Commits (replayed onto Crux main ea4b7ed): 6217c34 lengths, 039142b repeat, fb0a314 SliceMut, ac6c27b
+slice(), ecbe936 aliases, 3bb3618 while (true), 5677652 formatter. No `src/lowering/*` / `llvm_backend.cpp` edits.
 
 - Lengths: `Type::length_expr` keeps the parsed expression; `fold_length` (checked u64, + - * /, consts any integer
   type) runs in `resolve_type`. Const pass hoisted before signatures (`Checker::constants()`, `program.order`), so const
@@ -318,8 +318,8 @@ slice(), af0b8bd aliases, 812c3b6 while (true), 6b02c1a formatter. No `src/lower
 
 ### Phase R1c-2 (steps 8-11, lowering)
 
-Commits (on 697bfb5, typed IR builder; pre-rebase backup branch `r1c-pre-step9-rebase` = bb881c6): d9603fd repeat
-lowering, 642f98b subslice, 23c7c0f float casts + panic text, abae9dd phase end (capabilities, 0.3.10, docs), b6b0655
+Commits (on ea4b7ed; backups `r1c-pre-step9-rebase` = bb881c6, `r1c-phase2-pre-crux` = a19c7a3): 4feb619 repeat
+lowering, 4165622 subslice, 2380e66 float casts + panic text, 42c7bc3 phase end (capabilities, 0.3.10, docs), bd2f41d
 clang-format (steps 9-10 commits are not format-clean alone; HEAD is). No new builder
 escapes (`check_lowering_escapes.py`: assume 5, constant 0, raw 0, value 4, unchanged).
 
