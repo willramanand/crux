@@ -82,5 +82,7 @@ mutation while slice live, `Slice<own T>` / owner elements (E0901). Full conform
   suffixes overflowed the checker stack); every resolved type, including optional/result wrappers in bodies, is
   checked against the 4096-byte bound; `_4` is a constant name, not a literal; `SliceMut` reserved (E0901).
   References/slices to arrays > 4096 bytes stay rejected (a deref copy could otherwise bypass the bound) until R1b.
+- R1b (`aggregate-memory.md`) superseded the SSA lowering and the 4096-byte bound: aggregates live in memory, and
+  every value type (references/slices to arrays included) is bounded at 1 MiB of exact layout.
 - Not done: mutable slices, subslicing, iteration sugar, arrays of owners/results, constant lengths, grammar
   support in editors (R3).

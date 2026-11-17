@@ -312,7 +312,7 @@ def main():
               "clang": clang, "host": platform.platform(), "logical_cpus": os.cpu_count(),
               "method": "serial builds, fresh cache root per sample, process-tree wall time; stage times from "
                         "--timings; frames from clang -S (.seh_stackalloc) or -stack-size-section",
-              "value": f"struct Big {{ tag: u64; data: {args.element}[(size - 16) / {ELEMENTS[args.element]}]; }} "
+              "value": f"struct Big {{ tag: u64; data: {args.element}[(size - 24) / {ELEMENTS[args.element]}]; }} "
                        f"(data split into fields of <= {LITERAL_LIMIT - 1} elements)",
               "settings": {"samples": args.samples, "large_samples": args.large_samples,
                            "large_from_kib": args.large_from_kib, "timeout_s": args.timeout,

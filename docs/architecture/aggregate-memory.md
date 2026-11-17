@@ -244,4 +244,44 @@ and at step 8.
 
 ## Implementation notes
 
-(fill when done)
+Shipped in 0.3.8 (Windows; Linux validation pending at milestone end). Results: `docs/PERFORMANCE.md` "Aggregate
+values in memory (R1b)", raw `benchmarks/performance/2026-11-17/`.
+
+- Steps 1-2: harness (`benchmark_compile.py`, `ir_snapshot.py`, aggregate runtime kernels), R1 baselines in
+  `benchmarks/performance/2026-11-16/`, `src/lowering/` split (byte-identical IR) and on-demand Frame slots.
+- Step 3: arrays + structs in memory. `view()` (readable pointer, places never copied), `into()` (build straight into
+  a destination), `construct()` (literal fields through GEPs). Constant array literals = one deduplicated private
+  global + memcpy (replaces operand text sniffing); assign goes through a scratch slot (`p = P{a: p.b, b: p.a}`).
+- Step 4: enums / optionals / results in memory. Null stores only the tag (inactive payload uninitialised, call 6);
+  owned match scrutinee snapshotted into its match slot; value arms, `??` and try write the consumer's destination,
+  so no aggregate phi remains (suite corpus: 5932 aggregate insertvalue/extractvalue/phi -> 0).
+- Step 5: ABI flip as designed; load shim deleted, `expression()` rejects memory types.
+- Step 6: limit lift (`storage_layout()`, exact natural layout, saturating; 1 MiB E0002 cap on every resolved value
+  type; Windows `/STACK:8388608`). All-zero array literals (including nested) lower to `llvm.memset` instead of a
+  constant global: the 1 MiB binding shape's `module.ll` went 921 KB -> under 64 KiB (asserted).
+- Step 7: perf.
+  - Direct limit 32 B, not 16 (call 1 changed by measurement). Kernel A/B at Direct limits 0 / 16 / 32: at 16 the
+    32-byte `struct_step` state goes Indirect and runs ~6x slower (770 ms vs 120 ms baseline: sret copy
+    store-forwarding stalls); at 32 the A/B build had struct_step at 121 ms (0.6% over the band) and the final binary
+    has every kernel within the baseline band (struct_step 119.5-120.3 ms).
+  - `readonly captures(none)` on Indirect params with immutable binding and no cleanup. Proof in IMPLEMENTATION.md
+    decision 3; corpus scans (941 + 16595 IR files) found no store / memcpy-memset destination / sret through one.
+  - Scratch reuse instead of lifetime markers: Indirect argument copies return to a per-function spare pool (by LLVM
+    type) once the call returns; `scratch()` takes a spare first. -O0 has no stack colouring, so markers would not
+    shrink -O0 frames; the pool does (64 KiB param shape 5x -> 2x value size). Every shape now meets the step-7
+    bound (live copies + 2) x value size: binding 5x = five live locals, assign 5x = three locals + two scratch,
+    optional 4x = two locals + two scratch, param 2x = one local + one reused argument copy.
+- Step 8: compile A/B table, conformance wall time, kernels and frames in PERFORMANCE.md; CMake 0.3.8.
+
+Deviations:
+
+- Cap lifted at step 6 as this doc orders (coordinator brief named step 8; step 8 here only measures).
+- -O2 frames exceed the R1 baseline on some shapes (64 KiB: binding/param/return/literals 1x vs 0x, optional 3x vs
+  1x). The baseline's SSA returns let LLVM delete dead copies outright; memory slots keep one. -O0 frames are all
+  below baseline. Verification target "O2 <= baseline" not met; recorded rather than chased (bounded, <= 3x value
+  size, 8 MiB stack).
+- Kernel `struct_step` +1.6% median vs R1 in paired runs (inside the baseline's observed max band).
+- Linux Debug/Release ctest + Linux frames deferred to milestone end.
+- Typed IR builder + clang-rejected-IR ICE (audit #6, ROADMAP R1b item 3) not done in this phase.
+- `benchmark_compile.py` subtracts 24 bytes (not 16) of header from the data array, so a given size label is 8 bytes
+  smaller than in the 2026-11-16 baselines; negligible against 16 KiB+.

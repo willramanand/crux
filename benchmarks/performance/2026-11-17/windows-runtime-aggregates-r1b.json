@@ -1,0 +1,2055 @@
+{
+  "schema_version": "0.1",
+  "compiler": {
+    "schema_version": "0.1",
+    "compiler_version": "0.3.7-prototype",
+    "language_version": "0.2-draft",
+    "stage": "M0/M1/M2 partial",
+    "llvm_version": "23.1.1",
+    "host": "windows-x64",
+    "commands": [
+      "check",
+      "build",
+      "run",
+      "capabilities"
+    ],
+    "features": [
+      "local_modules",
+      "import_aliases",
+      "module_privacy",
+      "scalar_functions",
+      "integer_types",
+      "floating_types",
+      "pointer_width_integers",
+      "inline_hints",
+      "bool",
+      "locals",
+      "scalar_constants",
+      "if",
+      "while",
+      "for",
+      "break_continue",
+      "checked_arithmetic",
+      "checked_numeric_casts",
+      "json_diagnostics",
+      "object_generation",
+      "native_linking",
+      "whole_source_cache",
+      "value_structs",
+      "contextual_initializers",
+      "field_privacy",
+      "copyable_aggregates",
+      "optional_values",
+      "optional_default",
+      "optional_if_let",
+      "optional_null_comparison",
+      "type_grouping",
+      "shared_references",
+      "exclusive_references",
+      "reference_loans",
+      "reference_moves",
+      "native_methods",
+      "receiver_borrows",
+      "reference_parameters",
+      "owning_allocations",
+      "resource_moves",
+      "automatic_cleanup",
+      "owned_fields",
+      "owned_optionals",
+      "resource_tracing",
+      "custom_destructors",
+      "deferred_calls",
+      "destructor_replacement_effects",
+      "tagged_enums",
+      "enum_payloads",
+      "exhaustive_enum_matching",
+      "typed_results",
+      "fails_sugar",
+      "try_propagation",
+      "result_obligations",
+      "partial_construction_cleanup",
+      "nested_results",
+      "optional_results",
+      "result_aggregate_fields",
+      "explicit_source_plans",
+      "configurable_compiler_cache",
+      "pub_visibility",
+      "module_qualification",
+      "returned_borrows",
+      "returned_borrow_from",
+      "optional_returned_borrows",
+      "borrowed_enum_matching",
+      "borrowed_enum_payload_references",
+      "borrowed_result_payloads",
+      "borrowed_result_parameters",
+      "borrowed_error_propagation",
+      "symbol_imports",
+      "symbol_import_aliases",
+      "target_conditions",
+      "conditional_imports",
+      "cross_target_checking",
+      "fixed_arrays",
+      "array_literals",
+      "checked_indexing",
+      "shared_slices"
+    ],
+    "supported_seed_cases": [
+      "scalar_arithmetic",
+      "constant_overflow",
+      "runtime_overflow",
+      "contextual_struct_literal",
+      "missing_field",
+      "null_requires_optional",
+      "optional_default",
+      "exclusive_borrow",
+      "conflicting_borrows",
+      "borrowed_return_forbidden",
+      "borrowed_field_forbidden",
+      "optional_reference_grouping",
+      "reference_to_optional_grouping",
+      "use_after_move",
+      "duplicate_ownership_argument",
+      "explicit_ownership_transfer",
+      "branch_dependent_move",
+      "deferred_call",
+      "defer_retains_borrow",
+      "fallible_propagation",
+      "unhandled_result",
+      "error_type_mismatch"
+    ],
+    "supported_c_interop_seed_cases": [],
+    "c_interop_checkpoints": {
+      "M3a": "unsupported",
+      "M3b": "unsupported",
+      "M3c": "unsupported"
+    },
+    "syntax_addendum_version": "0.3-draft",
+    "supported_syntax_seed_cases": [
+      "inline_hint_preserves_overflow_checks",
+      "ordinary_function_also_valid_without_inline",
+      "inline_hint_preserves_results",
+      "named_assignment_requires_move",
+      "named_argument_requires_move",
+      "named_return_requires_move",
+      "explicit_owner_transfer",
+      "fresh_temporary_needs_no_move",
+      "use_after_explicit_move_rejected"
+    ],
+    "unsupported": [
+      "cyclic_imports",
+      "interfaces",
+      "partial_moves",
+      "nested_reference_storage",
+      "loop_carried_reborrow_cycles",
+      "optional_match",
+      "result_owned_storage",
+      "borrowed_result_handling",
+      "value_match_block_arms",
+      "enum_methods",
+      "strings_arrays",
+      "c_abi",
+      "generics",
+      "threads_async",
+      "packages",
+      "compiler_format_command",
+      "queries",
+      "cross_compilation",
+      "annotations",
+      "annotation_generation",
+      "anonymous_functions",
+      "closures",
+      "owned_callbacks"
+    ],
+    "unsupported_details": {
+      "borrowed_result_handling": "Borrowing Result storage itself (&Result) remains unsupported; references carried by value in Result are supported.",
+      "annotations": "General user-defined annotations remain unsupported; built-in target annotations are supported.",
+      "cross_compilation": "Cross-target checking is available; nonhost native builds remain unsupported."
+    },
+    "formatter": {
+      "command": "coval fmt",
+      "engine": "shared_frontend",
+      "syntax": "implemented_parser_subset"
+    },
+    "target_model": {
+      "name": "windows-x64",
+      "os": "windows",
+      "arch": "x86_64",
+      "abi": "msvc",
+      "environment": "msvc",
+      "llvm_triple": "x86_64-pc-windows-msvc",
+      "pointer_bits": 64,
+      "families": [
+        "windows"
+      ]
+    },
+    "builtin_annotations": [
+      "target::os",
+      "target::arch",
+      "target::family"
+    ],
+    "targets": [
+      {
+        "name": "windows-x64",
+        "os": "windows",
+        "arch": "x86_64",
+        "abi": "msvc",
+        "environment": "msvc",
+        "llvm_triple": "x86_64-pc-windows-msvc",
+        "pointer_bits": 64,
+        "families": [
+          "windows"
+        ],
+        "triple": "x86_64-pc-windows-msvc",
+        "code_generation": "host_only",
+        "native_execution": "available_requires_host_C_toolchain",
+        "standard_library": "none"
+      },
+      {
+        "name": "linux-x64",
+        "os": "linux",
+        "arch": "x86_64",
+        "abi": "sysv",
+        "environment": "gnu",
+        "llvm_triple": "x86_64-unknown-linux-gnu",
+        "pointer_bits": 64,
+        "families": [
+          "posix"
+        ],
+        "triple": "x86_64-unknown-linux-gnu",
+        "code_generation": "analysis_only",
+        "native_execution": "unavailable",
+        "standard_library": "none"
+      },
+      {
+        "name": "macos-arm64",
+        "os": "macos",
+        "arch": "aarch64",
+        "abi": "darwin",
+        "environment": "darwin",
+        "llvm_triple": "arm64-apple-darwin",
+        "pointer_bits": 64,
+        "families": [
+          "posix"
+        ],
+        "triple": "arm64-apple-darwin",
+        "code_generation": "analysis_only",
+        "native_execution": "unavailable",
+        "standard_library": "none"
+      },
+      {
+        "name": "windows-arm64",
+        "os": "windows",
+        "arch": "aarch64",
+        "abi": "msvc",
+        "environment": "msvc",
+        "llvm_triple": "aarch64-pc-windows-msvc",
+        "pointer_bits": 64,
+        "families": [
+          "windows"
+        ],
+        "triple": "aarch64-pc-windows-msvc",
+        "code_generation": "analysis_only",
+        "native_execution": "unavailable",
+        "standard_library": "none"
+      },
+      {
+        "name": "linux-arm64",
+        "os": "linux",
+        "arch": "aarch64",
+        "abi": "aapcs64",
+        "environment": "gnu",
+        "llvm_triple": "aarch64-unknown-linux-gnu",
+        "pointer_bits": 64,
+        "families": [
+          "posix"
+        ],
+        "triple": "aarch64-unknown-linux-gnu",
+        "code_generation": "analysis_only",
+        "native_execution": "unavailable",
+        "standard_library": "none"
+      },
+      {
+        "name": "macos-x64",
+        "os": "macos",
+        "arch": "x86_64",
+        "abi": "darwin",
+        "environment": "darwin",
+        "llvm_triple": "x86_64-apple-darwin",
+        "pointer_bits": 64,
+        "families": [
+          "posix"
+        ],
+        "triple": "x86_64-apple-darwin",
+        "code_generation": "analysis_only",
+        "native_execution": "unavailable",
+        "standard_library": "none"
+      }
+    ],
+    "ownership_analysis": "intraprocedural_loans_resource_moves_and_cleanup",
+    "conservative_analysis_diagnostic": "E0902",
+    "parser_recovery": "statements_and_declarations",
+    "cache_scope": "whole_local_module_graph"
+  },
+  "started_utc": "2026-11-17T07:43:17.722152+00:00",
+  "compiler_sha256": "3ca52ee0dfdbf0f8eeedc07ef06d4c613a14855762a575144bbb6c387910ddc5",
+  "host": "Windows-11-10.0.26300-SP0",
+  "processor": "Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",
+  "logical_cpus": 32,
+  "tools": {
+    "clang": "clang version 23.1.1 (https://github.com/llvm/llvm-project 6dfe1677ab8dffbc6ec13d53a1e0215d75147689)\nTarget: x86_64-pc-windows-msvc\nThread model: posix\nInstalledDir: C:\\Program Files\\LLVM\\bin\nBuild config: +alloc:rpmalloc\n",
+    "rust": "rustc 1.99.1 (58cf8f9c3 2026-10-13)\nbinary: rustc\ncommit-hash: 58cf8f9c35b355199727627d07ae34a4e2846d67\ncommit-date: 2026-10-13\nhost: x86_64-pc-windows-msvc\nrelease: 1.99.1\nLLVM version: 23.1.1\n",
+    "linker": "LLD 23.1.1 (https://github.com/llvm/llvm-project 6dfe1677ab8dffbc6ec13d53a1e0215d75147689)\n"
+  },
+  "cpu_isa": "generic x86-64/SSE2",
+  "optimization": "O2; LTO off; no fast-math/FMA contraction",
+  "toolchain_environment": {
+    "INCLUDE": "C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\VC\\Tools\\MSVC\\14.51.36231\\include;C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\VC\\Tools\\MSVC\\14.51.36231\\ATLMFC\\include;C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\VC\\Auxiliary\\VS\\include;C:\\Program Files (x86)\\Windows Kits\\10\\include\\10.0.26100.0\\ucrt;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\um;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\shared;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\winrt;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\cppwinrt;C:\\Program Files (x86)\\Windows Kits\\NETFXSDK\\4.8.1\\include\\um",
+    "LIB": "C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\VC\\Tools\\MSVC\\14.51.36231\\ATLMFC\\lib\\x64;C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\VC\\Tools\\MSVC\\14.51.36231\\lib\\x64;C:\\Program Files (x86)\\Windows Kits\\NETFXSDK\\4.8.1\\lib\\um\\x64;C:\\Program Files (x86)\\Windows Kits\\10\\lib\\10.0.26100.0\\ucrt\\x64;C:\\Program Files (x86)\\Windows Kits\\10\\\\lib\\10.0.26100.0\\\\um\\x64"
+  },
+  "method": "fixed inputs, full output oracle, object disassembly must retain kernel backedge; process-inclusive wall time; randomized paired order",
+  "memory_method": "5ms sampling of process peak working set (Windows) / VmHWM (Linux); sampled lower bound",
+  "explicit_workload_allocations": 0,
+  "allocator": "no explicit heap operations; compiler/CRT startup costs remain",
+  "samples": 7,
+  "warmup": 2,
+  "schedule_seed": 1729,
+  "unavailable": [],
+  "workloads": {
+    "struct_step": {
+      "iterations": 100000000,
+      "expected": 1293436906,
+      "variants": {
+        "coval_checked": {
+          "commands": [
+            [
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rel8\\covalc.exe",
+              "build",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\struct_step\\coval_checked\\main.crn",
+              "-o",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\struct_step\\coval_checked\\program.exe",
+              "--release",
+              "--format",
+              "json"
+            ]
+          ],
+          "build_stdout": [
+            "{\"schema_version\":\"1.0\",\"language_version\":\"0.2-draft\",\"compiler_version\":\"0.3.7-prototype\",\"command\":\"build\",\"status\":\"success\",\"target\":\"windows-x64\",\"checks\":{\"code_generation\":\"passed\",\"link\":\"passed\",\"ownership\":\"passed\",\"syntax\":\"passed\",\"types\":\"passed\"},\"diagnostics\":[]}\n"
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "static",
+          "binary": "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\struct_step\\coval_checked\\program.exe",
+          "binary_bytes": 147456,
+          "object_bytes": 1399,
+          "binary_sha256": "398b766a14be6a8d58dbbd3440af9d89c6a0033ac3d319ead655b4773314f1d1",
+          "source_sha256": "d8b6e11d8a01c38375c6477bfef9298bbfbcdf31617561fbe2331820ae7c6ec7",
+          "work_evidence": {
+            "kernel_backedges": [
+              "c2:      \tjne\t0xa0"
+            ],
+            "kernel_assembly": [
+              "coval_fn_runtime_bench$kernel>:\n      70:      \tpushq\t%rsi\n      71:      \tpushq\t%rdi\n      72:      \tsubq\t$0x48, %rsp\n      76:      \tmovl\t$0x12345678, %edx       # imm = 0x12345678\n      7b:      \tmovl\t$0x1, %r9d\n      81:      \tmovl\t$0x2, %eax\n      86:      \tmovl\t$0x5f5e100, %edi        # imm = 0x5F5E100\n      8b:      \txorl\t%r8d, %r8d\n      8e:      \tleaq\t0x28(%rsp), %rsi\n      93:      \tnopw\t%cs:(%rax,%rax)\n      a0:      \tmovq\t%rax, 0x20(%rsp)\n      a5:      \tmovq\t%rsi, %rcx\n      a8:      \tcallq\t0xad <coval_fn_runtime_bench$kernel+0x3d>\n      ad:      \tmovl\t0x28(%rsp), %edx\n      b1:      \tmovq\t0x30(%rsp), %r8\n      b6:      \tmovq\t0x38(%rsp), %r9\n      bb:      \tmovq\t0x40(%rsp), %rax\n      c0:      \tdecl\t%edi\n      c2:      \tjne\t0xa0 <coval_fn_runtime_bench$kernel+0x30>\n      c4:      \tmovl\t%edx, %eax\n      c6:      \taddq\t$0x48, %rsp\n      ca:      \tpopq\t%rdi\n      cb:      \tpopq\t%rsi\n      cc:      \tretq\n      cd:      \tnopl\t(%rax)\n"
+            ],
+            "object_text_bytes": 234,
+            "assembly_sha256": "7bedea05bacf5828eade4812c8280df69a4622092fe1af86fef7076be2e9903a"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 120.58,
+              "sampled_peak_rss_bytes": 4005888,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 109.375,
+              "process_cycles": 346595477
+            },
+            {
+              "wall_ms": 118.28,
+              "sampled_peak_rss_bytes": 3555328,
+              "kernel_cpu_ms": 0.0,
+              "user_cpu_ms": 93.75,
+              "process_cycles": 342372830
+            },
+            {
+              "wall_ms": 118.6716,
+              "sampled_peak_rss_bytes": 4001792,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 109.375,
+              "process_cycles": 341806166
+            },
+            {
+              "wall_ms": 119.4722,
+              "sampled_peak_rss_bytes": 3559424,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 93.75,
+              "process_cycles": 342607332
+            },
+            {
+              "wall_ms": 123.1063,
+              "sampled_peak_rss_bytes": 3559424,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 93.75,
+              "process_cycles": 341598316
+            },
+            {
+              "wall_ms": 120.8905,
+              "sampled_peak_rss_bytes": 4001792,
+              "kernel_cpu_ms": 0.0,
+              "user_cpu_ms": 109.375,
+              "process_cycles": 342310525
+            },
+            {
+              "wall_ms": 118.7428,
+              "sampled_peak_rss_bytes": 3559424,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 109.375,
+              "process_cycles": 341381180
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll"
+          ],
+          "summary": {
+            "median_ms": 119.4722,
+            "min_ms": 118.28,
+            "max_ms": 123.1063,
+            "regression_review_threshold_ms": 123.1063,
+            "p95_nearest_rank_ms": 123.1063,
+            "mad_ms": 1.1077999999999975,
+            "stdev_ms": 1.700551624088631,
+            "iterations_per_second": 837014803.4438137
+          }
+        },
+        "c_ordinary": {
+          "commands": [
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-c",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\struct_step\\c_ordinary\\main.c",
+              "-o",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\struct_step\\c_ordinary\\kernel.o"
+            ],
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\struct_step\\c_ordinary\\kernel.o",
+              "-o",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\struct_step\\c_ordinary\\program.exe",
+              "-fuse-ld=lld",
+              "-Wl,/OPT:REF"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "ordinary optimized baseline on valid inputs",
+          "crt": "static",
+          "binary": "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\struct_step\\c_ordinary\\program.exe",
+          "binary_bytes": 114688,
+          "object_bytes": 1748,
+          "binary_sha256": "a8c7982f113d077a75e0f59012cfab9e40c5305ff6f9d317bbce694507f3f163",
+          "source_sha256": "3e193ac7059439602425aa02656489ca0076d488ab7e62d7d01ab0fe4216f74c",
+          "work_evidence": {
+            "kernel_backedges": [
+              "89:      \tjne\t0x50"
+            ],
+            "kernel_assembly": [
+              "kernel>:\n       0:      \tpushq\t%r14\n       2:      \tpushq\t%rsi\n       3:      \tpushq\t%rdi\n       4:      \tpushq\t%rbp\n       5:      \tpushq\t%rbx\n       6:      \tsubq\t$0x80, %rsp\n       d:      \tmovups\t0x10(%rip), %xmm0       # 0x24 <kernel+0x24>\n      14:      \tmovups\t%xmm0, 0x2c(%rsp)\n      19:      \tmovups\t0x4(%rip), %xmm0        # 0x24 <kernel+0x24>\n      20:      \tmovaps\t%xmm0, 0x20(%rsp)\n      25:      \tleaq\t0x44(%rsp), %rbx\n      2a:      \tmovl\t$0x12345678, %eax       # imm = 0x12345678\n      2f:      \tmovl\t$0x5f5e100, %ebp        # imm = 0x5F5E100\n      34:      \tleaq\t0x64(%rsp), %r14\n      39:      \tleaq\t0x60(%rsp), %rsi\n      3e:      \tleaq\t0x40(%rsp), %rdi\n      43:      \tnopw\t%cs:(%rax,%rax)\n      50:      \tmovl\t%eax, 0x40(%rsp)\n      54:      \tmovups\t0x2c(%rsp), %xmm0\n      59:      \tmovups\t%xmm0, 0xc(%rbx)\n      5d:      \tmovaps\t0x20(%rsp), %xmm0\n      62:      \tmovups\t%xmm0, (%rbx)\n      65:      \tmovq\t%rsi, %rcx\n      68:      \tmovq\t%rdi, %rdx\n      6b:      \tcallq\t0x70 <kernel+0x70>\n      70:      \tmovl\t0x60(%rsp), %eax\n      74:      \tmovups\t(%r14), %xmm0\n      78:      \tmovups\t0xc(%r14), %xmm1\n      7d:      \tmovaps\t%xmm0, 0x20(%rsp)\n      82:      \tmovups\t%xmm1, 0x2c(%rsp)\n      87:      \tdecl\t%ebp\n      89:      \tjne\t0x50 <kernel+0x50>\n      8b:      \taddq\t$0x80, %rsp\n      92:      \tpopq\t%rbx\n      93:      \tpopq\t%rbp\n      94:      \tpopq\t%rdi\n      95:      \tpopq\t%rsi\n      96:      \tpopq\t%r14\n      98:      \tretq\n\nDisassembly of section .text:\n"
+            ],
+            "object_text_bytes": 247,
+            "assembly_sha256": "434bf5383b79c947da6594fc1f73e804d08d263494ccc8cb762b129830ee1d69"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 1461.2083,
+              "sampled_peak_rss_bytes": 3530752,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 1421.875,
+              "process_cycles": 4269053526
+            },
+            {
+              "wall_ms": 1504.7157,
+              "sampled_peak_rss_bytes": 3989504,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 1406.25,
+              "process_cycles": 4233494771
+            },
+            {
+              "wall_ms": 1464.0403,
+              "sampled_peak_rss_bytes": 3534848,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 1390.625,
+              "process_cycles": 4267736945
+            },
+            {
+              "wall_ms": 1452.6042,
+              "sampled_peak_rss_bytes": 3985408,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 1359.375,
+              "process_cycles": 4228287707
+            },
+            {
+              "wall_ms": 1474.1405,
+              "sampled_peak_rss_bytes": 3985408,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 1406.25,
+              "process_cycles": 4230512658
+            },
+            {
+              "wall_ms": 1492.8016,
+              "sampled_peak_rss_bytes": 3543040,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 1406.25,
+              "process_cycles": 4229163432
+            },
+            {
+              "wall_ms": 1462.0042,
+              "sampled_peak_rss_bytes": 3989504,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 1406.25,
+              "process_cycles": 4229804968
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll"
+          ],
+          "summary": {
+            "median_ms": 1464.0403,
+            "min_ms": 1452.6042,
+            "max_ms": 1504.7157,
+            "regression_review_threshold_ms": 1504.7157,
+            "p95_nearest_rank_ms": 1504.7157,
+            "mad_ms": 10.100200000000086,
+            "stdev_ms": 18.953753180206558,
+            "iterations_per_second": 68304130.69913445
+          }
+        },
+        "c_checked": {
+          "commands": [
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-DCHECKED",
+              "-c",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\struct_step\\c_checked\\main.c",
+              "-o",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\struct_step\\c_checked\\kernel.o"
+            ],
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\struct_step\\c_checked\\kernel.o",
+              "-o",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\struct_step\\c_checked\\program.exe",
+              "-fuse-ld=lld",
+              "-Wl,/OPT:REF"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "static",
+          "binary": "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\struct_step\\c_checked\\program.exe",
+          "binary_bytes": 114688,
+          "object_bytes": 1748,
+          "binary_sha256": "11b028020619dfb65b7680239b6800477e8093267c59e6346ecf640c2061efe6",
+          "source_sha256": "3e193ac7059439602425aa02656489ca0076d488ab7e62d7d01ab0fe4216f74c",
+          "work_evidence": {
+            "kernel_backedges": [
+              "89:      \tjne\t0x50"
+            ],
+            "kernel_assembly": [
+              "kernel>:\n       0:      \tpushq\t%r14\n       2:      \tpushq\t%rsi\n       3:      \tpushq\t%rdi\n       4:      \tpushq\t%rbp\n       5:      \tpushq\t%rbx\n       6:      \tsubq\t$0x80, %rsp\n       d:      \tmovups\t0x10(%rip), %xmm0       # 0x24 <kernel+0x24>\n      14:      \tmovups\t%xmm0, 0x2c(%rsp)\n      19:      \tmovups\t0x4(%rip), %xmm0        # 0x24 <kernel+0x24>\n      20:      \tmovaps\t%xmm0, 0x20(%rsp)\n      25:      \tleaq\t0x44(%rsp), %rbx\n      2a:      \tmovl\t$0x12345678, %eax       # imm = 0x12345678\n      2f:      \tmovl\t$0x5f5e100, %ebp        # imm = 0x5F5E100\n      34:      \tleaq\t0x64(%rsp), %r14\n      39:      \tleaq\t0x60(%rsp), %rsi\n      3e:      \tleaq\t0x40(%rsp), %rdi\n      43:      \tnopw\t%cs:(%rax,%rax)\n      50:      \tmovl\t%eax, 0x40(%rsp)\n      54:      \tmovups\t0x2c(%rsp), %xmm0\n      59:      \tmovups\t%xmm0, 0xc(%rbx)\n      5d:      \tmovaps\t0x20(%rsp), %xmm0\n      62:      \tmovups\t%xmm0, (%rbx)\n      65:      \tmovq\t%rsi, %rcx\n      68:      \tmovq\t%rdi, %rdx\n      6b:      \tcallq\t0x70 <kernel+0x70>\n      70:      \tmovl\t0x60(%rsp), %eax\n      74:      \tmovups\t(%r14), %xmm0\n      78:      \tmovups\t0xc(%r14), %xmm1\n      7d:      \tmovaps\t%xmm0, 0x20(%rsp)\n      82:      \tmovups\t%xmm1, 0x2c(%rsp)\n      87:      \tdecl\t%ebp\n      89:      \tjne\t0x50 <kernel+0x50>\n      8b:      \taddq\t$0x80, %rsp\n      92:      \tpopq\t%rbx\n      93:      \tpopq\t%rbp\n      94:      \tpopq\t%rdi\n      95:      \tpopq\t%rsi\n      96:      \tpopq\t%r14\n      98:      \tretq\n\nDisassembly of section .text:\n"
+            ],
+            "object_text_bytes": 247,
+            "assembly_sha256": "fa5e1d44d5cdb019bda85a784ae7b713ef0fe1defc6824a7bbbe9e481d20d01e"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 1457.2224,
+              "sampled_peak_rss_bytes": 3989504,
+              "kernel_cpu_ms": 46.875,
+              "user_cpu_ms": 1375.0,
+              "process_cycles": 4229802868
+            },
+            {
+              "wall_ms": 1443.4142,
+              "sampled_peak_rss_bytes": 3538944,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 1328.125,
+              "process_cycles": 4228439821
+            },
+            {
+              "wall_ms": 1461.5134,
+              "sampled_peak_rss_bytes": 3989504,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 1437.5,
+              "process_cycles": 4266658132
+            },
+            {
+              "wall_ms": 1445.9717,
+              "sampled_peak_rss_bytes": 3985408,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 1421.875,
+              "process_cycles": 4228062151
+            },
+            {
+              "wall_ms": 1461.0977,
+              "sampled_peak_rss_bytes": 3538944,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 1437.5,
+              "process_cycles": 4268522495
+            },
+            {
+              "wall_ms": 1448.3791,
+              "sampled_peak_rss_bytes": 3989504,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 1406.25,
+              "process_cycles": 4229126590
+            },
+            {
+              "wall_ms": 1452.3399,
+              "sampled_peak_rss_bytes": 3989504,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 1406.25,
+              "process_cycles": 4229628245
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll"
+          ],
+          "summary": {
+            "median_ms": 1452.3399,
+            "min_ms": 1443.4142,
+            "max_ms": 1461.5134,
+            "regression_review_threshold_ms": 1461.5134,
+            "p95_nearest_rank_ms": 1461.5134,
+            "mad_ms": 6.368199999999888,
+            "stdev_ms": 7.289163174845526,
+            "iterations_per_second": 68854405.22566378
+          }
+        }
+      },
+      "coval_over_baseline_median_ratios": {
+        "c_ordinary": 0.0816044476371313,
+        "c_checked": 0.08226187272001548
+      },
+      "baseline_review": {
+        "coval_checked": {
+          "observed_limit_ms": 120.299,
+          "status": "within_observed_band"
+        },
+        "c_ordinary": {
+          "observed_limit_ms": 1473.1337,
+          "status": "within_observed_band"
+        },
+        "c_checked": {
+          "observed_limit_ms": 1482.4307,
+          "status": "within_observed_band"
+        }
+      }
+    },
+    "result_try": {
+      "iterations": 100000000,
+      "expected": 1293436906,
+      "variants": {
+        "coval_checked": {
+          "commands": [
+            [
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rel8\\covalc.exe",
+              "build",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\result_try\\coval_checked\\main.crn",
+              "-o",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\result_try\\coval_checked\\program.exe",
+              "--release",
+              "--format",
+              "json"
+            ]
+          ],
+          "build_stdout": [
+            "{\"schema_version\":\"1.0\",\"language_version\":\"0.2-draft\",\"compiler_version\":\"0.3.7-prototype\",\"command\":\"build\",\"status\":\"success\",\"target\":\"windows-x64\",\"checks\":{\"code_generation\":\"passed\",\"link\":\"passed\",\"ownership\":\"passed\",\"syntax\":\"passed\",\"types\":\"passed\"},\"diagnostics\":[]}\n"
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "static",
+          "binary": "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\result_try\\coval_checked\\program.exe",
+          "binary_bytes": 114688,
+          "object_bytes": 653,
+          "binary_sha256": "6b3b30bd4d4eb3be224d65666828b3b3ee6b64ec7c43a4903554a3899d732113",
+          "source_sha256": "3f7b3f5a24ac489da4129ad1a4224f8cecf4962f8c3745b4ac67360aa9c5ddfa",
+          "work_evidence": {
+            "kernel_backedges": [
+              "4e:      \tjne\t0x40"
+            ],
+            "kernel_assembly": [
+              "coval_fn_runtime_bench$kernel>:\n      30:      \tpushq\t%rsi\n      31:      \tsubq\t$0x20, %rsp\n      35:      \tmovl\t$0x12345678, %edx       # imm = 0x12345678\n      3a:      \tmovl\t$0x5f5e100, %esi        # imm = 0x5F5E100\n      3f:      \tnop\n      40:      \tmovl\t%edx, %ecx\n      42:      \tcallq\t0x47 <coval_fn_runtime_bench$kernel+0x17>\n      47:      \tcmpl\t$0x1, %eax\n      4a:      \tje\t0x54 <coval_fn_runtime_bench$kernel+0x24>\n      4c:      \tdecl\t%esi\n      4e:      \tjne\t0x40 <coval_fn_runtime_bench$kernel+0x10>\n      50:      \txorl\t%eax, %eax\n      52:      \tjmp\t0x59 <coval_fn_runtime_bench$kernel+0x29>\n      54:      \tmovl\t$0x1, %eax\n      59:      \taddq\t$0x20, %rsp\n      5d:      \tpopq\t%rsi\n      5e:      \tretq\n      5f:      \tnop\n"
+            ],
+            "object_text_bytes": 125,
+            "assembly_sha256": "ccad3375b43b88fc9faad18262bfbd28660fdfe4e7d178c7e4ed08d3e456f044"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 123.2773,
+              "sampled_peak_rss_bytes": 3989504,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 109.375,
+              "process_cycles": 353643007
+            },
+            {
+              "wall_ms": 123.6229,
+              "sampled_peak_rss_bytes": 3985408,
+              "kernel_cpu_ms": 0.0,
+              "user_cpu_ms": 109.375,
+              "process_cycles": 354058120
+            },
+            {
+              "wall_ms": 129.2617,
+              "sampled_peak_rss_bytes": 3989504,
+              "kernel_cpu_ms": 0.0,
+              "user_cpu_ms": 125.0,
+              "process_cycles": 353844274
+            },
+            {
+              "wall_ms": 122.8594,
+              "sampled_peak_rss_bytes": 3989504,
+              "kernel_cpu_ms": 0.0,
+              "user_cpu_ms": 125.0,
+              "process_cycles": 353888898
+            },
+            {
+              "wall_ms": 126.3265,
+              "sampled_peak_rss_bytes": 3543040,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 109.375,
+              "process_cycles": 353513326
+            },
+            {
+              "wall_ms": 122.9666,
+              "sampled_peak_rss_bytes": 3989504,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 109.375,
+              "process_cycles": 353794259
+            },
+            {
+              "wall_ms": 122.4763,
+              "sampled_peak_rss_bytes": 3989504,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 93.75,
+              "process_cycles": 353216520
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll"
+          ],
+          "summary": {
+            "median_ms": 123.2773,
+            "min_ms": 122.4763,
+            "max_ms": 129.2617,
+            "regression_review_threshold_ms": 129.2617,
+            "p95_nearest_rank_ms": 129.2617,
+            "mad_ms": 0.41790000000000305,
+            "stdev_ms": 2.4946797421140605,
+            "iterations_per_second": 811179349.3205968
+          }
+        },
+        "c_ordinary": {
+          "commands": [
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-c",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\result_try\\c_ordinary\\main.c",
+              "-o",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\result_try\\c_ordinary\\kernel.o"
+            ],
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\result_try\\c_ordinary\\kernel.o",
+              "-o",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\result_try\\c_ordinary\\program.exe",
+              "-fuse-ld=lld",
+              "-Wl,/OPT:REF"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "ordinary optimized baseline on valid inputs",
+          "crt": "static",
+          "binary": "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\result_try\\c_ordinary\\program.exe",
+          "binary_bytes": 114688,
+          "object_bytes": 1483,
+          "binary_sha256": "471504c1cd4535d39227ec6cfbf2e0739e9ee45bcbda083b4ead6e829ae46874",
+          "source_sha256": "da94d225d12d9c7905911591a89697f9e440b639bb6a246675513011e5c13b23",
+          "work_evidence": {
+            "kernel_backedges": [
+              "32:      \tjne\t0x20"
+            ],
+            "kernel_assembly": [
+              "kernel>:\n       0:      \tpushq\t%rsi\n       1:      \tpushq\t%rdi\n       2:      \tsubq\t$0x28, %rsp\n       6:      \tmovl\t$0x12345678, %ecx       # imm = 0x12345678\n       b:      \tmovl\t$0x5f5e100, %edi        # imm = 0x5F5E100\n      10:      \txorl\t%esi, %esi\n      12:      \tnopw\t%cs:(%rax,%rax)\n      20:      \tcallq\t0x25 <kernel+0x25>\n      25:      \ttestl\t%eax, %eax\n      27:      \tjne\t0x36 <kernel+0x36>\n      29:      \tmovq\t%rax, %rcx\n      2c:      \tshrq\t$0x20, %rcx\n      30:      \tdecl\t%edi\n      32:      \tjne\t0x20 <kernel+0x20>\n      34:      \tjmp\t0x38 <kernel+0x38>\n      36:      \tmovl\t%eax, %esi\n      38:      \tmovabsq\t$-0x100000000, %rcx     # imm = 0xFFFFFFFF00000000\n      42:      \tandq\t%rcx, %rax\n      45:      \torq\t%rsi, %rax\n      48:      \taddq\t$0x28, %rsp\n      4c:      \tpopq\t%rdi\n      4d:      \tpopq\t%rsi\n      4e:      \tretq\n\nDisassembly of section .text:\n"
+            ],
+            "object_text_bytes": 149,
+            "assembly_sha256": "02871a9f0d8d46df1a5051041ffdb69ee3f49d87a183d6e7c64357abc72980fe"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 159.7888,
+              "sampled_peak_rss_bytes": 3543040,
+              "kernel_cpu_ms": 0.0,
+              "user_cpu_ms": 156.25,
+              "process_cycles": 447977723
+            },
+            {
+              "wall_ms": 154.728,
+              "sampled_peak_rss_bytes": 3993600,
+              "kernel_cpu_ms": 0.0,
+              "user_cpu_ms": 140.625,
+              "process_cycles": 447832175
+            },
+            {
+              "wall_ms": 156.4736,
+              "sampled_peak_rss_bytes": 3993600,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 109.375,
+              "process_cycles": 447641083
+            },
+            {
+              "wall_ms": 157.8408,
+              "sampled_peak_rss_bytes": 3989504,
+              "kernel_cpu_ms": 0.0,
+              "user_cpu_ms": 156.25,
+              "process_cycles": 447894766
+            },
+            {
+              "wall_ms": 154.245,
+              "sampled_peak_rss_bytes": 3538944,
+              "kernel_cpu_ms": 0.0,
+              "user_cpu_ms": 156.25,
+              "process_cycles": 447748012
+            },
+            {
+              "wall_ms": 158.4583,
+              "sampled_peak_rss_bytes": 3993600,
+              "kernel_cpu_ms": 0.0,
+              "user_cpu_ms": 140.625,
+              "process_cycles": 447892067
+            },
+            {
+              "wall_ms": 156.4709,
+              "sampled_peak_rss_bytes": 3989504,
+              "kernel_cpu_ms": 0.0,
+              "user_cpu_ms": 156.25,
+              "process_cycles": 448069072
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll"
+          ],
+          "summary": {
+            "median_ms": 156.4736,
+            "min_ms": 154.245,
+            "max_ms": 159.7888,
+            "regression_review_threshold_ms": 159.7888,
+            "p95_nearest_rank_ms": 159.7888,
+            "mad_ms": 1.745599999999996,
+            "stdev_ms": 1.9907587870194725,
+            "iterations_per_second": 639085443.1674097
+          }
+        },
+        "c_checked": {
+          "commands": [
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-DCHECKED",
+              "-c",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\result_try\\c_checked\\main.c",
+              "-o",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\result_try\\c_checked\\kernel.o"
+            ],
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\result_try\\c_checked\\kernel.o",
+              "-o",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\result_try\\c_checked\\program.exe",
+              "-fuse-ld=lld",
+              "-Wl,/OPT:REF"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "static",
+          "binary": "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\result_try\\c_checked\\program.exe",
+          "binary_bytes": 114688,
+          "object_bytes": 1483,
+          "binary_sha256": "471504c1cd4535d39227ec6cfbf2e0739e9ee45bcbda083b4ead6e829ae46874",
+          "source_sha256": "da94d225d12d9c7905911591a89697f9e440b639bb6a246675513011e5c13b23",
+          "work_evidence": {
+            "kernel_backedges": [
+              "32:      \tjne\t0x20"
+            ],
+            "kernel_assembly": [
+              "kernel>:\n       0:      \tpushq\t%rsi\n       1:      \tpushq\t%rdi\n       2:      \tsubq\t$0x28, %rsp\n       6:      \tmovl\t$0x12345678, %ecx       # imm = 0x12345678\n       b:      \tmovl\t$0x5f5e100, %edi        # imm = 0x5F5E100\n      10:      \txorl\t%esi, %esi\n      12:      \tnopw\t%cs:(%rax,%rax)\n      20:      \tcallq\t0x25 <kernel+0x25>\n      25:      \ttestl\t%eax, %eax\n      27:      \tjne\t0x36 <kernel+0x36>\n      29:      \tmovq\t%rax, %rcx\n      2c:      \tshrq\t$0x20, %rcx\n      30:      \tdecl\t%edi\n      32:      \tjne\t0x20 <kernel+0x20>\n      34:      \tjmp\t0x38 <kernel+0x38>\n      36:      \tmovl\t%eax, %esi\n      38:      \tmovabsq\t$-0x100000000, %rcx     # imm = 0xFFFFFFFF00000000\n      42:      \tandq\t%rcx, %rax\n      45:      \torq\t%rsi, %rax\n      48:      \taddq\t$0x28, %rsp\n      4c:      \tpopq\t%rdi\n      4d:      \tpopq\t%rsi\n      4e:      \tretq\n\nDisassembly of section .text:\n"
+            ],
+            "object_text_bytes": 149,
+            "assembly_sha256": "c5fac318e71638e5c5947749ae83dcf305cd6636147afeba30b84425315e1c43"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 155.2583,
+              "sampled_peak_rss_bytes": 3989504,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 125.0,
+              "process_cycles": 447246938
+            },
+            {
+              "wall_ms": 154.7651,
+              "sampled_peak_rss_bytes": 3993600,
+              "kernel_cpu_ms": 46.875,
+              "user_cpu_ms": 109.375,
+              "process_cycles": 447562013
+            },
+            {
+              "wall_ms": 157.4433,
+              "sampled_peak_rss_bytes": 3993600,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 125.0,
+              "process_cycles": 447493137
+            },
+            {
+              "wall_ms": 156.676,
+              "sampled_peak_rss_bytes": 3538944,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 140.625,
+              "process_cycles": 447595566
+            },
+            {
+              "wall_ms": 161.7867,
+              "sampled_peak_rss_bytes": 3985408,
+              "kernel_cpu_ms": 0.0,
+              "user_cpu_ms": 156.25,
+              "process_cycles": 447804013
+            },
+            {
+              "wall_ms": 154.6825,
+              "sampled_peak_rss_bytes": 3993600,
+              "kernel_cpu_ms": 46.875,
+              "user_cpu_ms": 109.375,
+              "process_cycles": 447721955
+            },
+            {
+              "wall_ms": 157.9868,
+              "sampled_peak_rss_bytes": 3989504,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 140.625,
+              "process_cycles": 447528781
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll"
+          ],
+          "summary": {
+            "median_ms": 156.676,
+            "min_ms": 154.6825,
+            "max_ms": 161.7867,
+            "regression_review_threshold_ms": 161.7867,
+            "p95_nearest_rank_ms": 161.7867,
+            "mad_ms": 1.4176999999999964,
+            "stdev_ms": 2.502127735024923,
+            "iterations_per_second": 638259848.3494601
+          }
+        }
+      },
+      "coval_over_baseline_median_ratios": {
+        "c_ordinary": 0.7878472790298171,
+        "c_checked": 0.786829508029309
+      },
+      "baseline_review": {
+        "coval_checked": {
+          "observed_limit_ms": 128.3827,
+          "status": "within_observed_band"
+        },
+        "c_ordinary": {
+          "observed_limit_ms": 162.3477,
+          "status": "within_observed_band"
+        },
+        "c_checked": {
+          "observed_limit_ms": 159.1478,
+          "status": "within_observed_band"
+        }
+      }
+    },
+    "optional": {
+      "iterations": 100000000,
+      "expected": 1293436906,
+      "variants": {
+        "coval_checked": {
+          "commands": [
+            [
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rel8\\covalc.exe",
+              "build",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\optional\\coval_checked\\main.crn",
+              "-o",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\optional\\coval_checked\\program.exe",
+              "--release",
+              "--format",
+              "json"
+            ]
+          ],
+          "build_stdout": [
+            "{\"schema_version\":\"1.0\",\"language_version\":\"0.2-draft\",\"compiler_version\":\"0.3.7-prototype\",\"command\":\"build\",\"status\":\"success\",\"target\":\"windows-x64\",\"checks\":{\"code_generation\":\"passed\",\"link\":\"passed\",\"ownership\":\"passed\",\"syntax\":\"passed\",\"types\":\"passed\"},\"diagnostics\":[]}\n"
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "static",
+          "binary": "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\optional\\coval_checked\\program.exe",
+          "binary_bytes": 114688,
+          "object_bytes": 650,
+          "binary_sha256": "6257d22149811f24b631a38d53dd03e2789a190f9af6bfc3668c2297c2c2cade",
+          "source_sha256": "4532c2b3e0772ecab34a198f3bae9aec50e9ec223995c17dd5f64a0841a5a3d3",
+          "work_evidence": {
+            "kernel_backedges": [
+              "4e:      \tjne\t0x40"
+            ],
+            "kernel_assembly": [
+              "coval_fn_runtime_bench$kernel>:\n      20:      \tpushq\t%rsi\n      21:      \tpushq\t%rdi\n      22:      \tsubq\t$0x28, %rsp\n      26:      \tmovl\t$0x12345678, %edx       # imm = 0x12345678\n      2b:      \tmovl\t$0x5f5e100, %esi        # imm = 0x5F5E100\n      30:      \tmovl\t$0x1, %edi\n      35:      \tnopw\t%cs:(%rax,%rax)\n      40:      \tmovl\t%edx, %ecx\n      42:      \tcallq\t0x47 <coval_fn_runtime_bench$kernel+0x27>\n      47:      \ttestb\t$0x1, %al\n      49:      \tcmovel\t%edi, %edx\n      4c:      \tdecl\t%esi\n      4e:      \tjne\t0x40 <coval_fn_runtime_bench$kernel+0x20>\n      50:      \tmovl\t%edx, %eax\n      52:      \taddq\t$0x28, %rsp\n      56:      \tpopq\t%rdi\n      57:      \tpopq\t%rsi\n      58:      \tretq\n      59:      \tnopl\t(%rax)\n"
+            ],
+            "object_text_bytes": 122,
+            "assembly_sha256": "6563da914a0dd0c6c1e3974e9e347ff1dd3b89e8adcfb1d841abd27de92f417b"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 156.2542,
+              "sampled_peak_rss_bytes": 3538944,
+              "kernel_cpu_ms": 46.875,
+              "user_cpu_ms": 109.375,
+              "process_cycles": 453514575
+            },
+            {
+              "wall_ms": 157.0597,
+              "sampled_peak_rss_bytes": 3989504,
+              "kernel_cpu_ms": 46.875,
+              "user_cpu_ms": 109.375,
+              "process_cycles": 453953057
+            },
+            {
+              "wall_ms": 155.8858,
+              "sampled_peak_rss_bytes": 3985408,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 140.625,
+              "process_cycles": 453582571
+            },
+            {
+              "wall_ms": 158.0046,
+              "sampled_peak_rss_bytes": 3989504,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 140.625,
+              "process_cycles": 453207296
+            },
+            {
+              "wall_ms": 161.3139,
+              "sampled_peak_rss_bytes": 3989504,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 140.625,
+              "process_cycles": 453696679
+            },
+            {
+              "wall_ms": 156.3749,
+              "sampled_peak_rss_bytes": 3989504,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 125.0,
+              "process_cycles": 453473839
+            },
+            {
+              "wall_ms": 180.8928,
+              "sampled_peak_rss_bytes": 3989504,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 109.375,
+              "process_cycles": 454082441
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll"
+          ],
+          "summary": {
+            "median_ms": 157.0597,
+            "min_ms": 155.8858,
+            "max_ms": 180.8928,
+            "regression_review_threshold_ms": 180.8928,
+            "p95_nearest_rank_ms": 180.8928,
+            "mad_ms": 0.9449000000000183,
+            "stdev_ms": 9.038612011966059,
+            "iterations_per_second": 636700566.7271745
+          }
+        },
+        "c_ordinary": {
+          "commands": [
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-c",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\optional\\c_ordinary\\main.c",
+              "-o",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\optional\\c_ordinary\\kernel.o"
+            ],
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\optional\\c_ordinary\\kernel.o",
+              "-o",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\optional\\c_ordinary\\program.exe",
+              "-fuse-ld=lld",
+              "-Wl,/OPT:REF"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "ordinary optimized baseline on valid inputs",
+          "crt": "static",
+          "binary": "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\optional\\c_ordinary\\program.exe",
+          "binary_bytes": 114688,
+          "object_bytes": 1458,
+          "binary_sha256": "1b90cf321013a1fe41dad059a319f9911fe503fd25490e3013ea291b1de25d1d",
+          "source_sha256": "41447d57d84c5d435e33a155f60e2b6ffccbd559d1f442c4958b6f34e4136fb6",
+          "work_evidence": {
+            "kernel_backedges": [
+              "33:      \tjne\t0x20"
+            ],
+            "kernel_assembly": [
+              "kernel>:\n       0:      \tpushq\t%rsi\n       1:      \tpushq\t%rdi\n       2:      \tsubq\t$0x28, %rsp\n       6:      \tmovl\t$0x12345678, %ecx       # imm = 0x12345678\n       b:      \tmovl\t$0x5f5e100, %esi        # imm = 0x5F5E100\n      10:      \tmovl\t$0x1, %edi\n      15:      \tnopw\t%cs:(%rax,%rax)\n      20:      \tcallq\t0x25 <kernel+0x25>\n      25:      \tmovq\t%rax, %rcx\n      28:      \tshrq\t$0x20, %rcx\n      2c:      \ttestb\t$0x1, %al\n      2e:      \tcmovel\t%edi, %ecx\n      31:      \tdecl\t%esi\n      33:      \tjne\t0x20 <kernel+0x20>\n      35:      \tmovl\t%ecx, %eax\n      37:      \taddq\t$0x28, %rsp\n      3b:      \tpopq\t%rdi\n      3c:      \tpopq\t%rsi\n      3d:      \tretq\n\nDisassembly of section .text:\n"
+            ],
+            "object_text_bytes": 124,
+            "assembly_sha256": "21abfc2388bc5a1fc8f11672588cb08dcb08b28bbd9d68fd1077badde91916a6"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 233.7458,
+              "sampled_peak_rss_bytes": 3993600,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 203.125,
+              "process_cycles": 676325199
+            },
+            {
+              "wall_ms": 236.3191,
+              "sampled_peak_rss_bytes": 3993600,
+              "kernel_cpu_ms": 0.0,
+              "user_cpu_ms": 234.375,
+              "process_cycles": 675795991
+            },
+            {
+              "wall_ms": 232.6526,
+              "sampled_peak_rss_bytes": 3993600,
+              "kernel_cpu_ms": 46.875,
+              "user_cpu_ms": 187.5,
+              "process_cycles": 676366846
+            },
+            {
+              "wall_ms": 236.4604,
+              "sampled_peak_rss_bytes": 3989504,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 203.125,
+              "process_cycles": 675732797
+            },
+            {
+              "wall_ms": 245.0126,
+              "sampled_peak_rss_bytes": 3993600,
+              "kernel_cpu_ms": 0.0,
+              "user_cpu_ms": 218.75,
+              "process_cycles": 676174261
+            },
+            {
+              "wall_ms": 257.8822,
+              "sampled_peak_rss_bytes": 3665920,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 203.125,
+              "process_cycles": 676454298
+            },
+            {
+              "wall_ms": 258.7654,
+              "sampled_peak_rss_bytes": 3993600,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 203.125,
+              "process_cycles": 678123415
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll"
+          ],
+          "summary": {
+            "median_ms": 236.4604,
+            "min_ms": 232.6526,
+            "max_ms": 258.7654,
+            "regression_review_threshold_ms": 258.7654,
+            "p95_nearest_rank_ms": 258.7654,
+            "mad_ms": 3.807799999999986,
+            "stdev_ms": 11.211483886431552,
+            "iterations_per_second": 422903792.7703751
+          }
+        },
+        "c_checked": {
+          "commands": [
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-DCHECKED",
+              "-c",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\optional\\c_checked\\main.c",
+              "-o",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\optional\\c_checked\\kernel.o"
+            ],
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\optional\\c_checked\\kernel.o",
+              "-o",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\optional\\c_checked\\program.exe",
+              "-fuse-ld=lld",
+              "-Wl,/OPT:REF"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "static",
+          "binary": "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\optional\\c_checked\\program.exe",
+          "binary_bytes": 114688,
+          "object_bytes": 1458,
+          "binary_sha256": "1b90cf321013a1fe41dad059a319f9911fe503fd25490e3013ea291b1de25d1d",
+          "source_sha256": "41447d57d84c5d435e33a155f60e2b6ffccbd559d1f442c4958b6f34e4136fb6",
+          "work_evidence": {
+            "kernel_backedges": [
+              "33:      \tjne\t0x20"
+            ],
+            "kernel_assembly": [
+              "kernel>:\n       0:      \tpushq\t%rsi\n       1:      \tpushq\t%rdi\n       2:      \tsubq\t$0x28, %rsp\n       6:      \tmovl\t$0x12345678, %ecx       # imm = 0x12345678\n       b:      \tmovl\t$0x5f5e100, %esi        # imm = 0x5F5E100\n      10:      \tmovl\t$0x1, %edi\n      15:      \tnopw\t%cs:(%rax,%rax)\n      20:      \tcallq\t0x25 <kernel+0x25>\n      25:      \tmovq\t%rax, %rcx\n      28:      \tshrq\t$0x20, %rcx\n      2c:      \ttestb\t$0x1, %al\n      2e:      \tcmovel\t%edi, %ecx\n      31:      \tdecl\t%esi\n      33:      \tjne\t0x20 <kernel+0x20>\n      35:      \tmovl\t%ecx, %eax\n      37:      \taddq\t$0x28, %rsp\n      3b:      \tpopq\t%rdi\n      3c:      \tpopq\t%rsi\n      3d:      \tretq\n\nDisassembly of section .text:\n"
+            ],
+            "object_text_bytes": 124,
+            "assembly_sha256": "a0b2747102cca1e3cc9efa4da064a899f0154623b9220c298675e84538a2aba9"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 233.424,
+              "sampled_peak_rss_bytes": 3993600,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 203.125,
+              "process_cycles": 675609708
+            },
+            {
+              "wall_ms": 240.7754,
+              "sampled_peak_rss_bytes": 3993600,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 218.75,
+              "process_cycles": 676223990
+            },
+            {
+              "wall_ms": 234.4008,
+              "sampled_peak_rss_bytes": 3989504,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 203.125,
+              "process_cycles": 675976590
+            },
+            {
+              "wall_ms": 241.7305,
+              "sampled_peak_rss_bytes": 3989504,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 218.75,
+              "process_cycles": 676013438
+            },
+            {
+              "wall_ms": 237.4308,
+              "sampled_peak_rss_bytes": 3993600,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 203.125,
+              "process_cycles": 676332098
+            },
+            {
+              "wall_ms": 232.3942,
+              "sampled_peak_rss_bytes": 3989504,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 203.125,
+              "process_cycles": 675910115
+            },
+            {
+              "wall_ms": 240.9476,
+              "sampled_peak_rss_bytes": 3993600,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 203.125,
+              "process_cycles": 674757913
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll"
+          ],
+          "summary": {
+            "median_ms": 237.4308,
+            "min_ms": 232.3942,
+            "max_ms": 241.7305,
+            "regression_review_threshold_ms": 241.7305,
+            "p95_nearest_rank_ms": 241.7305,
+            "mad_ms": 3.5167999999999893,
+            "stdev_ms": 3.926946195503691,
+            "iterations_per_second": 421175348.7753063
+          }
+        }
+      },
+      "coval_over_baseline_median_ratios": {
+        "c_ordinary": 0.6642114282137728,
+        "c_checked": 0.6614967392604497
+      },
+      "baseline_review": {
+        "coval_checked": {
+          "observed_limit_ms": 161.9835,
+          "status": "within_observed_band"
+        },
+        "c_ordinary": {
+          "observed_limit_ms": 241.6829,
+          "status": "within_observed_band"
+        },
+        "c_checked": {
+          "observed_limit_ms": 241.4721,
+          "status": "within_observed_band"
+        }
+      }
+    },
+    "enum_match": {
+      "iterations": 100000000,
+      "expected": 1293436906,
+      "variants": {
+        "coval_checked": {
+          "commands": [
+            [
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rel8\\covalc.exe",
+              "build",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\enum_match\\coval_checked\\main.crn",
+              "-o",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\enum_match\\coval_checked\\program.exe",
+              "--release",
+              "--format",
+              "json"
+            ]
+          ],
+          "build_stdout": [
+            "{\"schema_version\":\"1.0\",\"language_version\":\"0.2-draft\",\"compiler_version\":\"0.3.7-prototype\",\"command\":\"build\",\"status\":\"success\",\"target\":\"windows-x64\",\"checks\":{\"code_generation\":\"passed\",\"link\":\"passed\",\"ownership\":\"passed\",\"syntax\":\"passed\",\"types\":\"passed\"},\"diagnostics\":[]}\n"
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "static",
+          "binary": "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\enum_match\\coval_checked\\program.exe",
+          "binary_bytes": 114688,
+          "object_bytes": 634,
+          "binary_sha256": "edf3237b5f2f1806252a9f348851e64910d4d2bb4fe20a7d97f596457665c242",
+          "source_sha256": "847721bf7a9835b7efef75569e13778fd2e8de368cadac78e67ad1fc8a363af1",
+          "work_evidence": {
+            "kernel_backedges": [
+              "3c:      \tjne\t0x30"
+            ],
+            "kernel_assembly": [
+              "coval_fn_runtime_bench$kernel>:\n      20:      \tpushq\t%rsi\n      21:      \tsubq\t$0x20, %rsp\n      25:      \tmovl\t$0x12345678, %ecx       # imm = 0x12345678\n      2a:      \tmovl\t$0x5f5e100, %esi        # imm = 0x5F5E100\n      2f:      \tnop\n      30:      \tcallq\t0x35 <coval_fn_runtime_bench$kernel+0x15>\n      35:      \ttestl\t%eax, %eax\n      37:      \tcmovel\t%edx, %ecx\n      3a:      \tdecl\t%esi\n      3c:      \tjne\t0x30 <coval_fn_runtime_bench$kernel+0x10>\n      3e:      \tmovl\t%ecx, %eax\n      40:      \taddq\t$0x20, %rsp\n      44:      \tpopq\t%rsi\n      45:      \tretq\n      46:      \tnopw\t%cs:(%rax,%rax)\n"
+            ],
+            "object_text_bytes": 106,
+            "assembly_sha256": "5a88633f01bc5c65c7eaf50297b75fa5b2f7a9830de9427be86df903ad8d1f0f"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 154.5087,
+              "sampled_peak_rss_bytes": 3543040,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 140.625,
+              "process_cycles": 447891468
+            },
+            {
+              "wall_ms": 155.0289,
+              "sampled_peak_rss_bytes": 3538944,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 125.0,
+              "process_cycles": 448732170
+            },
+            {
+              "wall_ms": 157.3646,
+              "sampled_peak_rss_bytes": 3989504,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 140.625,
+              "process_cycles": 448130173
+            },
+            {
+              "wall_ms": 165.4664,
+              "sampled_peak_rss_bytes": 3989504,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 140.625,
+              "process_cycles": 449211960
+            },
+            {
+              "wall_ms": 155.8871,
+              "sampled_peak_rss_bytes": 3985408,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 125.0,
+              "process_cycles": 448323052
+            },
+            {
+              "wall_ms": 156.9069,
+              "sampled_peak_rss_bytes": 3985408,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 140.625,
+              "process_cycles": 448100524
+            },
+            {
+              "wall_ms": 156.6603,
+              "sampled_peak_rss_bytes": 3985408,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 109.375,
+              "process_cycles": 447535356
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll"
+          ],
+          "summary": {
+            "median_ms": 156.6603,
+            "min_ms": 154.5087,
+            "max_ms": 165.4664,
+            "regression_review_threshold_ms": 165.4664,
+            "p95_nearest_rank_ms": 165.4664,
+            "mad_ms": 0.7732000000000028,
+            "stdev_ms": 3.699749726091518,
+            "iterations_per_second": 638323812.7336664
+          }
+        },
+        "c_ordinary": {
+          "commands": [
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-c",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\enum_match\\c_ordinary\\main.c",
+              "-o",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\enum_match\\c_ordinary\\kernel.o"
+            ],
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\enum_match\\c_ordinary\\kernel.o",
+              "-o",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\enum_match\\c_ordinary\\program.exe",
+              "-fuse-ld=lld",
+              "-Wl,/OPT:REF"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "ordinary optimized baseline on valid inputs",
+          "crt": "static",
+          "binary": "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\enum_match\\c_ordinary\\program.exe",
+          "binary_bytes": 114688,
+          "object_bytes": 1425,
+          "binary_sha256": "7b5f1aba2069761b1fb374c2fa858f8a9a566a86f9e2f1180324b6c60ce6b53a",
+          "source_sha256": "8cb692bd3002c24b2272f1f11138594076b75c19dadfd5938c65269589a11623",
+          "work_evidence": {
+            "kernel_backedges": [
+              "1d:      \tjne\t0x10"
+            ],
+            "kernel_assembly": [
+              "kernel>:\n       0:      \tpushq\t%rsi\n       1:      \tsubq\t$0x20, %rsp\n       5:      \tmovl\t$0x12345678, %eax       # imm = 0x12345678\n       a:      \tmovl\t$0x5f5e100, %esi        # imm = 0x5F5E100\n       f:      \tnop\n      10:      \tmovl\t%eax, %ecx\n      12:      \tcallq\t0x17 <kernel+0x17>\n      17:      \tshrq\t$0x20, %rax\n      1b:      \tdecl\t%esi\n      1d:      \tjne\t0x10 <kernel+0x10>\n      1f:      \taddq\t$0x20, %rsp\n      23:      \tpopq\t%rsi\n      24:      \tretq\n\nDisassembly of section .text:\n"
+            ],
+            "object_text_bytes": 95,
+            "assembly_sha256": "b9809f81e36e2e88fc70decf4157cf419c3252e0de722872aa011e31eeb0c885"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 177.1406,
+              "sampled_peak_rss_bytes": 3538944,
+              "kernel_cpu_ms": 0.0,
+              "user_cpu_ms": 171.875,
+              "process_cycles": 499401871
+            },
+            {
+              "wall_ms": 173.5844,
+              "sampled_peak_rss_bytes": 3543040,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 140.625,
+              "process_cycles": 499406362
+            },
+            {
+              "wall_ms": 174.3095,
+              "sampled_peak_rss_bytes": 3538944,
+              "kernel_cpu_ms": 46.875,
+              "user_cpu_ms": 125.0,
+              "process_cycles": 499338681
+            },
+            {
+              "wall_ms": 172.8299,
+              "sampled_peak_rss_bytes": 3538944,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 140.625,
+              "process_cycles": 499489929
+            },
+            {
+              "wall_ms": 173.3294,
+              "sampled_peak_rss_bytes": 3543040,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 140.625,
+              "process_cycles": 499480346
+            },
+            {
+              "wall_ms": 177.0822,
+              "sampled_peak_rss_bytes": 3543040,
+              "kernel_cpu_ms": 0.0,
+              "user_cpu_ms": 156.25,
+              "process_cycles": 499059549
+            },
+            {
+              "wall_ms": 171.9623,
+              "sampled_peak_rss_bytes": 3538944,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 140.625,
+              "process_cycles": 499010720
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll"
+          ],
+          "summary": {
+            "median_ms": 173.5844,
+            "min_ms": 171.9623,
+            "max_ms": 177.1406,
+            "regression_review_threshold_ms": 177.1406,
+            "p95_nearest_rank_ms": 177.1406,
+            "mad_ms": 0.7544999999999789,
+            "stdev_ms": 2.036630634861695,
+            "iterations_per_second": 576088634.6929793
+          }
+        },
+        "c_checked": {
+          "commands": [
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-DCHECKED",
+              "-c",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\enum_match\\c_checked\\main.c",
+              "-o",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\enum_match\\c_checked\\kernel.o"
+            ],
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\enum_match\\c_checked\\kernel.o",
+              "-o",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\enum_match\\c_checked\\program.exe",
+              "-fuse-ld=lld",
+              "-Wl,/OPT:REF"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "static",
+          "binary": "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\enum_match\\c_checked\\program.exe",
+          "binary_bytes": 114688,
+          "object_bytes": 1425,
+          "binary_sha256": "372fe6a59c1eb7bb4da8c3699e3c5be14648f9fcce7f2c8d9a5dec524bcbb92d",
+          "source_sha256": "8cb692bd3002c24b2272f1f11138594076b75c19dadfd5938c65269589a11623",
+          "work_evidence": {
+            "kernel_backedges": [
+              "1d:      \tjne\t0x10"
+            ],
+            "kernel_assembly": [
+              "kernel>:\n       0:      \tpushq\t%rsi\n       1:      \tsubq\t$0x20, %rsp\n       5:      \tmovl\t$0x12345678, %eax       # imm = 0x12345678\n       a:      \tmovl\t$0x5f5e100, %esi        # imm = 0x5F5E100\n       f:      \tnop\n      10:      \tmovl\t%eax, %ecx\n      12:      \tcallq\t0x17 <kernel+0x17>\n      17:      \tshrq\t$0x20, %rax\n      1b:      \tdecl\t%esi\n      1d:      \tjne\t0x10 <kernel+0x10>\n      1f:      \taddq\t$0x20, %rsp\n      23:      \tpopq\t%rsi\n      24:      \tretq\n\nDisassembly of section .text:\n"
+            ],
+            "object_text_bytes": 95,
+            "assembly_sha256": "09c194a22f127625b1ed3dae25c422b75c1a2a28cd33169cd273490c807de5a2"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 173.022,
+              "sampled_peak_rss_bytes": 3543040,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 140.625,
+              "process_cycles": 499494419
+            },
+            {
+              "wall_ms": 178.3163,
+              "sampled_peak_rss_bytes": 3538944,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 156.25,
+              "process_cycles": 499064935
+            },
+            {
+              "wall_ms": 172.8392,
+              "sampled_peak_rss_bytes": 3543040,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 140.625,
+              "process_cycles": 499471960
+            },
+            {
+              "wall_ms": 172.2174,
+              "sampled_peak_rss_bytes": 3543040,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 156.25,
+              "process_cycles": 500018844
+            },
+            {
+              "wall_ms": 171.9399,
+              "sampled_peak_rss_bytes": 3543040,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 125.0,
+              "process_cycles": 499167361
+            },
+            {
+              "wall_ms": 172.3673,
+              "sampled_peak_rss_bytes": 3543040,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 140.625,
+              "process_cycles": 499669026
+            },
+            {
+              "wall_ms": 177.56,
+              "sampled_peak_rss_bytes": 3543040,
+              "kernel_cpu_ms": 0.0,
+              "user_cpu_ms": 171.875,
+              "process_cycles": 499179945
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll"
+          ],
+          "summary": {
+            "median_ms": 172.8392,
+            "min_ms": 171.9399,
+            "max_ms": 178.3163,
+            "regression_review_threshold_ms": 178.3163,
+            "p95_nearest_rank_ms": 178.3163,
+            "mad_ms": 0.6218000000000075,
+            "stdev_ms": 2.698319125466291,
+            "iterations_per_second": 578572453.4712033
+          }
+        }
+      },
+      "coval_over_baseline_median_ratios": {
+        "c_ordinary": 0.9025021833759256,
+        "c_checked": 0.9063933413253475
+      },
+      "baseline_review": {
+        "coval_checked": {
+          "observed_limit_ms": 210.2653,
+          "status": "within_observed_band"
+        },
+        "c_ordinary": {
+          "observed_limit_ms": 180.4798,
+          "status": "within_observed_band"
+        },
+        "c_checked": {
+          "observed_limit_ms": 193.4984,
+          "status": "within_observed_band"
+        }
+      }
+    },
+    "array_param": {
+      "iterations": 100000000,
+      "expected": 1631365900,
+      "variants": {
+        "coval_checked": {
+          "commands": [
+            [
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rel8\\covalc.exe",
+              "build",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\array_param\\coval_checked\\main.crn",
+              "-o",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\array_param\\coval_checked\\program.exe",
+              "--release",
+              "--format",
+              "json"
+            ]
+          ],
+          "build_stdout": [
+            "{\"schema_version\":\"1.0\",\"language_version\":\"0.2-draft\",\"compiler_version\":\"0.3.7-prototype\",\"command\":\"build\",\"status\":\"success\",\"target\":\"windows-x64\",\"checks\":{\"code_generation\":\"passed\",\"link\":\"passed\",\"ownership\":\"passed\",\"syntax\":\"passed\",\"types\":\"passed\"},\"diagnostics\":[]}\n"
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "static",
+          "binary": "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\array_param\\coval_checked\\program.exe",
+          "binary_bytes": 114688,
+          "object_bytes": 816,
+          "binary_sha256": "c7bc8c23e93c9753d63e63f3c39fb49d7d9de764fb5ed9fa8eb9b4df42466a0e",
+          "source_sha256": "61ace19d69fcbaaca3176e39f8631e51ebab0309931381f4d34347421b39f1f6",
+          "work_evidence": {
+            "kernel_backedges": [
+              "5c:      \tjne\t0x50"
+            ],
+            "kernel_assembly": [
+              "coval_fn_runtime_bench$kernel>:\n      30:      \tpushq\t%rsi\n      31:      \tpushq\t%rdi\n      32:      \tsubq\t$0x28, %rsp\n      36:      \tmovl\t$0x12345678, %eax       # imm = 0x12345678\n      3b:      \tmovl\t$0x5f5e100, %edi        # imm = 0x5F5E100\n      40:      \tleaq\t(%rip), %rsi            # 0x47 <coval_fn_runtime_bench$kernel+0x17>\n      47:      \tnopw\t(%rax,%rax)\n      50:      \tmovq\t%rsi, %rcx\n      53:      \tmovl\t%eax, %edx\n      55:      \tcallq\t0x5a <coval_fn_runtime_bench$kernel+0x2a>\n      5a:      \tdecl\t%edi\n      5c:      \tjne\t0x50 <coval_fn_runtime_bench$kernel+0x20>\n      5e:      \taddq\t$0x28, %rsp\n      62:      \tpopq\t%rdi\n      63:      \tpopq\t%rsi\n      64:      \tretq\n      65:      \tnopw\t%cs:(%rax,%rax)\n"
+            ],
+            "object_text_bytes": 138,
+            "assembly_sha256": "db140dc048bc61171d07ad91fd5137844a262e6567a4ea5a617d7c083c86131e"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 136.5413,
+              "sampled_peak_rss_bytes": 3981312,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 109.375,
+              "process_cycles": 390387169
+            },
+            {
+              "wall_ms": 136.683,
+              "sampled_peak_rss_bytes": 3805184,
+              "kernel_cpu_ms": 0.0,
+              "user_cpu_ms": 125.0,
+              "process_cycles": 390636055
+            },
+            {
+              "wall_ms": 142.8656,
+              "sampled_peak_rss_bytes": 3985408,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 109.375,
+              "process_cycles": 390756452
+            },
+            {
+              "wall_ms": 135.5074,
+              "sampled_peak_rss_bytes": 3981312,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 93.75,
+              "process_cycles": 390854083
+            },
+            {
+              "wall_ms": 136.4067,
+              "sampled_peak_rss_bytes": 3538944,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 125.0,
+              "process_cycles": 391781639
+            },
+            {
+              "wall_ms": 135.5665,
+              "sampled_peak_rss_bytes": 3985408,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 125.0,
+              "process_cycles": 390807069
+            },
+            {
+              "wall_ms": 136.5445,
+              "sampled_peak_rss_bytes": 3985408,
+              "kernel_cpu_ms": 0.0,
+              "user_cpu_ms": 140.625,
+              "process_cycles": 390785502
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll"
+          ],
+          "summary": {
+            "median_ms": 136.5413,
+            "min_ms": 135.5074,
+            "max_ms": 142.8656,
+            "regression_review_threshold_ms": 142.8656,
+            "p95_nearest_rank_ms": 142.8656,
+            "mad_ms": 0.14169999999998595,
+            "stdev_ms": 2.561926899444098,
+            "iterations_per_second": 732379140.9632103
+          }
+        },
+        "c_ordinary": {
+          "commands": [
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-c",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\array_param\\c_ordinary\\main.c",
+              "-o",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\array_param\\c_ordinary\\kernel.o"
+            ],
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\array_param\\c_ordinary\\kernel.o",
+              "-o",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\array_param\\c_ordinary\\program.exe",
+              "-fuse-ld=lld",
+              "-Wl,/OPT:REF"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "ordinary optimized baseline on valid inputs",
+          "crt": "static",
+          "binary": "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\array_param\\c_ordinary\\program.exe",
+          "binary_bytes": 114688,
+          "object_bytes": 1638,
+          "binary_sha256": "1a5e4a28617ebcc12115acd8e1c5846e106ed83f501e1143d7eaaf9c49c34c4c",
+          "source_sha256": "6ebe9e23f6ee37317e1991c7197746d72540b76837524aef29fe897bad3b4c58",
+          "work_evidence": {
+            "kernel_backedges": [
+              "2c:      \tjne\t0x20"
+            ],
+            "kernel_assembly": [
+              "kernel>:\n       0:      \tpushq\t%rsi\n       1:      \tpushq\t%rdi\n       2:      \tsubq\t$0x28, %rsp\n       6:      \tmovl\t$0x12345678, %eax       # imm = 0x12345678\n       b:      \tmovl\t$0x5f5e100, %edi        # imm = 0x5F5E100\n      10:      \tleaq\t(%rip), %rsi            # 0x17 <kernel+0x17>\n      17:      \tnopw\t(%rax,%rax)\n      20:      \tmovq\t%rsi, %rcx\n      23:      \tmovl\t%eax, %edx\n      25:      \tcallq\t0x2a <kernel+0x2a>\n      2a:      \tdecl\t%edi\n      2c:      \tjne\t0x20 <kernel+0x20>\n      2e:      \taddq\t$0x28, %rsp\n      32:      \tpopq\t%rdi\n      33:      \tpopq\t%rsi\n      34:      \tretq\n\nDisassembly of section .text:\n"
+            ],
+            "object_text_bytes": 115,
+            "assembly_sha256": "fecef770fa08670c2b71551d4ba73976175c8c2e7fa445634fe643847fbe66c2"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 163.7957,
+              "sampled_peak_rss_bytes": 3985408,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 125.0,
+              "process_cycles": 391518077
+            },
+            {
+              "wall_ms": 136.3407,
+              "sampled_peak_rss_bytes": 3989504,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 109.375,
+              "process_cycles": 390702840
+            },
+            {
+              "wall_ms": 136.6181,
+              "sampled_peak_rss_bytes": 3985408,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 109.375,
+              "process_cycles": 390716317
+            },
+            {
+              "wall_ms": 137.4994,
+              "sampled_peak_rss_bytes": 3612672,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 109.375,
+              "process_cycles": 390607002
+            },
+            {
+              "wall_ms": 135.6777,
+              "sampled_peak_rss_bytes": 3608576,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 93.75,
+              "process_cycles": 390097262
+            },
+            {
+              "wall_ms": 136.4257,
+              "sampled_peak_rss_bytes": 3989504,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 109.375,
+              "process_cycles": 390339258
+            },
+            {
+              "wall_ms": 136.1157,
+              "sampled_peak_rss_bytes": 3985408,
+              "kernel_cpu_ms": 0.0,
+              "user_cpu_ms": 125.0,
+              "process_cycles": 391134722
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll"
+          ],
+          "summary": {
+            "median_ms": 136.4257,
+            "min_ms": 135.6777,
+            "max_ms": 163.7957,
+            "regression_review_threshold_ms": 163.7957,
+            "p95_nearest_rank_ms": 163.7957,
+            "mad_ms": 0.3100000000000023,
+            "stdev_ms": 10.352037413383673,
+            "iterations_per_second": 732999720.7271063
+          }
+        },
+        "c_checked": {
+          "commands": [
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-DCHECKED",
+              "-c",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\array_param\\c_checked\\main.c",
+              "-o",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\array_param\\c_checked\\kernel.o"
+            ],
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\array_param\\c_checked\\kernel.o",
+              "-o",
+              "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\array_param\\c_checked\\program.exe",
+              "-fuse-ld=lld",
+              "-Wl,/OPT:REF"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "static",
+          "binary": "C:\\Users\\willr\\AppData\\Local\\Temp\\claude\\a81c33e31edd8639\\0abf3f5a-f083-4a09-b063-ac6afd08a87a\\scratchpad\\rt8\\array_param\\c_checked\\program.exe",
+          "binary_bytes": 114688,
+          "object_bytes": 1638,
+          "binary_sha256": "44421d0c281ea1d21aa21f556595eee4f2d29c4fbb33ceeb62a98fc8e9236d0a",
+          "source_sha256": "6ebe9e23f6ee37317e1991c7197746d72540b76837524aef29fe897bad3b4c58",
+          "work_evidence": {
+            "kernel_backedges": [
+              "2c:      \tjne\t0x20"
+            ],
+            "kernel_assembly": [
+              "kernel>:\n       0:      \tpushq\t%rsi\n       1:      \tpushq\t%rdi\n       2:      \tsubq\t$0x28, %rsp\n       6:      \tmovl\t$0x12345678, %eax       # imm = 0x12345678\n       b:      \tmovl\t$0x5f5e100, %edi        # imm = 0x5F5E100\n      10:      \tleaq\t(%rip), %rsi            # 0x17 <kernel+0x17>\n      17:      \tnopw\t(%rax,%rax)\n      20:      \tmovq\t%rsi, %rcx\n      23:      \tmovl\t%eax, %edx\n      25:      \tcallq\t0x2a <kernel+0x2a>\n      2a:      \tdecl\t%edi\n      2c:      \tjne\t0x20 <kernel+0x20>\n      2e:      \taddq\t$0x28, %rsp\n      32:      \tpopq\t%rdi\n      33:      \tpopq\t%rsi\n      34:      \tretq\n\nDisassembly of section .text:\n"
+            ],
+            "object_text_bytes": 115,
+            "assembly_sha256": "ebde2a38a3315f356cd5b60ca28a241cd801cb2aeb13242a01079eb69ef563fe"
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 135.2034,
+              "sampled_peak_rss_bytes": 3985408,
+              "kernel_cpu_ms": 0.0,
+              "user_cpu_ms": 125.0,
+              "process_cycles": 390377887
+            },
+            {
+              "wall_ms": 135.479,
+              "sampled_peak_rss_bytes": 3989504,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 109.375,
+              "process_cycles": 390969092
+            },
+            {
+              "wall_ms": 136.2393,
+              "sampled_peak_rss_bytes": 3985408,
+              "kernel_cpu_ms": 0.0,
+              "user_cpu_ms": 140.625,
+              "process_cycles": 390468026
+            },
+            {
+              "wall_ms": 135.2296,
+              "sampled_peak_rss_bytes": 3985408,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 109.375,
+              "process_cycles": 390313797
+            },
+            {
+              "wall_ms": 141.6367,
+              "sampled_peak_rss_bytes": 3989504,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 109.375,
+              "process_cycles": 390119415
+            },
+            {
+              "wall_ms": 136.6185,
+              "sampled_peak_rss_bytes": 3538944,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 125.0,
+              "process_cycles": 390255988
+            },
+            {
+              "wall_ms": 135.5874,
+              "sampled_peak_rss_bytes": 3989504,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 109.375,
+              "process_cycles": 390321580
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll"
+          ],
+          "summary": {
+            "median_ms": 135.5874,
+            "min_ms": 135.2034,
+            "max_ms": 141.6367,
+            "regression_review_threshold_ms": 141.6367,
+            "p95_nearest_rank_ms": 141.6367,
+            "mad_ms": 0.38400000000001455,
+            "stdev_ms": 2.2950385957953867,
+            "iterations_per_second": 737531658.5464431
+          }
+        }
+      },
+      "coval_over_baseline_median_ratios": {
+        "c_ordinary": 1.0008473476771604,
+        "c_checked": 1.0070353144908746
+      },
+      "baseline_review": {
+        "coval_checked": {
+          "observed_limit_ms": 153.0644,
+          "status": "within_observed_band"
+        },
+        "c_ordinary": {
+          "observed_limit_ms": 140.8973,
+          "status": "within_observed_band"
+        },
+        "c_checked": {
+          "observed_limit_ms": 142.8654,
+          "status": "within_observed_band"
+        }
+      }
+    }
+  },
+  "harness_sha256": "54974cac58075e7593f672246c88b888e887de99cd087bdbaeca377c1d7ce37c",
+  "cpu_model": "13th Gen Intel(R) Core(TM) i9-13900K",
+  "affinity": [
+    2
+  ],
+  "updated_utc": "2026-11-17T07:44:14.635889+00:00"
+}

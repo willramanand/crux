@@ -20,9 +20,10 @@ Checkbox = verified (build + tests + rejection tests; user-visible = live run). 
 
 ## R1b Aggregate values in memory (backend) — design: `docs/architecture/aggregate-memory.md`
 
-- [ ] Structs/enums/results/arrays live in stack memory: alloca + memcpy copies, pointer params, sret returns,
-      instead of LLVM SSA aggregates (measured: 16 KiB copies 18 s, 64 KiB crashes clang)
-- [ ] Lift R1's 4096-byte limit on array-bearing values; 64 KiB copy test passes O0 + O2 within compile budget
+- [x] Structs/enums/results/arrays live in stack memory: alloca + memcpy copies, pointer params, sret returns,
+      instead of LLVM SSA aggregates (measured: 16 KiB copies 18 s, 64 KiB crashes clang) (0.3.8)
+- [x] Lift R1's 4096-byte limit on array-bearing values; 64 KiB copy test passes O0 + O2 within compile budget
+      (1 MiB cap; every shape < 0.5 s at 1 MiB, O0 + O2)
 - [ ] Typed IR-builder layer; IR rejected by clang = internal compiler error + IR dump (audit #6)
 - [ ] Compile-time A/B vs baseline on conformance suite; no runtime regression; Windows + Linux
 - [ ] Milestone review: reviewer + verifier (backend)

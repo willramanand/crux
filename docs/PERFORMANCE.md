@@ -141,6 +141,66 @@ Compiler follow-up for 0.2.11 aggregate-result tracking: five shuffled before/af
 
 Use the [raw comparison](../benchmarks/performance/2026-11-16/windows-aggregate-build-comparison.json) for the authoritative samples and stage medians. Type/ownership stages remain well below one millisecond on this small scalar graph; it does not measure large result-bearing graphs. Some O2 cold/link medians exceed the prior five-sample observed maximum and need repetition before attribution; no compiler-performance budget pass is claimed. These source paths and host activity differ from the earlier seven-sample dataset, so compare versions within the paired experiment. The 0.2.10 runtime kernels above were not rerun for this follow-up.
 
+## Aggregate values in memory (R1b)
+
+R1 lowered structs, arrays, enums, optionals and results as LLVM SSA aggregates; clang's -O0 instruction selection was superlinear in their size and crashed at 64 KiB, so array-bearing values were capped at 4096 bytes. R1b (0.3.8, design `docs/architecture/aggregate-memory.md`) keeps them in stack memory, passes values up to 32 array-free bytes Direct and the rest by `ptr noalias` caller copy / `sret`, and lifts the cap to 1 MiB of exact layout.
+
+Compile wall time, Windows, Release host compiler, `benchmark_compile.py` quiet 3-sample medians in seconds (whole `covalc` invocation including clang and link). Old = R1 baselines from 2026-11-16 (16/64 KiB quiet run; 256 KiB and 1 MiB from the patched-limit runs; R1 HEAD rejects > 4 KiB with E0002). "timeout" = R1 exceeded the run's timeout; "-" = not run after a smaller size timed out; "crash" = clang crashed.
+
+| Shape | O0 16 KiB | O0 64 KiB | O0 256 KiB | O0 1 MiB | O2 16 KiB | O2 64 KiB | O2 256 KiB | O2 1 MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| binding | 0.25 (0.52) | 0.18 (4.22) | 0.22 (92.9) | 0.30 (E0002) | 0.19 (0.23) | 0.19 (0.33) | 0.21 (1.15) | 0.30 (3.95) |
+| assign | 0.18 (0.86) | 0.19 (10.7) | 0.21 (timeout) | 0.29 (-) | 0.19 (0.22) | 0.20 (0.32) | 0.22 (0.78) | 0.31 (2.93) |
+| param | 0.20 (0.74) | 0.19 (5.67) | 0.21 (124.3) | 0.29 (E0002) | 0.19 (0.23) | 0.19 (0.30) | 0.21 (0.72) | 0.31 (2.82) |
+| return | 0.18 (1.06) | 0.20 (15.1) | 0.22 (timeout) | 0.30 (-) | 0.19 (0.19) | 0.23 (0.21) | 0.25 (0.34) | 0.36 (0.68) |
+| optional | 0.23 (1.06) | 0.25 (15.5) | 0.27 (timeout) | 0.35 (-) | 0.23 (0.96) | 0.27 (2.02) | 0.28 (34.8) | 0.38 (crash) |
+| enum_match | 0.24 (0.68) | 0.24 (7.92) | 0.28 (timeout) | 0.37 (-) | 0.23 (0.34) | 0.25 (2.04) | 0.29 (35.6) | 0.34 (crash) |
+| result_try | 0.25 (0.69) | 0.21 (8.44) | 0.23 (175.8) | 0.29 (E0002) | 0.19 (0.36) | 0.19 (2.13) | 0.21 (31.5) | 0.32 (E0002) |
+| zero_literal | 0.20 (0.44) | 0.22 (3.92) | 0.22 (91.5) | 0.31 (E0002) | 0.19 (0.20) | 0.20 (0.26) | 0.22 (0.33) | 0.29 (0.63) |
+| const_literal | 0.20 (0.46) | 0.20 (4.16) | 0.25 (108.1) | 0.42 (E0002) | 0.20 (0.21) | 0.23 (0.25) | 0.27 (0.34) | 0.43 (0.77) |
+
+Every shape now compiles, runs and returns its expected result at 1 MiB in both modes, in under 0.5 s; compile time is roughly flat in value size (1 MiB / 64 KiB <= 2.1x). Every median is at or below R1's except `return` at 64 KiB -O2 (0.23 s vs 0.21 s, within process-launch noise). A first full run was discarded: from its midpoint every stage, including runtime compilation and linking that R1b does not touch, ran about 2x slower (host interference); the committed run is the clean repeat. The zero literal lowers to `llvm.memset`, so the 1 MiB binding program's IR stays under 64 KiB (asserted by `test_large_aggregate_values`). [Raw R1b runs](../benchmarks/performance/2026-11-17/windows-compile-r1b.json); the harness now reserves 24 header bytes instead of 16, so each R1b value is 8 bytes smaller than the R1 value at the same label.
+
+Largest stack frame at 64 KiB, as a multiple of the value size (R1 in parentheses):
+
+| Shape | -O0 | -O2 |
+| --- | ---: | ---: |
+| binding / assign | 5 (11) | 1 (0) |
+| param | 2 (8) | 1 (0) |
+| return | 1 (3) | 1 (0) |
+| optional | 4 (11) | 3 (1) |
+| enum_match | 2 (4) | 1 (1) |
+| result_try | 2 (3) | 0 (0) |
+| literals | 1 (3) | 1 (0) |
+
+-O0 frames shrank on every shape: copies are built straight into their destination and argument copies are reused once their call returns (-O0 has no stack colouring, so lifetime markers would not help). -O2 frames are larger than R1's on several shapes: with SSA returns LLVM deleted dead whole-value copies outright, while a memory slot keeps one. This misses the design's "-O2 <= baseline" target; it is bounded (<= 3x value size against the 8 MiB stack R1b reserves on Windows) and recorded rather than tuned.
+
+Runtime kernels (`benchmark_runtime.py --workload aggregates`, O2, CPU 2, 7 samples + 2 warmup, medians in ms). The internal Direct limit was chosen by A/B:
+
+| Kernel | Direct 0 B | Direct 16 B | Direct 32 B | R1 observed max |
+| --- | ---: | ---: | ---: | ---: |
+| struct_step | 737 | 770 | 121 | 120.3 |
+| result_try | 215 | 126 | 123 | 128.4 |
+| optional | 131 | 158 | 160 | 162.0 |
+| enum_match | 237 | 160 | 156 | 210.3 |
+| array_param | 136 | 137 | 138 | 153.1 |
+
+At 16 bytes the 32-byte `struct_step` state goes Indirect and runs about 6x slower (store-forwarding stalls on the `sret` copy); at 32 bytes the A/B build (before argument-copy reuse) put struct_step at 121 ms, marginally over R1's 120.3 ms maximum, and every other kernel inside R1's band; the final binary is inside the band on all five. Final binary vs R1, paired alternating runs, medians in ms:
+
+| Kernel | R1 | R1b | Change |
+| --- | ---: | ---: | ---: |
+| struct_step | 118.5 | 120.3 | +1.6% |
+| result_try | 123.9 | 124.3 | +0.4% |
+| optional | 157.8 | 159.5 | +1.1% |
+| enum_match | 196.4 | 157.1 | -20% |
+| array_param | 139.9 | 136.6 | -2.4% |
+
+All medians are at or below R1's observed maximum. A separate 7-sample `--baseline` run of the final binary reports every kernel `within_observed_band` (struct_step 119.5, result_try 123.3, optional 157.1, enum_match 156.7, array_param 136.5 ms; [raw](../benchmarks/performance/2026-11-17/windows-runtime-aggregates-r1b.json)). `enum_match` gains because match arms write their payload into the destination instead of merging whole aggregates with phi.
+
+Conformance wall time, Windows Release, the R1 suite (`tests/test_compiler.py` at `75ee66b`, 151 test groups, O0 + O2), two alternating rounds: R1 281.5 s / 263.0 s, R1b 256.5 s / 268.2 s. The difference is within round-to-round noise. The only R1b failures are R1's 4096-byte rejection cases, which R1b now accepts; the R1 benchmark binary predates the R1 milestone-review fixes and fails those ten cases (all fast rejections). The current suite (155 groups, including the 64 KiB and 1 MiB aggregate tests) took 258.7 s on R1b.
+
+Not measured yet: Linux compile times, frames (`--stack-sizes`) and kernels; those run at the R1b milestone end.
+
 ## Reproduce
 
 After building the host compiler with `scripts/build.ps1 -Configuration Release` or `bash scripts/build-linux.sh Release`:
