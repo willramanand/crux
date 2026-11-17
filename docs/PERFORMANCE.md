@@ -200,7 +200,7 @@ All medians are at or below R1's observed maximum. A separate 7-sample `--baseli
 
 Conformance wall time, Windows Release, the R1 suite (`tests/test_compiler.py` at `75ee66b`, 151 test groups, O0 + O2), two alternating rounds: R1 281.5 s / 263.0 s, R1b 256.5 s / 268.2 s. The difference is within round-to-round noise. The only R1b failures are R1's 4096-byte rejection cases, which R1b now accepts; the R1 benchmark binary predates the R1 milestone-review fixes and fails those ten cases (all fast rejections). The current suite (155 groups, including the 64 KiB and 1 MiB aggregate tests) took 258.7 s on R1b.
 
-Linux (WSL, ext4 build dir, clang 23, Release host compiler, 3 samples at 64 KiB and 1 MiB): every shape compiles and runs at both levels in at most 0.27 s. Frames from `-fstack-size-section` + `llvm-readobj --stack-sizes`, measured before the scratch-pool fix, match the Windows multiples from before it on every shape except `result_try` at -O2 (1x on Linux, 0x on Windows). [Raw Linux runs](../benchmarks/performance/2026-11-17/linux-compile-r1b.json). Linux runtime kernels were not run.
+Linux (WSL, ext4 build dir, clang 23, Release host compiler, 3 samples at 64 KiB and 1 MiB): every shape compiles and runs at both levels in at most 0.27 s. Frames from `-fstack-size-section` + `llvm-readobj --stack-sizes` match the Windows multiples on every shape except `result_try` at -O2 (1x on Linux, 0x on Windows), both before and after the scratch-pool fix ([after, 64 KiB](../benchmarks/performance/2026-11-17/linux-frames-scratch-reuse.json)). [Raw Linux runs](../benchmarks/performance/2026-11-17/linux-compile-r1b.json). Linux runtime kernels were not run.
 
 ## Reproduce
 
