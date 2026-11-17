@@ -4,6 +4,7 @@
 #include <charconv>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 namespace crux {
 namespace {
@@ -19,7 +20,22 @@ const Unit::ImportedSymbol* imported_symbol(const Unit& unit, const std::string&
 bool imported_type(const Unit& unit, const std::string& name) {
     const auto* symbol = imported_symbol(unit, name);
     return symbol && (symbol->kind == Unit::ImportedSymbol::Structure ||
-                      symbol->kind == Unit::ImportedSymbol::Enumeration);
+                      symbol->kind == Unit::ImportedSymbol::Enumeration ||
+                      symbol->kind == Unit::ImportedSymbol::Alias);
+}
+Constant* find_constant(Module& module, const std::string& name) {
+    if (!module.constant_index) {
+        throw std::logic_error("constant lookup before the declare pass");
+    }
+    auto found = module.constant_index->find(name);
+    return found == module.constant_index->end() ? nullptr : &module.constants[found->second];
+}
+TypeAlias* find_alias(Module& module, const std::string& name) {
+    if (!module.alias_index) {
+        throw std::logic_error("type alias lookup before the declare pass");
+    }
+    auto found = module.alias_index->find(name);
+    return found == module.alias_index->end() ? nullptr : &module.aliases[found->second];
 }
 Module* exact_module(Program& program, Unit& unit, const std::string& prefix) {
     auto logical = unit.module.name;
@@ -56,11 +72,220 @@ std::optional<std::pair<Module*, std::string>> module_member(Program& program, U
     return {};
 }
 void validate_array_storage(const Program& program, Source& source, const Type& type, Span span);
-Type resolve_type(Program& program, Unit& unit, const Type& type, Span span);
-Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span span) {
+// Answers whether a plain name is a local binding where a type is resolved inside a body.
+using LocalNames = std::function<bool(const std::string&)>;
+// Folds an array length: integer literals, integer const items and + - * / with parentheses.
+// Every operand and intermediate stays in [0, 2^64); recursion is bounded by the parser's
+// expression depth limit.
+Wide fold_length_value(Program& program, Unit& unit, const Expr& e, const LocalNames* locals) {
+    auto& source = *unit.source;
+    auto invalid = [&](const std::string& what) {
+        source.fail("E0501", "invalid array length arithmetic: " + what, e.span);
+    };
+    const Wide limit = (Wide{1} << 64) - 1;
+    switch (e.kind) {
+    case Expr::Integer: {
+        const auto& text = e.text;
+        unsigned base = 10;
+        size_t at = 0;
+        if (text.starts_with("0x") || text.starts_with("0b")) {
+            base = text[1] == 'x' ? 16 : 2;
+            at = 2;
+        }
+        if (at == text.size()) {
+            source.fail("E0003", "integer literal requires digits", e.span);
+        }
+        Wide value = 0;
+        bool previous_digit = false;
+        for (; at < text.size(); ++at) {
+            const char c = text[at];
+            if (c == '_') {
+                if (!previous_digit || at + 1 == text.size()) {
+                    source.fail("E0003", "numeric separators must occur between digits", e.span);
+                }
+                previous_digit = false;
+                continue;
+            }
+            const unsigned digit = c >= '0' && c <= '9'   ? static_cast<unsigned>(c - '0')
+                                   : c >= 'a' && c <= 'f' ? static_cast<unsigned>(c - 'a' + 10)
+                                   : c >= 'A' && c <= 'F' ? static_cast<unsigned>(c - 'A' + 10)
+                                                          : 99;
+            if (digit >= base) {
+                source.fail("E0003", "invalid array length literal", e.span);
+            }
+            value = value * base + digit;
+            if (value > limit) {
+                invalid("literal exceeds 2^64 - 1");
+            }
+            previous_digit = true;
+        }
+        return value;
+    }
+    case Expr::Name: {
+        const auto root = e.text.substr(0, e.text.find('.'));
+        if (locals && (*locals)(root)) {
+            source.fail("E0102",
+                        "array lengths name const items; '" + root + "' is a local binding",
+                        e.span);
+        }
+        Module* target = &unit.module;
+        std::string member = e.text;
+        if (auto selected = module_member(program, unit, e.text)) {
+            target = selected->first;
+            member = selected->second;
+        } else if (e.text.find('.') != std::string::npos) {
+            source.fail("E0110", "unknown module qualification in array length '" + e.text + "'",
+                        e.span);
+        }
+        if (const Constant* found = find_constant(*target, member)) {
+            const Constant& constant = *found;
+            if (target != &unit.module && !constant.public_symbol) {
+                source.fail("E0111",
+                            "constant '" + e.text + "' is private to module " + target->name,
+                            e.span);
+            }
+            if (!constant.expr->constant) {
+                source.fail("E0102",
+                            "array length constant '" + e.text +
+                                "' must be declared before use with an integer value",
+                            e.span);
+            }
+            if (!constant.type.integer()) {
+                source.fail("E0102",
+                            "array length constant '" + e.text + "' must have an integer type",
+                            e.span);
+            }
+            const Wide value = *constant.expr->constant;
+            if (value < 0) {
+                invalid("constant '" + e.text + "' is negative");
+            }
+            return value;
+        }
+        source.fail("E0100", "unknown constant '" + e.text + "' in array length", e.span);
+    }
+    case Expr::Unary:
+        if (e.text == "-") {
+            if (fold_length_value(program, unit, *e.args[0], locals) != 0) {
+                invalid("negative result");
+            }
+            return 0;
+        }
+        break;
+    case Expr::Binary: {
+        const auto& op = e.text;
+        if (op != "+" && op != "-" && op != "*" && op != "/") {
+            break;
+        }
+        const Wide a = fold_length_value(program, unit, *e.args[0], locals);
+        const Wide b = fold_length_value(program, unit, *e.args[1], locals);
+        if (op == "+") {
+            if (a + b > limit) {
+                invalid("overflow");
+            }
+            return a + b;
+        }
+        if (op == "-") {
+            if (a < b) {
+                invalid("negative result");
+            }
+            return a - b;
+        }
+        if (op == "*") {
+            if (b != 0 && a > limit / b) {
+                invalid("overflow");
+            }
+            return a * b;
+        }
+        if (b == 0) {
+            invalid("division by zero");
+        }
+        return a / b;
+    }
+    case Expr::Call:
+    case Expr::MethodCall:
+        source.fail("E0901",
+                    "array lengths cannot call functions; const fn evaluation is not implemented",
+                    e.span);
+    default:
+        break;
+    }
+    source.fail("E0102",
+                "array length must be a constant expression of integer literals, const names and "
+                "+ - * /",
+                e.span);
+}
+uint64_t fold_length(Program& program, Unit& unit, const Expr& e, const LocalNames* locals) {
+    const Wide value = fold_length_value(program, unit, e, locals);
+    if (value > (Wide{1} << 31)) {
+        unit.source->fail("E0002", "prototype array length limit is 2^31 elements", e.span);
+    }
+    return static_cast<uint64_t>(value);
+}
+Type resolve_type(Program& program, Unit& unit, const Type& type, Span span,
+                  const LocalNames* locals = nullptr);
+// Aliases make short source expand to large types, so resolved types are bounded: names (which
+// spell out the whole tree, e.g. doubling `type B = Result<A, A>` chains), structural depth and
+// resolve_type recursion (lazy alias chains nest resolutions), and alias chain length.
+constexpr size_t type_name_limit = 65536;
+constexpr size_t type_nesting_limit = 512;
+constexpr size_t alias_level_limit = 64;
+// Each alias use copies and walks its expansion: 2^26 bytes total (16x the 4 MiB source limit)
+// keeps the worst case near a second while ordinary aliases never approach it.
+constexpr size_t alias_expansion_limit = size_t{1} << 26;
+constexpr const char* type_nesting_message =
+    "prototype type nesting limit is 512 levels, including expanded type aliases";
+Unit& owner_unit(Program& program, const Module& module) {
+    for (auto& unit : program.units) {
+        if (&unit->module == &module) {
+            return *unit;
+        }
+    }
+    throw std::logic_error("type alias module has no unit");
+}
+// Diagnostics show both spellings of an aliased type (top level only): `Bytes (= u8[4])`.
+std::string display(const Type& type) {
+    return type.spelling.empty() ? type.name : type.spelling + " (= " + type.name + ")";
+}
+size_t type_depth(const Type& type) {
+    size_t depth = 0;
+    if (type.element) {
+        depth = type_depth(*type.element);
+    }
+    if (type.error) {
+        depth = std::max(depth, type_depth(*type.error));
+    }
+    return depth + 1;
+}
+// Resolves an alias target once, in its declaring unit (imports and constants are the
+// declaring module's). Diagnostics point at the declaration.
+void resolve_alias(Program& program, Unit& owner, TypeAlias& alias) {
+    if (alias.resolved) {
+        return;
+    }
+    if (alias.active) {
+        owner.source->fail("E0102", "cyclic type alias '" + alias.name + "'", alias.span);
+    }
+    alias.active = true;
+    const auto outer_level = std::exchange(program.alias_level, 0);
+    auto resolved = resolve_type(program, owner, alias.target, alias.span);
+    alias.level = program.alias_level + 1;
+    program.alias_level = outer_level;
+    if (alias.level > alias_level_limit) {
+        owner.source->fail("E0002", "prototype type alias chain limit is 64", alias.span);
+    }
+    alias.depth = type_depth(resolved);
+    if (alias.depth > type_nesting_limit) {
+        owner.source->fail("E0002", type_nesting_message, alias.span);
+    }
+    resolved.spelling.clear();
+    alias.resolved = std::move(resolved);
+    alias.active = false;
+}
+Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span span,
+                        const LocalNames* locals) {
     if (type.form == Type::Result) {
-        auto value = resolve_type(program, unit, *type.element, span);
-        auto error = resolve_type(program, unit, *type.error, span);
+        auto value = resolve_type(program, unit, *type.element, span, locals);
+        auto error = resolve_type(program, unit, *type.error, span, locals);
         if (error.name == "void") {
             unit.source->fail("E0102", "a result requires a non-void error type", span);
         }
@@ -87,7 +312,7 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
         return result;
     }
     if (type.form == Type::Array) {
-        auto element = resolve_type(program, unit, *type.element, span);
+        auto element = resolve_type(program, unit, *type.element, span, locals);
         if (element.name == "void") {
             unit.source->fail("E0102", "array elements must be value types", span);
         }
@@ -97,47 +322,20 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
         if (type.length == Type::unsized) {
             return Type::array(std::move(element), Type::unsized);
         }
-        auto text = type.length_text;
-        std::erase(text, '_');
-        uint64_t length = 0;
-        int base = 10;
-        size_t at = 0;
-        if (text.size() > 2 && text[0] == '0' && (text[1] == 'x' || text[1] == 'b')) {
-            base = text[1] == 'x' ? 16 : 2;
-            at = 2;
-        }
-        // Decide literal vs constant name from the raw token: `_4` is a name, not `4`.
-        if (text.empty() || type.length_text.empty() ||
-            !std::isdigit(static_cast<unsigned char>(type.length_text[0]))) {
-            unit.source->fail("E0901",
-                              "array lengths must currently be integer literals; constant lengths "
-                              "are not implemented",
-                              span);
-        }
-        for (; at < text.size(); ++at) {
-            const char c = static_cast<char>(std::tolower(static_cast<unsigned char>(text[at])));
-            const int digit = c >= '0' && c <= '9'   ? c - '0'
-                              : c >= 'a' && c <= 'f' ? c - 'a' + 10
-                                                     : 99;
-            if (digit >= base) {
-                unit.source->fail("E0003", "invalid array length literal", span);
-            }
-            length = length * static_cast<uint64_t>(base) + static_cast<uint64_t>(digit);
-            if (length > (uint64_t{1} << 31)) {
-                unit.source->fail("E0002", "prototype array length limit is 2^31 elements", span);
-            }
-        }
+        // Parsed lengths carry an expression; internally composed array types are resolved.
+        const auto length =
+            type.length_expr ? fold_length(program, unit, *type.length_expr, locals) : type.length;
         return Type::array(std::move(element), length);
     }
     if (type.form == Type::Optional) {
-        auto element = resolve_type(program, unit, *type.element, span);
+        auto element = resolve_type(program, unit, *type.element, span, locals);
         if (element.name == "void") {
             unit.source->fail("E0102", "optional payload must be a value type", span);
         }
         return Type::compose(Type::Optional, std::move(element));
     }
     if (type.reference()) {
-        auto element = resolve_type(program, unit, *type.element, span);
+        auto element = resolve_type(program, unit, *type.element, span, locals);
         if (element.contains_result()) {
             unit.source->fail("E0902", "result handling through references is not implemented",
                               span);
@@ -152,7 +350,7 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
         return Type::compose(type.form, std::move(element));
     }
     if (type.form == Type::Owner) {
-        auto element = resolve_type(program, unit, *type.element, span);
+        auto element = resolve_type(program, unit, *type.element, span, locals);
         if (element.contains_result()) {
             unit.source->fail("E0902", "result obligations in owned storage are not implemented",
                               span);
@@ -179,6 +377,29 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
                               "'; '::' selects modules and '.' selects type members",
                           span);
     }
+    if (TypeAlias* found_alias = find_alias(*target, member)) {
+        TypeAlias& alias = *found_alias;
+        if (target != &unit.module && !alias.public_symbol) {
+            unit.source->fail("E0111",
+                              "type alias '" + type.name + "' is private to module " + target->name,
+                              span);
+        }
+        if (!alias.resolved) {
+            resolve_alias(program, owner_unit(program, *target), alias);
+        }
+        program.alias_level = std::max(program.alias_level, alias.level);
+        if (program.type_nesting + alias.depth > type_nesting_limit) {
+            unit.source->fail("E0002", type_nesting_message, span);
+        }
+        program.alias_expansion_bytes += alias.resolved->name.size();
+        if (program.alias_expansion_bytes > alias_expansion_limit) {
+            unit.source->fail("E0002",
+                              "prototype type alias expansion limit is 64 MiB of type text", span);
+        }
+        auto resolved = *alias.resolved;
+        resolved.spelling = type.name;
+        return resolved;
+    }
     auto found = program.structures->find(target->name + "." + member);
     auto enumeration = program.enumerations->find(target->name + "." + member);
     if (enumeration != program.enumerations->end()) {
@@ -202,8 +423,27 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
 }
 // Once nominal traits are final, every resolved type (including optional/result wrappers) is
 // checked against array element rules and the prototype value-size bound.
-Type resolve_type(Program& program, Unit& unit, const Type& type, Span span) {
-    auto resolved = resolve_type_shape(program, unit, type, span);
+Type resolve_type(Program& program, Unit& unit, const Type& type, Span span,
+                  const LocalNames* locals) {
+    if (program.type_nesting >= type_nesting_limit) {
+        unit.source->fail("E0002", type_nesting_message, span);
+    }
+    struct Nesting {
+        size_t& depth;
+        explicit Nesting(size_t& value) : depth(++value) {}
+        Nesting(const Nesting&) = delete;
+        Nesting& operator=(const Nesting&) = delete;
+        ~Nesting() {
+            --depth;
+        }
+    } nesting{program.type_nesting};
+    auto resolved = resolve_type_shape(program, unit, type, span, locals);
+    if (resolved.name.size() > type_name_limit) {
+        unit.source->fail("E0002",
+                          "prototype type name limit is 64 KiB, including expanded type "
+                          "aliases",
+                          span);
+    }
     if (program.traits_final) {
         validate_array_storage(program, *unit.source, resolved, span);
     }
@@ -352,6 +592,31 @@ void validate_result_storage(Source& source, const Type& type, Span span) {
         validate_result_storage(source, *type.error, span);
     }
 }
+// Struct, variant, `new` or array value anywhere in an initializer (iterative: parser-bounded
+// but untrusted depth).
+bool composite_value(const Expr& root) {
+    std::vector<const Expr*> pending{&root};
+    while (!pending.empty()) {
+        const Expr& e = *pending.back();
+        pending.pop_back();
+        switch (e.kind) {
+        case Expr::Initializer:
+        case Expr::Variant:
+        case Expr::New:
+        case Expr::ArrayLiteral:
+        case Expr::ArrayRepeat:
+            return true;
+        default:
+            break;
+        }
+        for (const auto& arg : e.args) {
+            if (arg) {
+                pending.push_back(arg.get());
+            }
+        }
+    }
+    return false;
+}
 class Checker {
     Source& s;
     Module& module;
@@ -359,7 +624,10 @@ class Checker {
     Program& program;
     std::map<std::string, Function*> functions;
     std::vector<std::map<std::string, Binding>> scopes{1};
-    int next_id = 0, loops = 0;
+    int next_id = 0;
+    // One entry per enclosing loop: whether a `break` targets it.
+    std::vector<bool> loop_breaks;
+    bool constant_initializer = false;
     Type result;
     Enumeration* enum_named(const std::string& name, Span span) {
         Module* target = &module;
@@ -369,6 +637,12 @@ class Checker {
             member = selected->second;
         } else if (name.find('.') != std::string::npos) {
             return nullptr;
+        }
+        if (find_alias(*target, member)) {
+            // `Alias.variant` qualifies through the alias like any other type use.
+            auto type = resolve_type(program, unit, Type{name}, span);
+            auto aliased = program.enumerations->find(type.name);
+            return aliased == program.enumerations->end() ? nullptr : aliased->second;
         }
         auto found = program.enumerations->find(target->name + '.' + member);
         if (found == program.enumerations->end()) {
@@ -527,6 +801,23 @@ class Checker {
         }
         e.type = common.value_or(Type{"void"});
         e.terminates = all_return;
+    }
+    // Resolves a type written inside a body: array lengths must not name local bindings.
+    // The outermost scope holds the module's constants, which lengths may name.
+    // Function-local bindings (scopes above the module globals) never name constant lengths.
+    LocalNames local_names() const {
+        return [this](const std::string& name) {
+            for (size_t i = 1; i < scopes.size(); ++i) {
+                if (scopes[i].contains(name)) {
+                    return true;
+                }
+            }
+            return false;
+        };
+    }
+    Type resolve_local(const Type& type, Span span) {
+        const LocalNames locals = local_names();
+        return resolve_type(program, unit, type, span, &locals);
     }
     bool local_root(const std::string& name) const {
         auto root = name.substr(0, name.find('.'));
@@ -793,17 +1084,14 @@ class Checker {
                 return b;
             }
             auto [target, member] = qualified(name, span);
-            for (const auto& c : target->constants) {
-                if (c.name == member) {
-                    if (target != &module && !c.public_symbol) {
-                        s.fail("E0111",
-                               "constant '" + name + "' is private to module " + target->name,
-                               span);
-                    }
-                    return {
-                        c.type,     c.symbol, false, c.expr->constant, c.expr->floating_constant,
-                        c.link_name};
+            if (const Constant* found = find_constant(*target, member)) {
+                const Constant& c = *found;
+                if (target != &module && !c.public_symbol) {
+                    s.fail("E0111", "constant '" + name + "' is private to module " + target->name,
+                           span);
                 }
+                return {c.type,     c.symbol, false, c.expr->constant, c.expr->floating_constant,
+                        c.link_name};
             }
             s.fail("E0100", "unknown constant '" + name + "'", span);
         }
@@ -856,13 +1144,34 @@ class Checker {
             e = std::move(cast);
             return;
         }
+        // SliceMut<T> -> Slice<T> is a shared reborrow `&*e`: the borrow checker then freezes
+        // writes through the mutable view while the shared one lives.
+        if (e->type.slice() && target.slice() && e->type.form == Type::MutableReference &&
+            target.form == Type::SharedReference && *e->type.element == *target.element) {
+            auto dereference = std::make_unique<Expr>();
+            dereference->kind = Expr::Dereference;
+            dereference->span = e->span;
+            dereference->type = *e->type.element;
+            dereference->is_place = true;
+            dereference->mutable_place = true;
+            dereference->args.push_back(std::move(e));
+            auto borrow = std::make_unique<Expr>();
+            borrow->kind = Expr::Borrow;
+            borrow->text = "&";
+            borrow->span = dereference->span;
+            borrow->type = target;
+            borrow->args.push_back(std::move(dereference));
+            e = std::move(borrow);
+            return;
+        }
         std::string advice;
         if (target.numeric() && e->type.numeric()) {
             advice = "; use an explicit checked 'as' conversion";
         } else if (e->type.form == Type::Optional && target.form != Type::Optional) {
             advice = "; access the optional payload with if let or the null-default operator";
         }
-        s.fail("E0102", "expected " + target.name + ", found " + e->type.name + advice, e->span);
+        s.fail("E0102", "expected " + display(target) + ", found " + display(e->type) + advice,
+               e->span);
     }
     Wide integer(const Expr& e, const Type& t, bool negative = false) {
         std::string digits = e.text;
@@ -1035,18 +1344,72 @@ class Checker {
         }
         return value;
     }
-    static bool array_length_method(Type type, const std::string& name) {
+    // Built-in array/view methods: `len()` gives usize; `slice(start, end)` gives a view that is
+    // mutable when the receiver is a mutable reference (the checker refines this by expectation).
+    static std::optional<Type> array_method(const Type& receiver, const std::string& name) {
+        auto type = receiver;
         while (type.reference() || type.form == Type::Owner) {
             type = *type.element;
         }
-        return type.form == Type::Array && name == "len";
+        if (type.form != Type::Array) {
+            return {};
+        }
+        if (name == "len") {
+            return Type{"usize"};
+        }
+        if (name == "slice") {
+            return Type::compose(receiver.form == Type::MutableReference ? Type::MutableReference
+                                                                         : Type::SharedReference,
+                                 Type::array(*type.element, Type::unsized));
+        }
+        return {};
     }
-    // Unsized `T[]` places exist only as the base of an index, length or borrow.
+    // Unsized `T[]` places exist only as the base of an index, length, slice or borrow.
     bool allow_unsized = false;
     void array_base(E& e) {
         allow_unsized = true;
         expression(e);
         allow_unsized = false;
+        array_place(e);
+    }
+    // `base.slice(start, end)`. A view operand keeps its mutability unless a Slice is expected
+    // (shared reborrow); an array place gives a Slice unless a SliceMut is expected and the place
+    // is mutable. Statically bad ranges on fixed arrays are E0501, others panic at run time.
+    void subslice(E& e, const std::optional<Type>& expected) {
+        if (e->args.size() != 3) {
+            s.fail("E0102", "slice() takes a start and an end index", e->span);
+        }
+        allow_unsized = true;
+        expression(e->args[0]);
+        allow_unsized = false;
+        const Type operand = e->args[0]->type;
+        array_place(e->args[0]);
+        const Type base = e->args[0]->type;
+        bool mutable_view = false;
+        if (operand.reference()) {
+            mutable_view =
+                operand.form == Type::MutableReference &&
+                !(expected && expected->slice() && expected->form == Type::SharedReference);
+        } else {
+            mutable_view = expected && expected->slice() &&
+                           expected->form == Type::MutableReference && e->args[0]->mutable_place;
+        }
+        expression(e->args[1], Type{"usize"});
+        expression(e->args[2], Type{"usize"});
+        if (base.length != Type::unsized) {
+            const auto length = static_cast<Wide>(base.length);
+            const auto& start = e->args[1]->constant;
+            const auto& end = e->args[2]->constant;
+            if ((start && *start > length) || (end && *end > length) ||
+                (start && end && *start > *end)) {
+                s.fail("E0501", "constant slice range is out of bounds for " + base.name, e->span);
+            }
+        }
+        e->kind = Expr::Subslice;
+        e->type = Type::compose(mutable_view ? Type::MutableReference : Type::SharedReference,
+                                Type::array(*base.element, Type::unsized));
+    }
+    void array_place(E& e) {
         dereference(e);
         if (e->type.form != Type::Array) {
             s.fail("E0102", "type '" + e->type.name + "' is not an array or slice", e->span);
@@ -1112,8 +1475,9 @@ class Checker {
                 object->text = e->text.substr(0, dot);
                 object->span = e->span;
                 auto type = hint(object);
-                if (type && array_length_method(*type, e->text.substr(dot + 1))) {
-                    return Type{"usize"};
+                if (auto builtin =
+                        type ? array_method(*type, e->text.substr(dot + 1)) : std::nullopt) {
+                    return builtin;
                 }
                 auto f = type ? find_method(*type, e->text.substr(dot + 1), e->span) : nullptr;
                 return f ? std::optional<Type>{f->result} : std::optional<Type>{};
@@ -1125,14 +1489,14 @@ class Checker {
         }
         if (e->kind == Expr::MethodCall) {
             auto type = hint(e->args[0]);
-            if (type && array_length_method(*type, e->text)) {
-                return Type{"usize"};
+            if (auto builtin = type ? array_method(*type, e->text) : std::nullopt) {
+                return builtin;
             }
             auto f = type ? find_method(*type, e->text, e->span) : nullptr;
             return f ? std::optional<Type>{f->result} : std::optional<Type>{};
         }
         if (e->kind == Expr::Cast) {
-            return resolve_type(program, unit, e->cast_type, e->span);
+            return resolve_local(e->cast_type, e->span);
         }
         if (e->kind == Expr::Initializer && !e->text.empty()) {
             return resolve_type(program, unit, Type{e->text}, e->span);
@@ -1148,6 +1512,9 @@ class Checker {
         }
         if (e->kind == Expr::Length) {
             return Type{"usize"};
+        }
+        if (e->kind == Expr::Subslice) {
+            return e->type;
         }
         if (e->kind == Expr::Index) {
             auto base = hint(e->args[0]);
@@ -1330,6 +1697,26 @@ class Checker {
             e->type = *expected;
             break;
         }
+        case Expr::ArrayRepeat: {
+            if (!expected || expected->form != Type::Array || expected->length == Type::unsized) {
+                s.fail("E0102", "a repeat literal requires an expected fixed array type T[N]",
+                       e->span);
+            }
+            const LocalNames locals = local_names();
+            const uint64_t count = fold_length(program, unit, *e->count, &locals);
+            if (count != expected->length) {
+                s.fail("E0102",
+                       "repeat literal has " + std::to_string(count) + " elements; expected " +
+                           std::to_string(expected->length),
+                       e->count->span);
+            }
+            if (!expected->element->copyable()) {
+                s.fail("E0102", "a repeat literal requires a copyable element type", e->span);
+            }
+            expression(e->args[0], *expected->element);
+            e->type = *expected;
+            break;
+        }
         case Expr::Index: {
             array_base(e->args[0]);
             expression(e->args[1], Type{"usize"});
@@ -1346,6 +1733,8 @@ class Checker {
         }
         case Expr::Length:
             throw std::logic_error("internal error: length expression checked twice");
+        case Expr::Subslice:
+            throw std::logic_error("internal error: slice expression checked twice");
         case Expr::Variant: {
             if (expected && expected->form == Type::Result && !e->result_constructor) {
                 s.fail("E0102", "results are constructed with ok(...) or err(...)", e->span);
@@ -1408,8 +1797,9 @@ class Checker {
             e->type =
                 Type::compose(e->text == "&mut" ? Type::MutableReference : Type::SharedReference,
                               e->args[0]->type);
-            // An explicit shared borrow of a fixed array forms a Slice<T> where one is expected.
-            if (expected && expected->slice() && e->type.form == Type::SharedReference &&
+            // An explicit borrow of a fixed array forms a view of the same mutability where one
+            // is expected: `&a` a Slice<T>, `&mut a` a SliceMut<T>.
+            if (expected && expected->slice() && e->type.form == expected->form &&
                 e->args[0]->type.form == Type::Array &&
                 *e->args[0]->type.element == *expected->element->element) {
                 e->type = *expected;
@@ -1531,6 +1921,18 @@ class Checker {
         }
         case Expr::Call:
         case Expr::MethodCall: {
+            if (constant_initializer) {
+                // Signatures are not resolved yet while constants are checked: resolve the
+                // callee name only, so unknown functions keep E0100.
+                if (e->kind == Expr::Call && !local_root(e->text) &&
+                    !find_function(e->text, e->span)) {
+                    s.fail("E0100", "unknown function '" + e->text + "'", e->span);
+                }
+                s.fail("E0901",
+                       "constant requires a scalar constant expression; function evaluation is "
+                       "not implemented",
+                       e->span);
+            }
             if (e->kind == Expr::Call && local_root(e->text) &&
                 e->text.find('.') != std::string::npos) {
                 auto dot = e->text.find_last_of('.');
@@ -1550,7 +1952,13 @@ class Checker {
                 }
             }
             Function* function = nullptr;
-            if (instance && array_length_method(hint(e->args[0]).value_or(Type{}), e->text)) {
+            const auto builtin =
+                instance ? array_method(hint(e->args[0]).value_or(Type{}), e->text) : std::nullopt;
+            if (builtin && e->text == "slice") {
+                subslice(e, expected);
+                break;
+            }
+            if (builtin) {
                 if (e->args.size() != 1) {
                     s.fail("E0102", "len() takes no arguments", e->span);
                 }
@@ -1591,7 +1999,7 @@ class Checker {
         }
         case Expr::Cast: {
             expression(e->args[0]);
-            e->type = resolve_type(program, unit, e->cast_type, e->span);
+            e->type = resolve_local(e->cast_type, e->span);
             if (!e->type.numeric() || !e->args[0]->type.numeric()) {
                 s.fail("E0102", "'as' requires numeric types", e->span);
             }
@@ -1794,7 +2202,7 @@ class Checker {
         }
         case Stmt::Binding:
             if (st.annotation) {
-                st.annotation = resolve_type(program, unit, *st.annotation, st.span);
+                st.annotation = resolve_local(*st.annotation, st.span);
             }
             expression(st.expr, st.annotation);
             st.type = st.expr->type;
@@ -1878,7 +2286,7 @@ class Checker {
             return a && b;
         }
         case Stmt::While:
-        case Stmt::For:
+        case Stmt::For: {
             scopes.emplace_back();
             if (st.init) {
                 statement(*st.init);
@@ -1886,18 +2294,26 @@ class Checker {
             if (st.condition) {
                 expression(st.condition, Type{"bool"});
             }
-            ++loops;
+            loop_breaks.push_back(false);
             statement(*st.body);
             if (st.increment) {
                 statement(*st.increment);
             }
-            --loops;
+            const bool broke = loop_breaks.back();
+            loop_breaks.pop_back();
             scopes.pop_back();
-            break;
+            // Only a literal `while (true)` (parentheses allowed) without a break targeting it
+            // never completes normally; other constant conditions are not inferred.
+            return st.kind == Stmt::While && st.condition && st.condition->kind == Expr::Boolean &&
+                   st.condition->text == "true" && !broke;
+        }
         case Stmt::Break:
         case Stmt::Continue:
-            if (!loops) {
+            if (loop_breaks.empty()) {
                 s.fail("E0105", "break/continue requires an enclosing loop", st.span);
+            }
+            if (st.kind == Stmt::Break) {
+                loop_breaks.back() = true;
             }
             break;
         }
@@ -1907,7 +2323,10 @@ class Checker {
   public:
     Checker(Program& program, Unit& unit)
         : s(*unit.source), module(unit.module), unit(unit), program(program) {}
-    void run(bool executable) {
+    // Runs before signatures resolve (units deps first) so array lengths can name constants
+    // declared anywhere in a module or in its imports. Forward const-to-const references stay
+    // unsupported.
+    void constants() {
         for (auto& f : module.functions) {
             if (!f.destructor_target.empty()) {
                 continue;
@@ -1921,7 +2340,21 @@ class Checker {
             if (functions.contains(c.name)) {
                 s.fail("E0101", "constant conflicts with function '" + c.name + "'", c.span);
             }
+            c.type = resolve_type(program, unit, c.type, c.span);
+            if (c.type.contains_borrow()) {
+                s.fail("E0204", "borrowed references cannot be stored in globals", c.span);
+            }
+            // This pass runs before struct fields and enum payloads resolve, so composite
+            // values would report misleading type errors: they are unsupported in constants.
+            if (c.type.form != Type::Named || c.type.bits() == 0 || composite_value(*c.expr)) {
+                s.fail("E0901",
+                       "constant requires a scalar constant expression; composite constants are "
+                       "not implemented",
+                       c.span);
+            }
+            constant_initializer = true;
             expression(c.expr, c.type);
+            constant_initializer = false;
             if (!c.expr->constant && !c.expr->floating_constant) {
                 s.fail("E0901",
                        "constant requires a scalar constant expression; function evaluation is not "
@@ -1932,6 +2365,12 @@ class Checker {
                 bind(c.name, c.type, false, c.span, c.expr->constant, c.expr->floating_constant);
             scopes.back()[c.name].link_name = c.link_name;
         }
+        // Unused aliases still report cycles and bounds; importers find them resolved.
+        for (auto& alias : module.aliases) {
+            resolve_alias(program, unit, alias);
+        }
+    }
+    void run(bool executable) {
         if (executable) {
             auto it = functions.find("main");
             if (it == functions.end()) {
@@ -1951,8 +2390,8 @@ class Checker {
             bool returns = statement(*f.body, false);
             if (f.result.name != "void" && !returns) {
                 s.fail("E0108",
-                       "non-void function must return on every path (loop termination is not "
-                       "inferred)",
+                       "non-void function must return on every path (only a literal while "
+                       "(true) without break never completes)",
                        f.span);
             }
             scopes.pop_back();
@@ -1992,8 +2431,16 @@ void check(Program& program, bool executable) {
                 enumeration.type.traits->enumeration = true;
                 (*program.enumerations)[enumeration.type.name] = &enumeration;
             }
-            for (const auto& constant : unit->module.constants) {
-                declare(constant.name, constant.span);
+            auto& module = unit->module;
+            module.constant_index = std::make_unique<std::map<std::string, size_t>>();
+            module.alias_index = std::make_unique<std::map<std::string, size_t>>();
+            for (size_t i = 0; i < module.constants.size(); ++i) {
+                declare(module.constants[i].name, module.constants[i].span);
+                (*module.constant_index)[module.constants[i].name] = i;
+            }
+            for (size_t i = 0; i < module.aliases.size(); ++i) {
+                declare(module.aliases[i].name, module.aliases[i].span);
+                (*module.alias_index)[module.aliases[i].name] = i;
             }
             for (const auto& f : unit->module.functions) {
                 declare(f.name, f.span);
@@ -2011,6 +2458,23 @@ void check(Program& program, bool executable) {
         }
         for (auto& c : unit->module.constants) {
             c.link_name = "crux_const_" + unit->module.name + '$' + c.name;
+        }
+    }
+    // Constants first (dependencies first): field, parameter and result array lengths may name
+    // them. Each unit's checker keeps its constant bindings for the body pass.
+    std::vector<std::unique_ptr<Checker>> checkers(program.units.size());
+    for (size_t index : program.order) {
+        auto& unit = *program.units[index];
+        try {
+            checkers[index] = std::make_unique<Checker>(program, unit);
+            checkers[index]->constants();
+        } catch (const Stop&) {
+            if (index != 0) {
+                program.units[0]->source->diagnostics.insert(
+                    program.units[0]->source->diagnostics.end(), unit.source->diagnostics.begin(),
+                    unit.source->diagnostics.end());
+            }
+            throw;
         }
     }
     // Resolve all signatures before bodies, including forward-declared value types.
@@ -2071,13 +2535,6 @@ void check(Program& program, bool executable) {
                                                field.span);
                         }
                     }
-                }
-            }
-            for (auto& constant : unit->module.constants) {
-                constant.type = resolve_type(program, *unit, constant.type, constant.span);
-                if (constant.type.contains_borrow()) {
-                    unit->source->fail("E0204", "borrowed references cannot be stored in globals",
-                                       constant.span);
                 }
             }
             for (auto& f : unit->module.functions) {
@@ -2363,7 +2820,7 @@ void check(Program& program, bool executable) {
                     validate_result_storage(*unit.source, parameter.type, parameter.span);
                 }
             }
-            Checker(program, unit).run(executable && index == 0);
+            checkers[index]->run(executable && index == 0);
             for (const auto& shape : program.result_shapes) {
                 if (shape->module_name == unit.module.name) {
                     layout(shape->type, *unit.source, shape->span);
@@ -2431,6 +2888,11 @@ std::string interface_text(const Module& module) {
             }
             std::reverse(digits.begin(), digits.end());
             out << "const " << c.name << ':' << c.type.name << '=' << digits << '\n';
+        }
+    }
+    for (const auto& alias : module.aliases) {
+        if (alias.public_symbol && alias.resolved) {
+            out << "type " << alias.name << '=' << alias.resolved->name << '\n';
         }
     }
     for (const auto& f : module.functions) {

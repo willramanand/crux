@@ -20,7 +20,8 @@ class Backend {
     IrTypes types;
     ModuleBuilder module{types};
     FunctionBuilder fn{types, module};
-    int message_id = 0;
+    // One panic message global per category per module (`@.panic.Pxxxx`).
+    std::map<std::string, Addr> panic_messages;
     std::vector<std::pair<std::string, std::string>> loops;
     struct ResourceSlot {
         Addr pointer, flag;
@@ -157,9 +158,11 @@ class Backend {
     Addr field(const Expr& e);
     void into(const Expr& e, const Addr& dest);
     void construct(const Expr& e, const Addr& dest);
+    void repeat(const Expr& e, const Addr& dest);
     std::optional<std::string> constant_text(const Expr& e);
     Addr address(const Expr& e);
     std::pair<Addr, Value> array_storage(const Expr& base);
+    Value subslice(const Expr& e);
     // Producers return the value with the IR type of the instruction that made it; expression()
     // checks it against the Crux type (void: no value).
     Value cast(const Value& value, const Type& from, const Type& to, Span span);

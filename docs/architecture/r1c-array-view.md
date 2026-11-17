@@ -218,6 +218,10 @@ Phase R1c-2 (after R1b merged + rebase):
   test each.
 - Reborrow from call-returned SliceMut keeps call loan exclusive -> source reads rejected while child lives
   (conservative, documented).
+- SliceMut subview inside its own bound or index: `m[m.slice(0, 1).len()]` and `m.slice(0, m.slice(0, 1).len())`
+  give E0202 (the inner subview takes a mutable reborrow of `m` while the outer shared reservation is held).
+  Conservative, pinned by rejected rows; workaround: bind the length first, or index through a shared view
+  (`let v: Slice<u8> = m;`).
 - Rebase conflicts with R1b and LSP branch (`checker.cpp`, `crux.hpp`, `modules.cpp`, `parser.cpp`).
 
 ## Bump plan
@@ -247,6 +251,18 @@ compare unsigned before subtracting. Each mitigation tested.
 8. `Type::slice()` broadened to cover SliceMut, not a new predicate.
 9. Grammars + LSP deferred to R3 merge, not edited on their unmerged branches.
 10. SliceMut loop re-slice `m = (move m).slice(..)`: support via inherit; if still E0902, document + move to R4.
+11. (builder, step 1) Const initializer call: unknown callee -> E0100 first; resolvable callee -> E0901 (const fn).
+    Const diagnostics now precede signature diagnostics (hoisted pass).
+12. (builder, step 5) Alias bounds, all E0002: chain level > 64 (order independent: level = 1 + deepest alias the
+    target names), resolved type name > 64 KiB (checked every `resolve_type` level), structural depth / resolve
+    recursion > 512 levels (alias depth checked at each use site too), total alias expansion > 64 MiB of type text
+    per program. Last one added after measuring: 2000 fns x 4 params of a 49 KiB alias took 18.7 s / 381 MB
+    Debug; with the budget it stops in 0.25 s.
+13. (builder, step 5) `Alias.variant` works for enum aliases (`enum_named` resolves aliases). Result alias
+    `R.ok(..)` not supported (E0110); bare `ok(..)` with expected `R` works.
+14. (builder, review fix) Constants: non-scalar const type or any struct / variant / `new` / array value in the
+    initializer -> E0901 before checking it (hoisted pass runs before fields resolve). `[1, 2][0]` moves from
+    E0102 to E0901.
 
 ## R3 merge checklist (grammars + LSP)
 
@@ -259,4 +275,83 @@ compare unsigned before subtracting. Each mitigation tested.
 
 ## Implementation notes
 
-(fill when done)
+### Phase R1c-1 (steps 1-7, frontend)
+
+Commits (replayed onto Crux main ea4b7ed): 6217c34 lengths, 039142b repeat, fb0a314 SliceMut, ac6c27b
+slice(), ecbe936 aliases, 3bb3618 while (true), 5677652 formatter. No `src/lowering/*` / `llvm_backend.cpp` edits.
+
+- Lengths: `Type::length_expr` keeps the parsed expression; `fold_length` (checked u64, + - * /, consts any integer
+  type) runs in `resolve_type`. Const pass hoisted before signatures (`Checker::constants()`, `program.order`), so const
+  diagnostics now precede signature diagnostics. Const initializer call: unknown callee E0100, known callee E0901
+  (Calls #11).
+- Repeat `[v; N]`: `Expr::ArrayRepeat` + `count`; needs an expected fixed `T[N]` (else E0102), copyable T. Borrow
+  checker evaluates `v` once. Building one gave E9000 "unchecked literal reached LLVM lowering" until step 8.
+- SliceMut: `Type::slice()` = any reference to an unsized array. SliceMut -> Slice coercion = `&*e` shared reborrow, so
+  the borrow checker freezes the mutable view while the shared one lives. Native SliceMut needed no backend change.
+- `x.slice(s, e)`: `Expr::Subslice`. Result inherits the operand's loans when the base is a view (deref of a
+  reference) and the result is shared or not a place; otherwise a new loan on the base place. Start/end run while the
+  base reservation is held. Findings: `m = (move m).slice(1, n)` in a loop passes (Calls #10 satisfied);
+  `m = m.slice(..)` in a loop is E0902 (reborrow of itself). Return elision follows existing rules (one view param ->
+  elided `from`). `slice()` with no args is E0102.
+- Aliases: resolved once in the declaring unit, memoized (`TypeAlias::resolved`), pre-resolved at the end of each
+  unit's const pass so unused aliases still report cycles. Display-only `Type::spelling`; mismatch text
+  `Bytes (= u8[4])`. `Alias.variant` works via `enum_named`. Bounds + measurements: Calls #12. `interface_text`
+  emits `type Name=<canonical>` for pub aliases (fingerprint changes when the target does; tested).
+- `while (true)`: per-loop break-flag stack; break inside an `if` still counts. Native O0/O2 return from inside the loop
+  works; result obligations and drops behave (lowering already tolerates the unreachable exit block).
+- Formatter: `;` in a List -> space; no inserted trailing comma in a repeat literal. Pre-existing bug fixed: signature
+  ignored trailing commas only before `)`/`}`, so `trailing_commas="multiline"` refused every wrapped array literal
+  (`]` added). arrays + aliases joined the config matrix; `examples/arrays_views.cx` seeds idempotence + fuzz
+  replay.
+- Verification: every new test shown failing on the previous step's binary. Row-level count (failfast off) for
+  `test_array_slice_method` on the step-3 binary: 35 of 40 rows fail; 5 pass because the old binary already gave
+  the same code (SliceMut from a fixed array / shared view E0102, one-argument and `i32` bounds E0102, returning a
+  local's view E0204). An earlier step-4 note gave a different count from a failfast run. Ad hoc formatter fuzz
+  (token re-spacing, comments, 3 configs, 450 cases on the new fixtures): 0 crashes, 0 unstable outputs; 56 safe
+  refusals (E0902), fewer than the same fuzz on the old scalars/results fixtures (148/300), so not new-syntax
+  specific.
+- Review fixes: subslice and index bound reservations pop by stack position (erase-by-value also dropped equal
+  outer entries -> E9000 on `two(s, s.slice(0, 1))`); composite constants E0901 (Calls #14); per-module name
+  maps for constants and aliases (30k aliases 16 s -> ~1 s Debug; scaling test compares against a baseline
+  program). Module-import lookups in modules.cpp still scan per imported name (pre-existing).
+- Not validated: grammars + LSP (R3 merge checklist); `R.ok(..)` through a Result alias (E0110, Calls #13).
+
+### Phase R1c-2 (steps 8-11, lowering)
+
+Commits (on ea4b7ed; backups `r1c-pre-step9-rebase` = bb881c6, `r1c-phase2-pre-crux` = a19c7a3): 4feb619 repeat
+lowering, 4165622 subslice, 2380e66 float casts + panic text, 42c7bc3 phase end (capabilities, 0.3.10, docs), bd2f41d
+clang-format (steps 9-10 commits are not format-clean alone; HEAD is). No new builder
+escapes (`check_lowering_escapes.py`: assume 5, constant 0, raw 0, value 4, unchanged).
+
+- Repeat `[v; N]` (`Backend::repeat`, `construct` beside ArrayLiteral): an all-zero constant element folds to
+  `zeroinitializer` / `zero(dest)` (memset); otherwise `v` is evaluated once, then a scalar is stored by
+  `counter_loop(N)` (N = 1 stores directly), and a memory element is built into element 0 and copied to 1..N-1 by
+  `counter_loop(N - 1)`. N = 0 still evaluates `v` once (memory elements into a scratch slot). IR O(1) in N: 1 MiB
+  `[7; 1048576]` builds well under 5 s, `module.ll` < 64 KiB (tested).
+- `x.slice(start, end)` (`Backend::subslice`): base storage via `array_storage` (fixed arrays and Slice/SliceMut
+  share `{ptr, i64}`); guard `start > end || end > len` (unsigned, before subtracting) -> P0006; data = `offset` /
+  `element` at `start`, length `end - start`. SliceMut needed no further backend change. O2 alias test (copy between
+  two arrays via SliceMut/Slice, caller reads after callee write) passes against R1b step 7 attributes.
+- Float casts: constant (`floating_in_integer_range`, source.cpp) and runtime checks now truncate first:
+  `trunc(v) >= min` and `trunc(v) < 2^bits`. Runtime lower bound = `v <= min - 1` when `min - 1` is exact in the
+  source float type, else `v < min` (e.g. i64 from f64: `min - 1` rounds to `min`). `-128.5 as i8` = -128 is a value
+  row; `-129.0 as i8` traps. The plan's `-0.5 as u8` constant and the `255.5`/`-0.5` flips are value rows.
+- Panic text: `@.panic.<code>` (`P0001` overflow, `P0002` division by zero, `P0003` shift count, `P0004`
+  conversion, `P0006` index out of bounds) is created once per LLVM module on first use; unknown categories are
+  a `logic_error`. All loaded units share one module, so "per module" = per program today.
+- Runtime paths: `Unit::runtime_path` = path relative to the package `source_root`, else relative to the root
+  module dir; fallback to the file name when relativizing fails or would leave the root (`..`). Other packages are
+  prefixed with a label: the package name, `name@version` when two packages share a name, else the identity
+  (`p_<hex>`). The project tool writes `name` / `version` into the source plan (optional fields, schema still 1);
+  text outside a bounded label charset (<= 64 bytes, no `.` / `..`) is dropped, never rejected. The binary
+  contains no absolute fixture dir (both slash spellings tested; `--module-root` sibling and dependency rows).
+- IR snapshot gate (1890 frozen fixtures, 3780 builds, debug + release): step 8: 2114 IR files byte-identical, 12
+  fixtures E9000 -> ok (repeat programs); step 9: 2126 identical, 40 E9000 -> ok (subslice programs); step 10: all
+  2166 differ raw (source path + panic globals) and all are equal after masking those globals, panic operands and
+  float-cast bound constants (52 files change bounds).
+- Every new test shown failing on the previous step's binary (private copies, not `build/cruxc.exe`).
+- Review fixes (PASS with SHOULD/NIT): privacy fallback rows (`..` mutant fails), dependency label (old binaries
+  print `p_<hex>/`), inexact float lower-bound traps (mutant without the `v < min` check fails), `[-0.0; 2]` sign
+  check (`1.0 / x`; mutant folding -0.0 to zero fails).
+- Capabilities gain `repeat_literals`, `constant_lengths`, `mutable_slices`, `subslicing`, `type_aliases`; CMake
+  0.3.10.

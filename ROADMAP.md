@@ -47,13 +47,14 @@ conformance vectors, safe API (untrusted input -> errors, bounded), fuzzing, per
 
 ## R1c Array/view completion — spec: `docs/Crux_Arrays_Text_Amendment.md`
 
-- [ ] `[value; N]` repeat literal (copyable value, evaluated once)
-- [ ] Constant lengths: `const` names + `+ - * /` (compile-time overflow/div0 errors); `const fn` later
-- [ ] `SliceMut<T>` from `&mut` array place, coerce to `Slice<T>`; `x.slice(start, end)` on arrays + views (P0006)
-- [ ] Transparent `type Name = Type;` aliases (`pub`, imports, collisions, cycle error; non-generic)
-- [ ] Per-code panic messages, one global per category, module-relative paths (audit #9)
-- [ ] Spec clarifications: float casts truncate then check; `while (true)` w/o `break` diverges
-- [ ] Formatter + grammars + LSP accept new syntax
+- [x] `[value; N]` repeat literal (copyable value, evaluated once)
+- [x] Constant lengths: `const` names + `+ - * /` (compile-time overflow/div0 errors); `const fn` later
+- [x] `SliceMut<T>` from `&mut` array place, coerce to `Slice<T>`; `x.slice(start, end)` on arrays + views (P0006)
+- [x] Transparent `type Name = Type;` aliases (`pub`, imports, collisions, cycle error; non-generic)
+- [x] Per-code panic messages, one global per category, module-relative paths (audit #9)
+- [x] Spec clarifications: float casts truncate then check; `while (true)` w/o `break` diverges
+- [x] Formatter accepts new syntax (grammars + LSP: R3, `r1c-array-view.md` R3 merge checklist)
+- [ ] Phase-end review (high: borrow/security) + merge (0.3.10)
 
 ## P1 Fast builds I (core project goal: edit-build far faster than C++/Rust) — design doc first
 
@@ -82,6 +83,7 @@ every build; frontend fast (52 ms). Data: `docs/PERFORMANCE.md`, `benchmarks/per
 ## R3 Editor tooling E0/E1 (LSP + Zed + VS Code) — main focus after R2
 
 - [ ] E1a grammars: Tree-sitter + Zed extension, TextMate + VS Code extension
+- [ ] R1c syntax in grammars + LSP (`r1c-array-view.md` R3 merge checklist)
 - [ ] Source-provider/overlay boundary in frontend (unsaved buffers, no disk reads for open docs)
 - [ ] `crux lsp`: bounded framing/JSON, lifecycle, versions, cancellation, UTF-16/UTF-8 position mapping
 - [ ] Diagnostics, document symbols, hover, go-to-definition, formatting (shared formatter)

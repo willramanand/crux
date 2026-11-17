@@ -387,8 +387,10 @@ Type Type::array(Type element, uint64_t length, std::string length_text) {
 Type Type::compose(Form form, Type element) {
     Type result;
     result.form = form;
-    if (form == SharedReference && element.form == Array && element.length == unsized) {
-        result.name = "Slice<" + element.element->name + '>';
+    if ((form == SharedReference || form == MutableReference) && element.form == Array &&
+        element.length == unsized) {
+        result.name =
+            (form == SharedReference ? "Slice<" : "SliceMut<") + element.element->name + '>';
     } else if (form == Optional) {
         result.name = element.form == Optional ? '(' + element.name + ")?" : element.name + '?';
     } else {
@@ -448,15 +450,17 @@ double integer_to_floating(Wide value, const Type& type) {
     return type.name == "f32" ? static_cast<double>(static_cast<float>(value))
                               : static_cast<double>(value);
 }
+// Casts truncate toward zero, then check: valid iff trunc(value) lies in [min, max]. min is 0 or
+// -2^k and the bound past max is 2^value_bits, all exact doubles, so the compares are exact.
+// Lowering's runtime check (Backend::cast) accepts exactly the same set.
 bool floating_in_integer_range(double value, const Type& type) {
-    if (!std::isfinite(value) || value < static_cast<double>(minimum(type))) {
+    if (!std::isfinite(value)) {
         return false;
     }
-    int value_bits = type.bits() - (type.signed_int() ? 1 : 0);
-    if (value_bits <= 53) {
-        return value <= static_cast<double>(maximum(type));
-    }
-    return value < std::ldexp(1.0, value_bits);
+    const double truncated = std::trunc(value);
+    const int value_bits = type.bits() - (type.signed_int() ? 1 : 0);
+    return truncated >= static_cast<double>(minimum(type)) &&
+           truncated < std::ldexp(1.0, value_bits);
 }
 std::string floating_bits(double value) {
     std::ostringstream out;

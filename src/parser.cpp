@@ -332,17 +332,22 @@ class Parser {
                 s.fail("E0102", "unsized arrays exist only behind views; write Slice<T>",
                        opening.span);
             }
+            // The length is a constant expression folded during type resolution; keep its
+            // spelling for display before resolution.
+            const size_t first = pos;
+            std::shared_ptr<const Expr> length = expr();
             std::string text;
-            if (peek().kind == Token::Word) {
-                text = path();
-            } else if (peek().kind == Token::Number) {
-                text = take().text;
-            } else {
-                s.fail("E0003", "array length must be an integer literal or constant name",
-                       peek().span);
+            for (size_t i = first; i < pos; ++i) {
+                const auto& piece = ts[i].text;
+                if (i > first && piece != ")" && piece != "::" && ts[i - 1].text != "(" &&
+                    ts[i - 1].text != "::") {
+                    text += ' ';
+                }
+                text += piece;
             }
             need("]");
             result = Type::array(std::move(result), 0, std::move(text));
+            result.length_expr = std::move(length);
         }
         if (at("*")) {
             s.fail("E0901", "raw pointer types are not implemented", peek().span);
@@ -376,7 +381,6 @@ class Parser {
         if (at("extern")) {
             s.fail("E0901", "function types are not implemented", peek().span);
         }
-        const auto name_span = peek().span;
         auto name = path();
         if (at(".")) {
             s.fail("E0003", "module-qualified types use '::', not '.'", peek().span);
@@ -389,16 +393,13 @@ class Parser {
             close_angle();
             return Type::result(std::move(value), std::move(error));
         }
-        if (name == "Slice") {
-            // Compiler-known shared view: internally a reference to an unsized array.
+        if (name == "Slice" || name == "SliceMut") {
+            // Compiler-known views: internally a shared or mutable reference to an unsized array.
             mark(need("<"), SyntaxLayout::AngleOpen);
             auto element = type();
             close_angle();
-            return Type::compose(Type::SharedReference,
+            return Type::compose(name == "Slice" ? Type::SharedReference : Type::MutableReference,
                                  Type::array(std::move(element), Type::unsized));
-        }
-        if (name == "SliceMut") {
-            s.fail("E0901", "mutable slices are not implemented", name_span);
         }
         return Type{name};
     }
@@ -461,6 +462,9 @@ class Parser {
         e.tree_depth = 1;
         for (const auto& arg : e.args) {
             e.tree_depth = std::max(e.tree_depth, arg->tree_depth + 1);
+        }
+        if (e.count) {
+            e.tree_depth = std::max(e.tree_depth, e.count->tree_depth + 1);
         }
         for (const auto& arm : e.arms) {
             if (arm->expr) {
@@ -597,13 +601,19 @@ class Parser {
             left = std::make_unique<Expr>();
             left->kind = Expr::ArrayLiteral;
             if (!at("]")) {
-                do {
-                    left->args.push_back(expr());
-                    if (left->args.size() > 65536) {
-                        s.fail("E0002", "prototype array literal limit is 65536 elements",
-                               left->args.back()->span);
+                left->args.push_back(expr());
+                if (eat(";")) {
+                    left->kind = Expr::ArrayRepeat;
+                    left->count = expr();
+                } else {
+                    while (eat(",") && !at("]")) {
+                        left->args.push_back(expr());
+                        if (left->args.size() > 65536) {
+                            s.fail("E0002", "prototype array literal limit is 65536 elements",
+                                   left->args.back()->span);
+                        }
                     }
-                } while (eat(",") && !at("]"));
+                }
             }
             need("]");
         } else {
@@ -936,6 +946,17 @@ class Parser {
                     m.constants.back().target_conditions = std::move(f.target_conditions);
                     continue;
                 }
+                if (eat("type")) {
+                    auto name = identifier();
+                    need("=");
+                    auto target = type();
+                    auto end = need(";");
+                    TypeAlias alias{
+                        name.text, target, {f.span.start, end.span.end}, f.public_symbol};
+                    alias.target_conditions = std::move(f.target_conditions);
+                    m.aliases.push_back(std::move(alias));
+                    continue;
+                }
                 if (eat("enum")) {
                     Enumeration enumeration;
                     enumeration.span.start = f.span.start;
@@ -1024,9 +1045,9 @@ class Parser {
                 }
                 if (!at("fn")) {
                     static const std::set<std::string> later = {
-                        "enum",   "interface", "impl",   "drop",   "distinct", "type",
-                        "c",      "extern",    "export", "unsafe", "async",    "reflect",
-                        "inline", "noinline",  "var",    "let"};
+                        "enum",    "interface", "impl",     "drop",   "distinct",
+                        "c",       "extern",    "export",   "unsafe", "async",
+                        "reflect", "inline",    "noinline", "var",    "let"};
                     if (later.contains(peek().text)) {
                         s.fail("E0901",
                                "declaration feature '" + peek().text + "' is not implemented",

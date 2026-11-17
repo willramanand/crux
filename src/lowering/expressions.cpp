@@ -72,12 +72,18 @@ Value Backend::cast(const Value& v, const Type& from, const Type& to, Span span)
         return fn.cast(from.signed_int() ? CastOp::SIToFP : CastOp::UIToFP, v, target);
     }
     if (from.floating() && to.integer()) {
-        auto low = fn.fcmp(FPred::Olt, v, bits(v.type, static_cast<double>(minimum(to))));
-        int precision = from.name == "f32" ? 24 : 53,
-            value_bits = to.bits() - (to.signed_int() ? 1 : 0);
-        bool exclusive = value_bits > precision;
-        double upper = exclusive ? std::ldexp(1.0, value_bits) : static_cast<double>(maximum(to));
-        auto high = fn.fcmp(exclusive ? FPred::Oge : FPred::Ogt, v, bits(v.type, upper));
+        // Truncate, then check (floating_in_integer_range): valid iff min - 1 < v < 2^value_bits.
+        // When min - 1 is not exact in the source type, no value lies between it and min, so
+        // `v < min` is the same test.
+        const Wide below = minimum(to) - 1;
+        const double below_value = from.name == "f32"
+                                       ? static_cast<double>(static_cast<float>(below))
+                                       : static_cast<double>(below);
+        const bool exact = static_cast<Wide>(below_value) == below;
+        auto low = exact ? fn.fcmp(FPred::Ole, v, bits(v.type, below_value))
+                         : fn.fcmp(FPred::Olt, v, bits(v.type, static_cast<double>(minimum(to))));
+        const int value_bits = to.bits() - (to.signed_int() ? 1 : 0);
+        auto high = fn.fcmp(FPred::Oge, v, bits(v.type, std::ldexp(1.0, value_bits)));
         auto nan = fn.fcmp(FPred::Uno, v, v);
         auto range = fn.binary(BinOp::Or, low, high);
         auto invalid = fn.binary(BinOp::Or, nan, range);
@@ -236,6 +242,18 @@ std::optional<std::string> Backend::constant_text(const Expr& e) {
     if (e.floating_constant) {
         return floating_bits(*e.floating_constant);
     }
+    // +0.0 is all-zero bits; -0.0 (0x8000...) is not and keeps its global.
+    static const auto positive_zero = floating_bits(0.0);
+    if (e.kind == Expr::ArrayRepeat) {
+        // Only an all-zero repeat is constant: spelling out N elements would make the IR
+        // grow with N.
+        auto element = constant_text(*e.args[0]);
+        if (element &&
+            (*element == "0" || *element == "zeroinitializer" || *element == positive_zero)) {
+            return "zeroinitializer";
+        }
+        return std::nullopt;
+    }
     if (e.kind != Expr::ArrayLiteral) {
         return std::nullopt;
     }
@@ -243,8 +261,6 @@ std::optional<std::string> Backend::constant_text(const Expr& e) {
         return "zeroinitializer";
     }
     const auto element_type = ty(*e.type.element);
-    // +0.0 is all-zero bits; -0.0 (0x8000...) is not and keeps its global.
-    static const auto positive_zero = floating_bits(0.0);
     std::string aggregate = "[";
     bool all_zero = true;
     for (size_t i = 0; i < e.args.size(); ++i) {
@@ -303,6 +319,9 @@ void Backend::construct(const Expr& e, const Addr& dest) {
         }
         return;
     }
+    case Expr::ArrayRepeat:
+        repeat(e, dest);
+        return;
     case Expr::Move:
         into(*e.args[0], dest);
         if (e.type.needs_cleanup()) {
@@ -350,6 +369,47 @@ void Backend::construct(const Expr& e, const Addr& dest) {
     default:
         throw std::logic_error("internal error: memory value without a constructor");
     }
+}
+// `[v; N]`: `v` is evaluated once, also when N is 0, then copied N times by a counted loop, so
+// the IR does not grow with N. An all-zero repeat is one memset.
+void Backend::repeat(const Expr& e, const Addr& dest) {
+    const auto& value = *e.args[0];
+    const auto& element = *e.type.element;
+    const uint64_t count = e.type.length;
+    if (constant_text(e)) {
+        zero(dest);
+        return;
+    }
+    if (count == 0) {
+        // No element to write into: evaluate `v` into a scratch slot (or as a value) instead.
+        if (memory(element)) {
+            into(value, scratch(element));
+        } else {
+            expression(value);
+        }
+        return;
+    }
+    const auto i64 = types.i64();
+    if (!memory(element)) {
+        const auto scalar = expression(value);
+        if (count == 1) {
+            fn.store(scalar, fn.element(dest, fn.integer(i64, "0"), true));
+            return;
+        }
+        fn.counter_loop(fn.integer(i64, std::to_string(count)), [&](const Value& index) {
+            fn.store(scalar, fn.element(dest, index, true));
+        });
+        return;
+    }
+    const auto first = fn.element(dest, fn.integer(i64, "0"), true);
+    into(value, first);
+    if (count == 1) {
+        return;
+    }
+    fn.counter_loop(fn.integer(i64, std::to_string(count - 1)), [&](const Value& index) {
+        const auto next = fn.binary(BinOp::Add, index, fn.integer(i64, "1"));
+        copy(fn.element(dest, next, true), first);
+    });
 }
 Value Backend::expression(const Expr& e) {
     if (memory(e.type)) {
@@ -433,8 +493,11 @@ Value Backend::expression_value(const Expr& e) {
         return fn.load(address(e));
     case Expr::Length:
         return array_storage(*e.args[0]).second;
+    case Expr::Subslice:
+        return subslice(e);
     case Expr::Initializer:
     case Expr::ArrayLiteral:
+    case Expr::ArrayRepeat:
     case Expr::Variant:
     case Expr::Present:
     case Expr::Null:
@@ -507,6 +570,25 @@ Value Backend::expression_value(const Expr& e) {
     default:
         throw std::runtime_error("internal error: unchecked literal reached LLVM lowering");
     }
+}
+// `x.slice(start, end)`: base storage, then start, then end; `start > end` or `end > len`
+// (unsigned, compared before subtracting) panics P0006. The view is `{ data + start, end -
+// start }`, the representation shared by Slice and SliceMut.
+Value Backend::subslice(const Expr& e) {
+    const auto& base = *e.args[0];
+    auto [pointer, length] = array_storage(base);
+    const auto start = expression(*e.args[1]);
+    const auto end = expression(*e.args[2]);
+    const auto reversed = fn.icmp(Pred::Ugt, start, end);
+    const auto beyond = fn.icmp(Pred::Ugt, end, length);
+    const auto outside = fn.binary(BinOp::Or, reversed, beyond);
+    guard(outside, "P0006", e.span);
+    const auto count = fn.binary(BinOp::Sub, end, start);
+    const auto data = base.type.length == Type::unsized ? fn.offset(pointer, start)
+                                                        : fn.element(pointer, start, true);
+    const auto empty = fn.poison(ir(e.type));
+    const auto view = fn.insert(empty, data.value(types), 0);
+    return fn.insert(view, count, 1);
 }
 // `a ?? b`: the payload is copied on the present edge, the fallback built on the other.
 Value Backend::coalesce(const Expr& e, const Addr& dest) {

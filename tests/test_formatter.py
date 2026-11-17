@@ -130,7 +130,7 @@ class FormatterTests(unittest.TestCase):
             for commas in ('preserve','multiline'):
                 for braces in ('attached','next_line'):
                     config=f'wrap="{wrapping}"\ntrailing_commas="{commas}"\nbrace_style="{braces}"\nline_width=40\n'
-                    for name in ('scalars','imports','results'):
+                    for name in ('scalars','imports','results','arrays','aliases'):
                         with self.subTest(wrap=wrapping,commas=commas,braces=braces,fixture=name):
                             self.stable((ROOT/'tests/formatter'/f'{name}.input.cx').read_bytes(),config)
 

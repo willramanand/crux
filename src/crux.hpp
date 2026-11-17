@@ -164,6 +164,7 @@ struct TypeTraits {
     bool enumeration = false;
     bool results = false;
 };
+struct Expr;
 struct Type {
     enum Form {
         Named,
@@ -178,8 +179,12 @@ struct Type {
     static constexpr uint64_t unsized = UINT64_MAX;
     std::string name = "void";
     uint64_t length = 0;
-    // Unresolved array length spelling (literal digits or a constant path) from the parser.
+    // Unresolved array length spelling (display only) from the parser.
     std::string length_text;
+    // Unresolved array length: a constant expression folded during type resolution.
+    std::shared_ptr<const Expr> length_expr;
+    // Type alias spelling of this (top-level) type, display only; identity is `name`.
+    std::string spelling;
     std::shared_ptr<const Type> element;
     std::shared_ptr<const Type> error;
     std::shared_ptr<TypeTraits> traits;
@@ -192,6 +197,8 @@ struct Type {
         name.swap(value.name);
         std::swap(length, value.length);
         length_text.swap(value.length_text);
+        length_expr.swap(value.length_expr);
+        spelling.swap(value.spelling);
         element.swap(value.element);
         error.swap(value.error);
         traits.swap(value.traits);
@@ -216,7 +223,8 @@ struct Type {
                (error && error->contains_mutable_borrow());
     }
     bool slice() const {
-        return form == SharedReference && element->form == Array && element->length == unsized;
+        // Any view: Slice<T> (shared) or SliceMut<T> (mutable) reference to an unsized array.
+        return reference() && element->form == Array && element->length == unsized;
     }
     bool copyable() const {
         if (form == Array) {
@@ -320,13 +328,19 @@ struct Expr {
         Match,
         Try,
         ArrayLiteral,
+        ArrayRepeat,
         Index,
-        Length
+        Length,
+        // `base.slice(start, end)`: args = {base place, start, end}; the result is a view.
+        Subslice
     } kind;
     Span span;
     std::string text;
     std::vector<std::unique_ptr<Expr>> args;
     std::vector<std::unique_ptr<MatchArm>> arms;
+    // `[v; count]` repeat count: a constant expression kept outside `args` so value walkers
+    // (borrowing, liveness, lowering) never evaluate it.
+    std::shared_ptr<const Expr> count;
     Type type, cast_type;
     WideConstant constant;
     std::optional<double> floating_constant;
@@ -481,14 +495,32 @@ struct GlobalDeclaration {
     bool mutable_binding = false, public_symbol = false;
     std::vector<TargetPredicate> target_conditions = {};
 };
+// `[pub] type Name = Target;`: a transparent name for Target, resolved on first use in the
+// declaring unit and memoized; `active` detects cycles.
+struct TypeAlias {
+    std::string name;
+    Type target;
+    Span span;
+    bool public_symbol = false;
+    std::vector<TargetPredicate> target_conditions = {};
+    std::optional<Type> resolved = {};
+    bool active = false;
+    // After resolution: 1 + deepest alias chain the target names; structural depth of `resolved`.
+    size_t level = 0;
+    size_t depth = 0;
+};
 struct Module {
     std::string name;
     std::vector<Function> functions;
     std::vector<Constant> constants;
+    std::vector<TypeAlias> aliases;
     std::vector<Import> imports;
     std::vector<Structure> structures;
     std::vector<Enumeration> enumerations;
     std::vector<GlobalDeclaration> globals;
+    // Name -> position in `constants` / `aliases`, filled by the checker's declare pass so
+    // lookups stay logarithmic on large (untrusted) modules. Boxed: Module moves stay noexcept.
+    std::unique_ptr<std::map<std::string, size_t>> constant_index, alias_index;
 };
 struct Unit {
     Source* source;
@@ -497,7 +529,7 @@ struct Unit {
     std::map<std::string, size_t> imports;
     std::map<std::string, size_t> import_paths;
     struct ImportedSymbol {
-        enum Kind { Structure, Enumeration, Function, Constant } kind;
+        enum Kind { Structure, Enumeration, Function, Constant, Alias } kind;
         size_t unit;
         std::string name;
         Span declaration_span, import_span;
@@ -506,9 +538,14 @@ struct Unit {
     std::map<std::string, ImportedSymbol> symbol_paths;
     std::string package_id;
     std::vector<Span> inactive_spans;
+    // The path runtime panics print: relative to the unit's module root, `/` separators
+    // (load_program fills it; empty -> lowering uses source->path).
+    std::string runtime_path;
 };
 struct CompilerPackage {
     std::filesystem::path root, source_root, entry;
+    // name/version: optional plan fields; label: the runtime panic path prefix (source_plan.cpp).
+    std::string name, version, label;
     std::map<std::string, std::string> dependencies;
     // Tree moves allocate under the Windows debug STL. Keep these small input records copyable.
     CompilerPackage() = default;
@@ -545,6 +582,12 @@ struct Program {
     // structs would otherwise be re-walked exponentially.
     std::unique_ptr<std::map<std::string, StorageLayout>> nominal_layouts;
     std::unique_ptr<std::map<std::string, bool>> nominal_contains_array;
+    // Bounds for untrusted source (see resolve_type): resolve_type frames in progress, and the
+    // deepest alias chain referenced by the alias being resolved.
+    size_t type_nesting = 0;
+    size_t alias_level = 0;
+    // Total name bytes produced by alias uses; caps work amplified from short alias spellings.
+    size_t alias_expansion_bytes = 0;
 };
 // Natural storage of a checked value type, as lowering lays it out (64-bit targets). Sizes
 // saturate just above `storage_limit`, so oversized nested arrays cannot overflow.

@@ -1,0 +1,25 @@
+module aliases;
+
+import data::Word;
+
+type Byte = u8;
+pub type Bytes = Byte[4];
+pub type View = Slice<Byte>;
+type Edit = SliceMut<u8>;
+type Checked = Result<Word, u8>;
+@target::os("windows")
+type Native = u16;
+@target::os("linux")
+pub type Native = u32;
+@target::os("macos")
+type Native = u64;
+
+// Aliases are transparent: Bytes and u8[4] are one type.
+fn first(bytes: Bytes): Byte {
+    return bytes[0];
+}
+
+fn main(): i32 {
+    let b: Bytes = [1; 4];
+    return first(b) as i32;
+}

@@ -47,13 +47,30 @@ void Backend::begin(const std::string& name) {
 void Backend::jump(const std::string& target) {
     fn.jump(target);
 }
+// The fixed text of each runtime check category (P0005 lives in the runtime allocator).
+static const char* panic_text(const std::string& category) {
+    static const std::map<std::string, const char*> texts{
+        {"P0001", "integer overflow"},         {"P0002", "division by zero"},
+        {"P0003", "shift count out of range"}, {"P0004", "conversion out of range"},
+        {"P0006", "index out of bounds"},
+    };
+    auto found = texts.find(category);
+    if (found == texts.end()) {
+        throw std::logic_error("internal error: unknown panic category " + category);
+    }
+    return found->second;
+}
 void Backend::guard(const Value& failure, const std::string& category, Span span) {
     auto [ln, col] = source->position(span.start);
-    std::string message = category + ": runtime safety check failed";
-    auto text = module.global(
-        "@.msg" + std::to_string(message_id++), "private unnamed_addr constant",
-        types.array(message.size() + 1, types.i8()), "c\"" + llvm_bytes(message) + "\"");
-    fn.guard(failure, text, source_global, ln, col);
+    auto found = panic_messages.find(category);
+    if (found == panic_messages.end()) {
+        const std::string message = category + ": " + panic_text(category);
+        auto global = module.global("@.panic." + category, "private unnamed_addr constant",
+                                    types.array(message.size() + 1, types.i8()),
+                                    "c\"" + llvm_bytes(message) + "\"");
+        found = panic_messages.emplace(category, global).first;
+    }
+    fn.guard(failure, found->second, source_global, ln, col);
 }
 void Backend::copy(const Addr& dest, const Addr& from) {
     fn.memcpy(dest, from);

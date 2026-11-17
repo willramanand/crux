@@ -1682,6 +1682,96 @@ class CompilerTests(unittest.TestCase):
                 with self.subTest(body=body, mode=mode):
                     self.native('module tests::panic;\n' + body, panic=panic, mode=mode)
 
+    def test_panic_messages(self):
+        # Each category prints its own text; the location is relative to the module root, so a
+        # binary does not embed the directory it was built in.
+        source = self.module_fixture({
+            "main.cx": "module app;\nimport geometry::grid;\n"
+                          "fn main(): i32 {\n    return grid::cell(2);\n}\n",
+            "geometry/grid.cx": "module geometry::grid;\n"
+                                   "pub fn cell(i: usize): i32 {\n"
+                                   "    let a: u8[2] = [1, 2];\n    return a[i] as i32;\n}\n"})
+        executable = source.parent / ("program.exe" if os.name == "nt" else "program")
+        for mode in ([], ["--release"]):
+            with self.subTest(mode=mode):
+                result = self.invoke("build", source, "-o", executable, "--format", "json", *mode)
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+                run = subprocess.run([str(executable)], capture_output=True, text=True, timeout=10)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertEqual(run.stderr.splitlines()[0],
+                                 "geometry/grid.cx:4:12: P0006: index out of bounds")
+                binary = executable.read_bytes()
+                for spelling in {str(source.parent), source.parent.as_posix()}:
+                    self.assertNotIn(spelling.encode(), binary)
+        # A source outside its module root keeps only its file name.
+        outside = self.fixture("module main;\nfn main() {\n    let x: u8[1] = [0];\n"
+                               "    let i: usize = 3;\n    let y = x[i];\n}\n")
+        sibling = outside.parent.parent / (outside.parent.name + "-root")
+        sibling.mkdir(exist_ok=True)
+        executable = outside.parent / ("program.exe" if os.name == "nt" else "program")
+        result = self.invoke("build", outside, "--module-root", sibling, "-o", executable,
+                             "--format", "json")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        run = subprocess.run([str(executable)], capture_output=True, text=True, timeout=10)
+        self.assertEqual(run.stderr.splitlines()[0], "main.cx:5:13: P0006: index out of bounds")
+        for spelling in {str(outside.parent), outside.parent.as_posix()}:
+            self.assertNotIn(spelling.encode(), executable.read_bytes())
+        # Dependency units print `<package name>/`; a name or version that is not plain label
+        # text falls back to the package identity.
+        application = self.module_fixture({
+            "main.cx": "module main;\nimport dep;\nfn main(): i32 {\n    return dep::cell(2);\n}\n"})
+        library = self.fixture("").parent / "lib.cx"
+        library.write_text("module lib;\npub fn cell(i: usize): i32 {\n"
+                           "    let a: u8[2] = [1, 2];\n    return a[i] as i32;\n}\n")
+        plan = application.parent / "plan.toml"
+        executable = application.parent / ("program.exe" if os.name == "nt" else "program")
+        for label_fields, prefix in (('name="dep-lib"\nversion="1.2.0"\n', "dep-lib/"),
+                                     ('name="../up"\nversion="1"\n', "p_dep/"),
+                                     ('name="' + "n" * 65 + '"\n', "p_dep/"),
+                                     ("", "p_dep/")):
+            with self.subTest(label=label_fields):
+                plan.write_text(
+                    'schema_version=1\nentry_package="p_main"\n'
+                    '[[packages]]\nid="p_main"\nroot=' + json.dumps(application.parent.as_posix()) +
+                    '\nsource_root="."\nentry="main.cx"\n[packages.dependencies]\ndep="p_dep"\n'
+                    '[[packages]]\nid="p_dep"\n' + label_fields +
+                    'root=' + json.dumps(library.parent.as_posix()) +
+                    '\nsource_root="."\nentry="lib.cx"\n')
+                result = self.invoke("build", application, "--source-plan", plan, "-o", executable,
+                                     "--format", "json")
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+                run = subprocess.run([str(executable)], capture_output=True, text=True, timeout=10)
+                self.assertEqual(run.stderr.splitlines()[0],
+                                 prefix + "lib.cx:4:12: P0006: index out of bounds")
+                binary = executable.read_bytes()
+                for folder in (application.parent, library.parent):
+                    for spelling in {str(folder), folder.as_posix()}:
+                        self.assertNotIn(spelling.encode(), binary)
+        cases = [
+            ("fn f(x: i8): i8 { return x + 1; } fn main() { let x = f(127); }",
+             "P0001: integer overflow"),
+            ("fn f(x: i32): i32 { return 1 / x; } fn main() { let x = f(0); }",
+             "P0002: division by zero"),
+            ("fn f(x: i32): i32 { return 1 << x; } fn main() { let x = f(32); }",
+             "P0003: shift count out of range"),
+            ("fn f(x: f64): u8 { return x as u8; } fn main() { let x = f(256.0); }",
+             "P0004: conversion out of range"),
+        ]
+        for body, message in cases:
+            with self.subTest(body=body):
+                self.native("module main;\n" + body, panic="main.cx:2:")
+                source = self.fixture("module main;\n" + body)
+                executable = source.parent / ("program.exe" if os.name == "nt" else "program")
+                self.invoke("build", source, "-o", executable, "--format", "json")
+                run = subprocess.run([str(executable)], capture_output=True, text=True, timeout=10)
+                self.assertTrue(run.stderr.startswith("main.cx:2:"), run.stderr)
+                self.assertIn(": " + message + "\n", run.stderr)
+        # One message global per category per module, however many checks use it.
+        [ir] = self.generated_ir("module main; fn f(a: i32, b: i32): i32 { "
+                                 "return a + b + a + b; } fn main() { let x = f(1, 2) + 3; }")
+        self.assertEqual(ir.count("@.panic.P0001 = "), 1)
+        self.assertGreaterEqual(ir.count("ptr @.panic.P0001"), 3)
+
     def test_negative_cases(self):
         cases = [
             ("fn main(){let x:u8=256;}", "E0501"),
@@ -2823,12 +2913,17 @@ class CompilerTests(unittest.TestCase):
 
     def test_floating_cast_traps(self):
         programs=[
-            "fn f(x:f64):u8{return x as u8;} fn main(){let x=f(255.5);}",
-            "fn f(x:f64):u8{return x as u8;} fn main(){let x=f(-0.5);}",
-            "fn f(x:f64):i8{return x as i8;} fn main(){let x=f(-128.5);}",
+            "fn f(x:f64):u8{return x as u8;} fn main(){let x=f(256.0);}",
+            "fn f(x:f64):u8{return x as u8;} fn main(){let x=f(-1.0);}",
+            "fn f(x:f64):i8{return x as i8;} fn main(){let x=f(-129.0);}",
+            "fn f(x:f32):u8{return x as u8;} fn main(){let x=f(-1.0);}",
             "fn f(x:f64):i64{return x as i64;} fn main(){let x=f(9223372036854775808.0);}",
             "fn f(x:f64):u64{return x as u64;} fn main(){let x=f(18446744073709551616.0);}",
             "fn f(x:f32):i32{return x as i32;} fn main(){let x=f(2147483648.0);}",
+            # Lower bounds where min - 1 is not exact (the `v < min` test) and -infinity.
+            "fn f(x:f64):i64{return x as i64;} fn main(){let x=f(-9223372036854777856.0);}",
+            "fn f(x:f32):i32{return x as i32;} fn main(){let x=f(-2147483904.0);}",
+            "fn f(x:f64):i32{return x as i32;} fn main(){let x=f(-1.0/0.0);}",
             "fn f(x:f64):i32{return x as i32;} fn main(){let x=f(0.0/0.0);}",
             "fn f(x:f64):i32{return x as i32;} fn main(){let x=f(1.0/0.0);}",
             "fn f(x:f64):f32{return x as f32;} fn main(){let x=f(1e300);}",
@@ -2836,12 +2931,31 @@ class CompilerTests(unittest.TestCase):
         for body in programs:
             for mode in ("debug","release"):
                 with self.subTest(body=body,mode=mode): self.native("module float_traps; "+body,panic="P0004",mode=mode)
+        # Casts truncate toward zero, then check the range: runtime and constant folding agree.
+        truncating = """module float_values;
+fn u(x: f64): u8 { return x as u8; }
+fn s(x: f64): i8 { return x as i8; }
+fn w(x: f64): i64 { return x as i64; }
+fn h(x: f32): u8 { return x as u8; }
+fn main(): i32 {
+    if (u(255.5) != 255 || u(-0.5) != 0 || u(-0.999) != 0 || h(255.75) != 255) { return 1; }
+    if (s(-128.5) != -128 || s(127.9) != 127 || s(-0.5) != 0) { return 2; }
+    if (w(-9223372036854775808.0) != -9223372036854775807 - 1) { return 3; }
+    let a = (-0.5) as u8;
+    let b = 255.5 as u8;
+    let c = (-128.5) as i8;
+    if (a != 0 || b != 255 || c != -128) { return 4; }
+    return 42;
+}
+"""
+        for mode in ("debug","release"):
+            with self.subTest(mode=mode): self.native(truncating,42,mode=mode)
 
     def test_floating_diagnostics(self):
         cases=[
             ("let x=1e400;","E0501"),("let x:f32=1e100;","E0501"),
             ("let x=(0.0/0.0) as i32;","E0501"),("let x=256.0 as u8;","E0501"),
-            ("let x=1e300 as f32;","E0501"),("let x=1.0%2.0;","E0102"),
+            ("let x=1e300 as f32;","E0501"),("let x=(-1.0) as u8;","E0501"),("let x=(-129.0) as i8;","E0501"),("let x=1.0%2.0;","E0102"),
             ("let x=~1.0;","E0102"),("if(1.0){}","E0102"),
             ("let a:f32=1.0;let b:f64=a;","E0102"),
             ("let x=1e+;","E0003"),("let x=1._5;","E0003"),("let x=1e_2;","E0003"),
@@ -3045,7 +3159,9 @@ fn main(): i32 {
 
     def test_fixed_arrays_and_slices_execute(self):
         caps = json.loads(self.invoke("capabilities", "--format", "json").stdout)
-        for feature in ("fixed_arrays", "array_literals", "checked_indexing", "shared_slices"):
+        for feature in ("fixed_arrays", "array_literals", "checked_indexing", "shared_slices",
+                        "repeat_literals", "constant_lengths", "mutable_slices", "subslicing",
+                        "type_aliases"):
             self.assertIn(feature, caps["features"])
         for mode in ("debug", "release"):
             with self.subTest(mode=mode):
@@ -3605,6 +3721,40 @@ fn main(): i32 {
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertLess(time.monotonic() - started, 5.0)
 
+    def test_alias_and_constant_lookups_scale(self):
+        # Alias, `Enum.variant` and array-length constant lookups once scanned the whole module
+        # per use (30k items, Debug: aliases 28 s vs 1 s, constants 11.8 s vs 2.7 s without); name
+        # indexes keep them near linear. Each shape is timed against the same program without
+        # the indexed lookups.
+        n = 30000
+
+        def timed(declarations):
+            source = self.fixture("module main; " + declarations + "fn main() {}")
+            started = time.monotonic()
+            result = self.invoke("check", source, "--format", "json")
+            self.assertEqual(result.returncode, 0, result.stdout[:2000])
+            return time.monotonic() - started
+
+        constants = "".join(f"const C{i}: usize = 2; " for i in range(n))
+
+        def params(length):
+            return "".join("fn g%d(%s) {} " % (j, ", ".join(f"a{i}: u8[{length(j * 100 + i)}]"
+                                                            for i in range(100)))
+                           for j in range(n // 100))
+
+        calls = "fn k(e: E) {} fn h() { " + "k(E.a); " * n + "} "
+        shapes = {
+            # Same declarations; a builtin target skips the named-type lookup.
+            "aliases": ("struct S { x: u8; } " + "".join(f"type A{i} = S; " for i in range(n)),
+                        "struct S { x: u8; } " + "".join(f"type A{i} = u8; " for i in range(n))),
+            "constants": (constants + params(lambda i: f"C{i}"), constants + params(lambda i: "2")),
+            "enum uses": ("enum E { a, b } " + "".join(f"type A{i} = u8; " for i in range(n))
+                          + calls, "enum E { a, b } " + calls),
+        }
+        for name, (indexed, baseline) in shapes.items():
+            with self.subTest(shape=name):
+                self.assertLess(timed(indexed), 1.5 * timed(baseline) + 1.5)
+
     def test_index_cannot_invalidate_its_base(self):
         # The base address is computed before the index; an index that frees or replaces the
         # owner of the base must be rejected (was a use-after-free).
@@ -3621,6 +3771,179 @@ fn main(): i32 { var h = Holder { inner: new Buffer { data: [1, 2, 3, 4], used: 
         self.native("""module main;
 fn main(): i32 { var a: u8[3] = [1, 2, 0]; a[a[2]] = 7; let s: Slice<u8> = &a; return s[s[2]] as i32; }
 """, 7)
+
+    def test_constant_array_lengths(self):
+        # Lengths fold constant expressions over const items, including ones declared later
+        # in the module and imported ones; struct S precedes N on purpose.
+        program = """module main;
+struct S { a: u8[N * 2]; b: u32[(N + 2) / 3 - 1]; }
+const N: usize = 4;
+const W: u8 = 3;
+fn sum(xs: &u8[N * 2]): u32 { var t: u32 = 0; for (var i: usize = 0; i < xs.len(); i += 1) { t += xs[i]; } return t; }
+fn main(): i32 {
+    var s = S { a: [1, 2, 3, 4, 5, 6, 7, 8], b: [9] };
+    if (s.a.len() != 8 || s.b.len() != 1) { return 1; }
+    let t: i64[W] = [1, 2, 3];
+    if (t.len() != 3) { return 2; }
+    let n = 5;
+    let c = 7 as u8;
+    if (sum(&s.a) != 36 || n != 5 || c != 7) { return 3; }
+    return 42;
+}
+"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+        self.import_program({
+            'main.cx': '''module app;
+                import sizes;
+                import sizes::Count;
+                struct Pair { a: u8[Count]; b: u8[sizes::Count + 1]; }
+                fn main(): i32 {
+                    let p = Pair { a: [1, 2], b: [3, 4, 5] };
+                    let q: u16[sizes::Count * Count] = [1, 2, 3, 4];
+                    return ((p.a.len() + p.b.len() + q.len()) as i32) * 4 + 6;
+                }''',
+            'sizes.cx': 'module sizes; pub const Count: u64 = 2;'})
+        cases = [
+            ("const N: usize = 4; fn f(a: u8[N - 5]) {}", "E0501"),
+            ("const N: usize = 4; fn f(a: u8[N / 0]) {}", "E0501"),
+            ("const M: i32 = -1; fn f(a: u8[M]) {}", "E0501"),
+            ("fn f(a: u8[-1]) {}", "E0501"),
+            ("fn f(a: u8[18446744073709551616]) {}", "E0501"),
+            ("fn f(a: u8[4294967296 * 4294967296]) {}", "E0501"),
+            ("fn f(a: u8[18446744073709551615 + 1]) {}", "E0501"),
+            ("fn g(): usize { return 4; } fn f(a: u8[g()]) {}", "E0901"),
+            ("const N: usize = 4; fn f(a: u8[N << 1]) {}", "E0102"),
+            ("const N: usize = 4; fn f(a: u8[N % 3]) {}", "E0102"),
+            ("const N: usize = 4; fn f(a: u8[N as usize]) {}", "E0102"),
+            ("const F: f64 = 4.0; fn f(a: u8[F]) {}", "E0102"),
+            ("const B: bool = true; fn f(a: u8[B]) {}", "E0102"),
+            ("fn f() { let N: usize = 4; let a: u8[N] = [1, 2, 3, 4]; }", "E0102"),
+            ("const N: usize = 4; fn f(N: usize) { let a: u8[N] = [1, 2, 3, 4]; }", "E0102"),
+            ("fn f(a: u8[0x8000_0001]) {}", "E0002"),
+            ("const N: usize = 0x4000_0000; fn f(a: u8[N * 2 + 1]) {}", "E0002"),
+            ("fn f(a: u8[Q]) {}", "E0100"),
+            ("const N: usize = 4; const M: usize = N; fn f(a: u8[M + 1]) { let b: u8[5] = a; }", None),
+            ("fn f(a: u8[4_]) {}", "E0003"),
+            ("const N: usize = missing(); fn f(a: u8[N]) {}", "E0100"),
+            ("fn g(): usize { return 4; } const N: usize = g(); fn f(a: u8[N]) {}", "E0901"),
+            # Composite constants: the hoisted pass runs before fields resolve, so these must
+            # stay E0901 rather than misleading type errors.
+            ("struct P { x: i32; a: u8[2]; } const Q: P = P { x: 1, a: [1, 2] };", "E0901"),
+            ("struct B { v: i32; } struct P { x: i32; b: own B; } "
+             "const Q: i32 = P { x: 1, b: new B { v: 1 } }.x;", "E0901"),
+            ("enum E { a { x: u8[2] }, b } const Q: E = E.a { x: [1, 2] };", "E0901"),
+            ("struct P { x: Late; } type Late = i32; const Q: P = P { x: 1 };", "E0901"),
+            ("const Q: u8 = [1, 2][0];", "E0901"),
+        ]
+        for declarations, code in cases:
+            with self.subTest(declarations=declarations):
+                if code is None:
+                    source = self.fixture("module main; " + declarations + " fn main() {}")
+                    data = self.envelope(self.invoke("check", source, "--format", "json"))
+                    self.assertEqual(data["status"], "success", data)
+                else:
+                    self.reject("module main; " + declarations + " fn main() {}", code,
+                                "unsupported" if code == "E0901" else "error")
+        self.module_fixture({'main.cx': 'module app; import hidden; fn f(a: u8[hidden::H]) {} fn main() {}',
+                             'hidden.cx': 'module hidden; const H: usize = 2;'})
+        data = self.envelope(self.invoke("check", RUN / f"case_{self.count}" / "main.cx",
+                                         "--format", "json"))
+        self.assertIn("E0111", [d["code"] for d in data["diagnostics"]], data)
+
+    def test_array_repeat_literal(self):
+        # `check` accepts these (test_array_repeat_lowering runs repeats natively).
+        accepted = [
+            "fn main() { let a: u8[4] = [7; 4]; }",
+            "const N: usize = 3; fn main() { let a: u8[4][N] = [[0; 4]; N]; }",
+            "fn main() { let a: u8[4]? = [7; 4]; }",
+            "fn main() { let a: u8[0] = [7; 0]; }",
+            "const N: u32 = 2; fn main() { let a: i64[N * 2] = [-1; N + N]; }",
+            "fn f(a: u8[3]) {} fn main() { f([1; 3]); }",
+        ]
+        for body in accepted:
+            with self.subTest(body=body):
+                source = self.fixture("module main; " + body)
+                data = self.envelope(self.invoke("check", source, "--format", "json"))
+                self.assertEqual(data["status"], "success", data)
+        cases = [
+            ("fn main() { let a: u8[4] = [7; 5]; }", "E0102"),
+            ("fn main() { let a = [7; 4]; }", "E0102"),
+            ("fn main() { let a: Slice<u8> = [7; 4]; }", "E0102"),
+            ("fn main() { let n: usize = 4; let a: u8[4] = [7; n]; }", "E0102"),
+            ("fn main() { let a: u8[4] = [7; 18446744073709551616]; }", "E0501"),
+            ("const N: usize = 0xFFFF_FFFF_FFFF_FFFF; fn main() { let a: u8[4] = [7; N + 1]; }",
+             "E0501"),
+            ("fn main() { let a: u8[4] = [300; 4]; }", "E0501"),
+            ("fn g(): usize { return 4; } fn main() { let a: u8[4] = [7; g()]; }", "E0901"),
+            # The element is evaluated once, even for a zero count.
+            ("fn main() { var a: u8[2] = [1, 2]; let r = &mut a; "
+             "let b: u8[2][2] = [a; 2]; r[0] = 1; }", "E0202"),
+            ("fn main() { var a: u8[2] = [1, 2]; let r = &mut a; "
+             "let b: u8[2][0] = [a; 0]; r[0] = 1; }", "E0202"),
+        ]
+        for body, code in cases:
+            with self.subTest(body=body):
+                self.reject("module main; " + body, code,
+                            "unsupported" if code == "E0901" else "error")
+
+    ARRAY_REPEATS = """module main;
+struct P { x: i32; y: u8; }
+fn next(c: &mut i32): i32 { *c = *c + 1; return *c; }
+fn total(a: u8[3][2]): i32 { return a[0][0] as i32 + a[1][2] as i32; }
+fn main(): i32 {
+    var c: i32 = 0;
+    let a: i32[4] = [next(&mut c); 4];
+    if (c != 1 || a[0] != 1 || a[3] != 1) { return 1; }
+    let z: i32[0] = [next(&mut c); 0];
+    if (c != 2) { return 2; }
+    let p: P[5] = [P { x: next(&mut c), y: 4 }; 5];
+    if (c != 3 || p[0].x != 3 || p[4].x != 3 || p[2].y != 4) { return 3; }
+    let none: P[0] = [P { x: next(&mut c), y: 1 }; 0];
+    if (c != 4) { return 4; }
+    let nested: u8[3][2] = [[9; 3]; 2];
+    if (nested[0][0] != 9 || nested[1][2] != 9 || total([[5; 3]; 2]) != 10) { return 5; }
+    let rows: u8[2][3] = [[1, 2]; 3];
+    if (rows[0][0] != 1 || rows[2][1] != 2) { return 6; }
+    let one: u8[1] = [5; 1];
+    let zero: u8[4][4] = [[0; 4]; 4];
+    let negative: f64[2] = [-0.0; 2];
+    // -0.0 is not all-zero bits: the repeat must keep the sign (1 / -0 = -inf).
+    if (one[0] != 5 || zero[3][3] != 0 || negative[1] != 0.0 || 1.0 / negative[1] >= 0.0) {
+        return 7;
+    }
+    var counts: i32[3][2] = [[next(&mut c); 3]; 2];
+    counts[0][1] = 0;
+    if (c != 5 || counts[0][1] != 0 || counts[1][1] != 5) { return 8; }
+    return 42;
+}
+"""
+
+    def test_array_repeat_lowering(self):
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(self.ARRAY_REPEATS, 42, mode=mode)
+        # The IR does not grow with the count: one counted loop copies the first element.
+        big = """module main;
+fn main(): i32 {
+    var big: u8[1048576] = [7; 1048576];
+    big[3] = 1;
+    return (big[0] + big[1048575] + big[3]) as i32;
+}
+"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode, size="1 MiB"):
+                started = time.monotonic()
+                self.native(big, 15, mode=mode)
+                self.assertLess(time.monotonic() - started, 5.0)
+        for ir in self.generated_ir(big):
+            self.assertLess(len(ir), 64 << 10, "a repeat literal must not spell out its elements")
+        for ir in self.generated_ir("module main; fn main(): i32 { "
+                                    "let a: u8[1024][1024] = [[0; 1024]; 1024]; "
+                                    "return a[1023][1023] as i32; }"):
+            self.assertIn("llvm.memset", ir)
+            self.assertNotIn("counter", ir)
 
     def test_array_and_slice_rejections(self):
         cases = [
@@ -3647,7 +3970,7 @@ fn main(): i32 { var a: u8[3] = [1, 2, 0]; a[a[2]] = 7; let s: Slice<u8> = &a; r
             ("fn f(): Slice<u8> { let a: u8[1] = [1]; return &a; }", "E0204"),
             ("fn f(s: Slice<u8>) { let x = *s; }", "E0102"),
             ("fn f(a: u8[]) {}", "E0102"),
-            ("fn f(a: u8[N]) {}", "E0901"),
+            ("fn f(a: u8[N]) {}", "E0100"),
             ("fn f(a: (own i32)[2]) {}", "E0901"),
             ("struct Slice { x: i32; }", "E0101"),
             ("struct B { xs: A[2]; } struct A { o: own i32; }", "E0901"),
@@ -3660,9 +3983,9 @@ fn main(): i32 { var a: u8[3] = [1, 2, 0]; a[a[2]] = 7; let s: Slice<u8> = &a; r
              "E0002"),
             ("fn f(): Result<u8[1048576], i32> { return err(1); }", "E0002"),
             ("fn f(a: u64[18446744073709551615][2]) {}", "E0002"),
-            ("const _4: usize = 8; fn f() { let a: u8[_4] = [1, 2, 3, 4]; }", "E0901"),
+            ("const _4: usize = 8; fn f() { let a: u8[_4] = [1, 2, 3, 4]; }", "E0102"),
             ("struct SliceMut { x: i32; }", "E0101"),
-            ("fn f(a: SliceMut<u8>) {}", "E0901"),
+            ("fn f(a: SliceMut<u8>) { let s: Slice<u8> = a; s[0] = 1; }", "E0104"),
             ("fn f(): &u8 { let a: u8[1] = [1]; return &a[0]; }", "E0204"),
             ("fn f(xs: E[2]) {} enum E { a { o: own i32 }, b }", "E0901"),
             ("fn f(a: u8" + "[1]" * 257 + ") {}", "E0002"),
@@ -3672,6 +3995,502 @@ fn main(): i32 { var a: u8[3] = [1, 2, 0]; a[a[2]] = 7; let s: Slice<u8> = &a; r
             with self.subTest(declarations=declarations):
                 self.reject("module main; " + declarations + " fn main() {}", code,
                             "unsupported" if code == "E0901" else "error")
+
+    def test_mutable_slices(self):
+        program = """module main;
+fn fill(m: SliceMut<u8>, v: u8) { var i: usize = 0; while (i < m.len()) { m[i] = v; i = i + 1; } }
+fn sum(s: Slice<u8>): i32 {
+    var t: i32 = 0; var i: usize = 0;
+    while (i < s.len()) { t = t + (s[i] as i32); i = i + 1; }
+    return t;
+}
+fn first(m: SliceMut<u8>): SliceMut<u8> from m { return move m; }
+fn main(): i32 {
+    var a: u8[4] = [1, 2, 3, 4];
+    let m: SliceMut<u8> = &mut a;
+    fill(m, 5);
+    m[3] = 7;
+    let total = sum(m);
+    let r = first(m);
+    r[0] = 10;
+    return total + (a[0] as i32) + (a[3] as i32);
+}"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 39, mode=mode)
+        helpers = ("fn fill(m: SliceMut<u8>) { m[0] = 1; } "
+                   "fn read(s: Slice<u8>): u8 { return s[0]; } "
+                   "fn bump(a: &mut u8[4]): usize { a[0] = 9; return 0; } "
+                   "fn reset(m: SliceMut<u8>): usize { m[0] = 9; return 0; } "
+                   "fn pair(x: SliceMut<u8>, y: SliceMut<u8>) {} "
+                   "fn mixed(x: SliceMut<u8>, y: Slice<u8>) {} "
+                   "fn first(m: SliceMut<u8>): SliceMut<u8> from m { return move m; } "
+                   "fn shared(m: SliceMut<u8>): Slice<u8> from m { return m; } ")
+        start = "var a: u8[4] = [1, 2, 3, 4]; var b: u8[4] = [5, 6, 7, 8]; "
+        view = start + "let m: SliceMut<u8> = &mut a; "
+        accepted = [
+            view + "fill(m); m[1] = 2; fill(m);",
+            view + "let s: Slice<u8> = m; let x = read(s); m[0] = 1;",
+            view + "let x = read(m); m[0] = x;",
+            view + "let n: usize = m.len(); m[0] = 1; let x = a[0];",
+            view + "let r: SliceMut<u8> = &mut *m; r[0] = 1; m[1] = 2;",
+            view + "let r = &mut m[0]; *r = 1; m[1] = 2;",
+            view + "let i: usize = 0; m[i] = m[3];",
+            start + "let m = first(&mut a); m[0] = 9; let x = a[0];",
+            start + "let s = shared(&mut a); let x = s[0]; a[0] = 2;",
+            start + "{ let m: SliceMut<u8> = &mut a; defer fill(m); } a[1] = 2;",
+            start + "var i: usize = 0; while (i < 2) { let m: SliceMut<u8> = &mut a; m[0] = 1; "
+                    "i = i + 1; } a[0] = 2;",
+            start + "var m: SliceMut<u8> = &mut a; let s: Slice<u8> = m; m = &mut b; "
+                    "let x = s[0];",
+            start + "let s: Slice<u8> = &b; let m: SliceMut<u8> = &mut a; mixed(m, s);",
+        ]
+        for body in accepted:
+            with self.subTest(body=body):
+                source = self.fixture("module main; " + helpers + "fn main() { " + body + " }")
+                data = self.envelope(self.invoke("check", source, "--format", "json"))
+                self.assertEqual(data["status"], "success", data)
+        cases = [
+            # Alias via parent: the parent array is frozen while the view lives.
+            (view + "let x = a[0]; m[0] = 1;", "E0202"),
+            (view + "a[0] = 1; m[0] = 2;", "E0202"),
+            (view + "let n: SliceMut<u8> = &mut a; m[0] = 1; n[0] = 2;", "E0202"),
+            # Shared reborrow: writes through the mutable view wait for the shared one.
+            (view + "let s: Slice<u8> = m; m[0] = 1; let x = read(s);", "E0202"),
+            (view + "let s: Slice<u8> = m; s[0] = 1;", "E0104"),
+            (start + "let s = shared(&mut a); a[0] = 2; let x = s[0];", "E0202"),
+            (start + "var m: SliceMut<u8> = &mut a; let s: Slice<u8> = m; m = &mut b; a[0] = 1; "
+                     "let x = s[0];", "E0202"),
+            # Subview (reborrow) while the parent view is used.
+            (view + "let r: SliceMut<u8> = &mut *m; m[1] = 2; r[0] = 1;", "E0202"),
+            (view + "let r = &mut m[0]; m[1] = 2; *r = 1;", "E0202"),
+            (start + "let m: SliceMut<u8> = first(&mut a); let x = a[0]; m[0] = 9;", "E0202"),
+            # Index arguments that mutate the base.
+            (view + "m[bump(&mut a)] = 1;", "E0202"),
+            (view + "m[reset(m)] = 1;", "E0202"),
+            # Call arguments aliasing one view.
+            (view + "pair(m, m);", "E0202"),
+            (view + "mixed(m, m);", "E0202"),
+            # Defer and loop escapes.
+            (view + "defer fill(m); a[1] = 2;", "E0202"),
+            (view + "var i: usize = 0; while (i < 2) { m[i] = 1; a[0] = 2; i = i + 1; }", "E0202"),
+            # Moves.
+            (view + "let n: SliceMut<u8> = m;", "E0205"),
+            (view + "let n: SliceMut<u8> = move m; m[0] = 1;", "E0201"),
+            # Creation rules.
+            ("let a: u8[4] = [1, 2, 3, 4]; let m: SliceMut<u8> = &mut a;", "E0104"),
+            (start + "let m: SliceMut<u8> = &a;", "E0102"),
+            ("var a: u16[4] = [1, 2, 3, 4]; let m: SliceMut<u8> = &mut a;", "E0102"),
+            (start + "let s: Slice<u8> = &a; let m: SliceMut<u8> = s;", "E0102"),
+        ]
+        for body, code in cases:
+            with self.subTest(body=body):
+                self.reject("module main; " + helpers + "fn main() { " + body + " }", code)
+        modules = [
+            ("fn f(): SliceMut<u8> { var a: u8[1] = [1]; return &mut a; }", "E0204"),
+            ("fn f(): SliceMut<u8> { var a: u8[1] = [1]; let m: SliceMut<u8> = &mut a; "
+             "return move m; }", "E0204"),
+            ("struct H { m: SliceMut<u8>; }", "E0204"),
+        ]
+        for declarations, code in modules:
+            with self.subTest(declarations=declarations):
+                self.reject("module main; " + declarations + " fn main() {}", code)
+
+    def test_array_slice_method(self):
+        # Every accepted form also builds and runs (test_subslice_lowering checks values).
+        helpers = ("fn head(s: Slice<u8>): Slice<u8> from s { return s.slice(0, 1); } "
+                   "fn front(m: SliceMut<u8>): SliceMut<u8> from m { return (move m).slice(0, 1); } "
+                   "fn tail(m: SliceMut<u8>): Slice<u8> from m { return m.slice(1, m.len()); } "
+                   "fn bump(a: &mut u8[4]): usize { a[0] = 1; return 2; } "
+                   "fn reset(m: SliceMut<u8>): usize { m[0] = 1; return 2; } "
+                   "fn make(): u8[4] { return [1, 2, 3, 4]; } ")
+        fixed = "let a: u8[4] = [1, 2, 3, 4]; "
+        start = "var a: u8[4] = [1, 2, 3, 4]; "
+        view = start + "let m: SliceMut<u8> = &mut a; "
+        accepted = [
+            fixed + "let s = a.slice(1, 3); let x = s[0];",
+            fixed + "let x = a.slice(1, 3)[0]; let n = a.slice(1, 3).len();",
+            fixed + "var s: Slice<u8> = &a; while (s.len() > 0) { s = s.slice(1, s.len()); }",
+            fixed + "let h = head(&a); let x = h[0];",
+            start + "let h = front(&mut a); h[0] = 9; let x = a[0];",
+            start + "let m: SliceMut<u8> = a.slice(1, 3); m[0] = 7; let x = a[1];",
+            start + "var i: usize = 0; while (i < 2) { let s: SliceMut<u8> = a.slice(i, 4); "
+                    "s[0] = 1; i = i + 1; } a[0] = 1;",
+            view + "let t = m.slice(1, m.len()); t[0] = 1; m[0] = 2;",
+            view + "let s: Slice<u8> = m.slice(0, 2); let x = s[0]; m[0] = 1;",
+            view + "let t: SliceMut<u8> = m.slice(0, 2); let u: SliceMut<u8> = t.slice(0, 1); "
+                   "u[0] = 2; t[0] = 1; m[0] = 3;",
+            view + "let n: usize = m.slice(0, 2).len(); m[0] = 1;",
+            view + "m.slice(1, 3)[0] = 5; m[0] = 1;",
+            # Calls #10: re-slicing a consumed SliceMut in a loop inherits its loan.
+            start + "var m: SliceMut<u8> = &mut a; var n: usize = 4; "
+                    "while (n > 1) { m = (move m).slice(1, n); n = n - 1; m[0] = 1; }",
+        ]
+        for body in accepted:
+            with self.subTest(body=body):
+                self.native("module main; " + helpers + "fn main() { " + body + " }", 0)
+        cases = [
+            # Statically bad ranges on fixed arrays.
+            (fixed + "let s = a.slice(0, 5);", "E0501"),
+            (fixed + "let s = a.slice(5, 4);", "E0501"),
+            (fixed + "let s = a.slice(3, 2);", "E0501"),
+            # Alias via parent.
+            (start + "let s = a.slice(0, 2); a[0] = 1; let x = s[0];", "E0202"),
+            (start + "let s: Slice<u8> = &a; let t = s.slice(0, 2); a[0] = 1; let x = t[0];",
+             "E0202"),
+            (start + "let s = a.slice(0, 2); var i: usize = 0; "
+                     "while (i < 2) { a[i] = 1; let x = s[0]; i = i + 1; }", "E0202"),
+            (start + "let s: Slice<u8> = a.slice(1, 3); let m: SliceMut<u8> = a.slice(0, 1); "
+                     "let x = s[0];", "E0202"),
+            # Whole-array paths: two live mutable subslices conflict.
+            (start + "let x: SliceMut<u8> = a.slice(0, 2); let y: SliceMut<u8> = a.slice(2, 4); "
+                     "x[0] = 1; y[0] = 1;", "E0202"),
+            # Subslice of a mutable view freezes the parent view.
+            (view + "let t = m.slice(0, 2); m[0] = 1; t[0] = 2;", "E0202"),
+            (view + "let s: Slice<u8> = m.slice(0, 2); m[0] = 1; let x = s[0];", "E0202"),
+            (view + "let t: SliceMut<u8> = m.slice(0, 2); let u: SliceMut<u8> = t.slice(0, 1); "
+                    "t[0] = 1; u[0] = 2;", "E0202"),
+            (view + "let t = (move m).slice(0, 2); let x = a[0]; t[0] = 1;", "E0202"),
+            (view + "let t: SliceMut<u8> = (move m).slice(0, 2); m[0] = 1;", "E0201"),
+            # Bounds that mutate the base while it is held.
+            (start + "let s = a.slice(0, bump(&mut a));", "E0202"),
+            (start + "let v: Slice<u8> = &a; let s = v.slice(0, bump(&mut a));", "E0202"),
+            (view + "let s = m.slice(0, reset(m));", "E0202"),
+            # Conservative (design doc Risks): a SliceMut subview inside its own index or bound
+            # reborrows `m` mutably while the outer shared reservation is held.
+            (view + "let x = m[m.slice(0, 1).len()];", "E0202"),
+            (view + "let t = m.slice(0, m.slice(0, 1).len());", "E0202"),
+            # Escapes.
+            ("let s = make().slice(0, 1); let x = s[0];", "E0204"),
+            # Loop re-slice of a non-consumed view needs a move.
+            (start + "var m: SliceMut<u8> = &mut a; var n: usize = 4; "
+                     "while (n > 1) { m = m.slice(1, n); n = n - 1; }", "E0902"),
+            # Creation and typing.
+            (fixed + "let m: SliceMut<u8> = a.slice(0, 2);", "E0102"),
+            (start + "let s: Slice<u8> = &a; let m: SliceMut<u8> = s.slice(0, 2);", "E0102"),
+            (fixed + "let s = a.slice(0, 2); s[0] = 1;", "E0104"),
+            (fixed + "a.slice(1, 3)[0] = 5;", "E0104"),
+            (fixed + "let s = a.slice(0);", "E0102"),
+            (fixed + "let i: i32 = 0; let s = a.slice(i, 2);", "E0102"),
+        ]
+        for body, code in cases:
+            with self.subTest(body=body):
+                self.reject("module main; " + helpers + "fn main() { " + body + " }", code,
+                            "unsupported" if code == "E0902" else "error")
+        modules = [
+            ("fn f(): Slice<u8> { let a: u8[4] = [1, 2, 3, 4]; return a.slice(0, 2); }", "E0204"),
+            ("fn f(s: Slice<u8>, t: Slice<u8>): Slice<u8> from s { return t.slice(0, 1); }",
+             "E0204"),
+            ("fn f(s: Slice<u8>, t: Slice<u8>): Slice<u8> from s { return s.slice(0, 1); } "
+             "fn g() { var a: u8[2] = [1, 2]; let b: u8[2] = [1, 2]; let r = f(&a, &b); "
+             "a[0] = 2; let x = r[0]; }", "E0202"),
+        ]
+        for declarations, code in modules:
+            with self.subTest(declarations=declarations):
+                self.reject("module main; " + declarations + " fn main() {}", code)
+
+    SUBSLICES = """module main;
+fn copy(dst: SliceMut<u8>, src: Slice<u8>) {
+    var i: usize = 0;
+    while (i < dst.len()) { dst[i] = src[i]; i = i + 1; }
+}
+fn sum(s: Slice<u8>): i32 {
+    var t: i32 = 0; var i: usize = 0;
+    while (i < s.len()) { t = t + (s[i] as i32); i = i + 1; }
+    return t;
+}
+fn set(m: SliceMut<u8>, v: u8) { m[0] = v; }
+fn tail(m: SliceMut<u8>): SliceMut<u8> from m { let n = m.len(); return (move m).slice(1, n); }
+fn main(): i32 {
+    var a: u8[6] = [1, 2, 3, 4, 5, 6];
+    let b: u8[6] = [10, 20, 30, 40, 50, 60];
+    copy(a.slice(1, 3), b.slice(4, 6));
+    if (a[0] != 1 || a[1] != 50 || a[2] != 60 || a[3] != 4) { return 1; }
+    let s = b.slice(1, 5);
+    let t = s.slice(1, 3);
+    if (t.len() != 2 || t[0] != 30 || t[1] != 40) { return 2; }
+    let n: usize = 3;
+    if (b.slice(n, n).len() != 0 || s.slice(4, 4).len() != 0 || b.slice(6, 6).len() != 0) {
+        return 3;
+    }
+    let m: SliceMut<u8> = &mut a;
+    let u: SliceMut<u8> = m.slice(2, 6);
+    set(u.slice(1, 2), 99);
+    if (sum(m.slice(3, 4)) != 99) { return 4; }
+    let r = tail(m);
+    r[0] = 7;
+    if (a[1] != 7 || a[3] != 99) { return 5; }
+    if (a.slice(0, 6)[5] != 6 || sum(b.slice(0, 6)) != 210) { return 6; }
+    var c: u8[3] = [0, 0, 0];
+    copy(&mut c, b.slice(0, 3));
+    if (sum(&c) != 60 || c[2] != 30) { return 7; }
+    return 42;
+}
+"""
+
+    def test_subslice_lowering(self):
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(self.SUBSLICES, 42, mode=mode)
+        # Bounds: start > end, end > len and a start that would wrap when subtracted.
+        helpers = ("fn view(s: Slice<u8>, start: usize, end: usize): usize "
+                   "{ return s.slice(start, end).len(); } ")
+        bad = [
+            "let a: u8[4] = [1, 2, 3, 4]; var i: usize = 3; let n = a.slice(i, 2).len();",
+            "let a: u8[4] = [1, 2, 3, 4]; var e: usize = 5; let n = a.slice(0, e).len();",
+            "let a: u8[4] = [1, 2, 3, 4]; let n = view(&a, 2, 1);",
+            "let a: u8[4] = [1, 2, 3, 4]; let n = view(&a, 0, 5);",
+            "let a: u8[4] = [1, 2, 3, 4]; let n = view(&a, 18446744073709551615, 2);",
+            "let a: u8[4] = [1, 2, 3, 4]; let n = view(&a, 18446744073709551615, "
+            "18446744073709551615);",
+            "let a: u8[4] = [1, 2, 3, 4]; let s = a.slice(1, 3); let n = view(s, 0, 3);",
+        ]
+        for body in bad:
+            for mode in ("debug", "release"):
+                with self.subTest(body=body, mode=mode):
+                    self.native("module main; " + helpers + "fn main() { " + body + " }",
+                                panic="P0006", mode=mode)
+
+    def test_slice_bound_reservations_nest(self):
+        # A subview's bound reservations must release only their own stack entries: an outer
+        # argument or index holding the same loan stays held (was a crash, E9000).
+        helpers = ("fn two(x: Slice<u8>, y: Slice<u8>): bool { return x.len() < y.len(); } "
+                   "fn three(x: Slice<u8>, y: Slice<u8>, a: &mut u8[4]): bool { return true; } "
+                   "fn bump(a: &mut u8[4]): usize { a[0] = 1; return 0; } ")
+        accepted = [
+            "fn f(s: Slice<u8>): bool { return two(s.slice(0, 1), s.slice(1, s.len())); }",
+            "fn f(s: Slice<u8>): bool { return two(s, s.slice(0, 1)); }",
+            "fn f(s: Slice<u8>): u8 { return s[s.slice(0, 1).len()]; }",
+        ]
+        for declarations in accepted:
+            with self.subTest(declarations=declarations):
+                source = self.fixture("module main; " + helpers + declarations + " fn main() {}")
+                data = self.envelope(self.invoke("check", source, "--format", "json"))
+                self.assertEqual(data["status"], "success", data)
+        # A divergent bound (`try` on err) under a receiver leaves no reference set: the rest
+        # of the expression is unreachable, not a provenance failure (was E0902).
+        divergent = "enum E { bad, } fn f(s: Slice<u8>): usize fails E { var n: usize = 0; "
+        count = "let r: Result<usize, E> = err(.bad); "
+        view = "let r: Result<Slice<u8>, E> = err(.bad); "
+        for expression in (count + "n = s.slice(0, try r).len();",
+                           count + "n = s.slice(0, try r)[0] as usize;",
+                           count + "n = s.slice(try r, 1).len();",
+                           view + "n = (try r).len();",
+                           view + "n = (try r).slice(0, 1).len();"):
+            with self.subTest(expression=expression):
+                source = self.fixture("module main; " + divergent + expression +
+                                      " return ok(n); } fn main() {}")
+                data = self.envelope(self.invoke("check", source, "--format", "json"))
+                self.assertEqual(data["status"], "success", data)
+        start = "var a: u8[4] = [1, 2, 3, 4]; let s: Slice<u8> = &a; "
+        rejected = [
+            start + "let r = three(s, s.slice(0, 1), &mut a);",
+            start + "let t = s.slice(s.slice(0, 1).len(), bump(&mut a));",
+            start + "let x = s[s.slice(0, 1).len() + bump(&mut a)];",
+        ]
+        for body in rejected:
+            with self.subTest(body=body):
+                self.reject("module main; " + helpers + "fn main() { " + body + " }", "E0202")
+
+    def test_type_aliases(self):
+        program = """module main;
+type Byte = u8;
+type Size = usize;
+const N: Size = 4;
+type Bytes = Byte[N];
+type View = Slice<Byte>;
+type Edit = SliceMut<u8>;
+struct P { x: i32; }
+type Q = P;
+enum C { red, blue }
+type K = C;
+type Late = Early;
+type Early = i32;
+fn sum(v: View): i32 {
+    var t: i32 = 0; var i: Size = 0;
+    while (i < v.len()) { t = t + (v[i] as i32); i = i + 1; }
+    return t;
+}
+fn bump(e: Edit) { e[0] = e[0] + 1; }
+fn pick(k: K): Late { return match k { .red => 1, .blue => 2, }; }
+fn main(): i32 {
+    var b: Bytes = [1, 2, 3, 4];
+    bump(&mut b);
+    let q: Q = Q { x: 20 };
+    let p: P = q;
+    let k: K = K.blue;
+    return sum(&b) + p.x + pick(k) + (N as i32) + (b.len() as i32);
+}"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 41, mode=mode)
+        accepted = [
+            "type R = Result<i32, u8>; fn f(): R { return ok(1); }",
+            "type B = u8[2]; fn f(): u8[2] { let b: B = [1, 2]; return b; }",
+            "type A = i32; type B = A; fn f(x: B): A { return x; }",
+            "type Late = u8[M]; const M: usize = 2; fn f(x: Late): u8[2] { return x; }",
+            '@target::os("windows") type W = u8; @target::os("linux") type W = u16; '
+            '@target::os("macos") type W = u32; fn f(): W { return 1; }',
+            "pub type X = Hidden; struct Hidden { x: i32; }",
+        ]
+        for declarations in accepted:
+            with self.subTest(declarations=declarations):
+                source = self.fixture("module main; " + declarations + " fn main() {}")
+                data = self.envelope(self.invoke("check", source, "--format", "json"))
+                self.assertEqual(data["status"], "success", data)
+        cases = [
+            ("type A = B; type B = A;", "E0102"),
+            ("type A = A[2];", "E0102"),
+            ("type A = own A;", "E0102"),
+            ("type A = A?;", "E0102"),
+            ("struct P { x: i32; } type P = i32;", "E0101"),
+            ("type P = i32; fn P() {}", "E0101"),
+            ("type P = i32; const P: i32 = 1;", "E0101"),
+            ("type A = i32; type A = u8;", "E0101"),
+            ("type Slice = i32;", "E0101"),
+            ("type u8 = i32;", "E0101"),
+            ("type A = i32; fn A.m() {}", "E0111"),
+            ("struct P { x: i32; } type Q = P; fn Q.m() {}", "E0111"),
+            ("struct P { x: i32; } type Q = P; drop fn Q(self: &mut P) {}", "E0111"),
+            ("type A = Nope;", "E0100"),
+            ("type A = u8[M];", "E0100"),
+            ("type B = u8[4]; fn f(x: B): u8[3] { return x; }", "E0102"),
+        ]
+        for declarations, code in cases:
+            with self.subTest(declarations=declarations):
+                self.reject("module main; " + declarations + " fn main() {}", code)
+        # Both spellings appear in mismatch diagnostics.
+        data = self.reject("module main; type Bytes = u8[4]; fn f(x: Bytes): u8[3] { return x; } "
+                           "fn main() {}", "E0102")
+        self.assertIn("expected u8[3], found Bytes (= u8[4])", data["diagnostics"][0]["message"])
+        # Modules: pub aliases import like other items; private ones do not.
+        files = {
+            "main.cx": "module app; import data; import data::Word; "
+                          "fn main(): i32 { let w: Word = 40; let v: data::Pair = data::Pair { a: 2 }; "
+                          "return (w as i32) + v.a; }",
+            "data.cx": "module data; pub type Word = u16; struct Hidden { a: i32; } "
+                          "pub struct Inner { pub a: i32; } pub type Pair = Inner; type Secret = i32;",
+        }
+        self.import_program(files, 42)
+        private = [
+            "module app; import data::Secret; fn main() {}",
+            "module app; import data; fn main() { let s: data::Secret = 1; }",
+        ]
+        for text in private:
+            with self.subTest(text=text):
+                files["main.cx"] = text
+                source = self.module_fixture(files)
+                data = self.envelope(self.invoke("check", source, "--format", "json"))
+                self.assertIn("E0111", [d["code"] for d in data["diagnostics"]], data)
+        # Public interface: a pub alias records its canonical target.
+        source = self.module_fixture({
+            "main.cx": "module app; import data; fn main(): i32 { let w: data::Word = 42; "
+                          "return w as i32; }",
+            "data.cx": "module data; pub type Word = u16;",
+        })
+        executable = source.parent / ("alias.exe" if os.name == "nt" else "alias")
+
+        def build():
+            result = self.invoke("build", source, "-o", executable, "--format", "json")
+            self.assertEqual(result.returncode, 0, self.envelope(result))
+            self.assertEqual(subprocess.run([str(executable)]).returncode, 42)
+            for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json"):
+                metadata = json.loads(path.read_text())
+                if metadata["output"] == str(executable):
+                    return next(m["public_interface_fingerprint"] for m in metadata["modules"]
+                                if m["name"] == "data")
+            self.fail("missing alias interface")
+        original = build()
+        dependency = source.parent / "data.cx"
+        dependency.write_text("module data; pub type Word = u32;")
+        self.assertNotEqual(build(), original)
+        # Bounds: untrusted source cannot expand aliases without limit.
+        chain = "type A0 = u8; " + "".join(f"type A{i} = A{i - 1}; " for i in range(1, 64))
+        data = self.envelope(self.invoke("check", self.fixture("module main; " + chain
+                                                               + "fn main() {}"), "--format", "json"))
+        self.assertEqual(data["status"], "success", data)
+        deep = "[1]" * 200
+        bounds = {
+            "chain": chain + "type A64 = A63; ",
+            "reverse chain": "".join(f"type A{i} = A{i - 1}; " for i in range(70, 0, -1))
+                             + "type A0 = u8; ",
+            "doubling": "type R0 = Result<u8, u8>; "
+                        + "".join(f"type R{i} = Result<R{i - 1}, R{i - 1}>; " for i in range(1, 40)),
+            "depth": f"type A0 = u8{deep}; type A1 = A0{deep}; type A2 = A1{deep}; ",
+            "use depth": f"type A0 = u8{deep}; type A1 = A0{deep}; fn f(x: A1{deep}) {{}} ",
+            "lazy depth": "".join(f"type A{i} = A{i - 1}{deep}; " for i in range(60, 0, -1))
+                          + "type A0 = u8; ",
+            "expansion": "type R0 = Result<u8, u8>; "
+                         + "".join(f"type R{i} = Result<R{i - 1}, R{i - 1}>; " for i in range(1, 12))
+                         + "".join(f"fn g{i}(a: R11, b: R11, c: R11, d: R11) {{}} "
+                                   for i in range(2000)),
+        }
+        for name, declarations in bounds.items():
+            with self.subTest(bound=name):
+                started = time.monotonic()
+                self.reject("module main; " + declarations + "fn main() {}", "E0002")
+                self.assertLess(time.monotonic() - started, 5)
+        accepted_depth = f"type A0 = u8{deep}; type A1 = A0{deep}; fn f(x: A1) {{}} "
+        data = self.envelope(self.invoke("check", self.fixture("module main; " + accepted_depth
+                                                               + "fn main() {}"), "--format", "json"))
+        self.assertEqual(data["status"], "success", data)
+
+    def test_divergent_while_true(self):
+        program = """module main;
+fn find(limit: i32): i32 {
+    var i: i32 = 0;
+    while (true) {
+        i = i + 1;
+        if (i * i > limit) { return i; }
+    }
+}
+fn nested(): i32 {
+    var n: i32 = 0;
+    while ((true)) {
+        while (true) { n = n + 1; if (n > 2) { break; } }
+        return n;
+    }
+}
+fn checked(x: i32): Result<i32, u8> {
+    while (true) {
+        if (x > 0) { return ok(x); }
+        return err(1);
+    }
+}
+fn spin(): i32 { while (true) { } }
+fn after(): i32 { while (true) { return 0; } let dead: i32 = 1; }
+fn main(): i32 {
+    if (after() != 0) { return spin(); }
+    let r = checked(30);
+    let value = match r { ok(v) => v, err(e) => 0, };
+    return find(50) + nested() + value;
+}"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 41, mode=mode)
+        accepted = [
+            "fn f(): i32 { while (true) { } }",
+            "fn f(): i32 { while (true) { continue; } }",
+            "fn f(): i32 { while (true) { return 1; } let x: i32 = 2; }",
+            "fn f(): i32 { if (true) { while (true) {} } else { return 1; } }",
+            "fn f(): i32 { while (true) { while (true) { break; } } }",
+        ]
+        for declarations in accepted:
+            with self.subTest(declarations=declarations):
+                source = self.fixture("module main; " + declarations + " fn main() {}")
+                data = self.envelope(self.invoke("check", source, "--format", "json"))
+                self.assertEqual(data["status"], "success", data)
+        rejected = [
+            "fn f(): i32 { while (true) { break; } }",
+            "fn f(): i32 { while (true) { if (true) { break; } } }",
+            "fn f(): i32 { while (1 == 1) { return 1; } }",
+            "fn f(): i32 { for (;;) { return 1; } }",
+            "fn f(): i32 { while (false) { return 1; } }",
+            "fn f(): i32 { while (true) { while (true) { return 1; } break; } }",
+        ]
+        for declarations in rejected:
+            with self.subTest(declarations=declarations):
+                self.reject("module main; " + declarations + " fn main() {}", "E0108")
 
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.
