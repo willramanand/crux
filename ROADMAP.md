@@ -135,6 +135,8 @@ every build; frontend fast (52 ms). Data: `docs/PERFORMANCE.md`, `benchmarks/per
 Needs R4 generics, R5 collections + owned text, R6 files/args/process + C interop. Bootstrap seed = C++ compiler
 (stage0), kept building the Crux compiler until stage2 == stage3; then decide seed policy (frozen C++ stage0 vs
 committed bootstrap artifact) in design doc.
+Friction log: every S (and G) step records design pain points in `docs/friction-log.md` (what hurt, workaround,
+proposed language/std change); reviewed per phase end -> spec amendments or std additions, never silent hacks.
 - [ ] S1 `crux fmt` in Crux: byte-identical output vs C++ formatter on whole corpus + fuzz differential; perf >= C++
 - [ ] S2 Compiler frontend in Crux (lexer, parser, resolver, checker, borrow): diagnostics JSON identical vs C++
 - [ ] S3 Lowering in Crux via LLVM C API (P1 in-process design carried over): `ir_snapshot` byte-identical vs C++
