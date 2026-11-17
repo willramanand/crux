@@ -1,58 +1,58 @@
-# Coval naming and toolchain separation update
+# Crux naming and toolchain separation update
 
-Continue the existing language implementation. The language's selected name is now **Coval**, replacing Cairn. Preserve completed implementation, tests, and approved semantics. This is a naming and responsibility-boundary change, not authorization to restart the compiler.
+Continue the existing language implementation. The language's selected name is now **Crux**, replacing Cairn. Preserve completed implementation, tests, and approved semantics. This is a naming and responsibility-boundary change, not authorization to restart the compiler.
 
-Apply this update before `Coval_Package_Management_Agent_Update.md`. Together they supersede earlier instructions that present the compiler and project/package manager as one undifferentiated executable.
+Apply this update before `Crux_Package_Management_Agent_Update.md`. Together they supersede earlier instructions that present the compiler and project/package manager as one undifferentiated executable.
 
 ## 1. Names and provisional tool commands
 
 | Component or artifact | Canonical name |
 | --- | --- |
-| Language and overall toolchain | Coval |
-| Standalone compiler executable | `covalc` |
-| Project/package/build executable | `coval` |
-| New source-file extension | `.coval` |
-| Project manifest | `coval.toml` |
-| Resolution lockfile | `coval.lock` |
+| Language and overall toolchain | Crux |
+| Standalone compiler executable | `cruxc` |
+| Project/package/build executable | `crux` |
+| New source-file extension | `.cx` |
+| Project manifest | `crux.toml` |
+| Resolution lockfile | `crux.lock` |
 
-The package manager has not been assigned a separate final brand. Use `coval` as its **provisional command name**, independently implemented from `covalc`. A later package-tool brand can change without redesigning these boundaries. Do not invent an additional final brand during this task.
+The package manager has not been assigned a separate final brand. Use `crux` as its **provisional command name**, independently implemented from `cruxc`. A later package-tool brand can change without redesigning these boundaries. Do not invent an additional final brand during this task.
 
 Use one repository and one cohesive toolchain installation initially. Separate executables do not require separate repositories, unrelated versioning, duplicated frontend implementations, or multiple installation procedures.
 
 ## 2. Responsibility boundaries
 
-### Coval language
+### Crux language
 
 The language specification defines syntax, types, ownership, error behavior, cleanup, memory/data-race safety, and standard-library contracts. Package source resolution and native recipe execution are tooling concerns, not source-language features.
 
-### `covalc` compiler
+### `cruxc` compiler
 
 The compiler owns parsing, module checking against explicitly supplied inputs/import maps, type/ownership checking, lowering, LLVM code generation, source-level incremental work, and structured diagnostics. Retain a usable direct invocation for local source compilation/checking without requiring a registry or project manifest.
 
 Illustrative intended invocations:
 
 ```text
-covalc --check src/main.coval
-covalc src/main.coval --emit object
-covalc src/main.coval --emit llvm-ir
+cruxc --check src/main.cx
+cruxc src/main.cx --emit object
+cruxc src/main.cx --emit llvm-ir
 ```
 
 Audit the existing argument parser before selecting final flag spellings, preserve needed capabilities, and document the actual interface. The compiler must not fetch packages, resolve registry versions, or run native build recipes. A final link can be driven by explicit compiler arguments or a dedicated linker step; package resolution is not hidden inside it.
 
-### `coval` project tool
+### `crux` project tool
 
 The project tool owns manifest discovery, dependency resolution/acquisition, lockfiles, native build recipes, package-level build scheduling/artifact caches, and orchestration of compiler/linker invocations. It exposes the everyday workflow:
 
 ```text
-coval new vortex-packer
-coval add vortex_common --path ../vortex-common
-coval fetch
-coval check
-coval build
-coval build --release
-coval run
-coval test
-coval fmt --check
+crux new vortex-packer
+crux add vortex_common --path ../vortex-common
+crux fetch
+crux check
+crux build
+crux build --release
+crux run
+crux test
+crux fmt --check
 ```
 
 Existing query/binding commands such as `capabilities`, `symbols`, `api`, `abi`, and `bind-c` should remain available through documented tool dispatch. Dispatching to a compiler or binding/formatting component must preserve the command's read-only/network/execution contract. Do not create duplicate checking implementations just to put commands under the new executable.
@@ -67,7 +67,7 @@ Keep a reusable frontend/checker layer for the standalone compiler, language ser
 
 First inspect repository instructions, current executable roles, tests, configuration, and local changes. Make a short inventory of affected surfaces and preserve unrelated edits.
 
-Update project-owned current documentation, executable/build target names, help/version output, installer/package metadata, templates, fixtures, source discovery, CI invocations, scripts, editor associations, generated examples, and internal namespaces where appropriate. Use Coval language terminology consistently. Rename new source examples/templates to `.coval` and projects to `coval.toml`/`coval.lock`.
+Update project-owned current documentation, executable/build target names, help/version output, installer/package metadata, templates, fixtures, source discovery, CI invocations, scripts, editor associations, generated examples, and internal namespaces where appropriate. Use Crux language terminology consistently. Rename new source examples/templates to `.cx` and projects to `crux.toml`/`crux.lock`.
 
 Do not perform an indiscriminate substring replacement across third-party code, unrelated projects, historical records, external package identities, credentials, or working remote URLs. Existing source filenames and released/public C symbols are compatibility surfaces. Migrate owned draft fixtures consistently; preserve any externally consumed symbol contract or provide a deliberate documented compatibility route rather than changing it accidentally.
 
@@ -91,6 +91,6 @@ The language/compiler/project-tool split does not change those contracts or requ
 
 ## 5. Verification and handoff
 
-Build and run `covalc` and `coval` as distinct executables. Verify a direct compiler check/compile, a project-tool build invoking the compiler, machine-readable diagnostics, source/template discovery, migrated manifest/lockfile behavior, and relevant C ABI regression cases. Paths with spaces must work. Queries/checking must not acquire networking or recipe execution merely because they are dispatched through `coval`.
+Build and run `cruxc` and `crux` as distinct executables. Verify a direct compiler check/compile, a project-tool build invoking the compiler, machine-readable diagnostics, source/template discovery, migrated manifest/lockfile behavior, and relevant C ABI regression cases. Paths with spaces must work. Queries/checking must not acquire networking or recipe execution merely because they are dispatched through `crux`.
 
 Ensure the compiler remains usable without the package manager performing hidden preparation, while the project tool provides the convenient normal workflow. Report what is implemented versus reserved, compatibility aliases retained, tests actually executed, platform checks unavailable, and any intentional compatibility changes. Complete the first working separation rather than stopping at renamed help text or a roadmap.

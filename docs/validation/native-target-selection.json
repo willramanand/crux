@@ -244,7 +244,7 @@
     "src/borrowing.cpp": "1152b5717f22b02bb73b55b13a3b1996e69a926751bb2e16d445e1f09d509d6b",
     "src/checker.cpp": "459a373e8fa01e9665098c5e3a0901f429826bbc11041b0179d1304aa17eca2a",
     "src/config.hpp.in": "6c49eece1b5ff621b56fbb3fd4bfd19ae36635b0f7d777c31d4e8e3341faaa7b",
-    "src/coval.hpp": "97e74344461a48fda309290e1f63623f727710176b4586d264551962f328b9f0",
+    "src/crux.hpp": "97e74344461a48fda309290e1f63623f727710176b4586d264551962f328b9f0",
     "src/format_main.cpp": "f52dcf5a08879aca34247bc86db5da36f4a9cdbb5ec941b62ac9837703d6646a",
     "src/formatter.cpp": "3a5f80a8b3c18e0ee803565b061cb9a4d7aed6383eb9753507d72f351b83133a",
     "src/formatter.hpp": "b699749e7223974df4338c276a141dee7567c4a16151872aaa9ac1d267aa5c59",
@@ -273,11 +273,11 @@
   },
   "cmake_sha256": "3d88a314c06224e957243dac0b24e8df00c32b5145567044f6241343ea452029",
   "source_provenance": {
-    "Coval_Language_Spec_v0.md": "1c57f7e7c69192cc21ba221c5b57d0410f414627864c00f751baa7b1afa5d16c",
-    "Coval_Ownership_Refinements.md": "8fd9bbcfeae55130f7137e1a2ab9c19f63f78ec8482b23a81806fcea791904bb",
-    "Coval_Editor_Tooling_Requirements.md": "3e913917ab5bd7e8261df21c1acbe9a09ea033a2974daeeaa3d369411b003a52",
-    "Coval_Std_Imports_Amendment.md": "d3be393d45dbb195e81c3860bc731eee532d83c7f9afda7b6066acd3e5b53fce",
-    "Coval_Target_Platform_Requirements.md": "8779bb2d24a03e20a45a1b543796962c6e6d6eedb924f8b867a3a40fad8652b6",
+    "Crux_Language_Spec_v0.md": "1c57f7e7c69192cc21ba221c5b57d0410f414627864c00f751baa7b1afa5d16c",
+    "Crux_Ownership_Refinements.md": "8fd9bbcfeae55130f7137e1a2ab9c19f63f78ec8482b23a81806fcea791904bb",
+    "Crux_Editor_Tooling_Requirements.md": "3e913917ab5bd7e8261df21c1acbe9a09ea033a2974daeeaa3d369411b003a52",
+    "Crux_Std_Imports_Amendment.md": "d3be393d45dbb195e81c3860bc731eee532d83c7f9afda7b6066acd3e5b53fce",
+    "Crux_Target_Platform_Requirements.md": "8779bb2d24a03e20a45a1b543796962c6e6d6eedb924f8b867a3a40fad8652b6",
     "TARGETS.md": "021fb71a5611d98f716f04624803d29841de3269e11fc5cd21aa506d6a89a106",
     "FORMATTING.md": "1045f996b76e735ce4ef5f1309162b7ea3e78fb3fae7a3c795cbce5186076f83",
     "STANDARD_LIBRARY.md": "078e6fca22fac3416757c93408ab12d5aada661748ecfb25ec0aa2f51e921848",
@@ -320,8 +320,8 @@
     "linux_release": "bash scripts/build-linux.sh Release",
     "windows_quality": "scripts/check-cpp.ps1",
     "linux_quality": "python3 scripts/check_cpp.py --build-dir build-linux",
-    "lightweight_compiler": "python tests/test_compiler.py BUILD/covalc WORK -k target",
-    "lightweight_project": "python tests/test_project.py BUILD/coval BUILD/covalc WORK -k target"
+    "lightweight_compiler": "python tests/test_compiler.py BUILD/cruxc WORK -k target",
+    "lightweight_project": "python tests/test_project.py BUILD/crux BUILD/cruxc WORK -k target"
   },
   "limitations": [
     "This checkpoint completes selector implementation/validation, not the first real filesystem milestone.",

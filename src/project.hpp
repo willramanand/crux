@@ -1,8 +1,8 @@
 #pragma once
 
-#include "coval.hpp"
+#include "crux.hpp"
 
-namespace coval::project {
+namespace crux::project {
 namespace fs = std::filesystem;
 struct Error : std::runtime_error {
     std::string code;
@@ -40,4 +40,4 @@ std::string source_plan(const Graph& graph);
 std::string graph_json(const Graph& graph);
 void create(const fs::path& destination, bool library);
 size_t migrate(const fs::path& root);
-} // namespace coval::project
+} // namespace crux::project

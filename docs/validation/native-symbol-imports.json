@@ -98,10 +98,10 @@
   "example_validation": {
     "windows": {
       "source_sha256": {
-        "examples/imports/graphics.coval": "59448acb4d3ee9367d399b68ba27f6182b36fc00bb70ca2e0f809766ad1daf9f",
-        "examples/imports/main.coval": "9b0304b5ea5bb92621b3edcae16875f79b54fa972ae03941bb21b6d7a7080d03",
-        "examples/imports/std/collection.coval": "7ef1870ee096c482465d393790b802ef9cc5dfa7d25d23c9641664ff089cbf36",
-        "examples/imports/std/string.coval": "d685b282f9fa9f71b2cad65304ad3a0fc4cea2ee78106962e04dec04ccd47bbf"
+        "examples/imports/graphics.cx": "59448acb4d3ee9367d399b68ba27f6182b36fc00bb70ca2e0f809766ad1daf9f",
+        "examples/imports/main.cx": "9b0304b5ea5bb92621b3edcae16875f79b54fa972ae03941bb21b6d7a7080d03",
+        "examples/imports/std/collection.cx": "7ef1870ee096c482465d393790b802ef9cc5dfa7d25d23c9641664ff089cbf36",
+        "examples/imports/std/string.cx": "d685b282f9fa9f71b2cad65304ad3a0fc4cea2ee78106962e04dec04ccd47bbf"
       },
       "records": [
         {
@@ -110,9 +110,9 @@
           "exit_code": 42,
           "compiler_sha256": "23e5400cef97a8d974aa13f1f7deb357021f45dfd7d581a912c4b5773c390301",
           "argv": [
-            "C:\\repos\\cairn\\build\\covalc.exe",
+            "C:\\repos\\cairn\\build\\cruxc.exe",
             "build",
-            "C:\\repos\\cairn\\examples\\imports\\main.coval",
+            "C:\\repos\\cairn\\examples\\imports\\main.cx",
             "-o",
             "C:\\repos\\cairn\\build\\symbol-import-example-O0.exe",
             "--format",
@@ -125,9 +125,9 @@
           "exit_code": 42,
           "compiler_sha256": "23e5400cef97a8d974aa13f1f7deb357021f45dfd7d581a912c4b5773c390301",
           "argv": [
-            "C:\\repos\\cairn\\build\\covalc.exe",
+            "C:\\repos\\cairn\\build\\cruxc.exe",
             "build",
-            "C:\\repos\\cairn\\examples\\imports\\main.coval",
+            "C:\\repos\\cairn\\examples\\imports\\main.cx",
             "-o",
             "C:\\repos\\cairn\\build\\symbol-import-example-O2.exe",
             "--format",
@@ -141,9 +141,9 @@
           "exit_code": 42,
           "compiler_sha256": "bf0523a555090f73572989558c649ea187089427065927d6c418efe824a6e360",
           "argv": [
-            "C:\\repos\\cairn\\build-release\\covalc.exe",
+            "C:\\repos\\cairn\\build-release\\cruxc.exe",
             "build",
-            "C:\\repos\\cairn\\examples\\imports\\main.coval",
+            "C:\\repos\\cairn\\examples\\imports\\main.cx",
             "-o",
             "C:\\repos\\cairn\\build-release\\symbol-import-example-O0.exe",
             "--format",
@@ -156,9 +156,9 @@
           "exit_code": 42,
           "compiler_sha256": "bf0523a555090f73572989558c649ea187089427065927d6c418efe824a6e360",
           "argv": [
-            "C:\\repos\\cairn\\build-release\\covalc.exe",
+            "C:\\repos\\cairn\\build-release\\cruxc.exe",
             "build",
-            "C:\\repos\\cairn\\examples\\imports\\main.coval",
+            "C:\\repos\\cairn\\examples\\imports\\main.cx",
             "-o",
             "C:\\repos\\cairn\\build-release\\symbol-import-example-O2.exe",
             "--format",
@@ -170,10 +170,10 @@
     },
     "linux": {
       "source_sha256": {
-        "examples/imports/graphics.coval": "59448acb4d3ee9367d399b68ba27f6182b36fc00bb70ca2e0f809766ad1daf9f",
-        "examples/imports/main.coval": "9b0304b5ea5bb92621b3edcae16875f79b54fa972ae03941bb21b6d7a7080d03",
-        "examples/imports/std/collection.coval": "7ef1870ee096c482465d393790b802ef9cc5dfa7d25d23c9641664ff089cbf36",
-        "examples/imports/std/string.coval": "d685b282f9fa9f71b2cad65304ad3a0fc4cea2ee78106962e04dec04ccd47bbf"
+        "examples/imports/graphics.cx": "59448acb4d3ee9367d399b68ba27f6182b36fc00bb70ca2e0f809766ad1daf9f",
+        "examples/imports/main.cx": "9b0304b5ea5bb92621b3edcae16875f79b54fa972ae03941bb21b6d7a7080d03",
+        "examples/imports/std/collection.cx": "7ef1870ee096c482465d393790b802ef9cc5dfa7d25d23c9641664ff089cbf36",
+        "examples/imports/std/string.cx": "d685b282f9fa9f71b2cad65304ad3a0fc4cea2ee78106962e04dec04ccd47bbf"
       },
       "records": [
         {
@@ -182,9 +182,9 @@
           "exit_code": 42,
           "compiler_sha256": "ac351b45ad61fedd8fede653947be5c4bd96ca1d74666d80884660d0a48a5a54",
           "argv": [
-            "/mnt/c/repos/cairn/build-linux/covalc",
+            "/mnt/c/repos/cairn/build-linux/cruxc",
             "build",
-            "/mnt/c/repos/cairn/examples/imports/main.coval",
+            "/mnt/c/repos/cairn/examples/imports/main.cx",
             "-o",
             "/mnt/c/repos/cairn/build-linux/symbol-import-example-O0",
             "--format",
@@ -197,9 +197,9 @@
           "exit_code": 42,
           "compiler_sha256": "ac351b45ad61fedd8fede653947be5c4bd96ca1d74666d80884660d0a48a5a54",
           "argv": [
-            "/mnt/c/repos/cairn/build-linux/covalc",
+            "/mnt/c/repos/cairn/build-linux/cruxc",
             "build",
-            "/mnt/c/repos/cairn/examples/imports/main.coval",
+            "/mnt/c/repos/cairn/examples/imports/main.cx",
             "-o",
             "/mnt/c/repos/cairn/build-linux/symbol-import-example-O2",
             "--format",
@@ -213,9 +213,9 @@
           "exit_code": 42,
           "compiler_sha256": "6f565889d0e664e5d5d4cd360466d8322620feac23be0234e448042d92aeb935",
           "argv": [
-            "/mnt/c/repos/cairn/build-linux-release/covalc",
+            "/mnt/c/repos/cairn/build-linux-release/cruxc",
             "build",
-            "/mnt/c/repos/cairn/examples/imports/main.coval",
+            "/mnt/c/repos/cairn/examples/imports/main.cx",
             "-o",
             "/mnt/c/repos/cairn/build-linux-release/symbol-import-example-O0",
             "--format",
@@ -228,9 +228,9 @@
           "exit_code": 42,
           "compiler_sha256": "6f565889d0e664e5d5d4cd360466d8322620feac23be0234e448042d92aeb935",
           "argv": [
-            "/mnt/c/repos/cairn/build-linux-release/covalc",
+            "/mnt/c/repos/cairn/build-linux-release/cruxc",
             "build",
-            "/mnt/c/repos/cairn/examples/imports/main.coval",
+            "/mnt/c/repos/cairn/examples/imports/main.cx",
             "-o",
             "/mnt/c/repos/cairn/build-linux-release/symbol-import-example-O2",
             "--format",
@@ -258,7 +258,7 @@
     "src/borrowing.cpp": "1152b5717f22b02bb73b55b13a3b1996e69a926751bb2e16d445e1f09d509d6b",
     "src/checker.cpp": "459a373e8fa01e9665098c5e3a0901f429826bbc11041b0179d1304aa17eca2a",
     "src/config.hpp.in": "6c49eece1b5ff621b56fbb3fd4bfd19ae36635b0f7d777c31d4e8e3341faaa7b",
-    "src/coval.hpp": "e338c10a4130ac7a4f9798b3ce891d93601ac43a937cf2d8c736593b5348e67e",
+    "src/crux.hpp": "e338c10a4130ac7a4f9798b3ce891d93601ac43a937cf2d8c736593b5348e67e",
     "src/llvm_backend.cpp": "eea20558a04f32e916d9062414d8c26212881fbf320bcc407292910547478820",
     "src/main.cpp": "3e58f844762f95fd0d4b4348682515ddd0bcc47d21a93ca7f84b0b26a0a8eab2",
     "src/modules.cpp": "54e1318854ddb1c2c65e622b0472f9c82e1bb1d927e0072d153a49fb8b5ba6de",
@@ -278,10 +278,10 @@
     "tests/type_parser.cpp": "3726e0b166118d7a5c69491706d4c96043ad06908a2d9f3130491b3117d91048"
   },
   "source_provenance": {
-    "Coval_Language_Spec_v0.md": "42b54e24506b9a633c77662defddc97730d4dc4f807ef66de99e65d7f9885ac0",
-    "Coval_Ownership_Refinements.md": "8fd9bbcfeae55130f7137e1a2ab9c19f63f78ec8482b23a81806fcea791904bb",
-    "Coval_Editor_Tooling_Requirements.md": "bdfec2e5c18df73d509d4456e31f93fdf7f5d15e85964437d859786826db8ec4",
-    "Coval_Std_Imports_Amendment.md": "034be29a1cc6155dfa43799d81fe15af0280c4865abfafdf4d86c745e751acbf",
+    "Crux_Language_Spec_v0.md": "42b54e24506b9a633c77662defddc97730d4dc4f807ef66de99e65d7f9885ac0",
+    "Crux_Ownership_Refinements.md": "8fd9bbcfeae55130f7137e1a2ab9c19f63f78ec8482b23a81806fcea791904bb",
+    "Crux_Editor_Tooling_Requirements.md": "bdfec2e5c18df73d509d4456e31f93fdf7f5d15e85964437d859786826db8ec4",
+    "Crux_Std_Imports_Amendment.md": "034be29a1cc6155dfa43799d81fe15af0280c4865abfafdf4d86c745e751acbf",
     "design_extensions_manifest.json": "ef3d13eda75a19be8481ac1cf4eee8bcaf8b4e58aebfeba788349d6d8d5927ee"
   },
   "coverage": [

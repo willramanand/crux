@@ -1,6 +1,6 @@
-# Coval roadmap
+# Crux roadmap
 
-Dependency order, not a promise of simultaneous work. Authority: `docs/Coval_Language_Spec_v0.md` + addenda +
+Dependency order, not a promise of simultaneous work. Authority: `docs/Crux_Language_Spec_v0.md` + addenda +
 `docs/design_extensions_manifest.json`. Status detail: `docs/IMPLEMENTATION.md`. Current step: `STATE.md`.
 Checkbox = verified (build + tests + rejection tests; user-visible = live run). Sign-off lists name manual parts.
 North star: simplicity of C + features/safety of Rust, balanced. Targets: libraries, games, graphics, native apps.
@@ -12,7 +12,7 @@ conformance vectors, safe API (untrusted input -> errors, bounded), fuzzing, per
 
 - [x] Frontend, modules/imports/`pub`, structs, owners, loans, returned borrows (`from`), cleanup/defer, enums,
       optionals, results/`try` (subset; see IMPLEMENTATION.md "Not implemented")
-- [x] `coval` project CLI (local packages, locks), `coval fmt`, `@target` selection, compiler UTF-8 codec (0.3.7)
+- [x] `crux` project CLI (local packages, locks), `crux fmt`, `@target` selection, compiler UTF-8 codec (0.3.7)
 
 ## R1 Fixed arrays + borrowed slices (compiler) — design: `docs/architecture/arrays-slices.md`
 
@@ -45,7 +45,7 @@ conformance vectors, safe API (untrusted input -> errors, bounded), fuzzing, per
 - [x] Atomic + locked compiler cache (per-run temp dir, rename, key last, stream checks) (#2)
 - [x] Bounded file reads (stat, read <= limit + 1, regular files only) (#8); fixed-width fingerprint (#15)
 
-## R1c Array/view completion — spec: `docs/Coval_Arrays_Text_Amendment.md`
+## R1c Array/view completion — spec: `docs/Crux_Arrays_Text_Amendment.md`
 
 - [ ] `[value; N]` repeat literal (copyable value, evaluated once)
 - [ ] Constant lengths: `const` names + `+ - * /` (compile-time overflow/div0 errors); `const fn` later
@@ -73,8 +73,8 @@ every build; frontend fast (52 ms). Data: `docs/PERFORMANCE.md`, `benchmarks/per
 ## R2 Bounded text slice (allocation-free)
 
 - [ ] String literal -> static `StringView` (no allocation), `.bytes(): Slice<u8>`, `.byte_len()`
-- [ ] `stdlib/` package (`std`), `std::string::utf8` in Coval: validate, decode-next, encode, scalar count
-- [ ] Shared oracle vectors -> generated Coval fixtures, O0/O2, Windows + Linux
+- [ ] `stdlib/` package (`std`), `std::string::utf8` in Crux: validate, decode-next, encode, scalar count
+- [ ] Shared oracle vectors -> generated Crux fixtures, O0/O2, Windows + Linux
 - [ ] Minimal `unsafe fn` + one reviewed retype primitive -> `std::string::utf8::view(Slice<u8>): StringView fails Utf8Error`
 - [ ] `StringView`/`String` names need explicit import; literals typed without import
 - [ ] Owned `String` + lossy replacement NOT in R2 (allocator, R5)
@@ -83,7 +83,7 @@ every build; frontend fast (52 ms). Data: `docs/PERFORMANCE.md`, `benchmarks/per
 
 - [ ] E1a grammars: Tree-sitter + Zed extension, TextMate + VS Code extension
 - [ ] Source-provider/overlay boundary in frontend (unsaved buffers, no disk reads for open docs)
-- [ ] `coval lsp`: bounded framing/JSON, lifecycle, versions, cancellation, UTF-16/UTF-8 position mapping
+- [ ] `crux lsp`: bounded framing/JSON, lifecycle, versions, cancellation, UTF-16/UTF-8 position mapping
 - [ ] Diagnostics, document symbols, hover, go-to-definition, formatting (shared formatter)
 - [ ] Step 0: multi-diagnostic recovery (collector, error type, per-decl recovery, parser resync, cap) (audit #3)
 - [ ] Formatter CRLF line endings + `newline` setting (audit #11)
@@ -150,4 +150,4 @@ Ships as standalone first-party Crux package, not in std.
 
 ## Open design questions (do not invent; ask user / amend spec)
 
-- None open. Resolved 2026-11-16 -> `docs/Coval_Arrays_Text_Amendment.md`.
+- None open. Resolved 2026-11-16 -> `docs/Crux_Arrays_Text_Amendment.md`.

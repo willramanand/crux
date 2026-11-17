@@ -1,4 +1,4 @@
-# Coval std namespace and explicit imports
+# Crux std namespace and explicit imports
 
 Approved user amendment, 16 November 2026. This supersedes separate public `core`/`alloc` roots in the active specification; original attached artifacts remain unchanged.
 
@@ -49,6 +49,6 @@ import graphics::Array; // Error: conflicting Array imports; use an alias.
 
 The current compiler supports public struct, enum, function and constant imports, optional aliases, module qualification and imported type members. Non-generic scalar-backed fixtures exercise `Array`/`String`-shaped names; these are not implementations of the planned collection or string APIs. General generics, the standard library, arbitrary module re-export/forwarding declarations and installed sysroot discovery remain unfinished. A prepared package aliased `std` or a local fixture can supply these paths; there is no hidden built-in standard-library download.
 
-Shared frontend import records identify defining units and declarations, alias bindings and source spans. The shared formatter now preserves explicit imports, aliases and their order for supported syntax; editor grammars must do the same. Future completion, hover, navigation and rename must resolve through those records and normal scopes, with no independent semantic implementation. The language server and editor packages remain unfinished; their requirements are recorded in `Coval_Editor_Tooling_Requirements.md`. `FORMATTING.md` documents the subsequent formatter checkpoint's actual support and syntax limits.
+Shared frontend import records identify defining units and declarations, alias bindings and source spans. The shared formatter now preserves explicit imports, aliases and their order for supported syntax; editor grammars must do the same. Future completion, hover, navigation and rename must resolve through those records and normal scopes, with no independent semantic implementation. The language server and editor packages remain unfinished; their requirements are recorded in `Crux_Editor_Tooling_Requirements.md`. `FORMATTING.md` documents the subsequent formatter checkpoint's actual support and syntax limits.
 
 Validation covers all implemented import kinds, aliases, module/full qualification, unused collisions, declaration conflicts, visibility, private members, non-re-export, nested shadowing, returned-borrow contracts, package alias identity, cache invalidation, missing sources, cycles and no-fetch checking. Original supplied fixtures keep their original bytes and historical names.

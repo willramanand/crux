@@ -116,7 +116,7 @@
     "src/borrowing.cpp": "4209620689a70c7304875f39d4881ceb35f59e982830313e99a75007eb937dcf",
     "src/checker.cpp": "9e8bebd30acdb3033c4a7dc3dd5ec65926b690a75fbd6c7af7a2bf021654800f",
     "src/config.hpp.in": "6c49eece1b5ff621b56fbb3fd4bfd19ae36635b0f7d777c31d4e8e3341faaa7b",
-    "src/coval.hpp": "1f93b9491b063779942be63a72f9c70a89d95e0141628b668f780a1aafa22493",
+    "src/crux.hpp": "1f93b9491b063779942be63a72f9c70a89d95e0141628b668f780a1aafa22493",
     "src/llvm_backend.cpp": "5c6456a2e306b225621be6b05d74dfa87bae984883ea5b365782adeff41e63fb",
     "src/main.cpp": "0f289042f6f478152b25258696d8acd6006632252e35f3b94ea9085652e201ad",
     "src/modules.cpp": "ce846b71ce4114337c032f7eaaad047e15d6aa1cbf2bd2bbd27c5ec47bd3f7fb",
@@ -136,8 +136,8 @@
     "tests/type_parser.cpp": "3726e0b166118d7a5c69491706d4c96043ad06908a2d9f3130491b3117d91048"
   },
   "source_provenance": {
-    "Coval_Language_Spec_v0.md": "a41ba1157028f0c7f015b24eb9d9e0dc017602dfeba236063673c244d647e231",
-    "Coval_Ownership_Refinements.md": "8fd9bbcfeae55130f7137e1a2ab9c19f63f78ec8482b23a81806fcea791904bb",
+    "Crux_Language_Spec_v0.md": "a41ba1157028f0c7f015b24eb9d9e0dc017602dfeba236063673c244d647e231",
+    "Crux_Ownership_Refinements.md": "8fd9bbcfeae55130f7137e1a2ab9c19f63f78ec8482b23a81806fcea791904bb",
     "design_extensions_manifest.json": "8f0352b67c162c5327fae4d7af758e852230550a30271a444721185fbe830ce3"
   },
   "commands": {
@@ -156,7 +156,7 @@
     "Symbolic returned places preserve relative field disjointness, input conflicts and destructor replacement effects.",
     "Immediate temporary receiver reads, retained temporary rejection and resource cleanup.",
     "Buffered binary input reads preserve bytes at exact and partial block boundaries.",
-    "Existing ownership/results/arithmetic/project regressions in Coval O0/O2."
+    "Existing ownership/results/arithmetic/project regressions in Crux O0/O2."
   ],
   "supplied_seeds": {
     "core": {

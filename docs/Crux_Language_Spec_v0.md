@@ -1,10 +1,10 @@
-# Coval Language Specification v0
+# Crux Language Specification v0
 
 Design draft 0.1 â€” 16 November 2026
 
-Coval is a general-purpose native language intended for systems, graphics, games, native applications, and everyday tools. Its priorities are readable syntax, memory and data-race safety in safe code, predictable runtime costs, fast incremental compilation, first-class cross-platform development, and bidirectional C interoperability.
+Crux is a general-purpose native language intended for systems, graphics, games, native applications, and everyday tools. Its priorities are readable syntax, memory and data-race safety in safe code, predictable runtime costs, fast incremental compilation, first-class cross-platform development, and bidirectional C interoperability.
 
-**Optimized Coval programs are intended to match or surpass equivalent optimized C, C++, and Rust implementations across representative systems, graphics, game, and native-application workloads. Native runtime performance is a primary language, compiler, and standard-library design requirement.** This is a measured engineering target, not a universal performance claim. Material gaps require investigation and a concrete unresolved cause. Fast, predictable development editâ€“buildâ€“run cycles are an independent first-class requirement; release optimization must not weaken safety or floating-point semantics.
+**Optimized Crux programs are intended to match or surpass equivalent optimized C, C++, and Rust implementations across representative systems, graphics, game, and native-application workloads. Native runtime performance is a primary language, compiler, and standard-library design requirement.** This is a measured engineering target, not a universal performance claim. Material gaps require investigation and a concrete unresolved cause. Fast, predictable development editâ€“buildâ€“run cycles are an independent first-class requirement; release optimization must not weaken safety or floating-point semantics.
 
 This is an implementation-oriented design specification, not a claim that a compiler or safety proof already exists. The synchronous core is the first implementation contract. Sections marked **later milestone** preserve agreed design requirements but must not be reported as implemented until their acceptance tests pass. A narrow supported subset must be advertised honestly.
 
@@ -38,11 +38,11 @@ The words MUST, MUST NOT, SHOULD, and MAY express requirements on a conforming i
 
 Tagged errors and simple enums needed by M2 are implemented there; richer union/generic operations mature in M4. Basic cache design starts at M0; M4 denotes its complete package-facing contract. Windows x64 and Linux x64 are developed together rather than porting a Windows-only or Linux-only compiler later. macOS must pass before the first stable release. Stage order does not authorize deleting later requirements.
 
-First-class Zed and VS Code support is an early parallel milestone alongside compiler and standard-library development, beginning once the shared frontend supports representative editing. E0 establishes shared source/trivia preservation, overlays and formatting; E1 adds syntax integration and compiler-backed diagnostics, symbols, hover and navigation. Its first acceptance gate is comfortably editing a representative standard-library module in both editors with highlighting, formatting, diagnostics, hover and navigation working together. Completion and richer LSP features follow incrementally; full LSP coverage does not block compiler progress. `Coval_Editor_Tooling_Requirements.md` records the detailed approved requirements.
+First-class Zed and VS Code support is an early parallel milestone alongside compiler and standard-library development, beginning once the shared frontend supports representative editing. E0 establishes shared source/trivia preservation, overlays and formatting; E1 adds syntax integration and compiler-backed diagnostics, symbols, hover and navigation. Its first acceptance gate is comfortably editing a representative standard-library module in both editors with highlighting, formatting, diagnostics, hover and navigation working together. Completion and richer LSP features follow incrementally; full LSP coverage does not block compiler progress. `Crux_Editor_Tooling_Requirements.md` records the detailed approved requirements.
 
 ## 3. Source and lexical conventions
 
-- Source extension: `.coval`. Source encoding: UTF-8. Canonical line endings: LF.
+- Source extension: `.cx`. Source encoding: UTF-8. Canonical line endings: LF.
 - v0 identifiers use ASCII letters, digits, and underscore, and cannot start with a digit. Text literals support Unicode. Broader identifiers are a later, explicit decision.
 - Comments: `//` to end of line and non-nesting `/* ... */`. Documentation comments: `///`.
 - Statements end with semicolons. Blocks use braces. Trailing commas are allowed in lists and initializers.
@@ -54,9 +54,9 @@ First-class Zed and VS Code support is an early parallel milestone alongside com
 
 ## 4. Declarations and ordinary syntax
 
-Module paths and qualification use `::`: `module vortex::assets;`, `import std::io as console;`, `console::print(...)` and `std::io::print(...)`. A fully qualified path requires an available declared import and grants no extra visibility or package fetching. The last path component is the default import alias. `.` remains member access: `texture.width`, `texture.resize(...)`, `Texture.create(...)` and `graphics::Texture.create(...)`. Receiver-qualified definitions retain `pub fn Texture.resize(self: &mut Texture, ...)` inside their defining module. Old dotted module declarations/imports/access require explicit migration; `Type::create` is not type-member syntax. Sharing a module-path prefix does not share private access. Coval visibility is independent of `export C` and foreign symbol names.
+Module paths and qualification use `::`: `module vortex::assets;`, `import std::io as console;`, `console::print(...)` and `std::io::print(...)`. A fully qualified path requires an available declared import and grants no extra visibility or package fetching. The last path component is the default import alias. `.` remains member access: `texture.width`, `texture.resize(...)`, `Texture.create(...)` and `graphics::Texture.create(...)`. Receiver-qualified definitions retain `pub fn Texture.resize(self: &mut Texture, ...)` inside their defining module. Old dotted module declarations/imports/access require explicit migration; `Type::create` is not type-member syntax. Sharing a module-path prefix does not share private access. Crux visibility is independent of `export C` and foreign symbol names.
 
-An explicit symbol import introduces that public declaration's short name: `import std::collection::Array;` permits `Array<u8>`, and `import graphics::Array as GraphicsArray;` introduces `GraphicsArray` with the original declaration's identity. A module import such as `import std::collection;` introduces `collection` and retains qualified use (`collection::Array<u8>`). Fully qualified paths remain available under the same dependency/import and visibility rules. Imports resolve to specific modules or declarations; importing a module never searches its members for a uniquely matching unqualified name. Distinct imports introducing the same name in one scope are errors even when unused, as are conflicting declarations in that scope. Use aliases or qualification to resolve collisions; never silently select an import. Existing nested lexical shadowing rules remain in force. Importing a symbol does not re-export it or bypass `pub`, and import resolution never fetches dependencies. `Coval_Std_Imports_Amendment.md` records examples and staged implementation boundaries.
+An explicit symbol import introduces that public declaration's short name: `import std::collection::Array;` permits `Array<u8>`, and `import graphics::Array as GraphicsArray;` introduces `GraphicsArray` with the original declaration's identity. A module import such as `import std::collection;` introduces `collection` and retains qualified use (`collection::Array<u8>`). Fully qualified paths remain available under the same dependency/import and visibility rules. Imports resolve to specific modules or declarations; importing a module never searches its members for a uniquely matching unqualified name. Distinct imports introducing the same name in one scope are errors even when unused, as are conflicting declarations in that scope. Use aliases or qualification to resolve collisions; never silently select an import. Existing nested lexical shadowing rules remain in force. Importing a symbol does not re-export it or bypass `pub`, and import resolution never fetches dependencies. `Crux_Std_Imports_Amendment.md` records examples and staged implementation boundaries.
 
 
 ```c
@@ -406,7 +406,7 @@ Task-scope semantics:
 
 The exact library representation of cancellation results and OS-thread handles is a **gate before M5/M6**, not frozen by this draft. It must distinguish application errors, cancellation, and executor failure without exceptions. Record the decision and update examples before implementation of those milestones.
 
-Executors are optional library/runtime components: multithreaded and main-thread-bound executors are intended. A synchronous program does not start a scheduler; freestanding programs do not link one. Async state-machine generation can cost compile time and allocate task storage; those costs must be measurable. Coval does not promise Go's entire runtime behavior or zero-overhead task spawning.
+Executors are optional library/runtime components: multithreaded and main-thread-bound executors are intended. A synchronous program does not start a scheduler; freestanding programs do not link one. Async state-machine generation can cost compile time and allocate task storage; those costs must be measurable. Crux does not promise Go's entire runtime behavior or zero-overhead task spawning.
 
 ### Memory model gate
 
@@ -439,7 +439,7 @@ Compiler-supported derived equality/hash/serialization may be considered after M
 
 Anonymous functions and closures are planned features. Continue the current compiler and asset-packer milestones without implementing them prematurely.
 
-Use ordinary function-expression syntax: `fn(value: i32): i32 { return value * 2; }`. Preserve the proposed explicit ownership-capture form `fn [move resource]() { ... }`. Captures must obey Coval's normal copy, explicit move and borrowing rules. Borrowed captures cannot escape their valid scope. Capture support must never silently clone a resource or weaken safety checks.
+Use ordinary function-expression syntax: `fn(value: i32): i32 { return value * 2; }`. Preserve the proposed explicit ownership-capture form `fn [move resource]() { ... }`. Captures must obey Crux's normal copy, explicit move and borrowing rules. Borrowed captures cannot escape their valid scope. Capture support must never silently clone a resource or weaken safety checks.
 
 Creating a closure does not imply heap allocation. A capturing closure does not implicitly convert to a C function pointer. Owned callback conversion must be explicit, with its ownership, allocation and lifetime behavior specified.
 
@@ -492,7 +492,7 @@ Ownership contracts specify who allocates, destroys, retains, and invokes callba
 
 No exception unwinding crosses the C boundary. A `fails` API needs an explicit wrapper with status plus output parameter or a documented C result struct. Async operations need explicit callback/handle/poll wrappers; there is no exported native coroutine frame ABI. C variadic imports can be deferred; they cannot be accepted without target default-promotion support.
 
-**LLVM is not a complete C ABI frontend.** The compiler must implement/validate aggregate argument and result lowering against platform conventions. Verify calls in both directions against Clang, and on Windows against MSVC-compatible consumers where available. Native Coval ABI is unstable during v0; only an explicitly versioned C API is a compatibility promise.
+**LLVM is not a complete C ABI frontend.** The compiler must implement/validate aggregate argument and result lowering against platform conventions. Verify calls in both directions against Clang, and on Windows against MSVC-compatible consumers where available. Native Crux ABI is unstable during v0; only an explicitly versioned C API is a compatibility promise.
 
 ## 15. Unsafe operations and optimizer contracts
 
@@ -531,7 +531,7 @@ Target support has separate statuses for host tooling, code generation, standard
 
 Compile-time target conditions use the compiler built-ins `@target::os("windows")`, `@target::arch("x86_64")` and `@target::family("posix")`, independently of general annotations/reflection. A shared target description covers OS, architecture, ABI/environment and platform families across the compiler, build tool and language server. Conditions use the compilation target, never the host executing build tools. `windows` names the OS independently of pointer width. POSIX is a documented profile including Linux and macOS, not a mutually exclusive OS; its members retain distinct native API/error/path guarantees.
 
-Stacked conditions combine with AND semantics and apply to imports and declarations, including functions, types, constants and globals. Matching definitions are alternatives, not overloads or runtime dispatch. Parse inactive code for syntax, then exclude it before import/name/type resolution and lowering. Inactive imports must not require their SDKs, bindings or libraries. Diagnose unknown predicates/invalid values, overlapping active definitions and unsupported backend selections; do not invent precedence. Conditional aliases may select compatible platform backends through ordinary imports and checked delegation. Native dependency choices and LLVM target settings use the same target. Manifest-based source selection can complement these built-ins; target-only modules are not portable dependencies. `Coval_Target_Platform_Requirements.md` records the approved amendment and first real-operation milestone. GPU shader compilation, mobile packaging, consoles, and a built-in GUI toolkit are outside the initial compiler scope.
+Stacked conditions combine with AND semantics and apply to imports and declarations, including functions, types, constants and globals. Matching definitions are alternatives, not overloads or runtime dispatch. Parse inactive code for syntax, then exclude it before import/name/type resolution and lowering. Inactive imports must not require their SDKs, bindings or libraries. Diagnose unknown predicates/invalid values, overlapping active definitions and unsupported backend selections; do not invent precedence. Conditional aliases may select compatible platform backends through ordinary imports and checked delegation. Native dependency choices and LLVM target settings use the same target. Manifest-based source selection can complement these built-ins; target-only modules are not portable dependencies. `Crux_Target_Platform_Requirements.md` records the approved amendment and first real-operation milestone. GPU shader compilation, mobile packaging, consoles, and a built-in GUI toolkit are outside the initial compiler scope.
 
 Before implementing a platform-dependent public API, document its portable inputs/preconditions, successful results/side effects, error categories, ownership/cleanup and partial-operation behavior, concurrent-change guarantees and platform differences/unsupported capabilities. Matching signatures alone is insufficient. Keep native operations and error translation narrow and share buffering, bounds/size checks, loops and portable policy. Stable public error categories retain native domain/code details without requiring identical codes/messages or misclassifying unrelated errors. Define primary/cleanup failure precedence; unsupported operations cannot succeed as no-ops. Preserve existing panic/allocation-failure policies and use ordinary error returns for expected OS failures.
 
@@ -539,11 +539,11 @@ For the proposed filesystem read operation: return bytes without text conversion
 
 ## 17. Compiler architecture and build performance
 
-The standalone compiler is `covalc`; the everyday project tool is `coval`. The compiler owns parsing, source/module identity, type/ownership checking, lowering, LLVM generation, semantic/incremental caches and structured diagnostics from explicitly resolved inputs. It remains usable without a manifest or registry. It must not acquire packages, resolve registry versions or execute native recipes. The project tool owns the package graph, acquisition, lockfiles, build scheduling, native preparation and package/native artifact caches. It passes explicit source/module mappings, target/options/output paths and native link inputs to the compiler/linker through a documented, versioned interface. Shared frontend/checker services remain reusable; dispatch must not duplicate semantic checking or weaken read-only/network rules. Both executables ship together. Final linking may be compiler-driven from explicit inputs or a dedicated step.
+The standalone compiler is `cruxc`; the everyday project tool is `crux`. The compiler owns parsing, source/module identity, type/ownership checking, lowering, LLVM generation, semantic/incremental caches and structured diagnostics from explicitly resolved inputs. It remains usable without a manifest or registry. It must not acquire packages, resolve registry versions or execute native recipes. The project tool owns the package graph, acquisition, lockfiles, build scheduling, native preparation and package/native artifact caches. It passes explicit source/module mappings, target/options/output paths and native link inputs to the compiler/linker through a documented, versioned interface. Shared frontend/checker services remain reusable; dispatch must not duplicate semantic checking or weaken read-only/network rules. Both executables ship together. Final linking may be compiler-driven from explicit inputs or a dedicated step.
 
 Use a frontend-owned typed representation and explicit ownership/cleanup IR before lowering to LLVM. The safety model must not be encoded only in LLVM metadata. Keep source mapping through generated checks, cleanup, and async transformations.
 
-Recommended bootstrap implementation: disciplined C++20 with CMake/Ninja and a pinned LLVM release, using a narrow LLVM integration layer. This is an implementation choice, not a Coval language requirement. Avoid template-heavy infrastructure and isolate LLVM headers. Do not bootstrap by translating Coval into unchecked C and declaring the safety work complete. Self-hosting and a second backend are later projects.
+Recommended bootstrap implementation: disciplined C++20 with CMake/Ninja and a pinned LLVM release, using a narrow LLVM integration layer. This is an implementation choice, not a Crux language requirement. Avoid template-heavy infrastructure and isolate LLVM headers. Do not bootstrap by translating Crux into unchecked C and declaring the safety work complete. Self-hosting and a second backend are later projects.
 
 Compilation work should be staged into parse, name resolution, interface checking, body/ownership checking, cleanup lowering, LLVM IR, code generation, and linking. Emit timing data for every stage. A compiled module interface contains exported declarations, constraints, copy/transfer properties, destructor presence, layout dependencies, and borrow summaries needed by callers.
 
@@ -557,30 +557,30 @@ Build benchmarks cover cold builds, no-op builds, private-function edits, public
 
 ### Tools, source names and commands
 
-New sources use `.coval`; declarations use `coval.toml`, and resolved state uses `coval.lock`. `coval` is the provisional project/package/build command, with no separate package-manager brand. `covalc` is the standalone compiler. Compiler argument spellings are documented from the actual implementation; source `check`, `build` and `run` remain usable directly without hidden project preparation. Object/LLVM-IR emission and additional flags become available only when implemented and reported by capabilities.
+New sources use `.cx`; declarations use `crux.toml`, and resolved state uses `crux.lock`. `crux` is the provisional project/package/build command, with no separate package-manager brand. `cruxc` is the standalone compiler. Compiler argument spellings are documented from the actual implementation; source `check`, `build` and `run` remain usable directly without hidden project preparation. Object/LLVM-IR emission and additional flags become available only when implemented and reported by capabilities.
 
 Intended everyday commands, implemented by stage:
 
 ```text
-coval new vortex-packer
-coval add vortex_common --path ../vortex-common
-coval fetch
-coval check
-coval build
-coval build --release
-coval build --target windows-x64
-coval run
-coval test
-coval fmt --check
-coval capabilities --format json
-coval symbols --format json
-coval api --format json
-coval abi --format json
-coval bind-c
-coval migrate
+crux new vortex-packer
+crux add vortex_common --path ../vortex-common
+crux fetch
+crux check
+crux build
+crux build --release
+crux build --target windows-x64
+crux run
+crux test
+crux fmt --check
+crux capabilities --format json
+crux symbols --format json
+crux api --format json
+crux abi --format json
+crux bind-c
+crux migrate
 ```
 
-The project tool may dispatch checking, semantic queries, binding generation and formatting to their owning component. Reserved commands/routes are reported unsupported, not implemented by placeholder success. Direct compiler commands are documented separately, for example `covalc check src/main.coval` and `covalc build src/main.coval -o app`. Arguments/response files are structured; paths are not assembled into shell command strings, and human diagnostic prose is not an internal protocol. Machine interfaces are versioned independently from the language. A branding change preserves stable diagnostic codes and protocol meaning.
+The project tool may dispatch checking, semantic queries, binding generation and formatting to their owning component. Reserved commands/routes are reported unsupported, not implemented by placeholder success. Direct compiler commands are documented separately, for example `cruxc check src/main.cx` and `cruxc build src/main.cx -o app`. Arguments/response files are structured; paths are not assembled into shell command strings, and human diagnostic prose is not an internal protocol. Machine interfaces are versioned independently from the language. A branding change preserves stable diagnostic codes and protocol meaning.
 
 ### Package declarations and identity
 
@@ -591,10 +591,10 @@ version = "0.1.0"
 
 [dependencies]
 vortex_common = { path = "../vortex-common" }
-compression = { path = "../coval-zlib" }
+compression = { path = "../crux-zlib" }
 ```
 
-Dependency keys are explicit source import aliases. Package names are not silently converted into identifiers. A package may contain Coval modules, native sources/recipes, bindings, or reviewed wrappers. A raw imported function remains unsafe unless a sound wrapper establishes its contract. Local/path packages come first; Git sources later pin branch/tag selections to immutable commits in the lockfile. Registry resolution uses the same identity/source model when implemented. A public registry or publishing service is not required for local programs; `coval add zlib` is a desired maintained-package workflow, not an existing registry/package claim.
+Dependency keys are explicit source import aliases. Package names are not silently converted into identifiers. A package may contain Crux modules, native sources/recipes, bindings, or reviewed wrappers. A raw imported function remains unsafe unless a sound wrapper establishes its contract. Local/path packages come first; Git sources later pin branch/tag selections to immutable commits in the lockfile. Registry resolution uses the same identity/source model when implemented. A public registry or publishing service is not required for local programs; `crux add zlib` is a desired maintained-package workflow, not an existing registry/package claim.
 
 The dependency graph validates aliases, package/module identities, missing sources and cycles deterministically. Package identities and the compiler's semantic/module identities are separate but explicitly mapped. Multiple aliases do not accidentally duplicate one package's nominal types, and same-named modules in different packages do not collide. Workspace support can be staged beyond the minimal local model.
 
@@ -604,7 +604,7 @@ Manifest requirements and locked selections are distinct. The versioned lock rec
 
 - `add` updates declarations and resolves/acquires dependencies when needed. A local dependency requires no network.
 - `fetch` obtains/verifies declared source/artifact and resolution inputs. It does not compile packages, execute project code or run native recipes.
-- Normal `build` may resolve/fetch missing declared dependencies, prepare bindings and execute declared build steps. Acquisition, binding generation, native compilation, Coval compilation and linking are distinct reported phases.
+- Normal `build` may resolve/fetch missing declared dependencies, prepare bindings and execute declared build steps. Acquisition, binding generation, native compilation, Crux compilation and linking are distinct reported phases.
 - `run` and `test` perform required builds under the same policy, then execute only the explicitly requested program/tests. Execution is a separate reported phase.
 - `check`, API/symbol queries and formatting checks do not fetch, run project code or execute native recipes. They consume local inputs and already prepared bindings/interfaces. Missing dependencies or generated inputs produce an actionable error naming the explicit preparation command.
 - `--locked` rejects missing/stale lock state or required resolution changes without modifying the lockfile. It may acquire an already locked artifact unless also offline.
@@ -612,7 +612,7 @@ Manifest requirements and locked selections are distinct. The versioned lock rec
 
 Check/format/query dispatch preserves these rules. `fmt --check` does not mutate source; `fmt` writes source formatting. The canonical formatter remains idempotent and must not reorder side-effecting declarations or initializer expressions. Public interfaces/capabilities can be queried without executing dependencies.
 
-One formatting engine serves `coval fmt` and editor formatting requests. Implement it initially in the compiler's existing implementation language using shared frontend syntax/source infrastructure, preserving comments, literal spelling/content and source information. Document defaults and project configuration for indentation width, tabs/spaces, preferred line width, brace placement and bounded wrapping/trailing-comma preferences. Provide file and standard-input operation, a CI check mode and consistent configuration discovery, including a logical file context for standard input. Formatting requires no type checking, dependency acquisition or native builds. It is deterministic, idempotent and separate from semantic refactoring and import reordering. Invalid, incomplete or unsupported syntax must be handled safely: refuse unsafe edits and preserve the original input rather than silently changing its meaning.
+One formatting engine serves `crux fmt` and editor formatting requests. Implement it initially in the compiler's existing implementation language using shared frontend syntax/source infrastructure, preserving comments, literal spelling/content and source information. Document defaults and project configuration for indentation width, tabs/spaces, preferred line width, brace placement and bounded wrapping/trailing-comma preferences. Provide file and standard-input operation, a CI check mode and consistent configuration discovery, including a logical file context for standard input. Formatting requires no type checking, dependency acquisition or native builds. It is deterministic, idempotent and separate from semantic refactoring and import reordering. Invalid, incomplete or unsupported syntax must be handled safely: refuse unsafe edits and preserve the original input rather than silently changing its meaning.
 
 The initial formatter's concrete command/configuration contract and default style are documented in `FORMATTING.md`. Parser-unsupported syntax is explicitly refused until shared frontend support exists; formatting must not invent a separate parser to silently accept it. Preserving the spelling of accepted literals and refusing unsupported literals are distinct reported capabilities.
 
@@ -622,7 +622,7 @@ Straightforward C libraries use declarative recipes recording sources, headers/i
 
 Preserve routes for maintained CMake/Meson/configure adapters with declared tools/inputs/outputs/options; verified prebuilt/cache artifacts with matching identity/configuration/provenance; and an explicitly selected system-library provider with discovery/version requirements. Never silently substitute system and bundled providers. Maintained packages integrate upstream build systems once rather than forcing every application to write build-system files or rewriting every upstream project into source lists.
 
-Ordinary Coval dependencies are declarative; arbitrary hooks are disabled by default. Explicit upstream adapters execute build definitions and are not harmless fetch operations. Declare their tools/dependencies, control their environment, and route nested downloads through pinned graph inputs. Do not claim hermetic or sandboxed execution unless it is enforced. C++ implementations may be wrapped through C ABI recipes, but their internal compiler/runtime/CRT compatibility is still tracked.
+Ordinary Crux dependencies are declarative; arbitrary hooks are disabled by default. Explicit upstream adapters execute build definitions and are not harmless fetch operations. Declare their tools/dependencies, control their environment, and route nested downloads through pinned graph inputs. Do not claim hermetic or sandboxed execution unless it is enforced. C++ implementations may be wrapped through C ABI recipes, but their internal compiler/runtime/CRT compatibility is still tracked.
 
 Native linkage/ABI identities are declared independently of wrapper package names. Detect incompatible transitive selections for one native identity before linking; report both dependency paths and conflicting requirements. Do not silently choose a winner or introduce unverified symbol renaming. The initial version policy may require exact compatible selections, but must be documented. Track public/private native link inputs and ordering.
 
@@ -632,15 +632,15 @@ Distinguish tools built for the build host from libraries/outputs for the target
 
 Separate verified acquisition/metadata caches, generated C bindings, native objects/libraries and compiler-owned semantic/interface/object caches. Applicable keys include source/header/transitive input hashes; recipe/generator versions; compiler/linker versions; target ABI/CPU; flags/definitions; linkage/PIC; and runtime/CRT choices. Local source changes invalidate outputs independently of locked resolution. Existing compiler services/caches are reused, not duplicated in the package manager.
 
-C bindings follow the explicit cached Clang-based model in the C addendum. Packages may provide reviewed generated bindings or a declared generation step with target/toolchain provenance. Header/configuration changes invalidate bindings; unrelated Coval edits do not reparse an unchanged foreign SDK. A binary-cache entry is usable only when identity/configuration/provenance match; otherwise build declared sources when supported. Do not silently fall back to an arbitrary global library. Offline misses remain precise. A no-op build should avoid re-resolution, acquisition, native reconfiguration and binding regeneration; demonstrate this with timings rather than a cache-directory claim.
+C bindings follow the explicit cached Clang-based model in the C addendum. Packages may provide reviewed generated bindings or a declared generation step with target/toolchain provenance. Header/configuration changes invalidate bindings; unrelated Crux edits do not reparse an unchanged foreign SDK. A binary-cache entry is usable only when identity/configuration/provenance match; otherwise build declared sources when supported. Do not silently fall back to an arbitrary global library. Offline misses remain precise. A no-op build should avoid re-resolution, acquisition, native reconfiguration and binding regeneration; demonstrate this with timings rather than a cache-directory claim.
 
 ### Migration and staged acceptance
 
 Keep checkout paths and working remotes intact unless separately changed. Update owned current targets/docs/scripts/templates/examples/namespaces without rewriting third-party sources, external identities, supplied original design artifacts or historical measurements. Original language/syntax/ownership/C/performance requirements remain in force.
 
-`coval migrate` explicitly migrates existing `cairn.toml`, `cairn.lock` and `.crn` sources where present. Preserve manifest settings and locked identities; a file rename must not silently re-resolve dependencies. Conflicting old/new manifests/locks or duplicate migrated source paths are errors before mutation. Unsupported legacy lock formats require an explicit remedy, not guessed conversion. Temporary legacy support is documented and distinguishes compiler/project-tool roles. Incompatible cache formats use versioned identities; unrelated caches are not deleted.
+`crux migrate` explicitly migrates existing `cairn.toml`, `cairn.lock` and `.crn` sources where present. Preserve manifest settings and locked identities; a file rename must not silently re-resolve dependencies. Conflicting old/new manifests/locks or duplicate migrated source paths are errors before mutation. Unsupported legacy lock formats require an explicit remedy, not guessed conversion. Temporary legacy support is documented and distinguishes compiler/project-tool roles. Incompatible cache formats use versioned identities; unrelated caches are not deleted.
 
-After securing the current compiler milestone, verify manifest/local graph parsing, portable package identities, cycles/aliases, versioned locking/offline policy and two local Coval packages through the normal CLI. Then compile one declared C-source library with bindings and link a real Coval-to-C call when the C ABI permits it. Exercise unchanged builds, Coval edits, C/header edits, target/definition changes, native conflicts, missing tools, host/target separation and path spaces. If C ABI execution is unavailable, complete independent graph/cache work and mark that integration unsupported. Pinned Git, larger workspaces, adapters, prebuilt distribution, registry hosting and publishing can follow; unsupported routes remain visible through capabilities. No placeholder package or weakened safety substitutes for an executed integration test.
+After securing the current compiler milestone, verify manifest/local graph parsing, portable package identities, cycles/aliases, versioned locking/offline policy and two local Crux packages through the normal CLI. Then compile one declared C-source library with bindings and link a real Crux-to-C call when the C ABI permits it. Exercise unchanged builds, Crux edits, C/header edits, target/definition changes, native conflicts, missing tools, host/target separation and path spaces. If C ABI execution is unavailable, complete independent graph/cache work and mark that integration unsupported. Pinned Git, larger workspaces, adapters, prebuilt distribution, registry hosting and publishing can follow; unsupported routes remain visible through capabilities. No placeholder package or weakened safety substitutes for an executed integration test.
 
 ## 19. Agent-friendly tooling contract
 
@@ -666,9 +666,9 @@ Edits include applicability (`machine_applicable` or `requires_review`) and the 
 
 ### Verification and editing
 
-Ship small positive and negative conformance examples with expected diagnostic codes. `coval test` supports explicit test selection, machine-readable outcomes, and real execution status. A capability or test result cannot say passed when the target toolchain, runtime, or feature was unavailable; use unsupported/skipped with a reason.
+Ship small positive and negative conformance examples with expected diagnostic codes. `crux test` supports explicit test selection, machine-readable outcomes, and real execution status. A capability or test result cannot say passed when the target toolchain, runtime, or feature was unavailable; use unsupported/skipped with a reason.
 
-Implement the formatter and language server in the compiler's existing implementation language, reusing shared parsing, name resolution, type information and diagnostics. Inspect and extend working tooling before replacing it. Keep editor extensions thin, using each editor's required integration technology. Preserve eventual migration to Coval as a backlog item, formatter first and language server later, while retaining shared compiler infrastructure.
+Implement the formatter and language server in the compiler's existing implementation language, reusing shared parsing, name resolution, type information and diagnostics. Inspect and extend working tooling before replacing it. Keep editor extensions thin, using each editor's required integration technology. Preserve eventual migration to Crux as a backlog item, formatter first and language server later, while retaining shared compiler infrastructure.
 
 Deliver incrementally: (1) Zed Tree-sitter support and a VS Code syntax grammar with file associations, comments, indentation and bracket handling; (2) compiler-backed diagnostics, document symbols, hover and go-to-definition; (3) scope-aware completion, member and `module::` completion, signature help and documentation; (4) references, symbol-aware rename, semantic highlighting and selected code actions. The first usable milestone combines syntax integration, shared formatting and stage-two semantic features in both editors on a representative standard-library module. Report working capabilities, installation, limitations and executed validation; protocol tests alone do not prove editor acceptance.
 
@@ -727,7 +727,7 @@ Measure compiler performance independently in development and release modes: col
 
 Later gates include generic substitution through borrowed types, interface dispatch safety, shared interior mutability, thread transfer, mutex guard suspension, task cancellation while borrowed buffers remain live, early scope exit with unfinished children, stable async frames, and foreign callbacks outliving owners.
 
-ABI tests call C from Coval and Coval from C, including mixed scalar/aggregate arguments, by-value returns, nullable pointers, callbacks, static/shared linking, and generated headers compiled as C and C++. Compare layouts and call behavior per target; a scalar-only demo is not full C ABI conformance.
+ABI tests call C from Crux and Crux from C, including mixed scalar/aggregate arguments, by-value returns, nullable pointers, callbacks, static/shared linking, and generated headers compiled as C and C++. Compare layouts and call behavior per target; a scalar-only demo is not full C ABI conformance.
 
 Freestanding, text/path edge cases, deterministic formatting, JSON schema validation, stale-fix rejection, cache invalidation, and cross-host/target configuration require dedicated tests. Fuzz lexer/parser and selected unsafe containers once they exist; report fuzz duration and findings without claiming proof.
 
@@ -735,7 +735,7 @@ Before implementing a later milestone, resolve its documented gate in a short de
 
 ## 22. Reference material for implementation
 
-These are engineering references, not imported Coval semantics:
+These are engineering references, not imported Crux semantics:
 
 - LLVM IR and frontend guidance: https://llvm.org/docs/LangRef.html and https://llvm.org/docs/Frontend/PerformanceTips.html
 - Cross-target SDK/sysroot/toolchain requirements: https://clang.llvm.org/docs/CrossCompilation.html
@@ -743,4 +743,4 @@ These are engineering references, not imported Coval semantics:
 - Go concurrency implementation context: https://go.dev/doc/faq and https://go.dev/doc/effective_go
 - Structured concurrency context: https://docs.swift.org/latest/documentation/the-swift-programming-language/concurrency/
 
-Pin and verify the actual LLVM/toolchain versions used by the implementation. Compiler tests and documented contracts, not resemblance to another language, determine Coval behavior.
+Pin and verify the actual LLVM/toolchain versions used by the implementation. Compiler tests and documented contracts, not resemblance to another language, determine Crux behavior.

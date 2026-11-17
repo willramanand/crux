@@ -1,6 +1,6 @@
-#include "coval.hpp"
+#include "crux.hpp"
 
-namespace coval {
+namespace crux {
 namespace {
 using Live = std::set<int>;
 
@@ -1933,4 +1933,4 @@ void check_borrows(Program& program) {
         }
     }
 }
-} // namespace coval
+} // namespace crux

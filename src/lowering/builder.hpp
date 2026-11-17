@@ -18,11 +18,11 @@
 #include <utility>
 #include <vector>
 
-namespace coval::lowering {
+namespace crux::lowering {
 struct IrTypeNode;
 
 // An interned IR type. Two types are equal when their spellings are: `{T}` and `{ T }` differ,
-// as two emission sites that spell one Coval type differently are a lowering bug.
+// as two emission sites that spell one Crux type differently are a lowering bug.
 class IrType {
   public:
     IrType() = default;
@@ -312,7 +312,7 @@ class FunctionBuilder {
     void ret();
     void ret(const Value& value);
     void unreachable();
-    // Branches on `failure` to a block that calls coval_panic(message, source, line, column).
+    // Branches on `failure` to a block that calls crux_panic(message, source, line, column).
     void guard(const Value& failure, const Addr& message, const Addr& source, size_t line,
                size_t column);
     // for (i = 0; i < count; ++i) body(i), with an i64 counter in an entry-block slot.
@@ -346,4 +346,4 @@ class FunctionBuilder {
     std::ostringstream frame, body;
     std::set<std::string> slots;
 };
-} // namespace coval::lowering
+} // namespace crux::lowering

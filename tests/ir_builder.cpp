@@ -8,7 +8,7 @@
 #include <stdexcept>
 #include <string>
 
-using namespace coval::lowering;
+using namespace crux::lowering;
 
 namespace {
 void require(bool condition, const std::string& message) {
@@ -17,7 +17,7 @@ void require(bool condition, const std::string& message) {
     }
 }
 
-// A module with one open function `@f` returning `result`, and the coval_panic signature.
+// A module with one open function `@f` returning `result`, and the crux_panic signature.
 struct Fixture {
     IrTypes types;
     ModuleBuilder module{types};
@@ -25,7 +25,7 @@ struct Fixture {
     explicit Fixture(bool void_result = false) {
         auto ptr = types.ptr(), i32 = types.i32();
         module.declare(
-            {"coval_panic", types.void_type(), {ptr, ptr, i32, i32}, {{}, {}, {}, {}}, {}});
+            {"crux_panic", types.void_type(), {ptr, ptr, i32, i32}, {{}, {}, {}, {}}, {}});
         fn.open("f", void_result ? types.void_type() : i32);
     }
     // The body text emitted so far (the function is closed).
@@ -63,13 +63,13 @@ void expect_mismatch(const std::function<void(Fixture&)>& emit, const std::strin
 void types() {
     IrTypes t;
     require(t.integer(32) == t.i32(), "integers interned");
-    auto p = t.named("coval_user_P");
-    require(p.text() == "%coval_user_P", "named spelling");
+    auto p = t.named("crux_user_P");
+    require(p.text() == "%crux_user_P", "named spelling");
     require(t.fields(p) == nullptr, "no body before set_body");
     t.set_body(p, {t.i32(), t.i64()});
     require(t.fields(p) && t.fields(p)->size() == 2, "body registered");
     auto result = t.literal({t.i32(), t.literal({t.i32()}, false), t.literal({p}, false)}, true);
-    require(result.text() == "{ i32, {i32}, {%coval_user_P} }", "Result spelling " + result.text());
+    require(result.text() == "{ i32, {i32}, {%crux_user_P} }", "Result spelling " + result.text());
     require(t.literal({}, false).text() == "{}", "empty literal");
     require(t.literal({t.i1(), t.i32()}, true).text() == "{ i1, i32 }", "optional spelling");
     require(t.literal({t.i1(), t.i32()}, false) != t.literal({t.i1(), t.i32()}, true),
@@ -100,7 +100,7 @@ void goldens() {
     expect_text(
         [](Fixture& f) {
             auto& t = f.types;
-            auto p = t.named("coval_user_P");
+            auto p = t.named("crux_user_P");
             t.set_body(p, {t.i32(), t.literal({t.i64(), t.i1()}, false)});
             auto a = f.fn.stack_slot("%agg0", p);
             auto b = f.fn.stack_slot("%agg1", p);
@@ -110,12 +110,12 @@ void goldens() {
             require(inner.pointee == t.i64() && inner.root == "%agg0", "field type and root");
             f.fn.unreachable();
         },
-        head + "  %agg0 = alloca %coval_user_P\n  %agg1 = alloca %coval_user_P\n"
+        head + "  %agg0 = alloca %crux_user_P\n  %agg1 = alloca %crux_user_P\n"
                "  call void @llvm.memcpy.p0.p0.i64(ptr %agg0, ptr %agg1, i64 ptrtoint (ptr "
-               "getelementptr (%coval_user_P, ptr null, i32 1) to i64), i1 false)\n"
+               "getelementptr (%crux_user_P, ptr null, i32 1) to i64), i1 false)\n"
                "  call void @llvm.memset.p0.i64(ptr %agg1, i8 0, i64 ptrtoint (ptr getelementptr "
-               "(%coval_user_P, ptr null, i32 1) to i64), i1 false)\n"
-               "  %v0 = getelementptr %coval_user_P, ptr %agg0, i32 0, i32 1, i32 0\n  "
+               "(%crux_user_P, ptr null, i32 1) to i64), i1 false)\n"
+               "  %v0 = getelementptr %crux_user_P, ptr %agg0, i32 0, i32 1, i32 0\n  "
                "unreachable\n}\n\n",
         "memcpy/memset/field");
     expect_text(
@@ -148,7 +148,7 @@ void goldens() {
         head + "  %v0 = call { i32, i1 } @llvm.sadd.with.overflow.i32(i32 1, i32 2)\n"
                "  %v1 = extractvalue { i32, i1 } %v0, 0\n  %v2 = extractvalue { i32, i1 } %v0, 1\n"
                "  br i1 %v2, label %b0, label %b1\nb0:\n"
-               "  call void @coval_panic(ptr @.msg0, ptr @.source.0, i32 3, i32 7)\n  "
+               "  call void @crux_panic(ptr @.msg0, ptr @.source.0, i32 3, i32 7)\n  "
                "unreachable\nb1:\n"
                "  %v3 = icmp slt i32 %v1, 2\n  %v4 = xor i1 %v3, true\n  %v5 = zext i1 %v4 to i32\n"
                "  ret i32 %v5\n}\n\n",
@@ -181,7 +181,7 @@ void goldens() {
             auto slice = t.literal({t.ptr(), t.i64()}, true);
             auto v = f.fn.insert(f.fn.poison(slice), Value{t.ptr(), "%p"}, 0);
             auto w = f.fn.insert(v, f.fn.integer(t.i64(), "3"), 1);
-            auto big = t.named("coval_user_Big");
+            auto big = t.named("crux_user_Big");
             t.set_body(big, {t.array(4096, t.i8())});
             f.module.declare({"g", t.void_type(), {slice, t.ptr()}, {{}, big}, big});
             auto ret = f.fn.stack_slot("%agg0", big), copy = f.fn.stack_slot("%agg1", big);
@@ -189,10 +189,10 @@ void goldens() {
             f.fn.unreachable();
         },
         head +
-            "  %agg0 = alloca %coval_user_Big\n  %agg1 = alloca %coval_user_Big\n"
+            "  %agg0 = alloca %crux_user_Big\n  %agg1 = alloca %crux_user_Big\n"
             "  %v0 = insertvalue { ptr, i64 } poison, ptr %p, 0\n  %v1 = insertvalue { ptr, i64 } "
             "%v0, i64 3, 1\n"
-            "  call void @g(ptr noalias sret(%coval_user_Big) %agg0, { ptr, i64 } %v1, ptr %agg1)\n"
+            "  call void @g(ptr noalias sret(%crux_user_Big) %agg0, { ptr, i64 } %v1, ptr %agg1)\n"
             "  unreachable\n}\n\n",
         "insert/call sret");
     expect_text(
@@ -226,12 +226,12 @@ void goldens() {
     // Type definitions: an enum body is spaced, a struct body tight.
     Fixture d;
     auto& t = d.types;
-    auto e = t.named("coval_user_E"), s = t.named("coval_user_S");
+    auto e = t.named("crux_user_E"), s = t.named("crux_user_S");
     d.module.define_type(
         e, t.literal({t.i32(), t.literal({t.i64(), t.i1()}, false), t.literal({}, false)}, true));
     d.module.define_type(s, t.literal({}, false));
     require(d.module.declarations_text() ==
-                "%coval_user_E = type { i32, {i64, i1}, {} }\n%coval_user_S = type {}\n",
+                "%crux_user_E = type { i32, {i64, i1}, {} }\n%crux_user_S = type {}\n",
             "type definitions: " + d.module.declarations_text());
     require(t.fields(e) && t.fields(e)->size() == 3 && t.fields(s) && t.fields(s)->empty(),
             "definitions register the bodies");
@@ -250,7 +250,7 @@ void goldens() {
     h.module.declare(entry);
     h.module.entry_point(h.module.callee("user_main"));
     auto code = h.module.take_code();
-    require(code == "define internal void @big(ptr noalias sret(%coval_user_S) %ret, ptr noalias "
+    require(code == "define internal void @big(ptr noalias sret(%crux_user_S) %ret, ptr noalias "
                     "readonly captures(none) %s0, i64 %arg1) inlinehint "
                     "\"probe-stack\"=\"inline-asm\" {\nentry:\n  ret void\n}\n\n"
                     "define i32 @main() {\nentry:\n  %status = call i32 @user_main()\n"
@@ -260,8 +260,8 @@ void goldens() {
 
 void mismatches() {
     expect_mismatch(
-        [](Fixture& f) { f.module.define_type(f.types.named("coval_user_X"), f.types.i32()); },
-        "body of %coval_user_X: expected a literal struct, got i32", "type body not a struct");
+        [](Fixture& f) { f.module.define_type(f.types.named("crux_user_X"), f.types.i32()); },
+        "body of %crux_user_X: expected a literal struct, got i32", "type body not a struct");
     expect_mismatch(
         [](Fixture& f) {
             auto slot = f.fn.stack_slot("%s0", f.types.i64());
@@ -287,45 +287,45 @@ void mismatches() {
         "phi: expected i32, got i1", "phi incoming");
     expect_mismatch(
         [](Fixture& f) {
-            f.fn.call(f.module.callee("coval_panic"), {f.fn.integer(f.types.i32(), "1")});
+            f.fn.call(f.module.callee("crux_panic"), {f.fn.integer(f.types.i32(), "1")});
         },
-        "call @coval_panic: expected 4 arguments, got 1", "call arity");
+        "call @crux_panic: expected 4 arguments, got 1", "call arity");
     expect_mismatch(
         [](Fixture& f) {
             auto& t = f.types;
-            f.fn.call(f.module.callee("coval_panic"),
+            f.fn.call(f.module.callee("crux_panic"),
                       {Value{t.ptr(), "@a"}, Value{t.ptr(), "@b"}, f.fn.integer(t.i64(), "1"),
                        f.fn.integer(t.i32(), "1")});
         },
-        "call @coval_panic argument 2: expected i32, got i64", "call argument");
+        "call @crux_panic argument 2: expected i32, got i64", "call argument");
     expect_mismatch(
         [](Fixture& f) {
             auto& t = f.types;
-            auto big = t.named("coval_user_Big");
+            auto big = t.named("crux_user_Big");
             t.set_body(big, {t.array(4096, t.i8())});
             f.module.declare({"g", t.void_type(), {}, {}, big});
             auto wrong = f.fn.stack_slot("%agg0", t.array(4096, t.i8()));
             f.fn.call(f.module.callee("g"), {}, &wrong);
         },
-        "call @g sret: expected %coval_user_Big, got [4096 x i8]", "call sret");
+        "call @g sret: expected %crux_user_Big, got [4096 x i8]", "call sret");
     expect_mismatch(
         [](Fixture& f) {
             auto& t = f.types;
-            auto big = t.named("coval_user_Big");
+            auto big = t.named("crux_user_Big");
             t.set_body(big, {t.i64()});
             f.module.declare({"h", t.void_type(), {t.ptr()}, {big}, {}});
             auto wrong = f.fn.stack_slot("%agg0", t.i64());
             f.fn.call(f.module.callee("h"), {Arg(wrong, t)});
         },
-        "call @h argument 0: expected %coval_user_Big, got i64", "call argument pointee");
+        "call @h argument 0: expected %crux_user_Big, got i64", "call argument pointee");
     expect_mismatch(
         [](Fixture& f) {
             auto& t = f.types;
-            auto p = t.named("coval_user_P");
+            auto p = t.named("crux_user_P");
             t.set_body(p, {t.i32()});
             f.fn.field(f.fn.stack_slot("%s0", p), 1);
         },
-        "field 1: expected a struct with at least 2 fields, got %coval_user_P", "gep range");
+        "field 1: expected a struct with at least 2 fields, got %crux_user_P", "gep range");
     expect_mismatch(
         [](Fixture& f) {
             f.fn.element(f.fn.stack_slot("%s0", f.types.i32()), f.fn.integer(f.types.i64(), "0"),
@@ -354,17 +354,17 @@ void mismatches() {
     expect_mismatch(
         [](Fixture& f) {
             auto& t = f.types;
-            auto big = t.named("coval_user_Big");
+            auto big = t.named("crux_user_Big");
             t.set_body(big, {t.i64()});
             f.module.declare({"k", t.void_type(), {}, {}, big});
             f.fn.call(f.module.callee("k"), {});
         },
-        "call @k sret: expected %coval_user_Big, got nothing", "missing sret");
+        "call @k sret: expected %crux_user_Big, got nothing", "missing sret");
     expect_mismatch(
         [](Fixture& f) {
-            f.fn.field(f.fn.stack_slot("%s0", f.types.named("coval_user_Opaque")), 0);
+            f.fn.field(f.fn.stack_slot("%s0", f.types.named("crux_user_Opaque")), 0);
         },
-        "field: expected a struct with a body, got %coval_user_Opaque", "field on bodyless struct");
+        "field: expected a struct with a body, got %crux_user_Opaque", "field on bodyless struct");
     expect_mismatch([](Fixture& f) { f.fn.ret(f.fn.integer(f.types.i64(), "0")); },
                     "ret: expected i32, got i64", "ret type");
     expect_mismatch([](Fixture& f) { f.fn.ret(); }, "ret: expected i32, got void",
@@ -391,8 +391,8 @@ void mismatches() {
         },
         "add: expected i32, got i8", "binary mixed");
     expect_mismatch(
-        [](Fixture& f) { f.module.declare({"coval_panic", f.types.void_type(), {}, {}, {}}); },
-        "two signatures for @coval_panic", "conflicting signature");
+        [](Fixture& f) { f.module.declare({"crux_panic", f.types.void_type(), {}, {}, {}}); },
+        "two signatures for @crux_panic", "conflicting signature");
     expect_mismatch(
         [](Fixture& f) {
             f.module.declare({"two", f.types.void_type(), {f.types.i64(), f.types.i64()}, {}, {}});

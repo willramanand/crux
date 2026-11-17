@@ -1,4 +1,4 @@
-#include "coval.hpp"
+#include "crux.hpp"
 
 #include <array>
 #include <cstdio>
@@ -8,7 +8,7 @@
 #include <unistd.h>
 #endif
 
-namespace coval {
+namespace crux {
 namespace {
 using File = std::unique_ptr<FILE, decltype(&std::fclose)>;
 File temporary() {
@@ -124,4 +124,4 @@ ProcessOutput capture_process(const std::vector<std::string>& arguments, size_t 
     result.err = contents(error.get(), limit, result.truncated);
     return result;
 }
-} // namespace coval
+} // namespace crux

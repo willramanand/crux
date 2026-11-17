@@ -2,7 +2,7 @@
 
 #include <toml.hpp>
 
-namespace coval {
+namespace crux {
 namespace fs = std::filesystem;
 FormatConfiguration format_configuration(const fs::path& logical_file,
                                          const fs::path& explicit_config) {
@@ -16,7 +16,7 @@ FormatConfiguration format_configuration(const fs::path& logical_file,
     } else {
         auto directory = fs::absolute(logical_file).lexically_normal().parent_path();
         for (;;) {
-            auto candidate = directory / "coval-fmt.toml";
+            auto candidate = directory / "crux-fmt.toml";
             if (fs::exists(candidate)) {
                 if (!fs::is_regular_file(candidate)) {
                     throw FormatError("FMT0001", "formatter configuration is not a file: " +
@@ -101,4 +101,4 @@ FormatConfiguration format_configuration(const fs::path& logical_file,
     }
     return result;
 }
-} // namespace coval
+} // namespace crux

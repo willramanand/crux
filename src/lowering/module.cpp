@@ -1,21 +1,21 @@
 #include "lowering/backend.hpp"
 
-namespace coval::lowering {
+namespace crux::lowering {
 void Backend::emit_drop(const Type& type) {
     fn.restart_temps();
     const auto& name = drop_names.at(type.name);
     fn.define("internal", module.callee(name), {{"", "%object"}}, {});
     const auto object = fn.parameter("%object", ir(type));
-    // coval_note_drop(label) under --trace-resources.
+    // crux_note_drop(label) under --trace-resources.
     auto note = [&] {
         auto label_text = Value{types.ptr(), type_label(type)};
-        fn.call(module.callee("coval_note_drop"), {label_text});
+        fn.call(module.callee("crux_note_drop"), {label_text});
     };
     if (type.form == Type::Owner) {
         auto payload = fn.load(object);
         drop_at(*type.element, Addr::assume(payload, ir(*type.element)));
         auto label_text = Value{types.ptr(), type_label(*type.element)};
-        fn.call(module.callee("coval_deallocate"), {payload, label_text});
+        fn.call(module.callee("crux_deallocate"), {payload, label_text});
     } else if (type.form == Type::Optional) {
         auto tag = fn.field(object, 0);
         auto active = fn.load(tag);
@@ -78,10 +78,10 @@ Backend::Backend(const Program& program, const LoweringOptions& options)
     : program(program), options(options) {
     // The runtime (runtime/panic.c); run() prints these declarations.
     auto ptr = types.ptr(), i32 = types.i32(), none = types.void_type();
-    module.declare({"coval_panic", none, {ptr, ptr, i32, i32}, {}, {}});
-    module.declare({"coval_allocate", ptr, {types.i64(), ptr, ptr, i32, i32}, {}, {}});
-    module.declare({"coval_deallocate", none, {ptr, ptr}, {}, {}});
-    module.declare({"coval_note_drop", none, {ptr}, {}, {}});
+    module.declare({"crux_panic", none, {ptr, ptr, i32, i32}, {}, {}});
+    module.declare({"crux_allocate", ptr, {types.i64(), ptr, ptr, i32, i32}, {}, {}});
+    module.declare({"crux_deallocate", none, {ptr, ptr}, {}, {}});
+    module.declare({"crux_note_drop", none, {ptr}, {}, {}});
 }
 std::string Backend::run() {
     declare_types();
@@ -116,7 +116,7 @@ std::string Backend::run() {
             begin_function(f);
             if (options.type_fault) {
                 // Fault injection: an i64 stored through a pointer to i32 must never print.
-                fn.store(fn.integer(types.i64(), "0"), fn.stack_slot("%coval.fault", types.i32()));
+                fn.store(fn.integer(types.i64(), "0"), fn.stack_slot("%crux.fault", types.i32()));
             }
             statement(*f.body);
             if (!fn.ended()) {
@@ -136,18 +136,18 @@ std::string Backend::run() {
         auto type = drop_types[i];
         emit_drop(type);
     }
-    return "; Coval typed value lowering; runtime checks precede optimization\n" +
+    return "; Crux typed value lowering; runtime checks precede optimization\n" +
            std::string("target triple = \"") + program.target->llvm_triple + "\"\n" +
-           module.globals_text() + "\ndeclare void @coval_panic(ptr, ptr, i32, i32) noreturn\n" +
-           "declare ptr @coval_allocate(i64, ptr, ptr, i32, i32)\n"
-           "declare void @coval_deallocate(ptr, ptr)\n"
-           "declare void @coval_note_drop(ptr)\n" +
+           module.globals_text() + "\ndeclare void @crux_panic(ptr, ptr, i32, i32) noreturn\n" +
+           "declare ptr @crux_allocate(i64, ptr, ptr, i32, i32)\n"
+           "declare void @crux_deallocate(ptr, ptr)\n"
+           "declare void @crux_note_drop(ptr)\n" +
            module.declarations_text() + "\n" + module.code_text();
 }
-} // namespace coval::lowering
+} // namespace crux::lowering
 
-namespace coval {
+namespace crux {
 std::string llvm_ir(const Program& program, const LoweringOptions& options) {
     return lowering::Backend(program, options).run();
 }
-} // namespace coval
+} // namespace crux

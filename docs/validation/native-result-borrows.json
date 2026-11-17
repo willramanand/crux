@@ -119,9 +119,9 @@
           "exit_code": 42,
           "compiler_sha256": "b8b2002ebe166a7b12612ef61941c80c6882f3758a72819f92bd23ed1af345aa",
           "argv": [
-            "C:\\repos\\cairn\\build\\covalc.exe",
+            "C:\\repos\\cairn\\build\\cruxc.exe",
             "build",
-            "C:\\repos\\cairn\\examples\\borrowed-results.coval",
+            "C:\\repos\\cairn\\examples\\borrowed-results.cx",
             "-o",
             "C:\\repos\\cairn\\build\\result-borrow-example-O0.exe",
             "--format",
@@ -134,9 +134,9 @@
           "exit_code": 42,
           "compiler_sha256": "b8b2002ebe166a7b12612ef61941c80c6882f3758a72819f92bd23ed1af345aa",
           "argv": [
-            "C:\\repos\\cairn\\build\\covalc.exe",
+            "C:\\repos\\cairn\\build\\cruxc.exe",
             "build",
-            "C:\\repos\\cairn\\examples\\borrowed-results.coval",
+            "C:\\repos\\cairn\\examples\\borrowed-results.cx",
             "-o",
             "C:\\repos\\cairn\\build\\result-borrow-example-O2.exe",
             "--format",
@@ -150,9 +150,9 @@
           "exit_code": 42,
           "compiler_sha256": "e881ac7ed17e10823e823bca297e6cb75063923730327df35a0da1923278eefb",
           "argv": [
-            "C:\\repos\\cairn\\build-release\\covalc.exe",
+            "C:\\repos\\cairn\\build-release\\cruxc.exe",
             "build",
-            "C:\\repos\\cairn\\examples\\borrowed-results.coval",
+            "C:\\repos\\cairn\\examples\\borrowed-results.cx",
             "-o",
             "C:\\repos\\cairn\\build-release\\result-borrow-example-O0.exe",
             "--format",
@@ -165,9 +165,9 @@
           "exit_code": 42,
           "compiler_sha256": "e881ac7ed17e10823e823bca297e6cb75063923730327df35a0da1923278eefb",
           "argv": [
-            "C:\\repos\\cairn\\build-release\\covalc.exe",
+            "C:\\repos\\cairn\\build-release\\cruxc.exe",
             "build",
-            "C:\\repos\\cairn\\examples\\borrowed-results.coval",
+            "C:\\repos\\cairn\\examples\\borrowed-results.cx",
             "-o",
             "C:\\repos\\cairn\\build-release\\result-borrow-example-O2.exe",
             "--format",
@@ -186,9 +186,9 @@
           "exit_code": 42,
           "compiler_sha256": "eec53e8896d80183992918778ef97b2efcf2cbc26a9be92b1b9f019e5167dad5",
           "argv": [
-            "/mnt/c/repos/cairn/build-linux/covalc",
+            "/mnt/c/repos/cairn/build-linux/cruxc",
             "build",
-            "/mnt/c/repos/cairn/examples/borrowed-results.coval",
+            "/mnt/c/repos/cairn/examples/borrowed-results.cx",
             "-o",
             "/mnt/c/repos/cairn/build-linux/result-borrow-example-O0",
             "--format",
@@ -201,9 +201,9 @@
           "exit_code": 42,
           "compiler_sha256": "eec53e8896d80183992918778ef97b2efcf2cbc26a9be92b1b9f019e5167dad5",
           "argv": [
-            "/mnt/c/repos/cairn/build-linux/covalc",
+            "/mnt/c/repos/cairn/build-linux/cruxc",
             "build",
-            "/mnt/c/repos/cairn/examples/borrowed-results.coval",
+            "/mnt/c/repos/cairn/examples/borrowed-results.cx",
             "-o",
             "/mnt/c/repos/cairn/build-linux/result-borrow-example-O2",
             "--format",
@@ -217,9 +217,9 @@
           "exit_code": 42,
           "compiler_sha256": "0c46e79c8be0116ce66eab75bfcf413e3d6debe7a86889d7b8bc84444fe6b97d",
           "argv": [
-            "/mnt/c/repos/cairn/build-linux-release/covalc",
+            "/mnt/c/repos/cairn/build-linux-release/cruxc",
             "build",
-            "/mnt/c/repos/cairn/examples/borrowed-results.coval",
+            "/mnt/c/repos/cairn/examples/borrowed-results.cx",
             "-o",
             "/mnt/c/repos/cairn/build-linux-release/result-borrow-example-O0",
             "--format",
@@ -232,9 +232,9 @@
           "exit_code": 42,
           "compiler_sha256": "0c46e79c8be0116ce66eab75bfcf413e3d6debe7a86889d7b8bc84444fe6b97d",
           "argv": [
-            "/mnt/c/repos/cairn/build-linux-release/covalc",
+            "/mnt/c/repos/cairn/build-linux-release/cruxc",
             "build",
-            "/mnt/c/repos/cairn/examples/borrowed-results.coval",
+            "/mnt/c/repos/cairn/examples/borrowed-results.cx",
             "-o",
             "/mnt/c/repos/cairn/build-linux-release/result-borrow-example-O2",
             "--format",
@@ -262,7 +262,7 @@
     "src/borrowing.cpp": "1152b5717f22b02bb73b55b13a3b1996e69a926751bb2e16d445e1f09d509d6b",
     "src/checker.cpp": "77c9afdab3497ca3a43d4b51713425aa5cd2fa00c5d209a15ed6fd492e64c5ed",
     "src/config.hpp.in": "6c49eece1b5ff621b56fbb3fd4bfd19ae36635b0f7d777c31d4e8e3341faaa7b",
-    "src/coval.hpp": "519a75b00cbff3e9ef4dce14b1d482c9fc8a1a63d3df76a344f02497db4459ea",
+    "src/crux.hpp": "519a75b00cbff3e9ef4dce14b1d482c9fc8a1a63d3df76a344f02497db4459ea",
     "src/llvm_backend.cpp": "eea20558a04f32e916d9062414d8c26212881fbf320bcc407292910547478820",
     "src/main.cpp": "2e19ea6d388f44858b9784940839dff034465f8c3f8d4ccb3dd1b2707dc17f7c",
     "src/modules.cpp": "ce846b71ce4114337c032f7eaaad047e15d6aa1cbf2bd2bbd27c5ec47bd3f7fb",
@@ -282,9 +282,9 @@
     "tests/type_parser.cpp": "3726e0b166118d7a5c69491706d4c96043ad06908a2d9f3130491b3117d91048"
   },
   "source_provenance": {
-    "Coval_Language_Spec_v0.md": "58b38a3ea71270885d98742c995d911b18905abd64f8d2928191a7a355f88b48",
-    "Coval_Ownership_Refinements.md": "8fd9bbcfeae55130f7137e1a2ab9c19f63f78ec8482b23a81806fcea791904bb",
-    "Coval_Editor_Tooling_Requirements.md": "26a5faf9509e74baa60f6251751ba73917095e0b675c9a475597a810248bbaf4",
+    "Crux_Language_Spec_v0.md": "58b38a3ea71270885d98742c995d911b18905abd64f8d2928191a7a355f88b48",
+    "Crux_Ownership_Refinements.md": "8fd9bbcfeae55130f7137e1a2ab9c19f63f78ec8482b23a81806fcea791904bb",
+    "Crux_Editor_Tooling_Requirements.md": "26a5faf9509e74baa60f6251751ba73917095e0b675c9a475597a810248bbaf4",
     "design_extensions_manifest.json": "8d9b1369146fe2fabaf0cb56e36709883bc7174e42239fa5911e6146d21d849d"
   },
   "coverage": [
@@ -299,7 +299,7 @@
     "Nested projections, optional unwrap/default operations, result reassignment and all-path handling.",
     "Module privacy, selected-source interface fingerprints and cross-module calls.",
     "Block-arm statement matches end at their closing brace before a subsequent dereference statement.",
-    "Resource cleanup traces and previous compiler/project regressions in both Coval optimization modes."
+    "Resource cleanup traces and previous compiler/project regressions in both Crux optimization modes."
   ],
   "supplied_seeds": {
     "core": {

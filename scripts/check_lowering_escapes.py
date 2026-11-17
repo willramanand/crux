@@ -33,7 +33,7 @@ PATTERNS = {
 MAXIMUM = {
     # Value: an incoming %argN spilled to its frame slot.
     "abi.cpp": {"value": 1},
-    # Assume: dereference, slice data, coval_allocate result, borrowed match scrutinee.
+    # Assume: dereference, slice data, crux_allocate result, borrowed match scrutinee.
     # Value: a type label global for a payload.
     "expressions.cpp": {"assume": 4, "value": 1},
     "ir.cpp": {},

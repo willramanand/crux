@@ -1,11 +1,11 @@
-#include "coval.hpp"
+#include "crux.hpp"
 
 #include <cctype>
 #include <charconv>
 #include <cmath>
 #include <limits>
 
-namespace coval {
+namespace crux {
 namespace {
 const Unit::ImportedSymbol* imported_symbol(const Unit& unit, const std::string& name) {
     if (auto found = unit.imported_symbols.find(name); found != unit.imported_symbols.end()) {
@@ -2007,10 +2007,10 @@ void check(Program& program, bool executable) {
             throw;
         }
         for (auto& f : unit->module.functions) {
-            f.link_name = "coval_fn_" + unit->module.name + '$' + f.name;
+            f.link_name = "crux_fn_" + unit->module.name + '$' + f.name;
         }
         for (auto& c : unit->module.constants) {
-            c.link_name = "coval_const_" + unit->module.name + '$' + c.name;
+            c.link_name = "crux_const_" + unit->module.name + '$' + c.name;
         }
     }
     // Resolve all signatures before bodies, including forward-declared value types.
@@ -2454,4 +2454,4 @@ std::string interface_text(const Module& module) {
     }
     return out.str();
 }
-} // namespace coval
+} // namespace crux

@@ -1,6 +1,6 @@
 # Configured targets and conditional source
 
-The shared frontend target model is used by `covalc`, `coval` and the data intended for the future language server. It records OS, architecture, ABI, environment, LLVM triple, pointer bits and family membership. Target selection describes compilation inputs; it does not claim SDK availability, C ABI conformance or runtime validation.
+The shared frontend target model is used by `cruxc`, `crux` and the data intended for the future language server. It records OS, architecture, ABI, environment, LLVM triple, pointer bits and family membership. Target selection describes compilation inputs; it does not claim SDK availability, C ABI conformance or runtime validation.
 
 | Profile | OS | Architecture | ABI | Environment | Pointer bits |
 | --- | --- | --- | --- | --- | --- |
@@ -37,10 +37,10 @@ E0120 reports unknown target predicates, E0121 invalid values, E0122 invalid att
 ## Commands and host separation
 
 ```text
-covalc check main.coval --target macos-arm64 --format json
-coval check --target linux-arm64 --offline --locked
-covalc capabilities --target windows-arm64
-coval capabilities --target macos-arm64
+cruxc check main.cx --target macos-arm64 --format json
+crux check --target linux-arm64 --offline --locked
+cruxc capabilities --target windows-arm64
+crux capabilities --target macos-arm64
 ```
 
 The compiler and project tool both use the configured profile for checking and pass it through prepared source plans/CLI inputs. No LLVM generation, native recipe or target-program execution occurs in checking. Native build/run/test currently require a matching validated Windows/Linux x64 host toolchain; nonhost builds fail explicitly instead of invoking host code generation. Profile recognition and cross-target checking are not cross-compilation or native execution support.
@@ -54,14 +54,14 @@ The formatter preserves every target annotation and alternative without selectin
 The compiler suite generates small fixtures with incompatible selected signatures/types, checks each configured profile, and asserts exact success or diagnostic results. That detects accidental host selection without cross SDKs, linkers or target execution. Run just these groups against an existing build:
 
 ```powershell
-python tests/test_compiler.py build/covalc.exe build/target-validation -k target
-python tests/test_project.py build/coval.exe build/covalc.exe build/target-project-validation -k target
+python tests/test_compiler.py build/cruxc.exe build/target-validation -k target
+python tests/test_project.py build/crux.exe build/cruxc.exe build/target-project-validation -k target
 ```
 
 On Linux use the executable paths under `build-linux` without `.exe`. The selected host programs also execute at O0/O2; metadata tests compare emitted LLVM triples and inactive source spans. This validates selection behavior, conditional aliases, inactive dependencies, syntax/annotation errors, overlap diagnostics and configured-target forwarding. macOS/ARM64 checks remain analysis-only; none of these fixtures certify a filesystem backend.
 
 ## First filesystem milestone remains required
 
-`Coval_Target_Platform_Requirements.md` records the user amendment, including the first small real public filesystem operation. There is no public filesystem API/backend or standard-library source tree at this stage. Target fixtures and native selector programs are not filesystem conformance. Before implementing the operation, settle its public signature, portable behavior, native error mappings, cleanup/partial/concurrency semantics and controlled fault cases. Test the public Coval API on Windows/Linux before claiming those backends supported; macOS and other architectures remain unvalidated. The broader byte-read contract and short/mid-operation failure tests stay mandatory when read operations are introduced.
+`Crux_Target_Platform_Requirements.md` records the user amendment, including the first small real public filesystem operation. There is no public filesystem API/backend or standard-library source tree at this stage. Target fixtures and native selector programs are not filesystem conformance. Before implementing the operation, settle its public signature, portable behavior, native error mappings, cleanup/partial/concurrency semantics and controlled fault cases. Test the public Crux API on Windows/Linux before claiming those backends supported; macOS and other architectures remain unvalidated. The broader byte-read contract and short/mid-operation failure tests stay mandatory when read operations are introduced.
 
 The user's follow-up prioritizes strings/encoding first. `STANDARD_LIBRARY.md` records UTF-8 literals/views and explicit owned strings before filesystem integration, plus preimplementation contracts for portable errors, a small metadata operation and later byte reads. These contracts are not implemented API/conformance claims.

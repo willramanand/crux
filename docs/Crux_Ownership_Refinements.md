@@ -1,4 +1,4 @@
-# Coval ownership refinements
+# Crux ownership refinements
 
 Approved from the user's 16 November 2026 instructions. This amendment supersedes the earlier ban on user-written functions returning borrows. It preserves the ownership foundation, canonical module/member syntax and compiler/project-tool separation.
 

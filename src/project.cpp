@@ -2,7 +2,7 @@
 
 #include <toml.hpp>
 
-namespace coval::project {
+namespace crux::project {
 namespace {
 [[noreturn]] void fail(const std::string& code, const std::string& message) {
     throw Error(code, message);
@@ -16,8 +16,8 @@ std::string text(const toml::table& table) {
 constexpr size_t manifest_limit = size_t{1024} * 1024;
 toml::table document(const fs::path& path) {
     if (!fs::is_regular_file(path)) {
-        fail("PKG0002", "missing input: " + path.string() +
-                            "; prepare declared dependencies with coval fetch");
+        fail("PKG0002",
+             "missing input: " + path.string() + "; prepare declared dependencies with crux fetch");
     }
     // The limit is enforced on the bytes read, not the stat size, which can understate a
     // growing file or a /proc-style file that reports 0.
@@ -64,16 +64,15 @@ Package package_at(const fs::path& root, const fs::path& workspace,
                    const std::string& migrated_extension = {}) {
     if (!migration && fs::exists(root / "cairn.toml")) {
         fail("PKG0003", "legacy or conflicting manifest at " + root.string() +
-                            "; run coval migrate explicitly");
+                            "; run crux migrate explicitly");
     }
-    if (migration && fs::exists(root / "cairn.toml") && fs::exists(root / "coval.toml")) {
+    if (migration && fs::exists(root / "cairn.toml") && fs::exists(root / "crux.toml")) {
         fail("PKG0003", "both old and new manifests exist: " + root.string());
     }
-    auto data =
-        replacement
-            ? *replacement
-            : document(root / (migration && fs::exists(root / "cairn.toml") ? "cairn.toml"
-                                                                            : "coval.toml"));
+    auto data = replacement
+                    ? *replacement
+                    : document(root / (migration && fs::exists(root / "cairn.toml") ? "cairn.toml"
+                                                                                    : "crux.toml"));
     for (const auto& [key, unused] : data) {
         (void)unused;
         if (key.str() != "package" && key.str() != "dependencies" && key.str() != "tool" &&
@@ -84,7 +83,7 @@ Package package_at(const fs::path& root, const fs::path& workspace,
     }
     const auto* declaration = data["package"].as_table();
     if (!declaration) {
-        fail("PKG0001", "coval.toml requires [package]");
+        fail("PKG0001", "crux.toml requires [package]");
     }
     Package package;
     if (declaration->contains("build") || declaration->contains("hooks")) {
@@ -104,13 +103,13 @@ Package package_at(const fs::path& root, const fs::path& workspace,
         contained(root, (*declaration)["source_root"].value_or(std::string{"src"}));
     std::string entry = (*declaration)["entry"].value_or(std::string{});
     if (entry.empty()) {
-        if (fs::is_regular_file(root / "src/main.coval")) {
-            entry = "src/main.coval";
+        if (fs::is_regular_file(root / "src/main.cx")) {
+            entry = "src/main.cx";
         } else if (migration && fs::is_regular_file(root / "src/main.crn")) {
             entry = "src/main.crn";
         } else {
             entry = migration && fs::is_regular_file(root / "src/lib.crn") ? "src/lib.crn"
-                                                                           : "src/lib.coval";
+                                                                           : "src/lib.cx";
         }
     }
     if (!migrated_extension.empty()) {
@@ -120,16 +119,15 @@ Package package_at(const fs::path& root, const fs::path& workspace,
     }
     package.entry = contained(root, entry);
     auto counterpart = package.entry;
-    counterpart.replace_extension(package.entry.extension() == ".crn" ? ".coval" : ".crn");
+    counterpart.replace_extension(package.entry.extension() == ".crn" ? ".cx" : ".crn");
     if (migration && fs::exists(package.entry) && fs::exists(counterpart)) {
         fail("PKG0003", "duplicate old/new entry sources: " + package.entry.string());
     }
     if (!fs::is_regular_file(package.entry) && !(migration && fs::is_regular_file(counterpart))) {
         fail("PKG0002", "missing package entry: " + package.entry.string());
     }
-    if (package.entry.extension() != ".coval" &&
-        !(migration && package.entry.extension() == ".crn")) {
-        fail("PKG0003", "package entries require .coval sources; run coval migrate explicitly");
+    if (package.entry.extension() != ".cx" && !(migration && package.entry.extension() == ".crn")) {
+        fail("PKG0003", "package entries require .cx sources; run crux migrate explicitly");
     }
     if (data.contains("native")) {
         fail("PKG0901", "native recipes are being integrated; foreign-call/binding execution "
@@ -169,7 +167,7 @@ Package package_at(const fs::path& root, const fs::path& workspace,
         }
     }
     resolution.insert("dependencies", std::move(requirements));
-    // Persisted in coval.lock: keep the legacy spelling so existing locks stay valid.
+    // Persisted in crux.lock: keep the legacy spelling so existing locks stay valid.
     package.declaration = lock_fingerprint(text(resolution));
     package.id = "p_" + lock_fingerprint(package.name + '\n' + package.version + '\n' +
                                          portable(package.root, workspace));
@@ -588,29 +586,29 @@ fs::path discover(const fs::path& start) {
         fail("PKG0002", "requested manifest/directory does not exist: " + root.string());
     }
     if (fs::is_regular_file(root)) {
-        if (root.filename() != "coval.toml" && root.filename() != "cairn.toml") {
-            fail("PKG0001", "--manifest-path must name coval.toml or its containing directory");
+        if (root.filename() != "crux.toml" && root.filename() != "cairn.toml") {
+            fail("PKG0001", "--manifest-path must name crux.toml or its containing directory");
         }
         root = root.parent_path();
     }
     for (;;) {
         if (fs::exists(root / "cairn.toml")) {
             fail("PKG0003", "legacy/conflicting project manifest at " + root.string() +
-                                "; run coval migrate explicitly");
+                                "; run crux migrate explicitly");
         }
-        if (fs::is_regular_file(root / "coval.toml")) {
+        if (fs::is_regular_file(root / "crux.toml")) {
             return fs::canonical(root);
         }
         if (root == root.parent_path()) {
-            fail("PKG0002", "no coval.toml found; create a project with coval new NAME");
+            fail("PKG0002", "no crux.toml found; create a project with crux new NAME");
         }
         root = root.parent_path();
     }
 }
 Graph resolve(const fs::path& root, bool locked, bool prepare) {
-    const auto lock = root / "coval.lock";
+    const auto lock = root / "crux.lock";
     if (fs::exists(root / "cairn.lock")) {
-        fail("PKG0003", "legacy/conflicting lockfile; run coval migrate explicitly");
+        fail("PKG0003", "legacy/conflicting lockfile; run crux migrate explicitly");
     }
     if (fs::is_regular_file(lock)) {
         auto data = document(lock);
@@ -622,7 +620,7 @@ Graph resolve(const fs::path& root, bool locked, bool prepare) {
             return *graph;
         }
         if (locked || !prepare) {
-            fail("PKG0007", "lockfile is stale; run coval fetch without --locked to resolve the "
+            fail("PKG0007", "lockfile is stale; run crux fetch without --locked to resolve the "
                             "declaration change");
         }
         auto graph = fresh_graph(root);
@@ -630,12 +628,11 @@ Graph resolve(const fs::path& root, bool locked, bool prepare) {
         return graph;
     }
     if (locked) {
-        fail("PKG0007", "missing coval.lock; run coval fetch before using --locked");
+        fail("PKG0007", "missing crux.lock; run crux fetch before using --locked");
     }
     auto graph = fresh_graph(root);
     if (!prepare && graph.packages.size() > 1) {
-        fail("PKG0007",
-             "dependencies are not prepared; run coval fetch explicitly before checking");
+        fail("PKG0007", "dependencies are not prepared; run crux fetch explicitly before checking");
     }
     if (prepare) {
         write_changed(lock, text(locked_graph(graph)));
@@ -651,7 +648,7 @@ void add_dependency(const fs::path& root, const std::string& alias, const fs::pa
     if (!fs::is_directory(selected)) {
         fail("PKG0002", "local dependency is unavailable: " + selected.string());
     }
-    auto manifest = document(root / "coval.toml");
+    auto manifest = document(root / "crux.toml");
     auto* dependencies = manifest["dependencies"].as_table();
     if (!dependencies) {
         manifest.insert("dependencies", toml::table{});
@@ -672,16 +669,16 @@ void add_dependency(const fs::path& root, const std::string& alias, const fs::pa
         fail("PKG0003",
              "legacy/conflicting lockfile; migrate it explicitly before adding dependencies");
     }
-    if (fs::is_regular_file(root / "coval.lock") &&
-        document(root / "coval.lock")["format_version"].value_or(int64_t{0}) != 1) {
+    if (fs::is_regular_file(root / "crux.lock") &&
+        document(root / "crux.lock")["format_version"].value_or(int64_t{0}) != 1) {
         fail("PKG0007", "unsupported lock format; a compatible explicit migration is required");
     }
     dependencies->insert_or_assign(alias, toml::table{{"path", portable(selected, root)}});
     auto candidate = fresh_graph(root, &manifest);
-    writable_metadata(root / "coval.toml");
-    writable_metadata(root / "coval.lock");
-    write_changed(root / "coval.toml", text(manifest));
-    write_changed(root / "coval.lock", text(locked_graph(candidate)));
+    writable_metadata(root / "crux.toml");
+    writable_metadata(root / "crux.lock");
+    write_changed(root / "crux.toml", text(manifest));
+    write_changed(root / "crux.lock", text(locked_graph(candidate)));
 }
 std::string source_plan(const Graph& graph) {
     toml::array nodes;
@@ -724,19 +721,19 @@ void create(const fs::path& destination, bool library) {
         })) {
         fail("PKG0001", "new project requires a directory name");
     }
-    const auto entry = library ? "src/lib.coval" : "src/main.coval";
+    const auto entry = library ? "src/lib.cx" : "src/main.cx";
     const auto manifest = text(toml::table{
         {"package", toml::table{{"name", name}, {"version", "0.1.0"}, {"entry", entry}}}});
-    write_file(destination / "coval.toml", manifest);
+    write_file(destination / "crux.toml", manifest);
     write_file(destination / entry, library ? "module lib;\n\npub fn value(): i32 { return 42; }\n"
                                             : "module main;\n\nfn main(): i32 { return 0; }\n");
-    write_file(destination / ".gitignore", "/.coval/\n");
+    write_file(destination / ".gitignore", "/.crux/\n");
     resolve(fs::canonical(destination), false, true);
 }
 size_t migrate(const fs::path& root) {
     auto directory = fs::canonical(root);
     for (auto parent = directory;; parent = parent.parent_path()) {
-        if (fs::exists(parent / "cairn.toml") || fs::exists(parent / "coval.toml")) {
+        if (fs::exists(parent / "cairn.toml") || fs::exists(parent / "crux.toml")) {
             directory = parent;
             break;
         }
@@ -744,12 +741,12 @@ size_t migrate(const fs::path& root) {
             break;
         }
     }
-    const auto old_manifest = directory / "cairn.toml", new_manifest = directory / "coval.toml";
-    const auto old_lock = directory / "cairn.lock", new_lock = directory / "coval.lock";
+    const auto old_manifest = directory / "cairn.toml", new_manifest = directory / "crux.toml";
+    const auto old_lock = directory / "cairn.lock", new_lock = directory / "crux.lock";
     if ((fs::exists(old_manifest) && fs::exists(new_manifest)) ||
         (fs::exists(old_lock) && fs::exists(new_lock))) {
         fail("PKG0003",
-             "both legacy and Coval manifest/lock paths exist; resolve conflicts before migration");
+             "both legacy and Crux manifest/lock paths exist; resolve conflicts before migration");
     }
     const auto manifest_path = fs::exists(old_manifest) ? old_manifest : new_manifest;
     const auto lock_path = fs::exists(old_lock) ? old_lock : new_lock;
@@ -771,7 +768,7 @@ size_t migrate(const fs::path& root) {
         const auto entry = (*declaration)["entry"].value<std::string>();
         if (entry && fs::path(*entry).extension() == ".crn") {
             auto converted = fs::path(*entry);
-            converted.replace_extension(".coval");
+            converted.replace_extension(".cx");
             declaration->insert_or_assign("entry", converted.generic_string());
             manifest_after = text(*manifest);
         } else {
@@ -784,7 +781,7 @@ size_t migrate(const fs::path& root) {
         roots = {directory};
     }
     static const std::set<std::string> ignored = {
-        ".git",   ".cairn", ".coval",        ".codex-attachments", "third_party",
+        ".git",   ".cairn", ".crux",         ".codex-attachments", "third_party",
         "vendor", "build",  "build-release", "build-linux",        "build-linux-release"};
     for (const auto& source_root : roots) {
         if (!fs::is_directory(source_root)) {
@@ -796,11 +793,11 @@ size_t migrate(const fs::path& root) {
             if (entry.is_directory() &&
                 (entry.is_symlink() || ignored.contains(entry.path().filename().string()) ||
                  (entry.path() != directory && (fs::exists(entry.path() / "cairn.toml") ||
-                                                fs::exists(entry.path() / "coval.toml"))))) {
+                                                fs::exists(entry.path() / "crux.toml"))))) {
                 iterator.disable_recursion_pending();
                 continue;
             }
-            if ((entry.path().extension() == ".crn" || entry.path().extension() == ".coval") &&
+            if ((entry.path().extension() == ".crn" || entry.path().extension() == ".cx") &&
                 entry.is_regular_file()) {
                 if (entry.is_symlink()) {
                     fail("PKG0003", "symlinked legacy source requires explicit manual migration: " +
@@ -820,7 +817,7 @@ size_t migrate(const fs::path& root) {
         auto destination = source;
         const bool rename = source.extension() == ".crn";
         if (rename) {
-            destination.replace_extension(".coval");
+            destination.replace_extension(".cx");
         }
         contained(directory, portable(source, directory));
         contained(directory, portable(destination, directory));
@@ -864,7 +861,7 @@ size_t migrate(const fs::path& root) {
             const auto selected_root = fs::canonical(directory / required(*selected, "path"));
             auto old_package = package_at(selected_root, directory, nullptr, true);
             auto legacy_package = package_at(selected_root, directory, nullptr, true, ".crn");
-            auto new_package = package_at(selected_root, directory, nullptr, true, ".coval");
+            auto new_package = package_at(selected_root, directory, nullptr, true, ".cx");
             if (required(*selected, "id") != old_package.id ||
                 required(*selected, "name") != old_package.name ||
                 required(*selected, "version") != old_package.version ||
@@ -926,4 +923,4 @@ size_t migrate(const fs::path& root) {
     }
     return moves.size() + edits.size();
 }
-} // namespace coval::project
+} // namespace crux::project

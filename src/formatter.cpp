@@ -1,6 +1,6 @@
 #include "formatter.hpp"
 
-namespace coval {
+namespace crux {
 namespace {
 using Role = SyntaxLayout::Role;
 struct Item {
@@ -456,4 +456,4 @@ std::string format_source(Source& source, const FormatOptions& options) {
     }
     source.fail("E0902", "formatter cannot safely preserve this syntax; source unchanged", {0, 0});
 }
-} // namespace coval
+} // namespace crux

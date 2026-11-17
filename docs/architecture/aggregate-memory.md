@@ -76,7 +76,7 @@ cleanup/drop/defer/match/try/optional/owned behaviour identical, limit -> 1 MiB 
 | `??` | `view(a)`; yes edge copies payload immediately; fallback `into(b, dest)` on no edge; no phi |
 | match | non-borrowed: `into(scrutinee, %matchN)` (snapshot); bindings copy from GEP of `%matchN`; value arms `into(arm, dest)`, no phi |
 | Defer | `into(arg, %deferN.argI)` at defer time; cleanup passes slot pointers |
-| New | `into(payload, %agg)` -> `coval_allocate` -> copy. Keeps alloc order vs nested `new` (`resources()` asserts ids/frees) |
+| New | `into(payload, %agg)` -> `crux_allocate` -> copy. Keeps alloc order vs nested `new` (`resources()` asserts ids/frees) |
 | Member of rvalue | `view(base)` -> GEP -> load/copy |
 | Initializer / Variant / Present / ArrayLiteral | fields written into GEP(dest) in written order; `consume` after all fields (unchanged) |
 | Null / empty init / all-zero literal | tag store / nothing / `memset`. Inactive enum payload bytes uninitialised (drops and matches switch on tag first) |
@@ -125,7 +125,7 @@ IR size stays O(source), never O(array length): no per-element unrolled copies o
 
 ## File map
 
-- `src/lowering/` (new; replaces `src/llvm_backend.cpp`; `llvm_ir()` signature in coval.hpp unchanged):
+- `src/lowering/` (new; replaces `src/llvm_backend.cpp`; `llvm_ir()` signature in crux.hpp unchanged):
   - `backend.hpp`: Backend class decl, internal only.
   - `ir.{hpp,cpp}`: Frame, naming, line/instruction/begin/jump, guard, copy/zero/size helpers, intrinsic registry.
   - `types.cpp`: `ty()`, `repr()`, `abi_size()`, named type decls, constant globals.
@@ -213,7 +213,7 @@ and at step 8.
 ## Bump plan
 
 - No on-disk format change: IR internal; `interface_text` unchanged; cache key hashes compiler binary -> keep
-  `coval-cache-2`.
+  `crux-cache-2`.
 - CMake `project(VERSION)` patch bump at step 8.
 - No capability flag; limits documented in IMPLEMENTATION.md.
 
@@ -232,7 +232,7 @@ and at step 8.
 
 - Stack exhaustion: resolved -> `P0007` panic later (R6 handler); limits = impl limits. Original note: OS fault
   (Windows 0xC00000FD, Linux SIGSEGV) without location. Already true for recursion. -> asked user 2026-11-16.
-- Repeat initializer: resolved (`[value; N]`, `docs/Coval_Arrays_Text_Amendment.md`, R1c).
+- Repeat initializer: resolved (`[value; N]`, `docs/Crux_Arrays_Text_Amendment.md`, R1c).
 
 ## Existing findings (latent)
 

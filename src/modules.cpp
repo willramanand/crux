@@ -1,6 +1,6 @@
-#include "coval.hpp"
+#include "crux.hpp"
 
-namespace coval {
+namespace crux {
 namespace fs = std::filesystem;
 namespace {
 std::string import_spelling(const std::string& path) {
@@ -50,7 +50,7 @@ class Loader {
             if (auto found = owner.dependencies.find(alias); found != owner.dependencies.end()) {
                 auto local = name;
                 std::replace(local.begin(), local.end(), '.', '/');
-                if (probe(unit, import, result.module_root / (local + ".coval")) ||
+                if (probe(unit, import, result.module_root / (local + ".cx")) ||
                     names.contains(unit.package_id + '.' + name)) {
                     unit.source->fail(
                         "E0113", "dependency alias conflicts with a local module: '" + alias + "'",
@@ -82,7 +82,7 @@ class Loader {
     }
     fs::path counterpart(const fs::path& path) const {
         auto result = path;
-        result.replace_extension(extension == ".crn" ? ".coval" : ".crn");
+        result.replace_extension(extension == ".crn" ? ".cx" : ".crn");
         return result;
     }
     // Filesystem probes on import-derived paths never throw: a name the host cannot represent
@@ -124,14 +124,14 @@ class Loader {
         if (requested.package_entry && path.empty()) {
             unit.source->fail(
                 "E0901",
-                "this dependency has no Coval entry module; prepare supported bindings explicitly",
+                "this dependency has no Crux entry module; prepare supported bindings explicitly",
                 import.span);
         }
         if (probe(unit, import, path) && probe(unit, import, counterpart(path))) {
             unit.source->fail("E0115",
-                              "both legacy and Coval sources exist for module '" +
+                              "both legacy and Crux sources exist for module '" +
                                   import_spelling(import.path) +
-                                  "'; run coval migrate after resolving the conflict",
+                                  "'; run crux migrate after resolving the conflict",
                               import.span);
         }
         std::error_code error;
@@ -322,14 +322,14 @@ class Loader {
     Loader(Source& entry, Module module, const fs::path& root, const SourcePlan* plan,
            const TargetDescription& target)
         : entry(entry), root(fs::canonical(root)), source_plan(plan),
-          extension(fs::path(entry.path).extension() == ".crn" ? ".crn" : ".coval") {
+          extension(fs::path(entry.path).extension() == ".crn" ? ".crn" : ".cx") {
         program.target = &target;
         auto counterpart = fs::path(entry.path);
-        counterpart.replace_extension(extension == ".crn" ? ".coval" : ".crn");
+        counterpart.replace_extension(extension == ".crn" ? ".cx" : ".crn");
         if (fs::exists(counterpart) && counterpart != fs::path(entry.path)) {
             entry.fail(
                 "E0115",
-                "both legacy and Coval entry sources exist; resolve the duplicate before migration",
+                "both legacy and Crux entry sources exist; resolve the duplicate before migration",
                 {0, 0});
         }
         auto unit = std::make_unique<Unit>();
@@ -383,4 +383,4 @@ std::string program_inputs(const Program& program) {
     }
     return out.str();
 }
-} // namespace coval
+} // namespace crux

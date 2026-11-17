@@ -1,6 +1,6 @@
 # Array/view completion (R1c)
 
-Spec: `docs/Coval_Arrays_Text_Amendment.md` (hash-pinned, never edit; ambiguities resolved here). R1 design:
+Spec: `docs/Crux_Arrays_Text_Amendment.md` (hash-pinned, never edit; ambiguities resolved here). R1 design:
 `arrays-slices.md`. Backend base: `aggregate-memory.md` (R1b, branch `r1b-harness-frame`, unmerged).
 Seams cite main @026eb30 unless prefixed `r1b:` (= `r1b-harness-frame`; lines shift after R1b steps 7-8).
 
@@ -21,7 +21,7 @@ Float rule inverted today: `source.cpp:451-460` + `llvm_backend.cpp:308-324` tra
 - Parser: `[` suffix (`parser.cpp:327-346`) parses full `expr()` up to `]` -> `Type::length_expr`
   (`std::shared_ptr<const Expr>`; forward-declare `Expr` above `Type`). `length_text` keeps source spelling for the
   unresolved display name (`source.cpp:373-385`).
-  - GOTCHA: `Type::operator=` swaps fields by hand (`coval.hpp:190-199`). Every new Type field goes there or is
+  - GOTCHA: `Type::operator=` swaps fields by hand (`crux.hpp:190-199`). Every new Type field goes there or is
     silently dropped.
 - Folding order: consts folded only in `Checker::run` (`checker.cpp:1913-1927`), after field/param lengths resolved
   (`:2019`, `:2078`).
@@ -52,7 +52,7 @@ Float rule inverted today: `source.cpp:451-460` + `llvm_backend.cpp:308-324` tra
 
 - Representation: `MutableReference` to unsized array (`&mut T[]`), mirroring Slice. Name from `Type::compose`
   (`source.cpp:390-391`). Parser `:400-402` mirrors `:392-399`.
-- `Type::slice()` (`coval.hpp:218`) broadened to "any view" (shared or mutable). Fat `{ptr,i64}` sites:
+- `Type::slice()` (`crux.hpp:218`) broadened to "any view" (shared or mutable). Fat `{ptr,i64}` sites:
   `checker.cpp:227`, `llvm_backend.cpp:33/518`, `r1b:src/lowering/types.cpp:9`, `r1b:src/lowering/expressions.cpp:406`,
   R1b `storage_layout`. Broadened predicate = no lowering diff, no R1b conflict. Only form-sensitive site:
   `checker.cpp:1405` must match `expected->form == e->type.form`.
@@ -90,16 +90,16 @@ Float rule inverted today: `source.cpp:451-460` + `llvm_backend.cpp:308-324` tra
 ### Type aliases
 
 - Parser: `type` reserved (`parser.cpp:253`). Item `[pub] [@target] type Name = Type;` replaces E0901 at `:1027`.
-  `Module::aliases` (`coval.hpp:484-492`), `TypeAlias { name, target, span, public_symbol, target_conditions,
+  `Module::aliases` (`crux.hpp:484-492`), `TypeAlias { name, target, span, public_symbol, target_conditions,
   resolved, active }`.
 - Wiring: `target.cpp:121/152` filter/declarations; `modules.cpp:234-237` new `ImportedSymbol::Alias`
-  (`coval.hpp:500`), `:263-266` collisions; `checker.cpp:1963-1993` declare (reserved names already include
+  (`crux.hpp:500`), `:263-266` collisions; `checker.cpp:1963-1993` declare (reserved names already include
   Slice/SliceMut/Result); `formatter.cpp:64/78` annotation ends.
 - Resolve in `resolve_type_shape` named branch (`:171-201`): alias in target module -> privacy E0111 -> resolve target
   in DECLARING unit. Memoized in `resolved`; `active` -> E0102 "cyclic type alias" (also `A = A[2]`, `A = own A`).
   Bound: `Type::name` built eagerly (`source.cpp:373-399`), `type A1 = Result<A0, A0>` doubles per level -> resolved
   name > 64 KiB or alias depth > 64 -> E0002.
-- Identity = canonical name (`coval.hpp:257-263`). Alias spelling in new display-only `Type::spelling` (swap list).
+- Identity = canonical name (`crux.hpp:257-263`). Alias spelling in new display-only `Type::spelling` (swap list).
   `display(t)` = `"Bytes (= u8[4])"` in mismatch texts (`checker.cpp:858` + siblings), top level only.
 - Initializers and variant qualifiers already go through `resolve_type` (`:1484`, `:672`).
 - `fn Alias.m` / `drop Alias` -> E0111 (`:2108-2118`, destructor `:2086-2093`).
@@ -129,7 +129,7 @@ Float rule inverted today: `source.cpp:451-460` + `llvm_backend.cpp:308-324` tra
 
 ## File map
 
-- `src/coval.hpp`: `Type` (`length_expr`, `spelling`, swap list, `slice()` doc); `Expr` kinds `ArrayRepeat`,
+- `src/crux.hpp`: `Type` (`length_expr`, `spelling`, swap list, `slice()` doc); `Expr` kinds `ArrayRepeat`,
   `Subslice`, field `count`; `TypeAlias`, `Module::aliases`, `ImportedSymbol::Alias`. Avoid `:537-541` (R1b).
 - `src/parser.cpp`: length expr, repeat, SliceMut, `type` item, layout marks.
 - `src/source.cpp`: compose name (SliceMut), `Type::array` text, float range helper (post-merge).
@@ -140,7 +140,7 @@ Float rule inverted today: `source.cpp:451-460` + `llvm_backend.cpp:308-324` tra
 - `src/formatter.cpp`: `;` inside List (`:343-348` breaks line today), alias items.
 - Post-merge: `src/lowering/expressions.cpp` (repeat, Subslice, cast), `src/lowering/ir.cpp` (guard dedupe),
   `src/lowering/module.cpp` (relative path), `src/main.cpp` (capabilities features).
-- `tests/test_compiler.py`, `tests/formatter/*.coval`, `examples/` (fuzz seeds). NOT `docs/conformance_cases.json`
+- `tests/test_compiler.py`, `tests/formatter/*.cx`, `examples/` (fuzz seeds). NOT `docs/conformance_cases.json`
   (sha-pinned).
 - Docs: `IMPLEMENTATION.md:38/97/102`, `arrays-slices.md:85-86`, ROADMAP.
 
@@ -179,7 +179,7 @@ Phase R1c-1:
    inside loop O0+O2; break in nested inner loop still diverges. Still E0108: `break` in `if` inside loop,
    `while (1 == 1)`. `Result` fn with `while (true) { return ok(1); }` passes borrow check.
 7. [S] Formatter + phase-1 gate. `;` inside List -> space, `u8[N * 2]` spacing, `type` items with `@target`.
-   Fixtures: `tests/formatter/arrays.*` extended, new `aliases.*`, seed `examples/arrays_views.coval`. Idempotence +
+   Fixtures: `tests/formatter/arrays.*` extended, new `aliases.*`, seed `examples/arrays_views.cx`. Idempotence +
    fuzz self-check ctest. Full Win Debug; Release + Linux. Old: formatter refuses (parse error).
 
 Phase R1c-2 (after R1b merged + rebase):
@@ -192,7 +192,7 @@ Phase R1c-2 (after R1b merged + rebase):
    SliceMut. Old: no `slice()`.
 10. [S] Float casts + panic text. Flip `test_compiler.py:2703-2704` to value tests (`255.5 -> 255`, `-0.5 -> 0`); new
     traps `256.0`, `-1.0`, `-129.0 as i8`; constants `-0.5 as u8 == 0`, `256.0 as u8` E0501 stays. Panic stderr =
-    `main.coval:L:C: P0006: index out of bounds`; binary bytes contain no absolute fixture dir (fails on old); one
+    `main.cx:L:C: P0006: index out of bounds`; binary bytes contain no absolute fixture dir (fails on old); one
     `@.panic.P0001` in a module with 3 adds.
 11. [S] Phase end: docs + capabilities features `repeat_literals`, `constant_lengths`, `mutable_slices`,
     `subslicing`, `type_aliases`; Win + Linux Debug + Release full ctest; review (high: borrow/security), verifier
@@ -200,7 +200,7 @@ Phase R1c-2 (after R1b merged + rebase):
 
 ## Verification
 
-- Every new rejection test shown failing on the pre-step binary (private copy, never `build/covalc.exe`).
+- Every new rejection test shown failing on the pre-step binary (private copy, never `build/cruxc.exe`).
 - Soundness matrix (steps 3-4, 9): alias via parent / shared reborrow / subslice x read / write / call / return /
   defer / loop. Expected codes fixed in tests.
 - Runtime: P0006 guards O0 = O2; float trap set identical constant vs runtime.
@@ -218,11 +218,11 @@ Phase R1c-2 (after R1b merged + rebase):
   test each.
 - Reborrow from call-returned SliceMut keeps call loan exclusive -> source reads rejected while child lives
   (conservative, documented).
-- Rebase conflicts with R1b and LSP branch (`checker.cpp`, `coval.hpp`, `modules.cpp`, `parser.cpp`).
+- Rebase conflicts with R1b and LSP branch (`checker.cpp`, `crux.hpp`, `modules.cpp`, `parser.cpp`).
 
 ## Bump plan
 
-- No persisted format change: cache key `coval-cache-3` hashes compiler identity -> no bump; `coval.lock` v1, envelope
+- No persisted format change: cache key `crux-cache-3` hashes compiler identity -> no bump; `crux.lock` v1, envelope
   schema 1.0, capabilities schema 0.1 (additive). `interface_text` gains `type` lines -> fingerprints shift only for
   modules with pub aliases (intended).
 - CMake patch bump at step 11, after R1b step 8's bump. Hash-pinned docs untouched.
@@ -254,7 +254,7 @@ compare unsigned before subtracting. Each mitigation tested.
   `scripts/check-editor-grammars.py` cases.
 - LSP: `resolution.cpp` alias symbols (definition, hover with both spellings); `display_type` cases `Type::Array` +
   SliceMut.
-- Merge R1c to main first; LSP branch rebases (edits `checker.cpp`, `coval.hpp`, `modules.cpp`, `parser.cpp`).
+- Merge R1c to main first; LSP branch rebases (edits `checker.cpp`, `crux.hpp`, `modules.cpp`, `parser.cpp`).
 - ROADMAP R1c item 7 -> "Formatter accepts new syntax"; grammars/LSP line moves to R3.
 
 ## Implementation notes

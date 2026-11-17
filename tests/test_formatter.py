@@ -18,7 +18,7 @@ sys.argv[1:]=sys.argv[3:]
 class FormatterTests(unittest.TestCase):
     def setUp(self):
         self.root=Path(tempfile.mkdtemp(prefix='format $ & with spaces-',dir=WORK))
-        (self.root/'coval-fmt.toml').write_bytes(b'')
+        (self.root/'crux-fmt.toml').write_bytes(b'')
 
     def invoke(self,*arguments,data=None,expected=0,tool=TOOL,env=None):
         run=subprocess.run([str(tool),'fmt',*map(str,arguments)],input=data,cwd=self.root,
@@ -28,7 +28,7 @@ class FormatterTests(unittest.TestCase):
 
     def format(self,source,config=None,logical=None,tool=TOOL,env=None):
         if isinstance(source,str): source=source.encode()
-        arguments=['--stdin','--stdin-filepath',logical or self.root/'main.coval']
+        arguments=['--stdin','--stdin-filepath',logical or self.root/'main.cx']
         if config is not None:
             path=self.root/'explicit.toml'; path.write_text(config,encoding='utf-8')
             arguments+=['--config',path]
@@ -71,13 +71,13 @@ class FormatterTests(unittest.TestCase):
 
     def test_invalid_target_annotations_refuse_edits(self):
         for annotation in ('@target::os("guess")','@target::family("guess")','@target::unknown("linux")','@target::os(false)'):
-            path=self.root/'invalid-target.coval';content=f'module test;{annotation} fn f(){{}}'.encode();path.write_bytes(content)
+            path=self.root/'invalid-target.cx';content=f'module test;{annotation} fn f(){{}}'.encode();path.write_bytes(content)
             report=json.loads(self.invoke(path,'--format','json',expected=2).stdout)
             self.assertEqual(report['diagnostics'][0]['code'],'FMT0003')
             self.assertEqual(path.read_bytes(),content)
 
     def test_golden_fixtures(self):
-        for path in sorted((ROOT/'tests/formatter').glob('*.input.coval')):
+        for path in sorted((ROOT/'tests/formatter').glob('*.input.cx')):
             with self.subTest(path=path.name):
                 expected=path.with_name(path.name.replace('.input.','.expected.')).read_bytes().replace(b'\r\n',b'\n')
                 self.assertEqual(self.stable(path.read_bytes()),expected)
@@ -132,20 +132,20 @@ class FormatterTests(unittest.TestCase):
                     config=f'wrap="{wrapping}"\ntrailing_commas="{commas}"\nbrace_style="{braces}"\nline_width=40\n'
                     for name in ('scalars','imports','results'):
                         with self.subTest(wrap=wrapping,commas=commas,braces=braces,fixture=name):
-                            self.stable((ROOT/'tests/formatter'/f'{name}.input.coval').read_bytes(),config)
+                            self.stable((ROOT/'tests/formatter'/f'{name}.input.cx').read_bytes(),config)
 
     def test_configuration_discovery_and_stdin_file_parity(self):
-        (self.root/'coval-fmt.toml').write_text('indent_width=2\n')
+        (self.root/'crux-fmt.toml').write_text('indent_width=2\n')
         nested=self.root/'nested'; nested.mkdir()
-        path=nested/'main.coval'; path.write_bytes(b'module test;fn f(){return;}')
+        path=nested/'main.cx'; path.write_bytes(b'module test;fn f(){return;}')
         before=path.read_bytes()
         expected=self.format(before,logical=path)
         report=json.loads(self.invoke(path,'--format','json').stdout)
         self.assertEqual(path.read_bytes(),expected)
         self.assertTrue(report['files'][0]['written'])
-        self.assertEqual(Path(report['files'][0]['config']),self.root/'coval-fmt.toml')
+        self.assertEqual(Path(report['files'][0]['config']),self.root/'crux-fmt.toml')
         self.assertIn(b'\n  return;',expected)
-        (nested/'coval-fmt.toml').write_text('indent_width=3\n')
+        (nested/'crux-fmt.toml').write_text('indent_width=3\n')
         expected=self.format(before,logical=path)
         self.assertIn(b'\n   return;',expected)
         explicit=self.root/'override.toml'; explicit.write_text('indent_width=5\n')
@@ -153,7 +153,7 @@ class FormatterTests(unittest.TestCase):
         self.assertIn(b'\n     return;',result.stdout)
 
     def test_ci_check_and_unchanged_files(self):
-        path=self.root/'main.coval'; path.write_bytes(b'module test;fn f(){}')
+        path=self.root/'main.cx'; path.write_bytes(b'module test;fn f(){}')
         initial=(path.read_bytes(),path.stat().st_mtime_ns)
         report=json.loads(self.invoke(path,'--check','--format','json',expected=1).stdout)
         self.assertEqual(report['status'],'needs_formatting')
@@ -164,18 +164,18 @@ class FormatterTests(unittest.TestCase):
         self.invoke(path,'--check')
         self.invoke(path)
         self.assertEqual((path.read_bytes(),path.stat().st_mtime_ns),changed)
-        self.assertFalse(list(self.root.glob('.coval-fmt-*')))
+        self.assertFalse(list(self.root.glob('.crux-fmt-*')))
 
     def test_stdin_json_and_check_have_no_disk_writes(self):
         source=b'module test;fn f(){}'
         before=set(self.root.iterdir())
-        report=json.loads(self.invoke('--stdin','--stdin-filepath',self.root/'unsaved.coval','--format','json',data=source).stdout)
+        report=json.loads(self.invoke('--stdin','--stdin-filepath',self.root/'unsaved.cx','--format','json',data=source).stdout)
         self.assertEqual(report['formatted_source'].encode(),self.format(source))
         self.assertFalse(report['files'][0]['written'])
         self.assertEqual(set(self.root.iterdir()),before)
-        result=self.invoke('--stdin','--stdin-filepath',self.root/'unsaved.coval','--check',data=source,expected=1)
+        result=self.invoke('--stdin','--stdin-filepath',self.root/'unsaved.cx','--check',data=source,expected=1)
         self.assertEqual(result.stdout,b'')
-        self.assertFalse((self.root/'unsaved.coval').exists())
+        self.assertFalse((self.root/'unsaved.cx').exists())
 
     def test_invalid_or_unsupported_input_never_edits(self):
         cases=[b'',b'// comment only',b'module test;fn f(',b'module test;fn f(){let x=;}',
@@ -184,7 +184,7 @@ class FormatterTests(unittest.TestCase):
                b'module test;fn f(x:Array<u8>){}',b'module test;\xff',b'module test;\x00']
         for source in cases:
             with self.subTest(source=source):
-                path=self.root/'bad.coval'; path.write_bytes(source)
+                path=self.root/'bad.cx'; path.write_bytes(source)
                 report=json.loads(self.invoke(path,'--format','json',expected=2).stdout)
                 self.assertEqual(path.read_bytes(),source)
                 self.assertEqual(report['diagnostics'][0]['code'],'FMT0003')
@@ -192,8 +192,8 @@ class FormatterTests(unittest.TestCase):
                 self.assertFalse(self.invoke('--stdin','--stdin-filepath',path,data=source,expected=2).stdout)
 
     def test_batch_validation_precedes_all_writes(self):
-        good=self.root/'good.coval'; good.write_bytes(b'module test;fn f(){}')
-        bad=self.root/'bad.coval'; bad.write_bytes(b'module test;fn f(')
+        good=self.root/'good.cx'; good.write_bytes(b'module test;fn f(){}')
+        bad=self.root/'bad.cx'; bad.write_bytes(b'module test;fn f(')
         original=good.read_bytes()
         report=json.loads(self.invoke(good,bad,'--format','json',expected=2).stdout)
         self.assertEqual(good.read_bytes(),original)
@@ -201,14 +201,14 @@ class FormatterTests(unittest.TestCase):
         self.invoke(good,good,'--format','json',expected=2)
         self.assertEqual(good.read_bytes(),original)
         nested=self.root/'nested';nested.mkdir()
-        (nested/'coval-fmt.toml').write_text('unknown=true')
-        second=nested/'second.coval';second.write_bytes(original)
+        (nested/'crux-fmt.toml').write_text('unknown=true')
+        second=nested/'second.cx';second.write_bytes(original)
         report=json.loads(self.invoke(good,second,'--format','json',expected=2).stdout)
         self.assertEqual(good.read_bytes(),original)
         self.assertFalse(report['files'][0]['written'])
 
     def test_invalid_configuration_and_arguments(self):
-        source=self.root/'main.coval'; source.write_bytes(b'module test;fn f(){}')
+        source=self.root/'main.cx'; source.write_bytes(b'module test;fn f(){}')
         cases=['indent_width=0','indent_width=17','indent_width=2.0','use_tabs=1','line_width=39',
                'line_width=241','brace_style="guess"','wrap="binary"','trailing_commas="never"',
                'unknown=true','[format]\nindent_width=4','indent_width=']
@@ -233,10 +233,10 @@ class FormatterTests(unittest.TestCase):
         self.assertIn(b'import unavailable::Thing;',result)
         self.assertIn(b'let invalid: bool = 123;',result)
         self.assertEqual(set(self.root.iterdir()),before)
-        self.assertFalse((self.root/'.coval').exists())
+        self.assertFalse((self.root/'.crux').exists())
 
     def test_examples_and_adversarial_whitespace(self):
-        for path in sorted((ROOT/'examples').rglob('*.coval')):
+        for path in sorted((ROOT/'examples').rglob('*.cx')):
             if path.is_file():
                 with self.subTest(path=path.relative_to(ROOT)):
                     self.stable(path.read_bytes())
@@ -248,12 +248,12 @@ class FormatterTests(unittest.TestCase):
 
     def test_nesting_refusal_is_structured(self):
         source=b'module test;fn f():i32{return '+b'('*400+b'1'+b')'*400+b';}'
-        report=json.loads(self.invoke('--stdin','--stdin-filepath',self.root/'main.coval','--format','json',data=source,expected=2).stdout)
+        report=json.loads(self.invoke('--stdin','--stdin-filepath',self.root/'main.cx','--format','json',data=source,expected=2).stdout)
         self.assertTrue(any(item['code']=='E0002' for item in report['diagnostics']))
 
     def test_expanded_output_is_bounded_before_editing(self):
         source=b'module test;fn f(){'+b'{'*100+b'discard 1;'*12000+b'}'*100+b'}'
-        path=self.root/'large.coval';path.write_bytes(source)
+        path=self.root/'large.cx';path.write_bytes(source)
         report=json.loads(self.invoke(path,'--format','json',expected=2).stdout)
         self.assertEqual(report['diagnostics'][0]['code'],'FMT0001')
         self.assertIn('4 MiB',report['diagnostics'][0]['message'])
@@ -265,10 +265,10 @@ class FormatterTests(unittest.TestCase):
         self.assertIn(text,report['diagnostics'][0]['message'])
 
     def test_source_and_configuration_over_limit_are_refused(self):
-        source=self.root/'main.coval';source.write_text('module test;\n')
+        source=self.root/'main.cx';source.write_text('module test;\n')
         config=self.root/'large.toml';config.write_bytes(b'#'*65536+b'\n')
         self.refused(source,'64 KiB','--config',config)
-        large=self.root/'large.coval';large.write_bytes(b' '*(4*1024*1024+1))
+        large=self.root/'large.cx';large.write_bytes(b' '*(4*1024*1024+1))
         self.refused(large,'4 MiB')
 
     @unittest.skipUnless(sys.platform.startswith('linux'),'needs /proc files that report size 0')
@@ -280,8 +280,8 @@ class FormatterTests(unittest.TestCase):
             if len(kallsyms.read(65537))<=65536:
                 self.skipTest('/proc/kallsyms is under 64 KiB here')
         nested=self.root/'proc';nested.mkdir()
-        source=nested/'main.coval';source.write_text('module test;\n')
-        os.symlink('/proc/kallsyms',nested/'coval-fmt.toml')
+        source=nested/'main.cx';source.write_text('module test;\n')
+        os.symlink('/proc/kallsyms',nested/'crux-fmt.toml')
         self.refused(source,'64 KiB')
 
     def test_import_order_and_numeric_spelling_are_preserved(self):

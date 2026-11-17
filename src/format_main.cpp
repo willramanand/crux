@@ -8,7 +8,7 @@
 #include <io.h>
 #endif
 
-namespace coval {
+namespace crux {
 namespace fs = std::filesystem;
 namespace {
 struct FileEdit {
@@ -40,8 +40,8 @@ void replace(FileEdit& edit) {
     fs::path directory, temporary;
     std::random_device random;
     for (size_t attempt = 0; attempt < 16; ++attempt) {
-        auto candidate = edit.target.parent_path() / (".coval-fmt-" + std::to_string(random()) +
-                                                      '-' + std::to_string(random()));
+        auto candidate = edit.target.parent_path() /
+                         (".crux-fmt-" + std::to_string(random()) + '-' + std::to_string(random()));
         if (fs::create_directory(candidate)) {
             directory = std::move(candidate);
             temporary = directory / "source";
@@ -94,8 +94,8 @@ std::string input() {
 void report(int code, bool check, const std::vector<FileEdit>& files,
             const std::string& diagnostic = {}, const std::string& message = {},
             const std::vector<Diagnostic>& syntax_diagnostics = {}, bool stdin_mode = false) {
-    std::cout << "{\"schema_version\":\"1.0\",\"component\":\"coval\",\"tool_version\":"
-                 "\"" COVAL_COMPILER_VERSION "\",\"command\":\"fmt\",\"status\":"
+    std::cout << "{\"schema_version\":\"1.0\",\"component\":\"crux\",\"tool_version\":"
+                 "\"" CRUX_COMPILER_VERSION "\",\"command\":\"fmt\",\"status\":"
               << json_string(code == 0   ? "success"
                              : code == 1 ? "needs_formatting"
                                          : "error")
@@ -178,8 +178,8 @@ int run_formatter(int argc, char** argv) {
                 json = format == "json";
             } else if (argument == "--help" || argument == "-h") {
                 std::cout
-                    << "coval fmt FILE... [--check] [--config PATH] [--format human|json]\n"
-                       "coval fmt --stdin --stdin-filepath PATH [--check] [--config PATH]\n"
+                    << "crux fmt FILE... [--check] [--config PATH] [--format human|json]\n"
+                       "crux fmt --stdin --stdin-filepath PATH [--check] [--config PATH]\n"
                        "Files are replaced only after all inputs pass syntax/preservation checks.\n"
                        "Exit: 0 success, 1 needs formatting in check mode, 2 error.\n"
                        "Syntax/configuration errors apply no edits; replacements are atomic per "
@@ -276,4 +276,4 @@ int run_formatter(int argc, char** argv) {
     }
     return 2;
 }
-} // namespace coval
+} // namespace crux

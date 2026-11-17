@@ -116,19 +116,19 @@
           "compiler_sha256": "ce35b4a19e6cc9fced28d7f1f50606af992df5eea830397d9a53ae4de667705f",
           "formatter_tool_sha256": "659081f5d8a2bea31c53766984a6fe99cf86b2283d9527266946f74738861e2d",
           "original_source_sha256": {
-            "main.coval": "e12ab636f2472a267fb4319f1c3a94bc2736259cf292852da628efac41ff1f4e"
+            "main.cx": "e12ab636f2472a267fb4319f1c3a94bc2736259cf292852da628efac41ff1f4e"
           },
           "formatted_source_sha256": {
-            "main.coval": "df301e3a77f5e28cd1ff3dcf7eb8989a3fecf2ecab785db32be08938a8973670"
+            "main.cx": "df301e3a77f5e28cd1ff3dcf7eb8989a3fecf2ecab785db32be08938a8973670"
           },
           "commands": [
             {
               "stage": "before",
               "language_mode": "O0",
               "argv": [
-                "C:\\repos\\cairn\\build\\covalc.exe",
+                "C:\\repos\\cairn\\build\\cruxc.exe",
                 "build",
-                "C:\\repos\\cairn\\build\\formatter-roundtrip\\cleanup\\main.coval",
+                "C:\\repos\\cairn\\build\\formatter-roundtrip\\cleanup\\main.cx",
                 "-o",
                 "C:\\repos\\cairn\\build\\formatter-roundtrip\\cleanup\\before-O0.exe",
                 "--cache-root",
@@ -140,16 +140,16 @@
               "outcome": {
                 "exit_code": 42,
                 "stdout": "",
-                "stderr": "coval.alloc 1 demo.cleanup.Counter\r\ncoval.drop demo.cleanup.Resource\r\ncoval.free 1 demo.cleanup.Counter\r\n"
+                "stderr": "crux.alloc 1 demo.cleanup.Counter\r\ncrux.drop demo.cleanup.Resource\r\ncrux.free 1 demo.cleanup.Counter\r\n"
               }
             },
             {
               "stage": "before",
               "language_mode": "O2",
               "argv": [
-                "C:\\repos\\cairn\\build\\covalc.exe",
+                "C:\\repos\\cairn\\build\\cruxc.exe",
                 "build",
-                "C:\\repos\\cairn\\build\\formatter-roundtrip\\cleanup\\main.coval",
+                "C:\\repos\\cairn\\build\\formatter-roundtrip\\cleanup\\main.cx",
                 "-o",
                 "C:\\repos\\cairn\\build\\formatter-roundtrip\\cleanup\\before-O2.exe",
                 "--cache-root",
@@ -162,16 +162,16 @@
               "outcome": {
                 "exit_code": 42,
                 "stdout": "",
-                "stderr": "coval.alloc 1 demo.cleanup.Counter\r\ncoval.drop demo.cleanup.Resource\r\ncoval.free 1 demo.cleanup.Counter\r\n"
+                "stderr": "crux.alloc 1 demo.cleanup.Counter\r\ncrux.drop demo.cleanup.Resource\r\ncrux.free 1 demo.cleanup.Counter\r\n"
               }
             },
             {
               "stage": "after",
               "language_mode": "O0",
               "argv": [
-                "C:\\repos\\cairn\\build\\covalc.exe",
+                "C:\\repos\\cairn\\build\\cruxc.exe",
                 "build",
-                "C:\\repos\\cairn\\build\\formatter-roundtrip\\cleanup\\main.coval",
+                "C:\\repos\\cairn\\build\\formatter-roundtrip\\cleanup\\main.cx",
                 "-o",
                 "C:\\repos\\cairn\\build\\formatter-roundtrip\\cleanup\\after-O0.exe",
                 "--cache-root",
@@ -183,16 +183,16 @@
               "outcome": {
                 "exit_code": 42,
                 "stdout": "",
-                "stderr": "coval.alloc 1 demo.cleanup.Counter\r\ncoval.drop demo.cleanup.Resource\r\ncoval.free 1 demo.cleanup.Counter\r\n"
+                "stderr": "crux.alloc 1 demo.cleanup.Counter\r\ncrux.drop demo.cleanup.Resource\r\ncrux.free 1 demo.cleanup.Counter\r\n"
               }
             },
             {
               "stage": "after",
               "language_mode": "O2",
               "argv": [
-                "C:\\repos\\cairn\\build\\covalc.exe",
+                "C:\\repos\\cairn\\build\\cruxc.exe",
                 "build",
-                "C:\\repos\\cairn\\build\\formatter-roundtrip\\cleanup\\main.coval",
+                "C:\\repos\\cairn\\build\\formatter-roundtrip\\cleanup\\main.cx",
                 "-o",
                 "C:\\repos\\cairn\\build\\formatter-roundtrip\\cleanup\\after-O2.exe",
                 "--cache-root",
@@ -205,7 +205,7 @@
               "outcome": {
                 "exit_code": 42,
                 "stdout": "",
-                "stderr": "coval.alloc 1 demo.cleanup.Counter\r\ncoval.drop demo.cleanup.Resource\r\ncoval.free 1 demo.cleanup.Counter\r\n"
+                "stderr": "crux.alloc 1 demo.cleanup.Counter\r\ncrux.drop demo.cleanup.Resource\r\ncrux.free 1 demo.cleanup.Counter\r\n"
               }
             }
           ],
@@ -217,19 +217,19 @@
           "compiler_sha256": "ce35b4a19e6cc9fced28d7f1f50606af992df5eea830397d9a53ae4de667705f",
           "formatter_tool_sha256": "659081f5d8a2bea31c53766984a6fe99cf86b2283d9527266946f74738861e2d",
           "original_source_sha256": {
-            "main.coval": "d665e6e99581496db5204db4765cee26898741889e6de937050a08fec25c3e46"
+            "main.cx": "d665e6e99581496db5204db4765cee26898741889e6de937050a08fec25c3e46"
           },
           "formatted_source_sha256": {
-            "main.coval": "cf7a76e0d490f68bde9bd191b3137cb4250723f4a61e2fbd0a941c84b521dc4f"
+            "main.cx": "cf7a76e0d490f68bde9bd191b3137cb4250723f4a61e2fbd0a941c84b521dc4f"
           },
           "commands": [
             {
               "stage": "before",
               "language_mode": "O0",
               "argv": [
-                "C:\\repos\\cairn\\build\\covalc.exe",
+                "C:\\repos\\cairn\\build\\cruxc.exe",
                 "build",
-                "C:\\repos\\cairn\\build\\formatter-roundtrip\\borrowed-results\\main.coval",
+                "C:\\repos\\cairn\\build\\formatter-roundtrip\\borrowed-results\\main.cx",
                 "-o",
                 "C:\\repos\\cairn\\build\\formatter-roundtrip\\borrowed-results\\before-O0.exe",
                 "--cache-root",
@@ -248,9 +248,9 @@
               "stage": "before",
               "language_mode": "O2",
               "argv": [
-                "C:\\repos\\cairn\\build\\covalc.exe",
+                "C:\\repos\\cairn\\build\\cruxc.exe",
                 "build",
-                "C:\\repos\\cairn\\build\\formatter-roundtrip\\borrowed-results\\main.coval",
+                "C:\\repos\\cairn\\build\\formatter-roundtrip\\borrowed-results\\main.cx",
                 "-o",
                 "C:\\repos\\cairn\\build\\formatter-roundtrip\\borrowed-results\\before-O2.exe",
                 "--cache-root",
@@ -270,9 +270,9 @@
               "stage": "after",
               "language_mode": "O0",
               "argv": [
-                "C:\\repos\\cairn\\build\\covalc.exe",
+                "C:\\repos\\cairn\\build\\cruxc.exe",
                 "build",
-                "C:\\repos\\cairn\\build\\formatter-roundtrip\\borrowed-results\\main.coval",
+                "C:\\repos\\cairn\\build\\formatter-roundtrip\\borrowed-results\\main.cx",
                 "-o",
                 "C:\\repos\\cairn\\build\\formatter-roundtrip\\borrowed-results\\after-O0.exe",
                 "--cache-root",
@@ -291,9 +291,9 @@
               "stage": "after",
               "language_mode": "O2",
               "argv": [
-                "C:\\repos\\cairn\\build\\covalc.exe",
+                "C:\\repos\\cairn\\build\\cruxc.exe",
                 "build",
-                "C:\\repos\\cairn\\build\\formatter-roundtrip\\borrowed-results\\main.coval",
+                "C:\\repos\\cairn\\build\\formatter-roundtrip\\borrowed-results\\main.cx",
                 "-o",
                 "C:\\repos\\cairn\\build\\formatter-roundtrip\\borrowed-results\\after-O2.exe",
                 "--cache-root",
@@ -318,25 +318,25 @@
           "compiler_sha256": "ce35b4a19e6cc9fced28d7f1f50606af992df5eea830397d9a53ae4de667705f",
           "formatter_tool_sha256": "659081f5d8a2bea31c53766984a6fe99cf86b2283d9527266946f74738861e2d",
           "original_source_sha256": {
-            "graphics.coval": "59448acb4d3ee9367d399b68ba27f6182b36fc00bb70ca2e0f809766ad1daf9f",
-            "main.coval": "9b0304b5ea5bb92621b3edcae16875f79b54fa972ae03941bb21b6d7a7080d03",
-            "std\\collection.coval": "7ef1870ee096c482465d393790b802ef9cc5dfa7d25d23c9641664ff089cbf36",
-            "std\\string.coval": "d685b282f9fa9f71b2cad65304ad3a0fc4cea2ee78106962e04dec04ccd47bbf"
+            "graphics.cx": "59448acb4d3ee9367d399b68ba27f6182b36fc00bb70ca2e0f809766ad1daf9f",
+            "main.cx": "9b0304b5ea5bb92621b3edcae16875f79b54fa972ae03941bb21b6d7a7080d03",
+            "std\\collection.cx": "7ef1870ee096c482465d393790b802ef9cc5dfa7d25d23c9641664ff089cbf36",
+            "std\\string.cx": "d685b282f9fa9f71b2cad65304ad3a0fc4cea2ee78106962e04dec04ccd47bbf"
           },
           "formatted_source_sha256": {
-            "graphics.coval": "59448acb4d3ee9367d399b68ba27f6182b36fc00bb70ca2e0f809766ad1daf9f",
-            "main.coval": "9b0304b5ea5bb92621b3edcae16875f79b54fa972ae03941bb21b6d7a7080d03",
-            "std\\collection.coval": "7ef1870ee096c482465d393790b802ef9cc5dfa7d25d23c9641664ff089cbf36",
-            "std\\string.coval": "d685b282f9fa9f71b2cad65304ad3a0fc4cea2ee78106962e04dec04ccd47bbf"
+            "graphics.cx": "59448acb4d3ee9367d399b68ba27f6182b36fc00bb70ca2e0f809766ad1daf9f",
+            "main.cx": "9b0304b5ea5bb92621b3edcae16875f79b54fa972ae03941bb21b6d7a7080d03",
+            "std\\collection.cx": "7ef1870ee096c482465d393790b802ef9cc5dfa7d25d23c9641664ff089cbf36",
+            "std\\string.cx": "d685b282f9fa9f71b2cad65304ad3a0fc4cea2ee78106962e04dec04ccd47bbf"
           },
           "commands": [
             {
               "stage": "before",
               "language_mode": "O0",
               "argv": [
-                "C:\\repos\\cairn\\build\\covalc.exe",
+                "C:\\repos\\cairn\\build\\cruxc.exe",
                 "build",
-                "C:\\repos\\cairn\\build\\formatter-roundtrip\\imports\\main.coval",
+                "C:\\repos\\cairn\\build\\formatter-roundtrip\\imports\\main.cx",
                 "-o",
                 "C:\\repos\\cairn\\build\\formatter-roundtrip\\imports\\before-O0.exe",
                 "--cache-root",
@@ -355,9 +355,9 @@
               "stage": "before",
               "language_mode": "O2",
               "argv": [
-                "C:\\repos\\cairn\\build\\covalc.exe",
+                "C:\\repos\\cairn\\build\\cruxc.exe",
                 "build",
-                "C:\\repos\\cairn\\build\\formatter-roundtrip\\imports\\main.coval",
+                "C:\\repos\\cairn\\build\\formatter-roundtrip\\imports\\main.cx",
                 "-o",
                 "C:\\repos\\cairn\\build\\formatter-roundtrip\\imports\\before-O2.exe",
                 "--cache-root",
@@ -377,9 +377,9 @@
               "stage": "after",
               "language_mode": "O0",
               "argv": [
-                "C:\\repos\\cairn\\build\\covalc.exe",
+                "C:\\repos\\cairn\\build\\cruxc.exe",
                 "build",
-                "C:\\repos\\cairn\\build\\formatter-roundtrip\\imports\\main.coval",
+                "C:\\repos\\cairn\\build\\formatter-roundtrip\\imports\\main.cx",
                 "-o",
                 "C:\\repos\\cairn\\build\\formatter-roundtrip\\imports\\after-O0.exe",
                 "--cache-root",
@@ -398,9 +398,9 @@
               "stage": "after",
               "language_mode": "O2",
               "argv": [
-                "C:\\repos\\cairn\\build\\covalc.exe",
+                "C:\\repos\\cairn\\build\\cruxc.exe",
                 "build",
-                "C:\\repos\\cairn\\build\\formatter-roundtrip\\imports\\main.coval",
+                "C:\\repos\\cairn\\build\\formatter-roundtrip\\imports\\main.cx",
                 "-o",
                 "C:\\repos\\cairn\\build\\formatter-roundtrip\\imports\\after-O2.exe",
                 "--cache-root",
@@ -425,19 +425,19 @@
           "compiler_sha256": "ae799fc5b4d36e62c4a0371c78fe604f8fcff3d724e834374a4ae94e1b52c7bf",
           "formatter_tool_sha256": "93c050dbb62ba287be331420335f7f8de3c80564067d0a965781ea8cbd03af11",
           "original_source_sha256": {
-            "main.coval": "e12ab636f2472a267fb4319f1c3a94bc2736259cf292852da628efac41ff1f4e"
+            "main.cx": "e12ab636f2472a267fb4319f1c3a94bc2736259cf292852da628efac41ff1f4e"
           },
           "formatted_source_sha256": {
-            "main.coval": "df301e3a77f5e28cd1ff3dcf7eb8989a3fecf2ecab785db32be08938a8973670"
+            "main.cx": "df301e3a77f5e28cd1ff3dcf7eb8989a3fecf2ecab785db32be08938a8973670"
           },
           "commands": [
             {
               "stage": "before",
               "language_mode": "O0",
               "argv": [
-                "C:\\repos\\cairn\\build-release\\covalc.exe",
+                "C:\\repos\\cairn\\build-release\\cruxc.exe",
                 "build",
-                "C:\\repos\\cairn\\build-release\\formatter-roundtrip\\cleanup\\main.coval",
+                "C:\\repos\\cairn\\build-release\\formatter-roundtrip\\cleanup\\main.cx",
                 "-o",
                 "C:\\repos\\cairn\\build-release\\formatter-roundtrip\\cleanup\\before-O0.exe",
                 "--cache-root",
@@ -449,16 +449,16 @@
               "outcome": {
                 "exit_code": 42,
                 "stdout": "",
-                "stderr": "coval.alloc 1 demo.cleanup.Counter\r\ncoval.drop demo.cleanup.Resource\r\ncoval.free 1 demo.cleanup.Counter\r\n"
+                "stderr": "crux.alloc 1 demo.cleanup.Counter\r\ncrux.drop demo.cleanup.Resource\r\ncrux.free 1 demo.cleanup.Counter\r\n"
               }
             },
             {
               "stage": "before",
               "language_mode": "O2",
               "argv": [
-                "C:\\repos\\cairn\\build-release\\covalc.exe",
+                "C:\\repos\\cairn\\build-release\\cruxc.exe",
                 "build",
-                "C:\\repos\\cairn\\build-release\\formatter-roundtrip\\cleanup\\main.coval",
+                "C:\\repos\\cairn\\build-release\\formatter-roundtrip\\cleanup\\main.cx",
                 "-o",
                 "C:\\repos\\cairn\\build-release\\formatter-roundtrip\\cleanup\\before-O2.exe",
                 "--cache-root",
@@ -471,16 +471,16 @@
               "outcome": {
                 "exit_code": 42,
                 "stdout": "",
-                "stderr": "coval.alloc 1 demo.cleanup.Counter\r\ncoval.drop demo.cleanup.Resource\r\ncoval.free 1 demo.cleanup.Counter\r\n"
+                "stderr": "crux.alloc 1 demo.cleanup.Counter\r\ncrux.drop demo.cleanup.Resource\r\ncrux.free 1 demo.cleanup.Counter\r\n"
               }
             },
             {
               "stage": "after",
               "language_mode": "O0",
               "argv": [
-                "C:\\repos\\cairn\\build-release\\covalc.exe",
+                "C:\\repos\\cairn\\build-release\\cruxc.exe",
                 "build",
-                "C:\\repos\\cairn\\build-release\\formatter-roundtrip\\cleanup\\main.coval",
+                "C:\\repos\\cairn\\build-release\\formatter-roundtrip\\cleanup\\main.cx",
                 "-o",
                 "C:\\repos\\cairn\\build-release\\formatter-roundtrip\\cleanup\\after-O0.exe",
                 "--cache-root",
@@ -492,16 +492,16 @@
               "outcome": {
                 "exit_code": 42,
                 "stdout": "",
-                "stderr": "coval.alloc 1 demo.cleanup.Counter\r\ncoval.drop demo.cleanup.Resource\r\ncoval.free 1 demo.cleanup.Counter\r\n"
+                "stderr": "crux.alloc 1 demo.cleanup.Counter\r\ncrux.drop demo.cleanup.Resource\r\ncrux.free 1 demo.cleanup.Counter\r\n"
               }
             },
             {
               "stage": "after",
               "language_mode": "O2",
               "argv": [
-                "C:\\repos\\cairn\\build-release\\covalc.exe",
+                "C:\\repos\\cairn\\build-release\\cruxc.exe",
                 "build",
-                "C:\\repos\\cairn\\build-release\\formatter-roundtrip\\cleanup\\main.coval",
+                "C:\\repos\\cairn\\build-release\\formatter-roundtrip\\cleanup\\main.cx",
                 "-o",
                 "C:\\repos\\cairn\\build-release\\formatter-roundtrip\\cleanup\\after-O2.exe",
                 "--cache-root",
@@ -514,7 +514,7 @@
               "outcome": {
                 "exit_code": 42,
                 "stdout": "",
-                "stderr": "coval.alloc 1 demo.cleanup.Counter\r\ncoval.drop demo.cleanup.Resource\r\ncoval.free 1 demo.cleanup.Counter\r\n"
+                "stderr": "crux.alloc 1 demo.cleanup.Counter\r\ncrux.drop demo.cleanup.Resource\r\ncrux.free 1 demo.cleanup.Counter\r\n"
               }
             }
           ],
@@ -526,19 +526,19 @@
           "compiler_sha256": "ae799fc5b4d36e62c4a0371c78fe604f8fcff3d724e834374a4ae94e1b52c7bf",
           "formatter_tool_sha256": "93c050dbb62ba287be331420335f7f8de3c80564067d0a965781ea8cbd03af11",
           "original_source_sha256": {
-            "main.coval": "d665e6e99581496db5204db4765cee26898741889e6de937050a08fec25c3e46"
+            "main.cx": "d665e6e99581496db5204db4765cee26898741889e6de937050a08fec25c3e46"
           },
           "formatted_source_sha256": {
-            "main.coval": "cf7a76e0d490f68bde9bd191b3137cb4250723f4a61e2fbd0a941c84b521dc4f"
+            "main.cx": "cf7a76e0d490f68bde9bd191b3137cb4250723f4a61e2fbd0a941c84b521dc4f"
           },
           "commands": [
             {
               "stage": "before",
               "language_mode": "O0",
               "argv": [
-                "C:\\repos\\cairn\\build-release\\covalc.exe",
+                "C:\\repos\\cairn\\build-release\\cruxc.exe",
                 "build",
-                "C:\\repos\\cairn\\build-release\\formatter-roundtrip\\borrowed-results\\main.coval",
+                "C:\\repos\\cairn\\build-release\\formatter-roundtrip\\borrowed-results\\main.cx",
                 "-o",
                 "C:\\repos\\cairn\\build-release\\formatter-roundtrip\\borrowed-results\\before-O0.exe",
                 "--cache-root",
@@ -557,9 +557,9 @@
               "stage": "before",
               "language_mode": "O2",
               "argv": [
-                "C:\\repos\\cairn\\build-release\\covalc.exe",
+                "C:\\repos\\cairn\\build-release\\cruxc.exe",
                 "build",
-                "C:\\repos\\cairn\\build-release\\formatter-roundtrip\\borrowed-results\\main.coval",
+                "C:\\repos\\cairn\\build-release\\formatter-roundtrip\\borrowed-results\\main.cx",
                 "-o",
                 "C:\\repos\\cairn\\build-release\\formatter-roundtrip\\borrowed-results\\before-O2.exe",
                 "--cache-root",
@@ -579,9 +579,9 @@
               "stage": "after",
               "language_mode": "O0",
               "argv": [
-                "C:\\repos\\cairn\\build-release\\covalc.exe",
+                "C:\\repos\\cairn\\build-release\\cruxc.exe",
                 "build",
-                "C:\\repos\\cairn\\build-release\\formatter-roundtrip\\borrowed-results\\main.coval",
+                "C:\\repos\\cairn\\build-release\\formatter-roundtrip\\borrowed-results\\main.cx",
                 "-o",
                 "C:\\repos\\cairn\\build-release\\formatter-roundtrip\\borrowed-results\\after-O0.exe",
                 "--cache-root",
@@ -600,9 +600,9 @@
               "stage": "after",
               "language_mode": "O2",
               "argv": [
-                "C:\\repos\\cairn\\build-release\\covalc.exe",
+                "C:\\repos\\cairn\\build-release\\cruxc.exe",
                 "build",
-                "C:\\repos\\cairn\\build-release\\formatter-roundtrip\\borrowed-results\\main.coval",
+                "C:\\repos\\cairn\\build-release\\formatter-roundtrip\\borrowed-results\\main.cx",
                 "-o",
                 "C:\\repos\\cairn\\build-release\\formatter-roundtrip\\borrowed-results\\after-O2.exe",
                 "--cache-root",
@@ -627,25 +627,25 @@
           "compiler_sha256": "ae799fc5b4d36e62c4a0371c78fe604f8fcff3d724e834374a4ae94e1b52c7bf",
           "formatter_tool_sha256": "93c050dbb62ba287be331420335f7f8de3c80564067d0a965781ea8cbd03af11",
           "original_source_sha256": {
-            "graphics.coval": "59448acb4d3ee9367d399b68ba27f6182b36fc00bb70ca2e0f809766ad1daf9f",
-            "main.coval": "9b0304b5ea5bb92621b3edcae16875f79b54fa972ae03941bb21b6d7a7080d03",
-            "std\\collection.coval": "7ef1870ee096c482465d393790b802ef9cc5dfa7d25d23c9641664ff089cbf36",
-            "std\\string.coval": "d685b282f9fa9f71b2cad65304ad3a0fc4cea2ee78106962e04dec04ccd47bbf"
+            "graphics.cx": "59448acb4d3ee9367d399b68ba27f6182b36fc00bb70ca2e0f809766ad1daf9f",
+            "main.cx": "9b0304b5ea5bb92621b3edcae16875f79b54fa972ae03941bb21b6d7a7080d03",
+            "std\\collection.cx": "7ef1870ee096c482465d393790b802ef9cc5dfa7d25d23c9641664ff089cbf36",
+            "std\\string.cx": "d685b282f9fa9f71b2cad65304ad3a0fc4cea2ee78106962e04dec04ccd47bbf"
           },
           "formatted_source_sha256": {
-            "graphics.coval": "59448acb4d3ee9367d399b68ba27f6182b36fc00bb70ca2e0f809766ad1daf9f",
-            "main.coval": "9b0304b5ea5bb92621b3edcae16875f79b54fa972ae03941bb21b6d7a7080d03",
-            "std\\collection.coval": "7ef1870ee096c482465d393790b802ef9cc5dfa7d25d23c9641664ff089cbf36",
-            "std\\string.coval": "d685b282f9fa9f71b2cad65304ad3a0fc4cea2ee78106962e04dec04ccd47bbf"
+            "graphics.cx": "59448acb4d3ee9367d399b68ba27f6182b36fc00bb70ca2e0f809766ad1daf9f",
+            "main.cx": "9b0304b5ea5bb92621b3edcae16875f79b54fa972ae03941bb21b6d7a7080d03",
+            "std\\collection.cx": "7ef1870ee096c482465d393790b802ef9cc5dfa7d25d23c9641664ff089cbf36",
+            "std\\string.cx": "d685b282f9fa9f71b2cad65304ad3a0fc4cea2ee78106962e04dec04ccd47bbf"
           },
           "commands": [
             {
               "stage": "before",
               "language_mode": "O0",
               "argv": [
-                "C:\\repos\\cairn\\build-release\\covalc.exe",
+                "C:\\repos\\cairn\\build-release\\cruxc.exe",
                 "build",
-                "C:\\repos\\cairn\\build-release\\formatter-roundtrip\\imports\\main.coval",
+                "C:\\repos\\cairn\\build-release\\formatter-roundtrip\\imports\\main.cx",
                 "-o",
                 "C:\\repos\\cairn\\build-release\\formatter-roundtrip\\imports\\before-O0.exe",
                 "--cache-root",
@@ -664,9 +664,9 @@
               "stage": "before",
               "language_mode": "O2",
               "argv": [
-                "C:\\repos\\cairn\\build-release\\covalc.exe",
+                "C:\\repos\\cairn\\build-release\\cruxc.exe",
                 "build",
-                "C:\\repos\\cairn\\build-release\\formatter-roundtrip\\imports\\main.coval",
+                "C:\\repos\\cairn\\build-release\\formatter-roundtrip\\imports\\main.cx",
                 "-o",
                 "C:\\repos\\cairn\\build-release\\formatter-roundtrip\\imports\\before-O2.exe",
                 "--cache-root",
@@ -686,9 +686,9 @@
               "stage": "after",
               "language_mode": "O0",
               "argv": [
-                "C:\\repos\\cairn\\build-release\\covalc.exe",
+                "C:\\repos\\cairn\\build-release\\cruxc.exe",
                 "build",
-                "C:\\repos\\cairn\\build-release\\formatter-roundtrip\\imports\\main.coval",
+                "C:\\repos\\cairn\\build-release\\formatter-roundtrip\\imports\\main.cx",
                 "-o",
                 "C:\\repos\\cairn\\build-release\\formatter-roundtrip\\imports\\after-O0.exe",
                 "--cache-root",
@@ -707,9 +707,9 @@
               "stage": "after",
               "language_mode": "O2",
               "argv": [
-                "C:\\repos\\cairn\\build-release\\covalc.exe",
+                "C:\\repos\\cairn\\build-release\\cruxc.exe",
                 "build",
-                "C:\\repos\\cairn\\build-release\\formatter-roundtrip\\imports\\main.coval",
+                "C:\\repos\\cairn\\build-release\\formatter-roundtrip\\imports\\main.cx",
                 "-o",
                 "C:\\repos\\cairn\\build-release\\formatter-roundtrip\\imports\\after-O2.exe",
                 "--cache-root",
@@ -738,19 +738,19 @@
           "compiler_sha256": "198ad11c7e21b81f43813ac728b4ed0a3be941cadb85501385946c766228e3d2",
           "formatter_tool_sha256": "1497bf38d86e2929cb20c1ca12381077e81036780259c387a49034e03560db98",
           "original_source_sha256": {
-            "main.coval": "e12ab636f2472a267fb4319f1c3a94bc2736259cf292852da628efac41ff1f4e"
+            "main.cx": "e12ab636f2472a267fb4319f1c3a94bc2736259cf292852da628efac41ff1f4e"
           },
           "formatted_source_sha256": {
-            "main.coval": "df301e3a77f5e28cd1ff3dcf7eb8989a3fecf2ecab785db32be08938a8973670"
+            "main.cx": "df301e3a77f5e28cd1ff3dcf7eb8989a3fecf2ecab785db32be08938a8973670"
           },
           "commands": [
             {
               "stage": "before",
               "language_mode": "O0",
               "argv": [
-                "/mnt/c/repos/cairn/build-linux/covalc",
+                "/mnt/c/repos/cairn/build-linux/cruxc",
                 "build",
-                "/mnt/c/repos/cairn/build-linux/formatter-roundtrip/cleanup/main.coval",
+                "/mnt/c/repos/cairn/build-linux/formatter-roundtrip/cleanup/main.cx",
                 "-o",
                 "/mnt/c/repos/cairn/build-linux/formatter-roundtrip/cleanup/before-O0",
                 "--cache-root",
@@ -762,16 +762,16 @@
               "outcome": {
                 "exit_code": 42,
                 "stdout": "",
-                "stderr": "coval.alloc 1 demo.cleanup.Counter\ncoval.drop demo.cleanup.Resource\ncoval.free 1 demo.cleanup.Counter\n"
+                "stderr": "crux.alloc 1 demo.cleanup.Counter\ncrux.drop demo.cleanup.Resource\ncrux.free 1 demo.cleanup.Counter\n"
               }
             },
             {
               "stage": "before",
               "language_mode": "O2",
               "argv": [
-                "/mnt/c/repos/cairn/build-linux/covalc",
+                "/mnt/c/repos/cairn/build-linux/cruxc",
                 "build",
-                "/mnt/c/repos/cairn/build-linux/formatter-roundtrip/cleanup/main.coval",
+                "/mnt/c/repos/cairn/build-linux/formatter-roundtrip/cleanup/main.cx",
                 "-o",
                 "/mnt/c/repos/cairn/build-linux/formatter-roundtrip/cleanup/before-O2",
                 "--cache-root",
@@ -784,16 +784,16 @@
               "outcome": {
                 "exit_code": 42,
                 "stdout": "",
-                "stderr": "coval.alloc 1 demo.cleanup.Counter\ncoval.drop demo.cleanup.Resource\ncoval.free 1 demo.cleanup.Counter\n"
+                "stderr": "crux.alloc 1 demo.cleanup.Counter\ncrux.drop demo.cleanup.Resource\ncrux.free 1 demo.cleanup.Counter\n"
               }
             },
             {
               "stage": "after",
               "language_mode": "O0",
               "argv": [
-                "/mnt/c/repos/cairn/build-linux/covalc",
+                "/mnt/c/repos/cairn/build-linux/cruxc",
                 "build",
-                "/mnt/c/repos/cairn/build-linux/formatter-roundtrip/cleanup/main.coval",
+                "/mnt/c/repos/cairn/build-linux/formatter-roundtrip/cleanup/main.cx",
                 "-o",
                 "/mnt/c/repos/cairn/build-linux/formatter-roundtrip/cleanup/after-O0",
                 "--cache-root",
@@ -805,16 +805,16 @@
               "outcome": {
                 "exit_code": 42,
                 "stdout": "",
-                "stderr": "coval.alloc 1 demo.cleanup.Counter\ncoval.drop demo.cleanup.Resource\ncoval.free 1 demo.cleanup.Counter\n"
+                "stderr": "crux.alloc 1 demo.cleanup.Counter\ncrux.drop demo.cleanup.Resource\ncrux.free 1 demo.cleanup.Counter\n"
               }
             },
             {
               "stage": "after",
               "language_mode": "O2",
               "argv": [
-                "/mnt/c/repos/cairn/build-linux/covalc",
+                "/mnt/c/repos/cairn/build-linux/cruxc",
                 "build",
-                "/mnt/c/repos/cairn/build-linux/formatter-roundtrip/cleanup/main.coval",
+                "/mnt/c/repos/cairn/build-linux/formatter-roundtrip/cleanup/main.cx",
                 "-o",
                 "/mnt/c/repos/cairn/build-linux/formatter-roundtrip/cleanup/after-O2",
                 "--cache-root",
@@ -827,7 +827,7 @@
               "outcome": {
                 "exit_code": 42,
                 "stdout": "",
-                "stderr": "coval.alloc 1 demo.cleanup.Counter\ncoval.drop demo.cleanup.Resource\ncoval.free 1 demo.cleanup.Counter\n"
+                "stderr": "crux.alloc 1 demo.cleanup.Counter\ncrux.drop demo.cleanup.Resource\ncrux.free 1 demo.cleanup.Counter\n"
               }
             }
           ],
@@ -839,19 +839,19 @@
           "compiler_sha256": "198ad11c7e21b81f43813ac728b4ed0a3be941cadb85501385946c766228e3d2",
           "formatter_tool_sha256": "1497bf38d86e2929cb20c1ca12381077e81036780259c387a49034e03560db98",
           "original_source_sha256": {
-            "main.coval": "d665e6e99581496db5204db4765cee26898741889e6de937050a08fec25c3e46"
+            "main.cx": "d665e6e99581496db5204db4765cee26898741889e6de937050a08fec25c3e46"
           },
           "formatted_source_sha256": {
-            "main.coval": "cf7a76e0d490f68bde9bd191b3137cb4250723f4a61e2fbd0a941c84b521dc4f"
+            "main.cx": "cf7a76e0d490f68bde9bd191b3137cb4250723f4a61e2fbd0a941c84b521dc4f"
           },
           "commands": [
             {
               "stage": "before",
               "language_mode": "O0",
               "argv": [
-                "/mnt/c/repos/cairn/build-linux/covalc",
+                "/mnt/c/repos/cairn/build-linux/cruxc",
                 "build",
-                "/mnt/c/repos/cairn/build-linux/formatter-roundtrip/borrowed-results/main.coval",
+                "/mnt/c/repos/cairn/build-linux/formatter-roundtrip/borrowed-results/main.cx",
                 "-o",
                 "/mnt/c/repos/cairn/build-linux/formatter-roundtrip/borrowed-results/before-O0",
                 "--cache-root",
@@ -870,9 +870,9 @@
               "stage": "before",
               "language_mode": "O2",
               "argv": [
-                "/mnt/c/repos/cairn/build-linux/covalc",
+                "/mnt/c/repos/cairn/build-linux/cruxc",
                 "build",
-                "/mnt/c/repos/cairn/build-linux/formatter-roundtrip/borrowed-results/main.coval",
+                "/mnt/c/repos/cairn/build-linux/formatter-roundtrip/borrowed-results/main.cx",
                 "-o",
                 "/mnt/c/repos/cairn/build-linux/formatter-roundtrip/borrowed-results/before-O2",
                 "--cache-root",
@@ -892,9 +892,9 @@
               "stage": "after",
               "language_mode": "O0",
               "argv": [
-                "/mnt/c/repos/cairn/build-linux/covalc",
+                "/mnt/c/repos/cairn/build-linux/cruxc",
                 "build",
-                "/mnt/c/repos/cairn/build-linux/formatter-roundtrip/borrowed-results/main.coval",
+                "/mnt/c/repos/cairn/build-linux/formatter-roundtrip/borrowed-results/main.cx",
                 "-o",
                 "/mnt/c/repos/cairn/build-linux/formatter-roundtrip/borrowed-results/after-O0",
                 "--cache-root",
@@ -913,9 +913,9 @@
               "stage": "after",
               "language_mode": "O2",
               "argv": [
-                "/mnt/c/repos/cairn/build-linux/covalc",
+                "/mnt/c/repos/cairn/build-linux/cruxc",
                 "build",
-                "/mnt/c/repos/cairn/build-linux/formatter-roundtrip/borrowed-results/main.coval",
+                "/mnt/c/repos/cairn/build-linux/formatter-roundtrip/borrowed-results/main.cx",
                 "-o",
                 "/mnt/c/repos/cairn/build-linux/formatter-roundtrip/borrowed-results/after-O2",
                 "--cache-root",
@@ -940,25 +940,25 @@
           "compiler_sha256": "198ad11c7e21b81f43813ac728b4ed0a3be941cadb85501385946c766228e3d2",
           "formatter_tool_sha256": "1497bf38d86e2929cb20c1ca12381077e81036780259c387a49034e03560db98",
           "original_source_sha256": {
-            "graphics.coval": "59448acb4d3ee9367d399b68ba27f6182b36fc00bb70ca2e0f809766ad1daf9f",
-            "main.coval": "9b0304b5ea5bb92621b3edcae16875f79b54fa972ae03941bb21b6d7a7080d03",
-            "std/collection.coval": "7ef1870ee096c482465d393790b802ef9cc5dfa7d25d23c9641664ff089cbf36",
-            "std/string.coval": "d685b282f9fa9f71b2cad65304ad3a0fc4cea2ee78106962e04dec04ccd47bbf"
+            "graphics.cx": "59448acb4d3ee9367d399b68ba27f6182b36fc00bb70ca2e0f809766ad1daf9f",
+            "main.cx": "9b0304b5ea5bb92621b3edcae16875f79b54fa972ae03941bb21b6d7a7080d03",
+            "std/collection.cx": "7ef1870ee096c482465d393790b802ef9cc5dfa7d25d23c9641664ff089cbf36",
+            "std/string.cx": "d685b282f9fa9f71b2cad65304ad3a0fc4cea2ee78106962e04dec04ccd47bbf"
           },
           "formatted_source_sha256": {
-            "graphics.coval": "59448acb4d3ee9367d399b68ba27f6182b36fc00bb70ca2e0f809766ad1daf9f",
-            "main.coval": "9b0304b5ea5bb92621b3edcae16875f79b54fa972ae03941bb21b6d7a7080d03",
-            "std/collection.coval": "7ef1870ee096c482465d393790b802ef9cc5dfa7d25d23c9641664ff089cbf36",
-            "std/string.coval": "d685b282f9fa9f71b2cad65304ad3a0fc4cea2ee78106962e04dec04ccd47bbf"
+            "graphics.cx": "59448acb4d3ee9367d399b68ba27f6182b36fc00bb70ca2e0f809766ad1daf9f",
+            "main.cx": "9b0304b5ea5bb92621b3edcae16875f79b54fa972ae03941bb21b6d7a7080d03",
+            "std/collection.cx": "7ef1870ee096c482465d393790b802ef9cc5dfa7d25d23c9641664ff089cbf36",
+            "std/string.cx": "d685b282f9fa9f71b2cad65304ad3a0fc4cea2ee78106962e04dec04ccd47bbf"
           },
           "commands": [
             {
               "stage": "before",
               "language_mode": "O0",
               "argv": [
-                "/mnt/c/repos/cairn/build-linux/covalc",
+                "/mnt/c/repos/cairn/build-linux/cruxc",
                 "build",
-                "/mnt/c/repos/cairn/build-linux/formatter-roundtrip/imports/main.coval",
+                "/mnt/c/repos/cairn/build-linux/formatter-roundtrip/imports/main.cx",
                 "-o",
                 "/mnt/c/repos/cairn/build-linux/formatter-roundtrip/imports/before-O0",
                 "--cache-root",
@@ -977,9 +977,9 @@
               "stage": "before",
               "language_mode": "O2",
               "argv": [
-                "/mnt/c/repos/cairn/build-linux/covalc",
+                "/mnt/c/repos/cairn/build-linux/cruxc",
                 "build",
-                "/mnt/c/repos/cairn/build-linux/formatter-roundtrip/imports/main.coval",
+                "/mnt/c/repos/cairn/build-linux/formatter-roundtrip/imports/main.cx",
                 "-o",
                 "/mnt/c/repos/cairn/build-linux/formatter-roundtrip/imports/before-O2",
                 "--cache-root",
@@ -999,9 +999,9 @@
               "stage": "after",
               "language_mode": "O0",
               "argv": [
-                "/mnt/c/repos/cairn/build-linux/covalc",
+                "/mnt/c/repos/cairn/build-linux/cruxc",
                 "build",
-                "/mnt/c/repos/cairn/build-linux/formatter-roundtrip/imports/main.coval",
+                "/mnt/c/repos/cairn/build-linux/formatter-roundtrip/imports/main.cx",
                 "-o",
                 "/mnt/c/repos/cairn/build-linux/formatter-roundtrip/imports/after-O0",
                 "--cache-root",
@@ -1020,9 +1020,9 @@
               "stage": "after",
               "language_mode": "O2",
               "argv": [
-                "/mnt/c/repos/cairn/build-linux/covalc",
+                "/mnt/c/repos/cairn/build-linux/cruxc",
                 "build",
-                "/mnt/c/repos/cairn/build-linux/formatter-roundtrip/imports/main.coval",
+                "/mnt/c/repos/cairn/build-linux/formatter-roundtrip/imports/main.cx",
                 "-o",
                 "/mnt/c/repos/cairn/build-linux/formatter-roundtrip/imports/after-O2",
                 "--cache-root",
@@ -1047,19 +1047,19 @@
           "compiler_sha256": "c21cb24ec9f2988ca9af8aa15e024a544ad24325ccc4897831be48a0bb0b37bc",
           "formatter_tool_sha256": "01374c89a759cf22cf01592a33fa3739631f126d4e4bca1db9ba734ffa30e00e",
           "original_source_sha256": {
-            "main.coval": "e12ab636f2472a267fb4319f1c3a94bc2736259cf292852da628efac41ff1f4e"
+            "main.cx": "e12ab636f2472a267fb4319f1c3a94bc2736259cf292852da628efac41ff1f4e"
           },
           "formatted_source_sha256": {
-            "main.coval": "df301e3a77f5e28cd1ff3dcf7eb8989a3fecf2ecab785db32be08938a8973670"
+            "main.cx": "df301e3a77f5e28cd1ff3dcf7eb8989a3fecf2ecab785db32be08938a8973670"
           },
           "commands": [
             {
               "stage": "before",
               "language_mode": "O0",
               "argv": [
-                "/mnt/c/repos/cairn/build-linux-release/covalc",
+                "/mnt/c/repos/cairn/build-linux-release/cruxc",
                 "build",
-                "/mnt/c/repos/cairn/build-linux-release/formatter-roundtrip/cleanup/main.coval",
+                "/mnt/c/repos/cairn/build-linux-release/formatter-roundtrip/cleanup/main.cx",
                 "-o",
                 "/mnt/c/repos/cairn/build-linux-release/formatter-roundtrip/cleanup/before-O0",
                 "--cache-root",
@@ -1071,16 +1071,16 @@
               "outcome": {
                 "exit_code": 42,
                 "stdout": "",
-                "stderr": "coval.alloc 1 demo.cleanup.Counter\ncoval.drop demo.cleanup.Resource\ncoval.free 1 demo.cleanup.Counter\n"
+                "stderr": "crux.alloc 1 demo.cleanup.Counter\ncrux.drop demo.cleanup.Resource\ncrux.free 1 demo.cleanup.Counter\n"
               }
             },
             {
               "stage": "before",
               "language_mode": "O2",
               "argv": [
-                "/mnt/c/repos/cairn/build-linux-release/covalc",
+                "/mnt/c/repos/cairn/build-linux-release/cruxc",
                 "build",
-                "/mnt/c/repos/cairn/build-linux-release/formatter-roundtrip/cleanup/main.coval",
+                "/mnt/c/repos/cairn/build-linux-release/formatter-roundtrip/cleanup/main.cx",
                 "-o",
                 "/mnt/c/repos/cairn/build-linux-release/formatter-roundtrip/cleanup/before-O2",
                 "--cache-root",
@@ -1093,16 +1093,16 @@
               "outcome": {
                 "exit_code": 42,
                 "stdout": "",
-                "stderr": "coval.alloc 1 demo.cleanup.Counter\ncoval.drop demo.cleanup.Resource\ncoval.free 1 demo.cleanup.Counter\n"
+                "stderr": "crux.alloc 1 demo.cleanup.Counter\ncrux.drop demo.cleanup.Resource\ncrux.free 1 demo.cleanup.Counter\n"
               }
             },
             {
               "stage": "after",
               "language_mode": "O0",
               "argv": [
-                "/mnt/c/repos/cairn/build-linux-release/covalc",
+                "/mnt/c/repos/cairn/build-linux-release/cruxc",
                 "build",
-                "/mnt/c/repos/cairn/build-linux-release/formatter-roundtrip/cleanup/main.coval",
+                "/mnt/c/repos/cairn/build-linux-release/formatter-roundtrip/cleanup/main.cx",
                 "-o",
                 "/mnt/c/repos/cairn/build-linux-release/formatter-roundtrip/cleanup/after-O0",
                 "--cache-root",
@@ -1114,16 +1114,16 @@
               "outcome": {
                 "exit_code": 42,
                 "stdout": "",
-                "stderr": "coval.alloc 1 demo.cleanup.Counter\ncoval.drop demo.cleanup.Resource\ncoval.free 1 demo.cleanup.Counter\n"
+                "stderr": "crux.alloc 1 demo.cleanup.Counter\ncrux.drop demo.cleanup.Resource\ncrux.free 1 demo.cleanup.Counter\n"
               }
             },
             {
               "stage": "after",
               "language_mode": "O2",
               "argv": [
-                "/mnt/c/repos/cairn/build-linux-release/covalc",
+                "/mnt/c/repos/cairn/build-linux-release/cruxc",
                 "build",
-                "/mnt/c/repos/cairn/build-linux-release/formatter-roundtrip/cleanup/main.coval",
+                "/mnt/c/repos/cairn/build-linux-release/formatter-roundtrip/cleanup/main.cx",
                 "-o",
                 "/mnt/c/repos/cairn/build-linux-release/formatter-roundtrip/cleanup/after-O2",
                 "--cache-root",
@@ -1136,7 +1136,7 @@
               "outcome": {
                 "exit_code": 42,
                 "stdout": "",
-                "stderr": "coval.alloc 1 demo.cleanup.Counter\ncoval.drop demo.cleanup.Resource\ncoval.free 1 demo.cleanup.Counter\n"
+                "stderr": "crux.alloc 1 demo.cleanup.Counter\ncrux.drop demo.cleanup.Resource\ncrux.free 1 demo.cleanup.Counter\n"
               }
             }
           ],
@@ -1148,19 +1148,19 @@
           "compiler_sha256": "c21cb24ec9f2988ca9af8aa15e024a544ad24325ccc4897831be48a0bb0b37bc",
           "formatter_tool_sha256": "01374c89a759cf22cf01592a33fa3739631f126d4e4bca1db9ba734ffa30e00e",
           "original_source_sha256": {
-            "main.coval": "d665e6e99581496db5204db4765cee26898741889e6de937050a08fec25c3e46"
+            "main.cx": "d665e6e99581496db5204db4765cee26898741889e6de937050a08fec25c3e46"
           },
           "formatted_source_sha256": {
-            "main.coval": "cf7a76e0d490f68bde9bd191b3137cb4250723f4a61e2fbd0a941c84b521dc4f"
+            "main.cx": "cf7a76e0d490f68bde9bd191b3137cb4250723f4a61e2fbd0a941c84b521dc4f"
           },
           "commands": [
             {
               "stage": "before",
               "language_mode": "O0",
               "argv": [
-                "/mnt/c/repos/cairn/build-linux-release/covalc",
+                "/mnt/c/repos/cairn/build-linux-release/cruxc",
                 "build",
-                "/mnt/c/repos/cairn/build-linux-release/formatter-roundtrip/borrowed-results/main.coval",
+                "/mnt/c/repos/cairn/build-linux-release/formatter-roundtrip/borrowed-results/main.cx",
                 "-o",
                 "/mnt/c/repos/cairn/build-linux-release/formatter-roundtrip/borrowed-results/before-O0",
                 "--cache-root",
@@ -1179,9 +1179,9 @@
               "stage": "before",
               "language_mode": "O2",
               "argv": [
-                "/mnt/c/repos/cairn/build-linux-release/covalc",
+                "/mnt/c/repos/cairn/build-linux-release/cruxc",
                 "build",
-                "/mnt/c/repos/cairn/build-linux-release/formatter-roundtrip/borrowed-results/main.coval",
+                "/mnt/c/repos/cairn/build-linux-release/formatter-roundtrip/borrowed-results/main.cx",
                 "-o",
                 "/mnt/c/repos/cairn/build-linux-release/formatter-roundtrip/borrowed-results/before-O2",
                 "--cache-root",
@@ -1201,9 +1201,9 @@
               "stage": "after",
               "language_mode": "O0",
               "argv": [
-                "/mnt/c/repos/cairn/build-linux-release/covalc",
+                "/mnt/c/repos/cairn/build-linux-release/cruxc",
                 "build",
-                "/mnt/c/repos/cairn/build-linux-release/formatter-roundtrip/borrowed-results/main.coval",
+                "/mnt/c/repos/cairn/build-linux-release/formatter-roundtrip/borrowed-results/main.cx",
                 "-o",
                 "/mnt/c/repos/cairn/build-linux-release/formatter-roundtrip/borrowed-results/after-O0",
                 "--cache-root",
@@ -1222,9 +1222,9 @@
               "stage": "after",
               "language_mode": "O2",
               "argv": [
-                "/mnt/c/repos/cairn/build-linux-release/covalc",
+                "/mnt/c/repos/cairn/build-linux-release/cruxc",
                 "build",
-                "/mnt/c/repos/cairn/build-linux-release/formatter-roundtrip/borrowed-results/main.coval",
+                "/mnt/c/repos/cairn/build-linux-release/formatter-roundtrip/borrowed-results/main.cx",
                 "-o",
                 "/mnt/c/repos/cairn/build-linux-release/formatter-roundtrip/borrowed-results/after-O2",
                 "--cache-root",
@@ -1249,25 +1249,25 @@
           "compiler_sha256": "c21cb24ec9f2988ca9af8aa15e024a544ad24325ccc4897831be48a0bb0b37bc",
           "formatter_tool_sha256": "01374c89a759cf22cf01592a33fa3739631f126d4e4bca1db9ba734ffa30e00e",
           "original_source_sha256": {
-            "graphics.coval": "59448acb4d3ee9367d399b68ba27f6182b36fc00bb70ca2e0f809766ad1daf9f",
-            "main.coval": "9b0304b5ea5bb92621b3edcae16875f79b54fa972ae03941bb21b6d7a7080d03",
-            "std/collection.coval": "7ef1870ee096c482465d393790b802ef9cc5dfa7d25d23c9641664ff089cbf36",
-            "std/string.coval": "d685b282f9fa9f71b2cad65304ad3a0fc4cea2ee78106962e04dec04ccd47bbf"
+            "graphics.cx": "59448acb4d3ee9367d399b68ba27f6182b36fc00bb70ca2e0f809766ad1daf9f",
+            "main.cx": "9b0304b5ea5bb92621b3edcae16875f79b54fa972ae03941bb21b6d7a7080d03",
+            "std/collection.cx": "7ef1870ee096c482465d393790b802ef9cc5dfa7d25d23c9641664ff089cbf36",
+            "std/string.cx": "d685b282f9fa9f71b2cad65304ad3a0fc4cea2ee78106962e04dec04ccd47bbf"
           },
           "formatted_source_sha256": {
-            "graphics.coval": "59448acb4d3ee9367d399b68ba27f6182b36fc00bb70ca2e0f809766ad1daf9f",
-            "main.coval": "9b0304b5ea5bb92621b3edcae16875f79b54fa972ae03941bb21b6d7a7080d03",
-            "std/collection.coval": "7ef1870ee096c482465d393790b802ef9cc5dfa7d25d23c9641664ff089cbf36",
-            "std/string.coval": "d685b282f9fa9f71b2cad65304ad3a0fc4cea2ee78106962e04dec04ccd47bbf"
+            "graphics.cx": "59448acb4d3ee9367d399b68ba27f6182b36fc00bb70ca2e0f809766ad1daf9f",
+            "main.cx": "9b0304b5ea5bb92621b3edcae16875f79b54fa972ae03941bb21b6d7a7080d03",
+            "std/collection.cx": "7ef1870ee096c482465d393790b802ef9cc5dfa7d25d23c9641664ff089cbf36",
+            "std/string.cx": "d685b282f9fa9f71b2cad65304ad3a0fc4cea2ee78106962e04dec04ccd47bbf"
           },
           "commands": [
             {
               "stage": "before",
               "language_mode": "O0",
               "argv": [
-                "/mnt/c/repos/cairn/build-linux-release/covalc",
+                "/mnt/c/repos/cairn/build-linux-release/cruxc",
                 "build",
-                "/mnt/c/repos/cairn/build-linux-release/formatter-roundtrip/imports/main.coval",
+                "/mnt/c/repos/cairn/build-linux-release/formatter-roundtrip/imports/main.cx",
                 "-o",
                 "/mnt/c/repos/cairn/build-linux-release/formatter-roundtrip/imports/before-O0",
                 "--cache-root",
@@ -1286,9 +1286,9 @@
               "stage": "before",
               "language_mode": "O2",
               "argv": [
-                "/mnt/c/repos/cairn/build-linux-release/covalc",
+                "/mnt/c/repos/cairn/build-linux-release/cruxc",
                 "build",
-                "/mnt/c/repos/cairn/build-linux-release/formatter-roundtrip/imports/main.coval",
+                "/mnt/c/repos/cairn/build-linux-release/formatter-roundtrip/imports/main.cx",
                 "-o",
                 "/mnt/c/repos/cairn/build-linux-release/formatter-roundtrip/imports/before-O2",
                 "--cache-root",
@@ -1308,9 +1308,9 @@
               "stage": "after",
               "language_mode": "O0",
               "argv": [
-                "/mnt/c/repos/cairn/build-linux-release/covalc",
+                "/mnt/c/repos/cairn/build-linux-release/cruxc",
                 "build",
-                "/mnt/c/repos/cairn/build-linux-release/formatter-roundtrip/imports/main.coval",
+                "/mnt/c/repos/cairn/build-linux-release/formatter-roundtrip/imports/main.cx",
                 "-o",
                 "/mnt/c/repos/cairn/build-linux-release/formatter-roundtrip/imports/after-O0",
                 "--cache-root",
@@ -1329,9 +1329,9 @@
               "stage": "after",
               "language_mode": "O2",
               "argv": [
-                "/mnt/c/repos/cairn/build-linux-release/covalc",
+                "/mnt/c/repos/cairn/build-linux-release/cruxc",
                 "build",
-                "/mnt/c/repos/cairn/build-linux-release/formatter-roundtrip/imports/main.coval",
+                "/mnt/c/repos/cairn/build-linux-release/formatter-roundtrip/imports/main.cx",
                 "-o",
                 "/mnt/c/repos/cairn/build-linux-release/formatter-roundtrip/imports/after-O2",
                 "--cache-root",
@@ -1370,7 +1370,7 @@
     "src/borrowing.cpp": "1152b5717f22b02bb73b55b13a3b1996e69a926751bb2e16d445e1f09d509d6b",
     "src/checker.cpp": "459a373e8fa01e9665098c5e3a0901f429826bbc11041b0179d1304aa17eca2a",
     "src/config.hpp.in": "6c49eece1b5ff621b56fbb3fd4bfd19ae36635b0f7d777c31d4e8e3341faaa7b",
-    "src/coval.hpp": "71930a6b802ef55ab7c8a4bc35d463092f91acbb5e86c8eb4ade58e8f5d8eb84",
+    "src/crux.hpp": "71930a6b802ef55ab7c8a4bc35d463092f91acbb5e86c8eb4ade58e8f5d8eb84",
     "src/format_main.cpp": "f52dcf5a08879aca34247bc86db5da36f4a9cdbb5ec941b62ac9837703d6646a",
     "src/formatter.cpp": "f928d48e9b3eb2e6a23a80b04b714d4d2592a4af0d672efd79b93102fd7de0fa",
     "src/formatter.hpp": "b699749e7223974df4338c276a141dee7567c4a16151872aaa9ac1d267aa5c59",
@@ -1395,25 +1395,25 @@
     "tests/type_parser.cpp": "3f247c8058b53b8507ed78de1906be19b2f414894d0c14ca5cab4eb298d18a47"
   },
   "formatter_fixture_sha256": {
-    "tests/formatter/imports.expected.coval": "0f7914af074d8e7b66304df26e0d35d2927ce62576113e7cc4c9358e2ce3764a",
-    "tests/formatter/imports.input.coval": "7ac9be95d07187e27016be459f0823161c6634975b7ebc3b73e58aaa61d65972",
-    "tests/formatter/results.expected.coval": "5cd1eb45883612b36b61e260f6cc98c639881f359227609d46abab4cf1588604",
-    "tests/formatter/results.input.coval": "8e287475055088a8c1dad508e72d56b717e01e5b789af87940ba6c1cb018ca08",
-    "tests/formatter/scalars.expected.coval": "34955a8e6fcd16998833cbc639e1893ddbbf4a8828451b3b0dd67e7e2465f999",
-    "tests/formatter/scalars.input.coval": "45491c850d93c377f185de5e03982380957d77586e921a87de2285226a6f8fc7"
+    "tests/formatter/imports.expected.cx": "0f7914af074d8e7b66304df26e0d35d2927ce62576113e7cc4c9358e2ce3764a",
+    "tests/formatter/imports.input.cx": "7ac9be95d07187e27016be459f0823161c6634975b7ebc3b73e58aaa61d65972",
+    "tests/formatter/results.expected.cx": "5cd1eb45883612b36b61e260f6cc98c639881f359227609d46abab4cf1588604",
+    "tests/formatter/results.input.cx": "8e287475055088a8c1dad508e72d56b717e01e5b789af87940ba6c1cb018ca08",
+    "tests/formatter/scalars.expected.cx": "34955a8e6fcd16998833cbc639e1893ddbbf4a8828451b3b0dd67e7e2465f999",
+    "tests/formatter/scalars.input.cx": "45491c850d93c377f185de5e03982380957d77586e921a87de2285226a6f8fc7"
   },
   "source_provenance": {
-    "Coval_Language_Spec_v0.md": "f3f8cae4c6e699149f6174e9cad87c4eef240fea2a6003a22ad85fc769d7e1cc",
-    "Coval_Ownership_Refinements.md": "8fd9bbcfeae55130f7137e1a2ab9c19f63f78ec8482b23a81806fcea791904bb",
-    "Coval_Editor_Tooling_Requirements.md": "a774b9d724db8f05580f0945c0bd24e3ea68ee99c53af4b29c49ef8bd6f98792",
-    "Coval_Std_Imports_Amendment.md": "d3be393d45dbb195e81c3860bc731eee532d83c7f9afda7b6066acd3e5b53fce",
+    "Crux_Language_Spec_v0.md": "f3f8cae4c6e699149f6174e9cad87c4eef240fea2a6003a22ad85fc769d7e1cc",
+    "Crux_Ownership_Refinements.md": "8fd9bbcfeae55130f7137e1a2ab9c19f63f78ec8482b23a81806fcea791904bb",
+    "Crux_Editor_Tooling_Requirements.md": "a774b9d724db8f05580f0945c0bd24e3ea68ee99c53af4b29c49ef8bd6f98792",
+    "Crux_Std_Imports_Amendment.md": "d3be393d45dbb195e81c3860bc731eee532d83c7f9afda7b6066acd3e5b53fce",
     "FORMATTING.md": "d3b2cf2d85a690d3276ed744fe9b4d6cec4b89a72be55e76bc408c66ce4342a4",
     "design_extensions_manifest.json": "85de6928d92a9cb8c59659b731dcdfd7bb6e144ec5f8e5ca7a845a3faf36ccd2"
   },
   "formatter": {
-    "command": "coval fmt",
+    "command": "crux fmt",
     "engine": "shared C++20 frontend lexer/parser/layout",
-    "config_file": "coval-fmt.toml",
+    "config_file": "crux-fmt.toml",
     "discovery": "nearest ancestor of logical file, or explicit --config",
     "semantic_checking": false,
     "dependency_resolution": false,
@@ -1442,13 +1442,13 @@
     "Comment bytes and token attachment, Unicode text, non-BMP comments, CRLF, BOM and numeric literal spelling.",
     "Output reparsing, interleaved token/comment identity, deterministic formatting and idempotence.",
     "No import reordering, semantic rewriting, type checking, dependency fetching or native execution.",
-    "Standalone copied formatter executable works without covalc or PATH tools and accepts absent imports/type errors.",
+    "Standalone copied formatter executable works without cruxc or PATH tools and accepts absent imports/type errors.",
     "Invalid/incomplete/parser-unsupported input is refused before any planned file edit.",
     "All-file validation before writes, duplicate target errors, per-file atomic replacement and checked temporary close.",
     "Bounded formatted-output growth and structured parser nesting diagnostics.",
-    "All existing Coval examples and deterministic adversarial whitespace variations.",
+    "All existing Crux examples and deterministic adversarial whitespace variations.",
     "24 native before/after-format pairs: cleanup/defer/resources, borrowed results and explicit imports in every host/configuration at O0/O2; exit code, stdout and resource traces are identical.",
-    "Previous ownership/result/import/package regressions in both Coval optimization modes."
+    "Previous ownership/result/import/package regressions in both Crux optimization modes."
   ],
   "supplied_seeds": {
     "core": {

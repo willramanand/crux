@@ -3,24 +3,24 @@
   "base_language_version": "0.2-draft",
   "syntax_addendum_version": "0.3-draft",
   "normative_order": [
-    "Coval_Language_Spec_v0.md",
+    "Crux_Language_Spec_v0.md",
     "Cairn_C_Interop_Addendum.md",
     "Cairn_Syntax_Addendum.md",
-    "Coval_Module_Syntax_Agent_Update.md",
-    "Coval_Ownership_Refinements.md",
-    "Coval_Editor_Tooling_Requirements.md",
-    "Coval_Std_Imports_Amendment.md",
-    "Coval_Target_Platform_Requirements.md",
-    "Coval_Arrays_Text_Amendment.md"
+    "Crux_Module_Syntax_Agent_Update.md",
+    "Crux_Ownership_Refinements.md",
+    "Crux_Editor_Tooling_Requirements.md",
+    "Crux_Std_Imports_Amendment.md",
+    "Crux_Target_Platform_Requirements.md",
+    "Crux_Arrays_Text_Amendment.md"
   ],
   "agent_instructions": [
     "Cairn_Code_Agent_Prompt.md",
     "Cairn_C_Interop_Agent_Update.md",
     "Cairn_Syntax_Addendum.md section 6",
     "Cairn_Performance_Agent_Update.md",
-    "Coval_Rename_and_Toolchain_Update.md",
-    "Coval_Package_Management_Agent_Update.md",
-    "Coval_Module_Syntax_Agent_Update.md"
+    "Crux_Rename_and_Toolchain_Update.md",
+    "Crux_Package_Management_Agent_Update.md",
+    "Crux_Module_Syntax_Agent_Update.md"
   ],
   "case_counts": {
     "core": 26,
@@ -59,27 +59,27 @@
       "sha256": "e6d3d0e002b5e0e440ac5829095a2cc6d4b6b6cd6a0b8c75847af2a0f2a848d5"
     },
     {
-      "name": "Coval_Rename_and_Toolchain_Update.md",
-      "bytes": 8533,
-      "sha256": "df73812a3cbd69be6adc1bd0e633143a75e61bff3da41eb996a9faa5929e521d"
+      "name": "Crux_Rename_and_Toolchain_Update.md",
+      "bytes": 8487,
+      "sha256": "81a20f271458db0a68946972308a82814ccfa6c87184781906e3fd671acde919"
     },
     {
-      "name": "Coval_Package_Management_Agent_Update.md",
-      "bytes": 12762,
-      "sha256": "9d55945d4cc050d4ee748ef575286fde5d207c95d1e62ecf854f00519fc40cc5"
+      "name": "Crux_Package_Management_Agent_Update.md",
+      "bytes": 12731,
+      "sha256": "b4655d8d153055fde2347f1bc1a6fa73e3849a5bb21e8e23e89671058035751f"
     },
     {
-      "name": "Coval_Module_Syntax_Agent_Update.md",
-      "bytes": 7448,
-      "sha256": "fe58ff4e60da20801f7c08882c10c2edc9d9d3cc06d999bdac40ffdc41f44514"
+      "name": "Crux_Module_Syntax_Agent_Update.md",
+      "bytes": 7443,
+      "sha256": "4a6b78c9ec01f0d37031a24e7b9319a77f69a90df8bc5fafb07327588dbfde27"
     }
   ],
   "approved_amendments": [
     {
-      "name": "Coval_Language_Spec_v0.md",
+      "name": "Crux_Language_Spec_v0.md",
       "original_path": "original/Cairn_Language_Spec_v0.md",
-      "bytes": 82626,
-      "sha256": "1c57f7e7c69192cc21ba221c5b57d0410f414627864c00f751baa7b1afa5d16c",
+      "bytes": 82561,
+      "sha256": "eb8678acf484b5e2e70fb861ca7f2a7769f60cdb48a2959530901205e413aa1d",
       "authority": "User compile-time target selection and platform API contracts, 2026-11-16",
       "sections": [
         "design goals",
@@ -112,10 +112,10 @@
       "original_name": "Cairn_Language_Spec_v0.md",
       "prior_authorities": [
         "Cairn_Performance_Agent_Update.md",
-        "Coval_Rename_and_Toolchain_Update.md",
-        "Coval_Package_Management_Agent_Update.md",
+        "Crux_Rename_and_Toolchain_Update.md",
+        "Crux_Package_Management_Agent_Update.md",
         "User instruction, 2026-11-16: private by default; expose with pub, not public",
-        "Coval_Module_Syntax_Agent_Update.md",
+        "Crux_Module_Syntax_Agent_Update.md",
         "User ownership refinements, 2026-11-16",
         "User early editor-tooling milestone, 2026-11-16",
         "User std namespace and explicit-symbol-import amendment, 2026-11-16"
@@ -132,37 +132,37 @@
         {
           "date": "2026-11-16",
           "scope": "returned-borrow defaults, from contracts, last dependent use, borrowed payload references; borrowed aggregates deferred",
-          "record": "Coval_Ownership_Refinements.md",
-          "bytes": 3840,
-          "sha256": "8fd9bbcfeae55130f7137e1a2ab9c19f63f78ec8482b23a81806fcea791904bb"
+          "record": "Crux_Ownership_Refinements.md",
+          "bytes": 3839,
+          "sha256": "a551ea30381c2a63620b3f401fe80c45e89f9832ee528c7dfeb37207077f44a7"
         },
         {
           "date": "2026-11-16",
-          "scope": "Early Zed/VS Code support, shared C++ formatter/frontend-backed LSP, staged editor acceptance and eventual Coval migration backlog",
-          "record": "Coval_Editor_Tooling_Requirements.md",
-          "bytes": 7429,
-          "sha256": "3e913917ab5bd7e8261df21c1acbe9a09ea033a2974daeeaa3d369411b003a52"
+          "scope": "Early Zed/VS Code support, shared C++ formatter/frontend-backed LSP, staged editor acceptance and eventual Crux migration backlog",
+          "record": "Crux_Editor_Tooling_Requirements.md",
+          "bytes": 7414,
+          "sha256": "ddfa61acbe94b912b6b2131f088973ada7523bb5d9769de493f56d2f3941faf0"
         },
         {
           "date": "2026-11-16",
           "scope": "Unified public std root, preserved allocation/target layers, explicit symbol/module imports and aliases, collisions/privacy/identity and corresponding editor requirements",
-          "record": "Coval_Std_Imports_Amendment.md",
-          "bytes": 4209,
-          "sha256": "d3be393d45dbb195e81c3860bc731eee532d83c7f9afda7b6066acd3e5b53fce"
+          "record": "Crux_Std_Imports_Amendment.md",
+          "bytes": 4207,
+          "sha256": "8b0e6226df67114d64caa77d3605e3ebc7867f562b7c8cd93e542da8dcb37f56"
         },
         {
           "date": "2026-11-16",
           "scope": "Compile-time target selection, conditional imports/declarations, shared profiles, portable API/error contracts and real-backend conformance; first milestone includes one real filesystem operation",
-          "record": "Coval_Target_Platform_Requirements.md",
+          "record": "Crux_Target_Platform_Requirements.md",
           "bytes": 7385,
           "sha256": "8779bb2d24a03e20a45a1b543796962c6e6d6eedb924f8b867a3a40fad8652b6"
         },
         {
           "date": "2026-11-16",
           "scope": "Array repeat literal, constant lengths, SliceMut and slice(), checked bytes-to-StringView via std + unsafe retype, explicit text-type imports, transparent type aliases",
-          "record": "Coval_Arrays_Text_Amendment.md",
-          "bytes": 4399,
-          "sha256": "80d69a65c17e4980a5ab7c97061217a302f945ff6435618eccc8cebc170a1bc4"
+          "record": "Crux_Arrays_Text_Amendment.md",
+          "bytes": 4395,
+          "sha256": "981a952967fc37d13aad4b8a905bff3d7ab787defb97939f6db2e05fb9b5d598"
         }
       ]
     }
