@@ -81,7 +81,8 @@ bounded IR dump at a printed path. IR text byte-identical across the whole refac
   - `coval_allocate` result (`:404`)
   - reference / owner dereference (`:11`)
   - borrowed match bindings (`:657`)
-- `constant(IrType, text)`: `floating_bits`, `zeroinitializer`, constant-array text (`:245-276`), `size_of`
+- `constant(IrType, text)` (planned; at the end only unit tests use it, float bits use `floating_constant`):
+  `floating_bits`, `zeroinitializer`, constant-array text (`:245-276`), `size_of`
   expressions (`ir.cpp:108-110`).
 - Function attribute strings (`abi.cpp:31-49`).
 - `scripts/check_lowering_escapes.py` fails when a file's count exceeds the recorded maximum (tightened at step 9).
@@ -103,12 +104,14 @@ bounded IR dump at a printed path. IR text byte-identical across the whole refac
 
 - Success path unchanged: the `-c` run keeps inherited stderr and gets no extra process, so no perf cost.
 - On nonzero `-c`:
-  1. Re-run `clang -x ir -S -emit-llvm <staged_ir> -o <staging>/verify.ll` through `capture_process` (limit 64 KiB).
-     The classification uses the exit status, so it doesn't depend on LLVM's message format.
+  1. Re-run `clang -x ir -S -emit-llvm <staged_ir> -o <null device>` (`NUL` / `/dev/null`) through
+     `capture_process` (limit 64 KiB): the re-run writes nothing, so an unwritable output cannot turn valid IR
+     into an error exit. The classification uses the exit status, so it doesn't depend on LLVM's message format;
+     a crash banner or "unable to open output file" gives no verdict.
   2. Publish the dump (below) BEFORE `fail()`, because staging is removed on unwind.
   3. Verify fails -> `E9000 "internal compiler error: LLVM rejected the generated IR: <excerpt>; IR saved to
      <dump>; please report"`. Excerpt = first line of captured stderr containing `error:`, staged path replaced
-     by the dump path, <= 512 bytes, bytes outside printable ASCII -> `?`.
+     by the dump file name (`failed-module.ll`, not its full path), <= 512 bytes, bytes outside printable ASCII -> `?`.
   4. Verify passes (clang crash on valid IR / OOM / disk) -> keep E9001, message gains `; IR saved to <dump>`.
 - Dump = `<cache slot>/failed-module.ll` (`cache` = `main.cpp:545-548`).
   - One fixed name per slot. Written under the output lock already held (`:542-544`), so no concurrent writer.
@@ -302,8 +305,14 @@ Done 2026-11-17 (0.3.9). Every lowering file emits through `FunctionBuilder` / `
 compile error (probe: `fn.line(...)` / `module.code <<` compile on 9a, fail on the sealed head with "private member").
 
 - Final escapes (`lowering-escapes`, maxima = counts): `assume` 5 (expressions: dereference, slice data,
-  `coval_allocate` result, borrowed match scrutinee; module: Owner payload in its drop helper), `constant` 1
-  (floating bits), raw 0, bridge removed.
+  `coval_allocate` result, borrowed match scrutinee; module: Owner payload in its drop helper), `constant` 0
+  (floating bits go through the kind-checked `floating_constant`), raw 0, bridge removed.
+- Typed producers (review fix): `expression`, `expression_value`, `cast`, `arithmetic`, `invoke`, `call_value`,
+  `matching`, `coalesce`, `attempt` return the `Value` their producing instruction made, so no caller re-wraps text
+  as `Value{ir(e.type), text}` (each re-wrap was an uncounted assume). `expression()` checks the producer's type
+  against `ir(e.type)` (void: no value). Guard: `COVAL_INTERNAL_IR_FAULT=ir-width` (integer constants produced at
+  i64) -> E9000 "expression: expected i32, got i64"; the same mutant on the string API builds and runs.
+- A null `IrType` (default `Addr` / `Value`) throws "use of a null IR type" from both `text()` and `operator->`.
 - Deviations from the plan:
   - `FunctionBuilder::define(linkage, callee, parameters, attributes)` and `ModuleBuilder::entry_point(main)`
     (not in the API list): function headers and the `main` wrapper were the last raw text. Headers now come from the
