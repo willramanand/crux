@@ -26,7 +26,8 @@ Cleanup (user OK needed, top-level dirs): `C:\r1c2`, `C:\v1c`, `C:\vrn`, `C:\p1`
 ## Gotchas
 
 - Crew: max 2 builders at once; reviewer/verifier at milestone end. Test tiers: memory `test-tiers`.
-- Agents must not run `build/cruxc.exe` (locks lead rebuilds) -> private copies; short build dirs (MAX_PATH).
+- Agents must not run `build/cruxc.exe` (locks lead rebuilds) -> private copies; short scratch/build dirs only under
+  `C:\repos\tmp\<short>\` (MAX_PATH), never C:\ root (user rule, memory `scratch-dirs`).
 - Stale obj after fail-on-old source swap (older mtime) -> touch + rebuild.
 - Stash `659cf830860a62874c3042baff7de083be069f0c` = old text prototype, local only. Never apply unchanged; don't
   reuse its native scalar routines; re-implement `type` alias per amendment.
