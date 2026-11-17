@@ -1241,6 +1241,23 @@ class CompilerTests(unittest.TestCase):
                 with self.subTest(body=body, mode=mode):
                     self.native("module tests::coverage; " + body, expected, mode=mode)
 
+    # Copy, pass, return, load, store and field access over each IR type kind: the typed builder
+    # compares types by exact spelling, so every kind's spelling must meet every operation.
+    def test_lowering_coverage_type_matrix(self):
+        programs = [
+            "struct P{a:i32;b:i64;} fn id(p:P):P{return p;} fn main():i32{var p=P{a:1,b:2}; let q=id(p); p=q; p.a=40; return p.a+(q.b as i32);}",
+            "enum E{none,some{v:i32,w:i64},} fn id(e:E):E{return e;} fn main():i32{var e=E.some{v:40,w:2}; let f=id(e); e=f; return match e{.none=>0,.some{v,w}=>v+(w as i32),};}",
+            "struct P{a:i32;} fn get(f:bool):P?{if(f){return P{a:42};} return null;} fn main():i32{var o=get(false); o=get(true); let c=o; let p=c ?? P{a:0}; return p.a;}",
+            "enum E{bad,} fn check(n:i32) fails E{if(n<0){return err(.bad);} return ok();} fn run():i32 fails E{let a=check(1); let b=a; try b; try check(2); return ok(42);} fn main():i32{let r=run(); let s=r; return match s{ok(n)=>n,err(e)=>0,};}",
+            "struct Z{a:i32[0]; n:i32;} fn id(z:Z):Z{return z;} fn main():i32{let z=Z{a:[],n:42}; let y=id(z); var w=y; w=z; return w.n;}",
+            "fn sum(s:Slice<i32>):i32{var t=0; var i:usize=0; while(i<2){t+=s[i]; i+=1;} return t;} fn pass(s:Slice<i32>):Slice<i32>{return s;} fn main():i32{let a:i32[2]=[40,2]; let s=pass(&a); let t=s; return sum(t);}",
+            "struct Item{v:i32;} fn make():own Item{return new Item{v:42};} fn main():i32{let a=make(); let b=move a; return b.v;}",
+        ]
+        for body in programs:
+            for mode in ("debug", "release"):
+                with self.subTest(body=body, mode=mode):
+                    self.native("module tests::coverage; " + body, 42, mode=mode)
+
     def test_struct_rejections(self):
         cases = [
             ("struct Pair{x:i32;y:i32;} fn main(){let p:Pair={x:1};}","E0103"),
