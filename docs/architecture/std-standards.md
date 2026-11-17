@@ -26,8 +26,21 @@ perf matters: UTF-8/unicode, JSON, base64/hex, CSV, URI, non-crypto hashes (SipH
 | HTTP server | llhttp (MIT) + nghttp2 (MIT); HTTP/3 ngtcp2 + nghttp3 (MIT) | parsers/framing from C; connection + routing layer in Crux |
 | Compression | zlib-ng (zlib), zstd (BSD) | |
 | Cert trust | OS store (Windows CryptoAPI, Linux CA bundle paths) | no bundled root list by default |
+| Regex | RE2 via C API (BSD) or PCRE2 (BSD) w/ limits | linear-time (no ReDoS) preferred -> RE2 |
+| DNS (async) | c-ares (MIT) | system resolver fallback |
+| XML (if in std) | expat (MIT) | libxml2 avoided (CVE history); entity expansion off |
+| Locale collation/formatting, bidi | ICU4C (Unicode license), optional layer | own: normalization, segmentation, case |
+| Password hashing | Argon2 via AWS-LC / libsodium (ISC) | |
+| Randomness | OS CSPRNG (BCryptGenRandom, getrandom) thin wrapper | no own CSPRNG |
 
 Wrapper rules:
+- **API designed Crux-first, not C-shaped:** design doc starts from user code (examples for common + advanced use),
+  compares with Go / Rust / Python equivalents, then maps onto the C library. No C concepts leak (no init calls,
+  handles, errno, out-params, callbacks with void*). Secure defaults (TLS: verify certs, TLS 1.2+, modern
+  ciphers). Full feature reach: every capability of the C library reachable through the Crux API; rare knobs via
+  typed config, last resort `unsafe` access to the raw handle. Streaming + future async compatible.
+- **API review gate:** user reviews example programs + API sketch before implementation; reviewer checks
+  ergonomics vs Go/Rust; changes after stable need deprecation path.
 - **Embeddable** (R6 rules): vendored, static, symbols prefixed/hidden so a host linking its own OpenSSL/curl never
   clashes; no global init side effects the host can't see (explicit, idempotent, thread-safe init inside std).
 - **Safe boundary:** every C call behind a Crux safe API; lengths/ownership/lifetimes checked at the boundary;
@@ -53,8 +66,11 @@ Wrapper rules:
    validation level); gate = parity or better; gap to best-in-class (simdjson, simdutf, ...) tracked with a
    named cause (SIMD arrives in G track); regression gate in the perf suite (P1). No allocation the caller
    didn't ask for; allocator explicit.
-6. **Strict by default:** parse/emit exactly per standard; real-world leniency (e.g. WHATWG URLs, JSON duplicate
-   keys, unpadded base64) only via explicitly named options, documented in the spec mapping.
+6. **Compatibility leniency (user 2026-11-17):** emit strictly per standard always. On input, accept common
+   real-world deviations by default where strictness would break interop (e.g. unpadded base64 decode, WHATWG-style
+   URLs, lenient date forms); offer a `strict` option. Never lenient where ambiguity is a security hole (HTTP
+   request smuggling: conflicting Content-Length/Transfer-Encoding, header folding, bare CR; TLS; crypto; path
+   traversal). Each leniency listed in the spec mapping with the compatibility reason.
 7. **Crypto/TLS/HTTP:** wrapped C library (above), never own implementation; wrapper still runs Wycheproof +
    tlsfuzzer / h2spec against the Crux API; external security review of the wrapper before marked stable.
 8. **Developer ergonomics:** misuse hard: types encode validated states (e.g. `StringView` = valid UTF-8), errors
