@@ -229,7 +229,7 @@ and at step 8.
 
 ## Spec questions
 
-- Stack exhaustion is no specified panic; with large values it becomes easier to reach and ends as an OS fault
+- Stack exhaustion: resolved -> `P0007` panic later (R6 handler); limits = impl limits. Original note: OS fault
   (Windows 0xC00000FD, Linux SIGSEGV) without location. Already true for recursion. -> asked user 2026-11-16.
 - Repeat initializer: resolved (`[value; N]`, `docs/Coval_Arrays_Text_Amendment.md`, R1c).
 

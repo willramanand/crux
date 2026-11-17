@@ -69,6 +69,7 @@ Checkbox = verified (build + tests + rejection tests; user-visible = live run). 
 
 ## R6 OS layer (C interop M3a-c first)
 
+- [ ] `P0007 stack overflow` runtime handler (Windows vectored handler, Linux sigaltstack), best-effort location
 - [ ] C ABI imports/exports (M3), `std::io` errors, `std::fs::file_size_utf8` + conformance + fault injection
 - [ ] Path/PathView, files, buffered I/O, env, args, time
 

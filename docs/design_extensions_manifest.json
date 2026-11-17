@@ -161,8 +161,8 @@
           "date": "2026-11-16",
           "scope": "Array repeat literal, constant lengths, SliceMut and slice(), checked bytes-to-StringView via std + unsafe retype, explicit text-type imports, transparent type aliases",
           "record": "Coval_Arrays_Text_Amendment.md",
-          "bytes": 3273,
-          "sha256": "ffc6ef91385a35762721c494d76ad11e75eba57c0faba79c9fe17a2db93ccb86"
+          "bytes": 3790,
+          "sha256": "ef18cb6f86c65027a16055c56ac2571d39104aeac69d177258e161732c6e3523"
         }
       ]
     }

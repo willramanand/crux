@@ -44,6 +44,14 @@ String literals have type `std::string::StringView` without any import. Naming `
 requires an explicit import (`import std::string::StringView;`) or a qualified path. The only implicit names are
 primitive types and compiler-known views (`Slice<T>`, `SliceMut<T>`).
 
+## Stack exhaustion
+
+Stack exhaustion (deep recursion or large local values) is a panic category: `P0007 stack overflow`, reported with
+a best-effort source location. Implementations must probe stack frames so exhaustion never skips a guard page or
+corrupts memory. Until the runtime handler exists (OS layer), the probed OS fault ends the process without the
+message. Maximum value size and default stack size are implementation limits, documented by each implementation and
+diagnosed at compile time where static.
+
 ## Transparent type aliases
 
 `type Name = Type;` (optionally `pub`) declares a synonym: `Name` and `Type` are the same type in every check,
