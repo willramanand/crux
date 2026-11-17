@@ -1,0 +1,20 @@
+id = "crux"
+name = "Crux"
+version = "0.1.0"
+schema_version = 1
+authors = ["Crux contributors"]
+description = "Crux language support: syntax highlighting, brackets, indentation, outline, and the `crux lsp` language server."
+
+# The grammar lives in this repository (editors/tree-sitter-crux). Zed clones `repository`
+# at `rev` and compiles `path`/src/parser.c to wasm. `rev` must be a commit that contains the
+# grammar and is reachable in that repository; bump it whenever the grammar changes.
+# For local development `repository` points at a local clone (see README.md); switch it to the
+# public git URL once one exists.
+[grammars.cx]
+repository = "file:///C:/repos/cairn"
+rev = "350116ede970a9ef714d2098ee72a5e967273e65"
+path = "editors/tree-sitter-crux"
+
+[language_servers.cx]
+name = "Crux Language Server"
+languages = ["Crux"]
