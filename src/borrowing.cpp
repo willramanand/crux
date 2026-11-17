@@ -1280,6 +1280,10 @@ class BorrowChecker {
                 }
             }
             return unknown(e.type);
+        case Expr::ArrayRepeat:
+            // The element is evaluated once (even for count 0) and copied; the count is constant.
+            expression(*e.args[0], state);
+            return unknown(e.type);
         case Expr::Null: {
             Value value;
             value.terminal = false;

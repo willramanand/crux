@@ -3676,6 +3676,8 @@ fn main(): i32 {
             ("fn f(a: u8[Q]) {}", "E0100"),
             ("const N: usize = 4; const M: usize = N; fn f(a: u8[M + 1]) { let b: u8[5] = a; }", None),
             ("fn f(a: u8[4_]) {}", "E0003"),
+            ("const N: usize = missing(); fn f(a: u8[N]) {}", "E0100"),
+            ("fn g(): usize { return 4; } const N: usize = g(); fn f(a: u8[N]) {}", "E0901"),
         ]
         for declarations, code in cases:
             with self.subTest(declarations=declarations):
@@ -3691,6 +3693,42 @@ fn main(): i32 {
         data = self.envelope(self.invoke("check", RUN / f"case_{self.count}" / "main.cx",
                                          "--format", "json"))
         self.assertIn("E0111", [d["code"] for d in data["diagnostics"]], data)
+
+    def test_array_repeat_literal(self):
+        # Frontend only until lowering lands (R1c-2): `check` must accept these programs.
+        accepted = [
+            "fn main() { let a: u8[4] = [7; 4]; }",
+            "const N: usize = 3; fn main() { let a: u8[4][N] = [[0; 4]; N]; }",
+            "fn main() { let a: u8[4]? = [7; 4]; }",
+            "fn main() { let a: u8[0] = [7; 0]; }",
+            "const N: u32 = 2; fn main() { let a: i64[N * 2] = [-1; N + N]; }",
+            "fn f(a: u8[3]) {} fn main() { f([1; 3]); }",
+        ]
+        for body in accepted:
+            with self.subTest(body=body):
+                source = self.fixture("module main; " + body)
+                data = self.envelope(self.invoke("check", source, "--format", "json"))
+                self.assertEqual(data["status"], "success", data)
+        cases = [
+            ("fn main() { let a: u8[4] = [7; 5]; }", "E0102"),
+            ("fn main() { let a = [7; 4]; }", "E0102"),
+            ("fn main() { let a: Slice<u8> = [7; 4]; }", "E0102"),
+            ("fn main() { let n: usize = 4; let a: u8[4] = [7; n]; }", "E0102"),
+            ("fn main() { let a: u8[4] = [7; 18446744073709551616]; }", "E0501"),
+            ("const N: usize = 0xFFFF_FFFF_FFFF_FFFF; fn main() { let a: u8[4] = [7; N + 1]; }",
+             "E0501"),
+            ("fn main() { let a: u8[4] = [300; 4]; }", "E0501"),
+            ("fn g(): usize { return 4; } fn main() { let a: u8[4] = [7; g()]; }", "E0901"),
+            # The element is evaluated once, even for a zero count.
+            ("fn main() { var a: u8[2] = [1, 2]; let r = &mut a; "
+             "let b: u8[2][2] = [a; 2]; r[0] = 1; }", "E0202"),
+            ("fn main() { var a: u8[2] = [1, 2]; let r = &mut a; "
+             "let b: u8[2][0] = [a; 0]; r[0] = 1; }", "E0202"),
+        ]
+        for body, code in cases:
+            with self.subTest(body=body):
+                self.reject("module main; " + body, code,
+                            "unsupported" if code == "E0901" else "error")
 
     def test_array_and_slice_rejections(self):
         cases = [

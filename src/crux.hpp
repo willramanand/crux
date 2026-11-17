@@ -324,6 +324,7 @@ struct Expr {
         Match,
         Try,
         ArrayLiteral,
+        ArrayRepeat,
         Index,
         Length
     } kind;
@@ -331,6 +332,9 @@ struct Expr {
     std::string text;
     std::vector<std::unique_ptr<Expr>> args;
     std::vector<std::unique_ptr<MatchArm>> arms;
+    // `[v; count]` repeat count: a constant expression kept outside `args` so value walkers
+    // (borrowing, liveness, lowering) never evaluate it.
+    std::shared_ptr<const Expr> count;
     Type type, cast_type;
     WideConstant constant;
     std::optional<double> floating_constant;

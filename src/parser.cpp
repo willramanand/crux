@@ -467,6 +467,9 @@ class Parser {
         for (const auto& arg : e.args) {
             e.tree_depth = std::max(e.tree_depth, arg->tree_depth + 1);
         }
+        if (e.count) {
+            e.tree_depth = std::max(e.tree_depth, e.count->tree_depth + 1);
+        }
         for (const auto& arm : e.arms) {
             if (arm->expr) {
                 e.tree_depth = std::max(e.tree_depth, arm->expr->tree_depth + 1);
@@ -602,13 +605,19 @@ class Parser {
             left = std::make_unique<Expr>();
             left->kind = Expr::ArrayLiteral;
             if (!at("]")) {
-                do {
-                    left->args.push_back(expr());
-                    if (left->args.size() > 65536) {
-                        s.fail("E0002", "prototype array literal limit is 65536 elements",
-                               left->args.back()->span);
+                left->args.push_back(expr());
+                if (eat(";")) {
+                    left->kind = Expr::ArrayRepeat;
+                    left->count = expr();
+                } else {
+                    while (eat(",") && !at("]")) {
+                        left->args.push_back(expr());
+                        if (left->args.size() > 65536) {
+                            s.fail("E0002", "prototype array literal limit is 65536 elements",
+                                   left->args.back()->span);
+                        }
                     }
-                } while (eat(",") && !at("]"));
+                }
             }
             need("]");
         } else {

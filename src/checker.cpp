@@ -658,8 +658,9 @@ class Checker {
     }
     // Resolves a type written inside a body: array lengths must not name local bindings.
     // The outermost scope holds the module's constants, which lengths may name.
-    Type resolve_local(const Type& type, Span span) {
-        const LocalNames locals = [this](const std::string& name) {
+    // Function-local bindings (scopes above the module globals) never name constant lengths.
+    LocalNames local_names() const {
+        return [this](const std::string& name) {
             for (size_t i = 1; i < scopes.size(); ++i) {
                 if (scopes[i].contains(name)) {
                     return true;
@@ -667,6 +668,9 @@ class Checker {
             }
             return false;
         };
+    }
+    Type resolve_local(const Type& type, Span span) {
+        const LocalNames locals = local_names();
         return resolve_type(program, unit, type, span, &locals);
     }
     bool local_root(const std::string& name) const {
@@ -1471,6 +1475,26 @@ class Checker {
             e->type = *expected;
             break;
         }
+        case Expr::ArrayRepeat: {
+            if (!expected || expected->form != Type::Array || expected->length == Type::unsized) {
+                s.fail("E0102", "a repeat literal requires an expected fixed array type T[N]",
+                       e->span);
+            }
+            const LocalNames locals = local_names();
+            const uint64_t count = fold_length(program, unit, *e->count, &locals);
+            if (count != expected->length) {
+                s.fail("E0102",
+                       "repeat literal has " + std::to_string(count) + " elements; expected " +
+                           std::to_string(expected->length),
+                       e->count->span);
+            }
+            if (!expected->element->copyable()) {
+                s.fail("E0102", "a repeat literal requires a copyable element type", e->span);
+            }
+            expression(e->args[0], *expected->element);
+            e->type = *expected;
+            break;
+        }
         case Expr::Index: {
             array_base(e->args[0]);
             expression(e->args[1], Type{"usize"});
@@ -1673,7 +1697,12 @@ class Checker {
         case Expr::Call:
         case Expr::MethodCall: {
             if (constant_initializer) {
-                // Signatures are not resolved yet while constants are checked.
+                // Signatures are not resolved yet while constants are checked: resolve the
+                // callee name only, so unknown functions keep E0100.
+                if (e->kind == Expr::Call && !local_root(e->text) &&
+                    !find_function(e->text, e->span)) {
+                    s.fail("E0100", "unknown function '" + e->text + "'", e->span);
+                }
                 s.fail("E0901",
                        "constant requires a scalar constant expression; function evaluation is "
                        "not implemented",
