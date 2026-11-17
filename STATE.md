@@ -23,8 +23,10 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Coval_Arrays_Text_Amendment.md`. Audit: 
 
 ## Next
 
-1. R1b step 9 (builder on `r1b-ir-builder`, design `docs/architecture/typed-ir-builder.md`; r1c rebased bb881c6,
-waits). 2. R1c phase 2 (typed API). 3. R1c milestone review + push. 4. R2. 5. R3 step 0 (multi-error) + review/merge editors/LSP.
+1. R1b step 9 on `r1b-ir-builder` (b64efe1, worktree agent-a9c32585e96c43f81; design
+`docs/architecture/typed-ir-builder.md`). Review FAIL (no blocker) -> fixes 1-3,5-7 committed; stopped by user before
+gates + nit 4 (squash 8206b7c into 17e5e18 via cherry-pick replay, backup branch). Then: gates (snapshot 0 Win+Linux,
+llvm-as, ctest, perf) -> fresh verifier -> merge + push. r1c rebased bb881c6, waits. 2. R1c phase 2 (typed API). 3. R1c milestone review + push. 4. R2. 5. R3 step 0 (multi-error) + review/merge editors/LSP.
 
 ## Gotchas
 
