@@ -3311,6 +3311,35 @@ fn main(): i32 { let w = Wide { a: 1, b: 2, c: 3, d: 4, e: 5 };
                     self.assertEqual(len(slots), 1, slots)
             self.assertRegex(ir, r"%defer0\.result = alloca %coval_user_main\.Big\b")
 
+    # An all-zero literal is a memset, not a global as large as the value: float +0.0 is all-zero
+    # bits too, but -0.0 is not and must keep its sign.
+    def test_float_zero_literals(self):
+        text = """module main;
+noinline fn zeros(): f64[4] { return [0.0, 0.0, 0.0, 0.0]; }
+noinline fn grid(): f32[3][2] { return [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]; }
+noinline fn signed(): f64[2] { return [0.0, -0.0]; }
+fn main(): i32 {
+    let a = zeros();
+    let g = grid();
+    let s = signed();
+    if (a[3] != 0.0 || g[1][2] != 0.0) { return 1; }
+    if (1.0 / s[0] < 0.0) { return 2; }
+    if (1.0 / s[1] > 0.0) { return 3; }
+    return 42;
+}
+"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(text, 42, mode=mode)
+        for ir in self.generated_ir(text):
+            for function in ("zeros", "grid"):
+                with self.subTest(function=function):
+                    body = ir[ir.index(f"@coval_fn_main${function}("):]
+                    body = body[:body.index("\n}\n")]
+                    self.assertIn("@llvm.memset.p0.i64", body)
+            self.assertNotRegex(ir, r"constant \[4 x double\]")
+            self.assertNotRegex(ir, r"constant \[2 x \[3 x float\]\]")
+
     def assert_call_boundaries(self, ir):
         # A memory value is loaded or stored whole only to cross a call or return: loaded right
         # before it is passed or returned, stored from a parameter or a call result. Arrays never

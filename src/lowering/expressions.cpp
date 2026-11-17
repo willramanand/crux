@@ -254,6 +254,8 @@ std::optional<std::string> Backend::constant_text(const Expr& e) {
         return "zeroinitializer";
     }
     const auto element_type = ty(*e.type.element);
+    // +0.0 is all-zero bits; -0.0 (0x8000...) is not and keeps its global.
+    static const auto positive_zero = floating_bits(0.0);
     std::string aggregate = "[";
     bool all_zero = true;
     for (size_t i = 0; i < e.args.size(); ++i) {
@@ -261,7 +263,9 @@ std::optional<std::string> Backend::constant_text(const Expr& e) {
         if (!element) {
             return std::nullopt;
         }
-        all_zero = all_zero && (*element == "0" || *element == "zeroinitializer");
+        const bool zero =
+            *element == "0" || *element == "zeroinitializer" || *element == positive_zero;
+        all_zero = all_zero && zero;
         aggregate.append(i ? ", " : "").append(element_type).append(" ").append(*element);
     }
     // An all-zero literal is a memset, not a global as large as the value.
