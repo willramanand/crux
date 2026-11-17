@@ -389,7 +389,11 @@ class Parser {
         if (at("extern")) {
             s.fail("E0901", "function types are not implemented", peek().span);
         }
+        const auto path_start = peek().span.start;
         auto name = path();
+        if (layout) {
+            layout->type_paths.push_back({path_start, ts[pos - 1].span.end});
+        }
         if (at(".")) {
             s.fail("E0003", "module-qualified types use '::', not '.'", peek().span);
         }

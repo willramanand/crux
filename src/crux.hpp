@@ -197,6 +197,8 @@ struct SyntaxLayout {
     // Logical tokens include parser splits such as nested generic closers and '> ='.
     std::vector<Token> tokens;
     std::vector<std::pair<size_t, Role>> roles;
+    // Byte spans of every parsed type path (identifier segments joined by '::').
+    std::vector<Span> type_paths = {};
     void mark(size_t byte, Role role) {
         if (roles.empty() || roles.back().first < byte) {
             roles.push_back({byte, role});
@@ -779,6 +781,7 @@ struct TypeFacts {
     bool storage_valid = false;            // passed validate_array_storage
     std::optional<size_t> nominal_results; // nominal_result_positions
 };
+struct ResolutionIndex;
 struct Program {
     const TargetDescription* target = &host_target();
     std::vector<std::unique_ptr<Unit>> units;
@@ -827,6 +830,8 @@ struct Program {
     // deep_interface_hash memo by unit index ("" = not yet computed); filled through
     // const Program&, so call it on one thread (before any worker pool starts).
     mutable std::unique_ptr<std::vector<std::string>> deep_interface_hashes;
+    // Optional editor output: when set, checking records use-site -> declaration links.
+    ResolutionIndex* resolutions = nullptr;
 };
 // Natural storage of a checked value type, as lowering lays it out (64-bit targets). Sizes
 // saturate just above `storage_limit`, so oversized nested arrays cannot overflow.
@@ -918,4 +923,63 @@ const std::string& deep_interface_hash(const Program& program, size_t unit);
 // The unit's distinct direct imports (unit indices) in a stable order: module name, then package
 // id, then source path, never unit index. Build-cache keys fold import deep hashes in this order.
 std::vector<size_t> deep_import_order(const Program& program, size_t unit);
+
+// Editor analysis support. Open documents shadow disk files during module loading.
+struct SourceProvider {
+    SourceProvider() = default;
+    SourceProvider(const SourceProvider&) = delete;
+    SourceProvider& operator=(const SourceProvider&) = delete;
+    virtual ~SourceProvider() = default;
+    // Returns the overlay text for a path, or null when the path is read from disk.
+    virtual const std::string* text(const std::filesystem::path& path) const = 0;
+};
+Program load_program(Source& entry, Module module, const std::filesystem::path& root,
+                     const SourcePlan* source_plan, const TargetDescription& target,
+                     const SourceProvider& sources);
+struct SymbolReference {
+    enum Kind {
+        Local,
+        Function,
+        Method,
+        Structure,
+        Field,
+        Enumeration,
+        Variant,
+        Constant,
+        Module
+    } kind = Local;
+    std::string file;   // source path containing the identifier
+    Span span;          // identifier bytes at the use or declaration
+    std::string target; // defining source path
+    Span declaration;   // defining identifier bytes
+    std::string detail; // rendered declaration for hover
+};
+struct ResolutionIndex {
+    std::vector<SymbolReference> references;
+};
+std::string display_type(const Type& type);
+std::string display_function(const Function& function);
+// Identifier spans of a '::'/'.'-joined path starting at `start` (a leading '.' is skipped).
+std::vector<Span> path_spans(const std::string& text, size_t start, size_t end);
+// Identifier path following `keyword` inside `within`, skipping comments and text literals.
+std::vector<Span> keyword_path(const std::string& text, Span within, const std::string& keyword);
+// First identifier token equal to `name` inside `within`; empty span when absent.
+Span identifier_span(const std::string& text, Span within, const std::string& name);
+// Identifier immediately preceding `before`, separated by optional trivia and `separator`.
+Span identifier_before(const std::string& text, size_t before, char separator);
+// Identifier following `after`, separated by optional trivia and a '.' member access.
+Span member_after(const std::string& text, size_t after);
+// Declaration descriptions: `target`, `declaration` and `detail` are filled; the use site is not.
+SymbolReference describe(const Unit& owner, const Function& function);
+SymbolReference describe(const Unit& owner, const Structure& structure);
+SymbolReference describe(const Unit& owner, const Structure& structure, const Field& field);
+SymbolReference describe(const Unit& owner, const Enumeration& enumeration);
+SymbolReference describe(const Unit& owner, const Enumeration& enumeration, size_t variant);
+SymbolReference describe(const Unit& owner, const Constant& constant);
+SymbolReference describe_module(const Unit& owner);
+// Records every declaration of one checked unit (names, fields, variants, parameters).
+void index_declarations(const Program& program, size_t unit, ResolutionIndex& index);
+// Resolves a type path exactly as the checker would inside `unit`; no diagnostics remain.
+std::optional<SymbolReference> resolve_type_reference(Program& program, size_t unit,
+                                                      const std::string& name);
 } // namespace crux

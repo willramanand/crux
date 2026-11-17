@@ -978,6 +978,7 @@ class Checker {
                 }
                 auto variant = variant_named(arm->variant, arm->span, type);
                 arm->variant_index = variant->second;
+                index_variant(arm->variant, arm->span, enumeration, arm->variant_index);
                 if (type.form == Type::Result &&
                     arm->fields.size() != enumeration.variants[arm->variant_index].fields.size()) {
                     s.fail("E0102", "result pattern payload count does not match its variant",
@@ -1371,6 +1372,7 @@ class Checker {
         }
         int id = fresh_id(span);
         scopes.back()[name] = {type, id, mut, constant, floating_constant, {}};
+        index_binding(name, type, mut, span, id);
         return id;
     }
     void coerce(E& e, const Type& target) {
@@ -1995,6 +1997,7 @@ class Checker {
             }
             e->type = variant->first->type;
             e->symbol = static_cast<int>(variant->second);
+            index_variant(e->text, e->span, *variant->first, variant->second);
             std::set<size_t> seen;
             for (size_t i = 0; i < e->args.size(); ++i) {
                 auto [field, index] = variant_field(*variant->first, variant->second,
@@ -2112,6 +2115,7 @@ class Checker {
                 return;
             }
             const auto& b = lookup(e->text, e->span);
+            index_name(*e);
             e->type = b.type;
             e->symbol = b.id;
             e->constant = b.constant;
@@ -2140,6 +2144,7 @@ class Checker {
                 s.fail("E0102", "initializer requires a nominal struct type", e->span);
             }
             const auto& structure = *found->second;
+            index_initializer(*e);
             std::set<size_t> seen;
             for (size_t i = 0; i < e->args.size(); ++i) {
                 auto [f, index] = field(e->type, e->field_names[i], e->args[i]->span);
@@ -2163,6 +2168,7 @@ class Checker {
             expression(e->args[0]);
             dereference(e->args[0]);
             auto [f, index] = field(e->args[0]->type, e->text, e->span);
+            index_member(*e, *f);
             e->type = f->type;
             e->field_indices.push_back(index);
             e->is_place = e->args[0]->is_place;
@@ -2230,6 +2236,7 @@ class Checker {
             if (!function) {
                 s.fail("E0100", "unknown function '" + e->text + "'", e->span);
             }
+            index_call(*e, *function, instance);
             auto& f = *function;
             e->link_name = f.link_name;
             e->borrow_source = f.borrow_source;
@@ -2569,6 +2576,245 @@ class Checker {
             break;
         }
         return false;
+    }
+
+    // Editor resolution index (optional). When program.resolutions is set, use sites are linked
+    // to the declarations selected above; recording never fails or changes checking.
+    std::map<int, SymbolReference> binding_declarations;
+    static std::vector<std::string> path_parts(const std::string& name) {
+        std::vector<std::string> parts;
+        size_t start = name.starts_with('.') ? 1 : 0;
+        while (start <= name.size()) {
+            const auto dot = name.find('.', start);
+            parts.push_back(name.substr(start, dot - start));
+            if (dot == std::string::npos) {
+                break;
+            }
+            start = dot + 1;
+        }
+        return parts;
+    }
+    const Unit* unit_named(const std::string& module_name) const {
+        for (const auto& candidate : program.units) {
+            if (candidate->module.name == module_name) {
+                return candidate.get();
+            }
+        }
+        return nullptr;
+    }
+    template <typename Declaration>
+    const Unit* unit_owning(const Declaration& declaration,
+                            std::vector<Declaration> Module::* members) const {
+        for (const auto& candidate : program.units) {
+            const auto& list = candidate->module.*members;
+            if (!list.empty() && &declaration >= list.data() &&
+                &declaration < list.data() + list.size()) {
+                return candidate.get();
+            }
+        }
+        return nullptr;
+    }
+    void index_link(Span use, SymbolReference target) {
+        if (!program.resolutions || use.end <= use.start) {
+            return;
+        }
+        target.file = s.path;
+        target.span = use;
+        program.resolutions->references.push_back(std::move(target));
+    }
+    std::optional<SymbolReference> index_nominal(const std::string& name) {
+        Module* target = &module;
+        auto member = name;
+        if (auto selected = module_member(program, unit, name)) {
+            target = selected->first;
+            member = selected->second;
+        } else if (name.find('.') != std::string::npos) {
+            return {};
+        }
+        const auto key = target->name + '.' + member;
+        if (auto found = program.structures->find(key); found != program.structures->end()) {
+            if (const auto* owner = unit_named(found->second->module_name)) {
+                return describe(*owner, *found->second);
+            }
+        }
+        if (auto found = program.enumerations->find(key); found != program.enumerations->end()) {
+            if (const auto* owner = unit_named(found->second->module_name)) {
+                return describe(*owner, *found->second);
+            }
+        }
+        return {};
+    }
+    // Links every qualifier of `name` (modules, then types) and returns the identifier spans.
+    std::vector<Span> index_qualifiers(const std::string& name, Span span) {
+        auto segments = path_spans(s.text, span.start, span.end);
+        const auto parts = path_parts(name);
+        if (segments.size() == parts.size() + 1 &&
+            s.text.compare(segments.front().start, segments.front().end - segments.front().start,
+                           "new") == 0) {
+            segments.erase(segments.begin());
+        }
+        if (segments.size() != parts.size()) {
+            return {};
+        }
+        for (size_t i = 0; i < parts.size(); ++i) {
+            const auto& segment = segments[i];
+            if (segment.end - segment.start != parts[i].size() ||
+                s.text.compare(segment.start, segment.end - segment.start, parts[i]) != 0) {
+                return {};
+            }
+        }
+        std::string prefix;
+        for (size_t i = 0; i + 1 < parts.size(); ++i) {
+            prefix += (i ? "." : "") + parts[i];
+            if (local_root(prefix)) {
+                break;
+            }
+            if (auto* target = exact_module(program, unit, prefix)) {
+                if (const auto* owner = unit_named(target->name)) {
+                    index_link(segments[i], describe_module(*owner));
+                }
+            } else if (auto nominal = index_nominal(prefix)) {
+                index_link(segments[i], std::move(*nominal));
+            }
+        }
+        return segments;
+    }
+    void index_binding(const std::string& name, const Type& type, bool mut, Span span, int id) {
+        if (!program.resolutions) {
+            return;
+        }
+        if (scopes.size() == 1) {
+            for (const auto& constant : module.constants) {
+                if (constant.name == name) {
+                    binding_declarations[id] = describe(unit, constant);
+                }
+            }
+            return;
+        }
+        const auto at = identifier_span(s.text, span, name);
+        if (at.end <= at.start) {
+            return;
+        }
+        SymbolReference declaration;
+        declaration.kind = SymbolReference::Local;
+        declaration.target = s.path;
+        declaration.declaration = at;
+        declaration.detail = std::string(mut ? "var " : "let ") + name + ": " + display_type(type);
+        index_link(at, declaration);
+        binding_declarations[id] = std::move(declaration);
+    }
+    void index_name(const Expr& e) {
+        if (!program.resolutions) {
+            return;
+        }
+        const auto segments = index_qualifiers(e.text, e.span);
+        if (segments.empty()) {
+            return;
+        }
+        if (e.text.find('.') == std::string::npos) {
+            for (auto scope = scopes.rbegin(); scope != scopes.rend(); ++scope) {
+                if (auto found = scope->find(e.text); found != scope->end()) {
+                    if (auto declared = binding_declarations.find(found->second.id);
+                        declared != binding_declarations.end()) {
+                        index_link(segments.back(), declared->second);
+                    }
+                    return;
+                }
+            }
+        }
+        if (auto selected = module_member(program, unit, e.text)) {
+            for (const auto& constant : selected->first->constants) {
+                if (constant.name == selected->second) {
+                    if (const auto* owner = unit_owning(constant, &Module::constants)) {
+                        index_link(segments.back(), describe(*owner, constant));
+                    }
+                }
+            }
+        }
+    }
+    void index_member(const Expr& e, const Field& f) {
+        if (!program.resolutions || e.args.empty()) {
+            return;
+        }
+        Span at = member_after(s.text, e.args[0]->span.end);
+        if (e.args[0]->span.start == e.span.start && e.args[0]->span.end == e.span.end) {
+            // Expanded `local.field.field` path: every node shares the whole path span.
+            size_t depth = 0;
+            for (const Expr* node = &e; node;
+                 node = node->args.empty() ? nullptr : node->args[0].get()) {
+                if (node->kind == Expr::Member) {
+                    ++depth;
+                } else if (node->kind == Expr::Name) {
+                    break;
+                }
+            }
+            const auto segments = path_spans(s.text, e.span.start, e.span.end);
+            at = depth < segments.size() ? segments[depth] : Span{};
+        }
+        auto found = program.structures->find(e.args[0]->type.name);
+        if (found == program.structures->end()) {
+            return;
+        }
+        if (const auto* owner = unit_named(found->second->module_name)) {
+            index_link(at, describe(*owner, *found->second, f));
+        }
+    }
+    void index_call(const Expr& e, const Function& f, bool instance) {
+        if (!program.resolutions) {
+            return;
+        }
+        const auto* owner = unit_owning(f, &Module::functions);
+        if (!owner) {
+            return;
+        }
+        if (instance && !e.args.empty() && e.args[0]->span.end < e.span.end) {
+            index_link(member_after(s.text, e.args[0]->span.end), describe(*owner, f));
+            return;
+        }
+        const auto segments = instance ? path_spans(s.text, e.span.start, e.span.end)
+                                       : index_qualifiers(e.text, e.span);
+        if (!segments.empty()) {
+            index_link(segments.back(), describe(*owner, f));
+        }
+    }
+    void index_initializer(const Expr& e) {
+        if (!program.resolutions) {
+            return;
+        }
+        auto found = program.structures->find(e.type.name);
+        if (found == program.structures->end()) {
+            return;
+        }
+        const auto* owner = unit_named(found->second->module_name);
+        if (!owner) {
+            return;
+        }
+        if (!e.text.empty()) {
+            const auto segments = index_qualifiers(e.text, e.span);
+            if (!segments.empty()) {
+                index_link(segments.back(), describe(*owner, *found->second));
+            }
+        }
+        for (size_t i = 0; i < e.args.size() && i < e.field_names.size(); ++i) {
+            const auto at = identifier_before(s.text, e.args[i]->span.start, ':');
+            for (const auto& field : found->second->fields) {
+                if (field.name == e.field_names[i] && at.end - at.start == field.name.size() &&
+                    s.text.compare(at.start, at.end - at.start, field.name) == 0) {
+                    index_link(at, describe(*owner, *found->second, field));
+                }
+            }
+        }
+    }
+    void index_variant(const std::string& text, Span span, const Enumeration& enumeration,
+                       size_t variant) {
+        if (!program.resolutions || enumeration.type.form == Type::Result) {
+            return;
+        }
+        const auto* owner = unit_named(enumeration.module_name);
+        const auto segments = index_qualifiers(text, span);
+        if (owner && !segments.empty()) {
+            index_link(segments.back(), describe(*owner, enumeration, variant));
+        }
     }
 
   public:
@@ -3266,5 +3512,45 @@ std::vector<size_t> deep_import_order(const Program& program, size_t unit) {
     };
     std::sort(imports.begin(), imports.end(), order);
     return imports;
+}
+} // namespace crux
+namespace crux {
+std::optional<SymbolReference> resolve_type_reference(Program& program, size_t unit_index,
+                                                      const std::string& name) {
+    if (!program.structures || !program.enumerations || unit_index >= program.units.size()) {
+        return {};
+    }
+    auto& unit = *program.units[unit_index];
+    auto& diagnostics = unit.source->diagnostics;
+    const auto preserved = diagnostics.size();
+    try {
+        const auto type = resolve_type(program, unit, Type{name}, {0, 0});
+        if (type.form != Type::Named) {
+            return {};
+        }
+        auto owner = [&](const std::string& module_name) -> const Unit* {
+            for (const auto& candidate : program.units) {
+                if (candidate->module.name == module_name) {
+                    return candidate.get();
+                }
+            }
+            return nullptr;
+        };
+        if (auto found = program.structures->find(type.name); found != program.structures->end()) {
+            if (const auto* defining = owner(found->second->module_name)) {
+                return describe(*defining, *found->second);
+            }
+        }
+        if (auto found = program.enumerations->find(type.name);
+            found != program.enumerations->end() && found->second->type.form == Type::Named) {
+            if (const auto* defining = owner(found->second->module_name)) {
+                return describe(*defining, *found->second);
+            }
+        }
+    } catch (const Stop&) {
+        diagnostics.erase(diagnostics.begin() + static_cast<std::ptrdiff_t>(preserved),
+                          diagnostics.end());
+    }
+    return {};
 }
 } // namespace crux
