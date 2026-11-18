@@ -88,6 +88,7 @@ fn main() {
 
 - `let` binds without reassignment; `var` permits reassignment and mutable borrowing of the bound owned value.
 - Initialized locals may omit `: Type`. Field, parameter, public constant, and function return types are explicit. Omitting a return type means `void`, never inferred non-void.
+- Expression bodies: a function or closure body may be `=> expression` instead of a block: `pub fn is_alive(self): bool => self.health > 0;`. It means exactly `{ return expression; }` (for a `void` result, `{ expression; }`), so `fails` functions follow the `return` rules of section 8 (`=> ok(value)`, `=> other_fallible_call()`). There is no implicit return from blocks: a block body leaves with a value only through `return`. The return type is still written; `=>` never infers it. The body expression extends as far as possible (a closure argument ends at the enclosing `,` or `)`); a body that needs statements, `defer` or several exits uses a block.
 - Parameters are immutable bindings unless declared `var name: Type`. A parameter of type `&mut T` already grants mutation of its referent; its binding does not need `var` to exercise that capability.
 - An immutable binding containing `&mut T` may mutate the referent but may not reassign the binding. `let owner: own T` does not grant mutable borrowing of its owned object.
 - No shadowing within one lexical block. Nested shadowing is allowed but receives a lint when it obscures an existing resource or task handle.
@@ -442,7 +443,7 @@ Generic bodies are checked against declared requirements without speculative ove
 
 ### Closures and callable types
 
-Closure expressions use `fn(parameters): R { body }`; capture lists are explicit only for moves: `fn [move request]() { ... }`.
+Closure expressions use `fn(parameters): R { body }` or the expression-body form `fn(parameters): R => expression` (section 4: exactly `{ return expression; }`); capture lists are explicit only for moves: `fn [move request]() { ... }`. Example: `items.sort_by(fn(a: &Item, b: &Item): Ordering => a.cost.cmp(b.cost));`. There is no `|x|` closure syntax and no implicit return from a closure block.
 
 - Captures: a variable used without a capture-list entry is borrowed, `&` or `&mut` according to use; mutating a captured variable mutates the original. `[move x]` moves `x` into the closure (copies it when copyable). No implicit copies or clones.
 - A closure is an anonymous struct of its captures. If it borrows anything it is an anonymous `ref struct` (section 6) and obeys its storage and escape rules. Creating a closure never allocates.
@@ -534,7 +535,7 @@ Compiler-supported derived equality/hash/serialization may be considered after M
 
 ### Closure implementation staging
 
-Closures are specified in section 11. Implement incrementally: non-capturing function expressions and `fn(...)` pointer types, then borrowing closures (`ref struct` captures) with `Fn`/`FnMut`/`FnOnce` static dispatch, then `&Fn` references, then `[move]` captures and `own Fn…` stored callbacks. Each stage requires ownership rejection tests and clear diagnostics for unsupported forms. The current compiler reports function expressions and closures as unsupported.
+Closures are specified in section 11. Expression bodies (`=> expression`, section 4) for named functions can land before closures. Implement closures incrementally: non-capturing function expressions (block and `=>` bodies) and `fn(...)` pointer types, then borrowing closures (`ref struct` captures) with `Fn`/`FnMut`/`FnOnce` static dispatch, then `&Fn` references, then `[move]` captures and `own Fn…` stored callbacks. Each stage requires ownership rejection tests and clear diagnostics for unsupported forms. The current compiler reports function expressions and closures as unsupported.
 
 ### Future design: namespaced annotations
 
@@ -779,7 +780,7 @@ import      = "import" module_path [ "as" identifier ] ";" ;
 module_path = identifier { "::" identifier } ;
 function    = modifiers "fn" [ identifier "." ] identifier
               [ generic_params ] "(" [ parameters ] ")"
-              [ ":" type ] [ "fails" type ] [ "from" identifier ] ( block | ";" ) ;
+              [ ":" type ] [ "fails" type ] [ "from" identifier ] ( block | "=>" expression ";" | ";" ) ;
 parameter   = [ "var" ] identifier ":" type ;
 binding     = ( "let" | "var" ) identifier [ ":" type ] "=" expression ";" ;
 constant    = [ "pub" ] "const" identifier ":" type "=" const_expr ";" ;

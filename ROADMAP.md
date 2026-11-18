@@ -117,6 +117,8 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
 - [ ] Remaining M2: optional matching, partial moves, result obligations through owners/refs
 - [ ] `ref struct` borrowed structs (spec §6, user 2026-11-18): one scope, `from self.field`, storage limits;
       before R5 collections/iterators. Design pass done: generics+operators + closures specified (§11); implement with R4 generics
+- [ ] Expression bodies `=> expr` (spec §4, user 2026-11-18): named functions first (parser, formatter, LSP/editor
+      grammars, `fails` + void cases, tests); closure `=>` bodies land with closure stage 1. No implicit block returns.
 - [ ] Destruction redesign (spec §9, user 2026-11-18): `drop T { }` with owned `self` (fields may move out),
       field defaults (const), `errdefer`, `linear struct` must-finish types; replace `drop fn` (no compat)
 - [ ] CFG worklist borrow/liveness (linear in loop nesting) + E0202/E0902 split (audit #4, #7)
