@@ -85,13 +85,14 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
 - [ ] P1e O2 + link + sign-off (0.3.15): O2 strategy A/B (cold <= clang -O2 on C twin), O1-class fast-dev profile
   (step 20b), link scaling / in-process lld decision (steps 20-22)
 - [ ] Sign-off: user edits a 100k-line generated project; one-body edit rebuild feels instant (<= 150 ms)
-- [ ] Hardening debt (P1a phase end, `docs/audits/2026-11-18-p1a-security.md` #9-10): `--timings` / `-o` may
-      overwrite an unloaded `.cx` (protection covers loaded units only, `src/main.cpp` `protects_input`); Windows
-      case variant of an absent legacy manifest name created -> PKG0003 later (`same_path` fallback,
-      `src/source.cpp`); WSL 1M `benchmark_builds.py` row still deferred (P1a end ran 10k / 100k only); audit #6 / #8
-      verified by inspection only -> add tests: hostile output / cache paths (spaces, leading `-` / `@`) through
-      the link argv, planted link at cruxc `cache/staging/panic.o`; rlimit subtest via `sh -c 'ulimit -s'`
-      instead of `preexec_fn`, checked under `build-linux.sh --sanitize`
+- [ ] Hardening debt (P1a phase end, `docs/audits/2026-11-18-p1a-security.md` #6, #9, #10): `--timings` / `-o`
+      may overwrite an unloaded `.cx` (protection covers loaded units only, `src/main.cpp` `protects_input`);
+      Windows case variant of an absent legacy manifest name created -> PKG0003 later (`same_path` fallback,
+      `src/source.cpp`); WSL 1M `benchmark_builds.py` row still deferred (P1a end ran 10k / 100k only); #6 link
+      argv: paths with spaces tested (output: `test_cache_invalidation`; cache root + objects:
+      `test_embedded_runtime`), output / cache paths
+      with a leading `-` / `@` still untested -> add; rlimit subtest (`sh -c 'ulimit -s'`) not yet run under
+      `build-linux.sh --sanitize`
 - [ ] Per-target `Backend::direct_result_leaves` (today 3 = x86-64 integer case; AArch64 returns up to 8 leaves in
       x0-x7, float leaves in XMM / v registers) before arm64 codegen (fast-builds.md step 6 notes)
 

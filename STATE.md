@@ -9,7 +9,8 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
 - P1a done (0.3.11), branch `p1a-phase-end`, merge + push by lead:
   - gates green: Win Release + Debug, Linux Release + Debug; `perf-gate-timed` passed (Win Release, lease).
   - A/B vs 0.3.10: O0 edit / cold 0.71-0.80x, O2 0.93-0.98x (`docs/PERFORMANCE.md` "P1a phase end").
-  - security review: `docs/audits/2026-11-18-p1a-security.md`; one fix (RLIMIT_STACK fallback budget).
+  - security review: `docs/audits/2026-11-18-p1a-security.md`; fixes: RLIMIT_STACK fallback budget; build dirs
+    (`.crux` / cache root -> staging / `.crux/build`) reached through a link refused (`require_no_links`).
   - debt: ROADMAP P1 "Hardening debt" line.
 - Milestone-end follow-ups: `src/project.cpp:992` restore-fail message names the wrong path; `:892` / `:968`
   dangling symlink `.cx` replaced silently (use `symlink_status`).
@@ -27,7 +28,8 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
 3. R3 step 0 + review / merge editors / LSP (rename script first).
 
 User review: D14 (fast-builds.md "Calls" 14: speed claims quote `c_byptr`, `c` stays band reference); D15
-(Calls 15: timings JSON drops runtime cache stages, schema 0.2).
+(Calls 15: timings JSON drops runtime cache stages, schema 0.2); D17 (Calls 17: link guard refuses name-surrogate
+reparse points only, cloud placeholders allowed).
 
 Cleanup (user OK needed, top-level dirs): `C:\r1c2`, `C:\v1c`, `C:\vrn`, `C:\p1`; WSL `~/crux-rename*`; `build-step9/`.
 

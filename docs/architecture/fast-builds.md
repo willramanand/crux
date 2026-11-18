@@ -384,8 +384,15 @@ Phase P1e: O2, link, sign-off:
 
 - Step 11: in-process ICE path. Verify before codegen; fatal handler; dump bounds (32 MiB cap, fixed name, under
   the output lock) unchanged.
+- P1a (done, `docs/audits/2026-11-18-p1a-security.md`): input caps + depth guards, `@LIST` / `fmt DIR`, link argv,
+  embedded runtime staging, timings paths. Fixes: POSIX fallback stack budget follows `RLIMIT_STACK`; cache root /
+  staging / `.crux/build` reached through a link refused (`require_no_links`, `test_cache_links_are_refused`,
+  `test_build_tree_links_are_refused`).
 - Step 14: cache manifest / store parsing, MAC, forged / foreign entries, bounds, lock + rename protocol. Each
-  mitigation has a test.
+  mitigation has a test. Poisoned contents count: a cloned tree may ship real `.crux/compiler/cache/<fp>` +
+  `.crux/build` dirs with a forged `module.o` / executable + matching `inputs` / `artifacts`. Today only the
+  unkeyed key (host paths, linker mtime: guessable on a known setup) stands between that and a cache hit that
+  runs the forged program -> the keyed MAC (Calls 7) must reject foreign entries.
 - Step 21 (if in-process lld): argument construction never takes paths from cache records.
 
 ## Calls (planner defaults; user may overrule)
@@ -420,6 +427,10 @@ Phase P1e: O2, link, sign-off:
     phase end until the `i1` fix lands and re-measure.
     Measured (step 6b, resolved): bool args as `i8 zeroext` -> `object_generation` O0 0.478x of base (580.0 ->
     279.6 ms, 10 paired rounds, A-A 0.985x) -> target <= 0.50 met; no open call left.
+17. D17 (P1a phase-end fix): build directories (`.crux`, cache root -> slot -> `staging`, `.crux/build`) refuse
+    symlinks + Windows *name-surrogate* reparse points (junctions, mount points, symlinks) only. Other reparse
+    tags (cloud-file placeholders such as OneDrive, dedup, WOF) do not redirect paths -> allowed, so repos in
+    synced folders keep building. Alt: refuse every `FILE_ATTRIBUTE_REPARSE_POINT` (stricter, breaks those repos).
 
 ## Implementation notes
 
@@ -663,8 +674,9 @@ thread budget / per-level bytes. Per-level bytes = ~8x the worst measured cost o
 borrow and lower; five kinds, so all at their limits at once (nested in each other) use < 5/8 of the stack.
 Measurement: guards disabled, binary search on the crash depth at a 32 MiB stack, Debug builds (Release frames are
 smaller). Test hook `CRUX_INTERNAL_STACK_SIZE` (may only lower, floor 8 MiB) makes the absurd-depth tests cheap.
-If the thread cannot start, the body runs on the calling thread under the 8 MiB main-thread budget (guards shrink,
-no failure; hook `CRUX_INTERNAL_STACK_THREAD=fail`). Every Windows exe linking `crux_frontend` gets `/STACK:8388608`
+If the thread cannot start, the body runs on the calling thread under the main-thread budget: 8 MiB on Windows
+(`/STACK`), min(8 MiB, `RLIMIT_STACK` soft limit) on POSIX (guards shrink, no failure; hook
+`CRUX_INTERNAL_STACK_THREAD=fail`). Every Windows exe linking `crux_frontend` gets `/STACK:8388608`
 from its link interface (`stack-reserve` test reads the PE headers). Dotted field chains (`v.a.b...`, one name
 token) count one expression level per segment. The thread-local type-interning table is reset at each `check()`
 (and per fuzz input), so a long-lived thread holds one compilation's types; interning keys include the parts'
