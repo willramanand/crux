@@ -7,8 +7,28 @@
 #include <filesystem>
 #include <stdexcept>
 #include <string>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 namespace {
+// A real library that is not LLVM: loads fine, lacks every LLVM symbol.
+std::filesystem::path non_llvm_library() {
+#ifdef _WIN32
+    std::wstring directory(MAX_PATH, L'\0');
+    const UINT size = ::GetSystemDirectoryW(directory.data(), static_cast<UINT>(directory.size()));
+    directory.resize(size);
+    return std::filesystem::path(directory) / "kernel32.dll";
+#else
+    return "libc.so.6";
+#endif
+}
 void require(bool value, const std::string& message) {
     if (!value) {
         throw std::runtime_error(message);
@@ -40,6 +60,14 @@ int main() {
                 "missing library error: '" + error + "'");
         require(crux::load_llvm_api({}, other).find("cannot load") != std::string::npos,
                 "empty path must report cannot load");
+
+        // A loadable library without the table: reports the first missing symbol, unloads, and
+        // leaves the table empty.
+        crux::LlvmApi foreign;
+        const std::string lacks = crux::load_llvm_api(non_llvm_library(), foreign);
+        require(lacks.find("lacks LLVMGetVersion") != std::string::npos,
+                "non-LLVM library error: '" + lacks + "'");
+        require(foreign.LLVMGetVersion == nullptr, "table not reset after a missing symbol");
 
         require(!crux::check_llvm_version(22, 1, 0).empty(), "22.1.0 accepted");
         require(crux::check_llvm_version(23, 1, 6).empty(), "23.1.6 refused");

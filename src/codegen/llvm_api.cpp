@@ -45,6 +45,13 @@ void* find_symbol(void* library, const char* name) {
     return ::dlsym(library, name);
 #endif
 }
+void close_library(void* library) {
+#ifdef _WIN32
+    ::FreeLibrary(reinterpret_cast<HMODULE>(library));
+#else
+    ::dlclose(library);
+#endif
+}
 template <class Function> void bind(Function& slot, void* address) {
     slot = reinterpret_cast<Function>(address);
 }
@@ -80,6 +87,8 @@ std::string load_llvm_api(const std::filesystem::path& library, LlvmApi& api) {
     if (void* symbol = find_symbol(handle, #name)) {                                               \
         bind(loaded.name, symbol);                                                                 \
     } else {                                                                                       \
+        close_library(handle);                                                                     \
+        api = LlvmApi{};                                                                           \
         return "LLVM library " + shown + " lacks " #name;                                          \
     }
 #define CRUX_LLVM_INIT(name) CRUX_LLVM_FN(name)

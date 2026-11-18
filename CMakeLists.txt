@@ -43,6 +43,10 @@ endif()
 # The LLVM shared library cruxc loads at run time (fast-builds P1b D19); never linked. Not found:
 # "" and the first use reports "cannot load LLVM library".
 get_filename_component(CRUX_LLVM_CLANG_DIR "${CRUX_CLANG}" DIRECTORY)
+# find_* caches its result: drop a library found for another clang before searching again.
+if(NOT "${CRUX_CLANG}" STREQUAL "${CRUX_LLVM_LIBRARY_FOR_CLANG}")
+  unset(CRUX_LLVM_LIBRARY CACHE)
+endif()
 if(WIN32)
   find_file(CRUX_LLVM_LIBRARY NAMES LLVM-C.dll HINTS "${CRUX_LLVM_CLANG_DIR}" NO_DEFAULT_PATH)
 else()
@@ -52,6 +56,7 @@ if(NOT CRUX_LLVM_LIBRARY)
   set(CRUX_LLVM_LIBRARY "")
   message(STATUS "No LLVM shared library found; in-process LLVM is unavailable")
 endif()
+set(CRUX_LLVM_LIBRARY_FOR_CLANG "${CRUX_CLANG}" CACHE INTERNAL "clang the CRUX_LLVM_LIBRARY search ran for")
 include(scripts/link_command.cmake)
 option(CRUX_SANITIZE "Instrument everything with ASan + UBSan (Linux Clang)" OFF)
 option(CRUX_FUZZ "Build libFuzzer frontend harnesses (Linux Clang; implies CRUX_SANITIZE)" OFF)

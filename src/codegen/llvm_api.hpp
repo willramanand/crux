@@ -19,7 +19,8 @@ struct LlvmApi {
 
 // Loads `library` (an absolute path; no PATH / cwd search) and resolves every symbol of the
 // table. Returns "" on success, else "cannot load LLVM library <p>: <os error>" or
-// "LLVM library <p> lacks <sym>". The library stays loaded for the life of the process.
+// "LLVM library <p> lacks <sym>". On success the library stays loaded for the life of the process;
+// on a missing symbol it is unloaded again and `api` is left empty.
 std::string load_llvm_api(const std::filesystem::path& library, LlvmApi& api);
 // "" when `major` is 23, else "LLVM library is <v>, cruxc needs 23.x".
 std::string check_llvm_version(unsigned major, unsigned minor, unsigned patch);
