@@ -107,7 +107,9 @@ class Backend {
 
     // abi.cpp: internal calling convention, signatures, prologue, calls, returns, entry point.
     // Scalars pass as SSA values. Memory values without an array inside and at most
-    // `direct_limit` bytes of storage_layout() pass Direct (first-class SSA at the boundary only);
+    // `direct_limit` bytes of storage_layout() pass Direct: one scalar parameter per leaf
+    // (IrTypes::leaves; same registers LLVM gives a first-class aggregate), results as a
+    // first-class SSA value;
     // every other memory value passes Indirect: a `ptr noalias` to a fresh caller copy the callee
     // owns, and results through a first `ptr noalias sret` parameter. An Indirect parameter the
     // callee cannot write (immutable binding, nothing to drop) is also `readonly captures(none)`.

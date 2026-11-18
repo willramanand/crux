@@ -3563,10 +3563,9 @@ fn main(): i32 {
     MEMORY_TYPES = (" %crux_user_", " [", " { i1, ", " { i32, {")
 
     # A Direct call result is unpacked at the boundary: one extractvalue per scalar leaf straight
-    # off the `call` (fast-builds step 6 (a); FastISel selects no aggregate store), and an
-    # aggregate Direct parameter %argN is spilled the same way. No aggregate value flows
-    # anywhere else.
-    BOUNDARY_EXTRACT = re.compile(r"= extractvalue .* (%v\d+|%arg\d+), \d+(, \d+)*$")
+    # off the `call` (fast-builds step 6 (a); FastISel selects no aggregate store). No aggregate
+    # value flows anywhere else.
+    BOUNDARY_EXTRACT = re.compile(r"= extractvalue .* (%v\d+), \d+(, \d+)*$")
 
     def assert_memory_values(self, ir):
         calls = set()
@@ -3575,7 +3574,7 @@ fn main(): i32 {
             if defined:
                 calls.add(defined.group(1))
             boundary = self.BOUNDARY_EXTRACT.search(line)
-            if boundary and (boundary.group(1) in calls or boundary.group(1).startswith("%arg")):
+            if boundary and boundary.group(1) in calls:
                 continue
             for operation in ("insertvalue", "extractvalue", "phi"):
                 for aggregate in self.MEMORY_TYPES:
@@ -3804,8 +3803,10 @@ fn main(): i32 { var i: usize = 4; return pick(Holder { n: 1, d: [5, 6, 7, 8] },
             self.assert_memory_values(ir)
             self.assert_call_boundaries(ir)
             for signature in (
-                    r"%crux_user_main\.Pair @crux_fn_main\$swap\(%crux_user_main\.Pair %arg0\)",
-                    r"%crux_user_main\.Trio @crux_fn_main\$spin\(%crux_user_main\.Trio %arg0\)",
+                    # Direct parameters pass one scalar per leaf (fast-builds step 6 (b)).
+                    r"%crux_user_main\.Pair @crux_fn_main\$swap\(i32 %arg0\.0, i32 %arg0\.1\)",
+                    r"%crux_user_main\.Trio @crux_fn_main\$spin\(i64 %arg0\.0, i64 %arg0\.1, "
+                    r"i64 %arg0\.2\)",
                     r"void @crux_fn_main\$grow\(ptr noalias sret\(%crux_user_main\.Big\) %ret, "
                     r"ptr noalias %s\d+, i64 %arg1\)",
                     r"i64 @crux_fn_main\$total\(ptr noalias readonly captures\(none\) %s\d+, "

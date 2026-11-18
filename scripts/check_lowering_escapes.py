@@ -31,8 +31,9 @@ PATTERNS = {
 
 # Per file: the most escapes of each kind allowed (final counts since step 9).
 MAXIMUM = {
-    # Value: an incoming %argN spilled to its frame slot.
-    "abi.cpp": {"value": 1},
+    # Value: an incoming %argN spilled to its frame slot; a Direct parameter's %argN.J leaf stored
+    # into its slot (fast-builds step 6 (b)).
+    "abi.cpp": {"value": 2},
     # Assume: dereference, slice data, crux_allocate result, borrowed match scrutinee.
     # Value: a type label global for a payload.
     "expressions.cpp": {"assume": 4, "value": 1},

@@ -23,7 +23,15 @@ Callee Backend::signature(const Function& f) {
                   {},
                   result == Passing::Indirect ? ir(f.result) : IrType()};
     for (const auto& p : f.parameters) {
-        const bool indirect = passing(p.type) == Passing::Indirect;
+        const auto how = passing(p.type);
+        if (how == Passing::Direct) {
+            for (const auto& leaf : types.leaves(ir(p.type))) {
+                callee.params.push_back(leaf.type);
+                callee.pointees.push_back(IrType());
+            }
+            continue;
+        }
+        const bool indirect = how == Passing::Indirect;
         callee.params.push_back(indirect ? types.ptr() : ir(p.type));
         callee.pointees.push_back(indirect ? ir(p.type) : IrType());
     }
@@ -41,6 +49,11 @@ void Backend::begin_function(const Function& f) {
             const bool written = p.mutable_binding || p.type.needs_cleanup();
             parameters.push_back(
                 {written ? "noalias" : "noalias readonly captures(none)", slot(p.symbol)});
+        } else if (passing(p.type) == Passing::Direct) {
+            const auto count = types.leaves(ir(p.type)).size();
+            for (size_t j = 0; j < count; ++j) {
+                parameters.push_back({"", "%arg" + std::to_string(i) + "." + std::to_string(j)});
+            }
         } else {
             parameters.push_back({"", "%arg" + std::to_string(i)});
         }
@@ -67,16 +80,20 @@ void Backend::begin_function(const Function& f) {
     for (size_t i = 0; i < f.parameters.size(); ++i) {
         const auto& p = f.parameters[i];
         auto& local = locals[p.symbol];
-        if (passing(p.type) == Passing::Indirect) {
-            local.slot = fn.parameter(slot(p.symbol), callee.pointees[i]);
-        } else {
-            local.slot = fn.stack_slot(slot(p.symbol), callee.params[i]);
-            Value argument{callee.params[i], "%arg" + std::to_string(i)};
-            if (passing(p.type) == Passing::Direct) {
-                fn.store_leaves(argument, local.slot);
-            } else {
-                fn.frame_store(argument, local.slot);
+        const auto how = passing(p.type);
+        if (how == Passing::Indirect) {
+            local.slot = fn.parameter(slot(p.symbol), ir(p.type));
+        } else if (how == Passing::Direct) {
+            // One scalar parameter per leaf, stored straight into the slot.
+            local.slot = fn.stack_slot(slot(p.symbol), ir(p.type));
+            const auto leaves = types.leaves(ir(p.type));
+            for (size_t j = 0; j < leaves.size(); ++j) {
+                fn.store({leaves[j].type, "%arg" + std::to_string(i) + "." + std::to_string(j)},
+                         fn.at(local.slot, leaves[j].path));
             }
+        } else {
+            local.slot = fn.stack_slot(slot(p.symbol), ir(p.type));
+            fn.frame_store({ir(p.type), "%arg" + std::to_string(i)}, local.slot);
         }
         if (p.type.needs_cleanup()) {
             local.live = fn.stack_slot(live(p.symbol), types.i1());
@@ -97,7 +114,9 @@ std::vector<Arg> Backend::operands(const Expr& call) {
         case Passing::Direct: {
             // Read at the argument's position: later arguments may mutate the place.
             auto place = view(*arg);
-            out.emplace_back(fn.load(place));
+            for (auto& leaf : fn.load_leaves(place)) {
+                out.emplace_back(std::move(leaf));
+            }
             break;
         }
         case Passing::Indirect: {
@@ -116,9 +135,17 @@ std::vector<Arg> Backend::operands(const Expr& call) {
 Value Backend::call_value(const Expr& call, const Addr& dest) {
     auto args = operands(call);
     auto value = invoke(call, args, dest);
+    // args holds one entry per IR parameter: a Direct argument spans its leaves.
+    size_t index = 0;
     for (size_t i = 0; i < call.args.size(); ++i) {
-        if (passing(call.args[i]->type) == Passing::Indirect) {
-            auto slot = args[i].value.text;
+        const auto how = passing(call.args[i]->type);
+        if (how == Passing::Direct) {
+            index += types.leaves(ir(call.args[i]->type)).size();
+            continue;
+        }
+        const auto at = index++;
+        if (how == Passing::Indirect) {
+            auto slot = args[at].value.text;
             auto taken = std::find_if(taken_scratch.rbegin(), taken_scratch.rend(),
                                       [&](const auto& entry) { return entry.second == slot; });
             if (taken == taken_scratch.rend()) {

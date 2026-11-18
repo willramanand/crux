@@ -46,8 +46,13 @@ void Backend::cleanup_deferred(const Stmt& st) {
     captured.reserve(call.args.size());
     for (size_t i = 0; i < call.args.size(); ++i) {
         const auto& slot = deferred.arguments[i];
-        if (passing(call.args[i]->type) == Passing::Indirect) {
+        const auto how = passing(call.args[i]->type);
+        if (how == Passing::Indirect) {
             captured.emplace_back(slot, types);
+        } else if (how == Passing::Direct) {
+            for (auto& leaf : fn.load_leaves(slot)) {
+                captured.emplace_back(std::move(leaf));
+            }
         } else {
             captured.emplace_back(fn.load(slot));
         }
