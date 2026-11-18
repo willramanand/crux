@@ -119,5 +119,7 @@ CRUX_LLVM_FN(LLVMPrintModuleToString)
 CRUX_LLVM_FN(LLVMCreateMemoryBufferWithMemoryRangeCopy)
 CRUX_LLVM_FN(LLVMVerifyModule)
 CRUX_LLVM_FN(LLVMConstFPFromBits)
+// tests/llvm_sink.cpp: never-begun labels adopted by their function.
+CRUX_LLVM_FN(LLVMCountBasicBlocks)
 #undef CRUX_LLVM_FN
 #undef CRUX_LLVM_INIT

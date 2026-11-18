@@ -157,6 +157,7 @@ void unbegun_label() {
     const auto run = [&](bool closes) {
         auto* context = api.LLVMContextCreate();
         std::string thrown;
+        LLVMModuleRef built = nullptr;
         {
             IrTypes types;
             LlvmSink sink(api, context, "unbegun", host_target(), true);
@@ -173,8 +174,18 @@ void unbegun_label() {
                     thrown = error.what();
                 }
             }
+            // Taken before the sink dies: on the mid-function path its destructor adopts.
+            built = sink.take();
         }
+        // The never-begun block now belongs to @f (entry + `never`), so disposing the module
+        // frees it; a detached block would leak and its branch would dangle.
+        auto* f = api.LLVMGetNamedFunction(built, "f");
+        const unsigned blocks = f ? api.LLVMCountBasicBlocks(f) : 0;
+        api.LLVMDisposeModule(built);
         api.LLVMContextDispose(context);
+        require(blocks == 2, std::string("unbegun label not adopted (closes=") +
+                                 (closes ? "true" : "false") + ", blocks " +
+                                 std::to_string(blocks) + ")");
         return thrown;
     };
     const auto thrown = run(true);
@@ -456,6 +467,11 @@ void constant_gep_on_global() {
     std::string other = mismatch;
     other.replace(other.find("@crux_user_g", other.find("' vs llvm '")), 12, "@crux_user_h");
     require(known_sink_difference(other).empty(), "w1b classified across globals: " + other);
+    // A name that only starts with the text side's global is another global (`@g` is not `@g2`).
+    std::string prefixed = mismatch;
+    prefixed.replace(prefixed.find("@crux_user_g", prefixed.find("' vs llvm '")), 12,
+                     "@crux_user_g2");
+    require(known_sink_difference(prefixed).empty(), "w1b classified on a prefix: " + prefixed);
 }
 
 // D22 normalisation on hand-written modules.
