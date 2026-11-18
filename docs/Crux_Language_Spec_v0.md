@@ -131,7 +131,7 @@ fn Player.is_alive(self: &Player): bool {
 
 | Type form | Meaning |
 | --- | --- |
-| `bool`, `u8/u16/u32/u64`, `i8/i16/i32/i64` | Boolean and fixed-width integer values |
+| `bool`, `u8/u16/u32/u64/u128`, `i8/i16/i32/i64/i128` | Boolean and fixed-width integer values |
 | `usize`, `isize` | Unsigned/signed target pointer-width integers |
 | `f32`, `f64` | Binary floating-point values |
 | `void` | No result; not an instantiable variable type |
@@ -155,6 +155,7 @@ Arithmetic rules:
 - Integer `+`, `-`, `*`, division, remainder, and negation trap on an unrepresentable result, zero divisor, or the signed minimum divided by `-1` case. Constant violations are compile errors.
 - Explicit wrapping and saturating library operations are available. Signed overflow is never silently undefined in safe code.
 - Wrapping operators `+%`, `-%`, `*%` (binary) and `-%x` (unary) compute the two's-complement result modulo 2^width and never trap. Their precedence equals `+`, `-`, `*` and unary `-`. Compound forms `+%=`, `-%=`, `*%=` exist. They apply to built-in integer types only and are not overloadable. Saturating arithmetic stays a library operation.
+- `i128`/`u128` (user 2026-11-18) follow every rule here (checked arithmetic, wrapping operators, shifts, casts, literals up to their range). Alignment and C ABI match the target's `__int128` (16-byte aligned on x86-64 and AArch64). Operations the target lacks natively (128-bit divide, remainder, overflow multiply, float conversion) call compiler-runtime helpers that every Crux toolchain ships; no program needs extra link flags.
 - Shift counts must be non-negative and less than bit width. Left shifts are fixed-width bit operations discarding outgoing bits; signed right shift is arithmetic. These are not unchecked multiply/divide substitutes.
 - Lossless same-signedness integer widening is implicit. Narrowing, signedness changes, and integer/float conversions require `as` with checked runtime semantics. A failed checked cast traps; fallible conversion functions are also available. Float-to-integer conversion rejects non-finite and out-of-range values.
 - Ordinary floating-point expressions do not enable fast-math reassociation. Bit-identical floating-point results across all platforms are not promised.

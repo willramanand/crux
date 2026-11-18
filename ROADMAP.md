@@ -95,6 +95,19 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
 - [ ] Per-target `Backend::direct_result_leaves` (today 3 = x86-64 integer case; AArch64 returns up to 8 leaves in
       x0-x7, float leaves in XMM / v registers) before arm64 codegen (fast-builds.md step 6 notes)
 
+## R1d 128-bit integers (user 2026-11-18, after P1, before R2) — spec §5
+
+- [ ] `i128` / `u128` end to end: lexer/literals (full u128 range), checker, constant folding (today
+      `Wide = __int128` in `src/crux.hpp:463` cannot hold u128 max or detect i128 overflow -> overflow builtins
+      or wider type), lowering incl. checked ops (`llvm.*.with.overflow.i128`), wrapping ops, shifts, `as` casts
+      both ways incl. floats, optionals / results / arrays / struct fields, formatter + grammars
+- [ ] Layout + ABI: 16-byte alignment (x86-64 + AArch64 datalayout), `extern C` params / returns match clang
+      `__int128` (C twin call test both ways), Direct-passing leaf rules (`direct_result_leaves`)
+- [ ] Runtime helpers: 128-bit div / rem / mul-overflow / float conversion (`__divti3`, `__udivti3`, `__muloti4`,
+      `__floattidf`, ...) link on Windows (no libgcc: ship or embed compiler-rt builtins) + Linux; test each
+- [ ] Tests: boundary values (min / max / -1 / 2^64 edges) O0 + O2, Win + Linux; traps P0001-class per op;
+      constant-fold errors; perf gate untouched for programs without 128-bit types
+
 ## R2 Bounded text slice (allocation-free)
 
 - [ ] String literal -> static `StringView` (no allocation), `.bytes(): Slice<u8>`, `.byte_len()`
