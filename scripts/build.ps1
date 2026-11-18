@@ -1,6 +1,7 @@
 param(
     [ValidateSet('Debug','Release')][string]$Configuration = 'Debug',
     [string]$PythonExecutable,
+    [string]$BuildDirectory,
     [switch]$SkipTests
 )
 $ErrorActionPreference = 'Stop'
@@ -24,6 +25,7 @@ else {
     if ($localPython) { $pythonOptions += "-DPython3_EXECUTABLE=$($localPython.FullName)" }
 }
 $buildPath = Join-Path $repoPath ('build' + $(if ($Configuration -eq 'Release') {'-release'} else {''}))
+if ($BuildDirectory) { $buildPath = $BuildDirectory }
 & cmake -S $repoPath -B $buildPath -G Ninja "-DCMAKE_CXX_COMPILER=$clangPath" "-DCMAKE_BUILD_TYPE=$Configuration" @pythonOptions
 if ($LASTEXITCODE -ne 0) { throw 'CMake configuration failed.' }
 & cmake --build $buildPath
