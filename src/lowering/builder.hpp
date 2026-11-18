@@ -117,6 +117,10 @@ class IrTypes {
     uint64_t alignment(IrType type) const;
     // The scalar leaves of a struct in field order (empty structs add none); arrays throw.
     std::vector<IrLeaf> leaves(IrType type) const;
+    // The IR result type of a Direct value of `type`: `type` itself when its fields are all
+    // scalars, else the literal struct of its leaves, so every leaf is one index deep at the
+    // call boundary (fast-builds-p1b-plan D26).
+    IrType flat(IrType type);
 
   private:
     IrType intern(IrTypeNode node);
@@ -363,7 +367,8 @@ class FunctionBuilder {
     Addr at(const Addr& base, const std::vector<size_t>& path);
     // A struct value moved leaf by leaf (IrTypes::leaves), never as one first-class aggregate
     // load or store: FastISel selects neither and hands the whole block to SelectionDAG.
-    void store_leaves(const Value& aggregate, const Addr& dest);
+    // `flat` has type IrTypes::flat(dest.pointee): leaf i is its field i.
+    void store_leaves(const Value& flat, const Addr& dest);
     std::vector<Value> load_leaves(const Addr& from);
     // `getelementptr [inbounds] [N x T], ptr base, i64 0, i64 index`, to an element of T.
     Addr element(const Addr& array, const Value& index, bool inbounds);
@@ -390,7 +395,6 @@ class FunctionBuilder {
     Value fneg(const Value& a);
     Value cast(CastOp op, const Value& value, IrType to);
     Value extract(const Value& aggregate, size_t index);
-    Value extract(const Value& aggregate, const std::vector<size_t>& path);
     Value insert(const Value& aggregate, const Value& value, size_t index);
     // `call { T, i1 } @llvm.<op>.with.overflow.<T>(T a, T b)`.
     Value overflow(Overflow op, const Value& a, const Value& b);

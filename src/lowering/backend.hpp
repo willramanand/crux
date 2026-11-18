@@ -160,6 +160,8 @@ class Backend {
     Value call_value(const Expr& call, const Addr& dest);
     // Flushes temporaries, runs every cleanup, and returns the value built in `result_slot`.
     void finish_return();
+    // The value finish_return() returns from `%retslot` (Direct results only).
+    Value direct_result();
     void emit_entry_point();
 
     // statements.cpp: local slots, scopes, cleanup, defer, statements.

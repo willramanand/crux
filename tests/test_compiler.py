@@ -3754,13 +3754,15 @@ fn main(): i32 {
         return [(path.parent / "module.ll").read_text() for path in records]
 
     # Struct, enum, array, optional and result types; slices `{ ptr, i64 }` and overflow pairs
-    # `{ iN, i1 }` stay first-class.
-    MEMORY_TYPES = (" %crux_user_", " [", " { i1, ", " { i32, {")
+    # `{ iN, i1 }` stay first-class. `{ i32, i32` is the flat leaf literal of a nested Direct
+    # result (D26: `{ i32, {i32}, {i32} }` -> `{ i32, i32, i32 }`); `{ i32, {` is the pre-D26
+    # nested spelling.
+    MEMORY_TYPES = (" %crux_user_", " [", " { i1, ", " { i32, {", " { i32, i32")
 
-    # A Direct call result is unpacked at the boundary: one extractvalue per scalar leaf straight
-    # off the `call` (fast-builds step 6 (a); FastISel selects no aggregate store). No aggregate
-    # value flows anywhere else.
-    BOUNDARY_EXTRACT = re.compile(r"= extractvalue .* (%v\d+), \d+(, \d+)*$")
+    # A Direct call result is unpacked at the boundary: one single-index extractvalue per scalar
+    # leaf straight off the `call` (fast-builds step 6 (a); FastISel selects no aggregate store;
+    # D26 keeps results flat, so never a multi-index path). No aggregate value flows anywhere else.
+    BOUNDARY_EXTRACT = re.compile(r"= extractvalue .* (%v\d+), \d+$")
 
     def assert_memory_values(self, ir):
         calls = set()
@@ -4045,7 +4047,7 @@ fn main(): i32 { var i: usize = 4; return pick(Holder { n: 1, d: [5, 6, 7, 8] },
                     r"void @crux_fn_main\$check\(ptr noalias sret\([^)]*\) %ret, i64 %arg0\)",
                     r"void @crux_fn_main\$bytes\(ptr noalias sret\(\[4 x i8\]\) %ret, "
                     r"ptr noalias %s\d+\)",
-                    r"\{ i32, \{i32\}, \{i32\} \} @crux_fn_main\$half\(i32 %arg0\)",
+                    r"\{ i32, i32, i32 \} @crux_fn_main\$half\(i32 %arg0\)",
                     r"i8 @crux_fn_main\$pick\(ptr noalias readonly captures\(none\) %s\d+, "
                     r"i64 %arg1\)",
                     r"void @crux_fn_main\$idv\(ptr noalias sret\(%crux_user_main\.Big\) %ret, "
@@ -4080,6 +4082,18 @@ fn main(): i32 { var w = 0; later(&mut w); let h = held(5); return w + h.c + h.i
             self.assert_memory_values(
                 "define void @a() {\n  %v1 = call %crux_user_main.Pair @p()\n}\n"
                 "define void @b() {\n  %v1 = load %crux_user_main.Pair, ptr %s\n" + unpacked + "}\n")
+        # D26: a nested Direct result is the flat literal; only a single-index extract straight off
+        # the call is exempt (pre-D26 `{ i32, {i32}, {i32} }` unpacked with `1, 0`).
+        flat = "{ i32, i32, i32 }"
+        self.assert_memory_values(f"define void @a() {{\n  %v1 = call {flat} @h(i32 1)\n"
+                                  f"  %v2 = extractvalue {flat} %v1, 2\n}}\n")
+        for stray in (f"  %v2 = insertvalue {flat} %v1, i32 3, 2\n",
+                      f"  %v2 = phi {flat} [ %v1, %x ]\n",
+                      f"  %v2 = extractvalue {flat} %v1, 1, 0\n",
+                      "  %v2 = extractvalue { i32, {i32}, {i32} } %v1, 1, 0\n"):
+            with self.assertRaises(AssertionError, msg=stray):
+                self.assert_memory_values(
+                    f"define void @a() {{\n  %v1 = call {flat} @h(i32 1)\n" + stray + "}\n")
         quad = r"%crux_user_main\.Quad"
         four = r"%crux_user_main\.Four"
         nest = r"%crux_user_main\.Nest"

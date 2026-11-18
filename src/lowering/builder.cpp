@@ -297,6 +297,17 @@ std::vector<IrLeaf> IrTypes::leaves(IrType type) const {
     walk(walk, type);
     return out;
 }
+IrType IrTypes::flat(IrType type) {
+    const auto all = leaves(type);
+    std::vector<IrType> scalars;
+    scalars.reserve(all.size());
+    bool nested = all.size() != fields(type)->size();
+    for (const auto& leaf : all) {
+        nested = nested || leaf.path.size() != 1;
+        scalars.push_back(leaf.type);
+    }
+    return nested ? literal(scalars, true) : type;
+}
 uint64_t IrTypes::alloc_size(IrType type) const {
     const auto round_up = [](uint64_t size, uint64_t align) {
         return (size + align - 1) / align * align;
@@ -626,11 +637,12 @@ Addr FunctionBuilder::at(const Addr& base, const std::vector<size_t>& path) {
     }
     return {sink.gep(base.pointee, base.ptr, indices, false), target, base.root};
 }
-void FunctionBuilder::store_leaves(const Value& aggregate, const Addr& dest) {
-    expect("store_leaves", dest.pointee, aggregate.type);
-    for (const auto& leaf : types.leaves(aggregate.type)) {
-        auto value = extract(aggregate, leaf.path);
-        store(value, at(dest, leaf.path));
+void FunctionBuilder::store_leaves(const Value& flat, const Addr& dest) {
+    expect("store_leaves", types.flat(dest.pointee), flat.type);
+    const auto leaves = types.leaves(dest.pointee);
+    for (size_t i = 0; i < leaves.size(); ++i) {
+        auto value = extract(flat, i);
+        store(value, at(dest, leaves[i].path));
     }
 }
 std::vector<Value> FunctionBuilder::load_leaves(const Addr& from) {
@@ -750,17 +762,6 @@ Value FunctionBuilder::extract(const Value& aggregate, size_t index) {
                  aggregate.type);
     }
     return {(*fields)[index], sink.extract(aggregate.type, aggregate.ref, {index})};
-}
-Value FunctionBuilder::extract(const Value& aggregate, const std::vector<size_t>& path) {
-    auto target = aggregate.type;
-    for (auto index : path) {
-        const auto* fields = types.fields(target);
-        if (!fields || index >= fields->size()) {
-            mismatch("extractvalue " + std::to_string(index), "a struct with that field", target);
-        }
-        target = (*fields)[index];
-    }
-    return {target, sink.extract(aggregate.type, aggregate.ref, path)};
 }
 Value FunctionBuilder::insert(const Value& aggregate, const Value& value, size_t index) {
     const auto* fields = types.fields(aggregate.type);

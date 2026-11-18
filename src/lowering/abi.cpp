@@ -25,7 +25,9 @@ Backend::Passing Backend::returning(const Type& type) {
 Callee Backend::signature(const Function& f) {
     const auto result = returning(f.result);
     Callee callee{f.link_name,
-                  result == Passing::Indirect ? types.void_type() : ir(f.result),
+                  result == Passing::Indirect ? types.void_type()
+                  : result == Passing::Direct ? types.flat(ir(f.result))
+                                              : ir(f.result),
                   {},
                   {},
                   result == Passing::Indirect ? ir(f.result) : IrType()};
@@ -96,7 +98,7 @@ void Backend::begin_function(const Function& f) {
     if (result_indirect) {
         result_slot = fn.parameter("%ret", callee.sret);
     } else if (result == Passing::Direct) {
-        result_slot = fn.stack_slot("%retslot", callee.result);
+        result_slot = fn.stack_slot("%retslot", ir(f.result));
     }
     for (size_t i = 0; i < f.parameters.size(); ++i) {
         const auto& p = f.parameters[i];
@@ -198,14 +200,29 @@ Value Backend::invoke(const Expr& f, const std::vector<Arg>& operands, const Add
     auto result = fn.call(callee, operands, callee.sret ? &dest : nullptr);
     return result ? *result : Value{};
 }
+// The Direct result as the IR return type (IrTypes::flat). A nested result is copied leaf by
+// leaf into `%retflat` and loaded whole: never a load of the nested `%retslot` as the flat type
+// (padding and layout differ), never an insertvalue chain (fast-builds-p1b-plan D26).
+Value Backend::direct_result() {
+    const auto flat = types.flat(result_slot.pointee);
+    if (flat == result_slot.pointee) {
+        return fn.load(result_slot);
+    }
+    auto packed = fn.stack_slot("%retflat", flat);
+    const auto leaves = types.leaves(result_slot.pointee);
+    for (size_t i = 0; i < leaves.size(); ++i) {
+        auto leaf = fn.load(fn.at(result_slot, leaves[i].path));
+        fn.store(leaf, fn.at(packed, {i}));
+    }
+    return fn.load(packed);
+}
 void Backend::finish_return() {
     flush_temporaries();
     cleanup_from(0);
     if (result_indirect) {
         fn.ret();
     } else {
-        auto value = fn.load(result_slot);
-        fn.ret(value);
+        fn.ret(direct_result());
     }
 }
 void Backend::emit_entry_point() {
