@@ -525,6 +525,13 @@ const std::shared_ptr<const std::string>* TypeName::builtin_text(std::string_vie
 size_t interned_type_name_bytes() {
     return type_table().name_bytes;
 }
+void reset_type_interning() {
+    // Swapped with empty maps, not cleared: clear() keeps the bucket arrays.
+    auto& table = type_table();
+    decltype(table.composites){}.swap(table.composites);
+    decltype(table.primitives){}.swap(table.primitives);
+    table.name_bytes = 0;
+}
 Type canonical_type(const TypeName& name) {
     auto found = type_table().primitives.find(name.str());
     if (found == type_table().primitives.end()) {

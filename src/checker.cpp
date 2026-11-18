@@ -2611,6 +2611,9 @@ void check(Program& program, bool executable) {
         std::max(program.type_name_budget, source_bytes > SIZE_MAX / type_name_bytes_per_source_byte
                                                ? SIZE_MAX
                                                : source_bytes * type_name_bytes_per_source_byte);
+    // One compilation's types per thread: a long-lived thread (fuzzer, editor service) must not
+    // keep every earlier compilation's interned types.
+    reset_type_interning();
     program.type_name_bytes_start = interned_type_name_bytes();
     program.alias_result_budget = std::max(program.alias_result_budget, source_bytes);
     for (auto& unit : program.units) {

@@ -93,6 +93,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         // Formatter refusal (syntax errors, unsupported layout) is a diagnosed outcome too.
         ++diagnosed_inputs;
     }
+    // Inputs are independent compilations: drop this one's interned types (the parser stages
+    // never reach check(), which resets too).
+    crux::reset_type_interning();
     // Any other exception escapes: libFuzzer reports it as a crash (an internal compiler error).
     return 0;
 }

@@ -448,6 +448,10 @@ struct Type {
 };
 // Bytes of distinct composite type names this thread has spelled (the interning cache's text).
 size_t interned_type_name_bytes();
+// Empties this thread's interning cache (types already built stay valid: they own their names
+// and parts). check() calls it so the cache holds one compilation's types, not every
+// compilation a long-lived thread (fuzzer, editor service) ever ran.
+void reset_type_interning();
 // The shared Type of a primitive or other leaf name, so composites built on it intern.
 Type canonical_type(const TypeName& name);
 using Wide = __int128;
