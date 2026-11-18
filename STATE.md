@@ -8,17 +8,17 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
 - P1a done (0.3.11), gates green (Win + Linux, Release + Debug, `perf-gate-timed`). A/B vs 0.3.10: O0 0.71-0.80x,
   O2 0.93-0.98x (`docs/PERFORMANCE.md` "P1a phase end"); security `docs/audits/2026-11-18-p1a-security.md`;
   debt: ROADMAP P1 "Hardening debt". Follow-ups: `src/project.cpp:992` wrong path; `:892`/`:968` dangling `.cx`.
-- NOW: P1b 7 + 8a + 8b + 8d done. 7: `llvm_ir` 0.84x, D18 open (<= 0.70 needs in-process LLVM, steps 8-10). 8a:
-  `third_party/llvm` @6dfe1677 (X86-only). 8b: `src/codegen/llvm_api.*` (table; later steps append to the `.def`
-  only), `crux_codegen`, `CRUX_LLVM_LIBRARY`, `llvm-smoke`. 8d, branch `p1b-8d-loaded` (2718cb8, 4083f29): timings
-  `llvm_loaded` (schema 0.2) + 8b nits. WSL on `/mnt/c`: `project-tool` migrate-uninspectable test fails (drvfs).
+- NOW: P1b 7 + 8 done. 7: `llvm_ir` 0.84x, D18 open (<= 0.70 needs steps 8-10). 8: `third_party/llvm` @6dfe1677,
+  `src/codegen/llvm_api.*` (append to `.def` only), timings `llvm_loaded`; 8c branch `p1b-8c-emit` (0d02798, e25730a,
+  4aa8937): `emit_object` (`src/codegen/emit.*`, cruxc calls it in step 11), `src/codegen/link.*`; parity vs `clang
+  -c` diff 0 Win + Linux, O0 + O2. WSL `/mnt/c`: `project-tool` migrate-uninspectable fails (drvfs).
 - R3 editors: branch `worktree-agent-a444167fd8d926c81` done, unreviewed. Bump Zed grammar `rev` if 350116e rewritten.
 - R3 LSP: branch `worktree-agent-a414fa39c8e133a83` (54c0b72) done, unreviewed. Merge: `Program` gains both
   `resolutions` + `traits_final`; `case Type::Array` in `display_type`; IMPLEMENTATION.md "no LSP" l.45 + 336.
 
 ## Next
 
-1. P1b 8c "`emit_object` + `link` move": `docs/architecture/fast-builds-p1b-plan.md` `### 8c`; `crux-step.js`.
+1. P1b 9a "Remove text reads outside builder.cpp": `docs/architecture/fast-builds-p1b-plan.md` `### 9a` (l.143).
 2. R2 text (std bar applies).
 3. R3 step 0 + review / merge editors / LSP (rename script first).
 
@@ -26,7 +26,7 @@ User review: D14 (fast-builds.md "Calls" 14: speed claims quote `c_byptr`, `c` s
 (Calls 15: timings JSON drops runtime cache stages, schema 0.2); D17 (Calls 17: link guard refuses name-surrogate
 reparse points only, cloud placeholders allowed); D18 (Calls 18: step 7 `llvm_ir` 0.83-0.84x, target 0.70 missed,
 rest ~80% text -> in-process LLVM, steps 8-10); D19-D21 (p1b-plan "Calls": LLVM via runtime function table,
-vendored headers, no module.ll by default / `--emit-llvm`).
+vendored headers, no module.ll by default / `--emit-llvm`); D25 (Calls 25: no `.llvm_addrsig`, inert, safe-ICF off).
 
 Cleanup (user OK needed, top-level dirs): `C:\r1c2`, `C:\v1c`, `C:\vrn`, `C:\p1`; WSL `~/crux-rename*`; `build-step9/`.
 

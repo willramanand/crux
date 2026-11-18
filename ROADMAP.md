@@ -73,7 +73,7 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
       `@file`; today files-only -> Windows command-line limit ~270 abs paths)
 - [ ] P1b in-process LLVM via C API (0.3.12): `llvm_ir` profile, LLVM supply, `TextSink` / `LlvmSink`, driver
       switch + ICE rework, security review (steps 7-11)
-      - [x] 7 llvm_ir profile; [x] 8a vendor headers + manifest; [x] 8b loader; [x] 8d timings; [ ] 8c emit/link;
+      - [x] 7 llvm_ir profile; [x] 8a vendor headers + manifest; [x] 8b loader; [x] 8d timings; [x] 8c emit/link;
         [ ] 9 handles + TextSink; [ ] 10 LlvmSink; [ ] 11 switch, ICE, audit (`fast-builds-p1b-plan.md`)
 - [ ] P1c parallel + incremental codegen (0.3.13): CGUs, parallel codegen, per-CGU cache (keyed BLAKE3, deep
       interface hash, security review), no-op manifest, differential fuzz (steps 12-16)

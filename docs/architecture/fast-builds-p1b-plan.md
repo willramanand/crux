@@ -48,6 +48,10 @@ Line numbers outside `builder.hpp` are from 13b7069 and may be off by up to 5: l
     (ErrorHandling.cpp:117, 132-137). Crash, only around lowering + codegen: Win `SetUnhandledExceptionFilter`;
     POSIX `sigaction` SEGV/BUS/ILL/FPE/ABRT on `sigaltstack`; `write` preformatted E9001 envelope, `_exit(70)`;
     restore previous handlers after. Alt: codegen in child process, or no handler.
+25. D25 (8c, lead): `emit_object` omits `.llvm_addrsig` (cc1 `-faddrsig` has no C API setter). Inert: addrsig only
+    feeds lld safe-ICF; captured links use `/OPT:REF` (Win, may imply full ICF, which ignores addrsig) and
+    `--gc-sections` (Linux, no ICF). Parity gate = `objdump -d` diff 0 + section list equal except `.llvm_addrsig`.
+    Revisit if safe-ICF is ever enabled. Alt: C++ shim setting `TargetOptions::EmitAddrsig` (breaks D19 C-only).
 
 ## File map
 - New: `src/codegen/{llvm_api.def,llvm_api.hpp,llvm_api.cpp,emit.hpp,emit.cpp,link.hpp,link.cpp,llvm_sink.hpp,
@@ -125,6 +129,13 @@ not load the library.
   -x ir -c m.ll` cc1 flags listed; `llvm-objdump -d --no-show-raw-insn` of `lowering_mix` module, emit_object vs
   `clang -c`, O0 + O2 -> diff 0.
 - Stop if: cc1 codegen flag without C API setter (e.g. `-ffunction-sections`), or parity diff != 0.
+- Done (notes): TM = `LLVMCreateTargetMachineWithOptions`, CPU `x86-64`, features "", reloc PIC both OSes (Win cc1
+  also passes `-mrelocation-model pic`), opt None (O0) / Default (O2); O2 PassBuilder options LoopVectorization,
+  SLPVectorization, LoopInterleaving, LoopUnrolling on (clang O2 PTO). Module triple + TM data layout set before
+  `LLVMRunPasses`. Other cc1 flags (`-mframe-pointer`, `-funwind-tables`, `-tune-cpu`, `-fms-*`, `-pic-is-pie`,
+  `-debugger-tuning`, `-fdwarf2-cfi-asm`) are C-frontend / asm / debug-info only: parity shows no codegen effect
+  on IR input. Parity `lowering_mix` (Win + Linux, O0 + O2): disasm + relocations diff 0, sections equal except
+  `.llvm_addrsig` (D25). Non-x86_64 triple -> "no LLVM target for <triple>".
 
 ## Step 9: builder handles + TextSink
 Doc check: G5 diff 0 (plain + trace); `ir-builder` ctest; G6 not raised.
