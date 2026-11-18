@@ -21,6 +21,8 @@ Lead briefs say "rules: docs/agents/brief.md" instead of pasting these. Read onc
 - Opus `builder` only when judgement is the work: hard debugging, perf investigation, security-sensitive design,
   or a Sonnet build that stalled / reported a gap twice.
 - Reviewers + verifiers stay Opus, fresh, read-only. Sonnet builds always get a reviewer at full effort for the area.
+- Steps run through `.claude/workflows/crux-step.js` (build -> review -> fix rounds -> optional verify); the lead
+  wakes once per step, merges, logs tokens.
 - Sonnet builder hits a gap the plan does not cover -> stop + report the gap; never improvise design.
 
 ## Builders
