@@ -47,6 +47,10 @@ Lead briefs say "rules: docs/agents/brief.md" instead of pasting these. Read onc
 - Code moves by script, never retyped.
 - Token economy: gates through `scripts/gates.ps1` (one line per gate, logs to files; open a log only for a failing
   gate, grep it). Never cat whole logs / files > 300 lines. Each tool call re-sends your context: batch reads.
+  Usage: `pwsh -NoProfile -File scripts/gates.ps1 [-Gates G1,G8,G2,G7] [-Worktree p] [-BuildDir d] [-LogDir d]
+  [-SnapshotRef d]` (default = exit gate: build, check-cpp, fast ctest, perf-gate; G3 full ctest, G4 Linux, G5 IR
+  snapshot diff, G6 lowering escapes only when named; logs in `C:\repos\tmp\gates-<branch>`; last line `ALL PASS`
+  or `FAIL: G..`; > 4 min -> `run_in_background`).
 - Finish: rewrite STATE.md (<= 40 lines): NOW = step done + commits, NEXT = brief's next step with exact
   doc sections / lines.
 - Report (<= 15 lines): done / PARTIAL, branch + commits, key numbers vs budget, gates with counts, deviations,
