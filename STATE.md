@@ -15,14 +15,16 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
 
 ## Next
 
-1. P1a: steps 1-5 merged (5 = c614119; not pushed). Step 6 (O0 IR shape) on `p1-step6-o0-ir-shape`, merge
-   pending: ISel 354 -> 63 ms (C twin 70), `-fast-isel-abort=1` clean, `object_generation` O0 0.504x (D16), kernels
-   in band; review fixes in. Notes: fast-builds.md "Implementation notes" Step 6. NEXT: step 6b = `i1` call args
-   as `i8` (Step 6 "Follow-ups"), re-measure `object_generation` O0 vs D16 (Calls 16). Then P1a phase end (Release
-   + Linux full gates, phase security review, 0.3.11 bump per doc "Bump plan", push by lead), then P1b step 7:
-   doc "### In-process LLVM (C API)" (lines 154-172) + "Steps" item 7. One lane.
+1. P1a: steps 1-6 merged (not pushed). Step 6b (bool args `i8 zeroext`, results `zeroext i1`) on
+   `p1-step6b-i1-args`, merge pending: FastISel call misses 1023 -> 0, ISel 64 -> 49 ms, `object_generation` O0
+   0.478x of base -> D16 met. Notes: fast-builds.md "Implementation notes" Step 6b.
+   NEXT: P1a phase end: doc "## Verification" (phase-end bullets) + "## Security review points" (P1a scope: steps
+   1-6b = timings JSON, embedded runtime + link capture, IR shape; no cache parsing yet); Release Win + Linux full
+   ctest (+ `perf-gate-timed`, WSL 1M deferred row); security review of P1a scope; version bump 0.3.11 per doc
+   "## Bump plan" (CMake patch bump); push by lead. Then P1b step 7: doc "### In-process LLVM (C API)" + "Steps"
+   item 7. One lane.
    User review: D14 (fast-builds.md "Calls" 14: speed claims quote `c_byptr`, `c` stays band reference);
-   D15 (Calls 15: timings JSON drops runtime cache stages, schema 0.2); D16 (Calls 16: step 6 done at 0.504x).
+   D15 (Calls 15: timings JSON drops runtime cache stages, schema 0.2). D16 resolved (met at 6b).
    Step 3 follow-ups (non-blocking, `-o` same at base): `--timings`/`-o` overwrite unloaded `.cx` (protects_input
    = loaded units only, src/main.cpp:486); Win case-variant of absent legacy name (`CAIRN.TOML`) created ->
    PKG0003 later (same_path case-sensitive fallback, src/source.cpp:278).

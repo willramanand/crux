@@ -418,6 +418,8 @@ Phase P1e: O2, link, sign-off:
     codegen outside ISel). Step 6 counts as done; the `i1` call-argument follow-up (1023 call-level FastISel misses
     in `lowering_mix`) is expected to close the gap, and P1b in-process LLVM drops the process cost. Alt: hold the
     phase end until the `i1` fix lands and re-measure.
+    Measured (step 6b, resolved): bool args as `i8 zeroext` -> `object_generation` O0 0.478x of base (580.0 ->
+    279.6 ms, 10 paired rounds, A-A 0.985x) -> target <= 0.50 met; no open call left.
 
 ## Implementation notes
 
@@ -839,7 +841,39 @@ load_leaves,extract}`.
   ctest. Review guards: IR gate call exemption reset per function; > 3-leaf Direct cases (`AGGREGATE_LEAVES`:
   i64x4, i32x4, nested, `Result<Pair,i32>`, deferred owned sret / Direct results); conversion range edges in
   `test_runtime_checks`; `layout-vs-llvm`; `phi()` rejects an edge from a compare-chain switch block.
-- Follow-ups: `i1` call args -> pass `i8` (1023 call misses in `lowering_mix`; step 6b); <= 3-leaf FCA `ret` ->
+- Follow-ups: `i1` call args -> pass `i8` (1023 call misses in `lowering_mix`; done in step 6b); <= 3-leaf FCA `ret` ->
   store leaves to `%retslot`, `ret` via one exit block; views `{ptr,i64}` still built with `insertvalue`;
   `Backend::direct_result_leaves = 3` is the x86-64 integer case only (AArch64 returns up to 8 leaves in x0-x7,
   float leaves in XMM / v registers) -> make it per target before arm64 codegen.
+
+Step 6b (bool call ABI): `src/lowering/abi.cpp` (`signature`, `begin_function`, `operands`, `widen_bool`),
+`statements.cpp` (deferred calls), `Callee::{param_attributes,result_attribute}` printed by `define` and `call`.
+- C reference (clang 23 `-O0 -emit-llvm`, `bool pick(bool, long)`): `zeroext i1 @pick(i1 noundef zeroext ...)` on
+  both `x86_64-pc-windows-msvc` and `x86_64-unknown-linux-gnu`; a `struct {bool; long}` passes `{i8, i64}` on Linux
+  (`i64` coerced on Win). Probe (LLVM 23, `-Rpass-missed=isel`, both triples): `i1` call args miss with or without
+  `zeroext`; `i8 zeroext` call args fast; plain `ret i1` = terminator miss, `ret zeroext i1` fast; any `i8` / `i1`
+  formal = "didn't lower all arguments" on SysV (only `i32` / `i64` formals are fast; Win64 never) -> neutral.
+- Chosen: bool param (scalar or `i1` leaf of a Direct value) = `i8 zeroext` (call: `zext`, constants folded to
+  `i8 0` / `1`; callee: `trunc` before the slot store); bool result = `zeroext i1`. Register contract = C `bool`
+  (0/1 in the low byte, caller zero-extends); a callee reads only the low byte -> also MSVC-safe for a future
+  `extern "C"`. One ABI for O0 and O2. Aggregate FCA results with bool leaves unchanged (`{i1, ...}`; Crux structs
+  are not C-layout yet).
+- `lowering_mix` 64 KiB (Release `cruxc`, base / main / new): FastISel call misses 0 / 1023 / 0 (base: 3072 instr +
+  3075 terminator misses, abort=1 fails); `-fast-isel-abort=1` clean on main + new; remaining misses = 4 FCA `ret`
+  (block-level) + per-function argument lowering. ISel ms (7 interleaved, `-ftime-report`) 349 / 64.1 / 48.8. IR
+  lines +0.7% (one `zext` per non-constant bool arg).
+- `object_generation` O0 (10 paired interleaved rounds base / main A / main B / new, 3 samples each, host lease):
+  580.0 / 301.4 / 297.4 / 279.6 ms; new / base 0.478x, main / base 0.514x, new / main 0.929x, A-A 0.985x -> D16 met.
+  `llvm_ir` 69.1 -> 69.7 ms.
+- Kernels (Release, O2, `benchmark_runtime.py` per kernel, main vs new): `crux_checked` disassembly of all 5
+  (struct_step, result_try, optional, enum_match, array_param) byte-identical -> in band by construction; the
+  paired timing rounds were stopped after round 0 as redundant (bool args inline away at O2).
+- Gates: aggregate IR gate `res` signature `i1 %arg1` -> `i8 zeroext %arg1` (intended); new `test_bool_call_abi`
+  (scalar, Direct leaf, > 3-leaf sret, optional, 6 bool args, deferred call; both modes; signature shape, no `i1`
+  in user call / define params, constants folded, zero FastISel call misses) fails on main (IR shape). perf-gate
+  counters unchanged (corpus passes no bool). `ir_snapshot` re-frozen
+  (Windows, step 6's frozen corpus, main vs new): 2362 IR files, 2172 byte-identical, 190 differ = only modules
+  with a bool param / result (`i8 zeroext` + `zext` / `trunc`, `zeroext i1`); `verify` (WSL llvm-as 23): 0 rejected.
+  Full Win Debug ctest 30/30; Linux Debug (WSL native fs) 29/29 after re-running `test_type_aliases` alone (its
+  compile-time scaling ratio failed once while the Windows suite + snapshot loaded the host).
+- <= 3-leaf FCA `ret` follow-up skipped: 4 blocks in `lowering_mix`, cannot move `object_generation`.
