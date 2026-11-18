@@ -701,8 +701,9 @@ Borrow-checker scaling after the removals (Release unless noted, Win):
 - Result positions reached through struct fields / enum payloads (`struct L1 { a: L0; b: L0; }` doubles them per
   level) are memoized per distinct type and charged per spelled use (signatures once traits are final, later
   `resolve_type` uses) against the alias budget (one per source byte, >= 2^22) -> E0002. Review repro `L16`
-  (65536 positions per use): 1 / 10 / 40 uses 0.4 / 4.0 / 16.2 s Debug, unchanged (cost = borrow tracking per
-  position); 80 uses refused in 0.01 s (was accepted after ~32 s).
+  (65536 positions per use): 1 / 10 / 40 uses 0.4 / 4.0 / 16.2 s Debug (cost = borrow tracking per position);
+  80 uses refused in 0.01 s (was accepted after ~32 s). Superseded by the value charge below: `discard x` now
+  spends x's positions again, so 40 uses are refused (10 uses: 4.2 s Debug / 0.4 s Release, accepted).
 - Verifier finding: values whose type is never spelled (inferred `let`, call results, moves, match / if-let
   bindings) were never charged, yet borrow tracking walks every position of each value: 600 `let aI = a(I-1);` of
   `L16` accepted after 36.8 s Debug (spelled `let aI: L16` refused). Now every checked expression charges its
@@ -710,8 +711,11 @@ Borrow-checker scaling after the removals (Release unless noted, Win):
   `expression_value`), and so do match / if-let bindings. Probes (Debug, 80 values each, old binary all
   accept): inferred lets ~5 s, call temporaries 50 s, match bindings 133 s, if-let bindings 119 s -> all E0002
   in <= 0.07 s. Charged positions per program <= max(2^22, source bytes): one walk of every value is linear in
-  source. Not covered by this charge: loop fixpoint rounds re-walk a body (rounds bounded by facts, not by an
-  iteration cap; see `borrowing.cpp` loop heads), unmeasured for result-heavy loops.
+  source. A spelled value spends its positions more than once (its type use, then each expression or binding
+  that carries it). Worst accepted at the 2^22 floor (1-2 KB programs): 60 `discard mk();` call temporaries
+  22.4 s Debug / 1.8 s Release, 20 `match mk() { .v{p} => ... }` 19.7 s Debug / 1.7 s Release (30 refused);
+  ~5-7.5 us per position in Debug. Loop fixpoint rounds re-walk a body (rounds bounded by facts, no iteration
+  cap): `let a = mk(); let b = a;` of `L16` inside 1 / 2 / 3 nested `while` loops 0.84 / 0.84 / 0.85 s Debug.
 - Deep alias uses: storage facts (layout, element result / cleanup / copy traits, validation) memoized per
   distinct type; 100 uses of a 4000-deep `A[1]` alias 33 s -> 0.5 s Debug.
 
@@ -731,7 +735,8 @@ suspected `TypeName` interning per parsed type, not profiled), resolve_and_typec
 reference_loans 150.2 -> 132.7 (-12%). Net frontend -3.5% CPU, inside the 3% gate. Primitive names share one
 static allocation (`TypeName::builtin_text`). Result positions through structs (review item 4): `L16` (65536
 positions per use) x 40 uses is accepted in 1.6 s Release / 17 s Debug; 80 uses exceed the 2^22-position floor
-of the budget -> E0002 at once (main refused every use via the removed 4096-projection prototype cap).
+of the budget -> E0002 at once (main refused every use via the removed 4096-projection prototype cap). Since the
+value charge (verifier finding above) 40 such uses are refused too.
 
 Cost tests assert child CPU time (`invoke` records `last_cpu`), not wall: the conformance ctest failed once under
 `ctest -j 8` on the shared host at the commit that cut the refused-alias wall bound to 5 s (failing subtest not
