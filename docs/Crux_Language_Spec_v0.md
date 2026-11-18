@@ -396,7 +396,39 @@ impl Drawable for Sprite {
 }
 ```
 
-Interfaces are nominal and implementations explicit. `Self` names the implementing type inside an interface. v0 generic constraints allow one named interface per type parameter; use small purposeful interfaces rather than adding constraint-expression syntax. Associated types, specialization, higher-kinded types, implicit extension search, and user-defined operator overloading are excluded initially.
+Interfaces are nominal and implementations explicit. `Self` names the implementing type inside an interface. Specialization, higher-kinded types, implicit extension search, and `where` clauses are excluded initially.
+
+- Bounds: a type parameter may list several interfaces joined by `+`: `fn insert<K: Hash + Eq, V>(map: &mut Map<K, V>, key: K, value: V)`.
+- Associated types: an interface may declare `type Name;` members, referenced as `Self.Name` or `T.Name`. An `impl` defines each exactly once (`type Item = u8;`). No defaults or bounds on associated types initially. Each implementing type therefore has one associated type per interface, which the range-`for` protocol relies on:
+
+```c
+interface Iterator {
+    type Item;
+    fn next(self: &mut Self): Self.Item?;
+}
+```
+
+- Const generics: integer parameters `const N: usize` (any integer type) on structs, functions and interfaces: `struct Mat<const R: usize, const C: usize> { m: f32[R][C]; }`, `fn sum<const N: usize>(values: &f32[N]): f32`. Arguments are constant expressions; no type-level computation beyond section 5 constant arithmetic.
+- Coherence: an `impl I for T` must be declared in the module defining `I` or the module defining `T`. At most one `impl` of an interface (with given type arguments) exists per type. Implementation lookup never searches other modules.
+- Explicit type arguments in expressions use angle brackets with a deterministic rule: after an identifier or path, `<` starts a type-argument list when it parses as one and its matching `>` is followed by `(`, `.`, `::` or `{`; otherwise `<` is less-than. Examples: `size_of<T>()`, `Array<u8>.create()`. The rule needs parser tests for every ambiguous form.
+
+### Operators
+
+Operators on user types are available only by implementing fixed `std::ops` interfaces; there are no custom operators, no overload resolution and no implicit conversions.
+
+| Operators | Interface |
+| --- | --- |
+| `+ - * / %` | `Add<Rhs = Self>`, `Sub`, `Mul`, `Div`, `Rem` (associated `Output`) |
+| unary `-` | `Neg` (associated `Output`) |
+| `== !=` | `Eq` |
+| `< <= > >=` | `Order` (`fn compare(self: &Self, other: &Self): Ordering`); requires `Eq` |
+| `a[i]` read / write | `Index<I>` / `IndexMut<I>` (associated `Output`; return borrows per section 6) |
+
+- Mixed operand types are explicit implementations: `impl Mul<f32> for Vec3 { type Output = Vec3; ... }`. The left operand's type selects the implementation; `f32 * Vec3` needs its own `impl Mul<Vec3> for f32` in Vec3's module.
+- Operator methods cannot declare `fails` or be `async`; they may trap like built-in arithmetic.
+- Compound assignment `a op= b` means `a = a op b` and is available when `a`'s type is copyable. In-place assignment interfaces for noncopyable types are a later addition.
+- Built-in numeric types keep their section 5 semantics. Floating-point types do not implement `Order` (NaN); `std` provides an explicit IEEE total-order comparison for sorting.
+- `&&`, `||`, `??`, assignment, `move`, `&` and `as` are not overloadable.
 
 Generic bodies are checked against declared requirements without speculative overload search. Backend specialization can still require concrete work; the compiler must cache it. Code size and compilation time from specialization are measured, not presumed absent.
 
