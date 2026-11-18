@@ -65,7 +65,8 @@ every build; frontend fast (52 ms). Data: `docs/PERFORMANCE.md`, `benchmarks/per
 
 Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks in doc "Steps"):
 
-- [ ] P1a measure + cheap wins (0.3.11): generator + twins, `benchmark_builds.py`, counter gate in pre-push,
+- [x] P1a measure + cheap wins (0.3.11; phase end 2026-11-18: gates green Win + Linux, A/B + security review in
+      `docs/PERFORMANCE.md` "P1a phase end", `docs/audits/2026-11-18-p1a-security.md`): generator + twins, `benchmark_builds.py`, counter gate in pre-push,
       `struct_step` sanity, direct lld + embedded runtime, O0 IR shape for FastISel (steps 1-6);
       1b remove program-size caps; 1c remaining language/tool caps + large-stack frontend thread (no arbitrary
       limits: list in doc "Step 1b" notes) + `crux fmt` project-scale input (no args = manifest sources, dir arg,
@@ -84,6 +85,10 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
 - [ ] P1e O2 + link + sign-off (0.3.15): O2 strategy A/B (cold <= clang -O2 on C twin), O1-class fast-dev profile
   (step 20b), link scaling / in-process lld decision (steps 20-22)
 - [ ] Sign-off: user edits a 100k-line generated project; one-body edit rebuild feels instant (<= 150 ms)
+- [ ] Hardening debt (P1a phase end, `docs/audits/2026-11-18-p1a-security.md` #9-10): `--timings` / `-o` may
+      overwrite an unloaded `.cx` (protection covers loaded units only, `src/main.cpp` `protects_input`); Windows
+      case variant of an absent legacy manifest name created -> PKG0003 later (`same_path` fallback,
+      `src/source.cpp`); WSL 1M `benchmark_builds.py` row still deferred (P1a end ran 10k / 100k only)
 - [ ] Per-target `Backend::direct_result_leaves` (today 3 = x86-64 integer case; AArch64 returns up to 8 leaves in
       x0-x7, float leaves in XMM / v registers) before arm64 codegen (fast-builds.md step 6 notes)
 
