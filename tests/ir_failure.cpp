@@ -123,11 +123,18 @@ void fault_kinds() {
     require(crux::ir_fault(std::string("ir-verify")) == IrFault::Verify, "ir-verify");
     require(crux::ir_fault(std::string("ir-type")) == IrFault::Type, "ir-type");
     require(crux::ir_fault(std::string("ir-width")) == IrFault::Width, "ir-width");
+    require(crux::ir_fault(std::string("sink-mismatch")) == IrFault::SinkMismatch, "sink-mismatch");
     require(crux::ir_fault(std::nullopt) == IrFault::None, "unset");
     require(crux::ir_fault(std::string("IR-TEXT")) == IrFault::None, "exact spelling only");
     std::string ir = "; module\n";
     crux::inject_ir_fault(ir, IrFault::None);
     require(ir == "; module\n", "no fault, no change");
+    crux::inject_ir_fault(ir, IrFault::SinkMismatch);
+    require(ir == "; module\n", "sink-mismatch leaves the written IR alone");
+    crux::inject_sink_fault(ir, IrFault::None);
+    require(ir == "; module\n", "no sink fault, no change");
+    crux::inject_sink_fault(ir, IrFault::SinkMismatch);
+    require(ir != "; module\n", "sink-mismatch changes the checked text");
 }
 } // namespace
 

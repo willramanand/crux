@@ -1,6 +1,7 @@
 #include "build_id.hpp"
 #include "codegen/link.hpp"
 #include "codegen/llvm_api.hpp"
+#include "codegen/sink_check.hpp"
 #include "config.hpp"
 #include "crux.hpp"
 #include "runtime_embed.hpp"
@@ -608,14 +609,39 @@ static int run_compiler(int argc, char** argv) {
                                              ("." + output.stem().string() + ".crux-staged-" +
                                               unique_suffix() + output.extension().string()));
             ++timings.counters.cgus_built;
+            const LoweringOptions lowering_options{trace_resources, fault == IrFault::Type,
+                                                   fault == IrFault::Width};
+            const bool check_sinks_enabled =
+                environment_value("CRUX_INTERNAL_SINK_CHECK") == std::optional<std::string>("1");
+            std::string checked_text;
             timings.measure("llvm_ir", [&] {
-                auto ir_text = llvm_ir(
-                    program, {trace_resources, fault == IrFault::Type, fault == IrFault::Width});
+                auto ir_text = llvm_ir(program, lowering_options);
                 spin_for(slow_llvm_ir_ms());
+                if (check_sinks_enabled) {
+                    // Before fault injection: the check compares the sinks, not the fault.
+                    checked_text = ir_text;
+                    inject_sink_fault(checked_text, fault);
+                }
                 inject_ir_fault(ir_text, fault);
                 timings.counters.count_ir(ir_text);
                 write_file(staged_ir, ir_text);
             });
+            if (check_sinks_enabled) {
+                // Test-only (ctest ir-sink-equivalence, D22): the LlvmSink must build what the
+                // TextSink printed. A disagreement is a compiler bug whatever its class; a class
+                // the audit already knows is named so it never reads as a new one.
+                const auto mismatch = timings.measure("sink_check", [&] {
+                    return check_sinks(program, lowering_options, checked_text);
+                });
+                if (!mismatch.empty()) {
+                    const auto known = known_sink_difference(mismatch);
+                    source.fail("E9000",
+                                "internal compiler error: IR sinks disagree: " +
+                                    (known.empty() ? std::string() : "known " + known + ": ") +
+                                    mismatch + "; please report",
+                                {0, 0});
+                }
+            }
             ++timings.counters.processes_spawned;
             status = timings.measure("object_generation", [&] {
                 return process({clang_path.string(), "-Wno-override-module", "-target", triple,

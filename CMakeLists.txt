@@ -308,6 +308,11 @@ if(BUILD_TESTING)
   add_custom_target(quality COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_cpp.py" --build-dir "${CMAKE_CURRENT_BINARY_DIR}"
     DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/generated/build_id.hpp" VERBATIM)
   add_test(NAME conformance COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compiler.py" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-work")
+  # The suite again with every IR build also lowered through the LlvmSink and compared with the
+  # TextSink text (fast-builds P1b 10b, D22): a disagreement fails the build with E9000. Full, not
+  # fast; a standing gate after the in-process switch too.
+  add_test(NAME ir-sink-equivalence COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compiler.py" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-sink-work")
+  set_tests_properties(ir-sink-equivalence PROPERTIES LABELS sink ENVIRONMENT CRUX_INTERNAL_SINK_CHECK=1)
   # Borrow-checker loops needing 261+ fixpoint rounds (two minutes in Debug): its own test so
   # it runs beside conformance instead of lengthening it, and stays out of the fast subset.
   add_test(NAME loop-rounds COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compiler.py" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-loop-rounds-work"

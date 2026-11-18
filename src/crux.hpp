@@ -844,9 +844,12 @@ std::string llvm_ir(const Program& program, const LoweringOptions& options = {})
 // lowering itself emit a mistyped instruction (LoweringOptions::type_fault), ir-width a
 // producer return a value of the wrong width (LoweringOptions::width_fault). Any other value
 // (or none) injects nothing.
-enum class IrFault { None, Text, Verify, Type, Width };
+enum class IrFault { None, Text, Verify, Type, Width, SinkMismatch };
 IrFault ir_fault(const std::optional<std::string>& value);
 void inject_ir_fault(std::string& ir, IrFault fault);
+// `sink-mismatch`: makes the TextSink text the sink check compares differ from the LlvmSink
+// module, so the check's fail path can be tested. The written IR is untouched.
+void inject_sink_fault(std::string& checked_text, IrFault fault);
 // Rejected-IR report (src/ir_failure.cpp). llvm_rejected_ir: did a clang verify run reject its
 // input (an ordinary error exit with an error line), as opposed to a crash or launch failure?
 bool llvm_rejected_ir(const ProcessOutput& verify);

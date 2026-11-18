@@ -2452,6 +2452,58 @@ fn main():i32{
         self.assertTrue(second["cache_hit"])
         self.assertFalse(second["llvm_loaded"])
 
+    def test_sink_check_stage_runs_only_when_asked(self):
+        """CRUX_INTERNAL_SINK_CHECK=1 (fast-builds P1b 10b) adds the `sink_check` stage on a
+        cache miss (LlvmSink vs TextSink, D22); any other value or none never runs it."""
+        source=self.fixture("module sinkhook; fn main():i32{return 3;}","sinkhook")
+        output=source.parent/"sinkhook.exe"
+        timing=source.parent/"timings.json"
+        base={k:v for k,v in os.environ.items() if k!="CRUX_INTERNAL_SINK_CHECK"}
+        builds=iter(range(10,20))
+        def build(value):
+            env=dict(base)
+            if value is not None:
+                env["CRUX_INTERNAL_SINK_CHECK"]=value
+            # A new exit code per build: always a cache miss, so the stage gets its chance.
+            source.write_text(f"module sinkhook; fn main():i32{{return {next(builds)};}}")
+            completed=subprocess.run([str(COMPILER),"build",str(source),"-o",str(output),"--timings",
+                                      str(timing),"--format","json"],cwd=WORK,env=env,
+                                     capture_output=True,text=True,timeout=120)
+            self.assertEqual(completed.returncode,0,completed.stdout+completed.stderr)
+            return json.loads(timing.read_text())
+        checked=build("1")
+        self.assertIn("sink_check",checked["milliseconds"])
+        self.assertTrue(checked["llvm_loaded"])
+        for value in (None,"0","yes"):
+            self.assertNotIn("sink_check",build(value)["milliseconds"],value)
+
+    def test_sink_check_mismatch_is_internal_error(self):
+        """The sink check's fail path (fast-builds P1b 10b, D22): when the text side differs from
+        the LlvmSink module the build fails with E9000. `sink-mismatch` (CRUX_INTERNAL_IR_FAULT)
+        alters only the compared text, so this fails if the gate stops failing; without the
+        check on, the same fault changes nothing."""
+        source=self.fixture("module sinkfail; fn main():i32{return 42;}","sinkfail")
+        output=source.parent/"sinkfail.exe"
+        def build(check):
+            env={k:v for k,v in os.environ.items() if k not in ("CRUX_INTERNAL_SINK_CHECK","CRUX_INTERNAL_IR_FAULT")}
+            env["CRUX_INTERNAL_IR_FAULT"]="sink-mismatch"
+            if check:
+                env["CRUX_INTERNAL_SINK_CHECK"]="1"
+            return subprocess.run([str(COMPILER),"build",str(source),"-o",str(output),"--format","json"],
+                                  cwd=WORK,env=env,capture_output=True,text=True,timeout=120)
+        result=build(True)
+        self.assertEqual(result.returncode,1,result.stdout+result.stderr)
+        diagnostic=json.loads(result.stdout)["diagnostics"][0]
+        self.assertEqual(diagnostic["code"],"E9000",diagnostic)
+        message=diagnostic["message"]
+        self.assertTrue(message.startswith("internal compiler error: IR sinks disagree: "),message)
+        self.assertTrue(message.endswith("; please report"),message)
+        self.assertNotIn("known W1b",message)
+        # Not a verdict on the written IR: with the check off the fault is inert.
+        result=build(False)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertEqual(subprocess.run([str(output)]).returncode,42)
+
     def test_cache_links_are_refused(self):
         """A checkout may ship `.crux` (or anything below it) as a link: cruxc must refuse it with
         E9000 instead of emptying staging or renaming artifacts through it, and the link target

@@ -1,5 +1,7 @@
 #include "codegen/sink_check.hpp"
 
+#include "codegen/llvm_sink.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <map>
@@ -174,6 +176,61 @@ std::string sink_mismatch(const LlvmApi& api, const std::string& text, LLVMModul
             return mismatch(a->first, &a->second, nullptr);
         }
         return mismatch(b->first, nullptr, &b->second);
+    }
+    return "";
+}
+
+std::string check_sinks(const Program& program, const LoweringOptions& options,
+                        const std::string& text) {
+    const auto& api = llvm_api();
+    // Module before context, on every path (a throw from lowering included: the LlvmSink inside
+    // lower_to_llvm disposes its own module first).
+    class Owned {
+      public:
+        explicit Owned(const LlvmApi& llvm) : api(&llvm), context(llvm.LLVMContextCreate()) {}
+        ~Owned() {
+            if (module) {
+                api->LLVMDisposeModule(module);
+            }
+            api->LLVMContextDispose(context);
+        }
+        Owned(const Owned&) = delete;
+        Owned& operator=(const Owned&) = delete;
+        const LlvmApi* api;
+        LLVMContextRef context;
+        LLVMModuleRef module = nullptr;
+    };
+    Owned owned(api);
+    owned.module = lower_to_llvm(program, options, owned.context, true);
+    return sink_mismatch(api, text, owned.module);
+}
+
+std::string known_sink_difference(const std::string& mismatch) {
+    const std::string split = "' vs llvm '", folded = "(i8, ptr @";
+    const auto at = mismatch.find(split);
+    if (at == std::string::npos) {
+        return "";
+    }
+    const auto text = mismatch.substr(0, at), llvm = mismatch.substr(at + split.size());
+    const auto base = text.find(folded);
+    if (text.find("getelementptr") == std::string::npos || base == std::string::npos ||
+        llvm.find("getelementptr") == std::string::npos) {
+        return "";
+    }
+    const auto name_start = base + folded.size() - 1;
+    const auto name_end = text.find(',', name_start);
+    if (name_end == std::string::npos) {
+        return "";
+    }
+    // The same global on the built side, as a whole name (`@g` is not `@g2`).
+    const auto global = text.substr(name_start, name_end - name_start);
+    for (auto use = llvm.find(global); use != std::string::npos; use = llvm.find(global, use + 1)) {
+        const auto after = use + global.size();
+        if (after == llvm.size() ||
+            (std::isalnum(static_cast<unsigned char>(llvm[after])) == 0 && llvm[after] != '_' &&
+             llvm[after] != '.' && llvm[after] != '$')) {
+            return "W1b (constant GEP on a global)";
+        }
     }
     return "";
 }

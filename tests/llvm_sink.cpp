@@ -449,6 +449,13 @@ void constant_gep_on_global() {
                 expect_both("@crux_user_g") &&
                 mismatch.find("(i8, ptr @crux_user_g, i64 4)") != std::string::npos,
             "w1b pin moved: " + (mismatch.empty() ? std::string("now equivalent") : mismatch));
+    // The driver hook names it (E9000 still), so a corpus hit never reads as a new class.
+    require(known_sink_difference(mismatch) == "W1b (constant GEP on a global)",
+            "w1b not classified: " + mismatch);
+    // Only the same global on both sides: a GEP on another global is a new class.
+    std::string other = mismatch;
+    other.replace(other.find("@crux_user_g", other.find("' vs llvm '")), 12, "@crux_user_h");
+    require(known_sink_difference(other).empty(), "w1b classified across globals: " + other);
 }
 
 // D22 normalisation on hand-written modules.
@@ -488,6 +495,7 @@ void normalisation() {
     require(differs.find("@f") != std::string::npos && differs.find("add") != std::string::npos &&
                 differs.find("sub") != std::string::npos,
             "add vs sub: " + differs);
+    require(known_sink_difference(differs).empty(), "add vs sub classified: " + differs);
     require(check(g, "@a = internal global i32 1\n").find("@b") != std::string::npos,
             "missing global is reported");
 }

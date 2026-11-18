@@ -46,7 +46,19 @@ IrFault ir_fault(const std::optional<std::string>& value) {
     if (value == "ir-width") {
         return IrFault::Width;
     }
+    if (value == "sink-mismatch") {
+        return IrFault::SinkMismatch;
+    }
     return IrFault::None;
+}
+void inject_sink_fault(std::string& checked_text, IrFault fault) {
+    if (fault == IrFault::SinkMismatch) {
+        // A function only the text side has: parses, verifies, and the LlvmSink never builds it.
+        checked_text += "define internal void @crux.sink.fault() {\n"
+                        "entry:\n"
+                        "  ret void\n"
+                        "}\n";
+    }
 }
 void inject_ir_fault(std::string& ir, IrFault fault) {
     if (fault == IrFault::Text) {
