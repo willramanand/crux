@@ -537,7 +537,8 @@ Step 2 (twins + benchmark): `scripts/gen_project.py` emits C++ / Rust / Go / c3c
   the stale record read, else put back -> link; read-back. Release uses the same tombstone check (never deletes
   a takeover). Corrupt / missing = free, logged; Windows sharing violations retried, never read as free. Renew
   only if nobody waits, else yield: release, then back off while the lease is free but another owner's wait
-  file is up, until it holds the lease or withdraws (max 2 polls + 15 s, then presumed gone). Owner default
+  file is up, until it holds the lease or withdraws (max 2 polls + 15 s, then presumed gone and its file removed
+  by exact bytes, so a hard-killed waiter cannot lock out a live one; a live waiter re-asserts). Owner default
   `crux-<platform>-<host>-<pid>` (unique per run; every other owner, crux siblings included, is a separate
   party). The bench renews before every build (margin 10 min >= 1.5x the longest build, 1M O2 ~5.2 min) and
   yields only at sample boundaries; a lease that lapsed mid-sample is logged (`lease_events` "lapsed") and
@@ -546,7 +547,8 @@ Step 2 (twins + benchmark): `scripts/gen_project.py` emits C++ / Rust / Go / c3c
   Windows job with KILL_ON_JOB_CLOSE). Normal builds and tests take no lease (ctest uses a private lease file).
 - Build-tool detection: names lowercased, `.exe` and version suffix stripped (`clang++-23` -> `clang++`),
   `cc` / `c++` included; our own ancestors (ctest, the shell) never count. Pure functions (merge, ratios,
-  contention, /proc/stat, process matching) covered by ctest `bench-units` (`fast`).
+  contention, /proc/stat, process matching) plus lease keeping on a temp lease file covered by ctest
+  `bench-units` (`fast`).
 - `harness_sha256` = sha256 of `scripts/benchmark_builds.py` at run start (each `--update` rerun records its
   own). `--update` refuses another seed / generator format, keeps an ok row over an unavailable / skipped one
   (`--allow-downgrade` overrides), records the rerun's `tools`, marks A/B pairs `stale` when crux is re-timed
@@ -559,7 +561,10 @@ Step 2 (twins + benchmark): `scripts/gen_project.py` emits C++ / Rust / Go / c3c
   link-only ~= no-op on both hosts: cargo re-copies the deleted exe from `deps/`, no relink -> not a link time.
   Provenance: both Windows baselines predate the host lease (`settings.lease` null, no lease events; quiet
   windows checked by load reads only); `cpu_ms` is null in all Windows 10k / 100k rows and in the 1M O2 public /
-  cold / link-only rows. Linux rows were taken under the lease, with `cpu_ms`. Not re-timed after the lease / merge fixes (harness hash in those files = the script as it was then).
+  cold / link-only rows. Linux rows were taken under the lease, with `cpu_ms`. Not re-timed after the lease / merge
+  fixes. Harness hashes (then taken at run end): Linux = 9a26cc5, its rerun 92cc51f; Windows 1M reruns =
+  51b6766; the Windows 10k / 100k run, its rerun and the 1M first run match no commit (uncommitted script
+  between 2852023 and 51b6766, edited while they ran).
 - Deferred: WSL 1M (host never quiet long enough; runs at the P1a phase end); Go + c3c + rustup on WSL (not
   installed; lead decision: deferred to the user).
 - WSL run: `wsl -e` is a non-login shell -> `~/.cargo/bin` not on PATH -> Rust silently "unavailable". Invocation
