@@ -1,6 +1,7 @@
 #include "lowering/builder.hpp"
 
 #include <algorithm>
+#include <iomanip>
 #include <stdexcept>
 
 namespace crux::lowering {
@@ -343,9 +344,56 @@ void type_mismatch(const std::string& op, const std::string& expected, const std
                            ", got " + got + " in @" + function);
 }
 
+// Every byte as `\hh`, then the terminating NUL.
+static std::string escape_bytes(const std::string& bytes) {
+    std::ostringstream out;
+    for (char raw : bytes) {
+        out << '\\' << std::hex << std::setw(2) << std::setfill('0')
+            << static_cast<unsigned>(static_cast<unsigned char>(raw));
+    }
+    out << "\\00";
+    return out.str();
+}
+static void init_mismatch(const std::string& expected, IrType got) {
+    throw std::logic_error("internal error: IR type mismatch: initializer: expected " + expected +
+                           ", got " + got.text());
+}
+std::string init_text(const IrTypes& types, IrType type, const Init& init) {
+    switch (init.kind) {
+    case Init::Kind::Integer:
+    case Init::Kind::Floating:
+        return init.text;
+    case Init::Kind::Zero:
+        return "zeroinitializer";
+    case Init::Kind::Bytes:
+        if (type->kind != IrTypeNode::Array || type->element != types.i8() ||
+            type->length != init.text.size() + 1) {
+            init_mismatch("[" + std::to_string(init.text.size() + 1) + " x i8]", type);
+        }
+        return "c\"" + escape_bytes(init.text) + "\"";
+    case Init::Kind::Array: {
+        if (type->kind != IrTypeNode::Array || type->element != init.element ||
+            type->length != init.elements.size()) {
+            init_mismatch("[" + std::to_string(init.elements.size()) + " x " +
+                              (init.element ? init.element.text() : std::string("nothing")) + "]",
+                          type);
+        }
+        std::string text = "[";
+        for (size_t i = 0; i < init.elements.size(); ++i) {
+            text.append(i ? ", " : "")
+                .append(init.element.text())
+                .append(" ")
+                .append(init_text(types, init.element, init.elements[i]));
+        }
+        return text + "]";
+    }
+    }
+    throw std::logic_error("internal error: unknown initializer kind");
+}
 Addr ModuleBuilder::global(const std::string& name, const std::string& linkage, IrType type,
-                           const std::string& init) {
-    globals << name << " = " << linkage << ' ' << type.text() << ' ' << init << '\n';
+                           const Init& init) {
+    globals << name << " = " << linkage << ' ' << type.text() << ' ' << init_text(types, type, init)
+            << '\n';
     return {name, type, name};
 }
 std::string ModuleBuilder::take_code() {

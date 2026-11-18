@@ -249,11 +249,46 @@ void goldens() {
                 "declare { i64, i1 } @llvm.uadd.with.overflow.i64(i64, i64)\n",
             "intrinsic declared once: " + f.module.declarations_text());
     auto g = f.module.global("@.msg0", "private unnamed_addr constant",
-                             f.types.array(2, f.types.i8()), "c\"a\\00\"");
+                             f.types.array(2, f.types.i8()), Init::bytes("a"));
     require(f.module.globals_text() ==
-                "@.msg0 = private unnamed_addr constant [2 x i8] c\"a\\00\"\n",
+                "@.msg0 = private unnamed_addr constant [2 x i8] c\"\\61\\00\"\n",
             "global text " + f.module.globals_text());
     require(g.pointee == f.types.array(2, f.types.i8()) && g.root == "@.msg0", "global address");
+    // One global per initializer kind: the exact text, bytes escaped with the NUL appended.
+    Fixture k;
+    auto& kt = k.types;
+    k.module.global("@c0", "internal constant", kt.i32(), Init::integer("-5"));
+    k.module.global("@c1", "internal constant", kt.f64(), Init::floating("0x3FF0000000000000"));
+    k.module.global("@c2", "private unnamed_addr constant", kt.array(4, kt.i32()), Init::zero());
+    k.module.global("@c3", "private unnamed_addr constant", kt.array(4, kt.i8()),
+                    Init::bytes(std::string("a\"\n", 3)));
+    k.module.global("@c4", "private unnamed_addr constant", kt.array(2, kt.i32()),
+                    Init::array(kt.i32(), {Init::integer("1"), Init::integer("2")}));
+    k.module.global("@c5", "private unnamed_addr constant", kt.array(2, kt.array(1, kt.i8())),
+                    Init::array(kt.array(1, kt.i8()),
+                                {Init::zero(), Init::array(kt.i8(), {Init::integer("7")})}));
+    require(k.module.globals_text() ==
+                "@c0 = internal constant i32 -5\n"
+                "@c1 = internal constant double 0x3FF0000000000000\n"
+                "@c2 = private unnamed_addr constant [4 x i32] zeroinitializer\n"
+                "@c3 = private unnamed_addr constant [4 x i8] c\"\\61\\22\\0a\\00\"\n"
+                "@c4 = private unnamed_addr constant [2 x i32] [i32 1, i32 2]\n"
+                "@c5 = private unnamed_addr constant [2 x [1 x i8]] [[1 x i8] zeroinitializer, "
+                "[1 x i8] [i8 7]]\n",
+            "initializer kinds: " + k.module.globals_text());
+    // An initializer that does not fit its type is a mismatch.
+    expect_mismatch(
+        [](Fixture& m) {
+            m.module.global("@bad", "internal constant", m.types.array(3, m.types.i8()),
+                            Init::bytes("a"));
+        },
+        "initializer: expected [2 x i8], got [3 x i8]", "bytes length");
+    expect_mismatch(
+        [](Fixture& m) {
+            m.module.global("@bad", "internal constant", m.types.array(1, m.types.i64()),
+                            Init::array(m.types.i32(), {Init::integer("1")}));
+        },
+        "initializer: expected [1 x i32], got [1 x i64]", "array element type");
     // Type definitions: an enum body is spaced, a struct body tight.
     Fixture d;
     auto& t = d.types;

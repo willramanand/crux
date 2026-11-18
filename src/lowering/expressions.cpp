@@ -242,23 +242,36 @@ void Backend::into(const Expr& e, const Addr& dest) {
         construct(e, dest);
     }
 }
-// LLVM constant text for a literal built only from compile-time scalars.
-std::optional<std::string> Backend::constant_text(const Expr& e) {
+// Whether `init` is all-zero bits. +0.0 is; -0.0 (0x8000...) is not and keeps its global.
+static bool zero_bits(const Init& init) {
+    static const auto positive_zero = floating_bits(0.0);
+    switch (init.kind) {
+    case Init::Kind::Zero:
+        return true;
+    case Init::Kind::Integer:
+        return init.text == "0";
+    case Init::Kind::Floating:
+        return init.text == positive_zero;
+    case Init::Kind::Bytes:
+    case Init::Kind::Array:
+        return false;
+    }
+    return false;
+}
+// The global initializer of a literal built only from compile-time scalars.
+std::optional<Init> Backend::constant_init(const Expr& e) {
     if (e.constant) {
-        return number(*e.constant);
+        return Init::integer(number(*e.constant));
     }
     if (e.floating_constant) {
-        return floating_bits(*e.floating_constant);
+        return Init::floating(floating_bits(*e.floating_constant));
     }
-    // +0.0 is all-zero bits; -0.0 (0x8000...) is not and keeps its global.
-    static const auto positive_zero = floating_bits(0.0);
     if (e.kind == Expr::ArrayRepeat) {
         // Only an all-zero repeat is constant: spelling out N elements would make the IR
         // grow with N.
-        auto element = constant_text(*e.args[0]);
-        if (element &&
-            (*element == "0" || *element == "zeroinitializer" || *element == positive_zero)) {
-            return "zeroinitializer";
+        auto element = constant_init(*e.args[0]);
+        if (element && zero_bits(*element)) {
+            return Init::zero();
         }
         return std::nullopt;
     }
@@ -266,23 +279,21 @@ std::optional<std::string> Backend::constant_text(const Expr& e) {
         return std::nullopt;
     }
     if (e.args.empty()) {
-        return "zeroinitializer";
+        return Init::zero();
     }
-    const auto element_type = ty(*e.type.element);
-    std::string aggregate = "[";
+    std::vector<Init> elements;
+    elements.reserve(e.args.size());
     bool all_zero = true;
-    for (size_t i = 0; i < e.args.size(); ++i) {
-        auto element = constant_text(*e.args[i]);
+    for (const auto& arg : e.args) {
+        auto element = constant_init(*arg);
         if (!element) {
             return std::nullopt;
         }
-        const bool zero =
-            *element == "0" || *element == "zeroinitializer" || *element == positive_zero;
-        all_zero = all_zero && zero;
-        aggregate.append(i ? ", " : "").append(element_type).append(" ").append(*element);
+        all_zero = all_zero && zero_bits(*element);
+        elements.push_back(std::move(*element));
     }
     // An all-zero literal is a memset, not a global as large as the value.
-    return all_zero ? "zeroinitializer" : aggregate + "]";
+    return all_zero ? Init::zero() : Init::array(ir(*e.type.element), std::move(elements));
 }
 // Builds the memory-typed rvalue `e` in the fresh slot `dest`.
 void Backend::construct(const Expr& e, const Addr& dest) {
@@ -305,12 +316,12 @@ void Backend::construct(const Expr& e, const Addr& dest) {
             return;
         }
         // A constant literal is one shared global copied in: no per-element stores.
-        if (auto constant = constant_text(e)) {
-            if (*constant == "zeroinitializer") {
+        if (auto constant = constant_init(e)) {
+            if (constant->kind == Init::Kind::Zero) {
                 zero(dest);
                 return;
             }
-            auto text = ty(e.type) + ' ' + *constant;
+            auto text = ty(e.type) + ' ' + init_text(types, ir(e.type), *constant);
             auto found = array_constants.find(text);
             if (found == array_constants.end()) {
                 auto name = "@.array." + std::to_string(array_constants.size());
@@ -384,7 +395,7 @@ void Backend::repeat(const Expr& e, const Addr& dest) {
     const auto& value = *e.args[0];
     const auto& element = *e.type.element;
     const uint64_t count = e.type.length;
-    if (constant_text(e)) {
+    if (constant_init(e)) {
         zero(dest);
         return;
     }

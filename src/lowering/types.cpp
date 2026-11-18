@@ -50,9 +50,9 @@ Addr Backend::type_label(const Type& type) {
         return found->second;
     }
     auto name = "@.resource_type." + std::to_string(type_labels.size());
-    auto label = module.global(name, "private unnamed_addr constant",
-                               types.array(type.name.size() + 1, types.i8()),
-                               "c\"" + llvm_bytes(type.name) + "\"");
+    auto label =
+        module.global(name, "private unnamed_addr constant",
+                      types.array(type.name.size() + 1, types.i8()), Init::bytes(type.name));
     type_labels[type.name] = label;
     return label;
 }
@@ -96,8 +96,9 @@ void Backend::declare_types() {
 }
 void Backend::declare_constants(const Unit& unit) {
     for (const auto& c : unit.module.constants) {
-        auto value = c.expr->floating_constant ? floating_bits(*c.expr->floating_constant)
-                                               : number(*c.expr->constant);
+        auto value = c.expr->floating_constant
+                         ? Init::floating(floating_bits(*c.expr->floating_constant))
+                         : Init::integer(number(*c.expr->constant));
         constants[c.link_name] =
             module.global('@' + c.link_name, "internal constant", ir(c.type), value);
     }

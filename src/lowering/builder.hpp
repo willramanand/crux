@@ -184,6 +184,36 @@ struct Callee {
     bool operator==(const Callee& other) const = default;
 };
 
+// A global's initializer, one of the five forms lowering emits. Integer and Floating hold the
+// constant's spelling (decimal digits, hex float bits), Bytes the raw bytes of a string (the
+// builder escapes them and appends the NUL), Array its elements of type `element`.
+struct Init {
+    enum class Kind { Integer, Floating, Zero, Bytes, Array } kind = Kind::Zero;
+    std::string text;
+    IrType element;
+    std::vector<Init> elements;
+    static Init integer(std::string digits) {
+        return {Kind::Integer, std::move(digits), {}, {}};
+    }
+    static Init floating(std::string bits) {
+        return {Kind::Floating, std::move(bits), {}, {}};
+    }
+    static Init zero() {
+        return {};
+    }
+    static Init bytes(std::string raw) {
+        return {Kind::Bytes, std::move(raw), {}, {}};
+    }
+    static Init array(IrType element, std::vector<Init> elements) {
+        return {Kind::Array, {}, element, std::move(elements)};
+    }
+};
+
+// The initializer's spelling as a value of `type`: `5`, `0x3FF0000000000000`, `zeroinitializer`,
+// `c"a\00"`, `[i32 1, i32 2]`. A Bytes or Array that does not match `type` (length, element
+// type) is a mismatch.
+std::string init_text(const IrTypes& types, IrType type, const Init& init);
+
 // Throws the type-mismatch internal error.
 [[noreturn]] void type_mismatch(const std::string& op, const std::string& expected,
                                 const std::string& got, const std::string& function);
@@ -208,8 +238,7 @@ class ModuleBuilder {
     // main exits with status 0).
     void entry_point(const Callee& main);
     // Appends `name = <linkage> T init` to the globals; the address of the new global.
-    Addr global(const std::string& name, const std::string& linkage, IrType type,
-                const std::string& init);
+    Addr global(const std::string& name, const std::string& linkage, IrType type, const Init& init);
     // Registers `body` (a literal struct) as the body of `named` and declares
     // `%name = type <body>`.
     void define_type(IrType named, IrType body);

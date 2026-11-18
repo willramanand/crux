@@ -1,7 +1,6 @@
 #include "lowering/backend.hpp"
 
 #include <algorithm>
-#include <iomanip>
 
 namespace crux::lowering {
 std::string number(Wide n) {
@@ -25,15 +24,6 @@ std::string number(Wide n) {
 }
 std::string slot(int id) {
     return "%s" + std::to_string(id);
-}
-std::string llvm_bytes(const std::string& bytes) {
-    std::ostringstream out;
-    for (char raw : bytes) {
-        out << '\\' << std::hex << std::setw(2) << std::setfill('0')
-            << static_cast<unsigned>(static_cast<unsigned char>(raw));
-    }
-    out << "\\00";
-    return out.str();
 }
 void Backend::close_function() {
     fn.close();
@@ -65,9 +55,9 @@ void Backend::guard(const Value& failure, const std::string& category, Span span
     auto found = panic_messages.find(category);
     if (found == panic_messages.end()) {
         const std::string message = category + ": " + panic_text(category);
-        auto global = module.global("@.panic." + category, "private unnamed_addr constant",
-                                    types.array(message.size() + 1, types.i8()),
-                                    "c\"" + llvm_bytes(message) + "\"");
+        auto global =
+            module.global("@.panic." + category, "private unnamed_addr constant",
+                          types.array(message.size() + 1, types.i8()), Init::bytes(message));
         found = panic_messages.emplace(category, global).first;
     }
     fn.guard(failure, found->second, source_global, ln, col);
