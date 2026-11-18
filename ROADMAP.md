@@ -5,6 +5,8 @@ Dependency order, not a promise of simultaneous work. Authority: `docs/Crux_Lang
 Checkbox = verified (build + tests + rejection tests; user-visible = live run). Sign-off lists name manual parts.
 North star: simplicity of C + features/safety of Rust, balanced. Targets: libraries, games, graphics, native apps.
 Every feature: does it keep the language small and readable? Does it build fast?
+Manual rule (from M step 1): every user-visible language / tool feature updates its `docs/manual/` chapter; examples
+are doc-tested (compile + run + expected output), so the manual cannot rot.
 Std quality bar (every std module): `docs/architecture/std-standards.md` - RFC/standard compliance with
 conformance vectors, safe API (untrusted input -> errors, bounded), fuzzing, perf parity vs best C/Rust, gated.
 
@@ -103,6 +105,19 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
 - [ ] Formatter CRLF line endings + `newline` setting (audit #11)
 - [ ] Sign-off: user edits a representative `stdlib/` module comfortably in Zed and VS Code
 - [ ] E2 completion/signature help; E3 references/rename/semantic tokens (later, incremental)
+
+## M Programmer's manual (user 2026-11-18) — living, starts beside R3; design doc first
+
+- [ ] Step 0 design doc `docs/architecture/manual.md`: audience (C/C++/Rust programmers), chapter map, tone, source
+      format (`docs/manual/*.md`), doc-test harness (` ```crux ` blocks: compile / run / expect-output / expect-error
+      code), site build (static HTML, offline), versioning vs spec
+- [ ] Doc-test ctest (`manual-doctest`): extracts blocks, runs with private `cruxc`, fails on drift; fail-on-old shown
+- [ ] M1 chapters for what exists: tour, toolchain + `crux` project/fmt, types + numeric checks, structs/methods,
+      ownership + moves, borrowing + `from`, cleanup/`defer`/destructors, optionals + enums + `match`, `fails`/`try`,
+      modules + `pub` + imports, arrays/views, `@target`, diagnostics guide
+- [ ] Manual rule active (header): later phases (R2 text, R4 generics/closures/`=>`, R5+) each ship their chapter
+- [ ] `crux doc`: std/API reference generated from `///` doc comments (spec §2 line 47), doc-tested examples
+- [ ] Sign-off: user reads tour + ownership chapters, writes a small program from the manual alone
 
 ## R4 Compiler foundations for library growth
 
