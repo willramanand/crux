@@ -531,20 +531,28 @@ Step 2 (twins + benchmark): `scripts/gen_project.py` emits C++ / Rust / Go / c3c
   Child-tree CPU ms per build (Win job object, CREATE_SUSPENDED then assign; POSIX RUSAGE_CHILDREN) -> `cpu_ms`,
   A/B `cpu_ratio_median`. Final baselines: 0 contended rows.
 - Host lease (cross-session, cross-OS: WSL cannot see Windows processes): `host-lease.json` {owner, purpose,
-  start, until}; waiter writes `<stem>.wait.json` (re-asserted each poll while missing; another waiter's file is
-  never overwritten); acquire = O_EXCL temp + exclusive link (free) / rename of our own active lease (renew) /
-  stale (expired, corrupt, `until` past start + 60 min = capped) -> rename to a unique tombstone, bytes must equal
-  the stale record read, else put back -> link; read-back. Release uses the same tombstone check (never deletes
-  a takeover). Corrupt / missing = free, logged; Windows sharing violations retried, never read as free. Renew
-  only if nobody waits, else yield: release, then back off while the lease is free but another owner's wait
-  file is up, until it holds the lease or withdraws (max 2 polls + 15 s, then presumed gone and its file removed
-  by exact bytes, so a hard-killed waiter cannot lock out a live one; a live waiter re-asserts). Owner default
-  `crux-<platform>-<host>-<pid>` (unique per run; every other owner, crux siblings included, is a separate
-  party). The bench renews before every build (margin 10 min >= 1.5x the longest build, 1M O2 ~5.2 min) and
-  yields only at sample boundaries; a lease that lapsed mid-sample is logged (`lease_events` "lapsed") and
-  flags that sample contended. POSIX SIGTERM -> SystemExit so the lease drops (a hard kill, incl. Windows
-  TerminateProcess, leaks it until `until`); a killed bench takes its build tree with it (POSIX process group,
-  Windows job with KILL_ON_JOB_CLOSE). Normal builds and tests take no lease (ctest uses a private lease file).
+  start, until}; waiter writes `<stem>.wait.json` {owner, since, poll_s} (re-asserted each poll while missing;
+  another waiter's file is never overwritten); acquire = O_EXCL temp + exclusive link (free) / rename of our own
+  active lease (renew, only while >= 30 s remain) / stale (expired, corrupt, `until` past start + 60 min =
+  capped, `start` > 5 min in the future = clock skew or bad writer; or ours about to expire) -> rename to a
+  unique tombstone, bytes must equal the stale record read, else put back (retried) -> link; read-back. Release
+  uses the same tombstone check (never deletes a takeover). Known limit: a third party that links a new record
+  while a changed one is moved aside wins; the moved one is dropped, logged. Corrupt / missing = free, logged;
+  Windows sharing violations retried, never read as free. Renew only if nobody waits, else yield: release,
+  then back off while the lease is free but another owner's wait file is up, until it holds the lease or
+  withdraws (max 2 x the slower of our poll and its `poll_s` (missing = 60 s, cap 600 s) + 15 s; a changed
+  wait record restarts it; then presumed gone and exactly the record seen is removed, so a hard-killed waiter
+  cannot lock out a live one; a live waiter re-asserts). Owner default `crux-<platform>-<host>-<pid>` (unique
+  per run; every other owner, crux siblings included, is a separate party). The bench renews before every
+  build (margin 10 min >= 1.5x the longest build, 1M O2 ~5.2 min); at each sample boundary, after the idle
+  gate, it also renews - or, with a waiter, yields (then re-reads the load) - when the lease ends before 1.5x
+  the longest sample + restore measured for that scenario (first sample: the block's warm-up). A lease that
+  expired or is no longer ours in the file (re-read before every build) during a sample or its untimed
+  restore is logged (`lease_events` "lapsed", reason) and flags that sample contended. POSIX SIGTERM ->
+  SystemExit so the lease drops; a killed bench takes its build tree with it on SIGTERM (POSIX process group)
+  and on any kill on Windows (job with KILL_ON_JOB_CLOSE). A hard kill leaks the lease until `until`, and a
+  POSIX SIGKILL of the harness leaves the running build's process group alive (it finishes or is killed by
+  hand). Normal builds and tests take no lease (ctest uses a private lease file).
 - Build-tool detection: names lowercased, `.exe` and version suffix stripped (`clang++-23` -> `clang++`),
   `cc` / `c++` included; our own ancestors (ctest, the shell) never count. Pure functions (merge, ratios,
   contention, /proc/stat, process matching) plus lease keeping on a temp lease file covered by ctest
@@ -562,9 +570,9 @@ Step 2 (twins + benchmark): `scripts/gen_project.py` emits C++ / Rust / Go / c3c
   Provenance: both Windows baselines predate the host lease (`settings.lease` null, no lease events; quiet
   windows checked by load reads only); `cpu_ms` is null in all Windows 10k / 100k rows and in the 1M O2 public /
   cold / link-only rows. Linux rows were taken under the lease, with `cpu_ms`. Not re-timed after the lease / merge
-  fixes. Harness hashes (then taken at run end): Linux = 9a26cc5, its rerun 92cc51f; Windows 1M reruns =
-  51b6766; the Windows 10k / 100k run, its rerun and the 1M first run match no commit (uncommitted script
-  between 2852023 and 51b6766, edited while they ran).
+  fixes. Harness hashes (then taken at run end): Linux = fe0a9ea, its rerun 0d52ef9; Windows 1M reruns =
+  51d17ec; the Windows 10k / 100k run, its rerun and the 1M first run match no commit (uncommitted script
+  between 22c4a0b and 51d17ec, edited while they ran).
 - Deferred: WSL 1M (host never quiet long enough; runs at the P1a phase end); Go + c3c + rustup on WSL (not
   installed; lead decision: deferred to the user).
 - WSL run: `wsl -e` is a non-login shell -> `~/.cargo/bin` not on PATH -> Rust silently "unavailable". Invocation
