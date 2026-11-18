@@ -211,9 +211,26 @@ class LeaseTests(unittest.TestCase):
         self.assertLess(elapsed, 5)
         self.assertTrue(any("presumed gone" in line for line in logged), logged)
         host_lease.release(self.path, "crux-a", log=quiet)
-        begin = time.monotonic()
-        host_lease.acquire(self.path, "crux-a", 5, "bench", poll=0.1, slack=0.1, log=quiet)
-        self.assertLess(time.monotonic() - begin, 2, "same silent waiter: no second back-off")
+        logged.clear()
+        host_lease.acquire(self.path, "crux-a", 5, "bench", poll=0.1, slack=0.1, log=logged.append)
+        self.assertFalse(any("letting it go first" in line for line in logged),
+                         f"same silent waiter: no second back-off: {logged}")
+
+    def test_waiter_without_poll_gets_the_default_window(self):
+        """A wait record without poll_s (older or foreign writer) is given DEFAULT_POLL_S (scaled here)."""
+        self.wait.write_text(json.dumps({"owner": "vortex", "since": host_lease.stamp(host_lease.now())}))
+        default = host_lease.DEFAULT_POLL_S
+        host_lease.DEFAULT_POLL_S = 0.5
+        try:
+            logged = []
+            begin = time.monotonic()
+            record = host_lease.acquire(self.path, "crux-a", 5, "bench", poll=0.05, slack=0.1, log=logged.append)
+            elapsed = time.monotonic() - begin
+        finally:
+            host_lease.DEFAULT_POLL_S = default
+        self.assertIsNotNone(record)
+        self.assertGreaterEqual(elapsed, 1.0, "window 2 * 0.5 + 0.1, not 2 * own 0.05 poll + 0.1")
+        self.assertTrue(any("presumed gone" in line for line in logged), logged)
 
     def test_dead_waiter_does_not_starve_a_live_one(self):
         """A hard-killed waiter's file stays up. Once the holder presumes it gone, a live third party
@@ -271,16 +288,16 @@ class LeaseTests(unittest.TestCase):
         self.waiting("vortex", 0.1)
 
         def replaced():
-            time.sleep(0.2)
+            time.sleep(0.5)
             self.waiting("other", 0.1)
         thread = threading.Thread(target=replaced)
         thread.start()
         begin = time.monotonic()
         logged = []
-        host_lease.acquire(self.path, "crux-a", 5, "bench", poll=0.1, slack=0.1, log=logged.append)
+        host_lease.acquire(self.path, "crux-a", 5, "bench", poll=0.1, slack=0.6, log=logged.append)
         elapsed = time.monotonic() - begin
         thread.join()
-        self.assertGreaterEqual(elapsed, 0.45, "window (0.3 s) restarted when the record changed at 0.2 s")
+        self.assertGreaterEqual(elapsed, 1.1, "window (0.8 s) restarted when the record changed at 0.5 s")
         self.assertTrue(any("other did not take" in line for line in logged), logged)
         self.assertFalse(self.wait.exists())
 
@@ -303,22 +320,43 @@ class LeaseTests(unittest.TestCase):
         self.assertIsNotNone(host_lease.acquire(self.path, "crux-a", 5, "bench", max_wait=0, log=quiet),
                              "a future lease is taken over like a stale one")
 
-    def test_renew_near_expiry_never_renames_over(self):
-        """With < 30 s left another party may already see our lease expire and take it over; our
-        renewal must then fail (tombstone check), not silently overwrite its lease."""
+    def renew_with_left(self, left):
+        """Renew our lease with `left` remaining; returns (record, number of rename-over calls)."""
         start = host_lease.now() - datetime.timedelta(minutes=5)
         self.path.write_text(json.dumps({"owner": "crux-a", "purpose": "bench", "start": host_lease.stamp(start),
-                                         "until": host_lease.stamp(host_lease.now() + datetime.timedelta(seconds=10))}))
+                                         "until": host_lease.stamp(host_lease.now() + left)}))
         original = host_lease._replace
         replaced = []
         host_lease._replace = lambda *a: (replaced.append(a), original(*a))
         try:
-            record = host_lease.renew(self.path, "crux-a", 5, "bench", log=quiet)
+            record = host_lease.renew(self.path, "crux-a", 30, "bench", log=quiet)
         finally:
             host_lease._replace = original
-        self.assertEqual(replaced, [], "renewed via tombstone + link, not a rename over")
         self.assertEqual(host_lease.read(self.path, log=quiet), record)
         self.assertEqual(sorted(p.name for p in WORK.iterdir()), ["host-lease.json"])
+        return record, len(replaced)
+
+    def test_renew_near_expiry_never_renames_over(self):
+        """A peer whose clock runs up to FUTURE_START (5 min) ahead may already see our lease expire
+        and take it over; within that much of expiry our renewal must go through the tombstone check
+        (and fail on a takeover), never silently rename over its lease."""
+        for left in (datetime.timedelta(seconds=10), datetime.timedelta(minutes=4),
+                     host_lease.FUTURE_START + datetime.timedelta(seconds=30)):
+            with self.subTest(left=left):
+                self.assertEqual(self.renew_with_left(left)[1], 0, "renewed via tombstone + link")
+        self.assertEqual(self.renew_with_left(datetime.timedelta(minutes=20))[1], 1, "far from expiry: rename")
+
+    def test_stamps_need_a_utc_offset(self):
+        """Windows and WSL may run in different time zones: a stamp without an offset is ambiguous,
+        so the lease is invalid (free, logged) instead of read in the local zone."""
+        start = datetime.datetime.now()
+        self.path.write_text(json.dumps({"owner": "vortex", "start": start.isoformat(),
+                                         "until": (start + datetime.timedelta(minutes=30)).isoformat()}))
+        logged = []
+        self.assertIsNone(host_lease.holder(self.path, log=logged.append), "offset-less lease: free")
+        self.assertTrue(any("valid 'start'" in line for line in logged), logged)
+        self.assertIsNotNone(host_lease.acquire(self.path, "crux-a", 5, "bench", max_wait=0, log=quiet))
+        self.assertEqual(host_lease.read(self.path, log=quiet)["owner"], "crux-a")
 
     def test_context_manager_releases_on_failure(self):
         with self.assertRaises(RuntimeError):

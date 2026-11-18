@@ -1,10 +1,13 @@
 """Host lease: cooperative exclusive use of a shared build host for timed benchmark blocks.
 
 Sessions that share a host agree on one lease file (JSON):
-  {"owner": "<name>", "purpose": "...", "start": "<ISO local>", "until": "<ISO local>"}
+  {"owner": "<name>", "purpose": "...", "start": "<ISO>", "until": "<ISO>"}
 and one wait file next to it (<lease stem>.wait.json):
-  {"owner": "<name>", "since": "<ISO local>", "poll_s": <seconds between the waiter's polls>}
-(`poll_s` optional; missing = 60, values above 600 count as 600).
+  {"owner": "<name>", "since": "<ISO>", "poll_s": <seconds between the waiter's polls>}
+(`poll_s` optional; missing = 60, values above 600 count as 600). <ISO> = ISO 8601 with a UTC
+offset (e.g. 2026-11-17T18:46:26-05:00). An offset-less `start` / `until` makes the lease invalid
+(free, logged): Windows and WSL sessions may run in different time zones, so a naive stamp can be
+hours off either way - and the writer can be found in the log.
 Owner names are unique per run (e.g. `crux-win32-<host>-<pid>`); the part before the first '-'
 names the side (`crux`, `vortex`) for humans and other tools. Every other owner, sibling runs of
 the same side included, is a separate party: it excludes us and we yield to it.
@@ -28,8 +31,10 @@ exists. A stale (expired / corrupt) lease is first renamed to a unique tombstone
 several contenders' renames succeeds - and the tombstone must hold exactly the stale bytes seen,
 else it is put back. Removing our own record uses the same tombstone check. Our own active lease
 is renewed with a rename over it (no other party ever writes an active lease it does not own)
-while >= 30 s remain; closer to expiry it is renewed like a stale one (tombstone + link), so a
-party that saw it expire cannot lose its takeover to our rename. The lease is read back to
+while >= 6 min remain - more than the 5 min clock skew tolerated, so no peer can see it expired
+yet; closer to expiry it is renewed like a stale one (tombstone + link), so a peer that saw it
+expire cannot lose its takeover to our rename. (Always renewing by tombstone would briefly free
+an active lease for any acquirer.) The lease is read back to
 confirm the owner. Known limit: between moving a changed record aside and putting it back the
 path is briefly missing; a third party that links a new record in that window wins, and the
 moved record is dropped (logged) - the next read sees the third party's record.
@@ -52,7 +57,7 @@ SLACK_S = 15.0
 DEFAULT_POLL_S = 60.0  # a waiter that does not say how often it polls
 MAX_POLL_S = 600.0  # bounds the back-off a wait file can demand
 FUTURE_START = datetime.timedelta(minutes=5)  # clock skew tolerated for another writer's `start`
-REPLACE_MIN_LEFT = datetime.timedelta(seconds=30)  # renew in place only this far from expiry
+REPLACE_MIN_LEFT = datetime.timedelta(minutes=6)  # renew in place only this far from expiry (> skew)
 _names = itertools.count()
 
 
@@ -70,8 +75,11 @@ def stamp(moment):
 
 
 def parse(text):
+    """ISO 8601 stamp with a UTC offset; ValueError without one (its time zone is unknown)."""
     moment = datetime.datetime.fromisoformat(text)
-    return moment if moment.tzinfo else moment.astimezone()  # naive = local time
+    if moment.tzinfo is None:
+        raise ValueError(f"stamp {text!r} has no UTC offset")
+    return moment
 
 
 def side(owner):
@@ -216,12 +224,19 @@ def _remove_if_owner(path, owner, log=print):
 _presumed_gone = set()  # (wait path, bytes) of waiters that let a free lease pass 2 polls + slack
 
 
-def someone_waiting(path, owner, log=print):
-    """Another owner has a wait file up (we must not renew, and must let it go first)."""
+def _waiting(path, owner, log):
+    """(raw bytes, record) of another owner's wait file that still counts, else (None, None)."""
     wait = wait_path(path)
     raw = _raw(wait)
     record = _decode(raw, wait, log)
-    return record is not None and record["owner"] != owner and (str(wait), raw) not in _presumed_gone
+    if record is not None and record["owner"] != owner and (str(wait), raw) not in _presumed_gone:
+        return raw, record
+    return None, None
+
+
+def someone_waiting(path, owner, log=print):
+    """Another owner has a wait file up (we must not renew, and must let it go first)."""
+    return _waiting(path, owner, log)[0] is not None
 
 
 def _announce(path, owner, poll, log):
@@ -291,11 +306,10 @@ def acquire(path, owner, minutes, purpose, poll=60.0, max_wait=None, slack=SLACK
         current = holder(path, log)
         mine = current is not None and current["owner"] == owner
         if current is None or mine:
-            due = not mine and someone_waiting(path, owner, log)
+            raw, waiter = (None, None) if mine else _waiting(path, owner, log)
+            due = raw is not None
             if due:
-                raw = _raw(wait_path(path))
                 if deferring is None or raw != deferred_raw:  # new or changed wait record: (re)start
-                    waiter = _decode(raw, wait_path(path), log) or {}
                     deferring, deferred_raw = time.monotonic(), raw
                     window = 2 * max(poll, _waiter_poll(waiter)) + slack
                     log(f"host lease: free, but {waiter.get('owner')} waits; letting it go first")
