@@ -222,6 +222,12 @@ if(BUILD_TESTING)
   target_link_libraries(crux-target-tests PRIVATE crux_frontend)
   target_compile_options(crux-target-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)
   add_test(NAME target-model COMMAND crux-target-tests)
+  # target.cpp datalayouts vs clang, IrTypes sizes vs LLVM under each (fast-builds step 6).
+  add_executable(crux-layout-probe tests/layout_probe.cpp)
+  target_link_libraries(crux-layout-probe PRIVATE crux_frontend)
+  target_compile_options(crux-layout-probe PRIVATE -Wall -Wextra -Wconversion -Wshadow)
+  add_test(NAME layout-vs-llvm COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_layout.py"
+    "$<TARGET_FILE:crux-layout-probe>" "${CRUX_CLANG}" "${CMAKE_CURRENT_BINARY_DIR}/test-layout-work")
   add_executable(crux-ir-failure-tests tests/ir_failure.cpp)
   target_link_libraries(crux-ir-failure-tests PRIVATE crux_frontend)
   target_compile_options(crux-ir-failure-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)
@@ -237,7 +243,7 @@ if(BUILD_TESTING)
   if(WIN32 AND NOT CRUX_FUZZ)
     # Each executable running frontend code reserves the 8 MiB main stack (src/stack.hpp).
     set(CRUX_STACK_CHECKED cruxc crux crux-fuzz-formatter-inject crux-type-tests crux-target-tests
-        crux-ir-failure-tests crux-ir-builder-tests)
+        crux-ir-failure-tests crux-ir-builder-tests crux-layout-probe)
     foreach(stage IN LISTS CRUX_FUZZ_STAGES)
       list(APPEND CRUX_STACK_CHECKED crux-fuzz-${stage})
     endforeach()
@@ -331,6 +337,6 @@ if(BUILD_TESTING)
     CompilerTests.test_aggregate_copy_semantics CompilerTests.test_aggregate_branch_values
     CompilerTests.test_aggregate_ir_gate CompilerTests.test_aggregate_scratch_reuse)
   # "fast" = everything but the full conformance run; .githooks/pre-push runs ctest -C Fast -L fast.
-  set_tests_properties(type-parser utf8-core utf8-oracle target-model ir-failure ir-builder process-capture lowering-escapes runtime-embed build-id project-tool
+  set_tests_properties(type-parser utf8-core utf8-oracle target-model layout-vs-llvm ir-failure ir-builder process-capture lowering-escapes runtime-embed build-id project-tool
     formatter conformance-smoke host-lease bench-units runtime-struct-step PROPERTIES LABELS fast)
 endif()
