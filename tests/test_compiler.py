@@ -3570,6 +3570,10 @@ fn main(): i32 {
     def assert_memory_values(self, ir):
         calls = set()
         for line in ir.splitlines():
+            # `%vN` numbering restarts in each function: a call in one must not exempt a
+            # same-named value in the next.
+            if line.startswith("define "):
+                calls = set()
             defined = re.match(r"\s*(%v\d+) = call ", line)
             if defined:
                 calls.add(defined.group(1))
@@ -3820,6 +3824,14 @@ fn main(): i32 { var i: usize = 4; return pick(Holder { n: 1, d: [5, 6, 7, 8] },
                     r"void @crux_fn_main\$idv\(ptr noalias sret\(%crux_user_main\.Big\) %ret, "
                     r"ptr noalias readonly captures\(none\) %s\d+\)"):
                 self.assertRegex(ir, "define internal " + signature + " ")
+        # The boundary exemption is per function: `%v1` is a call in @a but a load in @b.
+        unpacked = "  %v2 = extractvalue %crux_user_main.Pair %v1, 0\n"
+        self.assert_memory_values("define void @a() {\n  %v1 = call %crux_user_main.Pair @p()\n"
+                                  + unpacked + "}\n")
+        with self.assertRaises(AssertionError):
+            self.assert_memory_values(
+                "define void @a() {\n  %v1 = call %crux_user_main.Pair @p()\n}\n"
+                "define void @b() {\n  %v1 = load %crux_user_main.Pair, ptr %s\n" + unpacked + "}\n")
         # An argument copy is dead once its call returns: four calls in one expression share
         # one copy slot, so -O0 frames stay bounded by the live values.
         repeated = """module main;
