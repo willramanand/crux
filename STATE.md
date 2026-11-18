@@ -21,15 +21,12 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
    Next: step 5 `[S]` direct lld-link / ld.lld + embedded runtime: fast-builds.md "### Runtime + link" (line 173)
    + "Steps" item 5 (line 279). Then 6, phase end. One lane only.
    User review: D14 (fast-builds.md "Calls" 14: speed claims quote `c_byptr`, `c` stays band reference).
-   Pre-existing on main 3bb324d: conformance `test_package_integrity` fails - `docs/Crux_Language_Spec_v0.md`
-   92313 B vs manifest 82561 (spec design pass 3c929fe..f66e7c8 did not update `design_extensions_manifest.json`).
+   Main 3bb324d: conformance `test_package_integrity` fails (spec pass ..f66e7c8: Spec_v0 92313 B, manifest 82561).
    Step 3 follow-ups (non-blocking, `-o` same at base): `--timings`/`-o` overwrite unloaded `.cx` (protects_input
    = loaded units only, src/main.cpp:486); Win case-variant of absent legacy name (`CAIRN.TOML`) created ->
    PKG0003 later (same_path case-sensitive fallback, src/source.cpp:278).
    1c follow-ups recorded in ROADMAP P1d. WSL 1M deferred to phase end. WSL tools installed 2026-11-18: go 1.27.4 (/usr/local/go), rustc 1.100.0, c3c 0.8.6. Host shared w/ Vortex session: lease `scripts/host_lease.py` (memory `shared-bench-host`).
-Spec design pass 2026-11-18 (commits 3c929fe..f66e7c8): destructors/linear/errdefer/field defaults, ref struct,
-   generics+operators+const generics, closures, wrapping ops, R8/R9 split, statics, global allocator, error traces.
-   Implementation items in ROADMAP R4/R6/R8.
+   Spec design pass 2026-11-18 (3c929fe..f66e7c8): items in ROADMAP R4/R6/R8.
 2. R2 text (std bar applies). 3. R3 step 0 + review/merge editors/LSP (rename script first).
 Cleanup (user OK needed, top-level dirs): `C:\r1c2`, `C:\v1c`, `C:\vrn`, `C:\p1`; WSL `~/crux-rename*`; `build-step9/`.
 

@@ -63,7 +63,7 @@ Findings:
   - C is 2x slower than Crux's own all-Indirect variant (737-770 ms). So the anomaly looks to be on the C side.
   - Step 4 (2026-11-18, `PERFORMANCE.md` "`struct_step` sanity"): both sides make exactly 1e8 out-of-line calls
     (static proof + Linux callgrind). C by pointer = Crux (124 vs 127 ms Win, 120 vs 120 Linux). C by value is
-    slow because of clang's overlapping copies of the padded state: `x` widened -> 530 ms Win. Consistent with
+    slow because of clang's overlapping copies (4-byte `x` + 28-byte tail): `x` widened -> 530 ms Win. Consistent with
     store-forwarding failures; no PMU -> not proven.
 - Extrapolation at `lowering_mix` density: 100k lines (3.5 MB) O0 ~13 s cold, and a one-body edit costs the same
   (whole-program rebuild). 1M: likely unbuildable (one module, IR ~1 GB est.). Step 2 measures it.
