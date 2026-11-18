@@ -211,6 +211,12 @@ if(BUILD_TESTING)
   add_custom_target(quality COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_cpp.py" --build-dir "${CMAKE_CURRENT_BINARY_DIR}"
     DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/generated/build_id.hpp" VERBATIM)
   add_test(NAME conformance COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compiler.py" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-work")
+  # Borrow-checker loops needing 261+ fixpoint rounds (two minutes in Debug): its own test so
+  # it runs beside conformance instead of lengthening it, and stays out of the fast subset.
+  add_test(NAME loop-rounds COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compiler.py" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-loop-rounds-work"
+    CompilerTests.test_loop_rounds_above_old_cap)
+  set_tests_properties(loop-rounds PROPERTIES LABELS slow ENVIRONMENT CRUX_SLOW_TESTS=1
+                       FAIL_REGULAR_EXPRESSION "skipped")
   add_test(NAME project-tool COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_project.py" "$<TARGET_FILE:crux>" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-project-work")
   add_test(NAME formatter COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_formatter.py" "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-formatter-work")
   # Benchmark project generator (docs/architecture/fast-builds.md step 1): 10 builds, so not "fast".

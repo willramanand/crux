@@ -1678,6 +1678,60 @@ class CompilerTests(unittest.TestCase):
         nested="var x: i32 = 0; var y: i32 = 0; var r: &i32 = &x;"+"while (x > 1) { discard r; r = &y;"*64+"discard r;"+"}"*64
         self.accept("module nested_loops; fn main(): i32 {"+nested+"return 0; }")
 
+    @staticmethod
+    def loan_chain(n, tail="", wrap=0):
+        """Each round of this loop carries the loan of y one link further down the chain
+        r0 <- r1 <- ... <- rN, so it takes N + 1 rounds to converge, and the verdict depends on
+        reaching the end: writing y while rN is live is a conflict only once the loan reached rN.
+        `wrap` nests the loop in that many enclosing loops; `tail` follows them."""
+        loop="while (x < 10) {"+"".join(f"r{i} = r{i-1};" for i in range(n,0,-1))+"r0 = &y;}"
+        for _ in range(wrap):
+            loop="while (flag) {"+loop+"}"
+        return ("module loop_rounds; fn f(flag: bool): i32 { var x: i32 = 0; var y: i32 = 0;"
+                +"".join(f"var r{i}: &i32 = &x;" for i in range(n+1))+loop+tail
+                +f"discard r{n}; return 0; }} fn main() {{}}")
+
+    @unittest.skipUnless(os.environ.get("CRUX_SLOW_TESTS"),"slow: its own ctest (loop-rounds)")
+    def test_loop_rounds_above_old_cap(self):
+        # Review finding: the loop-round cap (256) had no test. 260 links take 261+ rounds (the
+        # old binary stopped with "did not converge within 256 iterations"). Cubic in N (N rounds
+        # of N statements over N references): about a minute per compile in Debug, hence its own
+        # ctest that runs beside conformance.
+        def check(text):
+            return subprocess.run([str(COMPILER),"check",str(self.fixture(text)),"--format","json"],
+                                  cwd=WORK,capture_output=True,text=True,encoding="utf-8",timeout=900)
+        accepted=check(self.loan_chain(260))
+        self.assertEqual(accepted.returncode,0,accepted.stdout[:2000])
+        rejected=self.envelope(check(self.loan_chain(260,"y = 1;")))
+        self.assertIn("E0902",[d["code"] for d in rejected["diagnostics"]],rejected)
+
+    def test_nested_loop_verdicts(self):
+        # Review finding: re-analysis from the previous head must not change a loop's verdict.
+        # The same loop alone and nested inside 1 and 3 enclosing loops gets the same result.
+        chain=self.loan_chain
+        def verdict(text):
+            result=self.invoke("check",self.fixture(text),"--format","json")
+            return result.returncode,sorted(d["code"] for d in self.envelope(result)["diagnostics"])
+        def wrapped(prefix,loop,tail,wrap):
+            for _ in range(wrap):
+                loop="while (flag) {"+loop+"}"
+            return ("module loop_verdicts; fn use(r:&mut i32){} fn step(r:&mut i32){*r+=1;}"
+                    "fn f(flag: bool) {"+prefix+loop+tail+"} fn main() {}")
+        families=[[chain(40,tail,wrap) for wrap in (0,1,3)] for tail in ("","y = 1;","x = 1;")]
+        for prefix,loop,tail in [
+            ("var x=1;var r=&mut x;","while(flag){use(move r);if(flag){continue;}r=&mut x;}",""),
+            ("var x=40;var r=&mut x;","for(var i=0;i<2;i+=1){step(move r);r=&mut x;}","*r=1;"),
+            ("var x=40;var y=42;var r=&mut x;","for(var i=0;i<2;i+=1){r=&mut y;let n=*r;}","y=1;"),
+            ("var x=40;var y=42;var r=&x;","while(flag){let n=*r;r=&y;}","y=1;"),
+            ("var x=40;var y=42;var r=&x;","while(flag){let n=*r;r=&y;}","y=1;let m=*r;"),
+            ("var x=40;var y=42;var r=&x;","while(flag){let n=*r;r=&y;}","x=1;let m=*r;"),
+        ]:
+            families.append([wrapped(prefix,loop,tail,wrap) for wrap in (0,1,3)])
+        for alone,*nested in families:
+            expected=verdict(alone)
+            for text in nested:
+                with self.subTest(text=text[:120]): self.assertEqual(verdict(text),expected)
+
     def test_reference_control_flow(self):
         positives=[
             "fn step(r:&mut i32){*r+=1;}fn main():i32{var x=40;var r=&mut x;for(var i=0;i<2;i+=1){step(move r);r=&mut x;}return x;}",

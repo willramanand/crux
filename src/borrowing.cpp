@@ -1857,16 +1857,20 @@ class BorrowChecker {
                 }
                 state = std::move(*init.normal);
             }
-            // Forward fixpoint at the loop head. Each round's state is joined into the previous
-            // head, so the chain ascends by construction even where the transfer narrows
-            // (tags, pruning); a round that adds no fact ends it. Facts are drawn from finite
-            // sets fixed by the function (loans are memoized per borrow site and place,
-            // projections are bounded by type depth), so the chain is finite: no iteration cap.
-            // An enclosing loop re-analyzes this one on each of its rounds. Restarting from
-            // the head this loop reached last time keeps nested loops polynomial (from
-            // scratch, depth d costs 2^d rounds): the transfer is monotone and each outer round
-            // only grows this loop's entry, so the previous head lies below the new fixpoint
-            // and the iteration still ends exactly on it.
+            // Forward fixpoint at the loop head. The transfer is not monotone everywhere (tags,
+            // liveness pruning can drop facts), so termination does not rest on it: each round's
+            // state is joined into the previous head, so the heads ascend by construction and a
+            // round that adds no fact ends the loop. Facts are drawn from finite sets fixed by
+            // the function (loans are memoized per borrow site and place, projections are
+            // bounded by type depth), so the chain is finite: no iteration cap.
+            // An enclosing loop re-analyzes this one on each of its rounds. Starting from the
+            // head this loop reached last time, joined with the new entry, keeps nested loops
+            // polynomial (from scratch, depth d costs 2^d rounds). Each outer round only grows
+            // this loop's entry, so wherever the transfer is monotone the old head lies below the
+            // new fixpoint and the iteration ends exactly on it; where it narrows, the old head
+            // can keep a fact a fresh start would drop. Extra facts only make the analysis more
+            // conservative (more loans live), never unsound, and test_reference_analysis_limits
+            // checks that nesting a loop does not change its verdict.
             State entry = state, head = state;
             const bool nested = loop_depth > 0;
             if (nested) {
