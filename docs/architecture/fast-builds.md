@@ -715,9 +715,19 @@ Borrow-checker scaling after the removals (Release unless noted, Win):
 - Walks skip hidden dirs, `third_party`, `vendor`, `build{,-release,-linux,-linux-release}`, nested packages (package walk only), links
   and special files. A file named twice explicitly -> error; a file reached again via a directory -> deduped.
 
-Measured (100k gen project, seed 1, Release, Win, quiet host, `cruxc check` with the captured source plan, 14
-interleaved rounds base / 1c, medians): wall 652.7 -> 640.3 ms (0.981). Phases: load_modules 278.1 -> 284.7
-(+2.4%; suspected `TypeName` interning per parsed type, not profiled), resolve_and_typecheck 131.9 -> 130.2,
-reference_loans 144.6 -> 130.2 (-10%), untimed 95.9 -> 92.5. Net frontend -1.9%, inside the 3% gate. A/B was
-manual (the lease helper is not on main). An earlier 12-round run on a loaded host (wall 0.975, load_modules +12%)
-is discarded. Primitive names share one static allocation (`TypeName::builtin_text`).
+Measured after the review fixes (100k gen project, seed 1, Release, Win, `cruxc check` with the captured source
+plan, base = main 10c5e2f, 20 paired interleaved rounds under `scripts/host_lease.py`, medians): wall 669.3 ->
+651.0 ms (paired 0.974), child CPU 656.2 -> 640.6 ms (paired 0.965). Phases: load_modules 282.3 -> 292.5 (+3.6%;
+suspected `TypeName` interning per parsed type, not profiled), resolve_and_typecheck 137.5 -> 132.9,
+reference_loans 150.2 -> 132.7 (-12%). Net frontend -3.5% CPU, inside the 3% gate. Primitive names share one
+static allocation (`TypeName::builtin_text`). Result positions through structs (review item 4): `L16` (65536
+positions per use) x 40 uses is accepted in 1.6 s Release / 17 s Debug; 80 uses exceed the 2^22-position floor
+of the budget -> E0002 at once (main refused every use via the removed 4096-projection prototype cap).
+
+Cost tests assert child CPU time (`invoke` records `last_cpu`), not wall: the conformance ctest failed once under
+`ctest -j 8` on the shared host at the commit that cut the refused-alias wall bound to 5 s (failing subtest not
+captured, not reproduced in 2 reruns); suspected cause: the refused absurd alias chain alone costs 4.2-4.5 s CPU
+in Debug, so a 5 s wall bound measures host load. Native-build wall bounds (8 s constant array, 5 s 1 MiB array)
+remain wall-clock (their CPU is in clang / linker grandchildren). Thin margins use
+a scaling ratio instead (absurd chain 4x length <= 8x CPU; deep alias D=4000 x U=3000 uses <= 3x (D alone + U
+alone) + 1 s). The 20 s invoke timeout is the hang guard.
