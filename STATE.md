@@ -17,9 +17,10 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
 
 1. P1a: steps 1-5 merged (5 = c614119; not pushed). Step 6 (O0 IR shape) on `p1-step6-o0-ir-shape`, merge
    pending: ISel 354 -> 63 ms (C twin 70), `-fast-isel-abort=1` clean, `object_generation` O0 0.504x (D16), kernels
-   in band. Notes: fast-builds.md "Implementation notes" Step 6. Next: P1a phase end (Release + Linux full gates,
-   phase security review, 0.3.11 bump per doc "Bump plan", push by lead), then P1b step 7: doc "### In-process
-   LLVM (C API)" (lines 154-172) + "Steps" item 7. One lane.
+   in band; review fixes in. Notes: fast-builds.md "Implementation notes" Step 6. NEXT: step 6b = `i1` call args
+   as `i8` (Step 6 "Follow-ups"), re-measure `object_generation` O0 vs D16 (Calls 16). Then P1a phase end (Release
+   + Linux full gates, phase security review, 0.3.11 bump per doc "Bump plan", push by lead), then P1b step 7:
+   doc "### In-process LLVM (C API)" (lines 154-172) + "Steps" item 7. One lane.
    User review: D14 (fast-builds.md "Calls" 14: speed claims quote `c_byptr`, `c` stays band reference);
    D15 (Calls 15: timings JSON drops runtime cache stages, schema 0.2); D16 (Calls 16: step 6 done at 0.504x).
    Step 3 follow-ups (non-blocking, `-o` same at base): `--timings`/`-o` overwrite unloaded `.cx` (protects_input

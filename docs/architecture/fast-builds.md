@@ -820,7 +820,8 @@ load_leaves,extract}`.
 - All four variants kept: none moved a kernel out of band (below). One ABI for O0 and O2. Register-level ABI
   unchanged for (b): a `{i64,i64}` FCA param and two `i64` params take the same registers; (d) only for > 3 leaves,
   which LLVM already demoted to a hidden sret. Size proof: `alloc_size` vs llc `.quad` of the old constant expr
-  over 276 type / datalayout pairs, 0 mismatches.
+  over 276 type / datalayout pairs, 0 mismatches; now a fast ctest `layout-vs-llvm` (`tests/layout_probe.cpp` +
+  `tests/test_layout.py`): 6 datalayouts == clang `-emit-llvm`, 292 types' size / ABI align == LLVM under each.
 - Gates re-baselined with reason: `tests/test_compiler.py` aggregate IR gate (extractvalue only off a call
   result; `%argN.J` signatures), `tests/ir_builder.cpp` (literal sizes, switch chain + > 4-case switch),
   `lowering-escapes` abi.cpp value 1 -> 2 (the `%argN.J` leaf spill), perf-gate Windows `ir_instructions` 95113 ->
@@ -834,8 +835,11 @@ load_leaves,extract}`.
 - `object_generation` O0 (`lowering_mix`, 10 paired interleaved rounds base / A-A / new, host lease): 586.6 ->
   295.5 ms = 0.504x (A-A 0.999x; doc baseline 565 -> 0.52x). Target <= 0.50 missed by 0.4 pt -> D16. `llvm_ir`
   56.2 -> 68.2 ms (+21%, +7% instructions, leaf traffic); stage sum 739 -> 463 ms (0.63x).
-- Commits be45149 / 868cf95 alone fail the 2 aggregate IR gate tests (gate follows in a883d93); 868cf95 through
-  5b039e3 fail `lowering-escapes` (count follows in 3a734b8). Deviation: "each builds alone" holds, "each passes
-  alone" does not.
-- Follow-ups: `i1` call args -> pass `i8` (1023 call misses in `lowering_mix`); <= 3-leaf FCA `ret` -> store leaves
-  to `%retslot`, `ret` via one exit block; views `{ptr,i64}` still built with `insertvalue`.
+- History reshaped after review: each variant commit carries its own gate change, so every commit passes fast
+  ctest. Review guards: IR gate call exemption reset per function; > 3-leaf Direct cases (`AGGREGATE_LEAVES`:
+  i64x4, i32x4, nested, `Result<Pair,i32>`, deferred owned sret / Direct results); conversion range edges in
+  `test_runtime_checks`; `layout-vs-llvm`; `phi()` rejects an edge from a compare-chain switch block.
+- Follow-ups: `i1` call args -> pass `i8` (1023 call misses in `lowering_mix`; step 6b); <= 3-leaf FCA `ret` ->
+  store leaves to `%retslot`, `ret` via one exit block; views `{ptr,i64}` still built with `insertvalue`;
+  `Backend::direct_result_leaves = 3` is the x86-64 integer case only (AArch64 returns up to 8 leaves in x0-x7,
+  float leaves in XMM / v registers) -> make it per target before arm64 codegen.
