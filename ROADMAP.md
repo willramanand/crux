@@ -101,6 +101,13 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
 
 ## R4 Compiler foundations for library growth
 
+- [ ] R4 step 0 (before any generics code; user 2026-11-18): design doc `docs/architecture/generics-borrowing.md`:
+      default meaning of plain `T` (owned, maybe non-copyable, not `ref`, not `linear`; opt-in bounds `Copy`,
+      `Linear`, later `ref`), closure + associated-type borrow rules (`from` defaults); guarantee "checked generic
+      body -> no instantiation adds a borrow error or hole"; executable reference model of core borrow rules
+      (differential vs compiler on generated programs); adversarial catalogue (Rust soundness bugs, Polonius
+      cases); paper code first (std iterators, Map, sort, Rhift-style GPU API, Ptah-style handlers); restrictions
+      liftable without breakage
 - [ ] General generics (monomorphized structs/functions), needed by `Array<T>`, `Map`, `Slice<T>` APIs
 - [ ] Remaining M2: optional matching, partial moves, result obligations through owners/refs
 - [ ] `ref struct` borrowed structs (spec §6, user 2026-11-18): one scope, `from self.field`, storage limits;
