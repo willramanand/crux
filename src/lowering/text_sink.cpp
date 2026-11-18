@@ -71,8 +71,8 @@ void TextSink::named_type(IrType named_struct, IrType struct_body) {
 }
 Ref TextSink::global(const std::string& name, const std::string& linkage, IrType type,
                      const Init& init) {
-    globals << name << " = " << linkage << ' ' << type.text() << ' ' << init_text(types, type, init)
-            << '\n';
+    // ModuleBuilder::global checked the pair.
+    globals << name << " = " << linkage << ' ' << type.text() << ' ' << init_spelling(init) << '\n';
     return named(name);
 }
 void TextSink::declare(const Callee& callee) {

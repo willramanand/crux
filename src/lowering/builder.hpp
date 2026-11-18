@@ -226,6 +226,8 @@ void check_init(const IrTypes& types, IrType type, const Init& init);
 // The initializer's spelling as a value of `type`: `5`, `0x3FF0000000000000`, `zeroinitializer`,
 // `c"a\00"`, `[i32 1, i32 2]`. Checks it first (check_init).
 std::string init_text(const IrTypes& types, IrType type, const Init& init);
+// The same spelling without the check, for an initializer check_init already accepted.
+std::string init_spelling(const Init& init);
 
 // The types of a signature as `a, b` (an intrinsic's declaration, a struct body).
 std::string join(const std::vector<IrType>& types);
@@ -369,13 +371,14 @@ class FunctionBuilder {
     Addr offset(const Addr& base, const Value& index);
 
     // Constants.
-    Value integer(IrType type, const std::string& digits) const;
+    // Not const: the sink interns (or builds) the constant.
+    Value integer(IrType type, const std::string& digits);
     // A float or double constant spelled as its bits (`0x...`).
-    Value floating_constant(IrType type, const std::string& bits) const;
-    Value boolean(bool value) const;
-    Value poison(IrType type) const;
+    Value floating_constant(IrType type, const std::string& bits);
+    Value boolean(bool value);
+    Value poison(IrType type);
     // The alloc size of `type` as an i64 literal (IrTypes::alloc_size).
-    Value size_of(IrType type) const;
+    Value size_of(IrType type);
     // `i1` constant of a value: true / false when `value` is a constant `i1` (`true` / `false` /
     // `1` / `0`), else nothing.
     std::optional<bool> known_bool(const Value& value) const;

@@ -25,8 +25,13 @@ std::string number(Wide n) {
 std::string slot(int id) {
     return "%s" + std::to_string(id);
 }
+// The pooled slots are allocas of the function that closes: none may reach the next function (a
+// Sink that builds LLVM values would hand it another function's alloca).
 void Backend::close_function() {
     fn.close();
+    spare_scratch.clear();
+    taken_scratch.clear();
+    statement_slots.clear();
 }
 std::string Backend::label() {
     return fn.label();

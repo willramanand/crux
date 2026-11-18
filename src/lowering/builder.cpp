@@ -386,8 +386,7 @@ void check_init(const IrTypes& types, IrType type, const Init& init) {
     }
     throw std::logic_error("internal error: unknown initializer kind");
 }
-// The spelling of an initializer check_init accepted.
-static std::string init_spelling(const Init& init) {
+std::string init_spelling(const Init& init) {
     switch (init.kind) {
     case Init::Kind::Integer:
     case Init::Kind::Floating:
@@ -657,25 +656,25 @@ Addr FunctionBuilder::offset(const Addr& base, const Value& index) {
     return {sink.gep(base.pointee, base.ptr, indices, true), base.pointee, base.root};
 }
 
-Value FunctionBuilder::integer(IrType type, const std::string& digits) const {
+Value FunctionBuilder::integer(IrType type, const std::string& digits) {
     if (!lowering::integer(type)) {
         mismatch("integer constant", "an integer type", type);
     }
     return {type, sink.integer(type, digits)};
 }
-Value FunctionBuilder::floating_constant(IrType type, const std::string& bits) const {
+Value FunctionBuilder::floating_constant(IrType type, const std::string& bits) {
     if (!lowering::floating(type)) {
         mismatch("floating constant", "float or double", type);
     }
     return {type, sink.floating(type, bits)};
 }
-Value FunctionBuilder::boolean(bool value) const {
+Value FunctionBuilder::boolean(bool value) {
     return {types.i1(), sink.boolean(value)};
 }
-Value FunctionBuilder::poison(IrType type) const {
+Value FunctionBuilder::poison(IrType type) {
     return {type, sink.poison(type)};
 }
-Value FunctionBuilder::size_of(IrType type) const {
+Value FunctionBuilder::size_of(IrType type) {
     return {types.i64(), sink.integer(types.i64(), std::to_string(types.alloc_size(type)))};
 }
 std::optional<bool> FunctionBuilder::known_bool(const Value& value) const {
