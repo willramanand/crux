@@ -89,7 +89,9 @@ add_custom_command(
           "${CMAKE_CURRENT_BINARY_DIR}/generated/identity-context.txt"
   COMMENT "Computing compiler build identity"
   VERBATIM)
-add_library(crux_frontend STATIC src/source.cpp src/file_system.cpp src/process_capture.cpp src/source_plan.cpp src/runtime_cache.cpp src/ir_failure.cpp src/parser.cpp src/modules.cpp src/checker.cpp src/borrowing.cpp src/lowering/builder.cpp src/lowering/ir.cpp src/lowering/types.cpp src/lowering/abi.cpp src/lowering/expressions.cpp src/lowering/statements.cpp src/lowering/module.cpp src/formatter.cpp src/formatter_config.cpp src/target.cpp)
+add_library(crux_frontend STATIC src/source.cpp src/file_system.cpp src/process_capture.cpp src/source_plan.cpp src/runtime_cache.cpp src/ir_failure.cpp src/parser.cpp src/modules.cpp src/checker.cpp src/borrowing.cpp src/lowering/builder.cpp src/lowering/ir.cpp src/lowering/types.cpp src/lowering/abi.cpp src/lowering/expressions.cpp src/lowering/statements.cpp src/lowering/module.cpp src/formatter.cpp src/formatter_config.cpp src/target.cpp src/stack.cpp)
+find_package(Threads REQUIRED)
+target_link_libraries(crux_frontend PUBLIC Threads::Threads)
 target_include_directories(crux_frontend PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_include_directories(crux_frontend SYSTEM PRIVATE third_party/tomlplusplus)
 target_compile_options(crux_frontend PRIVATE -Wall -Wextra -Wconversion -Wshadow)
@@ -103,9 +105,10 @@ target_compile_options(crux PRIVATE -Wall -Wextra -Wconversion -Wshadow)
 install(TARGETS cruxc crux RUNTIME DESTINATION bin)
 install(FILES third_party/tomlplusplus/LICENSE third_party/tomlplusplus/NOTICE.md DESTINATION share/licenses/crux/tomlplusplus)
 if(WIN32)
-  # Recovery frames need headroom to report the parser's bounded nesting diagnostic.
-  target_link_options(cruxc PRIVATE "LINKER:/STACK:8388608")
-  target_link_options(crux PRIVATE "LINKER:/STACK:8388608")
+  # Every executable that runs frontend code reserves main_thread_stack_size (src/stack.hpp,
+  # 8 MiB; the Windows default is 1 MiB): the depth guards of a thread not started by
+  # run_on_frontend_stack (test drivers, fuzz harnesses, the thread-start fallback) assume it.
+  target_link_options(crux_frontend INTERFACE "LINKER:/STACK:8388608")
   execute_process(COMMAND "${CRUX_CLANG}" --print-runtime-dir OUTPUT_VARIABLE CLANG_RUNTIME_DIR OUTPUT_STRIP_TRAILING_WHITESPACE)
   find_library(CRUX_BUILTINS NAMES clang_rt.builtins-x86_64 HINTS "${CLANG_RUNTIME_DIR}" "${CLANG_RUNTIME_DIR}/../windows" REQUIRED NO_DEFAULT_PATH)
   target_link_libraries(crux_frontend PUBLIC "${CRUX_BUILTINS}")
@@ -121,9 +124,6 @@ if(BUILD_TESTING OR CRUX_FUZZ)
     target_link_libraries(crux-fuzz-${stage} PRIVATE crux_frontend)
     target_compile_definitions(crux-fuzz-${stage} PRIVATE CRUX_FUZZ_STAGE=${CRUX_FUZZ_STAGE_INDEX})
     target_compile_options(crux-fuzz-${stage} PRIVATE -Wall -Wextra -Wconversion -Wshadow)
-    if(WIN32)
-      target_link_options(crux-fuzz-${stage} PRIVATE "LINKER:/STACK:8388608")
-    endif()
     if(CRUX_FUZZ)
       target_compile_definitions(crux-fuzz-${stage} PRIVATE CRUX_LIBFUZZER)
       target_link_options(crux-fuzz-${stage} PRIVATE -fsanitize=fuzzer)
@@ -150,8 +150,9 @@ if(BUILD_TESTING OR CRUX_FUZZ)
 endif()
 if(BUILD_TESTING)
   find_package(Python3 3.11 REQUIRED COMPONENTS Interpreter)
-  add_executable(crux-type-tests tests/type_parser.cpp src/source.cpp src/parser.cpp src/target.cpp)
+  add_executable(crux-type-tests tests/type_parser.cpp src/source.cpp src/parser.cpp src/target.cpp src/stack.cpp)
   target_include_directories(crux-type-tests PRIVATE src "${CMAKE_CURRENT_BINARY_DIR}/generated")
+  target_link_libraries(crux-type-tests PRIVATE Threads::Threads)
   target_compile_options(crux-type-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)
   if(WIN32)
     target_link_options(crux-type-tests PRIVATE "LINKER:/STACK:8388608")
@@ -178,6 +179,22 @@ if(BUILD_TESTING)
   target_link_libraries(crux-ir-builder-tests PRIVATE crux_frontend)
   target_compile_options(crux-ir-builder-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)
   add_test(NAME ir-builder COMMAND crux-ir-builder-tests)
+  add_executable(crux-capture-tests tests/process_capture.cpp)
+  target_link_libraries(crux-capture-tests PRIVATE crux_frontend)
+  target_compile_options(crux-capture-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)
+  add_test(NAME process-capture COMMAND crux-capture-tests)
+  if(WIN32 AND NOT CRUX_FUZZ)
+    # Each executable running frontend code reserves the 8 MiB main stack (src/stack.hpp).
+    set(CRUX_STACK_CHECKED cruxc crux crux-fuzz-formatter-inject crux-type-tests crux-target-tests
+        crux-ir-failure-tests crux-ir-builder-tests)
+    foreach(stage IN LISTS CRUX_FUZZ_STAGES)
+      list(APPEND CRUX_STACK_CHECKED crux-fuzz-${stage})
+    endforeach()
+    list(TRANSFORM CRUX_STACK_CHECKED REPLACE "(.+)" "$<TARGET_FILE:\\1>")
+    add_test(NAME stack-reserve COMMAND "${Python3_EXECUTABLE}"
+             "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_stack_reserve.py" ${CRUX_STACK_CHECKED})
+    set_tests_properties(stack-reserve PROPERTIES LABELS fast)
+  endif()
   add_test(NAME lowering-escapes COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_lowering_escapes.py" "${CMAKE_CURRENT_SOURCE_DIR}/src/lowering")
   add_executable(crux-cache-tests tests/runtime_cache.cpp src/runtime_cache.cpp src/source.cpp src/file_system.cpp)
   target_include_directories(crux-cache-tests PRIVATE src "${CMAKE_CURRENT_BINARY_DIR}/generated")
@@ -198,6 +215,12 @@ if(BUILD_TESTING)
   add_custom_target(quality COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_cpp.py" --build-dir "${CMAKE_CURRENT_BINARY_DIR}"
     DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/generated/build_id.hpp" VERBATIM)
   add_test(NAME conformance COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compiler.py" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-work")
+  # Borrow-checker loops needing 261+ fixpoint rounds (two minutes in Debug): its own test so
+  # it runs beside conformance instead of lengthening it, and stays out of the fast subset.
+  add_test(NAME loop-rounds COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compiler.py" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-loop-rounds-work"
+    CompilerTests.test_loop_rounds_above_old_cap)
+  set_tests_properties(loop-rounds PROPERTIES LABELS slow ENVIRONMENT CRUX_SLOW_TESTS=1
+                       FAIL_REGULAR_EXPRESSION "skipped")
   add_test(NAME project-tool COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_project.py" "$<TARGET_FILE:crux>" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-project-work")
   add_test(NAME formatter COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_formatter.py" "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-formatter-work")
   # Benchmark project generator (docs/architecture/fast-builds.md step 1): 10 builds, so not "fast".
@@ -256,6 +279,6 @@ if(BUILD_TESTING)
     CompilerTests.test_aggregate_copy_semantics CompilerTests.test_aggregate_branch_values
     CompilerTests.test_aggregate_ir_gate CompilerTests.test_aggregate_scratch_reuse)
   # "fast" = everything but the full conformance run; .githooks/pre-push runs ctest -C Fast -L fast.
-  set_tests_properties(type-parser utf8-core utf8-oracle target-model ir-failure ir-builder lowering-escapes runtime-cache build-id project-tool
+  set_tests_properties(type-parser utf8-core utf8-oracle target-model ir-failure ir-builder process-capture lowering-escapes runtime-cache build-id project-tool
     formatter conformance-smoke host-lease bench-units PROPERTIES LABELS fast)
 endif()

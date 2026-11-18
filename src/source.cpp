@@ -4,13 +4,16 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <iomanip>
 #include <limits>
 #include <thread>
+#include <unordered_map>
 #ifdef _WIN32
 #include <process.h>
 #else
@@ -75,10 +78,7 @@ std::optional<std::string> environment_value(const char* name) {
 Location Source::locate(Span span) const {
     return {path, span, position(span.start), position(span.end)};
 }
-namespace {
-// `ceiling`, or a lower decimal byte count from the test-only variable `name`; garbage, empty or
-// larger values leave `ceiling`, so the override can only tighten a bound.
-size_t lowered_limit(const char* name, size_t ceiling) {
+size_t internal_lowered_limit(const char* name, size_t ceiling) {
     const auto raw = environment_value(name);
     if (!raw || raw->empty()) {
         return ceiling;
@@ -92,15 +92,37 @@ size_t lowered_limit(const char* name, size_t ceiling) {
     }
     return std::min(value, ceiling);
 }
+namespace {
+std::atomic<size_t> configured_error_limit{default_error_limit};
 } // namespace
+void set_error_limit(size_t limit) {
+    configured_error_limit.store(limit, std::memory_order_relaxed);
+}
+size_t error_limit() {
+    return configured_error_limit.load(std::memory_order_relaxed);
+}
+std::optional<size_t> parse_count(const std::string& text) {
+    if (text.empty()) {
+        return std::nullopt;
+    }
+    size_t value = 0;
+    for (char c : text) {
+        const auto digit = static_cast<size_t>(c - '0');
+        if (c < '0' || c > '9' || value > (SIZE_MAX - digit) / 10) {
+            return std::nullopt;
+        }
+        value = value * 10 + digit;
+    }
+    return value;
+}
 size_t source_size_limit() {
     static const size_t limit =
-        lowered_limit("CRUX_INTERNAL_SOURCE_LIMIT", source_size_representation_limit);
+        internal_lowered_limit("CRUX_INTERNAL_SOURCE_LIMIT", source_size_representation_limit);
     return limit;
 }
 size_t metadata_size_limit() {
     static const size_t limit =
-        lowered_limit("CRUX_INTERNAL_METADATA_LIMIT", metadata_size_ceiling);
+        internal_lowered_limit("CRUX_INTERNAL_METADATA_LIMIT", metadata_size_ceiling);
     return limit;
 }
 std::string metadata_size_limit_text() {
@@ -433,7 +455,108 @@ std::filesystem::path executable_path() {
     return std::filesystem::read_symlink("/proc/self/exe");
 #endif
 }
+namespace {
+// Composite types interned by the identity of their parts' names: building `Result<A, B>`,
+// `A[4]`, `A?` or `&A` again from the same parts returns the first Type (sharing its name and
+// children) instead of spelling the name once more. Resolved types reach here with shared
+// names (alias expansions, nominal types, canonical primitives), so each use of a long alias
+// costs O(1); only a new distinct type spells a new name, and those bytes are counted.
+// The parts' alias spellings are part of the key: the stored Type keeps its parts, and a
+// diagnostic about `B?` must name `B`, not the alias of whichever use built it first.
+struct TypeKey {
+    Type::Form form;
+    const std::string* element;
+    const std::string* error;
+    uint64_t length;
+    std::string element_spelling, error_spelling;
+    bool operator==(const TypeKey&) const = default;
+};
+struct TypeKeyHash {
+    size_t operator()(const TypeKey& key) const {
+        size_t h = std::hash<const void*>{}(key.element);
+        h = h * 1000003u ^ std::hash<const void*>{}(key.error);
+        h = h * 1000003u ^ std::hash<uint64_t>{}(key.length);
+        h = h * 1000003u ^ std::hash<std::string>{}(key.element_spelling);
+        h = h * 1000003u ^ std::hash<std::string>{}(key.error_spelling);
+        return h * 1000003u ^ static_cast<size_t>(key.form);
+    }
+};
+struct TypeTable {
+    std::unordered_map<TypeKey, Type, TypeKeyHash> composites;
+    std::unordered_map<std::string, Type> primitives;
+    size_t name_bytes = 0;
+};
+// Per thread: parsing may run on worker threads; the checker runs on one. Function-local so a
+// throwing first construction reaches the caller (not thread start-up).
+TypeTable& type_table() {
+    thread_local TypeTable table;
+    return table;
+}
+template <class Build> Type interned(const TypeKey& key, Build build) {
+    auto found = type_table().composites.find(key);
+    if (found != type_table().composites.end()) {
+        return found->second;
+    }
+    Type made = build();
+    type_table().name_bytes += made.name.size();
+    return type_table().composites.emplace(key, std::move(made)).first->second;
+}
+} // namespace
+const std::shared_ptr<const std::string>* TypeName::builtin_text(std::string_view name) {
+    static const std::array<std::shared_ptr<const std::string>, 15> names = [] {
+        std::array<std::shared_ptr<const std::string>, 15> made;
+        const char* spellings[] = {"void", "bool", "i8",  "i16", "i32",   "i64",   "u8",  "u16",
+                                   "u32",  "u64",  "f32", "f64", "isize", "usize", "char"};
+        for (size_t i = 0; i < made.size(); ++i) {
+            made[i] = std::make_shared<const std::string>(spellings[i]);
+        }
+        return made;
+    }();
+    if (name.size() < 2 || name.size() > 5) {
+        return nullptr;
+    }
+    for (const auto& candidate : names) {
+        if (*candidate == name) {
+            return &candidate;
+        }
+    }
+    return nullptr;
+}
+size_t interned_type_name_bytes() {
+    return type_table().name_bytes;
+}
+void reset_type_interning() {
+    // Swapped with empty maps, not cleared: clear() keeps the bucket arrays.
+    auto& table = type_table();
+    decltype(table.composites){}.swap(table.composites);
+    decltype(table.primitives){}.swap(table.primitives);
+    table.name_bytes = 0;
+}
+Type canonical_type(const TypeName& name) {
+    auto found = type_table().primitives.find(name.str());
+    if (found == type_table().primitives.end()) {
+        found = type_table().primitives.emplace(name.str(), Type{name}).first;
+    }
+    return found->second;
+}
 Type Type::result(Type value, Type error) {
+    return interned(
+        {Result, value.name.identity(), error.name.identity(), 0, value.spelling, error.spelling},
+        [&] { return make_result(std::move(value), std::move(error)); });
+}
+Type Type::array(Type element, uint64_t length, std::string length_text) {
+    if (!length_text.empty()) {
+        // Unresolved parser spelling: carries its own length expression, never shared.
+        return make_array(std::move(element), length, std::move(length_text));
+    }
+    return interned({Array, element.name.identity(), nullptr, length, element.spelling, {}},
+                    [&] { return make_array(std::move(element), length, {}); });
+}
+Type Type::compose(Form form, Type element) {
+    return interned({form, element.name.identity(), nullptr, 0, element.spelling, {}},
+                    [&] { return make_composite(form, std::move(element)); });
+}
+Type Type::make_result(Type value, Type error) {
     Type result;
     result.form = Result;
     result.name = "Result<" + value.name + ',' + error.name + '>';
@@ -443,7 +566,7 @@ Type Type::result(Type value, Type error) {
     result.traits->enumeration = true;
     return result;
 }
-Type Type::array(Type element, uint64_t length, std::string length_text) {
+Type Type::make_array(Type element, uint64_t length, std::string length_text) {
     Type result;
     result.form = Array;
     result.length = length;
@@ -452,12 +575,12 @@ Type Type::array(Type element, uint64_t length, std::string length_text) {
                                                                         : result.length_text;
     result.name = (element.form == Optional || element.reference() || element.form == Owner
                        ? '(' + element.name + ')'
-                       : element.name) +
+                       : element.name.str()) +
                   '[' + (length == unsized ? std::string{} : count) + ']';
     result.element = std::make_shared<const Type>(std::move(element));
     return result;
 }
-Type Type::compose(Form form, Type element) {
+Type Type::make_composite(Form form, Type element) {
     Type result;
     result.form = form;
     if ((form == SharedReference || form == MutableReference) && element.form == Array &&

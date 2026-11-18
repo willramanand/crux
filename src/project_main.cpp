@@ -1,6 +1,7 @@
 #include "config.hpp"
 #include "formatter.hpp"
 #include "project.hpp"
+#include "stack.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -17,6 +18,10 @@ constexpr const char* executable_suffix = ".exe";
 #else
 constexpr const char* executable_suffix = "";
 #endif
+// The user's program is not ours: a print loop must not grow `crux` without bound while its
+// output is buffered for the report. Past this, the report says program_output_truncated.
+// (Compiler output is captured whole; see capture_process.)
+constexpr size_t program_output_limit = size_t{4} * 1024 * 1024;
 const char* const host = crux::host_target().name;
 // CRUX_INTERNAL_MIGRATE_FAULT (src/project.hpp): only the exact value `restore` injects a fault.
 // Unlike the driver's environment_value (src/main.cpp), an unreadable environment is not an
@@ -73,6 +78,7 @@ struct TestResult {
     std::string path;
     int exit_code;
     std::string compiler_json, out, err;
+    bool output_truncated = false;
 };
 struct Report {
     std::string command;
@@ -123,7 +129,9 @@ struct Report {
         }
         if (program) {
             std::cout << ",\"program_stdout\":" << crux::json_string(program->out)
-                      << ",\"program_stderr\":" << crux::json_string(program->err);
+                      << ",\"program_stderr\":" << crux::json_string(program->err)
+                      << ",\"program_output_truncated\":"
+                      << (program->truncated ? "true" : "false");
         }
         std::cout << ",\"tests\":[";
         first = true;
@@ -136,7 +144,9 @@ struct Report {
                       << ",\"exit_code\":" << test.exit_code
                       << ",\"compiler_report_json\":" << crux::json_string(test.compiler_json)
                       << ",\"stdout\":" << crux::json_string(test.out)
-                      << ",\"stderr\":" << crux::json_string(test.err) << '}';
+                      << ",\"stderr\":" << crux::json_string(test.err)
+                      << ",\"output_truncated\":" << (test.output_truncated ? "true" : "false")
+                      << '}';
         }
         std::cout << "],\"diagnostics\":[";
         if (!diagnostic.empty()) {
@@ -157,9 +167,11 @@ void help() {
            "  crux add ALIAS --path DIRECTORY\n"
            "  crux fetch|check|build|run|test|plan [--manifest-path PATH] [--locked] [--offline]\n"
            "  crux build|run [--release] [-o PATH] [--timings PATH.json]\n"
+           "  crux check|build|run|test [--error-limit N]  (per-file parser errors, 0 = "
+           "unlimited)\n"
            "  crux test [--release]  (standalone tests/*.cx programs; zero means success)\n"
            "  crux migrate [DIRECTORY]  (explicit legacy format migration)\n"
-           "  crux fmt FILE... [--check] [--config PATH]\n"
+           "  crux fmt [FILE|DIR|@LIST]... [--check] [--config PATH]  (no operand = package)\n"
            "  crux fmt --stdin --stdin-filepath PATH\n"
            "  crux capabilities [--format json]\n"
            "  cruxc check|build FILE.cx  (direct standalone compiler)\n"
@@ -182,7 +194,7 @@ int run_project(int argc, char** argv) {
         fs::path manifest = fs::current_path(), output, path, timings;
         std::vector<std::string> positional;
         bool release = false, library = false;
-        std::string target = host;
+        std::string target = host, error_limit;
         for (int i = 2; i < argc; ++i) {
             const std::string arg = argv[i];
             auto value = [&]() -> std::string {
@@ -209,6 +221,12 @@ int run_project(int argc, char** argv) {
                 library = true;
             } else if (arg == "--target") {
                 target = value();
+            } else if (arg == "--error-limit") {
+                error_limit = value();
+                if (!crux::parse_count(error_limit)) {
+                    throw cp::Error("PKG0001",
+                                    "--error-limit takes a decimal count (0 = unlimited)");
+                }
             } else if (arg == "-o") {
                 output = value();
             } else if (arg == "--timings") {
@@ -359,6 +377,9 @@ int run_project(int argc, char** argv) {
                 guard_metadata(report_path, "timings report");
                 command.insert(command.end(), {"--timings", report_path.string()});
             }
+            if (!error_limit.empty()) {
+                command.insert(command.end(), {"--error-limit", error_limit});
+            }
             if (report.command != "check") {
                 if (destination.empty()) {
                     destination = root / ".crux/build" / (release ? "release" : "dev") /
@@ -378,7 +399,8 @@ int run_project(int argc, char** argv) {
             }
             if (report.command == "run" || report.command == "test") {
                 start = std::chrono::steady_clock::now();
-                report.program = crux::capture_process({destination.string()});
+                report.program =
+                    crux::capture_process({destination.string()}, program_output_limit);
                 report.phases.push_back({"execution", elapsed(start), std::nullopt});
                 return report.program->exit_code;
             }
@@ -408,7 +430,8 @@ int run_project(int argc, char** argv) {
                 report.tests.push_back({fs::relative(file, root).generic_string(), code,
                                         report.compiler ? report.compiler->out : "",
                                         report.program ? report.program->out : "",
-                                        report.program ? report.program->err : ""});
+                                        report.program ? report.program->err : "",
+                                        report.program && report.program->truncated});
                 if (!report.json) {
                     report.emit(code);
                     report.compiler.reset();
@@ -439,7 +462,8 @@ int run_project(int argc, char** argv) {
 
 int main(int argc, char** argv) {
     try {
-        return run_project(argc, argv);
+        // `crux fmt` parses in process: run every command on the frontend stack (stack.hpp).
+        return crux::run_on_frontend_stack([&] { return run_project(argc, argv); });
     } catch (const std::exception& error) {
         std::fprintf(stderr, "crux: fatal error: %s\n", error.what());
     } catch (...) {

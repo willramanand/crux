@@ -5,13 +5,17 @@
 ## Commands
 
 ```text
+crux fmt
+crux fmt --check
 crux fmt src/main.cx src/library.cx
+crux fmt src tests --check
+crux fmt @changed-files.txt
 crux fmt src/main.cx --check
 crux fmt --stdin --stdin-filepath src/main.cx
 crux fmt src/main.cx --config crux-fmt.toml --format json
 ```
 
-Files are formatted in place. File arguments are explicit (one or more files, no count cap); implicit project traversal is not implemented. `--stdin` (or `-`) reads UTF-8 source bytes and writes formatted bytes to stdout. It always requires `--stdin-filepath PATH`, a logical location for diagnostics and configuration discovery; the file need not exist and is never written in stdin mode. Standard streams use binary mode on Windows to preserve byte behavior.
+Files are formatted in place, with no count cap. With no operand, `crux fmt` finds `crux.toml` upward from the current directory and formats the package's `source_root`, `tests/`, `examples/` and entry; outside a package it fails with FMT0001. A directory operand formats every `.cx` file below it. `@LIST` reads one path per line from a file (UTF-8 BOM, CR line ends and blank lines ignored; bounded like other metadata), for file sets longer than an OS command line. Relative paths in the list resolve against the current directory, not the list's directory. An unreadable list is FMT0002; a line holding a NUL byte or invalid UTF-8 is FMT0001 naming `@LIST:LINE`, and nothing is formatted. Walks skip hidden directories, `third_party`, `vendor`, the `build`, `build-release`, `build-linux` and `build-linux-release` output directories, symbolic links and special files; the package walk also skips nested packages. Naming the same file twice explicitly is an error; a file also reached through a directory is formatted once. `--stdin` (or `-`) reads UTF-8 source bytes and writes formatted bytes to stdout. It always requires `--stdin-filepath PATH`, a logical location for diagnostics and configuration discovery; the file need not exist and is never written in stdin mode. Standard streams use binary mode on Windows to preserve byte behavior.
 
 `--check` never modifies files and reports files needing formatting on stderr. In stdin check mode stdout remains empty. Exit codes are 0 for success/already formatted, 1 for formatting differences in check mode, and 2 for syntax, unsupported-input, configuration or I/O errors. Missing arguments/unsupported options fail explicitly. `--help` prints usage.
 

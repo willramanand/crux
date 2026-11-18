@@ -217,6 +217,15 @@ void run() {
         require(!source.diagnostics.empty() && source.diagnostics[0].code == "E0003",
                 "repeated optional suffixes must be diagnosed");
     }
+    // Interning lives for one compilation: a reset drops the table, and types built before it
+    // stay valid (they own their names) and compare equal to the same type built after it.
+    auto kept = Type::array(Type::result(Type{"i32"}, Type{"Error"}), 4);
+    require(crux::interned_type_name_bytes() > 0, "composites are interned");
+    crux::reset_type_interning();
+    require(crux::interned_type_name_bytes() == 0, "reset drops every interned name");
+    auto rebuilt = Type::array(Type::result(Type{"i32"}, Type{"Error"}), 4);
+    require(kept == rebuilt && kept.name.str() == rebuilt.name.str(),
+            "types built before a reset stay valid and equal to rebuilt ones");
 }
 } // namespace
 

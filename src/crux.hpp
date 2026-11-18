@@ -14,6 +14,8 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace crux {
@@ -56,6 +58,17 @@ struct Source {
 };
 // Value of an environment variable, or nullopt when unset; throws if it cannot be inspected.
 std::optional<std::string> environment_value(const char* name);
+// `ceiling`, or a lower decimal count from the test-only variable `name`; garbage, empty or larger
+// values leave `ceiling`, so the override can only tighten a bound.
+size_t internal_lowered_limit(const char* name, size_t ceiling);
+// Parser recovery reports at most this many diagnostics per file, then stops with E0002: a UX
+// cutoff like clang's -ferror-limit, not a capacity bound. `--error-limit N` (0 = unlimited) on
+// cruxc and the crux build commands sets it once, before any parse starts.
+constexpr size_t default_error_limit = 32;
+void set_error_limit(size_t limit);
+size_t error_limit();
+// Decimal count without sign or separators; nullopt when malformed or above SIZE_MAX.
+std::optional<size_t> parse_count(const std::string& text);
 std::string json_string(const std::string& value);
 // Per-file source bound (entry file, every imported module, `crux fmt` input and output). Not a
 // size policy - a program may hold any number of files - but a representation limit: runtime
@@ -128,8 +141,10 @@ struct ProcessOutput {
     std::string out, err;
     bool truncated = false;
 };
-ProcessOutput capture_process(const std::vector<std::string>& arguments,
-                              size_t limit = size_t{4} * 1024 * 1024);
+// Captures stdout and stderr, each up to `limit` bytes (then `truncated`). Unbounded by default:
+// the children are the compiler (diagnostic JSON grows with the project, and a cut envelope is
+// unparseable) and the user's own program. Callers that excerpt output pass a limit.
+ProcessOutput capture_process(const std::vector<std::string>& arguments, size_t limit = SIZE_MAX);
 std::string fingerprint(const std::string& text);
 // fingerprint() of a file's bytes, streamed (no size limit); throws if it cannot be read.
 std::string file_fingerprint(const std::filesystem::path& path);
@@ -198,6 +213,125 @@ struct TypeTraits {
     bool results = false;
 };
 struct Expr;
+// Immutable, shared spelling of a type. A resolved name spells the whole type tree, so a chain
+// of doubling aliases (`type B = Result<A, A>`) makes names long; copying a Type shares the
+// text instead of copying it, which keeps every alias use O(1). Reads like a const std::string.
+class TypeName {
+    std::shared_ptr<const std::string> text;
+    static const std::shared_ptr<const std::string>& empty_text() {
+        static const auto value = std::make_shared<const std::string>();
+        return value;
+    }
+
+    // Shared text of a builtin type name (bool, i32, void, ...), else null: the names spelled most
+    // often share one allocation instead of one each.
+    static const std::shared_ptr<const std::string>* builtin_text(std::string_view name);
+
+  public:
+    TypeName() : text(empty_text()) {}
+    TypeName(std::string value) {
+        if (const auto* builtin = builtin_text(value)) {
+            text = *builtin;
+        } else {
+            text = std::make_shared<const std::string>(std::move(value));
+        }
+    }
+    TypeName(const char* value) : TypeName(std::string(value)) {}
+    operator const std::string&() const {
+        return *text;
+    }
+    const std::string& str() const {
+        return *text;
+    }
+    // Same shared text: names that compare equal by identity, without reading them.
+    bool shares(const TypeName& other) const {
+        return text == other.text;
+    }
+    const std::string* identity() const {
+        return text.get();
+    }
+    void swap(TypeName& other) noexcept {
+        text.swap(other.text);
+    }
+    size_t size() const {
+        return text->size();
+    }
+    bool empty() const {
+        return text->empty();
+    }
+    char operator[](size_t index) const {
+        return (*text)[index];
+    }
+    const char* c_str() const {
+        return text->c_str();
+    }
+    bool starts_with(std::string_view prefix) const {
+        return text->starts_with(prefix);
+    }
+    bool ends_with(std::string_view suffix) const {
+        return text->ends_with(suffix);
+    }
+    size_t find(std::string_view needle, size_t from = 0) const {
+        return text->find(needle, from);
+    }
+    size_t find(char needle, size_t from = 0) const {
+        return text->find(needle, from);
+    }
+    size_t rfind(char needle, size_t from = std::string::npos) const {
+        return text->rfind(needle, from);
+    }
+    std::string substr(size_t from, size_t count = std::string::npos) const {
+        return text->substr(from, count);
+    }
+    auto begin() const {
+        return text->begin();
+    }
+    auto end() const {
+        return text->end();
+    }
+    friend bool operator==(const TypeName& a, const TypeName& b) {
+        return a.text == b.text || *a.text == *b.text;
+    }
+    friend bool operator==(const TypeName& a, std::string_view b) {
+        return *a.text == b;
+    }
+    friend bool operator==(const TypeName& a, const char* b) {
+        return *a.text == b;
+    }
+    friend bool operator==(const TypeName& a, const std::string& b) {
+        return *a.text == b;
+    }
+    friend auto operator<=>(const TypeName& a, const TypeName& b) {
+        return *a.text <=> *b.text;
+    }
+    friend auto operator<=>(const TypeName& a, const std::string& b) {
+        return *a.text <=> b;
+    }
+    friend std::string operator+(const TypeName& a, const std::string& b) {
+        return *a.text + b;
+    }
+    friend std::string operator+(const std::string& a, const TypeName& b) {
+        return a + *b.text;
+    }
+    friend std::string operator+(const TypeName& a, const char* b) {
+        return *a.text + b;
+    }
+    friend std::string operator+(const char* a, const TypeName& b) {
+        return a + *b.text;
+    }
+    friend std::string operator+(const TypeName& a, char b) {
+        return *a.text + b;
+    }
+    friend std::string operator+(char a, const TypeName& b) {
+        return a + *b.text;
+    }
+    friend std::string operator+(const TypeName& a, const TypeName& b) {
+        return *a.text + *b.text;
+    }
+    friend std::ostream& operator<<(std::ostream& out, const TypeName& name) {
+        return out << *name.text;
+    }
+};
 struct Type {
     enum Form {
         Named,
@@ -210,7 +344,7 @@ struct Type {
     } form = Named;
     // Array length; `unsized` marks the internal `T[]` referent of a `Slice<T>` view.
     static constexpr uint64_t unsized = UINT64_MAX;
-    std::string name = "void";
+    TypeName name = "void";
     uint64_t length = 0;
     // Unresolved array length spelling (display only) from the parser.
     std::string length_text;
@@ -222,7 +356,7 @@ struct Type {
     std::shared_ptr<const Type> error;
     std::shared_ptr<TypeTraits> traits;
     Type() = default;
-    explicit Type(std::string name) : name(std::move(name)) {}
+    explicit Type(TypeName name) : name(std::move(name)) {}
     Type(const Type&) = default;
     Type(Type&&) noexcept = default;
     Type& operator=(Type value) noexcept {
@@ -237,9 +371,15 @@ struct Type {
         traits.swap(value.traits);
         return *this;
     }
+    // Composite builders. Without an unresolved length spelling they are interned per thread by
+    // the identity of the parts' names (see interned_type_name_bytes): the same parts return the
+    // same shared Type.
     static Type compose(Form form, Type element);
     static Type array(Type element, uint64_t length, std::string length_text = {});
     static Type result(Type value, Type error);
+    static Type make_composite(Form form, Type element);
+    static Type make_array(Type element, uint64_t length, std::string length_text);
+    static Type make_result(Type value, Type error);
     bool contains_result() const {
         return form == Result || (traits && traits->results) ||
                (element && element->contains_result());
@@ -299,10 +439,21 @@ struct Type {
         return form == other.form &&
                (form == Named
                     ? name == other.name
-                    : *element == *other.element && (form != Result || *error == *other.error) &&
+                    // Shared children (interned resolved types) compare by identity, so a
+                    // doubling alias chain is not walked as a tree.
+                    : (element == other.element || *element == *other.element) &&
+                          (form != Result || error == other.error || *error == *other.error) &&
                           (form != Array || length == other.length));
     }
 };
+// Bytes of distinct composite type names this thread has spelled (the interning cache's text).
+size_t interned_type_name_bytes();
+// Empties this thread's interning cache (types already built stay valid: they own their names
+// and parts). check() calls it so the cache holds one compilation's types, not every
+// compilation a long-lived thread (fuzzer, editor service) ever ran.
+void reset_type_interning();
+// The shared Type of a primitive or other leaf name, so composites built on it intern.
+Type canonical_type(const TypeName& name);
 using Wide = __int128;
 // MSVC record layout gives optional<__int128> only eight-byte alignment, while
 // optimized Clang stores may require sixteen. Keep host constants explicitly aligned.
@@ -378,7 +529,7 @@ struct Expr {
     WideConstant constant;
     std::optional<double> floating_constant;
     int symbol = -1;
-    int tree_depth = 1;
+    size_t tree_depth = 1;
     bool parenthesized = false;
     size_t module_segments = 0;
     std::string link_name;
@@ -541,6 +692,8 @@ struct TypeAlias {
     // After resolution: 1 + deepest alias chain the target names; structural depth of `resolved`.
     size_t level = 0;
     size_t depth = 0;
+    // Nested result positions of `resolved`, counted with multiplicity (saturating).
+    size_t result_positions = 0;
 };
 struct Module {
     std::string name;
@@ -597,9 +750,21 @@ std::unique_ptr<SourcePlan> read_source_plan(Source& diagnostics,
 struct StorageLayout {
     uint64_t size = 0, align = 1;
 };
-// Implementation limit on the storage of every value: locals, parameters, results, fields,
-// optionals and array elements. Bounds stack frames built from untrusted source.
+// Limit on the storage of every value: locals, parameters, results, fields, optionals and array
+// elements. Derived from a real resource: values live in stack frames, and programs run on an
+// 8 MiB main stack (the Linux/macOS default; Windows links /STACK:8388608). One eighth leaves
+// room for the copies by-value passing makes and for the caller frames below. Heap storage
+// (owners, slices) is not bounded by it.
 constexpr uint64_t storage_limit = uint64_t{1} << 20;
+// Trait-dependent facts of one distinct type (checker.cpp type_facts), memoized per name
+// identity; `name` keeps that identity alive.
+struct TypeFacts {
+    TypeName name;
+    std::optional<StorageLayout> layout;
+    bool contains_result = false, cleanup = false, copyable = true;
+    bool storage_valid = false;            // passed validate_array_storage
+    std::optional<size_t> nominal_results; // nominal_result_positions
+};
 struct Program {
     const TargetDescription* target = &host_target();
     std::vector<std::unique_ptr<Unit>> units;
@@ -619,11 +784,30 @@ struct Program {
     // deepest alias chain referenced by the alias being resolved.
     size_t type_nesting = 0;
     size_t alias_level = 0;
-    // Total name bytes produced by alias uses; caps work amplified from short alias spellings.
-    // The budget scales with the program (check() sets 16x its source bytes, at least 64 MiB),
-    // so it bounds amplification, never program size.
-    size_t alias_expansion_bytes = 0;
-    size_t alias_expansion_limit = size_t{1} << 26;
+    // Distinct type names spell their whole tree, so doubling aliases (`type B = Result<A, A>`)
+    // make short source name exponentially long types. Uses are free (interned, shared); the
+    // text of distinct names this check creates (interned_type_name_bytes past
+    // type_name_bytes_start) is bounded relative to the program: check() sets 16 bytes per
+    // source byte, at least 64 MiB. It bounds amplification, never program size.
+    size_t type_name_bytes_start = 0;
+    size_t type_name_budget = size_t{1} << 26;
+    // Per-use amplification of result tracking: borrow analysis and lowering enumerate every
+    // nested result position of a value, and `type B = Result<A, A>` (or a struct holding two
+    // fields of the previous level) doubles them per level while storage stays small. One
+    // budget of one position per source byte (at least 2^22) is spent by spelled alias uses
+    // (their structural positions), spelled type uses (their nominal positions) and every
+    // checked value and pattern binding (all positions, spelled or inferred). Uses inside alias
+    // targets are not charged (only their final uses are expanded).
+    size_t alias_result_positions = 0;
+    size_t alias_targets_resolving = 0;
+    size_t alias_result_budget = size_t{1} << 22;
+    // Result positions per distinct type, by name identity (the TypeName keeps the key alive).
+    // Behind a pointer (created on first use), like the maps above, so moving a Program cannot
+    // throw.
+    std::unique_ptr<std::unordered_map<const std::string*, std::pair<TypeName, size_t>>>
+        result_position_memo;
+    // Per distinct type, after traits_final (a memo: filled through const Program&).
+    mutable std::unique_ptr<std::unordered_map<const std::string*, TypeFacts>> type_facts;
 };
 // Natural storage of a checked value type, as lowering lays it out (64-bit targets). Sizes
 // saturate just above `storage_limit`, so oversized nested arrays cannot overflow.
@@ -664,11 +848,9 @@ bool llvm_rejected_ir(const ProcessOutput& verify);
 // outside printable ASCII replaced by '?', capped at `limit` bytes.
 std::string ir_error_excerpt(const std::string& diagnostics, const std::string& staged,
                              const std::string& dump_name, size_t limit = 512);
-// The rejected module is kept as one fixed file per cache slot, at most 32 MiB of it.
-constexpr uintmax_t failed_ir_limit = uintmax_t{32} * 1024 * 1024;
+// The rejected module is kept whole as one fixed file per cache slot: a rename of the staged
+// module (no copy, so its size costs nothing), replacing the slot's previous dump.
 std::filesystem::path failed_ir_path(const std::filesystem::path& slot);
-// Moves `staged` to `dump`, or writes its first `limit` bytes and a truncation marker.
-void save_failed_ir(const std::filesystem::path& staged, const std::filesystem::path& dump,
-                    uintmax_t limit = failed_ir_limit);
+void save_failed_ir(const std::filesystem::path& staged, const std::filesystem::path& dump);
 std::string interface_text(const Module& module);
 } // namespace crux

@@ -116,8 +116,8 @@ bounded IR dump at a printed path. IR text byte-identical across the whole refac
 - Dump = `<cache slot>/failed-module.ll` (`cache` = `main.cpp:545-548`).
   - One fixed name per slot. Written under the output lock already held (`:542-544`), so no concurrent writer.
     Never `module.ll`, which `metadata.json` / ir_snapshot resolve as the real artifact.
-  - Size <= 32 MiB -> `publish_file(staged_ir, dump)` (rename, `source.cpp:219-236`). Larger -> `replace_file`
-    with the first 32 MiB + `; crux: IR truncated at <cap> of <size> bytes` (read bounded).
+  - `publish_file(staged_ir, dump)` (rename), any size. The 32 MiB truncation was dropped in fast-builds step 1c:
+    the module is ours and already on disk, a rename costs nothing, and truncating lost the failing tail.
   - Removed on the next successful build of that slot.
 - Fault hook, env `CRUX_INTERNAL_IR_FAULT`. Read in the driver and always compiled (call 3). Kinds:
   - `ir-text`: appends a top-level parse error to the IR text after `llvm_ir()`.
@@ -271,7 +271,7 @@ Phase 9b:
 ## Security review point
 
 Step 2 (persistence + parsing tool output):
-- dump size cap 32 MiB with a bounded read;
+- dump kept whole, published by rename (the 32 MiB cap was removed in fast-builds step 1c);
 - one fixed name per slot under the held output lock, rename publish, never outside the cache slot;
 - clang stderr capture limit 64 KiB; excerpt <= 512 B, printable ASCII only;
 - the hook can only make a build fail, and forces a cache miss.
@@ -297,7 +297,7 @@ Each mitigation has a test (step 2 list).
 4. ICE code = E9000 + "internal compiler error" prefix. Alt: new E9003 (additive, schema-valid).
 5. Builder phase completes before R1c-2 (keeps the snapshot invariant). Alt: R1c-2 after 9a, re-freeze baseline.
 6. Classify by verify re-run exit status, not stderr patterns. Valid-IR clang failure stays E9001 + dump.
-7. Dump cap 32 MiB, truncated beyond it; fixed name `failed-module.ll` per cache slot; removed on success.
+7. Dump kept whole (32 MiB cap removed in fast-builds step 1c); fixed name `failed-module.ll` per cache slot; removed on success.
 8. Design-doc rules inferred (no project CLAUDE.md); 9 steps split 5 + 4.
 
 ## Implementation notes

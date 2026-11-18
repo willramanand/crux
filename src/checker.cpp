@@ -1,4 +1,5 @@
 #include "crux.hpp"
+#include "stack.hpp"
 
 #include <cctype>
 #include <charconv>
@@ -72,6 +73,7 @@ std::optional<std::pair<Module*, std::string>> module_member(Program& program, U
     return {};
 }
 void validate_array_storage(const Program& program, Source& source, const Type& type, Span span);
+void charge_nominal_results(Program& program, Source& source, const Type& type, Span span);
 // Answers whether a plain name is a local binding where a type is resolved inside a body.
 using LocalNames = std::function<bool(const std::string&)>;
 // Folds an array length: integer literals, integer const items and + - * / with parentheses.
@@ -216,25 +218,28 @@ Wide fold_length_value(Program& program, Unit& unit, const Expr& e, const LocalN
 }
 uint64_t fold_length(Program& program, Unit& unit, const Expr& e, const LocalNames* locals) {
     const Wide value = fold_length_value(program, unit, e, locals);
-    if (value > (Wide{1} << 31)) {
-        unit.source->fail("E0002", "prototype array length limit is 2^31 elements", e.span);
+    // Representation bound: lowering indexes and counts elements in i64.
+    if (value > Wide{INT64_MAX}) {
+        unit.source->fail("E0002", "array length exceeds 2^63 - 1 elements (64-bit signed index)",
+                          e.span);
     }
     return static_cast<uint64_t>(value);
 }
 Type resolve_type(Program& program, Unit& unit, const Type& type, Span span,
                   const LocalNames* locals = nullptr);
-// Aliases make short source expand to large types, so resolved types are bounded: names (which
-// spell out the whole tree, e.g. doubling `type B = Result<A, A>` chains), structural depth and
-// resolve_type recursion (lazy alias chains nest resolutions), and alias chain length.
-constexpr size_t type_name_limit = 65536;
-constexpr size_t type_nesting_limit = 512;
-constexpr size_t alias_level_limit = 64;
-// Each alias use copies and walks its expansion: a budget of 16 bytes of expansion per source
-// byte (at least 2^26, Program::alias_expansion_limit) keeps the worst case near a second per
-// 4 MiB of source while ordinary aliases never approach it.
-constexpr size_t alias_expansion_per_source_byte = 16;
-constexpr const char* type_nesting_message =
-    "prototype type nesting limit is 512 levels, including expanded type aliases";
+// Aliases make short source expand to large types, so resolved types are bounded: structural
+// depth and resolve_type recursion (lazy alias chains nest resolutions) and alias chain length
+// by stack-derived guards (depth_limits), and the text of distinct type names (which spell out
+// the whole tree, e.g. doubling `type B = Result<A, A>` chains) by a budget relative to the
+// program's source (Program::type_name_budget). Alias uses are interned and cost O(1).
+constexpr size_t type_name_bytes_per_source_byte = 16;
+size_t type_nesting_limit() {
+    return depth_limits().type;
+}
+std::string type_nesting_message() {
+    return "type nesting exceeds the compiler's stack-derived limit of " +
+           std::to_string(type_nesting_limit()) + " levels, including expanded type aliases";
+}
 Unit& owner_unit(Program& program, const Module& module) {
     for (auto& unit : program.units) {
         if (&unit->module == &module) {
@@ -245,7 +250,7 @@ Unit& owner_unit(Program& program, const Module& module) {
 }
 // Diagnostics show both spellings of an aliased type (top level only): `Bytes (= u8[4])`.
 std::string display(const Type& type) {
-    return type.spelling.empty() ? type.name : type.spelling + " (= " + type.name + ")";
+    return type.spelling.empty() ? type.name.str() : type.spelling + " (= " + type.name + ")";
 }
 size_t type_depth(const Type& type) {
     size_t depth = 0;
@@ -256,6 +261,31 @@ size_t type_depth(const Type& type) {
         depth = std::max(depth, type_depth(*type.error));
     }
     return depth + 1;
+}
+// Structural result positions of a type with multiplicity (nominal types are spelled in source,
+// so they are not alias amplification), memoized per distinct type: O(distinct nodes).
+size_t result_positions(Program& program, const Type& type) {
+    if (type.form == Type::Named) {
+        return 0;
+    }
+    if (!program.result_position_memo) {
+        program.result_position_memo =
+            std::make_unique<std::unordered_map<const std::string*, std::pair<TypeName, size_t>>>();
+    }
+    auto& memo = *program.result_position_memo;
+    if (auto found = memo.find(type.name.identity()); found != memo.end()) {
+        return found->second.second;
+    }
+    size_t count = type.form == Type::Result ? 1 : 0;
+    auto add = [&](size_t more) { count = more > SIZE_MAX - count ? SIZE_MAX : count + more; };
+    if (type.element) {
+        add(result_positions(program, *type.element));
+    }
+    if (type.error) {
+        add(result_positions(program, *type.error));
+    }
+    memo.emplace(type.name.identity(), std::pair{type.name, count});
+    return count;
 }
 // Resolves an alias target once, in its declaring unit (imports and constants are the
 // declaring module's). Diagnostics point at the declaration.
@@ -268,17 +298,35 @@ void resolve_alias(Program& program, Unit& owner, TypeAlias& alias) {
     }
     alias.active = true;
     const auto outer_level = std::exchange(program.alias_level, 0);
-    auto resolved = resolve_type(program, owner, alias.target, alias.span);
+    // Scoped like resolve_type's Nesting: a diagnostic thrown from the target must not leave
+    // later uses uncharged (recovery continues with other declarations).
+    struct Resolving {
+        size_t& count;
+        explicit Resolving(size_t& value) : count(++value) {}
+        Resolving(const Resolving&) = delete;
+        Resolving& operator=(const Resolving&) = delete;
+        ~Resolving() {
+            --count;
+        }
+    };
+    auto resolved = [&] {
+        Resolving resolving{program.alias_targets_resolving};
+        return resolve_type(program, owner, alias.target, alias.span);
+    }();
     alias.level = program.alias_level + 1;
     program.alias_level = outer_level;
-    if (alias.level > alias_level_limit) {
-        owner.source->fail("E0002", "prototype type alias chain limit is 64", alias.span);
+    if (const auto limit = depth_limits().alias; alias.level > limit) {
+        owner.source->fail("E0002",
+                           "type alias chain exceeds the compiler's stack-derived limit of " +
+                               std::to_string(limit),
+                           alias.span);
     }
     alias.depth = type_depth(resolved);
-    if (alias.depth > type_nesting_limit) {
-        owner.source->fail("E0002", type_nesting_message, alias.span);
+    if (alias.depth > type_nesting_limit()) {
+        owner.source->fail("E0002", type_nesting_message(), alias.span);
     }
     resolved.spelling.clear();
+    alias.result_positions = result_positions(program, resolved);
     alias.resolved = std::move(resolved);
     alias.active = false;
 }
@@ -365,7 +413,7 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
         return Type::compose(Type::Owner, std::move(element));
     }
     if (type.bits() || type.name == "void") {
-        return type;
+        return canonical_type(type.name);
     }
     Module* target = &unit.module;
     std::string member = type.name;
@@ -389,15 +437,19 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
             resolve_alias(program, owner_unit(program, *target), alias);
         }
         program.alias_level = std::max(program.alias_level, alias.level);
-        if (program.type_nesting + alias.depth > type_nesting_limit) {
-            unit.source->fail("E0002", type_nesting_message, span);
+        if (program.type_nesting + alias.depth > type_nesting_limit()) {
+            unit.source->fail("E0002", type_nesting_message(), span);
         }
-        program.alias_expansion_bytes += alias.resolved->name.size();
-        if (program.alias_expansion_bytes > program.alias_expansion_limit) {
+        if (program.alias_targets_resolving == 0) {
+            program.alias_result_positions =
+                alias.result_positions > SIZE_MAX - program.alias_result_positions
+                    ? SIZE_MAX
+                    : program.alias_result_positions + alias.result_positions;
+        }
+        if (program.alias_result_positions > program.alias_result_budget) {
             unit.source->fail("E0002",
-                              "type alias expansion exceeds " +
-                                  std::to_string(alias_expansion_per_source_byte) +
-                                  " bytes of type text per source byte (at least 64 MiB)",
+                              "type alias uses expand to more nested result positions than one "
+                              "per source byte (at least 4 Mi); results are tracked per position",
                               span);
         }
         auto resolved = *alias.resolved;
@@ -429,8 +481,8 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
 // checked against array element rules and the prototype value-size bound.
 Type resolve_type(Program& program, Unit& unit, const Type& type, Span span,
                   const LocalNames* locals) {
-    if (program.type_nesting >= type_nesting_limit) {
-        unit.source->fail("E0002", type_nesting_message, span);
+    if (program.type_nesting >= type_nesting_limit()) {
+        unit.source->fail("E0002", type_nesting_message(), span);
     }
     struct Nesting {
         size_t& depth;
@@ -442,14 +494,20 @@ Type resolve_type(Program& program, Unit& unit, const Type& type, Span span,
         }
     } nesting{program.type_nesting};
     auto resolved = resolve_type_shape(program, unit, type, span, locals);
-    if (resolved.name.size() > type_name_limit) {
+    if (interned_type_name_bytes() - program.type_name_bytes_start > program.type_name_budget) {
         unit.source->fail("E0002",
-                          "prototype type name limit is 64 KiB, including expanded type "
-                          "aliases",
+                          "distinct type names exceed " +
+                              std::to_string(type_name_bytes_per_source_byte) +
+                              " bytes per source byte (at least 64 MiB); type aliases expand "
+                              "into names that spell the whole type",
                           span);
     }
     if (program.traits_final) {
         validate_array_storage(program, *unit.source, resolved, span);
+        // One charge per spelled use: the outermost frame, not inside an alias target.
+        if (program.type_nesting == 1 && program.alias_targets_resolving == 0) {
+            charge_nominal_results(program, *unit.source, resolved, span);
+        }
     }
     return resolved;
 }
@@ -465,21 +523,24 @@ struct Binding {
 // Struct layout arithmetic, saturating just above the storage limit (no overflow).
 constexpr uint64_t saturated_size = storage_limit + 1;
 void append_field(StorageLayout& record, StorageLayout field) {
-    auto offset = (record.size + field.align - 1) / field.align * field.align;
+    // Alignment is at least 1 for every layout; the floor keeps the division total.
+    const auto align = std::max<uint64_t>(field.align, 1);
+    auto offset = (record.size + align - 1) / align * align;
     record.size = std::min(saturated_size, offset + field.size);
-    record.align = std::max(record.align, field.align);
+    record.align = std::max(record.align, align);
 }
 StorageLayout finish_record(StorageLayout record) {
     record.size = (record.size + record.align - 1) / record.align * record.align;
     return record;
 }
-// Storage of a non-nominal type from the storage of its parts; `nominal` lays out a named
-// struct or enum.
-template <typename Nominal> StorageLayout layout_with(const Type& type, const Nominal& nominal) {
+// Storage of a type from the storage of its parts (`part` lays out an element / error);
+// `nominal` lays out a named struct or enum.
+template <typename Part, typename Nominal>
+StorageLayout layout_step(const Type& type, const Part& part, const Nominal& nominal) {
     if (type.form == Type::Result) {
         StorageLayout out{4, 4};
-        append_field(out, layout_with(*type.element, nominal));
-        append_field(out, layout_with(*type.error, nominal));
+        append_field(out, part(*type.element));
+        append_field(out, part(*type.error));
         return finish_record(out);
     }
     if (type.slice()) {
@@ -492,7 +553,7 @@ template <typename Nominal> StorageLayout layout_with(const Type& type, const No
         if (type.length == Type::unsized) {
             return {};
         }
-        auto element = layout_with(*type.element, nominal);
+        auto element = part(*type.element);
         auto size = element.size != 0 && type.length > saturated_size / element.size
                         ? saturated_size
                         : element.size * type.length;
@@ -500,7 +561,7 @@ template <typename Nominal> StorageLayout layout_with(const Type& type, const No
     }
     if (type.form == Type::Optional) {
         StorageLayout out{1, 1};
-        append_field(out, layout_with(*type.element, nominal));
+        append_field(out, part(*type.element));
         return finish_record(out);
     }
     if (type.name == "void") {
@@ -512,11 +573,151 @@ template <typename Nominal> StorageLayout layout_with(const Type& type, const No
     }
     return nominal(type);
 }
+template <typename Nominal> StorageLayout layout_with(const Type& type, const Nominal& nominal) {
+    return layout_step(
+        type, [&](const Type& child) { return layout_with(child, nominal); }, nominal);
+}
 } // namespace
 StorageLayout storage_layout(const Program& program, const Type& type) {
     return layout_with(type,
                        [&](const Type& named) { return program.nominal_layouts->at(named.name); });
 }
+namespace {
+// Trait-dependent facts of one distinct type, built from its parts' memoized facts so a deep
+// alias (`type A4000 = A3999[1]`) costs O(1) per use instead of re-walking its tree per level
+// (see validate_array_storage). Valid once traits are final.
+TypeFacts& type_facts(const Program& program, const Type& type) {
+    auto& memo = *program.type_facts;
+    if (auto found = memo.find(type.name.identity()); found != memo.end()) {
+        return found->second;
+    }
+    const TypeFacts* element = type.element ? &type_facts(program, *type.element) : nullptr;
+    const TypeFacts* error = type.error ? &type_facts(program, *type.error) : nullptr;
+    // Arrays, optionals and results always carry their parts; a missing part adds nothing.
+    const bool element_copyable = !element || element->copyable;
+    const bool element_cleanup = element && element->cleanup;
+    const bool error_copyable = !error || error->copyable;
+    const bool error_cleanup = error && error->cleanup;
+    TypeFacts facts;
+    facts.name = type.name;
+    facts.contains_result = type.form == Type::Result || (type.traits && type.traits->results) ||
+                            (element && element->contains_result);
+    if (type.form == Type::Array) {
+        facts.copyable = element_copyable;
+        facts.cleanup = element_cleanup;
+    } else if (type.form == Type::Result) {
+        facts.copyable = element_copyable && error_copyable;
+        facts.cleanup = element_cleanup || error_cleanup;
+    } else if (type.form == Type::Named) {
+        facts.copyable = !type.traits || type.traits->copyable;
+        facts.cleanup = type.traits && type.traits->cleanup;
+    } else {
+        facts.copyable = type.form != Type::MutableReference && type.form != Type::Owner &&
+                         (type.form != Type::Optional || element_copyable);
+        facts.cleanup =
+            type.form == Type::Owner || (type.form == Type::Optional && element_cleanup);
+    }
+    return memo.emplace(type.name.identity(), std::move(facts)).first->second;
+}
+// storage_layout() through the memo: computed on first need (a reference's referent is never
+// laid out for the reference), then O(1).
+StorageLayout memoized_layout(const Program& program, const Type& type) {
+    auto& facts = type_facts(program, type);
+    if (!facts.layout) {
+        facts.layout = layout_step(
+            type, [&](const Type& child) { return memoized_layout(program, child); },
+            [&](const Type& named) { return program.nominal_layouts->at(named.name); });
+    }
+    return *facts.layout;
+}
+size_t saturating_add(size_t a, size_t b) {
+    return b > SIZE_MAX - a ? SIZE_MAX : a + b;
+}
+// Result positions reached through struct fields and enum payloads, with multiplicity:
+// `struct L1 { a: L0; b: L0; }` doubles them per level while source grows linearly, the same
+// amplification as a doubling alias (whose own positions result_positions counts). Memoized
+// per distinct type. References and owners hold no results (validate_result_storage), which
+// also keeps recursive nominal types finite.
+size_t nominal_result_positions(Program& program, const Type& type) {
+    if (type.reference() || type.form == Type::Owner) {
+        return 0;
+    }
+    auto& facts = type_facts(program, type);
+    if (facts.nominal_results) {
+        return *facts.nominal_results;
+    }
+    size_t count = 0;
+    auto add_field = [&](const Type& field) {
+        count = saturating_add(count, saturating_add(result_positions(program, field),
+                                                     nominal_result_positions(program, field)));
+    };
+    if (type.form != Type::Named) {
+        if (type.element) {
+            count = saturating_add(count, nominal_result_positions(program, *type.element));
+        }
+        if (type.error) {
+            count = saturating_add(count, nominal_result_positions(program, *type.error));
+        }
+    } else if (type.traits && type.traits->results) {
+        if (type.traits->enumeration) {
+            if (auto found = program.enumerations->find(type.name);
+                found != program.enumerations->end()) {
+                for (const auto& variant : found->second->variants) {
+                    for (const auto& field : variant.fields) {
+                        add_field(field.type);
+                    }
+                }
+            }
+        } else if (auto found = program.structures->find(type.name);
+                   found != program.structures->end()) {
+            for (const auto& field : found->second->fields) {
+                add_field(field.type);
+            }
+        }
+    }
+    facts.nominal_results = count; // unordered_map references survive the inserts above
+    return count;
+}
+// Each use of a type spends its nominal result positions from the same budget alias uses
+// spend theirs from (one per source byte, at least 2^22): result tracking enumerates every
+// position of every value.
+void charge_nominal_results(Program& program, Source& source, const Type& type, Span span) {
+    if (!program.type_facts) {
+        program.type_facts = std::make_unique<std::unordered_map<const std::string*, TypeFacts>>();
+    }
+    program.alias_result_positions =
+        saturating_add(program.alias_result_positions, nominal_result_positions(program, type));
+    if (program.alias_result_positions > program.alias_result_budget) {
+        source.fail("E0002",
+                    "type uses reach more nested result positions (through aliases, struct fields "
+                    "and enum payloads) than one per source byte (at least 4 Mi); results are "
+                    "tracked per position",
+                    span);
+    }
+}
+// Values whose type is never spelled where they appear (inferred lets, call results, moves,
+// match and if-let bindings) are tracked per result position too, so each one spends all of
+// its positions, structural and nominal, from the same budget: `let a1 = a0;` copies every
+// position of a0 in a few source bytes.
+void charge_value_results(Program& program, Source& source, const Type& type, Span span) {
+    if (!program.traits_final || !type.contains_result()) {
+        return;
+    }
+    if (!program.type_facts) {
+        program.type_facts = std::make_unique<std::unordered_map<const std::string*, TypeFacts>>();
+    }
+    program.alias_result_positions = saturating_add(
+        program.alias_result_positions,
+        saturating_add(result_positions(program, type), nominal_result_positions(program, type)));
+    if (program.alias_result_positions > program.alias_result_budget) {
+        source.fail("E0002",
+                    "values reach more nested result positions (through aliases, struct fields "
+                    "and enum payloads) than one per source byte (at least 4 Mi); results are "
+                    "tracked per position",
+                    span);
+    }
+}
+} // namespace
 bool contains_array(const Program& program, const Type& type) {
     if (type.form == Type::Array) {
         return true;
@@ -559,10 +760,18 @@ bool contains_array(const Program& program, const Type& type) {
 }
 namespace {
 // Trait-dependent array checks run once nominal traits are settled.
+// Memoized per distinct type: a type that passed once is not walked again.
 void validate_array_storage(const Program& program, Source& source, const Type& type, Span span) {
+    if (!program.type_facts) {
+        program.type_facts = std::make_unique<std::unordered_map<const std::string*, TypeFacts>>();
+    }
+    auto& facts = type_facts(program, type);
+    if (facts.storage_valid) {
+        return;
+    }
     if (type.form == Type::Array) {
-        const auto& element = *type.element;
-        if (element.contains_result() || element.needs_cleanup() || !element.copyable()) {
+        const auto& element = type_facts(program, *type.element);
+        if (element.contains_result || element.cleanup || !element.copyable) {
             source.fail("E0901",
                         "arrays of result-bearing or noncopyable elements are not implemented",
                         span);
@@ -575,12 +784,13 @@ void validate_array_storage(const Program& program, Source& source, const Type& 
         validate_array_storage(program, source, *type.error, span);
     }
     if (!type.reference() && type.form != Type::Owner &&
-        storage_layout(program, type).size > storage_limit) {
+        memoized_layout(program, type).size > storage_limit) {
         source.fail("E0002",
                     "implementation limit: a value may occupy at most 1 MiB (" +
                         std::to_string(storage_limit) + " bytes)",
                     span);
     }
+    facts.storage_valid = true; // unordered_map references survive the rehashes above
 }
 void validate_result_storage(Source& source, const Type& type, Span span) {
     if ((type.reference() || type.form == Type::Owner) && type.element->contains_result()) {
@@ -765,6 +975,7 @@ class Checker {
                     auto binding_type =
                         borrowed ? Type::compose(e.args[0]->type.form, field->type) : field->type;
                     arm->types.push_back(binding_type);
+                    charge_value_results(program, s, binding_type, arm->span);
                     arm->symbols.push_back(
                         arm->bindings[i] == "_"
                             ? -1
@@ -1620,7 +1831,12 @@ class Checker {
         }
         return v;
     }
+    // Every value borrow analysis and lowering track spends its result positions here.
     void expression(E& e, std::optional<Type> expected = {}) {
+        expression_value(e, std::move(expected));
+        charge_value_results(program, s, e->type, e->span);
+    }
+    void expression_value(E& e, std::optional<Type> expected) {
         const bool unsized_allowed = allow_unsized;
         allow_unsized = false;
         validate_qualification(e);
@@ -2291,6 +2507,7 @@ class Checker {
             }
             scopes.emplace_back();
             st.type = *st.condition->type.element;
+            charge_value_results(program, s, st.type, st.span);
             st.symbol = bind(st.name, st.type, false, st.span);
             bool a = statement(*st.body, false);
             scopes.pop_back();
@@ -2419,10 +2636,15 @@ void check(Program& program, bool executable) {
     for (const auto& unit : program.units) {
         source_bytes += unit->source->text.size();
     }
-    program.alias_expansion_limit = std::max(
-        program.alias_expansion_limit, source_bytes > SIZE_MAX / alias_expansion_per_source_byte
-                                           ? SIZE_MAX
-                                           : source_bytes * alias_expansion_per_source_byte);
+    program.type_name_budget =
+        std::max(program.type_name_budget, source_bytes > SIZE_MAX / type_name_bytes_per_source_byte
+                                               ? SIZE_MAX
+                                               : source_bytes * type_name_bytes_per_source_byte);
+    // One compilation's types per thread: a long-lived thread (fuzzer, editor service) must not
+    // keep every earlier compilation's interned types.
+    reset_type_interning();
+    program.type_name_bytes_start = interned_type_name_bytes();
+    program.alias_result_budget = std::max(program.alias_result_budget, source_bytes);
     for (auto& unit : program.units) {
         auto& source = *unit->source;
         std::set<std::string> names;
@@ -2524,14 +2746,10 @@ void check(Program& program, bool executable) {
                     unit->source->fail("E0102", "an enum requires at least one variant",
                                        enumeration.span);
                 }
-                size_t members = enumeration.variants.size();
-                for (const auto& variant : enumeration.variants) {
-                    members += variant.fields.size();
-                }
-                if (members > 4096) {
-                    unit->source->fail(
-                        "E0002", "prototype enum limit is 4096 total variants and payload fields",
-                        enumeration.span);
+                // Representation bound only: the tag is an i32.
+                if (enumeration.variants.size() > static_cast<size_t>(INT32_MAX)) {
+                    unit->source->fail("E0002", "an enum exceeds 2^31 - 1 variants (i32 tag)",
+                                       enumeration.span);
                 }
                 std::set<std::string> names;
                 for (auto& variant : enumeration.variants) {
@@ -2676,10 +2894,18 @@ void check(Program& program, bool executable) {
     std::map<std::string, size_t> depths;
     using Measured = std::pair<StorageLayout, size_t>;
     std::function<Measured(const Type&, Source&, Span)> layout;
+    const size_t aggregate_limit = depth_limits().aggregate;
+    const auto aggregate_message = [&] {
+        return "aggregate nesting exceeds the compiler's stack-derived limit of " +
+               std::to_string(aggregate_limit) + " levels";
+    };
     layout = [&](const Type& type, Source& source, Span span) -> Measured {
         const auto check = [&](const Measured& measured) {
-            if (measured.first.size > storage_limit || measured.second > 64) {
-                source.fail("E0002", "aggregate layout exceeds 1 MiB or 64 levels", span);
+            if (measured.first.size > storage_limit) {
+                source.fail("E0002", "aggregate layout exceeds 1 MiB", span);
+            }
+            if (measured.second > aggregate_limit) {
+                source.fail("E0002", aggregate_message(), span);
             }
             return measured;
         };
@@ -2706,8 +2932,8 @@ void check(Program& program, bool executable) {
             found != program.nominal_layouts->end()) {
             return {found->second, depths.at(type.name)};
         }
-        if (active.size() >= 64) {
-            source.fail("E0002", "aggregate nesting limit is 64", span);
+        if (active.size() >= aggregate_limit) {
+            source.fail("E0002", aggregate_message(), span);
         }
         active.insert(type.name);
         size_t depth = 1;
@@ -2838,6 +3064,14 @@ void check(Program& program, bool executable) {
                 validate_result_storage(*unit.source, function.result, function.span);
                 for (const auto& parameter : function.parameters) {
                     validate_result_storage(*unit.source, parameter.type, parameter.span);
+                }
+            }
+            // Signatures resolved before traits were final; charge their nominal result
+            // positions now (later uses are charged by resolve_type).
+            for (const auto& function : unit.module.functions) {
+                charge_nominal_results(program, *unit.source, function.result, function.span);
+                for (const auto& parameter : function.parameters) {
+                    charge_nominal_results(program, *unit.source, parameter.type, parameter.span);
                 }
             }
             checkers[index]->run(executable && index == 0);

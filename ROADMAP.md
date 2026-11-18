@@ -72,7 +72,9 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
       switch + ICE rework, security review (steps 7-11)
 - [ ] P1c parallel + incremental codegen (0.3.13): CGUs, parallel codegen, per-CGU cache (keyed BLAKE3, deep
       interface hash, security review), no-op manifest, differential fuzz (steps 12-16)
-- [ ] P1d frontend scale (0.3.14): throughput >= 20 MB/s/thread, parallel frontend, body skip only on budget miss
+- [ ] P1d frontend scale (0.3.14) + borrow-checker scaling from step 1c (persistent / shared borrow state:
+      sequential loops and many live borrows are quadratic, nested loops with locals ~d^4; doc "Step 1c"):
+      throughput >= 20 MB/s/thread, parallel frontend, body skip only on budget miss
       (steps 17-19)
 - [ ] P1e O2 + link + sign-off (0.3.15): O2 strategy A/B (cold <= clang -O2 on C twin), O1-class fast-dev profile
   (step 20b), link scaling / in-process lld decision (steps 20-22)

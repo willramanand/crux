@@ -1,4 +1,5 @@
 #include "crux.hpp"
+#include "stack.hpp"
 
 #include <cctype>
 #include <deque>
@@ -157,12 +158,18 @@ class Parser {
     }
     size_t pos = 0;
     std::optional<Token> type_remainder;
-    int depth = 0;
+    size_t depth = 0;
+    // Recursion guards derived from this thread's stack (stack.hpp). Later passes recurse once
+    // per syntax level too, so these also bound the checker, borrow analysis and lowering.
+    const DepthLimits limits = depth_limits();
     struct Guard {
         Parser& p;
         explicit Guard(Parser& p) : p(p) {
-            if (++p.depth > 256) {
-                p.s.fail("E0002", "prototype nesting limit is 256", p.peek().span);
+            if (++p.depth > p.limits.nesting) {
+                p.s.fail("E0002",
+                         "nesting exceeds the compiler's stack-derived limit of " +
+                             std::to_string(p.limits.nesting) + " levels",
+                         p.peek().span);
             }
         }
         ~Guard() {
@@ -205,8 +212,12 @@ class Parser {
         if (code != "E0003" && code != "E0004" && code != "E0106") {
             throw Stop{};
         }
-        if (s.diagnostics.size() >= 32) {
-            s.fail("E0002", "prototype diagnostic limit is 32", peek().span);
+        if (const size_t limit = error_limit(); limit != 0 && s.diagnostics.size() >= limit) {
+            s.fail("E0002",
+                   "stopped after " + std::to_string(limit) +
+                       " errors in this file; raise or disable the cutoff with --error-limit N "
+                       "(0 = unlimited)",
+                   peek().span);
         }
         if (pos == origin && peek().kind != Token::End) {
             take();
@@ -294,9 +305,6 @@ class Parser {
                        argument.span);
             }
             result.push_back({predicate.text, std::move(value), {start.span.start, end.span.end}});
-            if (result.size() > 64) {
-                s.fail("E0002", "a declaration supports at most 64 target predicates", start.span);
-            }
         }
         return result;
     }
@@ -459,7 +467,10 @@ class Parser {
         return 0;
     }
     void tree_limit(Expr& e) {
-        e.tree_depth = 1;
+        // A call through a dotted name keeps its segments' depth (see the name fold in
+        // postfix parsing).
+        e.tree_depth =
+            e.kind == Expr::Call ? 1 + static_cast<size_t>(std::ranges::count(e.text, '.')) : 1;
         for (const auto& arg : e.args) {
             e.tree_depth = std::max(e.tree_depth, arg->tree_depth + 1);
         }
@@ -471,8 +482,11 @@ class Parser {
                 e.tree_depth = std::max(e.tree_depth, arm->expr->tree_depth + 1);
             }
         }
-        if (e.tree_depth > 256) {
-            s.fail("E0002", "prototype expression tree limit is 256", e.span);
+        if (e.tree_depth > limits.expression) {
+            s.fail("E0002",
+                   "expression tree depth exceeds the compiler's stack-derived limit of " +
+                       std::to_string(limits.expression),
+                   e.span);
         }
     }
     void initializer(Expr& e) {
@@ -608,10 +622,6 @@ class Parser {
                 } else {
                     while (eat(",") && !at("]")) {
                         left->args.push_back(expr());
-                        if (left->args.size() > 65536) {
-                            s.fail("E0002", "prototype array literal limit is 65536 elements",
-                                   left->args.back()->span);
-                        }
                     }
                 }
             }
@@ -691,6 +701,16 @@ class Parser {
                 take();
                 left->text += '.' + identifier().text;
                 left->span.end = ts[pos - 1].span.end;
+                // The checker expands a local-rooted dotted name into one Member node per
+                // segment, and every later pass recurses through that chain: charge it as
+                // expression depth here, before any tree is built.
+                ++left->tree_depth;
+                if (left->tree_depth > limits.expression) {
+                    s.fail("E0002",
+                           "expression tree depth exceeds the compiler's stack-derived limit of " +
+                               std::to_string(limits.expression),
+                           left->span);
+                }
                 continue;
             }
             if (at(".") && lowest <= 13) {

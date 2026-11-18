@@ -23,6 +23,31 @@ SEEDS = json.loads((ROOT / "docs/conformance_cases.json").read_text())
 C_INTEROP = json.loads((ROOT / "docs/c_interop_cases.json").read_text())
 SYNTAX = json.loads((ROOT / "docs/syntax_adjustment_cases.json").read_text())
 WORK.mkdir(parents=True, exist_ok=True)
+
+
+INVOKE_LOCK = threading.Lock()
+
+
+def children_cpu_seconds():
+    """User + system CPU seconds of all reaped POSIX children so far."""
+    import resource
+    usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return usage.ru_utime + usage.ru_stime
+
+
+def process_cpu_seconds(process):
+    """User + kernel CPU seconds of a finished Windows child (its handle is still open).
+
+    Uses Popen's private `_handle`: no public API exposes the child's process handle, and
+    reopening it by pid after exit could name a recycled process."""
+    import ctypes
+    from ctypes import wintypes
+    times = [wintypes.FILETIME() for _ in range(4)]
+    if not ctypes.windll.kernel32.GetProcessTimes(wintypes.HANDLE(int(process._handle)),
+                                                  *map(ctypes.byref, times)):
+        return float("inf")
+    ticks = lambda t: (t.dwHighDateTime << 32) | t.dwLowDateTime
+    return (ticks(times[2]) + ticks(times[3])) / 1e7
 REPORT_WORK = WORK
 RUN = Path(tempfile.mkdtemp(prefix="run-",dir=WORK))
 # Keep cache inspection local to this suite; previous runs must not affect its cost or observations.
@@ -45,9 +70,30 @@ class CompilerTests(unittest.TestCase):
         source.write_bytes(text.encode() if isinstance(text, str) else text)
         return source
 
-    def invoke(self, *args):
-        return subprocess.run([str(COMPILER), *map(str, args)], cwd=WORK,
-                              capture_output=True, text=True, encoding="utf-8", timeout=20)
+    def invoke(self, *args, env=None):
+        """Run the compiler; `self.last_cpu` = its user + kernel CPU seconds. Cost bounds assert
+        CPU, not wall: CPU stays put when ctest -j and other builds share the host, wall does
+        not. The 20 s timeout is only the hang guard."""
+        command = [str(COMPILER), *map(str, args)]
+        # POSIX: the reaped-children rusage delta around the run is this child's CPU (plus
+        # anything it waited for). The lock keeps concurrent invoke() calls from reaping inside
+        # each other's window; other children reaped meanwhile could only raise the figure.
+        with INVOKE_LOCK, subprocess.Popen(
+                command, cwd=WORK, env=dict(os.environ, **env) if env else None,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                encoding="utf-8") as process:
+            before = children_cpu_seconds() if os.name != "nt" else 0.0
+            try:
+                stdout, stderr = process.communicate(timeout=20)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.communicate()
+                raise
+            if os.name == "nt":
+                self.last_cpu = process_cpu_seconds(process)
+            else:
+                self.last_cpu = children_cpu_seconds() - before
+        return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
     def envelope(self, result):
         self.assertTrue(0 <= result.returncode < 0x80000000,
@@ -67,13 +113,20 @@ class CompilerTests(unittest.TestCase):
                 self.assertTrue(0 <= span["start_byte"] <= span["end_byte"] <= path.stat().st_size)
         return data
 
-    def reject(self, text, code, status="error"):
+    def reject(self, text, code, status="error", env=None):
         source = self.fixture(text)
-        result = self.invoke("check", source, "--format", "json")
+        result = self.invoke("check", source, "--format", "json", env=env)
         data = self.envelope(result)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(data["status"], status)
         self.assertIn(code, [d["code"] for d in data["diagnostics"]], data)
+        return data
+
+    def accept(self, text, env=None):
+        source = self.fixture(text)
+        result = self.invoke("check", source, "--format", "json", env=env)
+        data = self.envelope(result)
+        self.assertEqual(result.returncode, 0, data)
         return data
 
     def native(self, text, exit_code=None, panic=None, mode="debug"):
@@ -383,7 +436,8 @@ class CompilerTests(unittest.TestCase):
         self.assertNotEqual(build_metadata(),replacement)
 
     def test_cleanup_analysis_bounds(self):
-        self.reject("module bounded_defer; fn done(){} fn main(){"+"defer done();"*4097+"}","E0002")
+        # No per-function count: 5000 deferred calls (above the old 4096 cap) compile and run.
+        self.native("module many_defers; fn done(){} fn main():i32{"+"defer done();"*5000+"return 42;}",42)
         chain="".join(f"fn h{i}(v:&mut D){{h{i+1}(v);}}" for i in range(299))
         self.reject("module bounded_effects; struct D{n:i32;} "+chain+"fn h299(v:&mut D){*v=D{n:0};} drop fn D(self:&mut D){h0(self);} fn main(){}","E0210")
 
@@ -482,8 +536,9 @@ class CompilerTests(unittest.TestCase):
         data=self.envelope(result)
         self.assertGreaterEqual(sum(d["code"]=="E0003" for d in data["diagnostics"]),3)
         self.assertEqual(data["checks"]["types"],"not_run")
-        variants=",".join(f"v{i}" for i in range(4097))
-        self.reject("module enum_bounds; enum Large{"+variants+"} fn main(){}","E0002")
+        # No variant count cap (the old one was 4096): the tag is i32.
+        variants=",".join(f"v{i}" for i in range(5000))
+        self.native("module enum_bounds; enum Large{"+variants+",} fn pick(e:Large):i32{return match e{.v4999=>42,_=>0,};} fn main():i32{return pick(.v4999);}",42)
         self.reject("module enum_join; enum E{a,b,} struct Item{n:i32;} fn take(x:own Item){} fn run(e:E){let x=new Item{n:1};match e{.a=>{take(move x);}.b=>{}}let n=x.n;} fn main(){}","E0203")
 
     def test_enum_rejections(self):
@@ -954,9 +1009,13 @@ class CompilerTests(unittest.TestCase):
         for body in cases:
             with self.subTest(body=body):self.reject(prefix+body,"E0301")
         self.reject(prefix+"fn optional():Result<i32,E>?{return null;} fn main(){defer optional();}","E0303")
+        # Result nesting is bounded by the stack-derived type depth, not a fixed 64: 300 levels
+        # pass; the same source on the smallest (8 MiB) frontend stack gets E0002, not a crash.
         nested="i32"
-        for _ in range(64):nested="Result<"+nested+",E>"
-        self.reject("module result_depth; enum E{bad,} fn f(r:"+nested+"){discard r;} fn main(){}","E0002")
+        for _ in range(300):nested="Result<"+nested+",E>"
+        deep="module result_depth; enum E{bad,} fn f(r:"+nested+"){discard r;} fn main(){}"
+        self.accept(deep)
+        self.reject(deep,"E0002",env={"CRUX_INTERNAL_STACK_SIZE":str(8<<20)})
         self.reject("module result_borrow; enum E{bad,} fn f():Result<i32,Result<&i32,E>>{} fn main(){}","E0204")
 
     def test_nested_result_partial_arguments(self):
@@ -1062,9 +1121,12 @@ class CompilerTests(unittest.TestCase):
         self.reject("module forward_results; fn f(value:&Outer){} struct Outer{box:Box;} struct Box{r:Result<i32,E>;} enum E{bad,} fn main(){}","E0902","unsupported")
 
     def test_result_projection_budget(self):
-        types="enum E{bad,} struct Layer0{r:Result<i32,E>;}"
-        for i in range(1,14):types+=f"struct Layer{i}{{a:Layer{i-1};b:Layer{i-1};}}"
-        self.reject("module projection_limit;"+types+"fn take(value:Layer13){discard value;} fn main(){}","E0002")
+        def layers(count):
+            return "enum E{bad,} struct Layer0{r:Result<i32,E>;}"+"".join(f"struct Layer{i}{{a:Layer{i-1};b:Layer{i-1};}}" for i in range(1,count+1))
+        # 8192 result positions (the old projection cap was 4096) are tracked; doubling stops at
+        # the value storage bound, not at a projection count.
+        self.accept("module projection_limit;"+layers(13)+"fn take(value:Layer13){discard value;} fn main(){}")
+        self.reject("module projection_storage;"+layers(17)+"fn take(value:Layer17){discard value;} fn main(){}","E0002")
 
     def test_result_aggregate_cleanup(self):
         prefix="enum E{bad,} struct Item{n:i32;} struct Pack{held:own Item;r:Result<i32,E>;} struct Wrap{r:Result<own Item,E>;} "
@@ -1363,8 +1425,17 @@ class CompilerTests(unittest.TestCase):
         ]
         for body,code in cases:
             with self.subTest(body=body): self.reject('module tests::bad_values; '+body,code)
-        chain="".join(f"struct T{i} {{next:T{i+1};}}" for i in range(70))+"struct T70{x:i32;} fn main(){}"
-        self.reject("module limits; "+chain,"E0002")
+        # Aggregate nesting is stack-derived (the old cap was 64): 2000 levels pass, and the same
+        # chain on the smallest (8 MiB) frontend stack gets E0002 instead of overflowing it.
+        chain="".join(f"struct T{i} {{next:T{i+1};}}" for i in range(2000))+"struct T2000{x:i32;} fn main(){}"
+        self.accept("module limits; "+chain)
+        self.reject("module limits; "+chain,"E0002",env={"CRUX_INTERNAL_STACK_SIZE":str(8<<20)})
+        # Review finding: failing to start the big frontend thread was fatal. It now falls back to
+        # the calling thread under the main-thread budget: ordinary programs still compile and the
+        # deep chain gets the 8 MiB guard's E0002 (the old binary ignored the hook and accepted).
+        no_thread={"CRUX_INTERNAL_STACK_THREAD":"fail"}
+        self.accept("module limits; struct T{x:i32;} fn main(){}",env=no_thread)
+        self.reject("module limits; "+chain,"E0002",env=no_thread)
         expanding="struct T0{x:i64;}"+"".join(f"struct T{i} {{a:T{i-1};b:T{i-1};}}" for i in range(1,20))+" fn main(){}"
         self.reject("module limits; "+expanding,"E0002")
 
@@ -1640,7 +1711,71 @@ class CompilerTests(unittest.TestCase):
     def test_reference_analysis_limits(self):
         parameters=",".join(f"r{i}:&i32" for i in range(4097))
         arguments=",".join(f"r{i}" for i in range(4097))
-        self.reject("module ref_limits;fn target("+parameters+"){}fn forward("+parameters+"){target("+arguments+");}fn main(){}","E0002")
+        # No per-function reference count (the old liveness cap was 4096).
+        self.accept("module ref_limits;fn target("+parameters+"){}fn forward("+parameters+"){target("+arguments+");}fn main(){}")
+        # No loan count (the old cap was 16384 per function): 17000 borrow sites, scoped and as
+        # returned reborrows.
+        self.accept("module many_loans; fn main(): i32 { var x: i32 = 0;"+"{ let r: &i32 = &x; discard r; }"*17000+"return 0; }")
+        returns="".join(f"if (c == {i}) {{ return &*a; }}" for i in range(17000))
+        self.accept("module many_returns; fn f(a: &i32, c: i32): &i32 {"+returns+"return a; } fn main() {}")
+        # No analysis step budget (the old one was 1e6, hit at 16 levels): nested loops restart
+        # from their previous head, so 64 levels stay polynomial.
+        nested="var x: i32 = 0; var y: i32 = 0; var r: &i32 = &x;"+"while (x > 1) { discard r; r = &y;"*64+"discard r;"+"}"*64
+        self.accept("module nested_loops; fn main(): i32 {"+nested+"return 0; }")
+
+    @staticmethod
+    def loan_chain(n, tail="", wrap=0):
+        """Each round of this loop carries the loan of y one link further down the chain
+        r0 <- r1 <- ... <- rN, so it takes N + 1 rounds to converge, and the verdict depends on
+        reaching the end: writing y while rN is live is a conflict only once the loan reached rN.
+        `wrap` nests the loop in that many enclosing loops; `tail` follows them."""
+        loop="while (x < 10) {"+"".join(f"r{i} = r{i-1};" for i in range(n,0,-1))+"r0 = &y;}"
+        for _ in range(wrap):
+            loop="while (flag) {"+loop+"}"
+        return ("module loop_rounds; fn f(flag: bool): i32 { var x: i32 = 0; var y: i32 = 0;"
+                +"".join(f"var r{i}: &i32 = &x;" for i in range(n+1))+loop+tail
+                +f"discard r{n}; return 0; }} fn main() {{}}")
+
+    @unittest.skipUnless(os.environ.get("CRUX_SLOW_TESTS"),"slow: its own ctest (loop-rounds)")
+    def test_loop_rounds_above_old_cap(self):
+        # Review finding: the loop-round cap (256) had no test. 260 links take 261+ rounds (the
+        # old binary stopped with "did not converge within 256 iterations"). Cubic in N (N rounds
+        # of N statements over N references): about a minute per compile in Debug, hence its own
+        # ctest that runs beside conformance.
+        def check(text):
+            return subprocess.run([str(COMPILER),"check",str(self.fixture(text)),"--format","json"],
+                                  cwd=WORK,capture_output=True,text=True,encoding="utf-8",timeout=900)
+        accepted=check(self.loan_chain(260))
+        self.assertEqual(accepted.returncode,0,accepted.stdout[:2000])
+        rejected=self.envelope(check(self.loan_chain(260,"y = 1;")))
+        self.assertIn("E0902",[d["code"] for d in rejected["diagnostics"]],rejected)
+
+    def test_nested_loop_verdicts(self):
+        # Review finding: re-analysis from the previous head must not change a loop's verdict.
+        # The same loop alone and nested inside 1 and 3 enclosing loops gets the same result.
+        chain=self.loan_chain
+        def verdict(text):
+            result=self.invoke("check",self.fixture(text),"--format","json")
+            return result.returncode,sorted(d["code"] for d in self.envelope(result)["diagnostics"])
+        def wrapped(prefix,loop,tail,wrap):
+            for _ in range(wrap):
+                loop="while (flag) {"+loop+"}"
+            return ("module loop_verdicts; fn use(r:&mut i32){} fn step(r:&mut i32){*r+=1;}"
+                    "fn f(flag: bool) {"+prefix+loop+tail+"} fn main() {}")
+        families=[[chain(40,tail,wrap) for wrap in (0,1,3)] for tail in ("","y = 1;","x = 1;")]
+        for prefix,loop,tail in [
+            ("var x=1;var r=&mut x;","while(flag){use(move r);if(flag){continue;}r=&mut x;}",""),
+            ("var x=40;var r=&mut x;","for(var i=0;i<2;i+=1){step(move r);r=&mut x;}","*r=1;"),
+            ("var x=40;var y=42;var r=&mut x;","for(var i=0;i<2;i+=1){r=&mut y;let n=*r;}","y=1;"),
+            ("var x=40;var y=42;var r=&x;","while(flag){let n=*r;r=&y;}","y=1;"),
+            ("var x=40;var y=42;var r=&x;","while(flag){let n=*r;r=&y;}","y=1;let m=*r;"),
+            ("var x=40;var y=42;var r=&x;","while(flag){let n=*r;r=&y;}","x=1;let m=*r;"),
+        ]:
+            families.append([wrapped(prefix,loop,tail,wrap) for wrap in (0,1,3)])
+        for alone,*nested in families:
+            expected=verdict(alone)
+            for text in nested:
+                with self.subTest(text=text[:120]): self.assertEqual(verdict(text),expected)
 
     def test_reference_control_flow(self):
         positives=[
@@ -1861,11 +1996,63 @@ class CompilerTests(unittest.TestCase):
             self.assertTrue({"E0002", "E0110"} & set(codes), data)
 
     def test_nesting_and_malformed_smoke(self):
-        self.reject("module types; fn f(x:"+"("*300+"i32"+")"*300+"){}", "E0002")
-        self.reject("module types; fn f(x:"+"& "*300+"i32){}", "E0002")
-        self.reject("module x; fn main(){let x="+"+".join(["1"]*1000)+";}","E0002")
-        self.reject("module x; fn main(){let x="+"("*300+"1"+")"*300+";}","E0002")
-        self.reject("module x; fn main(){"+"{"*300+"}"*300+"}","E0002")
+        # Depth guards derive from the frontend stack (the old fixed caps were 256): deep but
+        # legitimate nesting passes; absurd nesting, or the same source on the smallest (8 MiB)
+        # frontend stack, gets E0002 instead of overflowing the stack.
+        small={"CRUX_INTERNAL_STACK_SIZE":str(8<<20)}
+        deep=[
+            "module types; fn f(x:"+"("*300+"i32"+")"*300+"){} fn main(){}",
+            "module x; fn main(){let x="+"+".join(["1"]*1000)+";}",
+            "module x; fn main(){let x="+"("*300+"1"+")"*300+";}",
+            "module x; fn main(){"+"{"*300+"}"*300+"}",
+        ]
+        for text in deep:
+            with self.subTest(text=text[:40]):
+                self.accept(text)
+                self.reject(text,"E0002",env=small)
+        self.reject("module types; fn f(x:"+"& "*300+"i32){} fn main(){}","E0002",env=small)
+        for absurd in (
+            "module types; fn f(x:"+"("*100000+"i32"+")"*100000+"){} fn main(){}",
+            "module x; fn main(){let x="+"+".join(["1"]*100000)+";}",
+            "module x; fn main(){let x="+"("*100000+"1"+")"*100000+";}",
+            "module x; fn main(){"+"{"*100000+"}"*100000+"}",
+            "module x; fn main(){let x="+"-"*100000+"1;}",
+        ):
+            with self.subTest(absurd=absurd[:40]):self.reject(absurd,"E0002")
+        # Review finding: a dotted field chain is folded into one name token, and the checker
+        # expands it into one Member node per segment; the chain was not charged as expression
+        # depth, so a long one overflowed the stack (0xC00000FD at 12751 valid levels). The
+        # segments count against the expression limit (1024 at 256 MiB) before any tree exists.
+        def chain(levels):
+            structs="struct T0{x:i32;} "+"".join(f"struct T{i}{{next:T{i-1};}} " for i in range(1,levels+1))
+            return "module fields; "+structs+f"fn f(v:T{levels}):i32{{return v"+".next"*levels+".x;} fn main(){}"
+        self.accept(chain(1000))
+        self.reject(chain(1000),"E0002",env=small)
+        self.reject(chain(1100),"E0002")
+        self.reject(chain(14000),"E0002")  # under the aggregate limit (16384); crashed before
+        for absurd in (
+            "module fields; fn main(){let v=1;let x=v"+".a"*100000+";}",
+            "module fields; fn main(){let x=v"+".a"*100000+";}",
+            "module fields; fn main(){let v=1;v"+".a"*100000+"();}",
+        ):
+            with self.subTest(absurd=absurd[-40:]):
+                self.reject(absurd,"E0002")
+                self.reject(absurd,"E0002",env=small)
+        # The per-file parse error cutoff defaults to 32 and is configurable (0 = unlimited).
+        broken=self.fixture("module errors; fn main(){"+"let = 1;"*40+"}")
+        def errors(*options):
+            data=self.envelope(self.invoke("check",broken,"--format","json",*options))
+            return [d["code"] for d in data["diagnostics"]]
+        default=errors()
+        self.assertEqual(default.count("E0003"),32,default)
+        self.assertIn("E0002",default)
+        self.assertEqual(errors("--error-limit","0").count("E0003"),40)
+        self.assertNotIn("E0002",errors("--error-limit","0"))
+        limited=errors("--error-limit","5")
+        self.assertEqual(limited.count("E0003"),5,limited)
+        self.assertIn("E0002",limited)
+        for bad in ("x","-1","","99999999999999999999999"):
+            with self.subTest(error_limit=bad):self.assertEqual(errors("--error-limit",bad),["E0005"])
         rng=random.Random(20261116)
         alphabet="{}();,:.+-*/%<>=!~&|^?[] abcfn012\n"
         started=time.monotonic()
@@ -2822,6 +3009,15 @@ class CompilerTests(unittest.TestCase):
         self.assertEqual(data['diagnostics'][0]['code'],'E0901',data)
         self.assertIn('global',data['diagnostics'][0]['message'])
 
+    def test_declaration_and_name_counts_are_not_capped(self):
+        # Old caps: 64 target predicates per declaration, 64 KiB per type name, 128 projection
+        # path components (with 64 aggregate levels).
+        self.accept("module predicates;"+'@target::os("windows")'*70+" fn f(){} fn main(){}")
+        name="A"*70000
+        self.accept(f"module long_name; struct {name}{{x:i32;}} fn f(v:{name}){{}} fn main(){{}}")
+        chain="enum E{bad,} struct T0{r:Result<i32,E>;}"+"".join(f"struct T{i}{{n:T{i-1};}}" for i in range(1,131))
+        self.accept("module long_path;"+chain+" fn take(v:T130){discard v;} fn main(){}")
+
     def test_target_invalid_predicates_values_and_syntax(self):
         for annotation,code in [('@target::cpu("fast")','E0120'),('@target::os("posix")','E0121'),
                                 ('@target::os("win64")','E0121'),('@target::arch("guess")','E0121'),
@@ -3259,6 +3455,10 @@ fn main(): i32 { var a: u8[2] = [1, 2]; var i: usize = 2; a[i] = 0; return 0; }
         self.native("module main; fn main(): i32 { var a: u8[4096] = [" + values +
                     "]; a[5] = 2; return a[5] as i32; }", 2)
         self.assertLess(time.monotonic() - started, 8.0)
+        # No element count cap (the old one was 65536): storage bounds literals.
+        values = ", ".join(["1"] * 70000)
+        self.native("module main; fn main(): i32 { let a: u8[70000] = [" + values +
+                    "]; return (a[69999] as i32) + 41; }", 42)
 
     AGGREGATE_COPIES = """module main;
 struct Inner { v: u8[3]; w: i32; }
@@ -3793,10 +3993,9 @@ fn main(): i32 {
         locals_ = " ".join(f"let o{i}: (&S0)? = null;" for i in range(200))
         source = self.fixture("module main; " + structs + " struct S16 { x: u8; } "
                               "fn f(x: &S0) {} fn main(): i32 { " + locals_ + " return 7; }")
-        started = time.monotonic()
         result = self.invoke("check", source, "--format", "json")
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertLess(time.monotonic() - started, 5.0)
+        self.assertLess(self.last_cpu, 5.0)
 
     def test_alias_and_constant_lookups_scale(self):
         # Alias, `Enum.variant` and array-length constant lookups once scanned the whole module
@@ -3807,10 +4006,9 @@ fn main(): i32 {
 
         def timed(declarations):
             source = self.fixture("module main; " + declarations + "fn main() {}")
-            started = time.monotonic()
             result = self.invoke("check", source, "--format", "json")
             self.assertEqual(result.returncode, 0, result.stdout[:2000])
-            return time.monotonic() - started
+            return self.last_cpu
 
         constants = "".join(f"const C{i}: usize = 2; " for i in range(n))
 
@@ -3900,6 +4098,11 @@ fn main(): i32 {
             ("const N: usize = 4; fn f(N: usize) { let a: u8[N] = [1, 2, 3, 4]; }", "E0102"),
             ("fn f(a: u8[0x8000_0001]) {}", "E0002"),
             ("const N: usize = 0x4000_0000; fn f(a: u8[N * 2 + 1]) {}", "E0002"),
+            # Lengths are bounded by their i64 representation, not 2^31: only storage limits
+            # sized elements, so zero-size elements take any representable length.
+            ("struct Z {} fn f(a: Z[0x1_0000_0000]) {}", None),
+            ("struct Z {} fn f(a: Z[0x7FFF_FFFF_FFFF_FFFF]) {}", None),
+            ("struct Z {} fn f(a: Z[0x8000_0000_0000_0000]) {}", "E0002"),
             ("fn f(a: u8[Q]) {}", "E0100"),
             ("const N: usize = 4; const M: usize = N; fn f(a: u8[M + 1]) { let b: u8[5] = a; }", None),
             ("fn f(a: u8[4_]) {}", "E0003"),
@@ -4065,13 +4268,14 @@ fn main(): i32 {
             ("fn f(a: SliceMut<u8>) { let s: Slice<u8> = a; s[0] = 1; }", "E0104"),
             ("fn f(): &u8 { let a: u8[1] = [1]; return &a[0]; }", "E0204"),
             ("fn f(xs: E[2]) {} enum E { a { o: own i32 }, b }", "E0901"),
-            ("fn f(a: u8" + "[1]" * 257 + ") {}", "E0002"),
-            ("fn f(a: u8" + "[1]" * 10000 + ") {}", "E0002"),
+            ("fn f(a: u8" + "[1]" * 100000 + ") {}", "E0002"),
         ]
         for declarations, code in modules:
             with self.subTest(declarations=declarations):
                 self.reject("module main; " + declarations + " fn main() {}", code,
                             "unsupported" if code == "E0901" else "error")
+        # Array nesting follows the stack-derived type depth (the old fixed cap was 256).
+        self.accept("module main; fn f(a: u8" + "[1]" * 1000 + ") {} fn main() {}")
 
     def test_mutable_slices(self):
         program = """module main;
@@ -4440,6 +4644,11 @@ fn main(): i32 {
         data = self.reject("module main; type Bytes = u8[4]; fn f(x: Bytes): u8[3] { return x; } "
                            "fn main() {}", "E0102")
         self.assertIn("expected u8[3], found Bytes (= u8[4])", data["diagnostics"][0]["message"])
+        # Review finding: composites are interned, and an alias spelling of a part must not leak
+        # from the first use that built `A?` into a later `B?` of the same underlying type.
+        data = self.reject("module main; type A = u8[2]; type B = u8[2]; fn f(x: A?) {} "
+                           "fn g(y: B?) { if let v = y { let z: i32 = v; } } fn main() {}", "E0102")
+        self.assertIn("found B (= u8[2])", data["diagnostics"][0]["message"])
         # Modules: pub aliases import like other items; private ones do not.
         files = {
             "main.cx": "module app; import data; import data::Word; "
@@ -4481,49 +4690,98 @@ fn main(): i32 {
         dependency = source.parent / "data.cx"
         dependency.write_text("module data; pub type Word = u32;")
         self.assertNotEqual(build(), original)
-        # Bounds: untrusted source cannot expand aliases without limit.
-        chain = "type A0 = u8; " + "".join(f"type A{i} = A{i - 1}; " for i in range(1, 64))
-        data = self.envelope(self.invoke("check", self.fixture("module main; " + chain
-                                                               + "fn main() {}"), "--format", "json"))
-        self.assertEqual(data["status"], "success", data)
+        # Bounds: untrusted source cannot expand aliases without limit. Alias uses are interned
+        # (O(1) each), so chain length and depth follow the stack-derived guards (old fixed caps:
+        # chain 64, type depth 512) and on the smallest (8 MiB) frontend stack the same source
+        # gets E0002 instead of overflowing it.
+        small = {"CRUX_INTERNAL_STACK_SIZE": str(8 << 20)}
         deep = "[1]" * 200
-        bounds = {
-            "chain": chain + "type A64 = A63; ",
-            "reverse chain": "".join(f"type A{i} = A{i - 1}; " for i in range(70, 0, -1))
-                             + "type A0 = u8; ",
-            "doubling": "type R0 = Result<u8, u8>; "
-                        + "".join(f"type R{i} = Result<R{i - 1}, R{i - 1}>; " for i in range(1, 40)),
+        legit = {
+            "chain": "type A0 = u8; " + "".join(f"type A{i} = A{i - 1}; " for i in range(1, 1001))
+                     + "fn f(x: A1000) {} ",
+            "reverse chain": "".join(f"type A{i} = A{i - 1}; " for i in range(1000, 0, -1))
+                             + "type A0 = u8; fn f(x: A1000) {} ",
             "depth": f"type A0 = u8{deep}; type A1 = A0{deep}; type A2 = A1{deep}; ",
             "use depth": f"type A0 = u8{deep}; type A1 = A0{deep}; fn f(x: A1{deep}) {{}} ",
+        }
+        for name, declarations in legit.items():
+            with self.subTest(legit=name):
+                self.accept("module main; " + declarations + "fn main() {}")
+                self.reject("module main; " + declarations + "fn main() {}", "E0002", env=small)
+        bounds = {
+            # Distinct names of exponential length: the type-name budget.
+            "doubling": "type R0 = Result<u8, u8>; "
+                        + "".join(f"type R{i} = Result<R{i - 1}, R{i - 1}>; " for i in range(1, 40)),
             "lazy depth": "".join(f"type A{i} = A{i - 1}{deep}; " for i in range(60, 0, -1))
                           + "type A0 = u8; ",
+            # 8000 uses of 4095 result positions each: the result-position budget.
             "expansion": "type R0 = Result<u8, u8>; "
                          + "".join(f"type R{i} = Result<R{i - 1}, R{i - 1}>; " for i in range(1, 12))
                          + "".join(f"fn g{i}(a: R11, b: R11, c: R11, d: R11) {{}} "
                                    for i in range(2000)),
+            # Review finding: result positions reached through struct fields double per level
+            # too (65536 per use of L16) and were never charged (80 uses ran for ~32 s Debug).
+            "struct layers": "struct L0 { v: Result<u8, u8>; } "
+                             + "".join(f"struct L{i} {{ a: L{i - 1}; b: L{i - 1}; }} " for i in range(1, 17))
+                             + "".join(f"fn g{i}(x: L16) {{ discard x; }} " for i in range(80)),
         }
+        # Verifier finding: values whose type is never spelled were never charged, yet borrow
+        # tracking walks all their positions (600 inferred `let`s of L16 ran ~37 s Debug).
+        layers = ("struct L0 { v: Result<u8, u8>; } "
+                  + "".join(f"struct L{i} {{ a: L{i - 1}; b: L{i - 1}; }} " for i in range(1, 17)))
+        bounds.update({
+            "inferred lets": layers + "fn g(x: L16) { let a0 = x; "
+                             + "".join(f"let a{i} = a{i - 1}; " for i in range(1, 80))
+                             + "discard a79; } ",
+            "call temporaries": layers + "fn mk(): L16 { return mk(); } fn g() { "
+                                + "discard mk(); " * 80 + "} ",
+            "match bindings": layers + "enum E { v { p: L16 }, w, } fn mk(): E { return mk(); } "
+                              + "fn g() { " + "match mk() { .v{p} => { discard p; }, .w => {}, } " * 80
+                              + "} ",
+            "if-let bindings": layers + "fn mk(): L16? { return mk(); } fn g() { "
+                               + "if let p = mk() { discard p; } " * 80 + "} ",
+        })
         for name, declarations in bounds.items():
             with self.subTest(bound=name):
-                started = time.monotonic()
                 self.reject("module main; " + declarations + "fn main() {}", "E0002")
-                self.assertLess(time.monotonic() - started, 5)
-        accepted_depth = f"type A0 = u8{deep}; type A1 = A0{deep}; fn f(x: A1) {{}} "
-        data = self.envelope(self.invoke("check", self.fixture("module main; " + accepted_depth
-                                                               + "fn main() {}"), "--format", "json"))
-        self.assertEqual(data["status"], "success", data)
-        # The expansion budget scales with program source (16 bytes per source byte, at least
-        # 64 MiB): an expansion over the 64 MiB floor is refused in a small program and accepted
-        # once the program holds enough source (padding past 4 MiB).
-        # 1600 uses of a 10-level doubling alias expand ~69 MiB (refusal starts near 1490 uses);
-        # 6 MiB of padding raises the budget to ~96 MiB.
+                self.assertLess(self.last_cpu, 5)  # CPU seconds; Debug: each <= 0.3
+        # An absurd alias chain is refused at the depth guard in time linear in its length:
+        # 4x the aliases may cost at most 8x (quadratic would be 16x).
+        def absurd_chain(length):
+            self.reject("module main; type A0 = u8; "
+                        + "".join(f"type A{i} = A{i - 1}; " for i in range(1, length + 1))
+                        + f"fn f(x: A{length}) {{}} fn main() {{}}", "E0002")
+            return self.last_cpu
+        short, long = absurd_chain(25000), absurd_chain(100000)
+        self.assertLess(long, 8 * short + 0.5, (short, long))
+        # Review finding: each use of a deep alias re-walked its type tree per level (layout,
+        # array element traits), so 100 uses of a 4000-deep alias took 33 s. Facts are memoized
+        # per distinct type: depth D with U uses costs about depth D alone plus U uses alone
+        # (D + U), not D x U (Debug CPU: 2.1 s vs 0.7 + 0.3 s; D x U would be ~1000 s).
+        def alias_uses(depth, uses):
+            self.accept("module main; type A0 = u8; "
+                        + "".join(f"type A{i} = A{i - 1}[1]; " for i in range(1, depth + 1))
+                        + "".join(f"fn g{j}(x: A{depth}) {{}} " for j in range(uses))
+                        + "fn main() {}")
+            return self.last_cpu
+        both = alias_uses(4000, 3000)
+        apart = alias_uses(4000, 1) + alias_uses(1, 3000)
+        self.assertLess(both, 3 * apart + 1, (both, apart))
+        self.assertLess(both, 5)
+        # Alias targets are not charged (only final uses expand): 1600 aliases of 2047-position
+        # results pass in a small program.
+        self.accept("module main; type R0 = Result<u8, u8>; "
+                    + "".join(f"type R{i} = Result<R{i - 1}, R{i - 1}>; " for i in range(1, 11))
+                    + "".join(f"type U{i} = Result<R10, R10>; " for i in range(1600))
+                    + "fn main() {}")
+        # The result-position budget scales with program source (one per source byte, at least
+        # 4 Mi): 1100 uses of 4095 positions (~4.5 Mi) are refused in a small program and
+        # accepted once 5 MiB of padding raises the budget past them.
         scaled = ("type R0 = Result<u8, u8>; "
-                  + "".join(f"type R{i} = Result<R{i - 1}, R{i - 1}>; " for i in range(1, 11))
-                  + "".join(f"type U{i} = Result<R10, R10>; " for i in range(1600)))
+                  + "".join(f"type R{i} = Result<R{i - 1}, R{i - 1}>; " for i in range(1, 12))
+                  + "".join(f"struct S{i} {{ a: R11; }} " for i in range(1100)))
         self.reject("module main; " + scaled + "fn main() {}", "E0002")
-        padding = "//" + "x" * (6 * 1024 * 1024) + "\n"
-        data = self.envelope(self.invoke("check", self.fixture(
-            "module main; " + scaled + "fn main() {}\n" + padding), "--format", "json"))
-        self.assertEqual(data["status"], "success", data)
+        self.accept("module main; " + scaled + "fn main() {}\n//" + "x" * (5 << 20) + "\n")
 
     def test_divergent_while_true(self):
         program = """module main;

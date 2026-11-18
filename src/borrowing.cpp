@@ -1,5 +1,8 @@
 #include "crux.hpp"
 
+#include <unordered_map>
+#include <unordered_set>
+
 namespace crux {
 namespace {
 using Live = std::set<int>;
@@ -45,6 +48,9 @@ template <class T> class Facts {
     void clear() {
         values.clear();
     }
+    template <class Predicate> void erase_if(Predicate predicate) {
+        std::erase_if(values, predicate);
+    }
     bool operator==(const Facts&) const = default;
     bool operator<(const Facts& other) const {
         return values < other.values;
@@ -72,10 +78,19 @@ Live expression_liveness(Source& source, Expr& e, Live live, bool address = fals
     if (e.kind == Expr::Name && e.link_name.empty() && e.type.contains_borrow() && !address) {
         live.insert(e.symbol);
     }
-    if (live.size() > 4096) {
-        source.fail("E0002", "prototype reference liveness limit is 4096 bindings", e.span);
-    }
     return live;
+}
+
+// Loop heads of the function whose liveness is being computed (reset around each function's
+// analysis in BorrowChecker::run), so nested loops restart from their previous fixpoint.
+struct LoopHeads {
+    std::unordered_map<const Stmt*, Live> heads;
+    int depth = 0;
+};
+// Function-local so a throwing first construction reaches the caller (not thread start-up).
+LoopHeads& liveness_loops() {
+    thread_local LoopHeads heads;
+    return heads;
 }
 
 Live liveness(Source& source, Stmt& st, Live after, const Live& breaks = {},
@@ -146,28 +161,41 @@ Live liveness(Source& source, Stmt& st, Live after, const Live& breaks = {},
     }
     case Stmt::While:
     case Stmt::For: {
+        // Backward fixpoint at the loop head. Joining each result into the previous head makes
+        // the chain ascending by construction; each non-final round adds at least one binding
+        // of this function, so it ends within (bindings + 1) rounds, without an iteration cap.
+        // A loop inside another restarts from the head it reached on the enclosing loop's
+        // previous round: liveness is monotone and that input only grew, so the old head lies
+        // below the new fixpoint, and nested loops stay polynomial instead of 2^depth rounds.
         Live exit = after, head = after;
-        for (size_t iteration = 0;; ++iteration) {
-            if (iteration >= 256 || head.size() > 4096) {
-                source.fail("E0002", "prototype reference liveness budget exceeded", st.span);
+        LoopHeads& loops = liveness_loops();
+        const bool nested = loops.depth > 0;
+        if (nested) {
+            if (auto cached = loops.heads.find(&st); cached != loops.heads.end()) {
+                head.insert(cached->second.begin(), cached->second.end());
             }
+        }
+        ++loops.depth;
+        for (;;) {
             auto step = st.increment ? liveness(source, *st.increment, head, exit, head) : head;
             auto body = liveness(source, *st.body, step, exit, step);
             body.insert(exit.begin(), exit.end());
             if (st.condition) {
                 body = expression_liveness(source, *st.condition, std::move(body));
             }
+            body.insert(head.begin(), head.end());
             if (body == head) {
                 break;
             }
             head = std::move(body);
         }
+        --loops.depth;
+        if (nested) {
+            loops.heads.insert_or_assign(&st, head);
+        }
         after = st.init ? liveness(source, *st.init, head, breaks, continues) : head;
         break;
     }
-    }
-    if (after.size() > 4096) {
-        source.fail("E0002", "prototype reference liveness limit is 4096 bindings", st.span);
     }
     st.live_before.assign(after.begin(), after.end());
     return after;
@@ -185,9 +213,13 @@ struct Path {
 // A returned reference can designate any subplace of its published input.
 // Distinct symbolic origins may overlap. Relative fields of the same returned
 // place retain their ordinary disjointness without guessing a field of the input.
+// Origins count down from returned_projection; real field and variant indices are below 2^31 (a
+// declaration lies in one source file, at most INT32_MAX - 1 bytes), so the two ranges never
+// meet. The span is a representation bound, checked where an origin is allocated.
 constexpr size_t returned_projection = static_cast<size_t>(-3);
+constexpr size_t returned_origin_span = size_t{1} << 62;
 bool returned_origin(size_t field) {
-    return field <= returned_projection && field > returned_projection - 16384;
+    return field <= returned_projection && field > returned_projection - returned_origin_span;
 }
 
 bool overlaps(const Path& a, const Path& b) {
@@ -382,14 +414,19 @@ struct Deferred {
 struct State {
     using Locals = std::map<int, Local>;
     std::unique_ptr<Locals> storage = std::make_unique<Locals>();
+    // Ids of the locals whose type contains a borrow: the only ones prune() can change, so it
+    // visits these instead of every local after each expression (O(nodes x locals) otherwise).
+    // Kept equal to that subset of the locals' keys by store, close and unite.
+    Facts<int> borrowers;
     std::vector<Held> held;
     std::vector<Deferred> deferred;
     size_t held_results = 0;
     bool reachable = true;
     State() = default;
     State(const State& other)
-        : storage(std::make_unique<Locals>(*other.storage)), held(other.held),
-          deferred(other.deferred), held_results(other.held_results), reachable(other.reachable) {}
+        : storage(std::make_unique<Locals>(*other.storage)), borrowers(other.borrowers),
+          held(other.held), deferred(other.deferred), held_results(other.held_results),
+          reachable(other.reachable) {}
     State(State&&) noexcept = default;
     State& operator=(const State& other) {
         State replacement(other);
@@ -417,24 +454,33 @@ State unite(State a, const State& b) {
         return a;
     }
     a.held_results = std::max(a.held_results, b.held_results);
-    for (auto& action : a.deferred) {
-        auto found = std::find_if(b.deferred.begin(), b.deferred.end(),
-                                  [&](const Deferred& other) { return other.site == action.site; });
-        if (found == b.deferred.end()) {
-            action.certain = false;
+    if (!a.deferred.empty() || !b.deferred.empty()) {
+        // Sites are unique within one state: match them through an index, linear in the list.
+        std::unordered_map<const Stmt*, size_t> in_a, in_b;
+        for (size_t i = 0; i < a.deferred.size(); ++i) {
+            in_a.emplace(a.deferred[i].site, i);
         }
-    }
-    for (const auto& action : b.deferred) {
-        auto found = std::find_if(a.deferred.begin(), a.deferred.end(),
-                                  [&](const Deferred& other) { return other.site == action.site; });
-        if (found == a.deferred.end()) {
-            auto conditional = action;
-            conditional.certain = false;
-            a.deferred.push_back(std::move(conditional));
-        } else {
-            found->certain = found->certain && action.certain;
-            for (size_t i = 0; i < action.arguments.size(); ++i) {
-                found->arguments[i] = unite(std::move(found->arguments[i]), action.arguments[i]);
+        for (size_t i = 0; i < b.deferred.size(); ++i) {
+            in_b.emplace(b.deferred[i].site, i);
+        }
+        for (auto& action : a.deferred) {
+            if (!in_b.contains(action.site)) {
+                action.certain = false;
+            }
+        }
+        for (const auto& action : b.deferred) {
+            auto found = in_a.find(action.site);
+            if (found == in_a.end()) {
+                auto conditional = action;
+                conditional.certain = false;
+                a.deferred.push_back(std::move(conditional));
+            } else {
+                auto& target = a.deferred[found->second];
+                target.certain = target.certain && action.certain;
+                for (size_t i = 0; i < action.arguments.size(); ++i) {
+                    target.arguments[i] =
+                        unite(std::move(target.arguments[i]), action.arguments[i]);
+                }
             }
         }
     }
@@ -442,6 +488,9 @@ State unite(State a, const State& b) {
         auto found = a.locals().find(id);
         if (found == a.locals().end()) {
             a.locals().emplace(id, local);
+            if (b.borrowers.contains(id)) {
+                a.borrowers.insert(id);
+            }
             continue;
         }
         if (found->second.status != local.status) {
@@ -490,6 +539,19 @@ class BorrowChecker {
     Function& function;
     Program& program;
     std::vector<Loan> loans;
+    // Loans ever taken per root: {all, exclusive}. A place conflicts only with a loan of its own
+    // root, so access() skips the live-loan scan (linear in locals) when the root has none that
+    // could conflict; without this, a call passing n references costs O(n^2).
+    std::unordered_map<std::string, std::pair<size_t, size_t>> root_loans;
+    void add_loan(Loan loan) {
+        auto& counts = root_loans[loan.path.root];
+        ++counts.first;
+        counts.second += loan.mut ? 1 : 0;
+        loans.push_back(std::move(loan));
+    }
+    // Fixpoint head each loop nested in another loop reached last time (see Stmt::While).
+    std::unordered_map<const Stmt*, State> loop_heads;
+    int loop_depth = 0;
     std::map<const Expr*, std::map<std::pair<Path, bool>, int>> identities;
     std::map<const Expr*, size_t> returned_origins;
     std::map<std::string, int> root_scopes;
@@ -499,16 +561,13 @@ class BorrowChecker {
     std::set<ReplacementCall> replacement_edges;
     const Stmt* registering_defer = nullptr;
     int scope = 0;
-    size_t steps = 0;
 
     void result_paths(const Type& type, Projection prefix, Facts<Projection>& paths) const {
+        // Unbounded by count: every result path is a distinct Result inside one value, so the
+        // paths are bounded by the value's storage (storage_limit), and the recursion depth by
+        // the type nesting and aggregate nesting guards.
         if (!type.contains_result()) {
             return;
-        }
-        if (prefix.size() > 128 || paths.size() >= 4096) {
-            source.fail("E0002",
-                        "prototype limit is 4096 result projections and 128 path components",
-                        function.span);
         }
         if (type.form == Type::Result) {
             paths.insert(prefix);
@@ -577,10 +636,6 @@ class BorrowChecker {
         if (!type.contains_borrow()) {
             return;
         }
-        if (prefix.size() > 128 || paths.size() >= 4096) {
-            source.fail("E0002", "prototype limit is 4096 borrowed projections and 128 components",
-                        function.span);
-        }
         if (type.reference()) {
             paths.emplace_back(std::move(prefix), type.form);
         } else if (type.form == Type::Optional) {
@@ -628,16 +683,10 @@ class BorrowChecker {
             combined.insert(combined.end(), path.begin(), path.end());
             set_tags(into, combined, tags);
         }
-        if (into.tags.size() > 4096) {
-            source.fail("E0002", "prototype tag-fact limit is 4096 per value", function.span);
-        }
     }
     bool available(const Type& type, Value& value, Projection prefix = {}) const {
         if (!type.contains_borrow()) {
             return true;
-        }
-        if (prefix.size() > 128 || value.tags.size() > 4096) {
-            source.fail("E0002", "prototype borrowed-value fact limit exceeded", function.span);
         }
         if (type.reference()) {
             return std::any_of(value.references.begin(), value.references.end(),
@@ -715,11 +764,15 @@ class BorrowChecker {
         if (!arm.wildcard) {
             return tags->contains(arm.variant_index);
         }
-        return std::any_of(tags->begin(), tags->end(), [&](size_t variant) {
-            return std::none_of(e.arms.begin(), e.arms.end(), [&](const auto& candidate) {
-                return !candidate->wildcard && candidate->variant_index == variant;
-            });
-        });
+        // Linear in arms + tags (enums have no variant cap, so no arms x tags scan).
+        std::unordered_set<size_t> named;
+        for (const auto& candidate : e.arms) {
+            if (!candidate->wildcard) {
+                named.insert(candidate->variant_index);
+            }
+        }
+        return std::any_of(tags->begin(), tags->end(),
+                           [&](size_t variant) { return !named.contains(variant); });
     }
     static Local* local_at(State& state, const Path& path) {
         if (!path.root.starts_with("local:")) {
@@ -763,10 +816,12 @@ class BorrowChecker {
         }
         return {};
     }
-    void budget(Span span) {
-        if (++steps > 1000000) {
-            source.fail("E0002", "prototype borrowing analysis budget exceeded", span);
+    // Loan ids are `int` (a representation bound: one function cannot hold 2^31 borrow sites).
+    int next_loan(Span span) const {
+        if (loans.size() >= static_cast<size_t>(INT32_MAX)) {
+            source.fail("E0002", "a function exceeds 2^31 - 1 loans (32-bit loan ids)", span);
         }
+        return static_cast<int>(loans.size());
     }
     void require_ready(const Local& local, Span span) {
         if (local.status != Local::Ready) {
@@ -821,6 +876,11 @@ class BorrowChecker {
         if (!state.reachable) {
             return;
         }
+        const auto counts = root_loans.find(place.path.root);
+        if (counts == root_loans.end() ||
+            (write ? counts->second.first : counts->second.second) == 0) {
+            return;
+        }
         for (const auto& [id, certain] : active(state, place.ignore_local, place.held_limit)) {
             const auto& loan = loans.at(static_cast<size_t>(id));
             if (place.permits.contains(id) || !overlaps(place.path, loan.path) ||
@@ -852,27 +912,24 @@ class BorrowChecker {
         auto& by_path = identities[&point];
         auto key = std::pair{place.path, mut};
         auto found = by_path.find(key);
-        int id = found == by_path.end() ? static_cast<int>(loans.size()) : found->second;
+        int id = found == by_path.end() ? next_loan(point.span) : found->second;
         if (place.permits.contains(id)) {
             source.fail("E0902", "loop-carried reborrow identity requires a more precise analysis",
                         point.span);
         }
         access(place, mut, state, point.span);
         if (found == by_path.end()) {
-            if (loans.size() >= 16384) {
-                source.fail("E0002", "prototype loan limit is 16384 per function", point.span);
-            }
             by_path[std::move(key)] = id;
-            loans.push_back({place.path, mut, point.span, place.handle_read});
+            add_loan({place.path, mut, point.span, place.handle_read});
         }
         Reference result{id, place.permits};
         result.permits.insert(id);
         return result;
     }
     void prune(State& state, const std::vector<int>& live) {
-        for (auto& [id, local] : state.locals()) {
-            if (local.type.contains_borrow() && !std::binary_search(live.begin(), live.end(), id)) {
-                local.value.references.clear();
+        for (int id : state.borrowers) {
+            if (!std::binary_search(live.begin(), live.end(), id)) {
+                state.locals().at(id).value.references.clear();
             }
         }
     }
@@ -895,6 +952,7 @@ class BorrowChecker {
                 ++it;
             }
         }
+        state.borrowers.erase_if([&](int id) { return !state.locals().contains(id); });
         state.held.clear();
         for (const auto& [id, certain] : active(state)) {
             (void)certain;
@@ -942,12 +1000,14 @@ class BorrowChecker {
             value = unknown(type);
         }
         auto pending = value.results;
+        if (type.contains_borrow()) {
+            state.borrowers.insert(id);
+        }
         state.locals()[id] = {Local::Ready, std::move(type), std::move(value), level,
                               std::move(pending)};
         root_scopes[local_root(id)] = level;
     }
     std::vector<Access> places(const Expr& e, State& state, bool overwrite = false) {
-        budget(e.span);
         switch (e.kind) {
         case Expr::Name:
             if (!e.link_name.empty()) {
@@ -1117,7 +1177,6 @@ class BorrowChecker {
         if (!state.reachable) {
             return unknown(e.type);
         }
-        budget(e.span);
         size_t held = state.held.size();
         size_t held_results = state.held_results;
         auto value = evaluate(e, state, inspect);
@@ -1434,15 +1493,12 @@ class BorrowChecker {
                 }
             }
             if (capture) {
-                if (state.deferred.size() >= 4096) {
-                    source.fail("E0002", "prototype limit is 4096 live deferred calls", e.span);
-                }
                 state.deferred.push_back({registering_defer, scope, std::move(arguments)});
             }
             if (e.borrow_source && !capture) {
-                if (!returned_origins.contains(&e) && returned_origins.size() >= 16384) {
-                    source.fail("E0002", "prototype returned-origin limit is 16384 per function",
-                                e.span);
+                if (!returned_origins.contains(&e) &&
+                    returned_origins.size() >= returned_origin_span) {
+                    source.fail("E0002", "a function exceeds 2^62 returned-borrow origins", e.span);
                 }
                 auto [origin, inserted] = returned_origins.try_emplace(&e, returned_origins.size());
                 (void)inserted;
@@ -1589,7 +1645,6 @@ class BorrowChecker {
         if (!state.reachable) {
             return {};
         }
-        budget(st.span);
         prune(state, st.live_before);
         Flow result;
         switch (st.kind) {
@@ -1802,13 +1857,29 @@ class BorrowChecker {
                 }
                 state = std::move(*init.normal);
             }
+            // Forward fixpoint at the loop head. The transfer is not monotone everywhere (tags,
+            // liveness pruning can drop facts), so termination does not rest on it: each round's
+            // state is joined into the previous head, so the heads ascend by construction and a
+            // round that adds no fact ends the loop. Facts are drawn from finite sets fixed by
+            // the function (loans are memoized per borrow site and place, projections are
+            // bounded by type depth), so the chain is finite: no iteration cap.
+            // An enclosing loop re-analyzes this one on each of its rounds. Starting from the
+            // head this loop reached last time, joined with the new entry, keeps nested loops
+            // polynomial (from scratch, depth d costs 2^d rounds). Each outer round only grows
+            // this loop's entry, so wherever the transfer is monotone the old head lies below the
+            // new fixpoint and the iteration ends exactly on it; where it narrows, the old head
+            // can keep a fact a fresh start would drop. Extra facts only make the analysis more
+            // conservative (more loans live), never unsound, and test_reference_analysis_limits
+            // checks that nesting a loop does not change its verdict.
             State entry = state, head = state;
-            for (size_t iteration = 0;; ++iteration) {
-                if (iteration >= 256) {
-                    source.fail("E0902",
-                                "loop borrowing analysis did not converge within 256 iterations",
-                                st.span);
+            const bool nested = loop_depth > 0;
+            if (nested) {
+                if (auto cached = loop_heads.find(&st); cached != loop_heads.end()) {
+                    head = unite(std::move(head), cached->second);
                 }
+            }
+            ++loop_depth;
+            for (;;) {
                 auto condition = head;
                 if (st.condition) {
                     expression(*st.condition, condition);
@@ -1834,7 +1905,10 @@ class BorrowChecker {
                     edge.held.clear();
                     next = unite(std::move(next), edge);
                 }
-                if (next == head) {
+                next = unite(std::move(next), head);
+                // Converged when head already holds every fact of `next` (order-insensitive:
+                // the held and deferred lists may list the same facts in another order).
+                if (unite(head, next) == head) {
                     if (st.condition && (!st.condition->constant || !*st.condition->constant)) {
                         result.normal = std::move(condition);
                     }
@@ -1845,6 +1919,10 @@ class BorrowChecker {
                     break;
                 }
                 head = std::move(next);
+            }
+            --loop_depth;
+            if (nested) {
+                loop_heads.insert_or_assign(&st, std::move(head));
             }
             close(result, scope);
             --scope;
@@ -1883,7 +1961,9 @@ class BorrowChecker {
         }
     }
     void run() {
+        liveness_loops() = {};
         liveness(source, *function.body, {});
+        liveness_loops() = {};
         function.replaces_parameters.assign(function.parameters.size(), false);
         function.replacement_spans.resize(function.parameters.size());
         function.replacement_calls.clear();
@@ -1896,14 +1976,9 @@ class BorrowChecker {
                 std::vector<std::pair<Projection, Type::Form>> paths;
                 borrow_paths(parameter.type, {}, paths);
                 for (auto& [at, kind] : paths) {
-                    if (loans.size() >= 16384) {
-                        source.fail("E0002", "prototype loan limit is 16384 per function",
-                                    parameter.span);
-                    }
                     Path path{"parameter:" + std::to_string(parameter.symbol), {}};
-                    int id = static_cast<int>(loans.size());
-                    loans.push_back(
-                        {std::move(path), kind == Type::MutableReference, parameter.span});
+                    int id = next_loan(parameter.span);
+                    add_loan({std::move(path), kind == Type::MutableReference, parameter.span});
                     value.references.insert({id, {id}, std::move(at)});
                 }
             }

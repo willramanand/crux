@@ -91,23 +91,23 @@ void dump(const fs::path& root) {
     require(target.parent_path() == slot && target.filename() == "failed-module.ll",
             "the dump is one fixed name inside the cache slot");
 
-    // Within the cap: moved whole.
+    // Moved whole.
     const auto staged = staging / "module.ll";
     write(staged, "define void @f() {\n  ret void\n}\n");
-    save_failed_ir(staged, target, 64);
+    save_failed_ir(staged, target);
     require(read(target) == "define void @f() {\n  ret void\n}\n", "small module saved whole");
     require(!fs::exists(staged), "small module moved, not copied");
 
-    // Over the cap: the first `limit` bytes plus a marker, the staged file left for its scope.
-    const std::string big(100, 'x');
+    // No size cap (the old one truncated past 32 MiB): a 33 MiB module is kept whole.
+    const std::string big(size_t{33} << 20, 'x');
     write(staged, big);
-    save_failed_ir(staged, target, 40);
-    require(read(target) == std::string(40, 'x') + "\n; crux: IR truncated at 40 of 100 bytes\n",
-            "large module truncated with a marker: " + read(target));
+    save_failed_ir(staged, target);
+    require(read(target) == big, "large module saved whole");
+    require(!fs::exists(staged), "large module moved, not copied");
 
     // A later dump replaces the earlier one: one dump per slot.
     write(staged, "second\n");
-    save_failed_ir(staged, target, 64);
+    save_failed_ir(staged, target);
     require(read(target) == "second\n", "second dump replaces the first");
     size_t files = 0;
     for (const auto& entry : fs::directory_iterator(slot)) {
