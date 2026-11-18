@@ -4,16 +4,13 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
 
 ## Current
 
-- R1, R1b, Q, R1c (9efb6c0, 0.3.10) done. Rename to Crux pushed (ea4b7ed); `scripts/rename_to_crux.py` on old
-  branches before merge.
+- R1-R1c done (0.3.10). Rename pushed (ea4b7ed); `scripts/rename_to_crux.py` on old branches before merge.
 - P1a done (0.3.11), branch `p1a-phase-end`, merge + push by lead:
   - gates green: Win Release + Debug, Linux Release + Debug; `perf-gate-timed` passed (Win Release, lease).
   - A/B vs 0.3.10: O0 edit / cold 0.71-0.80x, O2 0.93-0.98x (`docs/PERFORMANCE.md` "P1a phase end").
-  - security review: `docs/audits/2026-11-18-p1a-security.md`; fixes: RLIMIT_STACK fallback budget; build dirs
-    (`.crux` / cache root -> staging / `.crux/build`) reached through a link refused (`require_no_links`).
-  - debt: ROADMAP P1 "Hardening debt" line.
-- Milestone-end follow-ups: `src/project.cpp:992` restore-fail message names the wrong path; `:892` / `:968`
-  dangling symlink `.cx` replaced silently (use `symlink_status`).
+  - security review: `docs/audits/2026-11-18-p1a-security.md` (fixes: #2 RLIMIT_STACK budget, #8 build-dir
+    links refused); debt: ROADMAP P1 "Hardening debt" line.
+- Milestone-end follow-ups: `src/project.cpp:992` restore-fail msg wrong path; `:892`/`:968` dangling `.cx` link.
 - R3 editors: branch `worktree-agent-a444167fd8d926c81` done, unreviewed. Bump Zed grammar `rev` if 350116e rewritten.
 - R3 LSP: branch `worktree-agent-a414fa39c8e133a83` (54c0b72) done, unreviewed. Merge: `Program` gains both
   `resolutions` + `traits_final`; `case Type::Array` in `display_type` (`src/resolution.cpp`); IMPLEMENTATION.md
