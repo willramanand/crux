@@ -8,25 +8,25 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
 - P1a done (0.3.11), gates green (Win + Linux, Release + Debug, `perf-gate-timed`). A/B vs 0.3.10: O0 0.71-0.80x,
   O2 0.93-0.98x (`docs/PERFORMANCE.md` "P1a phase end"); security `docs/audits/2026-11-18-p1a-security.md`;
   debt: ROADMAP P1 "Hardening debt". Follow-ups: `src/project.cpp:992` wrong path; `:892`/`:968` dangling `.cx`.
-- NOW: P1b 7 + 8 + 9a-9c done. 7: `llvm_ir` 0.84x, D18 open (<= 0.70 needs steps 8-10). 8: `third_party/llvm`
-  @6dfe1677, `src/codegen/llvm_api.*` (append to `.def` only), timings `llvm_loaded`; `emit_object`
-  (`src/codegen/emit.*`, cruxc calls it in step 11), `src/codegen/link.*`; parity vs `clang -c` diff 0 Win + Linux,
-  O0 + O2. WSL `/mnt/c`: `project-tool` migrate-uninspectable fails (drvfs). 9: no text reads outside `builder.cpp`;
-  `Init` (5 kinds); `Ref` + `Sink` (`src/lowering/sink.hpp`) + `TextSink` (`text_sink.cpp`), notes in plan 9c.
-  G5 ref = `p6-snap/snap-main-8c` (`snap-e` predates step 6b `zeroext`).
+- NOW: P1b 7-9c + 10a-1 done. 7: `llvm_ir` 0.84x, D18 open (<= 0.70 needs 8-10). 8: `third_party/llvm` @6dfe1677,
+  `src/codegen/llvm_api.*` (append to `.def` only), `emit_object` (`emit.*`, cruxc calls it in 11), `link.*`;
+  WSL `/mnt/c`: `project-tool` migrate-uninspectable fails (drvfs). 9: `Init`, `Ref` + `Sink` + `TextSink`
+  (`sink.hpp`, `text_sink.cpp`). 10a-1 (438578f, D26): flat leaf struct results (`IrTypes::flat`, `%retflat`),
+  G7 re-recorded Win + Linux; G5 ref = `p6-snap/snap-10a-d26` (`snap-main-8c` = pre-D26; `snap-e` stale).
 - R3 editors: branch `worktree-agent-a444167fd8d926c81` done, unreviewed. Bump Zed grammar `rev` if 350116e rewritten.
 - R3 LSP: branch `worktree-agent-a414fa39c8e133a83` (54c0b72) done, unreviewed. Merge: `Program` gains both
   `resolutions` + `traits_final`; `case Type::Array` in `display_type`; IMPLEMENTATION.md "no LSP" l.45 + 336.
 
 ## Next
-1. P1b 10a "`LlvmSink` + `sink_check`": `docs/architecture/fast-builds-p1b-plan.md` `### 10a` (l.218).
+1. P1b 10a-2 "`LlvmSink` + `sink_check`": `docs/architecture/fast-builds-p1b-plan.md` `### 10a-2` (l.240);
+   read `docs/architecture/fast-builds-p1b-capi-audit.md` first (walls W1-W5, D27, D28, plan fixes).
 2. R2 text (std bar applies); R3 step 0 + review / merge editors / LSP (rename script first).
 
-User review: D14 (fast-builds.md "Calls" 14: speed claims quote `c_byptr`, `c` stays band reference); D15
-(Calls 15: timings JSON drops runtime cache stages, schema 0.2); D17 (Calls 17: link guard refuses name-surrogate
-reparse points only, cloud placeholders allowed); D18 (Calls 18: step 7 `llvm_ir` 0.83-0.84x, target 0.70 missed,
-rest ~80% text -> in-process LLVM, steps 8-10); D19-D21 (p1b-plan "Calls": LLVM via runtime function table,
-vendored headers, no module.ll by default / `--emit-llvm`); D25 (Calls 25: no `.llvm_addrsig`, inert, safe-ICF off).
+User review: D14 (fast-builds.md "Calls" 14: speed claims quote `c_byptr`, `c` = band reference); D15 (Calls 15:
+timings JSON drops runtime cache stages, schema 0.2); D17 (Calls 17: link guard refuses name-surrogate reparse
+points only); D18 (Calls 18: step 7 `llvm_ir` 0.83-0.84x, target 0.70 missed -> steps 8-10); D19-D21 (p1b-plan
+"Calls": runtime function table, vendored headers, no module.ll by default); D25 (no `.llvm_addrsig`); D26 (flat
+leaf struct results, G7 +0.33% IR instr); D27 + D28 (capi-audit doc: literal-flag Refs, structured attributes).
 
 Cleanup (user OK needed, top-level dirs): `C:\r1c2`, `C:\v1c`, `C:\vrn`, `C:\p1`; WSL `~/crux-rename*`; `build-step9/`.
 

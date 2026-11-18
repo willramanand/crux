@@ -74,7 +74,7 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
 - [ ] P1b in-process LLVM via C API (0.3.12): `llvm_ir` profile, LLVM supply, `TextSink` / `LlvmSink`, driver
       switch + ICE rework, security review (steps 7-11)
       - [x] 7 llvm_ir profile; [x] 8a vendor headers + manifest; [x] 8b loader; [x] 8d timings; [x] 8c emit/link;
-        [x] 9a no text reads outside builder.cpp; [x] 9b structured inits; [x] 9c `Ref` + TextSink; [ ] 10 LlvmSink; [ ] 11 switch, ICE, audit (`fast-builds-p1b-plan.md`)
+        [x] 9a no text reads outside builder.cpp; [x] 9b structured inits; [x] 9c `Ref` + TextSink; [x] 10a-1 D26 flat Direct results; [ ] 10a-2 LlvmSink; [ ] 10b sink hook; [ ] 11 switch, ICE, audit (`fast-builds-p1b-plan.md`)
 - [ ] P1c parallel + incremental codegen (0.3.13): CGUs, parallel codegen, per-CGU cache (keyed BLAKE3, deep
       interface hash, security review), no-op manifest, differential fuzz (steps 12-16)
 - [ ] P1d frontend scale (0.3.14) + borrow-checker scaling from step 1c (persistent / shared borrow state:

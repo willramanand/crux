@@ -53,6 +53,18 @@ Line numbers outside `builder.hpp` are from 13b7069 and may be off by up to 5: l
     code; it only skips read-only data COMDATs, and cruxc emits no COMDAT data (LLVM's `__real@`/`__xmm@` constants
     dedup by name). If cruxc ever emits COMDAT data: linked-exe size A/B (clang path vs `emit_object`) in step 11. Parity gate = `objdump -d` diff 0 + section list equal except `.llvm_addrsig`.
     Revisit if safe-ICF is ever enabled. Alt: C++ shim setting `TargetOptions::EmitAddrsig` (breaks D19 C-only).
+26. D26 (10a-1, lead): narrow rule: a Direct result whose struct has a nested field returns `IrTypes::flat` =
+    literal struct of its scalar leaves (`{ i32, {i32}, {i32} }` -> `{ i32, i32, i32 }`); all-scalar structs keep
+    their own type. Callee copies `%retslot` leaf by leaf into `%retflat` and returns one load of it; caller
+    `store_leaves` takes leaf i = field i. Why: every extract / insert one index deep -> LlvmSink needs no
+    multi-index `extractvalue` path; text and LLVM sinks build the same IR. Measured vs snap-main-8c: FastISel O0
+    misses 2754 -> 2754 (equal), multi-index extract/insert 1078 -> 0, G5 scoped 402 files changed / 0 out of
+    scope (`snap-10a-d26` = new G5 ref), allocas stay at entry. Cost: G7 ir_instructions +340 (+0.33%, cold +
+    one-body), bytes_hashed -29090 Win (5127084 -> 5097994) / Linux (5136833 -> 5107743); `half` signature pin
+    re-baselined. Swap cost (per nested-result return): one `%retflat` alloca + load / store per leaf + one load;
+    O2 folds it (`objdump -d` old vs new diff 0, 10a-1 notes). Undo = re-freeze G5 + re-record G7. Rejected:
+    option A -> +1 FastISel miss per fn + BOUNDARY_EXTRACT; insertvalue pack of the flat result -> needs a gate
+    exemption, G7 moves anyway.
 
 ## File map
 - New: `src/codegen/{llvm_api.def,llvm_api.hpp,llvm_api.cpp,emit.hpp,emit.cpp,link.hpp,link.cpp,llvm_sink.hpp,
@@ -66,7 +78,7 @@ Line numbers outside `builder.hpp` are from 13b7069 and may be off by up to 5: l
 ## Gates (commands per brief.md)
 - G1 Win Debug build. G2 fast ctest. G3 full Win Debug ctest on tip. G4 `scripts/build-linux.sh` + Linux Debug
   ctest (codegen / link / runtime touch). G5 snapshot diff 0: `python scripts/ir_snapshot.py snapshot <cruxc>
-  C:\repos\tmp\p6-snap\corpus <out>` (plain + trace), `diff C:\repos\tmp\p6-snap\snap-main-8c <out>` (snap-e predates 6b zeroext; stale); corpus missing ->
+  C:\repos\tmp\p6-snap\corpus <out>` (plain + trace), `diff C:\repos\tmp\p6-snap\snap-10a-d26 <out>` (D26 flat results; snap-main-8c = pre-D26, snap-e stale); corpus missing ->
   `freeze <suite-run> <corpus>` then snapshot base binary as reference. G6 `python scripts/check_lowering_escapes.py`,
   counts never raised. G7 perf-gate ctest. G8 `scripts/check-cpp.ps1 -RequireCommitted` rc 0. G9 paired Release
   A/B under `scripts/host_lease.py` (11d only).
@@ -215,7 +227,19 @@ Doc check: G5 diff 0 (plain + trace); `ir-builder` ctest; G6 not raised.
 ## Step 10: LlvmSink
 Doc check: ctest `ir-sink-equivalence` (D22) over whole corpus, Win + Linux.
 
-### 10a [O] `LlvmSink` + `sink_check`
+### 10a-1 [O] D26 flat Direct results (done)
+- `IrTypes::flat`, `Backend::direct_result` (`%retflat` leaf copy), `store_leaves` takes the flat value; path
+  `FunctionBuilder::extract` removed. `half` pin + G7 (Win + Linux) re-recorded in the same commit.
+- Notes: `direct_result` / `store_leaves` compute each leaf value in its own statement before `at()` emits the
+  target GEP (argument evaluation order is unspecified: `store(extract(..), at(..))` would order IR per compiler). O2 .text old vs new (clang -O2, nested-result fn with biggest
+  body): `resources$walk` 2338 = 2338, `resources$flat` 74 = 74, `resources$work` 162 = 162 bytes; `objdump -d` diff 0. G5 vs
+  snap-main-8c: 402 files differ, 536 nested-result fns, 390 changed callers, 0 out of scope; frozen as
+  `p6-snap\snap-10a-d26`. Linux `bench-builds` failed once (c/cpp baseline restore exit 174, crux not involved),
+  passed on rerun.
+
+### 10a-2 [O] `LlvmSink` + `sink_check`
+- Read `docs/architecture/fast-builds-p1b-capi-audit.md` first (walls W1-W5, D27 literal-flag Refs, D28 structured
+  attributes, plan fixes).
 - `class LlvmSink final : public Sink { LlvmSink(const LlvmApi&, LLVMContextRef, std::string name, const Target&,
   bool keep_names); LLVMModuleRef take(); }`; `LLVMModuleRef lower_to_llvm(const Program&, const LoweringOptions&,
   LLVMContextRef, bool keep_names);` beside crux.hpp:841.
@@ -288,5 +312,5 @@ TOOLCHAIN / ROADMAP + doc notes; doc:162 -> D19, step 15 text -> D21.
 capability + `inprocess_llvm`; expected.json re-recorded at 11a; no snapshot re-freeze; diagnostics schema unchanged.
 
 ## Builders + order
-- Opus `builder`: 8c, 10a, 10b, 11a, 11b, 11c. Sonnet: 8a, 8b, 8d, 9a, 9b, 9c, 11d. Reviewer high for 8c, 10, 11.
-- Order (one lane): 8a -> 8b -> 8d -> 8c -> 9a -> 9b -> 9c -> 10a -> 10b -> 11a -> 11b -> 11c -> 11d.
+- Opus `builder`: 8c, 10a-1, 10a-2, 10b, 11a, 11b, 11c. Sonnet: 8a, 8b, 8d, 9a, 9b, 9c, 11d. Reviewer high for 8c, 10, 11.
+- Order (one lane): 8a -> 8b -> 8d -> 8c -> 9a -> 9b -> 9c -> 10a-1 -> 10a-2 -> 10b -> 11a -> 11b -> 11c -> 11d.
