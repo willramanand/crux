@@ -34,7 +34,9 @@ Lead briefs say "rules: docs/agents/brief.md" instead of pasting these. Read onc
   counter re-record without a reason in the commit, no skipped / loosened tests. Bug fixes + guards: show the new
   test fails on old code.
 - Perf A/B (Release, paired, A/A) only on steps that claim a perf change; else counters + `scripts/perf_gate.py`.
-- Budget: aim <= 60 turns; hard stop ~120 turns / ~200k context -> commit what builds, IN FLIGHT line in STATE.md
+- Exit gate = pre-push gate, on the rebased tip: `scripts/check-cpp.ps1 -RequireCommitted` (format + tidy) rc 0,
+  fast ctest, perf-gate ctest. Main must always be pushable. Never edit `src/config.hpp.in` @...@ lines by formatter.
+- Size: step > 2 commits -> lead splits into one builder per commit. Budget: aim <= 40 turns; hard stop ~120 turns / ~200k context -> commit what builds, IN FLIGHT line in STATE.md
   (done, next sub-task, files, gotchas), report PARTIAL.
 - Code moves by script, never retyped.
 - Finish: rewrite STATE.md (<= 40 lines): NOW = step done + commits, NEXT = brief's next step with exact
@@ -46,3 +48,9 @@ Lead briefs say "rules: docs/agents/brief.md" instead of pasting these. Read onc
 - No edits, no commits. Read the diff + touched functions, not whole files. Probe risky paths only, capped.
 - Report: PASS or findings (severity, file:line, problem, fix); `TESTED <sha>` if you ran tests.
 - Verifier: re-check fixed findings + gates, not a full re-attack.
+- Effort: medium by default; high only for net / save / security / untrusted-input parsing and phase end.
+- Reviewer trusts the builder's exit-gate counts; reruns only tests touching a finding.
+
+## Token log
+- Lead appends one row per agent to `docs/agents/tokens.csv`: date,step,role,model,tokens,tool_uses,minutes.
+  Read it at phase end to see what saves tokens.

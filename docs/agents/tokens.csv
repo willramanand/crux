@@ -1,0 +1,7 @@
+date,step,role,model,tokens,tool_uses,minutes
+2026-11-18,p1-4,builder,opus,196000,,
+2026-11-18,p1-4,reviewer,opus,52000,,
+2026-11-18,p1-5,builder,opus,102000,,
+2026-11-18,p1-5,builder-fix-resume,opus,149000,,
+2026-11-18,p1-5,reviewer,opus,88000,,
+2026-11-18,p1a-end,verifier,opus,78747,38,6.5
