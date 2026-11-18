@@ -414,6 +414,10 @@ Phase P1e: O2, link, sign-off:
 15. D15 (step 5): timings JSON drops `runtime_cache_hit` (no runtime cache left) + stages `runtime_compilation` /
     `runtime_cache_validation`; schema stays 0.2 (fields only removed, readers ignore absence). Alt: keep the
     field as constant `true`, or bump to 0.3.
+16. D16 (step 6): `object_generation` O0 0.504x of base (target <= 0.50; ISel 0.18x, rest = clang process +
+    codegen outside ISel). Step 6 counts as done; the `i1` call-argument follow-up (1023 call-level FastISel misses
+    in `lowering_mix`) is expected to close the gap, and P1b in-process LLVM drops the process cost. Alt: hold the
+    phase end until the `i1` fix lands and re-measure.
 
 ## Implementation notes
 
@@ -516,7 +520,6 @@ external metadata / `crux migrate`.
   (`modules.cpp:91`).
 - Untested by design: `fresh_id` 2^31 (infeasible).
 
-<<<<<<< HEAD
 Step 2 (twins + benchmark): `scripts/gen_project.py` emits C++ / Rust / Go / c3c twins beside Crux + C;
 `scripts/benchmark_builds.py` (schema in its docstring); `scripts/host_lease.py`; ctests `gen-project`,
 `bench-builds` (10k, 1 sample, O0, `--check`, ~60 s Debug -> not `fast`), `host-lease` (`fast`).
@@ -800,3 +803,38 @@ Step 5 (direct link + embedded runtime): `runtime/panic.c`, `scripts/embed_runti
   also escapes `$`); `panic.c` carries a `crux_runtime_variant` marker (opt from `__OPTIMIZE__`, trace) that
   `runtime-embed` checks per slot (fails on a swapped O0/O2 map), GC'd from linked programs; runtime bytes
   fingerprinted / written as a view (`fingerprint`, `write_file` take `std::string_view`).
+
+Step 6 (O0 IR shape): `src/lowering/{builder,abi,expressions,statements}.cpp`, `src/target.cpp` (datalayout per
+profile, from clang `-emit-llvm`), `IrTypes::{alloc_size,alignment,leaves}`, `FunctionBuilder::{at,store_leaves,
+load_leaves,extract}`.
+- Probe facts (LLVM 23, x86-64, `-Rpass-missed=isel`): FastISel misses `insertvalue`, FCA load / store, FCA `ret`
+  and `switch` (terminator miss -> whole block to DAG, invisible to `-fast-isel-abort=1`), `icmp i128`, calls
+  returning > 3 integer leaves (sret demotion), calls with an `i1` argument. `extractvalue` off a call result is
+  fine; `memcpy` with either length form is fine. Win64 argument lowering never fast (abort >= 2 always fails).
+- ISel ms (`-ftime-report` "X86 DAG->DAG Instruction Selection", `lowering_mix` 64 KiB, interleaved medians,
+  cumulative): base 354 -> (c) literal sizes + datalayout 341 -> (a) leaf stores, no FCA load / store 294 ->
+  (b) scalar leaf params 260 -> conversions range-checked in the source type (no `i128`) 257 -> (d) results > 3
+  leaves sret 118 -> switches <= 4 cases as `icmp` + `br` chains 63. C twin 70 -> 0.9x (target <= 1.5x). clang
+  wall 665 -> 349 ms (C twin 308). `-fast-isel-abort=1` clean from (b)+i128; remaining misses: call-level only
+  (`pick(i1)` x1023) + 4 FCA `ret` of <= 3 leaves (block-level, not aborting).
+- All four variants kept: none moved a kernel out of band (below). One ABI for O0 and O2. Register-level ABI
+  unchanged for (b): a `{i64,i64}` FCA param and two `i64` params take the same registers; (d) only for > 3 leaves,
+  which LLVM already demoted to a hidden sret. Size proof: `alloc_size` vs llc `.quad` of the old constant expr
+  over 276 type / datalayout pairs, 0 mismatches.
+- Gates re-baselined with reason: `tests/test_compiler.py` aggregate IR gate (extractvalue only off a call
+  result; `%argN.J` signatures), `tests/ir_builder.cpp` (literal sizes, switch chain + > 4-case switch),
+  `lowering-escapes` abi.cpp value 1 -> 2 (the `%argN.J` leaf spill), perf-gate Windows `ir_instructions` 95113 ->
+  101920, `bytes_hashed` 4759848 -> 5127084 (more, but selectable instructions).
+- `ir_snapshot` re-frozen (Windows, same frozen corpus as base): 4038 builds, 2362 with IR, all 2362 differ from
+  base (every module gains the datalayout line + literal sizes; intended). `verify` (llvm-as) runs on WSL.
+- Kernels (Release, O2, 6 paired interleaved rounds base / A-A / new, 3 samples each, host lease), new / base
+  median: struct_step 0.979, result_try 1.050, optional 0.982, enum_match 0.988, array_param 0.963 (A-A 0.96-1.00;
+  per-round spread +-20%). Machine code: result_try / optional / enum_match / array_param byte-identical
+  disassembly; struct_step = 10 lines of scheduling reorder -> all in band (result_try +5% = noise).
+- `object_generation` O0 (`lowering_mix`, 10 paired interleaved rounds base / A-A / new, host lease): 586.6 ->
+  295.5 ms = 0.504x (A-A 0.999x; doc baseline 565 -> 0.52x). Target <= 0.50 missed by 0.4 pt -> D16. `llvm_ir`
+  56.2 -> 68.2 ms (+21%, +7% instructions, leaf traffic); stage sum 739 -> 463 ms (0.63x).
+- Commits c8d39f9 / 4f968d3 alone fail the 2 aggregate IR gate tests and `lowering-escapes`; gates follow in
+  453e2ad / the escape commit (deviation: "each builds alone" holds, "each passes alone" does not).
+- Follow-ups: `i1` call args -> pass `i8` (1023 call misses in `lowering_mix`); <= 3-leaf FCA `ret` -> store leaves
+  to `%retslot`, `ret` via one exit block; views `{ptr,i64}` still built with `insertvalue`.
