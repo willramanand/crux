@@ -621,3 +621,9 @@ Step 3 (counters + gate): `--timings` schema 0.2 `counters` (`src/main.cpp` `Cou
 - Shown failing without the gate: compare / verdict stubbed to pass -> 4 of 5 targeted tests FAIL (drift,
   slowed, both verdict units). Pre-step binary: no `--timings` in crux -> gate setup error (exit 2); as slowed
   candidate it ignores the env -> timed gate passes (ratio 0.99) -> the slowed test would fail.
+- Hook path tested (`sh .githooks/pre-push` from the worktree, Win): clean -> exit 0, perf-gate step +4.98 s
+  (whole hook 260 s, mostly build + check-cpp). `expected.json` cold `ir_instructions` +1 -> hook fails at the
+  perf-gate step (`cold.ir_instructions: expected 95114, got 95113 (-1)`), earlier steps pass.
+- Merge-order caveat: `expected.json` recorded on this step's base. Any change to lowering / std / generator
+  output (e.g. step 1c) can move counters legitimately -> re-record (`--record --reason`) in that change, else
+  pre-push fails on main. `core.hooksPath` = main tree's `.githooks` -> worktree pushes run main's hook.
