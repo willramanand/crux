@@ -3,31 +3,49 @@
 Sessions that share a host agree on one lease file (JSON):
   {"owner": "<name>", "purpose": "...", "start": "<ISO local>", "until": "<ISO local>"}
 and one wait file next to it (<lease stem>.wait.json): {"owner": "<name>", "since": "<ISO local>"}.
+Owner names are unique per run (e.g. `crux-win32-<host>-<pid>`); the part before the first '-'
+names the side (`crux`, `vortex`) for humans and other tools. Every other owner, sibling runs of
+the same side included, is a separate party: it excludes us and we yield to it.
 
 Protocol:
-- Before a timed block, read the lease. Missing, corrupt (logged) or expired (`until` in the past)
-  = free. Held by another owner with `until` in the future -> write the wait file, poll (~1 min).
+- Before a timed block, read the lease. Missing, corrupt (logged) or expired = free. `until` counts
+  at most 60 min after `start` (a longer one is capped). Held by another owner -> write the wait
+  file (re-asserted each poll while missing or ours), poll (~1 min).
+- Free, but another owner's wait file is up -> that owner is due: back off until it holds the lease
+  or withdraws its wait file, at most 2 polls + slack (then it is presumed gone).
 - Take the lease (at most 60 min, sized to the block), drop our wait file. Delete the lease when
   the block ends, failures included (`with lease(...)` / `release`).
-- Renew only while nobody else waits (wait file absent or ours); otherwise yield at the end.
+- Renew only while nobody else waits; otherwise yield (release, then queue again behind the waiter).
 Normal builds / tests take no lease.
 
-Writes are atomic: content goes to an O_EXCL temp file first, then a hard link (new lease: fails if
-another session created one meanwhile) or a rename (replacing a free = expired / corrupt lease); the
-lease is read back to confirm the owner.
+Writes are atomic: content goes to an O_EXCL temp file, then a hard link that fails if a lease
+exists. A stale (expired / corrupt) lease is first renamed to a unique tombstone - only one of
+several contenders' renames succeeds - and the tombstone must hold exactly the stale bytes seen,
+else it is put back. Removing our own record uses the same tombstone check. Our own active lease
+is renewed with a rename over it (no other party ever writes an active lease it does not own).
+The lease is read back to confirm the owner.
 
 CLI: python -I scripts/host_lease.py PATH {acquire OWNER MINUTES PURPOSE | release OWNER | show}
 """
 import argparse
 import contextlib
 import datetime
+import itertools
 import json
 import os
 from pathlib import Path
+import socket
 import sys
 import time
 
 MAX_MINUTES = 60
+SLACK_S = 15.0
+_names = itertools.count()
+
+
+def _unique():
+    """Temp / tombstone name part unique across hosts, processes and threads (a clock can repeat)."""
+    return f"{socket.gethostname()}.{os.getpid()}.{next(_names)}"
 
 
 def now():
@@ -41,6 +59,11 @@ def stamp(moment):
 def parse(text):
     moment = datetime.datetime.fromisoformat(text)
     return moment if moment.tzinfo else moment.astimezone()  # naive = local time
+
+
+def side(owner):
+    """`crux-win32-host-123` -> `crux`."""
+    return owner.split("-", 1)[0]
 
 
 def wait_path(path):
@@ -60,99 +83,201 @@ def _retry(action, attempts=40, delay=0.05):
             time.sleep(delay)
 
 
-def read(path, log=print):
-    """The lease / wait record, or None if missing or corrupt (corrupt is logged and counts as free)."""
+def _raw(path):
+    """File bytes, or None if missing (sharing violations retried, never read as missing)."""
     try:
-        data = json.loads(_retry(lambda: Path(path).read_text(encoding="utf-8")))
+        return _retry(lambda: Path(path).read_bytes())
+    except FileNotFoundError:
+        return None
+
+
+def _decode(raw, path, log):
+    if raw is None:
+        return None
+    try:
+        data = json.loads(raw.decode("utf-8"))
         if not isinstance(data, dict) or not isinstance(data.get("owner"), str):
             raise ValueError("not a lease object")
         return data
-    except FileNotFoundError:
-        return None
-    except PermissionError:
-        raise  # still busy after retries: never mistake a held lease for a free one
-    except (OSError, ValueError) as error:
+    except ValueError as error:  # bad JSON / UTF-8 included
         log(f"host lease: ignoring unreadable {path}: {error}")
         return None
 
 
-def holder(path, log=print, moment=None):
-    """The active lease (other or ours), or None if free."""
-    lease = read(path, log)
+def read(path, log=print):
+    """The lease / wait record, or None if missing or corrupt (corrupt is logged and counts as free)."""
+    return _decode(_raw(path), path, log)
+
+
+def _active(lease, path, log, moment=None):
+    """`lease` if it still runs (`until` capped at `start` + 60 min), else None (logged if invalid)."""
     if lease is None:
         return None
     try:
-        if parse(lease["until"]) > (moment or now()):
-            return lease
+        start, until = parse(lease["start"]), parse(lease["until"])
     except (KeyError, TypeError, ValueError) as error:
-        log(f"host lease: ignoring lease without a valid 'until' in {path}: {error}")
-    return None
+        log(f"host lease: ignoring lease without a valid 'start' / 'until' in {path}: {error}")
+        return None
+    cap = start + datetime.timedelta(minutes=MAX_MINUTES)
+    if until > cap:
+        log(f"host lease: {lease['owner']}'s lease runs past start + {MAX_MINUTES} min; capped at {stamp(cap)}")
+        until = cap
+    return lease if until > (moment or now()) else None
 
 
-def _write(path, data, exclusive):
-    """Atomic write: O_EXCL temp file, then link (exclusive: fails if `path` exists) or replace."""
+def holder(path, log=print, moment=None):
+    """The active lease (other or ours), or None if free."""
+    return _active(read(path, log), path, log, moment)
+
+
+def _temp(path, data):
     path = Path(path)
-    temp = path.with_name(f"{path.name}.{os.getpid()}.{time.monotonic_ns()}.tmp")
+    temp = path.with_name(f"{path.name}.{_unique()}.tmp")
     fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(json.dumps(data) + "\n")
+    return temp
+
+
+def _link_new(path, data):
+    """Creates `path` with `data` only if it does not exist (atomic). True on success."""
+    temp = _temp(path, data)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(json.dumps(data) + "\n")
-        if exclusive:
-            try:
-                os.link(temp, path)
-            except FileExistsError:
-                return False
-        else:
-            _retry(lambda: os.replace(temp, path))
-            temp = None
+        os.link(temp, path)
         return True
+    except FileExistsError:
+        return False
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temp)
+
+
+def _replace(path, data):
+    temp = _temp(path, data)
+    try:
+        _retry(lambda: os.replace(temp, path))
+        temp = None
     finally:
         if temp is not None:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(temp)
 
 
-def _remove_if_owner(path, owner, log=print):
-    record = read(path, log)
-    if record is not None and record["owner"] == owner:
+def _tombstone(path, expected, log):
+    """Moves `path` aside iff it still holds exactly `expected` bytes. True if moved (and deleted).
+    Only one of several concurrent callers can rename a given file; a file that changed between
+    the read and the rename is put back."""
+    path = Path(path)
+    tomb = path.with_name(f"{path.name}.{_unique()}.tomb")
+    try:
+        _retry(lambda: os.rename(path, tomb))
+    except FileNotFoundError:
+        return False
+    try:
+        if _raw(tomb) == expected:
+            return True
+        try:  # not what we saw: someone else's newer record - restore it unless a newer one exists
+            os.link(tomb, path)
+        except (FileExistsError, FileNotFoundError):
+            log(f"host lease: {path} changed during removal; a newer record exists, dropped the moved one")
+        return False
+    finally:
         with contextlib.suppress(FileNotFoundError):
-            _retry(lambda: os.unlink(path))
+            _retry(lambda: os.unlink(tomb))
+
+
+def _remove_if_owner(path, owner, log=print):
+    raw = _raw(path)
+    record = _decode(raw, path, log)
+    if record is not None and record["owner"] == owner:
+        _tombstone(path, raw, log)
+
+
+_presumed_gone = set()  # (wait path, bytes) of waiters that let a free lease pass 2 polls + slack
 
 
 def someone_waiting(path, owner, log=print):
-    """Another owner has a wait file up (we must not renew)."""
-    record = read(wait_path(path), log)
-    return record is not None and record["owner"] != owner
+    """Another owner has a wait file up (we must not renew, and must let it go first)."""
+    wait = wait_path(path)
+    raw = _raw(wait)
+    record = _decode(raw, wait, log)
+    return record is not None and record["owner"] != owner and (str(wait), raw) not in _presumed_gone
 
 
-def acquire(path, owner, minutes, purpose, poll=60.0, max_wait=None, log=print):
-    """Waits until the lease is free (or ours), then takes it for `minutes` (<= 60). Returns the
-    lease record, or None if `max_wait` seconds passed while another owner held it."""
+def _announce(path, owner, log):
+    """Re-asserts our wait file each poll: written when missing (or corrupt), kept when ours. Another
+    waiter's file is never overwritten (that would erase its claim); ours goes up once it is gone."""
+    wait = wait_path(path)
+    raw = _raw(wait)
+    if raw is not None and _decode(raw, wait, log) is None:
+        _tombstone(wait, raw, log)  # corrupt
+        raw = None
+    if raw is None:
+        _link_new(wait, {"owner": owner, "since": stamp(now())})
+
+
+def _take(path, owner, minutes, purpose, log):
+    """One attempt to take a free lease (or extend ours). Returns the record or None (lost a race)."""
+    raw = _raw(path)
+    seen = _decode(raw, path, log)
+    active = _active(seen, path, log)
+    if active is not None and active["owner"] != owner:
+        return None
+    start = now()
+    record = {"owner": owner, "purpose": purpose, "start": stamp(start),
+              "until": stamp(start + datetime.timedelta(minutes=minutes))}
+    if raw is None:
+        taken = _link_new(path, record)
+    elif active is not None:  # ours and running: nobody else writes it
+        _replace(path, record)
+        taken = True
+    else:  # stale (expired / corrupt / capped out): exactly one contender may clear it
+        taken = _tombstone(path, raw, log) and _link_new(path, record)
+    return record if taken and read(path, log) == record else None
+
+
+def acquire(path, owner, minutes, purpose, poll=60.0, max_wait=None, slack=SLACK_S, log=print):
+    """Waits until the lease is free (or ours) and no other owner is due, then takes it for
+    `minutes` (<= 60). Returns the record, or None if `max_wait` seconds passed first."""
     minutes = max(1.0, min(float(minutes), MAX_MINUTES))
     Path(path).parent.mkdir(parents=True, exist_ok=True)
-    waited, announced = 0.0, False
+    started = time.monotonic()
+    announced = False
+    deferring = None  # monotonic time we started letting a waiting owner go first
+    step = min(poll, 1.0)
     while True:
         current = holder(path, log)
-        if current is None or current["owner"] == owner:
-            start = now()
-            record = {"owner": owner, "purpose": purpose, "start": stamp(start),
-                      "until": stamp(start + datetime.timedelta(minutes=minutes))}
-            exists = Path(path).exists()
-            if _write(path, record, exclusive=not exists) and read(path, log) == record:
-                _remove_if_owner(wait_path(path), owner, log)
-                log(f"host lease: {owner} holds {path} until {record['until']}")
-                return record
-            continue  # lost a race: re-read
-        if max_wait is not None and waited >= max_wait:
+        mine = current is not None and current["owner"] == owner
+        if current is None or mine:
+            due = not mine and someone_waiting(path, owner, log)
+            if due and deferring is None:
+                deferring = time.monotonic()
+                waiter = read(wait_path(path), log) or {}
+                log(f"host lease: free, but {waiter.get('owner')} waits; letting it go first")
+            if due and time.monotonic() - deferring < 2 * poll + slack:
+                pass  # keep backing off
+            else:
+                if due:
+                    log("host lease: waiting owner did not take the lease; presumed gone")
+                    _presumed_gone.add((str(wait_path(path)), _raw(wait_path(path))))
+                record = _take(path, owner, minutes, purpose, log)
+                if record is not None:
+                    _remove_if_owner(wait_path(path), owner, log)
+                    log(f"host lease: {owner} holds {path} until {record['until']}")
+                    return record
+                continue  # lost a race: re-read
+        else:
+            deferring = None
+            if not announced:
+                log(f"host lease: {current['owner']} holds the host until {current['until']} "
+                    f"({current.get('purpose', '')}); waiting")
+                announced = True
+        if max_wait is not None and time.monotonic() - started >= max_wait:
             _remove_if_owner(wait_path(path), owner, log)
             return None
-        if not announced:
-            log(f"host lease: {current['owner']} holds the host until {current['until']} "
-                f"({current.get('purpose', '')}); waiting")
-            _write(wait_path(path), {"owner": owner, "since": stamp(now())}, exclusive=False)
-            announced = True
-        time.sleep(poll)
-        waited += poll
+        if current is not None and not mine:
+            _announce(path, owner, log)
+        time.sleep(step if deferring is not None else poll)
 
 
 def release(path, owner, log=print):
