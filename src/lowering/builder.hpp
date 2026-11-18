@@ -6,6 +6,7 @@
 // compiler bug: it throws std::logic_error("internal error: IR type mismatch: ..."), which the
 // driver reports as E9000, so a mistyped module never reaches clang. Checks stay on in every
 // build type: types are interned, so a check is a pointer comparison.
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -119,6 +120,8 @@ class IrTypes {
     IrType intern(IrTypeNode node);
     std::unordered_map<std::string, std::unique_ptr<IrTypeNode>> nodes;
     IrType void_, i1_, i8_, i32_, i64_, ptr_, float_, double_;
+    // integer(bits) for bits <= 128, filled on first use.
+    std::array<IrType, 129> small_integers{};
 };
 
 // An SSA value or a constant operand.
@@ -364,7 +367,8 @@ class FunctionBuilder {
     [[noreturn]] void mismatch(const std::string& op, IrType expected, IrType got) const;
     [[noreturn]] void mismatch(const std::string& op, const std::string& expected,
                                IrType got) const;
-    void expect(const std::string& op, IrType expected, IrType got) const;
+    // `op` is a literal, so a passing check builds no text.
+    void expect(const char* op, IrType expected, IrType got) const;
     Value emit(IrType type, const std::string& text);
     void terminate(const std::string& text);
     IrTypes& types;

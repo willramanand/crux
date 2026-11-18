@@ -186,12 +186,20 @@ IrType IrTypes::intern(IrTypeNode node) {
     return IrType(slot.get());
 }
 IrType IrTypes::integer(unsigned bits) {
+    // Every scalar type query lands here: the common widths skip the spelling + hash lookup.
+    const bool cached = bits < small_integers.size();
+    if (cached && small_integers[bits]) {
+        return small_integers[bits];
+    }
     auto spelling = "i" + std::to_string(bits);
     auto found = nodes.find(spelling);
-    if (found != nodes.end()) {
-        return IrType(found->second.get());
+    auto type = found != nodes.end()
+                    ? IrType(found->second.get())
+                    : intern({IrTypeNode::Int, bits, 0, {}, {}, false, false, std::move(spelling)});
+    if (cached) {
+        small_integers[bits] = type;
     }
-    return intern({IrTypeNode::Int, bits, 0, {}, {}, false, false, std::move(spelling)});
+    return type;
 }
 IrType IrTypes::literal(const std::vector<IrType>& fields, bool spaced) {
     auto spelling = fields.empty() ? std::string("{}")
@@ -402,7 +410,7 @@ void FunctionBuilder::mismatch(const std::string& op, const std::string& expecte
                                IrType got) const {
     type_mismatch(op, expected, got ? got.text() : "nothing", name);
 }
-void FunctionBuilder::expect(const std::string& op, IrType expected, IrType got) const {
+void FunctionBuilder::expect(const char* op, IrType expected, IrType got) const {
     if (expected != got) {
         mismatch(op, expected, got);
     }
@@ -873,17 +881,25 @@ std::optional<Value> FunctionBuilder::call(const Callee& callee, const std::vect
         if (!sret) {
             mismatch("call @" + callee.name + " sret", callee.sret, IrType());
         }
-        expect("call @" + callee.name + " sret", callee.sret, sret->pointee);
+        if (callee.sret != sret->pointee) {
+            mismatch("call @" + callee.name + " sret", callee.sret, sret->pointee);
+        }
         args = "ptr noalias sret(" + callee.sret.text() + ") " + sret->ptr;
     } else if (sret) {
         mismatch("call @" + callee.name + " sret", IrType(), sret->pointee);
     }
+    // The checks name the argument only when one fails: building that text per argument was a
+    // measurable share of lowering.
+    const auto argument_op = [&](size_t i) {
+        return "call @" + callee.name + " argument " + std::to_string(i);
+    };
     for (size_t i = 0; i < arguments.size(); ++i) {
         const auto& arg = arguments[i];
-        auto op = "call @" + callee.name + " argument " + std::to_string(i);
-        expect(op, callee.params[i], arg.value.type);
-        if (i < callee.pointees.size() && callee.pointees[i]) {
-            expect(op, callee.pointees[i], arg.pointee);
+        if (callee.params[i] != arg.value.type) {
+            mismatch(argument_op(i), callee.params[i], arg.value.type);
+        }
+        if (i < callee.pointees.size() && callee.pointees[i] && callee.pointees[i] != arg.pointee) {
+            mismatch(argument_op(i), callee.pointees[i], arg.pointee);
         }
         args.append(args.empty() ? "" : ", ")
             .append(param_text(callee, i))
