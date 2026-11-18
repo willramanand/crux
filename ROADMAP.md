@@ -185,7 +185,7 @@ Readiness check at every milestone end -> tell user when met:
 
 - [ ] Memory model gate + atomics with explicit ordering (needed by Rhift rewrite)
 - [ ] OS threads, scoped worker jobs (structured join, borrows into scoped jobs), mutex, channels, transfer/share
-- [ ] Mutable globals: safe synchronized form (design with share properties)
+- [ ] Globals (spec §4): `static` share-safe const-init, `Once<T>`, `MainThread<T>`, `thread_local static`
 
 ## R9 Concurrency II: async + networking (own design gate)
 
