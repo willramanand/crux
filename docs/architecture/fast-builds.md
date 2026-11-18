@@ -491,7 +491,7 @@ external metadata / `crux migrate`.
   872 / 883 / 967 / 990. resolve_and_typecheck (254-313) and reference_loans (275-303) flat -> suspected linear
   scans (`owner_unit`, `symbol()`) not quadratic at this scale. load_modules 465 -> 972: linear, ~0.26 ms/module
   (per-file IO + canonicalization). object_generation ~4.9 s flat (bytes-bound; steps 6+).
-- Deferred (follow-ups): large-stack frontend / lowering thread (64-256 MiB) with depth guards derived from it;
+- Deferred to step 1c (done there, see below): large-stack frontend / lowering thread (64-256 MiB) with depth guards derived from it;
   today's depth guards stay fixed: parser nesting 256 (`parser.cpp:164`), expression tree depth 256 (`:474`,
   also hit by a 300-term left-assoc sum), type nesting 512 / alias chain 64 (`checker.cpp:230-231`), aggregate
   nesting 64 (`checker.cpp:2682`, `:2710`). Language-level count caps still to audit for removal or derivation:
@@ -507,6 +507,7 @@ external metadata / `crux migrate`.
   (`modules.cpp:91`).
 - Untested by design: `fresh_id` 2^31 (infeasible).
 
+<<<<<<< HEAD
 Step 2 (twins + benchmark): `scripts/gen_project.py` emits C++ / Rust / Go / c3c twins beside Crux + C;
 `scripts/benchmark_builds.py` (schema in its docstring); `scripts/host_lease.py`; ctests `gen-project`,
 `bench-builds` (10k, 1 sample, O0, `--check`, ~60 s Debug -> not `fast`), `host-lease` (`fast`).
@@ -638,3 +639,70 @@ Step 3 (counters + gate): `--timings` schema 0.2 `counters` (`src/main.cpp` `Cou
   hook checked deterministically (`llvm_ir` ms of a tiny build: `1500` -> >= 1500; `600001`, `999999`,
   7 digits, garbage -> no spin), not by ratio. The slowed-candidate test stays per commit (3 s spin, private
   lease: per-commit ctest must not queue on the shared lease; contention cannot hide a 3 s spin).
+
+Step 1c (language + tool caps, large-stack frontend): same rule as 1b. Each removal has a test above the old cap
+that fails on the pre-1c binary, except the ones listed as untested under "Borrow-checker scaling" below.
+
+Frontend stack (`src/stack.{hpp,cpp}`): `cruxc` and `crux` run the frontend + lowering on one thread with a 256 MiB
+reservation (`frontend_stack_size`; Windows reserves lazily, Linux `pthread_attr_setstacksize`). `depth_limits()` =
+thread budget / per-level bytes. Per-level bytes = ~8x the worst measured cost of one level across parse, check,
+borrow and lower; five kinds, so all at their limits at once (nested in each other) use < 5/8 of the stack.
+Measurement: guards disabled, binary search on the crash depth at a 32 MiB stack, Debug builds (Release frames are
+smaller). Test hook `CRUX_INTERNAL_STACK_SIZE` (may only lower, floor 8 MiB) makes the absurd-depth tests cheap.
+
+| Kind (shape) | Win clang 23 Debug (MSVC STL) B/level | Linux clang 23 Debug (libstdc++) B/level | Budget / level | Limit @ 256 MiB (old) |
+| --- | --- | --- | --- | --- |
+| nesting (`if` / `while` / blocks) | 20.6 K | 20.2 K | 192 KiB | 1365 (256) |
+| expression (sum / neg / call) | 28.7 K | 26.2 K | 256 KiB | 1024 (256; a 300-term sum failed) |
+| type (`T[1]`, `T?`, `Result`) | 7.6 K | 7.6 K | 64 KiB | 4096 (512; arrays 256) |
+| alias chain (`type A1 = A0`) | 8.5 K | no crash found (search timed out at 25 min; source reached 52 MB) | 64 KiB | 4096 (64) |
+| aggregate (`struct S1 { v: S0; }`) | 1.9 K | no crash found (same run; 3.7 MB) | 16 KiB | 16384 (64) |
+
+Absurd depth (100k levels of each shape) -> E0002 naming the limit, never a stack overflow; the same legit sources
+are refused on the 8 MiB hook stack (the smallest a host gives). `crux fmt` runs the same parser on the same thread.
+
+| Limit (old) | Now | Reason |
+| --- | --- | --- |
+| parser nesting 256, expression tree 256, type nesting 512, alias chain 64, aggregate 64 | stack-derived (table above) | crash guard derived from the real stack |
+| array length 2^31 (`fold_length`) | INT64_MAX, E0002 | representation: lowering indexes / counts in i64; storage limit still bounds by-value arrays of non-empty types |
+| type name 64 KiB | removed; distinct interned type-name bytes <= max(64 MiB, 16 B / source byte) | names are interned (`TypeName`, shared text) -> one copy per distinct type; the program-wide budget is a work guard against doubling aliases and scales with source |
+| type alias expansion budget (1b interim) | deleted; resolved aliases interned (O(1) per use) | each use charged its target's nested result positions (memoized, saturating) against max(2^22, source bytes) -> E0002; result obligations are tracked per position, so this is the real cost |
+| enum variants + payload fields 4096 | INT32_MAX variants | representation: the tag is i32 |
+| value storage 1 MiB (`storage_limit`) | kept, rationale fixed | derived: one eighth of the 8 MiB target main stack (by-value locals live there); heap storage is not bounded by it |
+| parser diagnostics 32 | default 32, `--error-limit N` (0 = unlimited) on `cruxc` and `crux check/build/run/test` | user cutoff, not a cap; bad value -> E0005 / PKG0001 |
+| target predicates 64 per declaration | removed | arbitrary |
+| array literal 65536 elements | removed | arbitrary (constant literals stay constant, step 1b) |
+| borrow checker: liveness 4096 bindings, projections 4096 / 128 components, tag facts 4096, analysis steps 1e6, loans 16384, deferred calls 4096, returned origins 16384, loop fixpoint 256 rounds | removed; loan ids checked at 2^31 - 1, returned origins at 2^62 | fixpoints are ascending chains over finite per-function fact sets (termination argued in `borrowing.cpp`); nested loops restart from the previous head (polynomial, was 2^depth) |
+| runtime cache 4096 depfile paths | removed | depfile is written by our own compiler run (trusted), already size-bounded on read; each path is stat'ed once |
+| `capture_process` 4 MiB output | unbounded by default (`SIZE_MAX`); callers keep explicit bounds (verify excerpt 64 KiB; user program output 4 MiB per stream, now flagged `program_output_truncated`) | compiler output is our own child (`cruxc` reports grow with `--error-limit 0`: 15000 errors -> > 4 MiB JSON); the user's program is not, and a print loop must not grow `crux` memory |
+| failed IR dump 32 MiB (truncate) | kept whole, published by rename | the dump is our own module, already on disk; renaming costs nothing, truncating lost the failing tail |
+| `crux migrate` 4 MiB / 10000 files / 256 MiB; formatter config 64 KiB; metadata 256 MiB | kept | external metadata / one-off migration bounds |
+
+Borrow-checker scaling after the removals (Release unless noted, Win):
+- lets 8000: 2.0 s -> 0.15 s Debug (linear). `ifs` 8000: linear. 4097 reference params: 0.35 s (4000).
+- nested loops: was exponential (16 levels 14.8 s Debug; base refused via the steps cap) -> 64 levels 0.8 s Debug.
+- Open (pre-existing, not caps): n simultaneously live borrows quadratic (4000 = 1.45 s); sequential loops
+  quadratic via `State` copy / unite / close O(locals) per loop (4000 = 15 s; base 1000 = 1.1 s); `nloops2` (loops
+  nested with locals per level) ~d^4 (64 levels 48 s Debug). Fix = persistent / shared borrow state -> roadmap.
+- Untested in ctest: the removed loop-round cap (`chain300` probe: base E0902 after 110 s, 1c Release 5.4 s, Debug
+  `chain260` 70 s, ~cubic -> too slow for the suite); returned-origins 16384 (base hits the loan cap first) and tag
+  facts 4096 (covered indirectly by `layers(13)`, 8192 positions) have no dedicated test. Program-output truncation
+  (`program_output_truncated` / per-test `output_truncated` true) is untested end to end: Crux has no output API
+  yet, so no test program can print 4 MiB; only the false case is asserted.
+- Open: result positions through nominal types (struct fields of nested `Result`) are charged per use, not memoized
+  through structs (`structescape` probe, base 2.3 s Release, unchanged).
+
+`crux fmt` project-scale input (`src/format_main.cpp`, `project::package_sources` / `directory_sources`):
+- No operand -> discover the manifest upward from cwd; format the package's `source_root`, `tests/`, `examples/`
+  and entry. Outside a package -> FMT0001.
+- `DIR` -> every `.cx` under it. `@LIST` -> one path per line (UTF-8 BOM, CR, blank lines ignored), size-bounded
+  by the metadata limit; unreadable list -> FMT0002.
+- Walks skip hidden dirs, `third_party`, `vendor`, `build{,-release,-linux,-linux-release}`, nested packages (package walk only), links
+  and special files. A file named twice explicitly -> error; a file reached again via a directory -> deduped.
+
+Measured (100k gen project, seed 1, Release, Win, quiet host, `cruxc check` with the captured source plan, 14
+interleaved rounds base / 1c, medians): wall 652.7 -> 640.3 ms (0.981). Phases: load_modules 278.1 -> 284.7
+(+2.4%; suspected `TypeName` interning per parsed type, not profiled), resolve_and_typecheck 131.9 -> 130.2,
+reference_loans 144.6 -> 130.2 (-10%), untimed 95.9 -> 92.5. Net frontend -1.9%, inside the 3% gate. A/B was
+manual (the lease helper is not on main). An earlier 12-round run on a loaded host (wall 0.975, load_modules +12%)
+is discarded. Primitive names share one static allocation (`TypeName::builtin_text`).
