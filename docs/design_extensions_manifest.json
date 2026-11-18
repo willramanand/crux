@@ -84,8 +84,8 @@
     {
       "name": "Crux_Language_Spec_v0.md",
       "original_path": "original/Cairn_Language_Spec_v0.md",
-      "bytes": 94497,
-      "sha256": "a91af1d80c2929f493d58a1a37498088b06791eddeba359a8ccaa6843da76701",
+      "bytes": 94940,
+      "sha256": "01b84f359eb5379d89226fb8ba6ae4f4a1d2ecee0e6156787cd36596223e51e8",
       "authority": "User compile-time target selection and platform API contracts, 2026-11-16",
       "sections": [
         "design goals",
