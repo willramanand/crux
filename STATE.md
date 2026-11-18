@@ -24,7 +24,7 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
    Step 3 follow-ups (non-blocking, `-o` same at base): `--timings`/`-o` overwrite unloaded `.cx` (protects_input
    = loaded units only, src/main.cpp:486); Win case-variant of absent legacy name (`CAIRN.TOML`) created ->
    PKG0003 later (same_path case-sensitive fallback, src/source.cpp:278).
-   1c follow-up (pre-existing, add to P1d after merge): long `::` type path quadratic (400k segs 15-28 s). WSL 1M deferred to phase end. WSL tools installed 2026-11-18: go 1.22.2 (apt, old), rustc 1.100.0, c3c 0.8.6. Host shared w/ Vortex session: lease `scripts/host_lease.py` (memory `shared-bench-host`).
+   1c follow-up (pre-existing, add to P1d after merge): long `::` type path quadratic (400k segs 15-28 s). WSL 1M deferred to phase end. WSL tools installed 2026-11-18: go 1.27.4 (/usr/local/go), rustc 1.100.0, c3c 0.8.6. Host shared w/ Vortex session: lease `scripts/host_lease.py` (memory `shared-bench-host`).
 Spec design pass 2026-11-18 (commits 3c929fe..f66e7c8): destructors/linear/errdefer/field defaults, ref struct,
    generics+operators+const generics, closures, wrapping ops, R8/R9 split, statics, global allocator, error traces.
    Implementation items in ROADMAP R4/R6/R8.
