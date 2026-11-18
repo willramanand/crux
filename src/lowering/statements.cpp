@@ -55,7 +55,10 @@ void Backend::cleanup_deferred(const Stmt& st) {
             }
         } else {
             auto value = fn.load(slot);
-            captured.emplace_back(value.type == types.i1() ? widen_bool(value) : std::move(value));
+            if (value.type == types.i1()) {
+                value = widen_bool(value);
+            }
+            captured.emplace_back(std::move(value));
         }
     }
     // The result is discarded; one that needs cleanup is dropped at once.
