@@ -1,0 +1,112 @@
+#include "codegen/emit.hpp"
+
+#include "codegen/llvm_api.hpp"
+
+#include <string_view>
+
+namespace crux {
+namespace {
+// Owns one LLVM handle; the deleter is the table's matching dispose entry point.
+template <class Handle, class Dispose> struct Owned {
+    Handle handle = nullptr;
+    Dispose dispose = nullptr;
+    Owned(Handle owned, Dispose disposer) : handle(owned), dispose(disposer) {}
+    Owned(const Owned&) = delete;
+    Owned& operator=(const Owned&) = delete;
+    ~Owned() {
+        if (handle) {
+            dispose(handle);
+        }
+    }
+};
+// Takes ownership of an LLVM-allocated message (LLVMDisposeMessage).
+std::string take_message(const LlvmApi& api, char* message) {
+    std::string text = message ? message : "unknown LLVM error";
+    if (message) {
+        api.LLVMDisposeMessage(message);
+    }
+    return text;
+}
+// The vendored Targets.def lists X86 only, so x86_64 is the one target cruxc initializes.
+bool initialize_target(const LlvmApi& api, std::string_view triple) {
+    if (!triple.starts_with("x86_64-")) {
+        return false;
+    }
+    static const bool initialized = [&api] {
+        api.LLVMInitializeX86TargetInfo();
+        api.LLVMInitializeX86Target();
+        api.LLVMInitializeX86TargetMC();
+        api.LLVMInitializeX86AsmPrinter();
+        return true;
+    }();
+    return initialized;
+}
+} // namespace
+
+EmitResult emit_object(LLVMModuleRef module, const EmitOptions& options) {
+    const LlvmApi& api = llvm_api();
+    EmitResult result;
+    if (!initialize_target(api, options.triple)) {
+        result.error = "no LLVM target for " + options.triple;
+        return result;
+    }
+    LLVMTargetRef target = nullptr;
+    char* message = nullptr;
+    if (api.LLVMGetTargetFromTriple(options.triple.c_str(), &target, &message)) {
+        result.error = take_message(api, message);
+        return result;
+    }
+    // The cc1 codegen flags of `clang -target <triple> -O0|-O2 -x ir -c`: -target-cpu x86-64, no
+    // feature list, -mrelocation-model pic (Windows and Linux; Linux links PIE). cc1's -faddrsig
+    // has no C API setter: no .llvm_addrsig section (p1b plan Calls D25).
+    const Owned machine_options(api.LLVMCreateTargetMachineOptions(),
+                                api.LLVMDisposeTargetMachineOptions);
+    api.LLVMTargetMachineOptionsSetCPU(machine_options.handle, "x86-64");
+    api.LLVMTargetMachineOptionsSetFeatures(machine_options.handle, "");
+    api.LLVMTargetMachineOptionsSetCodeGenOptLevel(
+        machine_options.handle, options.optimize ? LLVMCodeGenLevelDefault : LLVMCodeGenLevelNone);
+    api.LLVMTargetMachineOptionsSetRelocMode(machine_options.handle,
+                                             options.pic ? LLVMRelocPIC : LLVMRelocStatic);
+    const Owned machine(api.LLVMCreateTargetMachineWithOptions(target, options.triple.c_str(),
+                                                               machine_options.handle),
+                        api.LLVMDisposeTargetMachine);
+    if (!machine.handle) {
+        result.error = "cannot create an LLVM target machine for " + options.triple;
+        return result;
+    }
+    api.LLVMSetTarget(module, options.triple.c_str());
+    {
+        const Owned layout(api.LLVMCreateTargetDataLayout(machine.handle),
+                           api.LLVMDisposeTargetData);
+        api.LLVMSetModuleDataLayout(module, layout.handle);
+    }
+    // clang's O2 PipelineTuningOptions: loop + SLP vectorization, interleaving, unrolling.
+    const Owned pass_options(api.LLVMCreatePassBuilderOptions(), api.LLVMDisposePassBuilderOptions);
+    if (options.optimize) {
+        api.LLVMPassBuilderOptionsSetLoopVectorization(pass_options.handle, 1);
+        api.LLVMPassBuilderOptionsSetSLPVectorization(pass_options.handle, 1);
+        api.LLVMPassBuilderOptionsSetLoopInterleaving(pass_options.handle, 1);
+        api.LLVMPassBuilderOptionsSetLoopUnrolling(pass_options.handle, 1);
+    }
+    if (LLVMErrorRef error =
+            api.LLVMRunPasses(module, options.optimize ? "default<O2>" : "default<O0>",
+                              machine.handle, pass_options.handle)) {
+        char* text = api.LLVMGetErrorMessage(error);
+        result.error = text ? text : "LLVM pass pipeline failed";
+        if (text) {
+            api.LLVMDisposeErrorMessage(text);
+        }
+        return result;
+    }
+    LLVMMemoryBufferRef buffer = nullptr;
+    if (api.LLVMTargetMachineEmitToMemoryBuffer(machine.handle, module, LLVMObjectFile, &message,
+                                                &buffer)) {
+        result.error = take_message(api, message);
+        return result;
+    }
+    const Owned object(buffer, api.LLVMDisposeMemoryBuffer);
+    result.object.assign(api.LLVMGetBufferStart(object.handle),
+                         api.LLVMGetBufferSize(object.handle));
+    return result;
+}
+} // namespace crux

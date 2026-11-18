@@ -1,12 +1,19 @@
 // LLVM loader (fast-builds P1b 8b): the library stays unloaded until first use, loads from the
 // configured absolute path, exposes version 23, and reports a missing file / wrong version.
+// emit_object (8c): `i32 main() { ret 42 }` built through the API at O0 + O2 -> native object ->
+// configured link -> runs, exit 42. Tool mode `--emit IN.ll OUT.o O0|O2` emits a textual module
+// for the parity check against `clang -c` (plan "8c").
+#include "codegen/emit.hpp"
+#include "codegen/link.hpp"
 #include "codegen/llvm_api.hpp"
 #include "crux.hpp"
 
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -43,10 +50,83 @@ void require(bool value, const std::string& message) {
         throw std::runtime_error(message);
     }
 }
+// Builds `define i32 @main() { ret i32 42 }`, emits it, links it with the configured link line
+// and runs it.
+void emit_link_run(const crux::LlvmApi& api, bool optimize) {
+    const std::string level = optimize ? "O2" : "O0";
+    LLVMContextRef context = api.LLVMContextCreate();
+    LLVMModuleRef module = api.LLVMModuleCreateWithNameInContext("smoke", context);
+    LLVMTypeRef i32 = api.LLVMInt32TypeInContext(context);
+    LLVMValueRef function =
+        api.LLVMAddFunction(module, "main", api.LLVMFunctionType(i32, nullptr, 0, 0));
+    LLVMBuilderRef builder = api.LLVMCreateBuilderInContext(context);
+    api.LLVMPositionBuilderAtEnd(builder,
+                                 api.LLVMAppendBasicBlockInContext(context, function, "entry"));
+    api.LLVMBuildRet(builder, api.LLVMConstInt(i32, 42, 0));
+    api.LLVMDisposeBuilder(builder);
+    const crux::EmitResult emitted =
+        crux::emit_object(module, {crux::host_target().llvm_triple, optimize, true});
+    api.LLVMDisposeModule(module);
+    api.LLVMContextDispose(context);
+    require(emitted.error.empty(), level + " emit_object: " + emitted.error);
+#ifdef _WIN32
+    const std::string_view magic("\x64\x86", 2); // COFF IMAGE_FILE_MACHINE_AMD64
+    const char* const executable_suffix = ".exe";
+#else
+    const std::string_view magic("\x7f"
+                                 "ELF",
+                                 4);
+    const char* const executable_suffix = "";
+#endif
+    require(std::string_view(emitted.object).starts_with(magic), level + " object magic");
+    const std::filesystem::path directory =
+        crux::executable_path().parent_path() / "llvm-smoke-out";
+    std::filesystem::create_directories(directory);
+    const std::filesystem::path object = directory / ("main-" + level + ".o");
+    const std::filesystem::path program = directory / ("main-" + level + executable_suffix);
+    std::filesystem::remove(program);
+    crux::write_file(object, emitted.object);
+    const int linked = crux::process(crux::link_command({object.string()}, program));
+    require(linked == 0, level + " link exit " + std::to_string(linked));
+    const int status = crux::process({program.string()});
+    require(status == 42, level + " program exit " + std::to_string(status) + ", want 42");
+}
+// `--emit IN.ll OUT.o O0|O2`: parses a textual module and writes emit_object's host object.
+int emit_tool(const char* input, const char* output, std::string_view level) {
+    require(level == "O0" || level == "O2", "level must be O0 or O2");
+    const crux::LlvmApi& api = crux::llvm_api();
+    LLVMMemoryBufferRef buffer = nullptr;
+    char* message = nullptr;
+    if (api.LLVMCreateMemoryBufferWithContentsOfFile(input, &buffer, &message)) {
+        const std::string text = message ? message : "unknown error";
+        api.LLVMDisposeMessage(message);
+        throw std::runtime_error("cannot read " + std::string(input) + ": " + text);
+    }
+    LLVMContextRef context = api.LLVMContextCreate();
+    LLVMModuleRef module = nullptr;
+    // Takes ownership of the buffer, success or not.
+    if (api.LLVMParseIRInContext(context, buffer, &module, &message)) {
+        const std::string text = message ? message : "unknown error";
+        api.LLVMDisposeMessage(message);
+        api.LLVMContextDispose(context);
+        throw std::runtime_error("cannot parse " + std::string(input) + ": " + text);
+    }
+    const crux::EmitResult emitted =
+        crux::emit_object(module, {crux::host_target().llvm_triple, level == "O2", true});
+    api.LLVMDisposeModule(module);
+    api.LLVMContextDispose(context);
+    require(emitted.error.empty(), "emit_object: " + emitted.error);
+    crux::write_file(output, emitted.object);
+    return 0;
+}
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     try {
+        if (argc == 5 && std::strcmp(argv[1], "--emit") == 0) {
+            return emit_tool(argv[2], argv[3], argv[4]);
+        }
+        require(argc == 1, "usage: crux-llvm-smoke [--emit IN.ll OUT.o O0|O2]");
         require(!crux::llvm_loaded(), "LLVM mapped before the first use");
         const crux::LlvmApi& api = crux::llvm_api();
         require(crux::llvm_loaded(), "LLVM not mapped after llvm_api()");
@@ -82,6 +162,19 @@ int main() {
 
         require(!crux::check_llvm_version(22, 1, 0).empty(), "22.1.0 accepted");
         require(crux::check_llvm_version(23, 1, 6).empty(), "23.1.6 refused");
+
+        emit_link_run(api, false);
+        emit_link_run(api, true);
+        // A triple with no initialized target is refused before any target-machine call.
+        LLVMContextRef other_context = api.LLVMContextCreate();
+        LLVMModuleRef other_module = api.LLVMModuleCreateWithNameInContext("other", other_context);
+        const crux::EmitResult refused =
+            crux::emit_object(other_module, {"aarch64-unknown-linux-gnu", false, true});
+        api.LLVMDisposeModule(other_module);
+        api.LLVMContextDispose(other_context);
+        require(refused.object.empty() &&
+                    refused.error == "no LLVM target for aarch64-unknown-linux-gnu",
+                "non-x86 triple: '" + refused.error + "'");
         std::puts("llvm-smoke ok");
         return 0;
     } catch (const std::exception& error) {

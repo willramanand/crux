@@ -1,0 +1,23 @@
+// In-process object emission (fast-builds P1b 8c): runs the O0 / O2 pipeline on an LLVM module and
+// emits a native object to memory with the target machine `clang -c` would use (cc1 capture:
+// x86-64 CPU, no extra features, PIC). Replaces the `clang -x ir -c` spawn once the driver
+// switches (step 11).
+#pragma once
+
+#include <llvm-c/Types.h>
+#include <string>
+
+namespace crux {
+struct EmitOptions {
+    std::string triple;    // set on the module, with the target machine's data layout
+    bool optimize = false; // false: default<O0> + CodeGenLevelNone; true: default<O2> + Default
+    bool pic = true;
+};
+struct EmitResult {
+    std::string object, error; // error non-empty -> object empty
+};
+// Initializes the target for `options.triple` once (x86_64 only), sets the module's triple and
+// data layout, runs the pass pipeline and emits an object file. Mutates `module`.
+// Throws std::runtime_error only when the LLVM library cannot be loaded (llvm_api()).
+EmitResult emit_object(LLVMModuleRef module, const EmitOptions& options);
+} // namespace crux
