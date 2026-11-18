@@ -263,7 +263,8 @@ Doc check: ctest `ir-sink-equivalence` (D22) over whole corpus, Win + Linux.
   `keep_names == false` -> `LLVMContextSetDiscardValueNames` on the caller's context. 63 C API entries appended
   to `llvm_api.def` (Win `LLVM-C.dll` + Linux `libLLVM-23.so` checked). Walls run (scratch cruxc harness, corpus
   plain + trace): 1 class, 41 builds "branch to %entry, which never begins" (phi naming the first block) -> `open`
-  registers `entry` as a label; rerun 2323 builds, 0 mismatch. W1b pinned in `llvm-sink` as a known mismatch
+  registers `entry` as a label; rerun: all 2362 IR builds checked (1 verdict lost to concurrent log appends,
+  rerun alone), 0 mismatch. W1b pinned in `llvm-sink` as a known mismatch
   (text side folds to `getelementptr inbounds nuw (i8, ptr @g, i64 4)`); corpus count 0. G5 2362/2362 identical.
 
 ### 10b [O] Driver hook + `ir-sink-equivalence`
