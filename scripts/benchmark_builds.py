@@ -36,30 +36,36 @@ Missing toolchain -> status "unavailable" (with the reason); the twin still exis
 
 Output JSON (schema "crux-build-benchmark/1"), default
 benchmarks/performance/<UTC date>/<os>-builds-<label>.json:
-  schema_version, label, invocation, started_utc, finished_utc, harness_sha256
+  schema_version, label, invocation, started_utc, finished_utc,
+  harness_sha256 (sha256 of this script file at run start; reruns record their own)
   host: {os, platform, machine, cpu_model, logical_cpus, memory_bytes, python, wsl}
   load: [{when, size, opt, cpu_percent, loadavg (Linux, info only), busy_processes, contended,
           waited_s}] per block
   settings: {seed, sizes, opts, scenarios, samples, samples_1m, order_seed, timeout_s, wait_idle,
-             max_wait_s, quiet_cpu}
+             max_wait_s, quiet_cpu, lease}
   contended: [[size, opt, scenario, tool]] results whose load samples saw another build tool or
-             CPU > quiet_cpu (re-run those with --update before using the numbers)
-  lease_events: [{event: acquired | renewed | yielded, owner, purpose, start, until}] (--lease)
+             CPU > quiet_cpu, or whose lease lapsed mid-sample (re-run those with --update)
+  lease_events: [{event: acquired | renewed | yielded | lapsed, owner, purpose, start, until}]
+             (--lease; owner default crux-<platform>-<host>-<pid>, unique per run)
   reruns:    [{invocation, started_utc, finished_utc, harness_sha256, load, settings, lease_events,
-               replaced}]
-             (only after --update merged a re-run into this file)
+               tools, replaced, kept_old}]
+             (only after --update merged a re-run into this file; refused on a different seed or
+             generator format; an ok row is kept over an unavailable / skipped one unless
+             --allow-downgrade; old A/B rows of a scenario whose crux was re-timed without a
+             baseline get "stale")
   generator: {format_version, <size>: {lines, bytes, modules, packages, functions, expected_exit}}
   tools: {<name>: {status, reason, version, command_template, paths, sha256 (crux)}}
   results: [{size, opt, scenario, tool, status, samples_ms (wall), median_ms, min_ms, max_ms,
              cpu_ms (per sample: user + kernel CPU of the build's whole process tree; Windows job
              object, POSIX RUSAGE_CHILDREN; less sensitive to host contention than wall), cpu_median_ms,
-             sample_contended (per sample: load before or after it was contended),
+             sample_contended (per sample: load before or after it was contended, or lease lapsed),
+             lease_lapsed (per sample),
              rebuilt (per sample; crux: cache entries whose module.o was rewritten, ninja: compile steps, cargo: crates
              compiled, go: packages built, c3: null = always full), salts, exits, errors,
              load (sampled between builds: before each sample + after the last), contended}]
   ab: [{size, opt, scenario, a, b, pairs, ratio_median (median of per-sample a/b wall),
         cpu_ratio_median (same on cpu_ms; paired + interleaved, so gates prefer these), a_median_ms,
-        b_median_ms}]
+        b_median_ms, stale (set by --update when a later run re-timed crux without a baseline)}]
   status: ok | failed | timeout | cache-hit | unavailable | skipped (tool failed earlier in the
   block, so its build state is unknown)
 
@@ -68,6 +74,7 @@ Usage (Windows: run from a VS x64 environment or pass --include / --lib for clan
       --work DIR [--sizes 10k,100k] [--opts O0,O2] [--samples 5] [--samples-1m 1] [--check]
 """
 import argparse
+import contextlib
 import datetime
 import hashlib
 import json
@@ -95,7 +102,7 @@ EDIT_OPS = {"one-body": "body", "public": "public"}
 TOOLS = ("crux", "c", "cpp", "rust", "go", "c3")
 HEAVY = {"clang", "clang++", "clang-cl", "cl", "link", "lld-link", "ld.lld", "lld", "ld", "cruxc", "crux", "rustc",
          "cargo", "go", "compile", "c3c", "ninja", "msbuild", "cmake", "ctest", "cc1", "cc1plus", "make", "gcc",
-         "g++"}
+         "g++", "cc", "c++"}  # matched by heavy_name (case, .exe and -N version suffix stripped)
 
 
 def sha256(path):
@@ -139,10 +146,23 @@ if os.name == "nt":
                     ("TotalPageFaultCount", wintypes.DWORD), ("TotalProcesses", wintypes.DWORD),
                     ("ActiveProcesses", wintypes.DWORD), ("TotalTerminatedProcesses", wintypes.DWORD)]
 
+    class _BasicLimits(ctypes.Structure):  # JOBOBJECT_BASIC_LIMIT_INFORMATION
+        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                    ("SchedulingClass", wintypes.DWORD)]
+
+    class _ExtendedLimits(ctypes.Structure):  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+        _fields_ = [("BasicLimitInformation", _BasicLimits), ("IoInfo", ctypes.c_uint64 * 6),
+                    ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
     _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     _ntdll = ctypes.WinDLL("ntdll")
     _kernel32.CreateJobObjectW.restype = wintypes.HANDLE
     _kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    _kernel32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
     _kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
     _kernel32.QueryInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p,
                                                     wintypes.DWORD, ctypes.c_void_p]
@@ -157,6 +177,10 @@ if os.name == "nt":
         if not job:
             raise OSError(ctypes.get_last_error(), "CreateJobObjectW")
         try:
+            limits = _ExtendedLimits()
+            limits.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            if not _kernel32.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
+                raise OSError(ctypes.get_last_error(), "SetInformationJobObject")  # 9 = extended limits
             start = time.perf_counter()
             process = subprocess.Popen(command, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                        text=True, creationflags=0x4)  # CREATE_SUSPENDED
@@ -191,7 +215,8 @@ else:
         try:
             stdout, stderr = process.communicate(timeout=timeout)
         except BaseException:  # timeout, or SIGTERM / Ctrl-C: never leave the build tree running
-            os.killpg(process.pid, 9)
+            with contextlib.suppress(ProcessLookupError):  # the group may already be gone
+                os.killpg(process.pid, 9)
             process.communicate()
             raise
         wall = (time.perf_counter() - start) * 1000.0
@@ -554,25 +579,75 @@ def host_info():
     return info
 
 
-def proc_stat_busy(interval=1.0):
-    """Linux: busy CPU % over the next `interval` seconds from /proc/stat (None if unreadable)."""
-    def snapshot():
-        fields = [int(v) for v in Path("/proc/stat").read_text().split("\n", 1)[0].split()[1:]]
+def stat_busy(before, after):
+    """Busy CPU % between two /proc/stat texts (aggregate `cpu` line). Only the first 8 counters
+    (user nice system idle iowait irq softirq steal) count: guest time is already inside user / nice."""
+    def counters(text):
+        fields = [int(v) for v in text.split("\n", 1)[0].split()[1:9]]
         idle = fields[3] + (fields[4] if len(fields) > 4 else 0)  # idle + iowait
         return sum(fields), idle
-    try:
-        total0, idle0 = snapshot()
-        time.sleep(interval)
-        total1, idle1 = snapshot()
-    except (OSError, ValueError, IndexError):
-        return None
+    (total0, idle0), (total1, idle1) = counters(before), counters(after)
     total = total1 - total0
     return round(100.0 * (total - (idle1 - idle0)) / total, 1) if total > 0 else None
 
 
+def proc_stat_busy(interval=1.0):
+    """Linux: busy CPU % over the next `interval` seconds from /proc/stat (None if unreadable)."""
+    try:
+        before = Path("/proc/stat").read_text()
+        time.sleep(interval)
+        return stat_busy(before, Path("/proc/stat").read_text())
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def heavy_name(name):
+    """Normalized build-tool name if `name` is one (`Clang++-23.exe` -> `clang++`), else None."""
+    name = name.strip().lower()
+    if name.endswith(".exe"):
+        name = name[:-4]
+    name = re.sub(r"-\d+(\.\d+)*$", "", name)  # versioned drivers: clang-23, clang++-23, gcc-14
+    return name if name in HEAVY else None
+
+
+def busy_processes(table, me):
+    """Counts of build tools in `table` [(pid, ppid, name)], leaving out `me` and its ancestors
+    (ctest / a shell running this harness is not contention)."""
+    parent = {pid: ppid for pid, ppid, _ in table}
+    ours, pid = set(), me
+    while pid is not None and pid not in ours:
+        ours.add(pid)
+        pid = parent.get(pid)
+    counts = {}
+    for pid, _, name in table:
+        tool = heavy_name(name)
+        if tool and pid not in ours:
+            counts[tool] = counts.get(tool, 0) + 1
+    return counts
+
+
+def process_table():
+    """[(pid, ppid, name)] of every process now ([] if unavailable)."""
+    if os.name == "nt":
+        text = powershell("Get-CimInstance Win32_Process | ForEach-Object "
+                          "{ \"$($_.ProcessId) $($_.ParentProcessId) $($_.Name)\" }")
+    else:
+        try:
+            text = subprocess.run(["ps", "-eo", "pid=,ppid=,comm="], capture_output=True, text=True,
+                                  timeout=60).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            return []
+    table = []
+    for line in text.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
+            table.append((int(parts[0]), int(parts[1]), parts[2]))
+    return table
+
+
 def host_load():
     """CPU load + other heavy build processes running now (our own builds are never concurrent)."""
-    load = {"busy_processes": {}}
+    load = {}
     if os.name == "nt":
         cpu = powershell("(Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage "
                          "-Average).Average")
@@ -580,27 +655,18 @@ def host_load():
             load["cpu_percent"] = float(cpu)
         except ValueError:
             load["cpu_percent"] = None
-        names = powershell("Get-Process | ForEach-Object { $_.ProcessName }").splitlines()
     else:
         # loadavg is informational only: its 1-min decay still carries our own previous build.
         load["loadavg"] = list(os.getloadavg())
         load["cpu_percent"] = proc_stat_busy()
-        try:
-            run = subprocess.run(["ps", "-eo", "comm="], capture_output=True, text=True, timeout=60)
-            names = run.stdout.splitlines()
-        except (OSError, subprocess.TimeoutExpired):
-            names = []
-    for name in names:
-        name = name.strip().lower()
-        if name in HEAVY:
-            load["busy_processes"][name] = load["busy_processes"].get(name, 0) + 1
+    load["busy_processes"] = busy_processes(process_table(), os.getpid())
     return load
 
 
 def contended(load, threshold):
-    """Another build tool is running, or busy CPU % right now (Windows: processor LoadPercentage;
-    Linux: /proc/stat over 1 s) is over `threshold`. Sampled only between our builds, so none of the
-    processes counted are ours."""
+    """A build tool (`HEAVY`, versioned names included; not this harness or its ancestors) runs, or
+    busy CPU % right now (Windows: processor LoadPercentage; Linux: /proc/stat over 1 s) is over
+    `threshold`. Sampled only between our builds, so no process counted is one of our builds."""
     if load["busy_processes"]:
         return True
     if load.get("cpu_percent") is not None:
@@ -642,6 +708,7 @@ class Bench:
         self.log_dir.mkdir(parents=True, exist_ok=True)
         self.logs = 0
         self.lease, self.lease_events = None, []
+        self.lapsed = False  # the lease ran out at some point since the flag was last cleared
 
     def take_lease(self, purpose):
         """--lease: wait for the shared host lease, then hold it (scripts/host_lease.py protocol)."""
@@ -653,12 +720,25 @@ class Bench:
                                         poll=args.lease_poll)
         self.lease_events.append({"event": "acquired", "purpose": purpose} | self.lease)
 
-    def keep_lease(self):
-        """Before a sample: renew a lease that runs out within --lease-margin minutes; if another
-        owner waits, yield (release, then queue for the lease again)."""
+    def check_lapse(self):
+        """Records (once per lapse) that our lease ran out while we were still timing builds."""
+        if not self.args.lease or self.lease is None or self.lapsed:
+            return
+        until = host_lease.parse(self.lease["until"])
+        if host_lease.now() >= until:
+            self.lapsed = True
+            self.lease_events.append({"event": "lapsed", "until": self.lease["until"],
+                                      "noticed": host_lease.stamp(host_lease.now())})
+            print("  host lease: lapsed while timing; samples flagged contended", flush=True)
+
+    def keep_lease(self, boundary):
+        """Before every build: renew a lease that runs out within --lease-margin minutes. If another
+        owner waits, renewal is refused; at a sample boundary we then yield (release, queue again
+        behind the waiter), inside a sample we finish it (a lapse is recorded, flags the sample)."""
         args = self.args
         if not args.lease or self.lease is None:
             return
+        self.check_lapse()
         left = host_lease.parse(self.lease["until"]) - host_lease.now()
         if left.total_seconds() > args.lease_margin * 60:
             return
@@ -666,6 +746,8 @@ class Bench:
         if renewed is not None:
             self.lease = renewed
             self.lease_events.append({"event": "renewed"} | renewed)
+            return
+        if not boundary:
             return
         self.lease_events.append({"event": "yielded", "at": host_lease.stamp(host_lease.now())})
         print("  host lease: another owner waits; yielding", flush=True)
@@ -679,6 +761,7 @@ class Bench:
 
     def run(self, tool, label):
         """One build of `tool`; returns (completed run with wall_ms + cpu_ms, rebuilt)."""
+        self.keep_lease(boundary=False)
         marker = tool.before()
         try:
             run = execute(tool.command(), tool.cwd(), tool.env(), self.args.timeout)
@@ -709,6 +792,14 @@ def median(values):
     return statistics.median(values) if values else None
 
 
+def sample_contention(loads, lapses=()):
+    """Per-sample contended flags. `loads` = reading before each sample + one after the last, so
+    sample i sits between readings i and i+1; a lease lapse during sample i also flags it."""
+    lapses = list(lapses)
+    return [bool(loads[i]["contended"] or loads[i + 1]["contended"] or (i < len(lapses) and lapses[i]))
+            for i in range(len(loads) - 1)]
+
+
 def run_block(bench, size, opt, base, base_info, dirs, rng, results, samples):
     """All scenarios for one (size, opt); tools interleaved in a fresh random order per sample."""
     args = bench.args
@@ -725,10 +816,11 @@ def run_block(bench, size, opt, base, base_info, dirs, rng, results, samples):
     for scenario in [s for s in SCENARIOS if s in args.scenarios]:
         records = {t.name: {"size": size, "opt": opt, "scenario": scenario, "tool": t.name, "status": "ok",
                             "samples_ms": [], "cpu_ms": [], "rebuilt": [], "salts": [], "exits": [], "errors": [],
-                            "load": []}
+                            "load": [], "lease_lapsed": []}
                    for t in live}
         for sample in range(samples):
-            bench.keep_lease()
+            bench.keep_lease(boundary=True)
+            bench.lapsed = False
             load = gate(args)
             for record in records.values():
                 record["load"].append(load)
@@ -768,6 +860,9 @@ def run_block(bench, size, opt, base, base_info, dirs, rng, results, samples):
                     record["errors"].append(str(error))
                     failed[tool.name] = str(error)
                     print(f"  ! {error}", flush=True)
+            bench.check_lapse()
+            for record in records.values():
+                record["lease_lapsed"].append(bench.lapsed)
             if sample == samples - 1:  # load after the last sample: overlap shows on both sides
                 load = gate(argparse.Namespace(wait_idle=None, quiet_cpu=args.quiet_cpu))
                 for record in records.values():
@@ -793,8 +888,7 @@ def run_block(bench, size, opt, base, base_info, dirs, rng, results, samples):
                 record["errors"].append(f"earlier failure in this block: {failed[tool.name]}")
             values = record["samples_ms"]
             cpu = [v for v in record["cpu_ms"] if v is not None]
-            loads = record["load"]  # before each sample + after the last: sample i sits between i and i+1
-            per_sample = [loads[i]["contended"] or loads[i + 1]["contended"] for i in range(len(loads) - 1)]
+            per_sample = sample_contention(record["load"], record["lease_lapsed"])
             record |= {"median_ms": median(values), "min_ms": min(values) if values else None,
                        "max_ms": max(values) if values else None, "cpu_median_ms": median(cpu),
                        "sample_contended": per_sample, "contended": any(per_sample)}
@@ -829,28 +923,69 @@ def pair_ratios(results, a, b):
     return rows
 
 
-def merge(old, new):
-    """`--update`: new rows replace old ones with the same key; everything else of `old` stays."""
+class MergeError(Exception):
+    pass
+
+
+def merge(old, new, allow_downgrade=False, log=print):
+    """`--update`: new rows replace old ones with the same key; everything else of `old` stays.
+    Refuses a different seed or generator format (different programs). An ok row is never replaced by
+    an unavailable / skipped one unless `allow_downgrade`. Old A/B pairs are replaced where the new
+    run measured pairs; where crux was re-timed without a baseline they are marked stale."""
+    for what, a, b in (("seed", old["settings"].get("seed"), new["settings"].get("seed")),
+                       ("generator format_version", old["generator"].get("format_version"),
+                        new["generator"].get("format_version"))):
+        if a != b:
+            raise MergeError(f"--update: {what} differs ({a} in the file, {b} in this run)")
+
     def key(row):
         return row["size"], row["opt"], row["scenario"], row["tool"]
-    replaced = {key(r) for r in new["results"]}
-    results = [r for r in old["results"] if key(r) not in replaced] + new["results"]
+    previous = {key(r): r for r in old["results"]}
+    kept_old = set()
+    incoming = []
+    for row in new["results"]:
+        before = previous.get(key(row))
+        if (not allow_downgrade and before is not None and before["status"] == "ok"
+                and row["status"] in ("unavailable", "skipped")):
+            kept_old.add(key(row))
+            log(f"note: kept ok {' '.join(key(row))}; this run has it {row['status']}")
+            continue
+        incoming.append(row)
+    replaced = {key(r) for r in incoming}
+    results = [r for r in old["results"] if key(r) not in replaced] + incoming
     merged = dict(old)
     merged["results"] = results
     merged["contended"] = [list(key(r)) for r in results if r.get("contended")]
     merged["generator"] = old["generator"] | new["generator"]
-    merged["tools"] = old["tools"] | new["tools"]
+    measured = {k[3] for k in replaced}  # tool info follows the rows: a kept ok row keeps its tool record
+    merged["tools"] = old["tools"] | {name: info for name, info in new["tools"].items()
+                                      if name in measured or name not in old["tools"]}
     keys = {(r["size"], r["opt"], r["scenario"]) for r in results}
-    # Old A/B pairs go only where the new run measured pairs (a run without crux keeps them).
     paired = {(r["size"], r["opt"], r["scenario"]) for r in new["ab"]}
-    merged["ab"] = [r for r in old["ab"] if (r["size"], r["opt"], r["scenario"]) not in paired] + new["ab"]
-    merged["ab"] = [r for r in merged["ab"] if (r["size"], r["opt"], r["scenario"]) in keys]
+    retimed = {k[:3] for k in replaced if k[3] in ("crux", "crux-baseline")}
+    ab = []
+    for row in old["ab"]:
+        where = (row["size"], row["opt"], row["scenario"])
+        if where in paired:
+            continue
+        if where in retimed:
+            row = row | {"stale": "crux re-timed by a later run without --baseline-crux"}
+        ab.append(row)
+    merged["ab"] = [r for r in ab + new["ab"] if (r["size"], r["opt"], r["scenario"]) in keys]
     merged["reruns"] = old.get("reruns", []) + [
         {name: new[name] for name in ("invocation", "started_utc", "finished_utc", "harness_sha256", "load",
-                                      "settings", "lease_events")} | {"replaced": sorted(list(k) for k in replaced)}]
+                                      "settings", "lease_events", "tools")}
+        | {"replaced": sorted(list(k) for k in replaced), "kept_old": sorted(list(k) for k in kept_old)}]
     if new["harness_sha256"] != old["harness_sha256"] or new["tools"] != old["tools"]:
-        print("note: harness or tool versions differ from the merged file (both recorded)")
+        log("note: harness or tool versions differ from the merged file (each rerun records its own)")
     return merged
+
+
+def default_owner():
+    """Unique per run, so a Windows run and a WSL run never mistake each other's lease for their own;
+    the `crux` prefix names the side (scripts/host_lease.py `side`)."""
+    host = re.sub(r"[^A-Za-z0-9_.]", "_", platform.node() or "host")
+    return f"crux-{sys.platform}-{host}-{os.getpid()}"
 
 
 def find_ninja(explicit):
@@ -927,14 +1062,20 @@ def main(argv=None):
     parser.add_argument("--lease", type=Path, metavar="PATH",
                         help="shared host lease file (scripts/host_lease.py): wait for it and hold it per "
                              "(size, opt) block; renewed before a sample unless another owner waits")
-    parser.add_argument("--lease-owner", default="crux")
+    parser.add_argument("--lease-owner", default=default_owner(),
+                        help="lease owner, unique per run (default crux-<platform>-<host>-<pid>)")
     parser.add_argument("--lease-minutes", type=float, default=60.0, help="lease length (max 60)")
     parser.add_argument("--lease-margin", type=float, default=10.0, metavar="MIN",
-                        help="renew (or yield) before a sample when the lease ends within MIN minutes")
+                        help="before every build, renew when the lease ends within MIN minutes (default 10 >= "
+                             "1.5x the longest single build seen, 1M O2 crux ~5.2 min); yield only between "
+                             "samples")
     parser.add_argument("--lease-poll", type=float, default=60.0, help="seconds between lease checks")
     parser.add_argument("--update", action="store_true",
                         help="merge into an existing --out file: results of this run replace the same "
-                             "(size, opt, scenario, tool) rows; the run is logged under 'reruns'")
+                             "(size, opt, scenario, tool) rows; the run is logged under 'reruns'. Refused "
+                             "if seed or generator format differ")
+    parser.add_argument("--allow-downgrade", action="store_true",
+                        help="with --update: let unavailable / skipped rows replace ok ones")
     args = parser.parse_args(argv)
     if hasattr(signal, "SIGTERM"):
         # Default SIGTERM skips `finally`; raise instead so a killed run still drops its host lease.
@@ -954,6 +1095,7 @@ def main(argv=None):
     args.work = args.work.resolve()
     args.work.mkdir(parents=True, exist_ok=True)
     started = datetime.datetime.now(datetime.timezone.utc)
+    harness = sha256(Path(__file__))  # at start: the script may be edited while a long run goes on
 
     clang = find_clang(args.clang)
     ninja = find_ninja(args.ninja)
@@ -1007,7 +1149,7 @@ def main(argv=None):
         "schema_version": SCHEMA, "label": args.label, "invocation": sys.argv,
         "started_utc": started.isoformat(timespec="seconds"),
         "finished_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
-        "harness_sha256": sha256(Path(__file__)), "host": host, "load": loads,
+        "harness_sha256": harness, "host": host, "load": loads,
         "settings": {"seed": args.seed, "sizes": args.sizes, "opts": args.opts, "scenarios": args.scenarios,
                      "samples": args.samples, "samples_1m": args.samples_1m, "order_seed": args.order_seed,
                      "timeout_s": args.timeout, "wait_idle": args.wait_idle, "max_wait_s": args.max_wait,
@@ -1020,7 +1162,13 @@ def main(argv=None):
                        f"{host['os']}-builds-{args.label}.json")
     out.parent.mkdir(parents=True, exist_ok=True)
     if args.update and out.exists():
-        document = merge(json.loads(out.read_text()), document)
+        try:
+            document = merge(json.loads(out.read_text()), document, allow_downgrade=args.allow_downgrade)
+        except MergeError as error:
+            fallback = out.with_name(out.stem + f"-unmerged-{started.strftime('%H%M%S')}.json")
+            fallback.write_text(json.dumps(document, indent=1) + "\n")
+            print(f"error: {error}; this run written to {fallback}")
+            return 2
     out.write_text(json.dumps(document, indent=1) + "\n")
     print(f"wrote {out}")
     if document["contended"]:
