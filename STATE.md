@@ -11,9 +11,8 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
   - A/B vs 0.3.10: O0 edit / cold 0.71-0.80x, O2 0.93-0.98x (`docs/PERFORMANCE.md` "P1a phase end").
   - security review: `docs/audits/2026-11-18-p1a-security.md`; one fix (RLIMIT_STACK fallback budget).
   - debt: ROADMAP P1 "Hardening debt" line.
-- Milestone-end follow-ups:
-  - `src/project.cpp:992` restore-fail message names the wrong path.
-  - `:892` / `:968` dangling symlink `.cx` replaced silently (use `symlink_status`).
+- Milestone-end follow-ups: `src/project.cpp:992` restore-fail message names the wrong path; `:892` / `:968`
+  dangling symlink `.cx` replaced silently (use `symlink_status`).
 - R3 editors: branch `worktree-agent-a444167fd8d926c81` done, unreviewed. Bump Zed grammar `rev` if 350116e rewritten.
 - R3 LSP: branch `worktree-agent-a414fa39c8e133a83` (54c0b72) done, unreviewed. Merge: `Program` gains both
   `resolutions` + `traits_final`; `case Type::Array` in `display_type` (`src/resolution.cpp`); IMPLEMENTATION.md
@@ -27,17 +26,16 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
 2. R2 text (std bar applies).
 3. R3 step 0 + review / merge editors / LSP (rename script first).
 
-User review:
-- D14 (fast-builds.md "Calls" 14): speed claims quote `c_byptr`; `c` stays the band reference.
-- D15 (Calls 15): timings JSON drops runtime cache stages, schema 0.2.
+User review: D14 (fast-builds.md "Calls" 14: speed claims quote `c_byptr`, `c` stays band reference); D15
+(Calls 15: timings JSON drops runtime cache stages, schema 0.2).
 
 Cleanup (user OK needed, top-level dirs): `C:\r1c2`, `C:\v1c`, `C:\vrn`, `C:\p1`; WSL `~/crux-rename*`; `build-step9/`.
 
 ## Gotchas
 
 - Crew: max 2 builders at once; reviewer / verifier at milestone end. Test tiers: memory `test-tiers`.
-- Agents never run `build/cruxc.exe` (locks lead rebuilds) -> private copies; scratch only under
-  `C:\repos\tmp\<short>\` (memory `scratch-dirs`).
+- Agents never run `build/cruxc.exe` (locks lead rebuilds); scratch only `C:\repos\tmp\<short>\`.
 - 0.3.10 refuses >128-module projects: A/B baselines before step 1b need its caps lifted (PERFORMANCE.md "P1a").
 - Stale obj after fail-on-old source swap (older mtime) -> touch + rebuild.
-- Stash `659cf830860a62874c3042baff7de083be069f0c` = old text prototype, local only. Never apply unchanged.
+- Stash `659cf830860a62874c3042baff7de083be069f0c` = old text prototype, local only. Never apply unchanged; don't
+  reuse its native scalar routines; re-implement `type` alias per amendment.
