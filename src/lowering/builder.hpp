@@ -160,6 +160,10 @@ struct Callee {
     std::vector<IrType> pointees;
     // The pointee of a leading `ptr noalias sret(T)` argument, or null.
     IrType sret;
+    // Per parameter: attributes printed after its type in the definition and at every call
+    // (`zeroext` on a widened bool), or empty. The result's attribute likewise.
+    std::vector<std::string> param_attributes = {};
+    std::string result_attribute = {};
     bool operator==(const Callee& other) const = default;
 };
 

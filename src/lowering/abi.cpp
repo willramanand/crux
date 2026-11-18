@@ -30,20 +30,36 @@ Callee Backend::signature(const Function& f) {
                   {},
                   {},
                   result == Passing::Indirect ? ir(f.result) : IrType()};
+    if (callee.result == types.i1()) {
+        callee.result_attribute = "zeroext";
+    }
+    const auto add = [&](IrType type, IrType pointee) {
+        const bool boolean = type == types.i1();
+        callee.params.push_back(boolean ? types.i8() : type);
+        callee.pointees.push_back(pointee);
+        callee.param_attributes.emplace_back(boolean ? "zeroext" : "");
+    };
     for (const auto& p : f.parameters) {
         const auto how = passing(p.type);
         if (how == Passing::Direct) {
             for (const auto& leaf : types.leaves(ir(p.type))) {
-                callee.params.push_back(leaf.type);
-                callee.pointees.push_back(IrType());
+                add(leaf.type, IrType());
             }
             continue;
         }
         const bool indirect = how == Passing::Indirect;
-        callee.params.push_back(indirect ? types.ptr() : ir(p.type));
-        callee.pointees.push_back(indirect ? ir(p.type) : IrType());
+        add(indirect ? types.ptr() : ir(p.type), indirect ? ir(p.type) : IrType());
     }
     return callee;
+}
+Value Backend::widen_bool(const Value& value) {
+    if (value.text == "true" || value.text == "1") {
+        return fn.integer(types.i8(), "1");
+    }
+    if (value.text == "false" || value.text == "0") {
+        return fn.integer(types.i8(), "0");
+    }
+    return fn.cast(CastOp::Zext, value, types.i8());
 }
 void Backend::begin_function(const Function& f) {
     const auto result = returning(f.result);
@@ -96,9 +112,17 @@ void Backend::begin_function(const Function& f) {
             local.slot = fn.stack_slot(slot(p.symbol), ir(p.type));
             const auto leaves = types.leaves(ir(p.type));
             for (size_t j = 0; j < leaves.size(); ++j) {
-                fn.store({leaves[j].type, "%arg" + std::to_string(i) + "." + std::to_string(j)},
-                         fn.at(local.slot, leaves[j].path));
+                Value arg{leaves[j].type, "%arg" + std::to_string(i) + "." + std::to_string(j)};
+                if (arg.type == types.i1()) {
+                    arg = fn.cast(CastOp::Trunc, {types.i8(), arg.text}, types.i1());
+                }
+                fn.store(arg, fn.at(local.slot, leaves[j].path));
             }
+        } else if (ir(p.type) == types.i1()) {
+            // A widened bool: back to `i1` in the body, before the slot store.
+            local.slot = fn.stack_slot(slot(p.symbol), types.i1());
+            fn.store(fn.cast(CastOp::Trunc, {types.i8(), "%arg" + std::to_string(i)}, types.i1()),
+                     local.slot);
         } else {
             local.slot = fn.stack_slot(slot(p.symbol), ir(p.type));
             fn.frame_store({ir(p.type), "%arg" + std::to_string(i)}, local.slot);
@@ -116,14 +140,16 @@ std::vector<Arg> Backend::operands(const Expr& call) {
     for (const auto& arg : call.args) {
         const auto& type = arg->type;
         switch (passing(type)) {
-        case Passing::Scalar:
-            out.emplace_back(expression(*arg));
+        case Passing::Scalar: {
+            auto value = expression(*arg);
+            out.emplace_back(value.type == types.i1() ? widen_bool(value) : std::move(value));
             break;
+        }
         case Passing::Direct: {
             // Read at the argument's position: later arguments may mutate the place.
             auto place = view(*arg);
             for (auto& leaf : fn.load_leaves(place)) {
-                out.emplace_back(std::move(leaf));
+                out.emplace_back(leaf.type == types.i1() ? widen_bool(leaf) : std::move(leaf));
             }
             break;
         }

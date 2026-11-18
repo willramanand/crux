@@ -51,10 +51,11 @@ void Backend::cleanup_deferred(const Stmt& st) {
             captured.emplace_back(slot, types);
         } else if (how == Passing::Direct) {
             for (auto& leaf : fn.load_leaves(slot)) {
-                captured.emplace_back(std::move(leaf));
+                captured.emplace_back(leaf.type == types.i1() ? widen_bool(leaf) : std::move(leaf));
             }
         } else {
-            captured.emplace_back(fn.load(slot));
+            auto value = fn.load(slot);
+            captured.emplace_back(value.type == types.i1() ? widen_bool(value) : std::move(value));
         }
     }
     // The result is discarded; one that needs cleanup is dropped at once.

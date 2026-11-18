@@ -128,7 +128,13 @@ class Backend {
     // Where the current function builds its result: `%ret` (sret) or `%retslot` (Direct).
     Addr result_slot;
     // The IR signature of `f`; run() registers every one before any body is lowered.
+    // A bool parameter (a Scalar one or an `i1` leaf of a Direct one) passes as `i8 zeroext`
+    // and a bool result returns as `zeroext i1`: the register contract of C `bool` (clang:
+    // `i1 zeroext` both ways, Windows and Linux x86-64), but FastISel cannot lower an `i1`
+    // call argument even with `zeroext` and misses a plain `ret i1` (fast-builds step 6b).
     Callee signature(const Function& f);
+    // A bool argument widened for the call: `i8 0` / `i8 1` for a constant, else a `zext`.
+    Value widen_bool(const Value& value);
     void begin_function(const Function& f);
     // Calls `f` with arguments already evaluated to IR operands; an Indirect result is
     // written into `dest`, otherwise the SSA result (or nothing for void) is returned.

@@ -15,6 +15,18 @@ std::string join(const std::vector<IrType>& types) {
 bool integer(IrType type) {
     return type->kind == IrTypeNode::Int;
 }
+// A parameter's type as the definition and every call print it: `T` or `T attrs`.
+std::string param_text(const Callee& callee, size_t i) {
+    auto out = callee.params[i].text();
+    if (i < callee.param_attributes.size() && !callee.param_attributes[i].empty()) {
+        out += ' ' + callee.param_attributes[i];
+    }
+    return out;
+}
+std::string result_text(const Callee& callee) {
+    return callee.result_attribute.empty() ? callee.result.text()
+                                           : callee.result_attribute + ' ' + callee.result.text();
+}
 bool floating(IrType type) {
     return type->kind == IrTypeNode::Float || type->kind == IrTypeNode::Double;
 }
@@ -406,14 +418,14 @@ void FunctionBuilder::define(const std::string& linkage, const Callee& callee,
                       callee.name);
     }
     auto& out = module.code;
-    out << "define " << linkage << ' ' << callee.result.text() << " @" << callee.name << '(';
+    out << "define " << linkage << ' ' << result_text(callee) << " @" << callee.name << '(';
     const char* separator = "";
     if (callee.sret) {
         out << "ptr noalias sret(" << callee.sret.text() << ") %ret";
         separator = ", ";
     }
     for (size_t i = 0; i < parameters.size(); ++i) {
-        out << separator << callee.params[i].text() << ' ';
+        out << separator << param_text(callee, i) << ' ';
         if (!parameters[i].attributes.empty()) {
             out << parameters[i].attributes << ' ';
         }
@@ -871,11 +883,11 @@ std::optional<Value> FunctionBuilder::call(const Callee& callee, const std::vect
             expect(op, callee.pointees[i], arg.pointee);
         }
         args.append(args.empty() ? "" : ", ")
-            .append(arg.value.type.text())
+            .append(param_text(callee, i))
             .append(" ")
             .append(arg.value.text);
     }
-    auto text = "call " + callee.result.text() + " @" + callee.name + "(" + args + ")";
+    auto text = "call " + result_text(callee) + " @" + callee.name + "(" + args + ")";
     if (callee.result == types.void_type()) {
         line(text);
         return std::nullopt;

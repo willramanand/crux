@@ -3942,7 +3942,7 @@ fn main(): i32 { var w = 0; later(&mut w); let h = held(5); return w + h.c + h.i
                     rf"void @crux_fn_main\$nest\(ptr noalias sret\({nest}\) %ret, i32 %arg0\.0, "
                     r"i32 %arg0\.1, i32 %arg0\.2, i32 %arg0\.3\)",
                     rf"void @crux_fn_main\$res\(ptr noalias sret\({result}\) %ret, i32 %arg0\.0, "
-                    r"i32 %arg0\.1, i1 %arg1\)",
+                    r"i32 %arg0\.1, i8 zeroext %arg1\)",
                     rf"void @crux_fn_main\$relay\(ptr noalias sret\({result}\) %ret, "
                     r"i32 %arg0\.0, i32 %arg0\.1, i32 %arg0\.2, i32 %arg0\.3\)"):
                 self.assertRegex(ir, "define internal " + signature + " ")
@@ -3959,6 +3959,84 @@ fn main(): i32 { let w = Wide { a: 1, b: 2, c: 3, d: 4, e: 5 };
             body = ir[ir.index("@crux_fn_main$main("):]
             body = body[:body.index("\n}\n")]
             self.assertEqual(len(re.findall(r"= alloca %crux_user_main\.Wide\b", body)), 2, body)
+
+    # Bool parameters (scalar, Direct leaves, optional payloads, deferred calls, > 3-leaf values)
+    # and bool results round-trip through calls in both modes.
+    BOOL_CALLS = """module main;
+struct Flag { on: bool; n: i64; }
+struct Wide { a: bool; b: i32; c: bool; d: i32; }
+fn pick(b: bool, x: i64): bool { if (b) { return x > 0; } return x < 0; }
+fn flip(f: Flag): Flag { return Flag { on: !f.on, n: f.n + 1 }; }
+fn wide(w: Wide): Wide { return Wide { a: w.c, b: w.d, c: w.a, d: w.b }; }
+fn some(b: bool, present: bool): bool? { if (present) { return b; } return null; }
+fn take(o: bool?): i32 { if let v = o { if (v) { return 1; } return 2; } return 3; }
+fn both(a: bool, b: bool, c: bool, d: bool, e: bool, f: bool): i32 {
+    var r = 0;
+    if (a) { r += 1; } if (b) { r += 2; } if (c) { r += 4; }
+    if (d) { r += 8; } if (e) { r += 16; } if (f) { r += 32; }
+    return r;
+}
+fn note(out: &mut i32, b: bool) { if (b) { *out += 100; } else { *out += 1000; } }
+fn later(out: &mut i32, b: bool) { defer note(out, !b); }
+fn main(): i32 {
+    if (!pick(true, 3) || pick(true, -3) || !pick(false, -3) || pick(false, 3)) { return 1; }
+    let x: i64 = 5;
+    if (!pick(x > 4, x) || pick(x > 9, x)) { return 2; }
+    let f = flip(Flag { on: true, n: 1 });
+    if (f.on || f.n != 2) { return 3; }
+    let g = flip(f);
+    if (!g.on || g.n != 3) { return 4; }
+    let w = wide(Wide { a: true, b: 7, c: false, d: 9 });
+    if (w.a || w.b != 9 || !w.c || w.d != 7) { return 5; }
+    if (take(some(true, true)) != 1 || take(some(false, true)) != 2) { return 6; }
+    if (take(some(true, false)) != 3) { return 7; }
+    if (both(true, false, true, false, true, false) != 21) { return 8; }
+    if (both(false, true, false, true, false, true) != 42) { return 9; }
+    var n = 0;
+    later(&mut n, true);
+    if (n != 1000) { return 10; }
+    return 42;
+}
+"""
+
+    def test_bool_call_abi(self):
+        # A bool crosses a call as `i8 zeroext` and returns as `zeroext i1`: C `bool`'s register
+        # contract, and selectable by FastISel, which misses any `i1` call argument and a plain
+        # `ret i1` (fast-builds step 6b).
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(self.BOOL_CALLS, 42, mode=mode)
+        ir = self.generated_ir(self.BOOL_CALLS)[0]
+        for line in ir.splitlines():
+            match = re.search(r"(?:define internal|call) (.*?)@(crux_fn_\S+)\((.*)\)", line)
+            if match:
+                self.assertNotRegex(match.group(3), r"(^|, )i1 ", line)
+                self.assertNotRegex(match.group(1), r"^i1 $", line)
+        for signature in (
+                r"zeroext i1 @crux_fn_main\$pick\(i8 zeroext %arg0, i64 %arg1\)",
+                r"%crux_user_main\.Flag @crux_fn_main\$flip\(i8 zeroext %arg0\.0, i64 %arg0\.1\)",
+                r"void @crux_fn_main\$wide\(ptr noalias sret\(%crux_user_main\.Wide\) %ret, "
+                r"i8 zeroext %arg0\.0, i32 %arg0\.1, i8 zeroext %arg0\.2, i32 %arg0\.3\)",
+                r"i32 @crux_fn_main\$take\(i8 zeroext %arg0\.0, i8 zeroext %arg0\.1\)"):
+            self.assertRegex(ir, "define internal " + signature + " ")
+        # Constant bool arguments fold to `i8 0` / `i8 1`; no `zext` of a constant.
+        self.assertRegex(ir, r"call zeroext i1 @crux_fn_main\$pick\(i8 zeroext 1, i64 3\)")
+        self.assertNotRegex(ir, r"zext i1 (true|false|0|1) to")
+        # FastISel lowers every call; no bool `ret` falls back to the DAG selector.
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import benchmark_compile
+        clang = benchmark_compile.cache_values(COMPILER.parent).get("CRUX_CLANG")
+        if not clang:
+            self.skipTest("compiler build has no CMakeCache.txt naming CRUX_CLANG")
+        folder = RUN / "bool_isel"
+        folder.mkdir(exist_ok=True)
+        (folder / "module.ll").write_text(ir)
+        remarks = subprocess.run([clang, "-O0", "-c", str(folder / "module.ll"), "-o",
+                                  str(folder / "module.o"), "-Rpass-missed=isel"],
+                                 capture_output=True, text=True, timeout=120)
+        self.assertEqual(remarks.returncode, 0, remarks.stderr)
+        self.assertNotIn("FastISel missed call", remarks.stderr)
+        self.assertNotRegex(remarks.stderr, r"missed terminator: +ret i1 ")
 
     # A scratch copy (a discarded or viewed rvalue, a deferred call's result) is dead once its
     # statement ends or its scalar is read, so frames grow with the values live at once, not with
