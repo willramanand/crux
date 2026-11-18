@@ -786,11 +786,17 @@ Step 5 (direct link + embedded runtime): `runtime/panic.c`, `scripts/embed_runti
   driver; any relative libpath is dropped anyway. Cruxc started outside vcvars links the same. Linux: the
   configured LLD (`--ld-path`) flows into the captured argv. Linker path + mtime join the toolchain key.
 - Runtime bytes: written into the per-build staging dir on each miss, linked, then published as
-  `cache/<slot>/panic.o` (unrecorded, outside the artifact list; `scripts/benchmark.py` link-only reuses it). No
-  shared runtime slot, lock or header records; old `runtime/` slots ignored. `runtime_cache.cpp` 4096-path bound
+  `cache/<slot>/panic.o` (unrecorded, outside the artifact list). `scripts/benchmark.py` link-only reuses it
+  and times the captured lld argv from the build's `generated/config.hpp` (= cruxc's link); `--legacy-link` =
+  clang driver control. No shared runtime slot, lock or header records; old `runtime/` slots ignored. `runtime_cache.cpp` 4096-path bound
   retired with it. Runtime fingerprint (<= 7 KB/build) not in `bytes_hashed` (like the old runtime record).
 - Measured (Release, paired interleaved, 9 pairs + warm-up, fresh cache root, host lease; base = main 5a3924e):
   Win `link` median 78.8 -> 38.9 ms tiny, 79.2 -> 39.0 `lowering_mix` 64 KiB (paired delta -41.5 / -37.9);
   cold wall tiny 181 -> 85 ms (runtime compile gone). Linux (WSL2, ld.lld) 19.5 -> 11.5 / 22.5 -> 14.1 ms (-8.2 /
   -8.7): driver spawn removed. Counters: `cold.processes_spawned` 3 -> 2 both platforms; no other drift.
 - One commit for embed + link (deviation from 2): both rewrite the same `main.cpp` build block.
+- Review fixes: E9002 names the configure-time link capture (SDK / toolchain update -> reconfigure);
+  `LINK` / `_LINK_` (read by lld-link) join the environment key; capture unescapes every `\x` (clang `-###`
+  also escapes `$`); `panic.c` carries a `crux_runtime_variant` marker (opt from `__OPTIMIZE__`, trace) that
+  `runtime-embed` checks per slot (fails on a swapped O0/O2 map), GC'd from linked programs; runtime bytes
+  fingerprinted / written as a view (`fingerprint`, `write_file` take `std::string_view`).
