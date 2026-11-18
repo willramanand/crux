@@ -268,7 +268,7 @@ Phase P1a: measure + cheap wins (no new deps):
    Check: all twins build and run with equal exits; Win + Linux baseline JSON for Crux (1M recorded as fail / timeout
    if so) and references; budgets re-fit, recorded here.
 3. [O] Counters in `--timings` (schema 0.2) + `perf_gate.py` + pre-push hook.
-   Check: gate fails on a counter drift fixture and on a deliberately slowed build (env-gated sleep in `llvm_ir`,
+   Check: gate fails on a counter drift fixture and on a deliberately slowed build (env-gated busy-wait in `llvm_ir`,
    test-only), passes clean.
 4. [O] `struct_step` sanity. Print C vs Crux medians; disassemble both; count `step` calls per loop (assert 1e8
    calls via the call-site loop); add C by-pointer + Linux variants; perf counters (instructions / iteration).
@@ -387,7 +387,7 @@ Phase P1e: O2, link, sign-off:
 
 ## Calls (planner defaults; user may overrule)
 
-1. Regression gate = exact counters + paired ratio <= 1.10. Absolute budgets only at phase ends / sign-off.
+1. Regression gate = exact counters + paired CPU-time ratio <= 1.10. Absolute budgets only at phase ends / sign-off.
 2. LLVM through the C API only. Use the installed `LLVM-C.dll` / `libLLVM-23.so` + pinned headers; no own LLVM
    build in P1 (measured: DLL load ~4 ms, full export set present). Alt: static LLVM in `cruxc` (bigger, CRT-flavour
    clash in Debug).
@@ -587,7 +587,7 @@ Step 2 (twins + benchmark): `scripts/gen_project.py` emits C++ / Rust / Go / c3c
 
 Step 3 (counters + gate): `--timings` schema 0.2 `counters` (`src/main.cpp` `Counters`; schema in `TOOLCHAIN.md`),
 `crux build|run --timings` pass-through, `scripts/perf_gate.py`, `benchmarks/perf-gate/expected.json`, ctests
-`perf-gate` (label `perf-gate`, ~5 s Debug / 1.5 s Release Win, 2 s Linux) + `perf-gate-tests` (~2 min, unlabelled),
+`perf-gate` (label `perf-gate`, ~5 s Debug / 1.5 s Release Win, 2 s Linux) + `perf-gate-tests` (~1 min, unlabelled) + `perf-gate-timed` (opt-in, label `perf-timed`),
 `.githooks/pre-push` runs `ctest -L '^perf-gate$'` after the fast subset.
 - Counters: `functions_lowered` (`define`s in the module, helpers + entry included), `ir_instructions` (indented
   non-comment lines in bodies), `cgus_built` / `cgus_reused`, `processes_spawned` (cruxc children; not the `run`
@@ -616,7 +616,7 @@ Step 3 (counters + gate): `--timings` schema 0.2 `counters` (`src/main.cpp` `Cou
 - Tests (`tests/test_perf_gate.py`): verdict units (exact compare both directions, fail-closed timed verdict),
   `--record` needs a reason; end to end: clean pass, drift fixtures (counter +1, spawn count, project digest,
   missing platform) -> exit 1; slowed candidate (3000 ms spin, one-body) -> exit 1; identical binaries (3
-  samples) and a garbage slow value -> exit 0. `test_compiler` cache test pins schema 0.2 + counter relations;
+  samples, opt-in, see review fixes) -> exit 0. `test_compiler` cache test pins schema 0.2 + counter relations;
   `test_project` pins the pass-through; `bench-units` pins `--crux-env`.
 - Shown failing without the gate: compare / verdict stubbed to pass -> 4 of 5 targeted tests FAIL (drift,
   slowed, both verdict units). Pre-step binary: no `--timings` in crux -> gate setup error (exit 2); as slowed
@@ -626,4 +626,15 @@ Step 3 (counters + gate): `--timings` schema 0.2 `counters` (`src/main.cpp` `Cou
   perf-gate step (`cold.ir_instructions: expected 95114, got 95113 (-1)`), earlier steps pass.
 - Merge-order caveat: `expected.json` recorded on this step's base. Any change to lowering / std / generator
   output (e.g. step 1c) can move counters legitimately -> re-record (`--record --reason`) in that change, else
-  pre-push fails on main. `core.hooksPath` = main tree's `.githooks` -> worktree pushes run main's hook.
+  pre-push fails on main. `core.hooksPath` = main tree's `.githooks` (absolute) -> worktree pushes run main's
+  hook: after this merges, every worktree runs the perf-gate step, so a pre-step-3 branch (no `crux --timings`,
+  schema 0.1) must rebase onto main before a push. Branches are not pushed in our flow -> note only.
+- Review fixes: `crux build|run --timings` on package metadata (`crux.toml` / `crux.lock` / legacy names /
+  links to them) -> PKG0003, same guard as `-o` (before: exit 0, manifest overwritten with JSON).
+  `perf_gate.py`: corrupt / unreadable `expected.json` or timings JSON, hung build -> exit 2 (before:
+  traceback, exit 1); stale `timings.json` unlinked before each build. Timed clean pass (identical binaries)
+  = opt-in: ctest `perf-gate-timed` (label `perf-timed`), skipped unless `CRUX_TIMED_TESTS=1`, under the shared
+  host lease (`CRUX_HOST_LEASE`, default `C:/repos/tmp/host-lease.json`); `perf-gate-tests` forces it off. Slow
+  hook checked deterministically (`llvm_ir` ms of a tiny build: `1500` -> >= 1500; `600001`, `999999`,
+  7 digits, garbage -> no spin), not by ratio. The slowed-candidate test stays per commit (3 s spin, private
+  lease: per-commit ctest must not queue on the shared lease; contention cannot hide a 3 s spin).
