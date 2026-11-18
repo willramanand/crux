@@ -407,6 +407,17 @@ class ProjectTests(unittest.TestCase):
             self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
             self.assertFalse(timings.exists())
 
+    def test_build_timings_cannot_overwrite_metadata(self):
+        app=self.new('app')
+        self.invoke('build','--manifest-path',app/'crux.toml','--offline')
+        metadata={name:(app/name).read_bytes() for name in ('crux.toml','crux.lock')}
+        for name in metadata:
+            for command in ('build','run'):
+                failed=self.invoke(command,'--manifest-path',app/'crux.toml','--offline','--timings',app/name,expected=1)
+                self.assertEqual(failed['diagnostics'][0]['code'],'PKG0003',failed)
+                for kept,data in metadata.items():
+                    self.assertEqual((app/kept).read_bytes(),data,(command,name,kept))
+
     def test_malformed_known_lock_migration_is_nonmutating(self):
         app=self.new('legacy')
         original=(app/'crux.lock').read_text()

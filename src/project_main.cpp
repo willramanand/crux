@@ -336,8 +336,28 @@ int run_project(int argc, char** argv) {
             if (release) {
                 command.push_back("--release");
             }
+            auto guard_metadata = [&](const fs::path& written, const char* what) {
+                for (const auto& [id, package] : graph.packages) {
+                    (void)id;
+                    bool metadata = crux::same_path(written, package.root / "crux.toml") ||
+                                    crux::same_path(written, package.root / "crux.lock");
+                    for (const auto& format : cp::legacy_formats) {
+                        metadata = metadata ||
+                                   crux::same_path(written, package.root / format.manifest) ||
+                                   crux::same_path(written, package.root / format.lock);
+                    }
+                    if (metadata) {
+                        throw cp::Error("PKG0003",
+                                        std::string(what) +
+                                            " must not overwrite package metadata or a linked "
+                                            "alias of it");
+                    }
+                }
+            };
             if (!timings.empty()) {
-                command.insert(command.end(), {"--timings", fs::absolute(timings).string()});
+                fs::path report_path = fs::absolute(timings);
+                guard_metadata(report_path, "timings report");
+                command.insert(command.end(), {"--timings", report_path.string()});
             }
             if (report.command != "check") {
                 if (destination.empty()) {
@@ -345,21 +365,7 @@ int run_project(int argc, char** argv) {
                                   (entry.name + executable_suffix);
                 }
                 destination = fs::absolute(destination);
-                for (const auto& [id, package] : graph.packages) {
-                    (void)id;
-                    bool metadata = crux::same_path(destination, package.root / "crux.toml") ||
-                                    crux::same_path(destination, package.root / "crux.lock");
-                    for (const auto& format : cp::legacy_formats) {
-                        metadata = metadata ||
-                                   crux::same_path(destination, package.root / format.manifest) ||
-                                   crux::same_path(destination, package.root / format.lock);
-                    }
-                    if (metadata) {
-                        throw cp::Error(
-                            "PKG0003",
-                            "output must not overwrite package metadata or a linked alias of it");
-                    }
-                }
+                guard_metadata(destination, "output");
                 command.insert(command.end(), {"-o", destination.string()});
             }
             start = std::chrono::steady_clock::now();
