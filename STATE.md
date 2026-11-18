@@ -23,7 +23,8 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
    review; then rebase on main + `perf_gate.py --record --reason` if counters moved. Next: steps 4-6.
    Step 3 follow-ups (non-blocking, `-o` same at base): `--timings`/`-o` overwrite unloaded `.cx` (protects_input
    = loaded units only, src/main.cpp:486); Win case-variant of absent legacy name (`CAIRN.TOML`) created ->
-   PKG0003 later (same_path case-sensitive fallback, src/source.cpp:278). WSL 1M + Go/c3c/rustup on WSL deferred to phase end (user). Host shared w/ Vortex session: lease `scripts/host_lease.py` (memory `shared-bench-host`).
+   PKG0003 later (same_path case-sensitive fallback, src/source.cpp:278).
+   1c follow-up (pre-existing, add to P1d after merge): long `::` type path quadratic (400k segs 15-28 s). WSL 1M + Go/c3c/rustup on WSL deferred to phase end (user). Host shared w/ Vortex session: lease `scripts/host_lease.py` (memory `shared-bench-host`).
 Spec design pass 2026-11-18 (commits 3c929fe..f66e7c8): destructors/linear/errdefer/field defaults, ref struct,
    generics+operators+const generics, closures, wrapping ops, R8/R9 split, statics, global allocator, error traces.
    Implementation items in ROADMAP R4/R6/R8.
