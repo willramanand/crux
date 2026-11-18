@@ -23,6 +23,18 @@ SEEDS = json.loads((ROOT / "docs/conformance_cases.json").read_text())
 C_INTEROP = json.loads((ROOT / "docs/c_interop_cases.json").read_text())
 SYNTAX = json.loads((ROOT / "docs/syntax_adjustment_cases.json").read_text())
 WORK.mkdir(parents=True, exist_ok=True)
+
+
+def process_cpu_seconds(process):
+    """User + kernel CPU seconds of a finished Windows child (its handle is still open)."""
+    import ctypes
+    from ctypes import wintypes
+    times = [wintypes.FILETIME() for _ in range(4)]
+    if not ctypes.windll.kernel32.GetProcessTimes(wintypes.HANDLE(int(process._handle)),
+                                                  *map(ctypes.byref, times)):
+        return float("inf")
+    ticks = lambda t: (t.dwHighDateTime << 32) | t.dwLowDateTime
+    return (ticks(times[2]) + ticks(times[3])) / 1e7
 REPORT_WORK = WORK
 RUN = Path(tempfile.mkdtemp(prefix="run-",dir=WORK))
 # Keep cache inspection local to this suite; previous runs must not affect its cost or observations.
@@ -46,9 +58,34 @@ class CompilerTests(unittest.TestCase):
         return source
 
     def invoke(self, *args, env=None):
-        return subprocess.run([str(COMPILER), *map(str, args)], cwd=WORK,
-                              env=dict(os.environ, **env) if env else None,
-                              capture_output=True, text=True, encoding="utf-8", timeout=20)
+        """Run the compiler; `self.last_cpu` = its user + kernel CPU seconds. Cost bounds assert
+        CPU, not wall: CPU stays put when ctest -j and other builds share the host, wall does
+        not. The 20 s timeout is only the hang guard."""
+        command = [str(COMPILER), *map(str, args)]
+        with subprocess.Popen(command, cwd=WORK, env=dict(os.environ, **env) if env else None,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                              encoding="utf-8") as process:
+            usage = []
+            if os.name != "nt":
+                def try_wait(flags):
+                    try:
+                        pid, status, rusage = os.wait4(process.pid, flags)
+                    except ChildProcessError:
+                        return process.pid, 0
+                    if pid:
+                        usage.append(rusage.ru_utime + rusage.ru_stime)
+                    return pid, status
+                process._try_wait = try_wait
+            try:
+                stdout, stderr = process.communicate(timeout=20)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.communicate()
+                raise
+            if os.name == "nt":
+                usage.append(process_cpu_seconds(process))
+        self.last_cpu = usage[0] if usage else float("inf")
+        return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
     def envelope(self, result):
         self.assertTrue(0 <= result.returncode < 0x80000000,
@@ -3948,10 +3985,9 @@ fn main(): i32 {
         locals_ = " ".join(f"let o{i}: (&S0)? = null;" for i in range(200))
         source = self.fixture("module main; " + structs + " struct S16 { x: u8; } "
                               "fn f(x: &S0) {} fn main(): i32 { " + locals_ + " return 7; }")
-        started = time.monotonic()
         result = self.invoke("check", source, "--format", "json")
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertLess(time.monotonic() - started, 5.0)
+        self.assertLess(self.last_cpu, 5.0)
 
     def test_alias_and_constant_lookups_scale(self):
         # Alias, `Enum.variant` and array-length constant lookups once scanned the whole module
@@ -3962,10 +3998,9 @@ fn main(): i32 {
 
         def timed(declarations):
             source = self.fixture("module main; " + declarations + "fn main() {}")
-            started = time.monotonic()
             result = self.invoke("check", source, "--format", "json")
             self.assertEqual(result.returncode, 0, result.stdout[:2000])
-            return time.monotonic() - started
+            return self.last_cpu
 
         constants = "".join(f"const C{i}: usize = 2; " for i in range(n))
 
@@ -4681,23 +4716,34 @@ fn main(): i32 {
             "struct layers": "struct L0 { v: Result<u8, u8>; } "
                              + "".join(f"struct L{i} {{ a: L{i - 1}; b: L{i - 1}; }} " for i in range(1, 17))
                              + "".join(f"fn g{i}(x: L16) {{ discard x; }} " for i in range(80)),
-            "absurd chain": "type A0 = u8; "
-                            + "".join(f"type A{i} = A{i - 1}; " for i in range(1, 100001))
-                            + "fn f(x: A100000) {} ",
         }
         for name, declarations in bounds.items():
             with self.subTest(bound=name):
-                started = time.monotonic()
                 self.reject("module main; " + declarations + "fn main() {}", "E0002")
-                self.assertLess(time.monotonic() - started, 5)
+                self.assertLess(self.last_cpu, 5)  # CPU seconds; Debug: each <= 0.3
+        # An absurd alias chain is refused at the depth guard in time linear in its length:
+        # 4x the aliases may cost at most 8x (quadratic would be 16x).
+        def absurd_chain(length):
+            self.reject("module main; type A0 = u8; "
+                        + "".join(f"type A{i} = A{i - 1}; " for i in range(1, length + 1))
+                        + f"fn f(x: A{length}) {{}} fn main() {{}}", "E0002")
+            return self.last_cpu
+        short, long = absurd_chain(25000), absurd_chain(100000)
+        self.assertLess(long, 8 * short + 0.5, (short, long))
         # Review finding: each use of a deep alias re-walked its type tree per level (layout,
         # array element traits), so 100 uses of a 4000-deep alias took 33 s. Facts are memoized
-        # per distinct type: 3000 uses cost about as much as one.
-        started = time.monotonic()
-        self.accept("module main; type A0 = u8; "
-                    + "".join(f"type A{i} = A{i - 1}[1]; " for i in range(1, 4001))
-                    + "".join(f"fn g{j}(x: A4000) {{}} " for j in range(3000)) + "fn main() {}")
-        self.assertLess(time.monotonic() - started, 5)
+        # per distinct type: depth D with U uses costs about depth D alone plus U uses alone
+        # (D + U), not D x U (Debug CPU: 2.1 s vs 0.7 + 0.3 s; D x U would be ~1000 s).
+        def alias_uses(depth, uses):
+            self.accept("module main; type A0 = u8; "
+                        + "".join(f"type A{i} = A{i - 1}[1]; " for i in range(1, depth + 1))
+                        + "".join(f"fn g{j}(x: A{depth}) {{}} " for j in range(uses))
+                        + "fn main() {}")
+            return self.last_cpu
+        both = alias_uses(4000, 3000)
+        apart = alias_uses(4000, 1) + alias_uses(1, 3000)
+        self.assertLess(both, 3 * apart + 1, (both, apart))
+        self.assertLess(both, 5)
         # Alias targets are not charged (only final uses expand): 1600 aliases of 2047-position
         # results pass in a small program.
         self.accept("module main; type R0 = Result<u8, u8>; "
