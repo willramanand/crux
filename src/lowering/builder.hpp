@@ -42,6 +42,10 @@ class IrType {
     bool operator!=(IrType other) const {
         return node != other.node;
     }
+    // An arbitrary but stable order, so types key a std::map (scratch pools).
+    bool operator<(IrType other) const {
+        return std::less<const IrTypeNode*>{}(node, other.node);
+    }
     explicit operator bool() const {
         return node != nullptr;
     }
@@ -128,6 +132,10 @@ class IrTypes {
 struct Value {
     IrType type;
     std::string text;
+    // A default Value is no value (void); every value an instruction produced has a type.
+    explicit operator bool() const {
+        return static_cast<bool>(type);
+    }
 };
 
 // A pointer with the type of what it points to, and the alloca, parameter or global it derives
@@ -143,15 +151,21 @@ struct Addr {
     Value value(const IrTypes& types) const {
         return {types.ptr(), ptr};
     }
+    // False for a default Addr (no place).
+    explicit operator bool() const {
+        return !ptr.empty();
+    }
 };
 
 // A call argument: a value, or a pointer to a caller copy (Indirect passing).
 struct Arg {
     Arg(Value value) : value(std::move(value)) {}
     Arg(const Addr& address, const IrTypes& types)
-        : value(address.value(types)), pointee(address.pointee) {}
+        : value(address.value(types)), pointee(address.pointee), slot(address.ptr) {}
     Value value;
     IrType pointee;
+    // The caller copy an Indirect argument points to (empty for a value).
+    std::string slot;
 };
 
 // A function signature, shared by its definition and every call to it.
@@ -287,6 +301,8 @@ class FunctionBuilder {
     void frame_store(const Value& value, const Addr& dest);
     // A pointer parameter the signature types (an Indirect parameter or `%ret`).
     Addr parameter(const std::string& name, IrType pointee) const;
+    // The incoming value of a parameter define() named, typed by the signature (a bool is `i8`).
+    Value argument(const std::string& name) const;
 
     // Memory.
     Value load(const Addr& from);
@@ -314,9 +330,9 @@ class FunctionBuilder {
     Value poison(IrType type) const;
     // The alloc size of `type` as an i64 literal (IrTypes::alloc_size).
     Value size_of(IrType type) const;
-    // Escape hatch (counted): constant text the builder cannot check, such as floating bits,
-    // zeroinitializer and array literals.
-    Value constant(IrType type, const std::string& text) const;
+    // `i1` constant of a value: true / false when `value` is a constant `i1` (`true` / `false` /
+    // `1` / `0`), else nothing.
+    std::optional<bool> known_bool(const Value& value) const;
 
     // Scalar operations.
     Value icmp(Pred pred, const Value& a, const Value& b);
@@ -375,6 +391,8 @@ class FunctionBuilder {
     ModuleBuilder& module;
     std::string name, block;
     IrType result;
+    // The parameters define() named -> their signature types (argument()).
+    std::map<std::string, IrType> arguments;
     // 64-bit: labels and counters number across the whole program's module, so a 32-bit counter
     // would be a program-size cap (and signed overflow undefined).
     uint64_t temporary = 0, label_id = 0, counter_id = 0;

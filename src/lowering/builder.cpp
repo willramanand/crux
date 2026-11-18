@@ -428,6 +428,10 @@ void FunctionBuilder::define(const std::string& linkage, const Callee& callee,
         type_mismatch("define @" + callee.name, "its registered signature", "a different one",
                       callee.name);
     }
+    arguments.clear();
+    for (size_t i = 0; i < parameters.size(); ++i) {
+        arguments[parameters[i].name] = callee.params[i];
+    }
     auto& out = module.code;
     out << "define " << linkage << ' ' << result_text(callee) << " @" << callee.name << '(';
     const char* separator = "";
@@ -462,6 +466,7 @@ void FunctionBuilder::close() {
     frame.str("");
     body.str("");
     slots.clear();
+    arguments.clear();
     chain_successors.clear();
 }
 std::string FunctionBuilder::temp() {
@@ -526,6 +531,13 @@ void FunctionBuilder::frame_store(const Value& value, const Addr& dest) {
 }
 Addr FunctionBuilder::parameter(const std::string& parameter_name, IrType pointee) const {
     return {parameter_name, pointee, parameter_name};
+}
+Value FunctionBuilder::argument(const std::string& argument_name) const {
+    auto found = arguments.find(argument_name);
+    if (found == arguments.end()) {
+        type_mismatch("argument", "a parameter of @" + name, argument_name, name);
+    }
+    return {found->second, argument_name};
 }
 
 Value FunctionBuilder::load(const Addr& from) {
@@ -652,8 +664,17 @@ Value FunctionBuilder::poison(IrType type) const {
 Value FunctionBuilder::size_of(IrType type) const {
     return {types.i64(), std::to_string(types.alloc_size(type))};
 }
-Value FunctionBuilder::constant(IrType type, const std::string& text) const {
-    return {type, text};
+std::optional<bool> FunctionBuilder::known_bool(const Value& value) const {
+    if (value.type != types.i1()) {
+        return std::nullopt;
+    }
+    if (value.text == "true" || value.text == "1") {
+        return true;
+    }
+    if (value.text == "false" || value.text == "0") {
+        return false;
+    }
+    return std::nullopt;
 }
 
 Value FunctionBuilder::icmp(Pred pred, const Value& a, const Value& b) {

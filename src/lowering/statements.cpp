@@ -72,7 +72,7 @@ void Backend::cleanup_deferred(const Stmt& st) {
         const auto& resource = owned_temporary(call, false);
         if (returning(call.type) == Passing::Direct) {
             fn.store_leaves(result, resource.pointer);
-        } else if (dest.ptr.empty()) {
+        } else if (!dest) {
             fn.store(result, resource.pointer);
         }
         drop_at(call.type, resource.pointer);

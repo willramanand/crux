@@ -29,17 +29,14 @@ PATTERNS = {
     "value": re.compile(r"\bValue\s*(?:\w+\s*)?\{[^{}]*,|\(\s*\{\s*[^\"{}\s][^{}]*,\s*\"%"),
 }
 
-# Per file: the most escapes of each kind allowed (final counts since step 9).
+# Per file: the most escapes of each kind allowed (`value` is 0 everywhere since fast-builds 9a).
 MAXIMUM = {
-    # Value: an incoming %argN spilled to its frame slot; a Direct parameter's %argN.J leaf stored
-    # into its slot (fast-builds step 6 (b)).
-    "abi.cpp": {"value": 2},
+    "abi.cpp": {},
     # Assume: dereference, slice data, crux_allocate result, borrowed match scrutinee.
-    # Value: a type label global for a payload.
-    "expressions.cpp": {"assume": 4, "value": 1},
+    "expressions.cpp": {"assume": 4},
     "ir.cpp": {},
-    # Assume: an Owner's payload in its drop helper. Value: two type label globals.
-    "module.cpp": {"assume": 1, "value": 2},
+    # Assume: an Owner's payload in its drop helper.
+    "module.cpp": {"assume": 1},
     "statements.cpp": {},
     "types.cpp": {},
 }

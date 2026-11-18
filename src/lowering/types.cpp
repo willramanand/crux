@@ -44,20 +44,17 @@ IrType Backend::ir(const Type& t) {
 std::string Backend::ty(const Type& t) {
     return ir(t).text();
 }
-std::string Backend::size_of(const Type& t) {
-    return fn.size_of(ir(t)).text;
-}
-std::string Backend::type_label(const Type& type) {
+Addr Backend::type_label(const Type& type) {
     auto found = type_labels.find(type.name);
     if (found != type_labels.end()) {
         return found->second;
     }
     auto name = "@.resource_type." + std::to_string(type_labels.size());
-    type_labels[type.name] = name;
-    module.global(name, "private unnamed_addr constant",
-                  types.array(type.name.size() + 1, types.i8()),
-                  "c\"" + llvm_bytes(type.name) + "\"");
-    return name;
+    auto label = module.global(name, "private unnamed_addr constant",
+                               types.array(type.name.size() + 1, types.i8()),
+                               "c\"" + llvm_bytes(type.name) + "\"");
+    type_labels[type.name] = label;
+    return label;
 }
 std::string Backend::drop_name(const Type& type) {
     auto found = drop_names.find(type.name);

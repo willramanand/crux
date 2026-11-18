@@ -8,13 +8,13 @@ void Backend::emit_drop(const Type& type) {
     const auto object = fn.parameter("%object", ir(type));
     // crux_note_drop(label) under --trace-resources.
     auto note = [&] {
-        auto label_text = Value{types.ptr(), type_label(type)};
+        auto label_text = type_label(type).value(types);
         fn.call(module.callee("crux_note_drop"), {label_text});
     };
     if (type.form == Type::Owner) {
         auto payload = fn.load(object);
         drop_at(*type.element, Addr::assume(payload, ir(*type.element)));
-        auto label_text = Value{types.ptr(), type_label(*type.element)};
+        auto label_text = type_label(*type.element).value(types);
         fn.call(module.callee("crux_deallocate"), {payload, label_text});
     } else if (type.form == Type::Optional) {
         auto tag = fn.field(object, 0);

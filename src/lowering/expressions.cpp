@@ -434,9 +434,8 @@ Value Backend::expression(const Expr& e) {
     // The producer's own result type against the Crux type: a producer that emitted the wrong
     // width is a lowering bug, caught here rather than by every consumer.
     if (e.type.name == "void") {
-        if (value.type || !value.text.empty()) {
-            type_mismatch("expression", "no value", value.type ? value.type.text() : value.text,
-                          fn.function());
+        if (value) {
+            type_mismatch("expression", "no value", value.type.text(), fn.function());
         }
     } else if (value.type != ir(e.type)) {
         type_mismatch("expression", ir(e.type).text(),
@@ -474,7 +473,7 @@ Value Backend::expression_value(const Expr& e) {
             value = expression(*e.args[0]);
         }
         auto [ln, col] = source->position(e.span.start);
-        const Value label{types.ptr(), type_label(payload)};
+        const auto label = type_label(payload).value(types);
         auto allocated = fn.call(module.callee("crux_allocate"),
                                  {fn.size_of(ir(payload)), label, source_global.value(types),
                                   fn.integer(types.i32(), std::to_string(ln)),
@@ -608,7 +607,7 @@ Value Backend::coalesce(const Expr& e, const Addr& dest) {
     begin(yes);
     auto payload = fn.field(optional, 1);
     Value value;
-    if (dest.ptr.empty()) {
+    if (!dest) {
         value = fn.load(payload);
     } else {
         copy(dest, payload);
@@ -617,7 +616,7 @@ Value Backend::coalesce(const Expr& e, const Addr& dest) {
     jump(end);
     begin(no);
     Value fallback;
-    if (dest.ptr.empty()) {
+    if (!dest) {
         fallback = expression(*e.args[1]);
     } else {
         into(*e.args[1], dest);
@@ -626,7 +625,7 @@ Value Backend::coalesce(const Expr& e, const Addr& dest) {
     auto no_origin = fn.current();
     jump(end);
     begin(end);
-    if (!dest.ptr.empty()) {
+    if (dest) {
         return {};
     }
     return fn.phi(ir(e.type), {{value, yes_origin}, {fallback, no_origin}});
@@ -655,7 +654,7 @@ Value Backend::attempt(const Expr& e, const Addr& dest) {
         return {};
     }
     auto payload = fn.field(result, 1, 0);
-    if (!dest.ptr.empty()) {
+    if (dest) {
         copy(dest, payload);
         return {};
     }
@@ -776,7 +775,7 @@ Value Backend::matching(const Expr& e, const Addr& dest) {
         Value result;
         if (arm.body) {
             statement(*arm.body);
-        } else if (!dest.ptr.empty()) {
+        } else if (dest) {
             into(*arm.expr, dest);
             consume(*arm.expr);
         } else {
@@ -805,7 +804,7 @@ Value Backend::matching(const Expr& e, const Addr& dest) {
     }
     begin(end);
     Value result;
-    if (dest.ptr.empty() && e.type.name != "void") {
+    if (!dest && e.type.name != "void") {
         result = fn.phi(ir(e.type), incoming);
     }
     if (e.statement_match) {

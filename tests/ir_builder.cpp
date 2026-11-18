@@ -172,7 +172,7 @@ void goldens() {
     expect_text(
         [](Fixture& f) {
             auto& t = f.types;
-            auto d = f.fn.constant(t.f64(), "0x4045000000000000");
+            auto d = f.fn.floating_constant(t.f64(), "0x4045000000000000");
             auto n = f.fn.fneg(d);
             auto c = f.fn.fcmp(FPred::Uno, n, n);
             auto s = f.fn.cast(CastOp::FPToSI, n, t.i32());
@@ -306,8 +306,8 @@ void mismatches() {
         "icmp: expected i32, got i64", "icmp mixed");
     expect_mismatch(
         [](Fixture& f) {
-            f.fn.icmp(Pred::Eq, f.fn.constant(f.types.f64(), "0.0"),
-                      f.fn.constant(f.types.f64(), "0.0"));
+            f.fn.icmp(Pred::Eq, f.fn.floating_constant(f.types.f64(), "0.0"),
+                      f.fn.floating_constant(f.types.f64(), "0.0"));
         },
         "icmp: expected an integer or ptr, got double", "icmp on floats");
     expect_mismatch(
@@ -476,6 +476,35 @@ void mismatches() {
         "use of a null IR type", "element on a default Addr");
     expect_mismatch([](Fixture& f) { f.fn.icmp(Pred::Eq, Value{}, Value{}); },
                     "use of a null IR type", "icmp on a default Value");
+    expect_mismatch(
+        [](Fixture& f) {
+            f.module.declare({"one", f.types.void_type(), {f.types.i64()}, {}, {}});
+            f.fn.define("internal", f.module.callee("one"), {{"", "%arg0"}}, {});
+            f.fn.argument("%arg1");
+        },
+        "argument: expected a parameter of @one, got %arg1", "argument not in the signature");
+}
+
+// argument() is typed by the signature; known_bool() reads constant i1 values only; a default
+// Addr / Value is false.
+void arguments() {
+    Fixture f;
+    auto& t = f.types;
+    f.module.declare({"two", t.void_type(), {t.i8(), t.i64()}, {}, {}});
+    f.fn.define("internal", f.module.callee("two"), {{"zeroext", "%arg0"}, {"", "%arg1"}}, {});
+    const auto narrow = f.fn.argument("%arg0"), wide = f.fn.argument("%arg1");
+    require(narrow.type == t.i8() && narrow.text == "%arg0", "argument i8");
+    require(wide.type == t.i64() && wide.text == "%arg1", "argument i64");
+    require(f.fn.known_bool(f.fn.boolean(true)) == std::optional<bool>(true), "known true");
+    require(f.fn.known_bool(f.fn.boolean(false)) == std::optional<bool>(false), "known false");
+    require(f.fn.known_bool(f.fn.integer(t.i1(), "1")) == std::optional<bool>(true), "known 1");
+    require(f.fn.known_bool(f.fn.integer(t.i1(), "0")) == std::optional<bool>(false), "known 0");
+    require(!f.fn.known_bool(f.fn.integer(t.i8(), "1")), "an i8 constant is not a bool");
+    require(!f.fn.known_bool(f.fn.poison(t.i1())), "poison is not known");
+    require(!f.fn.known_bool(Value{}), "no value is not known");
+    require(!Addr{} && !Value{}, "default Addr / Value are false");
+    require(static_cast<bool>(f.fn.stack_slot("%s0", t.i32())) && static_cast<bool>(wide),
+            "a slot and a typed value are true");
 }
 } // namespace
 
@@ -484,6 +513,7 @@ int main() {
         types();
         goldens();
         mismatches();
+        arguments();
     } catch (const std::exception& error) {
         std::fprintf(stderr, "ir-builder: %s\n", error.what());
         return 1;

@@ -52,11 +52,8 @@ Callee Backend::signature(const Function& f) {
     return callee;
 }
 Value Backend::widen_bool(const Value& value) {
-    if (value.text == "true" || value.text == "1") {
-        return fn.integer(types.i8(), "1");
-    }
-    if (value.text == "false" || value.text == "0") {
-        return fn.integer(types.i8(), "0");
+    if (const auto known = fn.known_bool(value)) {
+        return fn.integer(types.i8(), *known ? "1" : "0");
     }
     return fn.cast(CastOp::Zext, value, types.i8());
 }
@@ -95,7 +92,8 @@ void Backend::begin_function(const Function& f) {
     const auto& callee = module.callee(f.link_name);
     fn.define("internal", callee, parameters, attributes);
     result_slot = {};
-    if (result == Passing::Indirect) {
+    result_indirect = result == Passing::Indirect;
+    if (result_indirect) {
         result_slot = fn.parameter("%ret", callee.sret);
     } else if (result == Passing::Direct) {
         result_slot = fn.stack_slot("%retslot", callee.result);
@@ -111,20 +109,21 @@ void Backend::begin_function(const Function& f) {
             local.slot = fn.stack_slot(slot(p.symbol), ir(p.type));
             const auto leaves = types.leaves(ir(p.type));
             for (size_t j = 0; j < leaves.size(); ++j) {
-                Value arg{leaves[j].type, "%arg" + std::to_string(i) + "." + std::to_string(j)};
-                if (arg.type == types.i1()) {
-                    arg = fn.cast(CastOp::Trunc, {types.i8(), arg.text}, types.i1());
+                // A bool leaf arrives as `i8` (signature()).
+                auto arg = fn.argument("%arg" + std::to_string(i) + "." + std::to_string(j));
+                if (leaves[j].type == types.i1()) {
+                    arg = fn.cast(CastOp::Trunc, arg, types.i1());
                 }
                 fn.store(arg, fn.at(local.slot, leaves[j].path));
             }
         } else if (ir(p.type) == types.i1()) {
             // A widened bool: back to `i1` in the body, before the slot store.
             local.slot = fn.stack_slot(slot(p.symbol), types.i1());
-            fn.store(fn.cast(CastOp::Trunc, {types.i8(), "%arg" + std::to_string(i)}, types.i1()),
+            fn.store(fn.cast(CastOp::Trunc, fn.argument("%arg" + std::to_string(i)), types.i1()),
                      local.slot);
         } else {
             local.slot = fn.stack_slot(slot(p.symbol), ir(p.type));
-            fn.frame_store({ir(p.type), "%arg" + std::to_string(i)}, local.slot);
+            fn.frame_store(fn.argument("%arg" + std::to_string(i)), local.slot);
         }
         if (p.type.needs_cleanup()) {
             local.live = fn.stack_slot(live(p.symbol), types.i1());
@@ -181,14 +180,14 @@ Value Backend::call_value(const Expr& call, const Addr& dest) {
         }
         const auto at = index++;
         if (how == Passing::Indirect) {
-            auto slot = args[at].value.text;
+            auto slot = args[at].slot;
             auto taken = std::find_if(taken_scratch.rbegin(), taken_scratch.rend(),
                                       [&](const auto& entry) { return entry.second == slot; });
             if (taken == taken_scratch.rend()) {
                 throw std::logic_error("internal error: argument copy released twice");
             }
             taken_scratch.erase(std::next(taken).base());
-            spare_scratch[ty(call.args[i]->type)].push_back(std::move(slot));
+            spare_scratch[ir(call.args[i]->type)].push_back(std::move(slot));
         }
     }
     return value;
@@ -201,7 +200,7 @@ Value Backend::invoke(const Expr& f, const std::vector<Arg>& operands, const Add
 void Backend::finish_return() {
     flush_temporaries();
     cleanup_from(0);
-    if (result_slot.ptr == "%ret") {
+    if (result_indirect) {
         fn.ret();
     } else {
         auto value = fn.load(result_slot);

@@ -335,3 +335,16 @@ compile error (probe: `fn.line(...)` / `module.code <<` compile on 9a, fail on t
 - Perf (Win Release, interleaved base/9b x2, 7 samples, 64 KiB): `lowering_mix` `llvm_ir` median 436 / 436 ms
   base vs 441 / 438 ms sealed (+0.6-1.1%, gate 5%); wall 1.21-1.23 s both; all 10 shapes within noise
   (`benchmarks/performance/2026-11-17/windows-compile-ir-builder-{base,9b}.json`).
+
+### Fast-builds P1b 9a: no text reads outside builder.cpp
+
+Done 2026-11-18. `value` escapes 4 -> 0 (maxima in `check_lowering_escapes.py` now `assume` only); the planned
+`constant(IrType, text)` is gone (tests use `floating_constant`).
+- `type_label` returns the label global's `Addr`; callers use `Addr::value(types)`.
+- `FunctionBuilder::argument(name)`: incoming parameter typed by the signature `define()` recorded (bool = `i8`).
+- `Backend::result_indirect` (set where `%ret` is made) replaces the `ptr == "%ret"` compare; `Arg::slot` names an
+  Indirect argument's caller copy for `call_value`'s scratch release.
+- Scratch pools key on `IrType` (`IrType::operator<`), not spelling.
+- `Addr` / `Value` `explicit operator bool` replace `.ptr.empty()` / `.text.empty()`; `known_bool(Value)` replaces the
+  `"true"` / `"1"` text tests in `widen_bool`.
+- Still strings until 9c (`Ref`): `Addr::ptr` / `root` (slot names, root compare in `release_statement_slots`).

@@ -58,17 +58,19 @@ class Backend {
     std::vector<size_t> loop_scopes;
     std::map<const Expr*, ResourceSlot> owned_temporaries;
     std::vector<ResourceSlot> pending_temporaries;
-    std::map<std::string, std::string> drop_names, type_labels;
+    std::map<std::string, std::string> drop_names;
+    // Resource type name -> its label global (`@.resource_type.N`).
+    std::map<std::string, Addr> type_labels;
     // Names of the program's structs and enums: the Named types memory() keeps in memory.
     std::unordered_set<std::string_view> memory_names;
     std::vector<Type> drop_types;
     uint64_t owned_temporary_id = 0, scratch_id = 0; // per function; 64-bit, cannot overflow
     // Scratch slots by IR type that hold nothing live: free for the next scratch().
-    std::map<std::string, std::vector<std::string>> spare_scratch;
+    std::map<IrType, std::vector<std::string>> spare_scratch;
     // Scratch slots in use, as (IR type, slot), in the order taken. A statement or a scalar
     // expression hands back every slot taken since it began (release_scratch), since nothing
     // reads a scratch copy after its statement ends or its scalar result is computed.
-    std::vector<std::pair<std::string, std::string>> taken_scratch;
+    std::vector<std::pair<IrType, std::string>> taken_scratch;
     // Pooled memory slots that live until the end of the statement that took them: match
     // scrutinees, `if let` and arm bindings, checker temporaries. A scalar expression never
     // frees them early, since its result may point into one. They share the scratch spare pool.
@@ -100,13 +102,12 @@ class Backend {
     const Addr& place(int symbol) const;
 
     // types.cpp: named type declarations, constants, resource labels.
-    std::string type_label(const Type& type);
+    // The label global a resource's allocation / drop notes carry (its type name as bytes).
+    Addr type_label(const Type& type);
     std::string drop_name(const Type& type);
-    // types.cpp: the IR type of a Crux type, its spelling, and its allocation size as an LLVM
-    // constant expression.
+    // types.cpp: the IR type of a Crux type and its spelling.
     IrType ir(const Type& t);
     std::string ty(const Type& t);
-    std::string size_of(const Type& t);
     void declare_types();
     void declare_constants(const Unit& unit);
 
@@ -132,6 +133,8 @@ class Backend {
     Passing returning(const Type& type);
     // Where the current function builds its result: `%ret` (sret) or `%retslot` (Direct).
     Addr result_slot;
+    // The result goes through the sret pointer `%ret` (result_slot) rather than `%retslot`.
+    bool result_indirect = false;
     // The IR signature of `f`; run() registers every one before any body is lowered.
     // A bool parameter (a Scalar one or an `i1` leaf of a Direct one) passes as `i8 zeroext`
     // and a bool result returns as `zeroext i1`: the register contract of C `bool` (clang:

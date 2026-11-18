@@ -90,7 +90,7 @@ void Backend::zero(const Addr& dest) {
 // An entry-block slot for an rvalue that has no owned temporary: a spare slot of the same type
 // when one is free, so -O0 frames do not grow with every call site.
 Addr Backend::spare_slot(IrType type) {
-    auto& spare = spare_scratch[type.text()];
+    auto& spare = spare_scratch[type];
     if (spare.empty()) {
         return fn.stack_slot("%agg" + std::to_string(scratch_id++), type);
     }
@@ -100,7 +100,7 @@ Addr Backend::spare_slot(IrType type) {
 }
 Addr Backend::scratch(const Type& type) {
     auto slot = spare_slot(ir(type));
-    taken_scratch.emplace_back(slot.pointee.text(), slot.ptr);
+    taken_scratch.emplace_back(slot.pointee, slot.ptr);
     return slot;
 }
 void Backend::release_scratch(size_t mark) {
@@ -131,13 +131,13 @@ void Backend::release_statement_slots(size_t mark) {
         if (held) {
             throw std::logic_error("internal error: statement slot released with a pending drop");
         }
-        spare_scratch[slot.pointee.text()].push_back(slot.ptr);
+        spare_scratch[slot.pointee].push_back(slot.ptr);
     }
     statement_slots.resize(mark);
 }
 const Addr& Backend::place(int symbol) const {
     auto found = locals.find(symbol);
-    if (found == locals.end() || found->second.slot.ptr.empty()) {
+    if (found == locals.end() || !found->second.slot) {
         throw std::logic_error("internal error: local " + std::to_string(symbol) + " has no slot");
     }
     return found->second.slot;
