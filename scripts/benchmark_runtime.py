@@ -315,8 +315,11 @@ def callgrind_counts(valgrind, binary, folder, env, iterations):
                 pending = None
             elif len(fields) > 1:
                 self_ir[function] = self_ir.get(function, 0) + int(fields[1])
-    kernel = next(name for name in self_ir if name == "kernel" or name.endswith("$kernel"))
-    step = next(name for name in self_ir if is_step(name))
+    kernel = next((name for name in self_ir if name == "kernel" or name.endswith("$kernel")), None)
+    step = next((name for name in self_ir if is_step(name)), None)
+    if kernel is None or step is None:
+        missing = " and ".join(label for label, name in (("kernel", kernel), ("step", step)) if name is None)
+        raise RuntimeError(f"callgrind: no {missing} function in the profile ({len(self_ir)} functions seen)")
     step_calls = sum(count for (caller, target), count in calls.items() if is_step(target))
     if step_calls != iterations:
         raise RuntimeError(f"callgrind: {step_calls} calls to step, expected {iterations}")
