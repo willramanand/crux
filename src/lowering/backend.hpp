@@ -19,10 +19,11 @@ class Backend {
     LoweringOptions options;
     // The current unit's path, for panics.
     Addr source_global;
-    // The module's types, the sink the instructions go to (textual IR), the module level of the
-    // builder, and the function being emitted (block, labels, entry-block slots).
-    IrTypes types;
-    TextSink sink;
+    // The module's types, the sink the instructions go to (textual IR or LLVM objects), the
+    // module level of the builder, and the function being emitted (block, labels, entry-block
+    // slots).
+    IrTypes& types;
+    Sink& sink;
     ModuleBuilder module{types, sink};
     FunctionBuilder fn{types, module};
     // One panic message global per category per module (`@.panic.Pxxxx`).
@@ -211,7 +212,7 @@ class Backend {
     void emit_drop(const Type& type);
 
   public:
-    Backend(const Program& program, const LoweringOptions& options);
-    std::string run();
+    Backend(const Program& program, const LoweringOptions& options, IrTypes& types, Sink& sink);
+    void run();
 };
 } // namespace crux::lowering

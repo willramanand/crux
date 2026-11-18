@@ -11,6 +11,11 @@
 #include <sstream>
 #include <unordered_map>
 
+namespace crux {
+struct Program;
+struct LoweringOptions;
+} // namespace crux
+
 namespace crux::lowering {
 class Sink {
   public:
@@ -164,4 +169,8 @@ class TextSink final : public Sink {
     // 64-bit: temporaries number per function, but a function may be any size.
     uint64_t temporary = 0;
 };
+
+// Lowers `program` into `sink` (crux::llvm_ir passes a TextSink, lower_to_llvm an LlvmSink);
+// `types` owns every IR type the sink sees.
+void lower(const Program& program, const LoweringOptions& options, IrTypes& types, Sink& sink);
 } // namespace crux::lowering

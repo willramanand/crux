@@ -73,9 +73,8 @@ void Backend::emit_drop(const Type& type) {
     fn.ret();
     close_function();
 }
-Backend::Backend(const Program& program, const LoweringOptions& options)
-    : program(program), options(options),
-      sink(types, program.target->llvm_datalayout, program.target->llvm_triple) {
+Backend::Backend(const Program& program, const LoweringOptions& options, IrTypes& types, Sink& sink)
+    : program(program), options(options), types(types), sink(sink) {
     // memory() runs per expression; one hash probe replaces two ordered-map walks. The keys view
     // the checker's maps, which lowering never changes.
     if (program.structures) {
@@ -95,7 +94,7 @@ Backend::Backend(const Program& program, const LoweringOptions& options)
     module.declare({"crux_deallocate", none, {ptr, ptr}, {}, {}});
     module.declare({"crux_note_drop", none, {ptr}, {}, {}});
 }
-std::string Backend::run() {
+void Backend::run() {
     declare_types();
     // Every signature first, so calls and drop helpers find their callee before its definition.
     for (size_t index : program.order) {
@@ -144,12 +143,17 @@ std::string Backend::run() {
         auto type = drop_types[i];
         emit_drop(type);
     }
-    return sink.finish();
+}
+void lower(const Program& program, const LoweringOptions& options, IrTypes& types, Sink& sink) {
+    Backend(program, options, types, sink).run();
 }
 } // namespace crux::lowering
 
 namespace crux {
 std::string llvm_ir(const Program& program, const LoweringOptions& options) {
-    return lowering::Backend(program, options).run();
+    lowering::IrTypes types;
+    lowering::TextSink sink(types, program.target->llvm_datalayout, program.target->llvm_triple);
+    lowering::lower(program, options, types, sink);
+    return sink.finish();
 }
 } // namespace crux
