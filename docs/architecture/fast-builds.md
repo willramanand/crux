@@ -649,6 +649,12 @@ thread budget / per-level bytes. Per-level bytes = ~8x the worst measured cost o
 borrow and lower; five kinds, so all at their limits at once (nested in each other) use < 5/8 of the stack.
 Measurement: guards disabled, binary search on the crash depth at a 32 MiB stack, Debug builds (Release frames are
 smaller). Test hook `CRUX_INTERNAL_STACK_SIZE` (may only lower, floor 8 MiB) makes the absurd-depth tests cheap.
+If the thread cannot start, the body runs on the calling thread under the 8 MiB main-thread budget (guards shrink,
+no failure; hook `CRUX_INTERNAL_STACK_THREAD=fail`). Every Windows exe linking `crux_frontend` gets `/STACK:8388608`
+from its link interface (`stack-reserve` test reads the PE headers). Dotted field chains (`v.a.b...`, one name
+token) count one expression level per segment. The thread-local type-interning table is reset at each `check()`
+(and per fuzz input), so a long-lived thread holds one compilation's types; interning keys include the parts'
+alias spellings so diagnostics name the alias the user wrote.
 
 | Kind (shape) | Win clang 23 Debug (MSVC STL) B/level | Linux clang 23 Debug (libstdc++) B/level | Budget / level | Limit @ 256 MiB (old) |
 | --- | --- | --- | --- | --- |
@@ -684,11 +690,14 @@ Borrow-checker scaling after the removals (Release unless noted, Win):
 - Open (pre-existing, not caps): n simultaneously live borrows quadratic (4000 = 1.45 s); sequential loops
   quadratic via `State` copy / unite / close O(locals) per loop (4000 = 15 s; base 1000 = 1.1 s); `nloops2` (loops
   nested with locals per level) ~d^4 (64 levels 48 s Debug). Fix = persistent / shared borrow state -> roadmap.
-- Untested in ctest: the removed loop-round cap (`chain300` probe: base E0902 after 110 s, 1c Release 5.4 s, Debug
-  `chain260` 70 s, ~cubic -> too slow for the suite); returned-origins 16384 (base hits the loan cap first) and tag
-  facts 4096 (covered indirectly by `layers(13)`, 8192 positions) have no dedicated test. Program-output truncation
-  (`program_output_truncated` / per-test `output_truncated` true) is untested end to end: Crux has no output API
-  yet, so no test program can print 4 MiB; only the false case is asserted.
+- Loop-round cap: `loop-rounds` ctest (label `slow`, beside `conformance`): a 260-link loan chain needs 261+
+  rounds (accepted; writing `y` after it -> E0902 only once the loan reached the end). ~cubic, 55 s per compile
+  Debug. `test_nested_loop_verdicts`: 9 loops (3 accept, 6 reject) keep their verdict nested 1 and 3 deep.
+- Untested in ctest: returned-origins 16384 (base hits the loan cap first) and tag facts 4096 (covered indirectly by
+  `layers(13)`, 8192 positions) have no dedicated test. Program-output truncation end to end
+  (`program_output_truncated` / per-test `output_truncated` true): Crux has no output API yet, so no test program
+  can print 4 MiB; the `capture_process` flag itself is unit-tested (`process-capture`: cut, flag, exact-limit
+  boundary per stream).
 - Result positions reached through struct fields / enum payloads (`struct L1 { a: L0; b: L0; }` doubles them per
   level) are memoized per distinct type and charged per spelled use (signatures once traits are final, later
   `resolve_type` uses) against the alias budget (one per source byte, >= 2^22) -> E0002. Review repro `L16`
@@ -700,8 +709,9 @@ Borrow-checker scaling after the removals (Release unless noted, Win):
 `crux fmt` project-scale input (`src/format_main.cpp`, `project::package_sources` / `directory_sources`):
 - No operand -> discover the manifest upward from cwd; format the package's `source_root`, `tests/`, `examples/`
   and entry. Outside a package -> FMT0001.
-- `DIR` -> every `.cx` under it. `@LIST` -> one path per line (UTF-8 BOM, CR, blank lines ignored), size-bounded
-  by the metadata limit; unreadable list -> FMT0002.
+- `DIR` -> every `.cx` under it. `@LIST` -> one path per line, relative to cwd (UTF-8 BOM, CR, blank lines
+  ignored), size-bounded by the metadata limit; unreadable list -> FMT0002; a line with NUL or invalid UTF-8 ->
+  FMT0001 `@LIST:LINE` (a NUL used to cut the path silently).
 - Walks skip hidden dirs, `third_party`, `vendor`, `build{,-release,-linux,-linux-release}`, nested packages (package walk only), links
   and special files. A file named twice explicitly -> error; a file reached again via a directory -> deduped.
 
