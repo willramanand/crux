@@ -2,6 +2,7 @@
 renew refusal, release only of our own records). Usage: test_host_lease.py WORK [unittest args]"""
 import datetime
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
@@ -18,6 +19,15 @@ import host_lease  # noqa: E402
 
 def quiet(_message):
     pass
+
+
+def atomic_write(path, content):
+    """Stand-in peer write: temp file + rename, so a concurrent acquire never reads a half-written
+    (e.g. just truncated, empty) file - which it would rightly treat as corrupt = free."""
+    data = content.encode() if isinstance(content, str) else content
+    temp = path.with_name(f"{path.name}.test-{threading.get_ident()}.tmp")
+    temp.write_bytes(data)
+    host_lease._retry(lambda: os.replace(temp, path))
 
 
 class LeaseTests(unittest.TestCase):
@@ -38,7 +48,7 @@ class LeaseTests(unittest.TestCase):
 
     def put(self, owner, minutes):
         start = host_lease.now()
-        self.path.write_text(json.dumps({"owner": owner, "purpose": "test", "start": host_lease.stamp(start),
+        atomic_write(self.path, json.dumps({"owner": owner, "purpose": "test", "start": host_lease.stamp(start),
                                          "until": host_lease.stamp(start + datetime.timedelta(minutes=minutes))}))
 
     def test_missing_lease_is_free(self):
@@ -57,7 +67,7 @@ class LeaseTests(unittest.TestCase):
         logged = []
         for text in ("{not json", "[]", '{"owner": "vortex", "until": "yesterday"}', ""):
             with self.subTest(text=text):
-                self.path.write_text(text)
+                atomic_write(self.path, text)
                 logged.clear()
                 self.assertIsNotNone(host_lease.acquire(self.path, "crux", 5, "bench", log=logged.append))
                 self.assertTrue(any("ignoring" in line for line in logged), logged)
@@ -94,12 +104,12 @@ class LeaseTests(unittest.TestCase):
     def test_renew_refused_while_other_waits(self):
         host_lease.acquire(self.path, "crux", 5, "bench", log=quiet)
         self.assertIsNotNone(host_lease.renew(self.path, "crux", 5, "bench", log=quiet))
-        self.wait.write_text(json.dumps({"owner": "vortex", "since": host_lease.stamp(host_lease.now())}))
+        atomic_write(self.wait, json.dumps({"owner": "vortex", "since": host_lease.stamp(host_lease.now())}))
         self.assertIsNone(host_lease.renew(self.path, "crux", 5, "bench", log=quiet))
 
     def test_release_only_own_records(self):
         self.put("vortex", 10)
-        self.wait.write_text(json.dumps({"owner": "vortex", "since": host_lease.stamp(host_lease.now())}))
+        atomic_write(self.wait, json.dumps({"owner": "vortex", "since": host_lease.stamp(host_lease.now())}))
         host_lease.release(self.path, "crux", log=quiet)
         self.assertTrue(self.path.exists() and self.wait.exists())
         host_lease.release(self.path, "vortex", log=quiet)
@@ -167,11 +177,11 @@ class LeaseTests(unittest.TestCase):
 
     def test_until_capped_at_start_plus_sixty(self):
         start = host_lease.now()
-        self.path.write_text(json.dumps({"owner": "vortex", "start": host_lease.stamp(start),
+        atomic_write(self.path, json.dumps({"owner": "vortex", "start": host_lease.stamp(start),
                                          "until": host_lease.stamp(start + datetime.timedelta(hours=10))}))
         self.assertIsNotNone(host_lease.holder(self.path, log=quiet), "capped, still within 60 min")
         start -= datetime.timedelta(hours=2)
-        self.path.write_text(json.dumps({"owner": "vortex", "start": host_lease.stamp(start),
+        atomic_write(self.path, json.dumps({"owner": "vortex", "start": host_lease.stamp(start),
                                          "until": host_lease.stamp(start + datetime.timedelta(hours=10))}))
         logged = []
         self.assertIsNone(host_lease.holder(self.path, log=logged.append), "capped at start + 60 min: expired")
@@ -179,7 +189,7 @@ class LeaseTests(unittest.TestCase):
 
     def test_wait_file_reasserted_but_never_clobbered(self):
         self.put("vortex", 10)
-        self.wait.write_text(json.dumps({"owner": "other", "since": host_lease.stamp(host_lease.now())}))
+        atomic_write(self.wait, json.dumps({"owner": "other", "since": host_lease.stamp(host_lease.now())}))
         seen = []
 
         def other_withdraws():
@@ -197,7 +207,7 @@ class LeaseTests(unittest.TestCase):
         self.assertEqual(seen, ["other", "crux-a"])
 
     def waiting(self, owner, poll_s):
-        self.wait.write_text(json.dumps({"owner": owner, "since": host_lease.stamp(host_lease.now()),
+        atomic_write(self.wait, json.dumps({"owner": owner, "since": host_lease.stamp(host_lease.now()),
                                          "poll_s": poll_s}))
 
     def test_backoff_for_a_silent_waiter_is_bounded(self):
@@ -212,7 +222,7 @@ class LeaseTests(unittest.TestCase):
         self.assertLess(elapsed, 5)
         self.assertTrue(any("presumed gone" in line for line in logged), logged)
         host_lease.release(self.path, "crux-a", log=quiet)
-        self.wait.write_bytes(silent)  # the same stale record shows up again (e.g. removal raced)
+        atomic_write(self.wait, silent)  # the same stale record shows up again (e.g. removal raced)
         logged.clear()
         host_lease.acquire(self.path, "crux-a", 5, "bench", poll=0.1, slack=0.1, log=logged.append)
         self.assertFalse(any("letting it go first" in line for line in logged),
@@ -220,7 +230,7 @@ class LeaseTests(unittest.TestCase):
 
     def test_waiter_without_poll_gets_the_default_window(self):
         """A wait record without poll_s (older or foreign writer) is given DEFAULT_POLL_S (scaled here)."""
-        self.wait.write_text(json.dumps({"owner": "vortex", "since": host_lease.stamp(host_lease.now())}))
+        atomic_write(self.wait, json.dumps({"owner": "vortex", "since": host_lease.stamp(host_lease.now())}))
         default = host_lease.DEFAULT_POLL_S
         host_lease.DEFAULT_POLL_S = 0.5
         try:
@@ -287,37 +297,45 @@ class LeaseTests(unittest.TestCase):
                 self.assertEqual(host_lease._waiter_poll(bad), host_lease.DEFAULT_POLL_S)
 
     def test_changed_wait_record_restarts_the_backoff(self):
+        """The record is swapped at acquire's first look after it started deferring (inside its own
+        loop, no helper thread), so no scheduling stall can let the first window expire unseen."""
         self.waiting("vortex", 0.1)
-
-        def replaced():
-            time.sleep(0.5)
-            self.waiting("other", 0.1)
-        thread = threading.Thread(target=replaced)
-        thread.start()
-        begin = time.monotonic()
         logged = []
-        host_lease.acquire(self.path, "crux-a", 5, "bench", poll=0.1, slack=0.6, log=logged.append)
-        elapsed = time.monotonic() - begin
-        thread.join()
-        self.assertGreaterEqual(elapsed, 1.1, "window (0.8 s) restarted when the record changed at 0.5 s")
+        swapped = []
+        original = host_lease._waiting
+
+        def swap_then_look(*args):
+            if not swapped and any("letting it go first" in line for line in logged):
+                self.waiting("other", 0.1)
+                swapped.append(time.monotonic())
+            return original(*args)
+        host_lease._waiting = swap_then_look
+        try:
+            host_lease.acquire(self.path, "crux-a", 5, "bench", poll=0.1, slack=0.6, log=logged.append)
+        finally:
+            host_lease._waiting = original
+        done = time.monotonic()
+        self.assertEqual(len(swapped), 1)
+        self.assertGreaterEqual(done - swapped[0], 0.8, "window (2 * 0.1 + 0.6 s) restarted at the swap")
+        self.assertEqual(sum("letting it go first" in line for line in logged), 2, logged)
         self.assertTrue(any("other did not take" in line for line in logged), logged)
         self.assertFalse(self.wait.exists())
 
     def test_future_start_is_invalid(self):
         start = host_lease.now() + datetime.timedelta(days=365 * 70)
-        self.path.write_text(json.dumps({"owner": "vortex", "start": host_lease.stamp(start),
+        atomic_write(self.path, json.dumps({"owner": "vortex", "start": host_lease.stamp(start),
                                          "until": host_lease.stamp(start + datetime.timedelta(minutes=30))}))
         logged = []
         self.assertIsNone(host_lease.holder(self.path, log=logged.append), "start in 2096: free")
         self.assertTrue(any("future" in line for line in logged), logged)
         start = host_lease.now() + datetime.timedelta(minutes=2)
-        self.path.write_text(json.dumps({"owner": "vortex", "start": host_lease.stamp(start),
+        atomic_write(self.path, json.dumps({"owner": "vortex", "start": host_lease.stamp(start),
                                          "until": host_lease.stamp(start + datetime.timedelta(minutes=30))}))
         self.assertIsNotNone(host_lease.holder(self.path, log=quiet), "2 min skew tolerated")
         self.assertIsNone(host_lease.acquire(self.path, "crux-a", 5, "bench", max_wait=0, log=quiet))
         self.path.unlink()
         start = host_lease.now() + datetime.timedelta(days=365 * 70)
-        self.path.write_text(json.dumps({"owner": "vortex", "start": host_lease.stamp(start),
+        atomic_write(self.path, json.dumps({"owner": "vortex", "start": host_lease.stamp(start),
                                          "until": host_lease.stamp(start + datetime.timedelta(minutes=30))}))
         self.assertIsNotNone(host_lease.acquire(self.path, "crux-a", 5, "bench", max_wait=0, log=quiet),
                              "a future lease is taken over like a stale one")
@@ -325,7 +343,7 @@ class LeaseTests(unittest.TestCase):
     def renew_with_left(self, left):
         """Renew our lease with `left` remaining; returns (record, number of rename-over calls)."""
         start = host_lease.now() - datetime.timedelta(minutes=5)
-        self.path.write_text(json.dumps({"owner": "crux-a", "purpose": "bench", "start": host_lease.stamp(start),
+        atomic_write(self.path, json.dumps({"owner": "crux-a", "purpose": "bench", "start": host_lease.stamp(start),
                                          "until": host_lease.stamp(host_lease.now() + left)}))
         original = host_lease._replace
         replaced = []
@@ -352,7 +370,7 @@ class LeaseTests(unittest.TestCase):
         """Windows and WSL may run in different time zones: a stamp without an offset is ambiguous,
         so the lease is invalid (free, logged) instead of read in the local zone."""
         start = datetime.datetime.now()
-        self.path.write_text(json.dumps({"owner": "vortex", "start": start.isoformat(),
+        atomic_write(self.path, json.dumps({"owner": "vortex", "start": start.isoformat(),
                                          "until": (start + datetime.timedelta(minutes=30)).isoformat()}))
         logged = []
         self.assertIsNone(host_lease.holder(self.path, log=logged.append), "offset-less lease: free")
