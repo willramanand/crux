@@ -339,8 +339,9 @@ void goldens() {
     const Callee big{"big", ht.void_type(), {ht.ptr(), ht.i64()}, {s, {}}, s};
     h.module.declare(big);
     h.fn.define("internal", h.module.callee("big"),
-                {{"noalias readonly captures(none)", "%s0"}, {"", "%arg1"}},
-                {"inlinehint", "\"probe-stack\"=\"inline-asm\""});
+                {{{{Attribute::NoAlias, Attribute::ReadOnly, Attribute::CapturesNone}}, "%s0"},
+                 {{}, "%arg1"}},
+                {{Attribute::InlineHint}, {{"probe-stack", "inline-asm"}}});
     h.fn.ret();
     h.fn.close();
     const Callee entry{"user_main", ht.i32(), {}, {}, {}};
@@ -518,14 +519,14 @@ void mismatches() {
     expect_mismatch(
         [](Fixture& f) {
             f.module.declare({"two", f.types.void_type(), {f.types.i64(), f.types.i64()}, {}, {}});
-            f.fn.define("internal", f.module.callee("two"), {{"", "%arg0"}}, {});
+            f.fn.define("internal", f.module.callee("two"), {{{}, "%arg0"}}, {});
         },
         "define @two: expected 2 parameters, got 1", "define arity");
     expect_mismatch(
         [](Fixture& f) {
             const Callee other{"one", f.types.void_type(), {f.types.i64()}, {}, {}};
             f.module.declare({"one", f.types.void_type(), {f.types.i32()}, {}, {}});
-            f.fn.define("internal", other, {{"", "%arg0"}}, {});
+            f.fn.define("internal", other, {{{}, "%arg0"}}, {});
         },
         "define @one: expected its registered signature", "define signature");
     expect_mismatch(
@@ -545,7 +546,7 @@ void mismatches() {
     expect_mismatch(
         [](Fixture& f) {
             f.module.declare({"one", f.types.void_type(), {f.types.i64()}, {}, {}});
-            f.fn.define("internal", f.module.callee("one"), {{"", "%arg0"}}, {});
+            f.fn.define("internal", f.module.callee("one"), {{{}, "%arg0"}}, {});
             f.fn.argument("%arg1");
         },
         "argument: expected a parameter of @one, got %arg1", "argument not in the signature");
@@ -557,7 +558,8 @@ void arguments() {
     Fixture f;
     auto& t = f.types;
     f.module.declare({"two", t.void_type(), {t.i8(), t.i64()}, {}, {}});
-    f.fn.define("internal", f.module.callee("two"), {{"zeroext", "%arg0"}, {"", "%arg1"}}, {});
+    f.fn.define("internal", f.module.callee("two"),
+                {{{{Attribute::ZeroExt}}, "%arg0"}, {{}, "%arg1"}}, {});
     const auto narrow = f.fn.argument("%arg0"), wide = f.fn.argument("%arg1");
     require(narrow.type == t.i8() && f.sink.text(narrow.ref) == "%arg0", "argument i8");
     require(wide.type == t.i64() && f.sink.text(wide.ref) == "%arg1", "argument i64");

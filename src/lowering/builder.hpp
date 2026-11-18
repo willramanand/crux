@@ -181,6 +181,27 @@ struct Arg {
     Ref slot;
 };
 
+// An enum attribute lowering puts on a parameter, a result or a function (fast-builds-p1b D28):
+// structured, so a sink that builds LLVM objects never parses attribute text. text() is the
+// TextSink spelling.
+enum class Attribute { NoAlias, ReadOnly, CapturesNone, ZeroExt, InlineHint, NoInline };
+const char* text(Attribute attribute);
+
+// The attributes of one parameter, result or function: enum attributes in order, then string
+// key / value pairs (`"probe-stack"="inline-asm"`). An sret parameter's `sret(T)` type attribute
+// is Callee::sret.
+struct Attributes {
+    std::vector<Attribute> kinds = {};
+    std::vector<std::pair<std::string, std::string>> strings = {};
+    bool empty() const {
+        return kinds.empty() && strings.empty();
+    }
+    bool operator==(const Attributes& other) const = default;
+};
+// `noalias readonly captures(none)`, `inlinehint "probe-stack"="inline-asm"`: each attribute
+// spelled and joined by spaces, enum attributes first ("" when empty).
+std::string attributes_text(const Attributes& attributes);
+
 // A function signature, shared by its definition and every call to it.
 struct Callee {
     std::string name;
@@ -192,8 +213,8 @@ struct Callee {
     IrType sret;
     // Per parameter: attributes printed after its type in the definition and at every call
     // (`zeroext` on a widened bool), or empty. The result's attribute likewise.
-    std::vector<std::string> param_attributes = {};
-    std::string result_attribute = {};
+    std::vector<Attributes> param_attributes = {};
+    Attributes result_attributes = {};
     bool operator==(const Callee& other) const = default;
 };
 
@@ -273,7 +294,8 @@ class ModuleBuilder {
 // One parameter of a definition: its attributes (between type and name, may be empty) and its
 // `%name`. The type comes from the signature.
 struct Parameter {
-    std::string attributes, name;
+    Attributes attributes;
+    std::string name;
 };
 
 enum class Pred { Eq, Ne, Slt, Sle, Sgt, Sge, Ult, Ule, Ugt, Uge };
@@ -320,8 +342,7 @@ class FunctionBuilder {
     // `callee` (R is its result; an sret signature gets `ptr noalias sret(T) %ret` first), then
     // open()s its body. `parameters` names each signature parameter in order.
     void define(const std::string& linkage, const Callee& callee,
-                const std::vector<Parameter>& parameters,
-                const std::vector<std::string>& attributes);
+                const std::vector<Parameter>& parameters, const Attributes& attributes);
     // Starts the body (`entry:`) of `name`, whose header define() already wrote (unit tests open
     // a bare body); `result` is what `ret` must return. close() writes the entry-block slots, the
     // body and `}`.

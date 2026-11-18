@@ -32,13 +32,14 @@ Callee Backend::signature(const Function& f) {
                   {},
                   result == Passing::Indirect ? ir(f.result) : IrType()};
     if (callee.result == types.i1()) {
-        callee.result_attribute = "zeroext";
+        callee.result_attributes = {{Attribute::ZeroExt}};
     }
     const auto add = [&](IrType type, IrType pointee) {
         const bool boolean = type == types.i1();
         callee.params.push_back(boolean ? types.i8() : type);
         callee.pointees.push_back(pointee);
-        callee.param_attributes.emplace_back(boolean ? "zeroext" : "");
+        callee.param_attributes.push_back(boolean ? Attributes{{Attribute::ZeroExt}}
+                                                  : Attributes{});
     };
     for (const auto& p : f.parameters) {
         const auto how = passing(p.type);
@@ -69,27 +70,29 @@ void Backend::begin_function(const Function& f) {
         // outlives the call, so an immutable one without cleanup is readonly and not captured.
         if (passing(p.type) == Passing::Indirect) {
             const bool written = p.mutable_binding || p.type.needs_cleanup();
-            parameters.push_back(
-                {written ? "noalias" : "noalias readonly captures(none)", slot(p.symbol)});
+            parameters.push_back({written ? Attributes{{Attribute::NoAlias}}
+                                          : Attributes{{Attribute::NoAlias, Attribute::ReadOnly,
+                                                        Attribute::CapturesNone}},
+                                  slot(p.symbol)});
         } else if (passing(p.type) == Passing::Direct) {
             const auto count = types.leaves(ir(p.type)).size();
             for (size_t j = 0; j < count; ++j) {
-                parameters.push_back({"", "%arg" + std::to_string(i) + "." + std::to_string(j)});
+                parameters.push_back({{}, "%arg" + std::to_string(i) + "." + std::to_string(j)});
             }
         } else {
-            parameters.push_back({"", "%arg" + std::to_string(i)});
+            parameters.push_back({{}, "%arg" + std::to_string(i)});
         }
     }
-    std::vector<std::string> attributes;
+    Attributes attributes;
     if (f.inline_hint == "inline") {
-        attributes.emplace_back("inlinehint");
+        attributes.kinds.push_back(Attribute::InlineHint);
     } else if (f.inline_hint == "noinline") {
-        attributes.emplace_back("noinline");
+        attributes.kinds.push_back(Attribute::NoInline);
     }
     // Large frames (arrays) must touch each guard page: Windows uses __chkstk; other
     // targets need explicit probes so a frame cannot skip past the stack guard.
     if (std::string_view{program.target->os} != "windows") {
-        attributes.emplace_back("\"probe-stack\"=\"inline-asm\"");
+        attributes.strings.emplace_back("probe-stack", "inline-asm");
     }
     const auto& callee = module.callee(f.link_name);
     fn.define("internal", callee, parameters, attributes);

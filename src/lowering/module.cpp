@@ -3,7 +3,7 @@
 namespace crux::lowering {
 void Backend::emit_drop(const Type& type) {
     const auto& name = drop_names.at(type.name);
-    fn.define("internal", module.callee(name), {{"", "%object"}}, {});
+    fn.define("internal", module.callee(name), {{{}, "%object"}}, {});
     const auto object = fn.parameter("%object", ir(type));
     // crux_note_drop(label) under --trace-resources.
     auto note = [&] {

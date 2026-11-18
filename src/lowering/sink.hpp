@@ -31,8 +31,7 @@ class Sink {
     // Function. `define` writes the header of a registered signature; `open` starts the body;
     // `close` ends it. Entry-block slots come before the body, in creation order.
     virtual void define(const std::string& linkage, const Callee& callee,
-                        const std::vector<Parameter>& parameters,
-                        const std::vector<std::string>& attributes) = 0;
+                        const std::vector<Parameter>& parameters, const Attributes& attributes) = 0;
     virtual void open(const std::string& name, IrType result) = 0;
     virtual void close() = 0;
     virtual void begin(const std::string& label) = 0;
@@ -113,8 +112,7 @@ class TextSink final : public Sink {
     void declare(const Callee& callee) override;
     void entry_point(const Callee& main) override;
     void define(const std::string& linkage, const Callee& callee,
-                const std::vector<Parameter>& parameters,
-                const std::vector<std::string>& attributes) override;
+                const std::vector<Parameter>& parameters, const Attributes& attributes) override;
     void open(const std::string& name, IrType result) override;
     void close() override;
     void begin(const std::string& label) override;

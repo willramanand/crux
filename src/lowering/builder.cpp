@@ -8,6 +8,37 @@
 #include <stdexcept>
 
 namespace crux::lowering {
+const char* text(Attribute attribute) {
+    switch (attribute) {
+    case Attribute::NoAlias:
+        return "noalias";
+    case Attribute::ReadOnly:
+        return "readonly";
+    case Attribute::CapturesNone:
+        return "captures(none)";
+    case Attribute::ZeroExt:
+        return "zeroext";
+    case Attribute::InlineHint:
+        return "inlinehint";
+    case Attribute::NoInline:
+        return "noinline";
+    }
+    return "";
+}
+std::string attributes_text(const Attributes& attributes) {
+    std::string out;
+    for (auto kind : attributes.kinds) {
+        out.append(out.empty() ? "" : " ").append(text(kind));
+    }
+    for (const auto& [key, value] : attributes.strings) {
+        out.append(out.empty() ? "\"" : " \"")
+            .append(key)
+            .append("\"=\"")
+            .append(value)
+            .append("\"");
+    }
+    return out;
+}
 std::string join(const std::vector<IrType>& types) {
     std::string out;
     for (size_t i = 0; i < types.size(); ++i) {
@@ -487,7 +518,7 @@ void FunctionBuilder::expect(const char* op, IrType expected, IrType got) const 
 
 void FunctionBuilder::define(const std::string& linkage, const Callee& callee,
                              const std::vector<Parameter>& parameters,
-                             const std::vector<std::string>& attributes) {
+                             const Attributes& attributes) {
     if (parameters.size() != callee.params.size()) {
         type_mismatch("define @" + callee.name,
                       std::to_string(callee.params.size()) + " parameters",

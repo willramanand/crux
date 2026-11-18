@@ -8,13 +8,14 @@ namespace {
 std::string param_text(const Callee& callee, size_t i) {
     auto out = callee.params[i].text();
     if (i < callee.param_attributes.size() && !callee.param_attributes[i].empty()) {
-        out += ' ' + callee.param_attributes[i];
+        out += ' ' + attributes_text(callee.param_attributes[i]);
     }
     return out;
 }
 std::string result_text(const Callee& callee) {
-    return callee.result_attribute.empty() ? callee.result.text()
-                                           : callee.result_attribute + ' ' + callee.result.text();
+    return callee.result_attributes.empty()
+               ? callee.result.text()
+               : attributes_text(callee.result_attributes) + ' ' + callee.result.text();
 }
 } // namespace
 
@@ -91,8 +92,7 @@ void TextSink::entry_point(const Callee& main) {
 }
 
 void TextSink::define(const std::string& linkage, const Callee& callee,
-                      const std::vector<Parameter>& parameters,
-                      const std::vector<std::string>& attributes) {
+                      const std::vector<Parameter>& parameters, const Attributes& attributes) {
     code << "define " << linkage << ' ' << result_text(callee) << " @" << callee.name << '(';
     const char* separator = "";
     if (callee.sret) {
@@ -102,14 +102,14 @@ void TextSink::define(const std::string& linkage, const Callee& callee,
     for (size_t i = 0; i < parameters.size(); ++i) {
         code << separator << param_text(callee, i) << ' ';
         if (!parameters[i].attributes.empty()) {
-            code << parameters[i].attributes << ' ';
+            code << attributes_text(parameters[i].attributes) << ' ';
         }
         code << parameters[i].name;
         separator = ", ";
     }
     code << ')';
-    for (const auto& attribute : attributes) {
-        code << ' ' << attribute;
+    if (!attributes.empty()) {
+        code << ' ' << attributes_text(attributes);
     }
     code << " {\n";
 }
