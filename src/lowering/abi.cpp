@@ -141,7 +141,10 @@ std::vector<Arg> Backend::operands(const Expr& call) {
         switch (passing(type)) {
         case Passing::Scalar: {
             auto value = expression(*arg);
-            out.emplace_back(value.type == types.i1() ? widen_bool(value) : std::move(value));
+            if (value.type == types.i1()) {
+                value = widen_bool(value);
+            }
+            out.emplace_back(std::move(value));
             break;
         }
         case Passing::Direct: {
