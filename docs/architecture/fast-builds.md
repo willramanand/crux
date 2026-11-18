@@ -866,14 +866,14 @@ Step 6b (bool call ABI): `src/lowering/abi.cpp` (`signature`, `begin_function`, 
   580.0 / 301.4 / 297.4 / 279.6 ms; new / base 0.478x, main / base 0.514x, new / main 0.929x, A-A 0.985x -> D16 met.
   `llvm_ir` 69.1 -> 69.7 ms.
 - Kernels (Release, O2, `benchmark_runtime.py` per kernel, main vs new): `crux_checked` disassembly of all 5
-  (struct_step, result_try, optional, enum_match, array_param) byte-identical -> in band by construction; the
+  (struct_step, result_try, optional, enum_match, array_param) instruction-identical in order (objdump, no raw bytes) -> in band by construction; the
   paired timing rounds were stopped after round 0 as redundant (bool args inline away at O2).
 - Gates: aggregate IR gate `res` signature `i1 %arg1` -> `i8 zeroext %arg1` (intended); new `test_bool_call_abi`
   (scalar, Direct leaf, > 3-leaf sret, optional, 6 bool args, deferred call; both modes; signature shape, no `i1`
   in user call / define params, constants folded, zero FastISel call misses) fails on main (IR shape). perf-gate
   counters unchanged (corpus passes no bool). `ir_snapshot` re-frozen
-  (Windows, step 6's frozen corpus, main vs new): 2362 IR files, 2172 byte-identical, 190 differ = only modules
-  with a bool param / result (`i8 zeroext` + `zext` / `trunc`, `zeroext i1`); `verify` (WSL llvm-as 23): 0 rejected.
+  (Windows, step 6's frozen corpus, main vs new): 2362 IR files, 2172 byte-identical, 190 differ (sampled diff kinds: only modules
+  with a bool param / result (`i8 zeroext` + `zext` / `trunc`, `zeroext i1`; no `i1` param left); `verify` (WSL llvm-as 23): 0 rejected.
   Full Win Debug ctest 30/30; Linux Debug (WSL native fs) 29/29 after re-running `test_type_aliases` alone (its
   compile-time scaling ratio failed once while the Windows suite + snapshot loaded the host).
 - <= 3-leaf FCA `ret` follow-up skipped: 4 blocks in `lowering_mix`, cannot move `object_generation`.
