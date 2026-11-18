@@ -338,7 +338,7 @@ compile error (probe: `fn.line(...)` / `module.code <<` compile on 9a, fail on t
 
 ### Fast-builds P1b 9a: no text reads outside builder.cpp
 
-Done 2026-11-18. `value` escapes 4 -> 0 (maxima in `check_lowering_escapes.py` now `assume` only); the planned
+Done 2026-11-18. `value` escapes 5 -> 0 (maxima in `check_lowering_escapes.py` now `assume` only); the planned
 `constant(IrType, text)` is gone (tests use `floating_constant`).
 - `type_label` returns the label global's `Addr`; callers use `Addr::value(types)`.
 - `FunctionBuilder::argument(name)`: incoming parameter typed by the signature `define()` recorded (bool = `i8`).
