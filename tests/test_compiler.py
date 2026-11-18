@@ -25,8 +25,21 @@ SYNTAX = json.loads((ROOT / "docs/syntax_adjustment_cases.json").read_text())
 WORK.mkdir(parents=True, exist_ok=True)
 
 
+INVOKE_LOCK = threading.Lock()
+
+
+def children_cpu_seconds():
+    """User + system CPU seconds of all reaped POSIX children so far."""
+    import resource
+    usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return usage.ru_utime + usage.ru_stime
+
+
 def process_cpu_seconds(process):
-    """User + kernel CPU seconds of a finished Windows child (its handle is still open)."""
+    """User + kernel CPU seconds of a finished Windows child (its handle is still open).
+
+    Uses Popen's private `_handle`: no public API exposes the child's process handle, and
+    reopening it by pid after exit could name a recycled process."""
     import ctypes
     from ctypes import wintypes
     times = [wintypes.FILETIME() for _ in range(4)]
@@ -62,20 +75,14 @@ class CompilerTests(unittest.TestCase):
         CPU, not wall: CPU stays put when ctest -j and other builds share the host, wall does
         not. The 20 s timeout is only the hang guard."""
         command = [str(COMPILER), *map(str, args)]
-        with subprocess.Popen(command, cwd=WORK, env=dict(os.environ, **env) if env else None,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                              encoding="utf-8") as process:
-            usage = []
-            if os.name != "nt":
-                def try_wait(flags):
-                    try:
-                        pid, status, rusage = os.wait4(process.pid, flags)
-                    except ChildProcessError:
-                        return process.pid, 0
-                    if pid:
-                        usage.append(rusage.ru_utime + rusage.ru_stime)
-                    return pid, status
-                process._try_wait = try_wait
+        # POSIX: the reaped-children rusage delta around the run is this child's CPU (plus
+        # anything it waited for). The lock keeps concurrent invoke() calls from reaping inside
+        # each other's window; other children reaped meanwhile could only raise the figure.
+        with INVOKE_LOCK, subprocess.Popen(
+                command, cwd=WORK, env=dict(os.environ, **env) if env else None,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                encoding="utf-8") as process:
+            before = children_cpu_seconds() if os.name != "nt" else 0.0
             try:
                 stdout, stderr = process.communicate(timeout=20)
             except subprocess.TimeoutExpired:
@@ -83,8 +90,9 @@ class CompilerTests(unittest.TestCase):
                 process.communicate()
                 raise
             if os.name == "nt":
-                usage.append(process_cpu_seconds(process))
-        self.last_cpu = usage[0] if usage else float("inf")
+                self.last_cpu = process_cpu_seconds(process)
+            else:
+                self.last_cpu = children_cpu_seconds() - before
         return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
     def envelope(self, result):
