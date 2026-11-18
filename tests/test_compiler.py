@@ -45,8 +45,9 @@ class CompilerTests(unittest.TestCase):
         source.write_bytes(text.encode() if isinstance(text, str) else text)
         return source
 
-    def invoke(self, *args):
+    def invoke(self, *args, env=None):
         return subprocess.run([str(COMPILER), *map(str, args)], cwd=WORK,
+                              env=dict(os.environ, **env) if env else None,
                               capture_output=True, text=True, encoding="utf-8", timeout=20)
 
     def envelope(self, result):
@@ -67,13 +68,20 @@ class CompilerTests(unittest.TestCase):
                 self.assertTrue(0 <= span["start_byte"] <= span["end_byte"] <= path.stat().st_size)
         return data
 
-    def reject(self, text, code, status="error"):
+    def reject(self, text, code, status="error", env=None):
         source = self.fixture(text)
-        result = self.invoke("check", source, "--format", "json")
+        result = self.invoke("check", source, "--format", "json", env=env)
         data = self.envelope(result)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(data["status"], status)
         self.assertIn(code, [d["code"] for d in data["diagnostics"]], data)
+        return data
+
+    def accept(self, text, env=None):
+        source = self.fixture(text)
+        result = self.invoke("check", source, "--format", "json", env=env)
+        data = self.envelope(result)
+        self.assertEqual(result.returncode, 0, data)
         return data
 
     def native(self, text, exit_code=None, panic=None, mode="debug"):
@@ -383,7 +391,8 @@ class CompilerTests(unittest.TestCase):
         self.assertNotEqual(build_metadata(),replacement)
 
     def test_cleanup_analysis_bounds(self):
-        self.reject("module bounded_defer; fn done(){} fn main(){"+"defer done();"*4097+"}","E0002")
+        # No per-function count: 5000 deferred calls (above the old 4096 cap) compile and run.
+        self.native("module many_defers; fn done(){} fn main():i32{"+"defer done();"*5000+"return 42;}",42)
         chain="".join(f"fn h{i}(v:&mut D){{h{i+1}(v);}}" for i in range(299))
         self.reject("module bounded_effects; struct D{n:i32;} "+chain+"fn h299(v:&mut D){*v=D{n:0};} drop fn D(self:&mut D){h0(self);} fn main(){}","E0210")
 
@@ -1062,9 +1071,12 @@ class CompilerTests(unittest.TestCase):
         self.reject("module forward_results; fn f(value:&Outer){} struct Outer{box:Box;} struct Box{r:Result<i32,E>;} enum E{bad,} fn main(){}","E0902","unsupported")
 
     def test_result_projection_budget(self):
-        types="enum E{bad,} struct Layer0{r:Result<i32,E>;}"
-        for i in range(1,14):types+=f"struct Layer{i}{{a:Layer{i-1};b:Layer{i-1};}}"
-        self.reject("module projection_limit;"+types+"fn take(value:Layer13){discard value;} fn main(){}","E0002")
+        def layers(count):
+            return "enum E{bad,} struct Layer0{r:Result<i32,E>;}"+"".join(f"struct Layer{i}{{a:Layer{i-1};b:Layer{i-1};}}" for i in range(1,count+1))
+        # 8192 result positions (the old projection cap was 4096) are tracked; doubling stops at
+        # the value storage bound, not at a projection count.
+        self.accept("module projection_limit;"+layers(13)+"fn take(value:Layer13){discard value;} fn main(){}")
+        self.reject("module projection_storage;"+layers(17)+"fn take(value:Layer17){discard value;} fn main(){}","E0002")
 
     def test_result_aggregate_cleanup(self):
         prefix="enum E{bad,} struct Item{n:i32;} struct Pack{held:own Item;r:Result<i32,E>;} struct Wrap{r:Result<own Item,E>;} "
@@ -1640,7 +1652,17 @@ class CompilerTests(unittest.TestCase):
     def test_reference_analysis_limits(self):
         parameters=",".join(f"r{i}:&i32" for i in range(4097))
         arguments=",".join(f"r{i}" for i in range(4097))
-        self.reject("module ref_limits;fn target("+parameters+"){}fn forward("+parameters+"){target("+arguments+");}fn main(){}","E0002")
+        # No per-function reference count (the old liveness cap was 4096).
+        self.accept("module ref_limits;fn target("+parameters+"){}fn forward("+parameters+"){target("+arguments+");}fn main(){}")
+        # No loan count (the old cap was 16384 per function): 17000 borrow sites, scoped and as
+        # returned reborrows.
+        self.accept("module many_loans; fn main(): i32 { var x: i32 = 0;"+"{ let r: &i32 = &x; discard r; }"*17000+"return 0; }")
+        returns="".join(f"if (c == {i}) {{ return &*a; }}" for i in range(17000))
+        self.accept("module many_returns; fn f(a: &i32, c: i32): &i32 {"+returns+"return a; } fn main() {}")
+        # No analysis step budget (the old one was 1e6, hit at 16 levels): nested loops restart
+        # from their previous head, so 64 levels stay polynomial.
+        nested="var x: i32 = 0; var y: i32 = 0; var r: &i32 = &x;"+"while (x > 1) { discard r; r = &y;"*64+"discard r;"+"}"*64
+        self.accept("module nested_loops; fn main(): i32 {"+nested+"return 0; }")
 
     def test_reference_control_flow(self):
         positives=[
