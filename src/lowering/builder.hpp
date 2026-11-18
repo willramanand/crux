@@ -62,6 +62,12 @@ struct IrTypeNode {
     std::string spelling;
 };
 
+// A scalar inside a struct and the field indices that reach it.
+struct IrLeaf {
+    IrType type;
+    std::vector<size_t> path;
+};
+
 // Owns every type of one module.
 class IrTypes {
   public:
@@ -106,6 +112,8 @@ class IrTypes {
     // target.cpp (all share it: ptr / i64 / double 8, i128 16, natural C struct layout).
     uint64_t alloc_size(IrType type) const;
     uint64_t alignment(IrType type) const;
+    // The scalar leaves of a struct in field order (empty structs add none); arrays throw.
+    std::vector<IrLeaf> leaves(IrType type) const;
 
   private:
     IrType intern(IrTypeNode node);
@@ -280,6 +288,12 @@ class FunctionBuilder {
     void memset0(const Addr& dest);
     // `getelementptr T, ptr base, i32 0, i32 index[, i32 inner]`.
     Addr field(const Addr& base, size_t index, std::optional<size_t> inner = std::nullopt);
+    // `getelementptr T, ptr base, i32 0, i32 path...`.
+    Addr at(const Addr& base, const std::vector<size_t>& path);
+    // A struct value moved leaf by leaf (IrTypes::leaves), never as one first-class aggregate
+    // load or store: FastISel selects neither and hands the whole block to SelectionDAG.
+    void store_leaves(const Value& aggregate, const Addr& dest);
+    std::vector<Value> load_leaves(const Addr& from);
     // `getelementptr [inbounds] [N x T], ptr base, i64 0, i64 index`, to an element of T.
     Addr element(const Addr& array, const Value& index, bool inbounds);
     // `getelementptr inbounds T, ptr base, i64 index`: `index` elements of T past `base`.
@@ -304,6 +318,7 @@ class FunctionBuilder {
     Value fneg(const Value& a);
     Value cast(CastOp op, const Value& value, IrType to);
     Value extract(const Value& aggregate, size_t index);
+    Value extract(const Value& aggregate, const std::vector<size_t>& path);
     Value insert(const Value& aggregate, const Value& value, size_t index);
     // `call { T, i1 } @llvm.<op>.with.overflow.<T>(T a, T b)`.
     Value overflow(Overflow op, const Value& a, const Value& b);

@@ -3562,8 +3562,21 @@ fn main(): i32 {
     # `{ iN, i1 }` stay first-class.
     MEMORY_TYPES = (" %crux_user_", " [", " { i1, ", " { i32, {")
 
+    # A Direct call result is unpacked at the boundary: one extractvalue per scalar leaf straight
+    # off the `call` (fast-builds step 6 (a); FastISel selects no aggregate store), and an
+    # aggregate Direct parameter %argN is spilled the same way. No aggregate value flows
+    # anywhere else.
+    BOUNDARY_EXTRACT = re.compile(r"= extractvalue .* (%v\d+|%arg\d+), \d+(, \d+)*$")
+
     def assert_memory_values(self, ir):
+        calls = set()
         for line in ir.splitlines():
+            defined = re.match(r"\s*(%v\d+) = call ", line)
+            if defined:
+                calls.add(defined.group(1))
+            boundary = self.BOUNDARY_EXTRACT.search(line)
+            if boundary and (boundary.group(1) in calls or boundary.group(1).startswith("%arg")):
+                continue
             for operation in ("insertvalue", "extractvalue", "phi"):
                 for aggregate in self.MEMORY_TYPES:
                     self.assertNotIn(f"= {operation}{aggregate}", line,

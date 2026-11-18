@@ -258,6 +258,31 @@ uint64_t IrTypes::alignment(IrType type) const {
     }
     throw std::logic_error("internal error: IR type mismatch: no layout for " + type.text());
 }
+std::vector<IrLeaf> IrTypes::leaves(IrType type) const {
+    std::vector<IrLeaf> out;
+    std::vector<size_t> path;
+    const auto walk = [&](const auto& self, IrType node) -> void {
+        const auto* body = fields(node);
+        if (!body) {
+            throw std::logic_error("internal error: IR type mismatch: no leaves for " + node.text());
+        }
+        for (size_t i = 0; i < body->size(); ++i) {
+            auto field = (*body)[i];
+            path.push_back(i);
+            if (field->kind == IrTypeNode::Struct) {
+                self(self, field);
+            } else if (field->kind == IrTypeNode::Array || field->kind == IrTypeNode::Void) {
+                throw std::logic_error("internal error: IR type mismatch: no leaves for " +
+                                       field.text());
+            } else {
+                out.push_back({field, path});
+            }
+            path.pop_back();
+        }
+    };
+    walk(walk, type);
+    return out;
+}
 uint64_t IrTypes::alloc_size(IrType type) const {
     const auto round_up = [](uint64_t size, uint64_t align) { return (size + align - 1) / align * align; };
     switch (type->kind) {
@@ -538,6 +563,33 @@ Addr FunctionBuilder::field(const Addr& base, size_t index, std::optional<size_t
     }
     return {instruction(text), target, base.root};
 }
+Addr FunctionBuilder::at(const Addr& base, const std::vector<size_t>& path) {
+    auto target = base.pointee;
+    auto text = "getelementptr " + base.pointee.text() + ", ptr " + base.ptr + ", i32 0";
+    for (auto index : path) {
+        const auto* fields = types.fields(target);
+        if (!fields || index >= fields->size()) {
+            mismatch("field " + std::to_string(index), field_count(index), target);
+        }
+        target = (*fields)[index];
+        text += ", i32 " + std::to_string(index);
+    }
+    return {instruction(text), target, base.root};
+}
+void FunctionBuilder::store_leaves(const Value& aggregate, const Addr& dest) {
+    expect("store_leaves", dest.pointee, aggregate.type);
+    for (const auto& leaf : types.leaves(aggregate.type)) {
+        auto value = extract(aggregate, leaf.path);
+        store(value, at(dest, leaf.path));
+    }
+}
+std::vector<Value> FunctionBuilder::load_leaves(const Addr& from) {
+    std::vector<Value> out;
+    for (const auto& leaf : types.leaves(from.pointee)) {
+        out.push_back(load(at(from, leaf.path)));
+    }
+    return out;
+}
 Addr FunctionBuilder::element(const Addr& array, const Value& index, bool inbounds) {
     if (array.pointee->kind != IrTypeNode::Array) {
         mismatch("element", "an array", array.pointee);
@@ -649,6 +701,20 @@ Value FunctionBuilder::extract(const Value& aggregate, size_t index) {
     }
     return emit((*fields)[index], "extractvalue " + aggregate.type.text() + " " + aggregate.text +
                                       ", " + std::to_string(index));
+}
+Value FunctionBuilder::extract(const Value& aggregate, const std::vector<size_t>& path) {
+    auto target = aggregate.type;
+    auto text = "extractvalue " + aggregate.type.text() + " " + aggregate.text;
+    const char* separator = ", ";
+    for (auto index : path) {
+        const auto* fields = types.fields(target);
+        if (!fields || index >= fields->size()) {
+            mismatch("extractvalue " + std::to_string(index), "a struct with that field", target);
+        }
+        target = (*fields)[index];
+        text += separator + std::to_string(index);
+    }
+    return emit(target, text);
 }
 Value FunctionBuilder::insert(const Value& aggregate, const Value& value, size_t index) {
     const auto* fields = types.fields(aggregate.type);

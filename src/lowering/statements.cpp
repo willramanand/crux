@@ -61,7 +61,9 @@ void Backend::cleanup_deferred(const Stmt& st) {
     auto result = invoke(call, captured, dest);
     if (owned) {
         const auto& resource = owned_temporary(call, false);
-        if (dest.ptr.empty()) {
+        if (passing(call.type) == Passing::Direct) {
+            fn.store_leaves(result, resource.pointer);
+        } else if (dest.ptr.empty()) {
             fn.store(result, resource.pointer);
         }
         drop_at(call.type, resource.pointer);

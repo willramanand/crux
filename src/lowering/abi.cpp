@@ -71,7 +71,12 @@ void Backend::begin_function(const Function& f) {
             local.slot = fn.parameter(slot(p.symbol), callee.pointees[i]);
         } else {
             local.slot = fn.stack_slot(slot(p.symbol), callee.params[i]);
-            fn.frame_store({callee.params[i], "%arg" + std::to_string(i)}, local.slot);
+            Value argument{callee.params[i], "%arg" + std::to_string(i)};
+            if (passing(p.type) == Passing::Direct) {
+                fn.store_leaves(argument, local.slot);
+            } else {
+                fn.frame_store(argument, local.slot);
+            }
         }
         if (p.type.needs_cleanup()) {
             local.live = fn.stack_slot(live(p.symbol), types.i1());

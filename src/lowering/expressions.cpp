@@ -362,7 +362,7 @@ void Backend::construct(const Expr& e, const Addr& dest) {
         // An Indirect result is built by the callee straight into `dest` (sret).
         auto value = call_value(e, dest);
         if (passing(e.type) == Passing::Direct) {
-            fn.store(value, dest);
+            fn.store_leaves(value, dest);
         }
         return;
     }
