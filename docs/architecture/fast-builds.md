@@ -702,7 +702,16 @@ Borrow-checker scaling after the removals (Release unless noted, Win):
   level) are memoized per distinct type and charged per spelled use (signatures once traits are final, later
   `resolve_type` uses) against the alias budget (one per source byte, >= 2^22) -> E0002. Review repro `L16`
   (65536 positions per use): 1 / 10 / 40 uses 0.4 / 4.0 / 16.2 s Debug, unchanged (cost = borrow tracking per
-  position); 80 uses refused in 0.01 s (was accepted after ~32 s). Worst accepted program ~4 Mi positions.
+  position); 80 uses refused in 0.01 s (was accepted after ~32 s).
+- Verifier finding: values whose type is never spelled (inferred `let`, call results, moves, match / if-let
+  bindings) were never charged, yet borrow tracking walks every position of each value: 600 `let aI = a(I-1);` of
+  `L16` accepted after 36.8 s Debug (spelled `let aI: L16` refused). Now every checked expression charges its
+  type's structural + nominal result positions (`charge_value_results`, `checker.cpp`, after
+  `expression_value`), and so do match / if-let bindings. Probes (Debug, 80 values each, old binary all
+  accept): inferred lets ~5 s, call temporaries 50 s, match bindings 133 s, if-let bindings 119 s -> all E0002
+  in <= 0.07 s. Charged positions per program <= max(2^22, source bytes): one walk of every value is linear in
+  source. Not covered by this charge: loop fixpoint rounds re-walk a body (rounds bounded by facts, not by an
+  iteration cap; see `borrowing.cpp` loop heads), unmeasured for result-heavy loops.
 - Deep alias uses: storage facts (layout, element result / cleanup / copy traits, validation) memoized per
   distinct type; 100 uses of a 4000-deep `A[1]` alias 33 s -> 0.5 s Debug.
 

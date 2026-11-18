@@ -4717,6 +4717,22 @@ fn main(): i32 {
                              + "".join(f"struct L{i} {{ a: L{i - 1}; b: L{i - 1}; }} " for i in range(1, 17))
                              + "".join(f"fn g{i}(x: L16) {{ discard x; }} " for i in range(80)),
         }
+        # Verifier finding: values whose type is never spelled were never charged, yet borrow
+        # tracking walks all their positions (600 inferred `let`s of L16 ran ~37 s Debug).
+        layers = ("struct L0 { v: Result<u8, u8>; } "
+                  + "".join(f"struct L{i} {{ a: L{i - 1}; b: L{i - 1}; }} " for i in range(1, 17)))
+        bounds.update({
+            "inferred lets": layers + "fn g(x: L16) { let a0 = x; "
+                             + "".join(f"let a{i} = a{i - 1}; " for i in range(1, 80))
+                             + "discard a79; } ",
+            "call temporaries": layers + "fn mk(): L16 { return mk(); } fn g() { "
+                                + "discard mk(); " * 80 + "} ",
+            "match bindings": layers + "enum E { v { p: L16 }, w, } fn mk(): E { return mk(); } "
+                              + "fn g() { " + "match mk() { .v{p} => { discard p; }, .w => {}, } " * 80
+                              + "} ",
+            "if-let bindings": layers + "fn mk(): L16? { return mk(); } fn g() { "
+                               + "if let p = mk() { discard p; } " * 80 + "} ",
+        })
         for name, declarations in bounds.items():
             with self.subTest(bound=name):
                 self.reject("module main; " + declarations + "fn main() {}", "E0002")

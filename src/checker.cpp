@@ -695,6 +695,28 @@ void charge_nominal_results(Program& program, Source& source, const Type& type, 
                     span);
     }
 }
+// Values whose type is never spelled where they appear (inferred lets, call results, moves,
+// match and if-let bindings) are tracked per result position too, so each one spends all of
+// its positions, structural and nominal, from the same budget: `let a1 = a0;` copies every
+// position of a0 in a few source bytes.
+void charge_value_results(Program& program, Source& source, const Type& type, Span span) {
+    if (!program.traits_final || !type.contains_result()) {
+        return;
+    }
+    if (!program.type_facts) {
+        program.type_facts = std::make_unique<std::unordered_map<const std::string*, TypeFacts>>();
+    }
+    program.alias_result_positions = saturating_add(
+        program.alias_result_positions,
+        saturating_add(result_positions(program, type), nominal_result_positions(program, type)));
+    if (program.alias_result_positions > program.alias_result_budget) {
+        source.fail("E0002",
+                    "values reach more nested result positions (through aliases, struct fields "
+                    "and enum payloads) than one per source byte (at least 4 Mi); results are "
+                    "tracked per position",
+                    span);
+    }
+}
 } // namespace
 bool contains_array(const Program& program, const Type& type) {
     if (type.form == Type::Array) {
@@ -953,6 +975,7 @@ class Checker {
                     auto binding_type =
                         borrowed ? Type::compose(e.args[0]->type.form, field->type) : field->type;
                     arm->types.push_back(binding_type);
+                    charge_value_results(program, s, binding_type, arm->span);
                     arm->symbols.push_back(
                         arm->bindings[i] == "_"
                             ? -1
@@ -1808,7 +1831,12 @@ class Checker {
         }
         return v;
     }
+    // Every value borrow analysis and lowering track spends its result positions here.
     void expression(E& e, std::optional<Type> expected = {}) {
+        expression_value(e, std::move(expected));
+        charge_value_results(program, s, e->type, e->span);
+    }
+    void expression_value(E& e, std::optional<Type> expected) {
         const bool unsized_allowed = allow_unsized;
         allow_unsized = false;
         validate_qualification(e);
@@ -2479,6 +2507,7 @@ class Checker {
             }
             scopes.emplace_back();
             st.type = *st.condition->type.element;
+            charge_value_results(program, s, st.type, st.span);
             st.symbol = bind(st.name, st.type, false, st.span);
             bool a = statement(*st.body, false);
             scopes.pop_back();

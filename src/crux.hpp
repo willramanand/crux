@@ -791,11 +791,13 @@ struct Program {
     // source byte, at least 64 MiB. It bounds amplification, never program size.
     size_t type_name_bytes_start = 0;
     size_t type_name_budget = size_t{1} << 26;
-    // The one per-use amplifier left: result tracking (borrow analysis, lowering) enumerates every
-    // nested result position of a value, and `type B = Result<A, A>` doubles them per alias
-    // level while storage stays small. Alias uses spend their positions from a budget of one
-    // per source byte (at least 2^22); results spelled out in source are never charged, nor are
-    // uses inside alias targets (only their final uses are expanded).
+    // Per-use amplification of result tracking: borrow analysis and lowering enumerate every
+    // nested result position of a value, and `type B = Result<A, A>` (or a struct holding two
+    // fields of the previous level) doubles them per level while storage stays small. One
+    // budget of one position per source byte (at least 2^22) is spent by spelled alias uses
+    // (their structural positions), spelled type uses (their nominal positions) and every
+    // checked value and pattern binding (all positions, spelled or inferred). Uses inside alias
+    // targets are not charged (only their final uses are expanded).
     size_t alias_result_positions = 0;
     size_t alias_targets_resolving = 0;
     size_t alias_result_budget = size_t{1} << 22;
