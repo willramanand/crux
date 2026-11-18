@@ -431,6 +431,12 @@ Phase P1e: O2, link, sign-off:
     symlinks + Windows *name-surrogate* reparse points (junctions, mount points, symlinks) only. Other reparse
     tags (cloud-file placeholders such as OneDrive, dedup, WOF) do not redirect paths -> allowed, so repos in
     synced folders keep building. Alt: refuse every `FILE_ATTRIBUTE_REPARSE_POINT` (stricter, breaks those repos).
+18. D18 (step 7): `llvm_ir` 0.83x of base (10k) / 0.81-0.84x (100k), target <= 0.70 missed. The rest is text:
+    ~80% of the stage's instructions build IR text (Linux callgrind), no non-text item above ~2%. Reaching 0.70
+    needs nearly all remaining lowering logic gone -> the gain comes from steps 9-10 (sinks). Step 7 counts as
+    done. Alt: printer mechanics now (no IR change): `std::string` body instead of `ostringstream`, one append
+    per line instead of the `call` -> `instruction` -> `line` copies, `param_text` / `result_text` cached per
+    `Callee`, `crux_panic` callee cached per guard.
 
 ## Implementation notes
 
@@ -889,3 +895,31 @@ Step 6b (bool call ABI): `src/lowering/abi.cpp` (`signature`, `begin_function`, 
   Full Win Debug ctest 30/30; Linux Debug (WSL native fs) 29/29 after re-running `test_type_aliases` alone (its
   compile-time scaling ratio failed once while the Windows suite + snapshot loaded the host).
 - <= 3-leaf FCA `ret` follow-up skipped: 4 blocks in `lowering_mix`, cannot move `object_generation`.
+
+Step 7 (`llvm_ir` profile): `src/source.cpp` (`Type::bits`), `src/lowering/types.cpp` (`ir_type`),
+`expressions.cpp` + `module.cpp` + `backend.hpp` (`Backend::memory` -> `memory_names`), `builder.cpp` / `.hpp`
+(`IrTypes::integer` cache, `call` / `expect` check text).
+- Tooling: no admin -> no WPR; WSL has no `perf`. Callgrind from `apt-get download valgrind` + `dpkg -x` (no root,
+  `VALGRIND_LIB` set), Linux Release + `-g -fno-omit-frame-pointer` on WSL native fs,
+  `--toggle-collect='crux::llvm_ir*' --dump-line=yes`, children traced, clang skipped. Self cost bucketed by the
+  file an inlined line comes from (string headers = text). Windows split: temporary `steady_clock` timers in the
+  `llvm_ir` lambda (removed).
+- Profile, 100k (base 4.10 G instr in `crux::llvm_ir`): text building ~67% (string / ostream 44, memcpy 10, malloc /
+  free 16 minus non-text share); non-text ~28%: type queries 10% inclusive (`Type::bits` = up to 14 strlen +
+  compare; called twice per scalar by `ir_type`), `Backend::memory` 6% + 4% memcmp (two ordered-map walks per
+  expression), `IrTypes::integer` 4% ("iN" built + hashed per scalar), eager check text in `call` ("call @f
+  argument N" per argument, `expect` op `std::string`), lowering logic 9%.
+- Fixes (instr, 100k): bits by length + fixed views, floats first + bits once -> 3.25 G; + check text only on
+  failure + `expect(const char*)` + `integer` array cache (<= 128) -> 2.96 G = 0.72x.
+- After: ~80% of the stage's instructions are text building (string / ostream 47, memcpy 13, malloc / free 18);
+  non-text ~20% (lowering logic 11, type queries 2, rest <= 1 each). Printing share (Linux, upper bound for steps
+  8-10's gain): ~80% of today's `llvm_ir`, ~58% of base. Windows inside-`lower` attribution not measured;
+  instructions fell 28% but Windows `lower` only ~20% -> Windows text share likely higher (MSVC streams).
+- Windows split (Release, 6 interleaved rounds, lease), 100k: `lower` 455 -> 358 ms, `count_ir` 7-10, `write_file`
+  ~21 (48.9 MB IR); 10k: 42.5 -> 34.9, 0.8, 2.2. `write_file` + `count_ir` leave with steps 11 + 15.
+- `llvm_ir` stage A/B (Windows Release, base = b6f81f4 build, paired interleaved base / A-A / new, cold, lease;
+  `benchmarks/performance/2026-11-18/windows-llvm-ir-p7.json`): 10k 44.4 -> 37.1 ms, paired median 0.825x (A-A
+  1.03); 100k run 1 513 -> 460 ms, paired 0.835x (A-A 1.02), run 2 609 -> 559 ms, paired 0.806x (A-A 1.01;
+  host contended, raw medians 0.895 / 0.918). Target <= 0.70 missed -> D18.
+- Gates: `ir_snapshot` (Windows, step 6's frozen corpus, base vs new): 2362 IR files, 2362 byte-identical. perf-gate
+  counters match (no re-record). Linux Debug not run: no platform-specific code.

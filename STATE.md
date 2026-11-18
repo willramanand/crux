@@ -5,28 +5,28 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
 ## Current
 
 - R1-R1c done (0.3.10). Rename pushed (ea4b7ed); `scripts/rename_to_crux.py` on old branches before merge.
-- P1a done (0.3.11), branch `p1a-phase-end`, merge + push by lead:
-  - gates green: Win Release + Debug, Linux Release + Debug; `perf-gate-timed` passed (Win Release, lease).
-  - A/B vs 0.3.10: O0 edit / cold 0.71-0.80x, O2 0.93-0.98x (`docs/PERFORMANCE.md` "P1a phase end").
-  - security review: `docs/audits/2026-11-18-p1a-security.md` (fixes: #2 RLIMIT_STACK budget, #8 build-dir
-    links refused); debt: ROADMAP P1 "Hardening debt" line.
-- Milestone-end follow-ups: `src/project.cpp:992` restore-fail msg wrong path; `:892`/`:968` dangling `.cx` link.
+- P1a done (0.3.11), gates green (Win + Linux, Release + Debug, `perf-gate-timed`). A/B vs 0.3.10: O0 0.71-0.80x,
+  O2 0.93-0.98x (`docs/PERFORMANCE.md` "P1a phase end"); security `docs/audits/2026-11-18-p1a-security.md`;
+  debt: ROADMAP P1 "Hardening debt". Follow-ups: `src/project.cpp:992` wrong path; `:892`/`:968` dangling `.cx`.
+- NOW: P1b step 7 done, branch `p1-step7-llvm-ir-profile`: `llvm_ir` 0.84x (non-text hotspots fixed, IR
+  byte-identical). D18 open: target <= 0.70 needs in-process LLVM (steps 8-10).
 - R3 editors: branch `worktree-agent-a444167fd8d926c81` done, unreviewed. Bump Zed grammar `rev` if 350116e rewritten.
 - R3 LSP: branch `worktree-agent-a414fa39c8e133a83` (54c0b72) done, unreviewed. Merge: `Program` gains both
-  `resolutions` + `traits_final`; `case Type::Array` in `display_type` (`src/resolution.cpp`); IMPLEMENTATION.md
-  "no LSP" lines 45 + 336.
+  `resolutions` + `traits_final`; `case Type::Array` in `display_type`; IMPLEMENTATION.md "no LSP" l.45 + 336.
 
 ## Next
 
-1. P1b step 7: `docs/architecture/fast-builds.md` "### In-process LLVM (C API)" (lines 154-171) + "## Steps"
-   step 7 (line 288): profile `llvm_ir` (WPR / `perf`, 100k project), fix non-printing hotspots, record the
-   printing share. Check: `llvm_ir` <= 70 % baseline; snapshot diff 0. One lane.
+1. P1b step 8 (LLVM supply): `docs/architecture/fast-builds.md` "### In-process LLVM (C API)" (lines 154-171) +
+   "## Steps" step 8 (line 290): CMake finds C API lib + pinned headers + generated config (Win, Linux),
+   delay-load, licenses. Check: ctest `llvm-smoke` (module via C API -> object -> link -> exit 42, Win + Linux);
+   no-op build does not load the DLL.
 2. R2 text (std bar applies).
 3. R3 step 0 + review / merge editors / LSP (rename script first).
 
 User review: D14 (fast-builds.md "Calls" 14: speed claims quote `c_byptr`, `c` stays band reference); D15
 (Calls 15: timings JSON drops runtime cache stages, schema 0.2); D17 (Calls 17: link guard refuses name-surrogate
-reparse points only, cloud placeholders allowed).
+reparse points only, cloud placeholders allowed); D18 (Calls 18: step 7 `llvm_ir` 0.83-0.84x, target 0.70 missed,
+rest ~80% text -> in-process LLVM, steps 8-10).
 
 Cleanup (user OK needed, top-level dirs): `C:\r1c2`, `C:\v1c`, `C:\vrn`, `C:\p1`; WSL `~/crux-rename*`; `build-step9/`.
 
@@ -36,5 +36,5 @@ Cleanup (user OK needed, top-level dirs): `C:\r1c2`, `C:\v1c`, `C:\vrn`, `C:\p1`
 - Agents never run `build/cruxc.exe` (locks lead rebuilds); scratch only `C:\repos\tmp\<short>\`.
 - 0.3.10 refuses >128-module projects: A/B baselines before step 1b need its caps lifted (PERFORMANCE.md "P1a").
 - Stale obj after fail-on-old source swap (older mtime) -> touch + rebuild.
-- Stash `659cf830860a62874c3042baff7de083be069f0c` = old text prototype, local only. Never apply unchanged; don't
-  reuse its native scalar routines; re-implement `type` alias per amendment.
+- Stash `659cf830860a62874c3042baff7de083be069f0c` = old text prototype, local only. Never apply unchanged; no reuse
+  of its native scalar routines; re-implement `type` alias per amendment.

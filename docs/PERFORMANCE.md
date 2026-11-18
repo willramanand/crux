@@ -272,6 +272,19 @@ Reading:
 - Runtime kernels: no lowering or runtime source change since step 6b (46aef87; `git diff 46aef87..` touches only `src/stack.cpp` / `stack.hpp`, frontend depth budget), so O2 code is the step-6b code measured in band there.
 - Raw: [Windows](../benchmarks/performance/2026-11-18/windows-builds-p1a.json), [Linux](../benchmarks/performance/2026-11-18/linux-builds-p1a.json). 1M rows deferred (ROADMAP P1 hardening debt).
 
+## `llvm_ir` profile (P1b step 7, 2026-11-18)
+
+Callgrind on the 100k generated project (Linux Release + symbols), Windows A/B. Detail:
+`docs/architecture/fast-builds.md` implementation notes "Step 7"; raw:
+[Windows](../benchmarks/performance/2026-11-18/windows-llvm-ir-p7.json).
+
+- Base: ~67% of the stage's instructions build IR text, ~28% do not. Non-text hotspots fixed: `Type::bits` string
+  chain, `Backend::memory` map walks, `IrTypes::integer` spelling + hash, check text built per call argument.
+  Instructions 4.10 G -> 2.96 G (0.72x); IR text byte-identical (`ir_snapshot` 2362 / 2362).
+- `llvm_ir` stage, Windows Release, paired vs b6f81f4: 10k 44.4 -> 37.1 ms (0.83x), 100k 0.81-0.84x. Target 0.70
+  missed -> D18: what is left is ~80% text (Linux instruction share; Windows likely higher) -> steps 9-10.
+- Windows 100k split after: lowering 358 ms, `count_ir` ~8, `write_file` ~21 (48.9 MB).
+
 ## Reproduce
 
 After building the host compiler with `scripts/build.ps1 -Configuration Release` or `bash scripts/build-linux.sh Release`:
