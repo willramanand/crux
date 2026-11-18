@@ -77,16 +77,13 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
         [x] 9a no text reads outside builder.cpp; [x] 9b structured inits; [x] 9c `Ref` + TextSink; [x] 10a-1 D26 flat Direct results; [ ] 10a-2 LlvmSink; [ ] 10b sink hook; [ ] 11 switch, ICE, audit (`fast-builds-p1b-plan.md`)
 - [ ] P1c parallel + incremental codegen (0.3.13): CGUs, parallel codegen, per-CGU cache (keyed BLAKE3, deep
       interface hash, security review), no-op manifest, differential fuzz (steps 12-16)
-- [ ] P1d frontend scale (0.3.14) + borrow-checker scaling from step 1c (persistent / shared borrow state:
-      sequential loops and many live borrows are quadratic, nested loops with locals ~d^4; doc "Step 1c";
-      control-flow joins x live result positions uncharged: 40 empty `while` over an `L16` param 31 s Debug;
-      just-under-floor result budget ~20 s Debug / 2 s Release per 1-2 KB; long `::` type path quadratic,
-      400k segments 15-28 s):
-      throughput >= 20 MB/s/thread, parallel frontend, body skip only on budget miss
-      (steps 17-19)
-- [ ] P1e O2 + link + sign-off (0.3.15): O2 strategy A/B (cold <= clang -O2 on C twin), O1-class fast-dev profile
-  (step 20b), link scaling / in-process lld decision (steps 20-22)
-- [ ] Sign-off: user edits a 100k-line generated project; one-body edit rebuild feels instant (<= 150 ms)
+- [ ] Stopgap (after P1c, user 2026-11-18): bounded borrow-check work per body -> clear error, no hang on the
+      pathological cases below (real fix = R4 CFG worklist)
+- [ ] Sign-off: user edits a 100k-line generated project; one-body edit rebuild codegen + link part <= 150 ms
+      (frontend time reported, its target moves to P2)
+- Moved out (user 2026-11-18 reorder): old P1d borrow-checker scaling -> R4 CFG worklist; old P1d frontend
+  throughput + parallel frontend and P1e O2 / link -> P2 (after generics, real workloads). fast-builds.md steps
+  17-22 keep their text; P2 picks them up.
 - [ ] Hardening debt (P1a phase end, `docs/audits/2026-11-18-p1a-security.md` #6, #9, #10): `--timings` / `-o`
       may overwrite an unloaded `.cx` (protection covers loaded units only, `src/main.cpp` `protects_input`);
       Windows case variant of an absent legacy manifest name created -> PKG0003 later (`same_path` fallback,
@@ -159,7 +156,11 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
       `return call()`; duplicate-wrap + chain rejection tests, traces, `match .v { cause }`; update fallible examples
 - [ ] Destruction redesign (spec §9, user 2026-11-18): `drop T { }` with owned `self` (fields may move out),
       field defaults (const), `errdefer`, `linear struct` must-finish types; replace `drop fn` (no compat)
-- [ ] CFG worklist borrow/liveness (linear in loop nesting) + E0202/E0902 split (audit #4, #7)
+- [ ] CFG worklist borrow/liveness (linear in loop nesting) + E0202/E0902 split (audit #4, #7). Absorbs old P1d
+      borrow scaling (fast-builds.md "Step 1c"): sequential loops / many live borrows quadratic, nested loops with
+      locals ~d^4, joins x live result positions (40 empty `while` over `L16` param 31 s Debug), just-under-floor
+      result budget ~20 s Debug / 2 s Release per 1-2 KB, long `::` type path quadratic (400k segments 15-28 s);
+      gate: each case linear-time test; remove the P1 stopgap bound if no longer needed
 - [ ] Reject private types in `pub` interfaces (audit #10, spec clarified); iterative operator chains (#12)
 - [ ] `unsafe` boundary + raw pointers `T*` (spec section on unsafe), needed for audited primitives
 
@@ -168,6 +169,11 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
 - [ ] Generic instantiation cost: dedupe identical instantiations, cache across modules, budget per gate
 - [ ] Fast debug backend for O0 (own x86-64/ARM64 codegen, LLVM only for release), A/B vs P1 numbers first
 - [ ] Function-level incremental (query-based frontend, per-function objects, hot relink)
+- [ ] Frontend scale (old P1d, fast-builds.md steps 17-19): throughput >= 20 MB/s/thread, parallel frontend, body
+      skip only on budget miss; measured on real generic-heavy code
+- [ ] O2 + link (old P1e, fast-builds.md steps 20-22): O2 strategy A/B (cold <= clang -O2 on C twin), O1-class
+      fast-dev profile (step 20b), link scaling / in-process lld decision
+- [ ] Sign-off: full one-body edit rebuild (frontend included) <= 150 ms on a 100k-line project
 
 ## R5 Allocation + collections + owned text
 

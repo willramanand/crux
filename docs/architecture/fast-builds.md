@@ -262,6 +262,10 @@ Cadence (memory `test-tiers`): targeted tests per edit, full Win Debug ctest per
 Every step after 3: perf gate green or an intended counter change re-recorded in the same commit with the reason.
 Agents use private `cruxc` copies + short dirs.
 
+Reorder (user 2026-11-18): P1 ends after P1c (steps 1-16) + a borrow-check work bound (stopgap). Steps 17-19
+(frontend scale) and 20-22 (O2 + link) move to P2 (after generics); step 1c borrow scaling moves to R4's CFG
+worklist rewrite. See `ROADMAP.md` P1 / R4 / P2.
+
 Phase P1a: measure + cheap wins (no new deps):
 
 1. [O] Generator: Crux + C twin, sizes 10k / 100k / 1M, edit ops, seeded.
