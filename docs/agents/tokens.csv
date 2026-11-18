@@ -22,3 +22,4 @@ date,step,role,model,tokens,tool_uses,minutes
 2026-11-18,p1b-10a-capi-audit,planner,opus,92339,41,12.5
 2026-11-18,p1b-10a1-blocked-g7,builder,opus,135661,71,20.4
 2026-11-18,p1b-10a1,builder+reviewer+fix,opus+sonnet,316234,187,37.4
+2026-11-18,p1b-10a2,builder+reviewer,opus,214035,185,45.0
