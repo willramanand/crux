@@ -15,6 +15,14 @@ Lead briefs say "rules: docs/agents/brief.md" instead of pasting these. Read onc
 - Host shared with heavy Vortex builds: timing only under `scripts/host_lease.py`, CPU time, paired interleaved runs.
 - One report at the end, caveman ultra. No interim status text while waiting.
 
+## Crew models (user 2026-11-18)
+- Opus `planner` turns each step into a written plan: files, functions / seams, pattern to copy, tests + expected
+  values, gates, D-numbers. `builder-sonnet` builds from that plan and takes fix rounds from written findings.
+- Opus `builder` only when judgement is the work: hard debugging, perf investigation, security-sensitive design,
+  or a Sonnet build that stalled / reported a gap twice.
+- Reviewers + verifiers stay Opus, fresh, read-only. Sonnet builds always get a reviewer at full effort for the area.
+- Sonnet builder hits a gap the plan does not cover -> stop + report the gap; never improvise design.
+
 ## Builders
 - Branch per brief, base `main`; rebase onto `main` tip before reporting. Never merge, never push.
 - Commits: focused conventional, each builds alone, body = why. NO `Co-Authored-By`, `Claude-Session` or
