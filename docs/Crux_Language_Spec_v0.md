@@ -152,6 +152,7 @@ Arithmetic rules:
 
 - Integer `+`, `-`, `*`, division, remainder, and negation trap on an unrepresentable result, zero divisor, or the signed minimum divided by `-1` case. Constant violations are compile errors.
 - Explicit wrapping and saturating library operations are available. Signed overflow is never silently undefined in safe code.
+- Wrapping operators `+%`, `-%`, `*%` (binary) and `-%x` (unary) compute the two's-complement result modulo 2^width and never trap. Their precedence equals `+`, `-`, `*` and unary `-`. Compound forms `+%=`, `-%=`, `*%=` exist. They apply to built-in integer types only and are not overloadable. Saturating arithmetic stays a library operation.
 - Shift counts must be non-negative and less than bit width. Left shifts are fixed-width bit operations discarding outgoing bits; signed right shift is arithmetic. These are not unchecked multiply/divide substitutes.
 - Lossless same-signedness integer widening is implicit. Narrowing, signedness changes, and integer/float conversions require `as` with checked runtime semantics. A failed checked cast traps; fallible conversion functions are also available. Float-to-integer conversion rejects non-finite and out-of-range values.
 - Ordinary floating-point expressions do not enable fast-math reassociation. Bit-identical floating-point results across all platforms are not promised.
@@ -459,6 +460,10 @@ Mutable reference transfer is exclusive and scoped; the original owner cannot be
 Support explicit OS threads for affinity and blocking foreign calls, structured worker jobs for CPU work, and async tasks for suspending I/O. A worker pool is not assumed to make blocking foreign calls nonblocking. Safe scoped joining is a compiler/runtime primitive, not merely a destructor that can be forgotten.
 
 The initial synchronization library supplies mutexes, atomics, bounded channels, and explicit shared ownership. A mutex guard grants scoped exclusive access. Ordinary mutex guards cannot cross an `await`; an audited async synchronization type may provide a distinct contract. Main-thread-only resources cannot move onto arbitrary workers.
+
+### Staging
+
+Concurrency ships in two milestones. First: the memory model, atomics, OS threads, scoped worker jobs (structured joining, borrows allowed into scoped jobs), mutexes and channels, and the transfer/share properties. Async (below) is a later milestone with its own design gate: cancellation representation, executor and I/O event-loop integration, task-frame storage proof. Synchronous and job-based programs never depend on async machinery.
 
 ### Async syntax and task scopes
 

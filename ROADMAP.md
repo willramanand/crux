@@ -181,9 +181,14 @@ Readiness check at every milestone end -> tell user when met:
 - [ ] JSON, hashing, compression; Vortex asset packer with independent archive verification
 - [ ] More collections, native integration
 
-## R8 Concurrency
+## R8 Concurrency I: threads + jobs (spec §12 staging, user 2026-11-18)
 
-- [ ] Atomics + explicit memory ordering early (needed by G3 Rhift port), then threads, sync, structured tasks
+- [ ] Memory model gate + atomics with explicit ordering (needed by Rhift rewrite)
+- [ ] OS threads, scoped worker jobs (structured join, borrows into scoped jobs), mutex, channels, transfer/share
+- [ ] Mutable globals: safe synchronized form (design with share properties)
+
+## R9 Concurrency II: async + networking (own design gate)
+
 - [ ] Async I/O design BEFORE any network API: event loop (IOCP / epoll / io_uring) + integration of wrapped C
       engines' loops (curl multi, c-ares, nghttp2); cancellation; blocking + async API shapes
 - [ ] Then networking: sockets, DNS (c-ares), TLS (AWS-LC, OS cert store glue = own design step), HTTP client
