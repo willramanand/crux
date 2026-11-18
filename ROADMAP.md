@@ -73,7 +73,10 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
 - [ ] P1c parallel + incremental codegen (0.3.13): CGUs, parallel codegen, per-CGU cache (keyed BLAKE3, deep
       interface hash, security review), no-op manifest, differential fuzz (steps 12-16)
 - [ ] P1d frontend scale (0.3.14) + borrow-checker scaling from step 1c (persistent / shared borrow state:
-      sequential loops and many live borrows are quadratic, nested loops with locals ~d^4; doc "Step 1c"):
+      sequential loops and many live borrows are quadratic, nested loops with locals ~d^4; doc "Step 1c";
+      control-flow joins x live result positions uncharged: 40 empty `while` over an `L16` param 31 s Debug;
+      just-under-floor result budget ~20 s Debug / 2 s Release per 1-2 KB; long `::` type path quadratic,
+      400k segments 15-28 s):
       throughput >= 20 MB/s/thread, parallel frontend, body skip only on budget miss
       (steps 17-19)
 - [ ] P1e O2 + link + sign-off (0.3.15): O2 strategy A/B (cold <= clang -O2 on C twin), O1-class fast-dev profile
