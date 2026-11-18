@@ -1,0 +1,134 @@
+"""Vendor the LLVM C API headers Crux loads at run time (docs/architecture/fast-builds-p1b-plan.md, D20).
+
+  vendor_llvm_headers.py copy SRC DEST
+  vendor_llvm_headers.py --check DIR
+
+copy: SRC is the pinned LLVM checkout (SOURCE_COMMIT) with a configured build tree at SRC/build.
+  Starting from ROOTS (plus EXTRA_ROOTS), follows every `#include "llvm..."` / `<llvm...>` through
+  SRC/llvm/include and SRC/build/include, copies the closure byte for byte into DEST/include,
+  copies SRC/llvm/LICENSE.TXT to DEST, and writes DEST/MANIFEST: one `sha256  path` line per file
+  (path relative to DEST, sorted), then `source <commit>`. A C++ header in the closure (anything
+  under llvm/ outside ALLOWED_CONFIG), an unresolved include, or a checkout HEAD other than
+  SOURCE_COMMIT stops the copy with rc 1: the C API must not reach the C++ headers.
+check: rc 1 on a hash mismatch, a missing file, a file the MANIFEST does not list, or a missing
+  or wrong `source` line. Files are hashed as bytes; .gitattributes marks third_party/llvm -text so
+  git never rewrites them.
+"""
+import hashlib
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+SOURCE_COMMIT = "6dfe1677"
+ROOTS = [
+    "llvm-c/Core.h", "llvm-c/Target.h", "llvm-c/TargetMachine.h", "llvm-c/Analysis.h", "llvm-c/IRReader.h",
+    "llvm-c/Error.h", "llvm-c/ErrorHandling.h", "llvm-c/Transforms/PassBuilder.h",
+]
+# Named by the plan but not reached by the include closure of ROOTS.
+EXTRA_ROOTS = ["llvm/Config/abi-breaking.h"]
+# The only llvm/ (C++ tree) headers the closure may reach: generated, macro-only configuration.
+ALLOWED_CONFIG = {
+    "llvm/Config/llvm-config.h", "llvm/Config/abi-breaking.h", "llvm/Config/Targets.def",
+    "llvm/Config/AsmPrinters.def", "llvm/Config/AsmParsers.def", "llvm/Config/Disassemblers.def",
+}
+INCLUDE = re.compile(rb'^[ \t]*#[ \t]*include[ \t]*[<"](llvm[^>"]*)[>"]', re.MULTILINE)
+MANIFEST = "MANIFEST"
+LICENSE = "LICENSE.TXT"
+
+
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def fail(message: str) -> int:
+    print(f"vendor_llvm_headers: {message}", file=sys.stderr)
+    return 1
+
+
+def copy(src: Path, dest: Path) -> int:
+    head = subprocess.run(["git", "-C", str(src), "rev-parse", "HEAD"], capture_output=True, text=True)
+    if head.returncode != 0 or not head.stdout.strip().startswith(SOURCE_COMMIT):
+        return fail(f"{src} HEAD is {head.stdout.strip() or 'unreadable'}, expected {SOURCE_COMMIT}")
+    search = [src / "llvm" / "include", src / "build" / "include"]
+    found: dict[str, Path] = {}
+    pending = list(ROOTS + EXTRA_ROOTS)
+    while pending:
+        name = pending.pop()
+        if name in found:
+            continue
+        if name.startswith("llvm/") and name not in ALLOWED_CONFIG:
+            return fail(f"closure reaches C++ header {name}")
+        path = next((base / name for base in search if (base / name).is_file()), None)
+        if path is None:
+            return fail(f"include {name} not found under {search[0]} or {search[1]}")
+        found[name] = path
+        for match in INCLUDE.finditer(path.read_bytes()):
+            pending.append(match.group(1).decode("ascii"))
+    include_dir = dest / "include"
+    if include_dir.exists():
+        shutil.rmtree(include_dir)
+    lines = []
+    for name in sorted(found):
+        target = include_dir / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(found[name], target)
+        lines.append(f"{sha256(target)}  include/{name}")
+    license_target = dest / LICENSE
+    shutil.copyfile(src / "llvm" / LICENSE, license_target)
+    lines.append(f"{sha256(license_target)}  {LICENSE}")
+    lines.sort(key=lambda line: line.split("  ", 1)[1])
+    lines.append(f"source {SOURCE_COMMIT}")
+    (dest / MANIFEST).write_bytes(("\n".join(lines) + "\n").encode("ascii"))
+    print(f"vendored {len(found)} headers + {LICENSE} into {dest}")
+    return 0
+
+
+def check(root: Path) -> int:
+    manifest = root / MANIFEST
+    if not manifest.is_file():
+        return fail(f"{manifest} is missing")
+    listed: dict[str, str] = {}
+    source = None
+    for number, line in enumerate(manifest.read_text(encoding="ascii").splitlines(), 1):
+        if line.startswith("source "):
+            source = line[len("source "):]
+        elif re.fullmatch(r"[0-9a-f]{64}  \S+", line):
+            digest, path = line.split("  ", 1)
+            if path in listed:
+                return fail(f"{MANIFEST}:{number}: {path} listed twice")
+            listed[path] = digest
+        else:
+            return fail(f"{MANIFEST}:{number}: malformed line")
+    if source != SOURCE_COMMIT:
+        return fail(f"{MANIFEST}: source is {source!r}, expected {SOURCE_COMMIT!r}")
+    problems = []
+    for path, digest in sorted(listed.items()):
+        file = root / path
+        if not file.is_file():
+            problems.append(f"missing {path}")
+        elif sha256(file) != digest:
+            problems.append(f"hash mismatch {path}")
+    present = {file.relative_to(root).as_posix() for file in root.rglob("*") if file.is_file()}
+    for path in sorted(present - set(listed) - {MANIFEST}):
+        problems.append(f"unlisted {path}")
+    for problem in problems:
+        print(f"vendor_llvm_headers: {problem}", file=sys.stderr)
+    if problems:
+        return 1
+    print(f"{len(listed)} vendored files match {MANIFEST}")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) == 4 and argv[1] == "copy":
+        return copy(Path(argv[2]), Path(argv[3]))
+    if len(argv) == 3 and argv[1] == "--check":
+        return check(Path(argv[2]))
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
