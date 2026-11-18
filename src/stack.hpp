@@ -11,9 +11,10 @@ namespace crux {
 // only: Windows reserves it (STACK_SIZE_PARAM_IS_A_RESERVATION) and commits pages as they are
 // touched, Linux maps it lazily, so ordinary programs use what they always used.
 constexpr size_t frontend_stack_size = size_t{256} * 1024 * 1024;
-// Stack the main thread of every compiler-host executable reserves (/STACK on Windows, the
-// Linux/macOS default): the budget of a thread not started by run_on_frontend_stack, such as
-// test drivers and the fuzz harnesses.
+// Stack the main thread of every executable linking the frontend reserves (/STACK through
+// crux_frontend's link interface on Windows, checked by the stack-reserve test; the Linux/macOS
+// default): the budget of a thread not started by run_on_frontend_stack, such as test drivers
+// and the fuzz harnesses.
 constexpr size_t main_thread_stack_size = size_t{8} * 1024 * 1024;
 // Runs `body` on a new thread with a frontend_stack_size stack (lowered by the test-only
 // CRUX_INTERNAL_STACK_SIZE, decimal bytes, which can never raise it) and returns its result.
