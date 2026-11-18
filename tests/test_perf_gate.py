@@ -1,9 +1,11 @@
 """scripts/perf_gate.py (fast-builds P1 step 3): verdict units, then end to end on the 10k project:
 counter gate passes clean and fails on a counter-drift fixture; timed gate fails on a deliberately
-slowed candidate (CRUX_INTERNAL_SLOW_LLVM_IR_MS busy-wait in llvm_ir) and passes on equal binaries.
+slowed candidate (CRUX_INTERNAL_SLOW_LLVM_IR_MS busy-wait in llvm_ir) and passes on equal binaries
+(opt-in: CRUX_TIMED_TESTS=1, shared host lease; ctest -L perf-timed).
 Usage: test_perf_gate.py CRUX WORK [unittest args]"""
 import copy
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -15,6 +17,8 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import perf_gate  # noqa: E402
 
 CRUX = WORK = None
+# The host's shared lease (docs/architecture/fast-builds.md "Host lease"); CRUX_HOST_LEASE overrides.
+SHARED_LEASE = "C:/repos/tmp/host-lease.json" if sys.platform == "win32" else "/mnt/c/repos/tmp/host-lease.json"
 COUNTERS = {"functions_lowered": 10, "ir_instructions": 100, "cgus_built": 1, "cgus_reused": 0,
             "processes_spawned": 3, "bytes_hashed": 1000}
 
@@ -67,6 +71,27 @@ class Verdict(unittest.TestCase):
             code, output = gate("--crux", "missing", "--record", *extra)
             self.assertEqual(code, 2, output)
             self.assertIn("--record needs a non-empty --reason", output)
+
+    def test_build_never_reads_a_stale_report(self):
+        # A build that exits 0 without writing --timings must not pick up the previous state's file.
+        work = Path(WORK).resolve() / "stale"
+        work.mkdir(parents=True, exist_ok=True)
+        timings = work / "timings.json"
+        timings.write_text(json.dumps({"schema_version": perf_gate.TIMINGS_SCHEMA, "counters": dict(COUNTERS)}))
+        silent = lambda *a, **k: subprocess.CompletedProcess(a, 0, "", "")  # noqa: E731
+        original, perf_gate.subprocess.run = perf_gate.subprocess.run, silent
+        try:
+            with self.assertRaises(OSError):
+                perf_gate.build("crux", work, timings)
+        finally:
+            perf_gate.subprocess.run = original
+
+    def test_timed_needs_baseline_and_lease(self):
+        for extra, message in ((["--lease", "lease.json"], "--timed needs --baseline-crux"),
+                               (["--baseline-crux", "base"], "--timed needs --lease")):
+            code, output = gate("--crux", "missing", "--timed", *extra)
+            self.assertEqual(code, 2, output)
+            self.assertIn(message, output)
 
 
 class EndToEnd(unittest.TestCase):
@@ -125,6 +150,49 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(code, 1, output)
         self.assertIn("no expected counters", output)
 
+    def test_corrupt_expected_is_a_setup_error(self):
+        # Unreadable / corrupt expected.json -> exit 2 with a message, never a traceback or a verdict.
+        data = json.loads(self.expected.read_text())
+        no_counters = copy.deepcopy(data)
+        del no_counters["platforms"][perf_gate.platform_key()]["counters"]
+        fixtures = {"not-json": "{not json", "list": "[1, 2]", "no-counters": json.dumps(no_counters),
+                    "platforms-list": json.dumps(data | {"platforms": []})}
+        paths = []
+        for name, text in fixtures.items():
+            path = self.work / f"corrupt-{name}.json"
+            path.write_text(text)
+            paths.append(path)
+        directory = self.work / "corrupt-directory.json"
+        directory.mkdir(exist_ok=True)
+        for path in [*paths, directory]:
+            code, output = gate("--crux", CRUX, "--work", self.work / "gate", "--expected", path)
+            self.assertEqual(code, 2, f"{path.name}: {output}")
+            self.assertIn("perf gate error", output)
+            self.assertNotIn("Traceback", output)
+
+    def test_slow_hook_fires_only_on_valid_values(self):
+        # Deterministic check of the hook itself (no ratio): llvm_ir time of a tiny program with a
+        # fresh cache. A valid value spins at least that long; a malformed or out-of-range one
+        # (above 600000, or 7+ digits) must not spin at all - those would take minutes, so the
+        # 120 s timeout fails them.
+        cruxc = Path(CRUX).resolve().with_name("cruxc" + perf_gate.EXE)
+        source = self.work / "hook" / "main.cx"
+        source.parent.mkdir(exist_ok=True)
+        source.write_text("module main; fn main():i32{return 0;}\n")
+
+        def llvm_ir_ms(value):
+            case = self.work / "hook" / f"case-{len(list(source.parent.iterdir()))}"
+            env = dict(os.environ, CRUX_INTERNAL_SLOW_LLVM_IR_MS=value)
+            run = subprocess.run([str(cruxc), "build", str(source), "-o", str(case / ("app" + perf_gate.EXE)),
+                                  "--timings", str(case / "t.json"), "--cache-root", str(case / "cache")],
+                                 env=env, capture_output=True, text=True, timeout=120)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            return json.loads((case / "t.json").read_text())["milliseconds"]["llvm_ir"]
+
+        self.assertGreaterEqual(llvm_ir_ms("1500"), 1500)
+        for value in ("3000ms", "600001", "999999", "1000000", "0600000", "-1", " 1500", "1e3", ""):
+            self.assertLess(llvm_ir_ms(value), 1500, repr(value))
+
     def baseline(self):
         """A copy of the same crux + cruxc: the A/B baseline."""
         base = self.work / "baseline"
@@ -135,27 +203,28 @@ class EndToEnd(unittest.TestCase):
                 shutil.copy2(exe, base / exe.name)
         return base / Path(CRUX).name
 
-    def timed(self, *extra, samples=1):
+    def timed(self, *extra, samples=1, lease=None):
         return gate("--crux", CRUX, "--timed", "--baseline-crux", self.baseline(), "--work", self.work / "timed",
-                    "--lease", self.work / "host-lease.json", "--lease-owner", "ctest", "--scenarios", "one-body",
-                    "--samples", samples, *extra)
+                    "--lease", lease or self.work / "host-lease.json", "--lease-owner", "ctest",
+                    "--scenarios", "one-body", "--samples", samples, *extra)
 
     def test_timed_gate_fails_on_slowed_build(self):
-        # 3 s of CPU spin in the candidate's llvm_ir: far above 1.10 x a 10k one-body build.
+        # 3 s of CPU spin in the candidate's llvm_ir: far above 1.10 x a 10k one-body build, so host
+        # load cannot hide it (private lease: per-commit ctest must not queue on the shared host lease).
         code, output = self.timed("--crux-env", "CRUX_INTERNAL_SLOW_LLVM_IR_MS=3000")
         self.assertEqual(code, 1, output)
         self.assertIn("one-body: CPU-time ratio", output)
         self.assertIn("FAIL timed perf gate", output)
 
+    @unittest.skipUnless(os.environ.get("CRUX_TIMED_TESTS") == "1",
+                         "CRUX_TIMED_TESTS=1 not set (host-load sensitive; phase ends, ctest -L perf-timed)")
     def test_timed_gate_passes_clean(self):
-        code, output = self.timed(samples=3)
+        # Identical binaries must pass; a ratio near 1.0 only holds on a quiet host, so this runs under
+        # the shared host lease (CRUX_HOST_LEASE, default SHARED_LEASE) and only when asked for.
+        lease = os.environ.get("CRUX_HOST_LEASE") or SHARED_LEASE
+        code, output = self.timed(samples=3, lease=lease)
         self.assertEqual(code, 0, output)
         self.assertIn("every CPU-time ratio <= 1.1", output)
-
-    def test_slow_hook_ignores_bad_values(self):
-        # Garbage or out-of-range values never slow a build (strict parse): the gate stays green.
-        code, output = self.timed("--crux-env", "CRUX_INTERNAL_SLOW_LLVM_IR_MS=3000ms", samples=3)
-        self.assertEqual(code, 0, output)
 
 
 if __name__ == "__main__":

@@ -80,6 +80,7 @@ def project_identity(files):
 def build(crux, app, timings):
     command = [str(crux), "build", "--manifest-path", str(app / "crux.toml"), "--offline", "--timings",
                str(timings)]
+    timings.unlink(missing_ok=True)  # a stale report from an earlier state must never be read back
     run = subprocess.run(command, capture_output=True, text=True, timeout=600)
     if run.returncode:
         raise GateError(f"build failed (exit {run.returncode}): {' '.join(command)}\n{run.stdout}{run.stderr}")
@@ -149,8 +150,13 @@ def load_expected(path):
         data = json.loads(Path(path).read_text())
     except FileNotFoundError:
         return None
-    if data.get("schema") != SCHEMA:
-        raise GateError(f"{path}: schema {data.get('schema')!r}, expected {SCHEMA}")
+    if not isinstance(data, dict) or data.get("schema") != SCHEMA:
+        schema = data.get("schema") if isinstance(data, dict) else type(data).__name__
+        raise GateError(f"{path}: schema {schema!r}, expected {SCHEMA}")
+    platforms = data.get("platforms")
+    if not isinstance(platforms, dict) or not isinstance(data.get("history"), list) or not all(
+            isinstance(entry, dict) and isinstance(entry.get("counters"), dict) for entry in platforms.values()):
+        raise GateError(f"{path}: malformed platforms / history")
     return data
 
 
@@ -279,7 +285,11 @@ def main(argv=None):
     if args.work is None:
         scratch = args.work = Path(tempfile.mkdtemp(prefix="crux-perf-gate-"))
     try:
-        return timed_gate(args) if args.timed else counter_gate(args)
+        try:
+            return timed_gate(args) if args.timed else counter_gate(args)
+        except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
+            # unreadable / corrupt expected.json or timings JSON, hung build: setup error, not a verdict
+            raise GateError(f"{type(error).__name__}: {error}") from error
     except GateError as error:
         print(f"perf gate error: {error}")
         return 2

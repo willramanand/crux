@@ -236,9 +236,17 @@ if(BUILD_TESTING)
   add_test(NAME perf-gate COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/perf_gate.py"
     --crux "$<TARGET_FILE:crux>" --work "${CMAKE_CURRENT_BINARY_DIR}/perf-gate-work")
   set_tests_properties(perf-gate PROPERTIES LABELS perf-gate)
-  # The gate's own tests: drift fixture, slowed candidate (timed, private lease), clean pass. ~2 min.
+  # The gate's own tests: drift / corrupt fixtures, slow-hook parse, slowed candidate (timed, private
+  # lease), clean counter pass. ~1 min. The host-load-sensitive timed clean pass is always skipped
+  # here; perf-gate-timed (label perf-timed) runs it only with CRUX_TIMED_TESTS=1 (phase ends),
+  # under the shared host lease (CRUX_HOST_LEASE, default C:/repos/tmp/host-lease.json).
   add_test(NAME perf-gate-tests COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_perf_gate.py"
     "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-perf-gate-work")
+  set_tests_properties(perf-gate-tests PROPERTIES ENVIRONMENT CRUX_TIMED_TESTS=0)
+  add_test(NAME perf-gate-timed COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_perf_gate.py"
+    "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-perf-gate-timed-work" EndToEnd.test_timed_gate_passes_clean)
+  set_tests_properties(perf-gate-timed PROPERTIES LABELS perf-timed
+    SKIP_REGULAR_EXPRESSION "skipped 'CRUX_TIMED_TESTS=1 not set")
   # A few end-to-end compiles (codegen, link, run, diagnostics, cache) for the pre-push subset.
   # CONFIGURATIONS Fast keeps it out of a plain ctest run (conformance already covers these);
   # only `ctest -C Fast -L fast` (.githooks/pre-push) runs it.
