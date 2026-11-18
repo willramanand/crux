@@ -66,6 +66,12 @@ void run() {
             // The tracing variants print allocation events; the plain ones carry no such code.
             const bool traced = variants[i].find("crux.alloc %llu") != std::string_view::npos;
             require(traced == (i % 2 == 1), label + ": resource tracing variant mismatch");
+            // runtime/panic.c records the optimization level clang actually used and the
+            // tracing switch: catches O0/O2 (or trace) objects embedded under the wrong slot.
+            const std::string marker = std::string("crux-runtime-variant opt=") +
+                                       (i >= 2 ? "O2" : "O0") + " trace=" + (i % 2 ? "1" : "0");
+            require(variants[i].find(marker) != std::string_view::npos,
+                    label + ": missing variant marker '" + marker + "'");
             for (size_t j = 0; j < i; ++j) {
                 require(variants[i] != variants[j],
                         label + " and " + labels[j] + ": variants must differ");

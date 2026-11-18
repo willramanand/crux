@@ -2,6 +2,19 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <stddef.h>
+// Variant marker for tests/runtime_embed.cpp (clang defines __OPTIMIZE__ at -O1 and up).
+// Unreferenced and in its own section (-fdata-sections): linker GC drops it from programs.
+#ifdef __OPTIMIZE__
+#define CRUX_RUNTIME_OPT "O2"
+#else
+#define CRUX_RUNTIME_OPT "O0"
+#endif
+#if CRUX_TRACE_RESOURCES
+#define CRUX_RUNTIME_TRACE "1"
+#else
+#define CRUX_RUNTIME_TRACE "0"
+#endif
+const char crux_runtime_variant[] = "crux-runtime-variant opt=" CRUX_RUNTIME_OPT " trace=" CRUX_RUNTIME_TRACE;
 _Noreturn void crux_panic(const char* category, const char* file, unsigned line, unsigned column) {
     fprintf(stderr, "%s:%u:%u: %s\n", file, line, column, category);
     fflush(stderr);
