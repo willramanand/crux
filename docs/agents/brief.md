@@ -24,6 +24,10 @@ Lead briefs say "rules: docs/agents/brief.md" instead of pasting these. Read onc
 - Steps run through `.claude/workflows/crux-step.js` (build -> review -> fix rounds -> optional verify); the lead
   wakes once per step, merges, logs tokens.
 - Sonnet builder hits a gap the plan does not cover -> stop + report the gap; never improvise design.
+- Walls before building (user 2026-11-18, after 4 blocked 10a runs ~480k): a phase plan or step that relies on an
+  external API / format / test gate gets a read-only feasibility audit first (every feature -> API call / gate rule,
+  all gaps listed at once, like `fast-builds-p1b-capi-audit.md`). Builders: when a gate first runs, list EVERY
+  failure class before fixing any; the brief names which expectation changes are allowed.
 
 ## Builders
 - Branch per brief, base `main`; rebase onto `main` tip before reporting. Never merge, never push.
@@ -41,6 +45,8 @@ Lead briefs say "rules: docs/agents/brief.md" instead of pasting these. Read onc
 - Size: step > 2 commits -> lead splits into one builder per commit. Budget: aim <= 40 turns; hard stop ~120 turns / ~200k context -> commit what builds, IN FLIGHT line in STATE.md
   (done, next sub-task, files, gotchas), report PARTIAL.
 - Code moves by script, never retyped.
+- Token economy: gates through `scripts/gates.ps1` (one line per gate, logs to files; open a log only for a failing
+  gate, grep it). Never cat whole logs / files > 300 lines. Each tool call re-sends your context: batch reads.
 - Finish: rewrite STATE.md (<= 40 lines): NOW = step done + commits, NEXT = brief's next step with exact
   doc sections / lines.
 - Report (<= 15 lines): done / PARTIAL, branch + commits, key numbers vs budget, gates with counts, deviations,

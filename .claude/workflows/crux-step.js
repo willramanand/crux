@@ -25,9 +25,9 @@ const REPORT = {
   properties: {
     status: { type: 'string', enum: ['done', 'partial', 'blocked'] },
     commits: { type: 'array', items: { type: 'string' } },
-    gates: { type: 'string', description: 'exit gate results with counts' },
-    gaps: { type: 'string', description: 'plan gaps / deviations / D-numbers; empty if none' },
-    summary: { type: 'string', description: '<= 6 lines caveman' },
+    gates: { type: 'string', description: 'one line per gate: G<n> pass|fail <count>; <= 10 lines total' },
+    gaps: { type: 'string', description: 'plan gaps / deviations / D-numbers, <= 8 lines caveman; empty if none' },
+    summary: { type: 'string', description: '<= 4 lines caveman' },
   },
   required: ['status', 'commits', 'gates', 'gaps', 'summary'],
 }
@@ -60,6 +60,8 @@ phase('Build')
 const built = await agent(
   `${common}\nImplement step **${step}** exactly per this plan. Plan gap -> stop, status blocked, say the gap.\n` +
   `PLAN:\n${a.plan}\n` +
+  `Gates: run \`scripts/gates.ps1\` (one summary line per gate, logs in its log dir) instead of separate ` +
+  `build / ctest / check-cpp calls; open a log only for a failing gate (grep, not whole file).\n` +
   `FINISH: exit gate per brief.md (check-cpp -RequireCommitted rc 0, fast ctest, perf-gate) on rebased tip; ` +
   `tick roadmap; STATE.md <= 40 lines, NEXT = ${a.next || 'next roadmap step with exact doc sections'}.`,
   { label: `build:${step}`, phase: 'Build', agentType: builderType, schema: REPORT })
@@ -95,5 +97,13 @@ if (a.verify && fixes.length) {
     `Fixed findings: ${JSON.stringify(fixes.map(f => f && f.summary))}`,
     { label: `verify:${step}`, phase: 'Verify', agentType: 'verifier', schema: REVIEW })
 }
-return { step, stage: 'ready', branch, built, fixes, review, verdict,
-  nits: review.findings.filter(f => f.severity === 'nit') }
+// Compact result: every notification stays in the lead's context for the rest of the session.
+const cut = (s, n) => (s && s.length > n ? s.slice(0, n) + '...' : s || '')
+const line = f => cut(`${f.severity} ${f.where}: ${f.problem} -> ${f.fix}`, 220)
+return {
+  step, stage: 'ready', branch,
+  commits: built.commits, gates: cut(built.gates, 600), gaps: cut(built.gaps, 700), summary: built.summary,
+  fixes: fixes.map(f => f && cut(`${f.status}: ${f.summary}`, 300)),
+  findings: review.findings.map(line),
+  verdict: verdict && { pass: verdict.pass, findings: verdict.findings.map(line) },
+}
