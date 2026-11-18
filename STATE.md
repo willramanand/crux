@@ -5,22 +5,24 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
 ## Current
 
 - R1-R1c done (0.3.10). Rename pushed (ea4b7ed); `scripts/rename_to_crux.py` on old branches before merge.
-- P1a done (0.3.11), gates green (Win + Linux, Release + Debug, `perf-gate-timed`). A/B vs 0.3.10: O0 0.71-0.80x,
-  O2 0.93-0.98x (`docs/PERFORMANCE.md` "P1a phase end"); security `docs/audits/2026-11-18-p1a-security.md`;
-  debt: ROADMAP P1 "Hardening debt". Follow-ups: `src/project.cpp:992` wrong path; `:892`/`:968` dangling `.cx`.
-- NOW: P1b 7-9c + 10a-1 + 10a-2 done. 7: `llvm_ir` 0.84x, D18 open (<= 0.70 needs 8-10). 8: `third_party/llvm` @6dfe1677,
+- P1a done (0.3.11): A/B O0 0.71-0.80x, O2 0.93-0.98x (PERFORMANCE.md "P1a phase end"); debt ROADMAP P1
+  "Hardening debt". Follow-ups: `src/project.cpp:992` wrong path; `:892`/`:968` dangling `.cx`.
+- NOW: P1b 7-10b done. 7: `llvm_ir` 0.84x, D18 open (<= 0.70 needs 8-10). 8: `third_party/llvm` @6dfe1677,
   `src/codegen/llvm_api.*` (append to `.def` only), `emit_object` (`emit.*`, cruxc calls it in 11), `link.*`;
   WSL `/mnt/c`: `project-tool` migrate-uninspectable fails (drvfs). 9: `Init`, `Ref` + `Sink` + `TextSink`
-  (`sink.hpp`, `text_sink.cpp`). 10a-1 (D26): flat leaf struct results (`IrTypes::flat`, `%retflat`),
-  G7 re-recorded Win + Linux; G5 ref = `p6-snap/snap-10a-d26` (`snap-main-8c` = pre-D26; `snap-e` stale).
+  (`sink.hpp`, `text_sink.cpp`). 10a-1 (D26): flat leaf struct results, G5 ref = `p6-snap/snap-10a-d26`.
   10a-2: `codegen/llvm_sink.*`, `codegen/sink_check.*` (D22), seam `lowering::lower()`, ctest `llvm-sink`.
-- R3 editors: branch `worktree-agent-a444167fd8d926c81` done, unreviewed. Bump Zed grammar `rev` if 350116e rewritten.
-- R3 LSP: branch `worktree-agent-a414fa39c8e133a83` (54c0b72) done, unreviewed. Merge: `Program` gains both
+  10b: `CRUX_INTERNAL_SINK_CHECK=1` -> stage `sink_check` (`check_sinks`, main.cpp after `llvm_ir`), E9000 on
+  mismatch (W1b named "known W1b"); ctest `ir-sink-equivalence` (label `sink`, full); corpus 0 mismatch.
+- R3 editors: branch `worktree-agent-a444167fd8d926c81` done, unreviewed (Zed grammar `rev` if 350116e rewritten).
+  R3 LSP: branch `worktree-agent-a414fa39c8e133a83` (54c0b72) done, unreviewed. Merge: `Program` gains both
   `resolutions` + `traits_final`; `case Type::Array` in `display_type`; IMPLEMENTATION.md "no LSP" l.45 + 336.
 
 ## Next
-1. P1b 10b "Driver hook + `ir-sink-equivalence`": `docs/architecture/fast-builds-p1b-plan.md` `### 10b` (l.269).
-2. R2 text (std bar applies); R3 step 0 + review / merge editors / LSP (rename script first).
+1. P1b 11a "Switch": `docs/architecture/fast-builds-p1b-plan.md` `### 11a` (l.281); 8d test must add
+   `assertTrue(first['llvm_loaded'])` (cold build loads LLVM in-process).
+2. After P1b: P1c per ROADMAP P1, then borrow-check stopgap (ROADMAP P1 "Stopgap"), then R2 text (std bar);
+   R3 step 0 + review / merge editors / LSP (rename script first).
 
 User review: D14 (fast-builds.md "Calls" 14: speed claims quote `c_byptr`, `c` = band reference); D15 (Calls 15:
 timings JSON drops runtime cache stages, schema 0.2); D17 (Calls 17: link guard refuses name-surrogate reparse
@@ -31,10 +33,8 @@ leaf struct results, G7 +0.33% IR instr); D27 + D28 (capi-audit doc: literal-fla
 Cleanup (user OK needed, top-level dirs): `C:\r1c2`, `C:\v1c`, `C:\vrn`, `C:\p1`; WSL `~/crux-rename*`; `build-step9/`.
 
 ## Gotchas
-
 - Crew: max 2 builders at once; reviewer / verifier at milestone end. Test tiers: memory `test-tiers`.
 - Agents never run `build/cruxc.exe` (locks lead rebuilds); scratch only `C:\repos\tmp\<short>\`.
 - 0.3.10 refuses >128-module projects: A/B baselines before step 1b need its caps lifted (PERFORMANCE.md "P1a").
 - Stale obj after fail-on-old source swap (older mtime) -> touch + rebuild.
-- Stash `659cf830860a62874c3042baff7de083be069f0c` = old text prototype, local only. Never apply unchanged; no reuse
-  of its native scalar routines; re-implement `type` alias per amendment.
+- Stash `659cf830860a62874c3042baff7de083be069f0c` = old text prototype; never apply unchanged (amendment rules).

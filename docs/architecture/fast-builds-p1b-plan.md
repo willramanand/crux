@@ -267,13 +267,22 @@ Doc check: ctest `ir-sink-equivalence` (D22) over whole corpus, Win + Linux.
   rerun alone), 0 mismatch. W1b pinned in `llvm-sink` as a known mismatch
   (text side folds to `getelementptr inbounds nuw (i8, ptr @g, i64 4)`); corpus count 0. G5 2362/2362 identical.
 
-### 10b [O] Driver hook + `ir-sink-equivalence`
+### 10b [O] Driver hook + `ir-sink-equivalence` (done)
 - `CRUX_INTERNAL_SINK_CHECK=1` -> driver also runs `lower_to_llvm(keep_names=true)` + `sink_mismatch` on TextSink
   text as stage `sink_check` (main.cpp:632-639); mismatch -> E9000 "internal compiler error: IR sinks disagree:
   <msg>; please report".
 - ctest `ir-sink-equivalence` (label `sink`, full not fast): test_compiler.py with `ENVIRONMENT
   CRUX_INTERNAL_SINK_CHECK=1`. Also G5 with env var (trace), Win + Linux (G4). Hook stays as standing gate after 11.
 - Stop if: mismatch needs a builder IR change (snapshot change = re-freeze).
+- Notes: `check_sinks` (sink_check.hpp) owns a fresh context per check; runs on the text before
+  `inject_ir_fault` (fault tests keep their diagnostics), as its own stage after `llvm_ir` (cache hit = no check).
+  `known_sink_difference` names W1b ("known W1b (constant GEP on a global): ...") but the build still fails E9000.
+  e2e `test_sink_check_stage_runs_only_when_asked` (stage only with value `1`). Walls run (corpus plain + trace,
+  4038 builds, Win): 2362 IR builds = 2362 `sink_check` stages, 0 mismatch classes; statuses = snap-10a-d26 index. Linux (WSL): 2360 IR builds = 2360
+  stages, 0 mismatch. G5 with the env var (Win): 2362/2362 identical. ir-sink-equivalence passes Win + Linux.
+  10a-2 nits in the same branch: never-begun labels adopted by the function on the ICE path (LLVMDeleteBasicBlock
+  unusable: erases from a parent a detached block lacks, branch would dangle); f64 constants via
+  `LLVMConstFPFromBits`.
 
 ## Step 11: driver switch + ICE + handlers (security review here)
 Doc check: suite O0 + O2; `ir-failure` + ICE e2e (fail-on-old shown); A/B per D23; phase end.
