@@ -91,7 +91,8 @@ void types() {
     require(t.alloc_size(t.literal({t.i32(), t.i8()}, false)) == 8, "tail padding");
     require(t.alloc_size(t.array(3, t.literal({t.i64(), t.i1()}, false))) == 48, "array stride");
     require(t.alloc_size(t.integer(128)) == 16 && t.alignment(t.integer(128)) == 16, "i128");
-    require(t.alloc_size(t.literal({t.i8(), t.integer(16), t.f32(), t.f64(), t.ptr()}, false)) == 24,
+    require(t.alloc_size(t.literal({t.i8(), t.integer(16), t.f32(), t.f64(), t.ptr()}, false)) ==
+                24,
             "mixed scalars");
     threw = false;
     try {
@@ -384,8 +385,9 @@ void mismatches() {
     expect_mismatch(
         [](Fixture& f) {
             auto& t = f.types;
-            f.fn.switch_(f.fn.integer(t.i32(), "0"), "other",
-                         {{f.fn.integer(t.i32(), "1"), "one"}, {f.fn.integer(t.i32(), "2"), "two"}});
+            f.fn.switch_(
+                f.fn.integer(t.i32(), "0"), "other",
+                {{f.fn.integer(t.i32(), "1"), "one"}, {f.fn.integer(t.i32(), "2"), "two"}});
             f.fn.begin("two");
             f.fn.phi(t.i32(), {{f.fn.integer(t.i32(), "5"), "entry"}});
         },
@@ -394,13 +396,15 @@ void mismatches() {
     expect_text(
         [](Fixture& f) {
             auto& t = f.types;
-            f.fn.switch_(f.fn.integer(t.i32(), "0"), "other", {{f.fn.integer(t.i32(), "1"), "one"}});
+            f.fn.switch_(f.fn.integer(t.i32(), "0"), "other",
+                         {{f.fn.integer(t.i32(), "1"), "one"}});
             f.fn.begin("other");
             f.fn.phi(t.i32(), {{f.fn.integer(t.i32(), "5"), "entry"}});
             f.fn.unreachable();
         },
-        std::string("entry:\n") + "  %v0 = icmp eq i32 0, 1\n  br i1 %v0, label %one, label %other\nother:\n"
-               "  %v1 = phi i32 [ 5, %entry ]\n  unreachable\n}\n\n",
+        std::string("entry:\n") +
+            "  %v0 = icmp eq i32 0, 1\n  br i1 %v0, label %one, label %other\nother:\n"
+            "  %v1 = phi i32 [ 5, %entry ]\n  unreachable\n}\n\n",
         "phi naming a one-case chain's block");
     expect_mismatch(
         [](Fixture& f) {

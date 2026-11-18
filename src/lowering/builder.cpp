@@ -277,7 +277,8 @@ std::vector<IrLeaf> IrTypes::leaves(IrType type) const {
     const auto walk = [&](const auto& self, IrType node) -> void {
         const auto* body = fields(node);
         if (!body) {
-            throw std::logic_error("internal error: IR type mismatch: no leaves for " + node.text());
+            throw std::logic_error("internal error: IR type mismatch: no leaves for " +
+                                   node.text());
         }
         for (size_t i = 0; i < body->size(); ++i) {
             auto field = (*body)[i];
@@ -297,7 +298,9 @@ std::vector<IrLeaf> IrTypes::leaves(IrType type) const {
     return out;
 }
 uint64_t IrTypes::alloc_size(IrType type) const {
-    const auto round_up = [](uint64_t size, uint64_t align) { return (size + align - 1) / align * align; };
+    const auto round_up = [](uint64_t size, uint64_t align) {
+        return (size + align - 1) / align * align;
+    };
     switch (type->kind) {
     case IrTypeNode::Array:
         return type->length * alloc_size(type->element);

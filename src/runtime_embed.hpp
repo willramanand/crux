@@ -6,7 +6,8 @@ namespace crux {
 // one object per optimization level x resource tracing (CMakeLists.txt, crux_runtime).
 // Returns the object's bytes, or an empty view when this compiler embeds no runtime for
 // `llvm_triple` (cross targets, or a host without a native backend).
-std::string_view embedded_runtime(std::string_view llvm_triple, bool optimized, bool trace_resources);
+std::string_view embedded_runtime(std::string_view llvm_triple, bool optimized,
+                                  bool trace_resources);
 // The triple the embedded objects were built for; empty when there are none.
 std::string_view embedded_runtime_triple();
 } // namespace crux

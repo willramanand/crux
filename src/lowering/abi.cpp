@@ -15,8 +15,7 @@ Backend::Passing Backend::passing(const Type& type) const {
 }
 Backend::Passing Backend::returning(const Type& type) {
     const auto how = passing(type);
-    if (how == Passing::Direct &&
-        types.leaves(ir(type)).size() > direct_result_leaves) {
+    if (how == Passing::Direct && types.leaves(ir(type)).size() > direct_result_leaves) {
         return Passing::Indirect;
     }
     return how;

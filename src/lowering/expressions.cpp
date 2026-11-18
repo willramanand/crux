@@ -118,8 +118,8 @@ Value Backend::cast(const Value& v, const Type& from, const Type& to, Span span)
             invalid = fn.icmp(Pred::Slt, v, fn.integer(source, number(minimum(to))));
         }
         if (check_high) {
-            auto high = fn.icmp(sign ? Pred::Sgt : Pred::Ugt, v,
-                                fn.integer(source, number(maximum(to))));
+            auto high =
+                fn.icmp(sign ? Pred::Sgt : Pred::Ugt, v, fn.integer(source, number(maximum(to))));
             invalid = invalid ? fn.binary(BinOp::Or, *invalid, high) : high;
         }
         guard(*invalid, "P0004", span);

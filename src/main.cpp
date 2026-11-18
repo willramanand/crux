@@ -149,8 +149,9 @@ std::vector<std::string> link_command(const std::vector<std::string>& objects,
         if (argument == input) {
             arguments.insert(arguments.end(), objects.begin(), objects.end());
         } else if (!placeholder.empty() && argument.ends_with(placeholder)) {
-            arguments.push_back(std::string(argument.substr(0, argument.size() - placeholder.size())) +
-                                output.string());
+            arguments.push_back(
+                std::string(argument.substr(0, argument.size() - placeholder.size())) +
+                output.string());
         } else {
             arguments.emplace_back(argument);
         }
@@ -697,11 +698,12 @@ static int run_compiler(int argc, char** argv) {
             ++timings.counters.processes_spawned;
             status = timings.measure("link", [&] { return process(link_args); });
             if (status) {
-                source.fail("E9002",
-                            "native link failed; the link line (linker, libraries, C runtime and SDK "
-                            "paths) was captured when the compiler was configured: after a "
-                            "C SDK or toolchain update, reconfigure and rebuild the compiler",
-                            {0, 0});
+                source.fail(
+                    "E9002",
+                    "native link failed; the link line (linker, libraries, C runtime and SDK "
+                    "paths) was captured when the compiler was configured: after a "
+                    "C SDK or toolchain update, reconfigure and rebuild the compiler",
+                    {0, 0});
             }
             // Record what this build produced, fingerprinted before publication: re-reading the
             // published paths afterwards could fingerprint another writer's file.

@@ -6,24 +6,26 @@
 
 namespace crux {
 namespace {
-constexpr std::array targets = {TargetDescription{"windows-x64", "windows", "x86_64", "msvc",
-                                                  "msvc", "x86_64-pc-windows-msvc", 64,
-                                                  "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"},
-                                TargetDescription{"linux-x64", "linux", "x86_64", "sysv", "gnu",
-                                                  "x86_64-unknown-linux-gnu", 64,
-                                                  "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"},
-                                TargetDescription{"macos-arm64", "macos", "aarch64", "darwin",
-                                                  "darwin", "arm64-apple-darwin", 64,
-                                                  "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32"},
-                                TargetDescription{"windows-arm64", "windows", "aarch64", "msvc",
-                                                  "msvc", "aarch64-pc-windows-msvc", 64,
-                                                  "e-m:w-p270:32:32-p271:32:32-p272:64:64-p:64:64-i32:32-i64:64-i128:128-n32:64-S128-Fn32"},
-                                TargetDescription{"linux-arm64", "linux", "aarch64", "aapcs64",
-                                                  "gnu", "aarch64-unknown-linux-gnu", 64,
-                                                  "e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32"},
-                                TargetDescription{"macos-x64", "macos", "x86_64", "darwin",
-                                                  "darwin", "x86_64-apple-darwin", 64,
-                                                  "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"}};
+constexpr std::array targets = {
+    TargetDescription{
+        "windows-x64", "windows", "x86_64", "msvc", "msvc", "x86_64-pc-windows-msvc", 64,
+        "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"},
+    TargetDescription{
+        "linux-x64", "linux", "x86_64", "sysv", "gnu", "x86_64-unknown-linux-gnu", 64,
+        "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"},
+    TargetDescription{"macos-arm64", "macos", "aarch64", "darwin", "darwin", "arm64-apple-darwin",
+                      64,
+                      "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32"},
+    TargetDescription{
+        "windows-arm64", "windows", "aarch64", "msvc", "msvc", "aarch64-pc-windows-msvc", 64,
+        "e-m:w-p270:32:32-p271:32:32-p272:64:64-p:64:64-i32:32-i64:64-i128:128-n32:64-S128-Fn32"},
+    TargetDescription{"linux-arm64", "linux", "aarch64", "aapcs64", "gnu",
+                      "aarch64-unknown-linux-gnu", 64,
+                      "e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-"
+                      "n32:64-S128-Fn32"},
+    TargetDescription{
+        "macos-x64", "macos", "x86_64", "darwin", "darwin", "x86_64-apple-darwin", 64,
+        "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"}};
 } // namespace
 bool TargetDescription::family(std::string_view family_name) const {
     return family_name == "posix"

@@ -21,13 +21,14 @@ int main() {
     std::vector<IrType> corpus = scalars;
     for (auto a : scalars) {
         corpus.push_back(t.array(3, a));
-        corpus.push_back(t.literal({t.i1(), a}, true));      // optional
+        corpus.push_back(t.literal({t.i1(), a}, true)); // optional
         corpus.push_back(t.literal({t.i8(), a, t.i8()}, false));
         corpus.push_back(t.array(2, t.literal({a, t.i8()}, false)));
         for (auto b : scalars) {
             corpus.push_back(t.literal({a, b}, false));
             corpus.push_back(t.literal({t.i8(), t.literal({a, b}, false)}, false));
-            corpus.push_back(t.literal({t.i32(), t.literal({a}, false), t.literal({b}, false)}, true));
+            corpus.push_back(
+                t.literal({t.i32(), t.literal({a}, false), t.literal({b}, false)}, true));
         }
     }
     corpus.push_back(t.literal({}, false));

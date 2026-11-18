@@ -7,6 +7,8 @@
 // Native link (scripts/link_command.cmake): the linker the clang driver would run and its
 // arguments, captured at configure time with placeholder input and output names.
 #define CRUX_LINKER_PATH R"(@CRUX_LINKER@)"
+// clang-format off: CMake substitutes @...@ at configure time; the formatter splits it.
 #define CRUX_LINK_ARGUMENTS @CRUX_LINK_ARGUMENTS_CXX@
+// clang-format on
 #define CRUX_LINK_INPUT_PLACEHOLDER "crux-link-input.o"
 #define CRUX_LINK_OUTPUT_PLACEHOLDER "@crux_link_output@"

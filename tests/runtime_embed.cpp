@@ -1,8 +1,9 @@
 // The panic runtime objects embedded in cruxc (src/runtime_embed.cpp): present for every
 // native target profile, absent for the analysis-only ones, well-formed host objects that
 // define the runtime entry points, and built per optimization level x resource tracing.
-#include "crux.hpp"
 #include "runtime_embed.hpp"
+
+#include "crux.hpp"
 
 #include <cstdio>
 #include <stdexcept>
@@ -26,13 +27,15 @@ void require_host_object(std::string_view object, const std::string& name) {
                 name + ": expected an x86-64 COFF object");
     } else {
         // ELF64, little-endian, relocatable (ET_REL = 1), e_machine = EM_X86_64 (62).
-        require(object.size() > 64 && object.substr(0, 4) == "\x7f"
-                                                             "ELF" &&
+        require(object.size() > 64 &&
+                    object.substr(0, 4) == "\x7f"
+                                           "ELF" &&
                     byte(object, 4) == 2 && byte(object, 5) == 1 && byte(object, 16) == 1 &&
                     byte(object, 18) == 62,
                 name + ": expected an x86-64 ELF relocatable object");
     }
-    for (const char* symbol : {"crux_panic", "crux_allocate", "crux_deallocate", "crux_note_drop"}) {
+    for (const char* symbol :
+         {"crux_panic", "crux_allocate", "crux_deallocate", "crux_note_drop"}) {
         require(object.find(symbol) != std::string_view::npos,
                 name + ": missing runtime symbol " + symbol);
     }
