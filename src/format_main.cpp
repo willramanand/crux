@@ -1,8 +1,11 @@
 #include "config.hpp"
 #include "formatter.hpp"
+#include "project.hpp"
 
 #include <array>
+#include <map>
 #include <random>
+#include <string_view>
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
@@ -92,6 +95,40 @@ std::string input() {
     }
     return text;
 }
+// `@LIST` operands: one path per line (relative to the current directory), so any number of
+// files fits regardless of the host's command-line length. A UTF-8 BOM, CR line endings and
+// blank lines are ignored; lines are not trimmed or nested. The list is untrusted metadata,
+// bounded like manifests (metadata_size_limit).
+std::vector<fs::path> response_file(const std::string& name) {
+    if (name.empty()) {
+        throw FormatError("FMT0001", "@ must be followed by a path list file");
+    }
+    const auto list = read_bounded(name, metadata_size_limit());
+    if (list.status == BoundedRead::TooLarge) {
+        throw FormatError("FMT0001",
+                          "path list exceeds " + metadata_size_limit_text() + ": " + name);
+    }
+    if (list.status != BoundedRead::Ok) {
+        throw FormatError("FMT0002", "cannot read path list: @" + name);
+    }
+    std::string_view text = list.text;
+    if (text.starts_with("\xEF\xBB\xBF")) {
+        text.remove_prefix(3);
+    }
+    std::vector<fs::path> paths;
+    while (!text.empty()) {
+        const auto end = text.find('\n');
+        auto line = text.substr(0, end);
+        text.remove_prefix(end == std::string_view::npos ? text.size() : end + 1);
+        if (line.ends_with('\r')) {
+            line.remove_suffix(1);
+        }
+        if (!line.empty()) {
+            paths.emplace_back(std::u8string(line.begin(), line.end()));
+        }
+    }
+    return paths;
+}
 void report(int code, bool check, const std::vector<FileEdit>& files,
             const std::string& diagnostic = {}, const std::string& message = {},
             const std::vector<Diagnostic>& syntax_diagnostics = {}, bool stdin_mode = false) {
@@ -140,7 +177,7 @@ void report(int code, bool check, const std::vector<FileEdit>& files,
 int run_formatter(int argc, char** argv) {
     bool json = false, check = false, stdin_mode = false;
     fs::path stdin_path, config;
-    std::vector<fs::path> paths;
+    std::vector<fs::path> operands;
     std::vector<FileEdit> edits;
     std::vector<Diagnostic> diagnostics;
     for (int i = 1; i + 1 < argc; ++i) {
@@ -179,8 +216,12 @@ int run_formatter(int argc, char** argv) {
                 json = format == "json";
             } else if (argument == "--help" || argument == "-h") {
                 std::cout
-                    << "crux fmt FILE... [--check] [--config PATH] [--format human|json]\n"
+                    << "crux fmt [FILE|DIR|@LIST]... [--check] [--config PATH] "
+                       "[--format human|json]\n"
                        "crux fmt --stdin --stdin-filepath PATH [--check] [--config PATH]\n"
+                       "No operand: every .cx source of the package around the current "
+                       "directory.\n"
+                       "DIR: every .cx file below it. @LIST: one path per line.\n"
                        "Files are replaced only after all inputs pass syntax/preservation checks.\n"
                        "Exit: 0 success, 1 needs formatting in check mode, 2 error.\n"
                        "Syntax/configuration errors apply no edits; replacements are atomic per "
@@ -188,19 +229,49 @@ int run_formatter(int argc, char** argv) {
                 return 0;
             } else if (argument.starts_with('-')) {
                 throw FormatError("FMT0001", "unknown formatter option: " + argument);
+            } else if (argument.starts_with('@')) {
+                for (auto& listed : response_file(argument.substr(1))) {
+                    operands.push_back(std::move(listed));
+                }
             } else {
-                paths.emplace_back(argument);
+                operands.emplace_back(argument);
             }
         }
-        if ((stdin_mode && (!paths.empty() || stdin_path.empty())) ||
-            (!stdin_mode && (!stdin_path.empty() || paths.empty()))) {
-            throw FormatError("FMT0001", "provide one or more files, or --stdin --stdin-filepath "
-                                         "PATH without file arguments");
+        if ((stdin_mode && (!operands.empty() || stdin_path.empty())) ||
+            (!stdin_mode && !stdin_path.empty())) {
+            throw FormatError("FMT0001", "provide files, directories or @FILE lists, or --stdin "
+                                         "--stdin-filepath PATH without file arguments");
         }
+        // Operands: a file is formatted as given (twice is an error); a directory, or no operand
+        // at all (the current package), expands to its .cx sources, which may overlap others.
+        std::vector<std::pair<fs::path, bool>> paths;
         if (stdin_mode) {
-            paths.push_back(stdin_path);
+            paths.emplace_back(stdin_path, true);
+        } else if (operands.empty()) {
+            std::vector<fs::path> sources;
+            try {
+                sources = project::package_sources(project::discover(fs::current_path()));
+            } catch (const project::Error& error) {
+                throw FormatError("FMT0001", std::string(error.what()) +
+                                                 "; outside a package, name files, directories "
+                                                 "or @FILE lists");
+            }
+            for (auto& source : sources) {
+                paths.emplace_back(std::move(source), false);
+            }
+        } else {
+            for (const auto& operand : operands) {
+                if (fs::is_directory(operand)) {
+                    for (auto& source : project::directory_sources(operand)) {
+                        paths.emplace_back(std::move(source), false);
+                    }
+                } else {
+                    paths.emplace_back(operand, true);
+                }
+            }
         }
-        for (const auto& path : paths) {
+        std::map<fs::path, bool> targets; // canonical target -> named as a file operand
+        for (const auto& [path, explicit_file] : paths) {
             FileEdit edit;
             edit.logical = fs::absolute(path).lexically_normal();
             if (!stdin_mode) {
@@ -208,11 +279,14 @@ int run_formatter(int argc, char** argv) {
                     throw FormatError("FMT0002", "source is not a file: " + edit.logical.string());
                 }
                 edit.target = fs::canonical(edit.logical);
-                if (std::any_of(edits.begin(), edits.end(), [&](const auto& previous) {
-                        return previous.target == edit.target;
-                    })) {
-                    throw FormatError("FMT0001",
-                                      "duplicate formatter target: " + edit.logical.string());
+                const auto [seen, added] = targets.emplace(edit.target, explicit_file);
+                if (!added) {
+                    if (explicit_file && seen->second) {
+                        throw FormatError("FMT0001",
+                                          "duplicate formatter target: " + edit.logical.string());
+                    }
+                    seen->second = seen->second || explicit_file;
+                    continue;
                 }
             }
             auto configuration = format_configuration(edit.logical, config);

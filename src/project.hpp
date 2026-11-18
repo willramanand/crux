@@ -50,6 +50,11 @@ inline bool legacy_source(const fs::path& path) {
 }
 bool valid_alias(const std::string& text);
 fs::path discover(const fs::path& start);
+// crux fmt inputs: the package's .cx sources (source root, tests/, examples/, the entry; not
+// nested packages), and every .cx file under a directory. Sorted, without links, hidden
+// directories or vendor/third_party/build trees.
+std::vector<fs::path> package_sources(const fs::path& root);
+std::vector<fs::path> directory_sources(const fs::path& directory);
 Graph resolve(const fs::path& root, bool locked, bool prepare);
 void add_dependency(const fs::path& root, const std::string& alias, const fs::path& path,
                     bool locked);

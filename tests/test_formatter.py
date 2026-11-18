@@ -278,6 +278,57 @@ class FormatterTests(unittest.TestCase):
             path=self.root/('m%d.cx'%index);path.write_bytes(b'module m%d;\n'%index);names.append(path.name)
         self.invoke('--check',*names)
 
+    def checked(self,*arguments,cwd=None,expected=0,env=None):
+        run=subprocess.run([str(TOOL),'fmt','--check','--format','json',*map(str,arguments)],
+                           cwd=cwd or self.root,capture_output=True,timeout=60,
+                           env=dict(os.environ,**env) if env else None)
+        self.assertEqual(run.returncode,expected,run.stdout.decode(errors='replace')+run.stderr.decode(errors='replace'))
+        return json.loads(run.stdout)
+
+    def test_package_directory_and_list_inputs(self):
+        # Project-scale input without one argument per file (a Windows command line holds about
+        # 270 deep paths): no operand = the package's sources, DIR = its .cx files, @LIST = paths.
+        package=self.root/'pkg'
+        files={'crux.toml':"[package]\nentry = 'src/main.cx'\nname = 'pkg'\nversion = '0.1.0'\n",
+               'src/main.cx':'module main;\n','src/sub/deep.cx':'module sub;\n',
+               'tests/t.cx':'module t;\n','examples/e.cx':'module e;\n',
+               'src/.hidden/h.cx':'module h;\n','src/vendor/v.cx':'module v;\n',
+               'src/nested/crux.toml':"[package]\nentry = 'src/n.cx'\nname = 'nested'\nversion = '0.1.0'\n",
+               'src/nested/src/n.cx':'module n;\n','other/o.cx':'module o;\n','src/notes.txt':'x'}
+        for name,text in files.items():
+            path=package/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(text.encode())
+        paths=lambda report:sorted(Path(item['path']).relative_to(package.resolve()).as_posix() for item in report['files'])
+        expected=['examples/e.cx','src/main.cx','src/sub/deep.cx','tests/t.cx']
+        self.assertEqual(paths(self.checked(cwd=package)),expected)
+        self.assertEqual(paths(self.checked(cwd=package/'src/sub')),expected)  # found upwards
+        self.assertEqual(paths(self.checked('other','src/sub',cwd=package)),['other/o.cx','src/sub/deep.cx'])
+        # A file also reached through a directory is formatted once; naming it twice is an error.
+        self.assertEqual(paths(self.checked('src','src/main.cx',cwd=package)),['src/main.cx','src/nested/src/n.cx','src/sub/deep.cx'])
+        twice=self.checked('src/main.cx','src/main.cx',cwd=package,expected=2)
+        self.assertIn('duplicate formatter target',twice['diagnostics'][0]['message'])
+        outside=self.checked(cwd=self.root,expected=2)
+        self.assertEqual(outside['diagnostics'][0]['code'],'FMT0001')
+        # 3000 absolute paths (far past any command line) through a BOM + CRLF list.
+        many=self.root/'many';many.mkdir()
+        names=[]
+        for index in range(3000):
+            path=many/('module_with_a_long_descriptive_name_%04d.cx'%index)
+            path.write_bytes(b'module m%d;\n'%index);names.append(str(path.resolve()))
+        listing=self.root/'list.txt';listing.write_bytes(b'\xef\xbb\xbf'+'\r\n'.join(names).encode()+b'\r\n\r\n')
+        self.assertEqual(len(self.checked('@'+str(listing))['files']),3000)
+        missing=self.checked('@'+str(self.root/'absent.txt'),expected=2)
+        self.assertEqual(missing['diagnostics'][0]['code'],'FMT0002')
+        # The list is untrusted metadata: exactly the metadata limit is read, one byte more refused.
+        limit={'CRUX_INTERNAL_METADATA_LIMIT':'65536'}
+        bounded=self.root/'bounded.txt'
+        head=(str((many/'module_with_a_long_descriptive_name_0000.cx').resolve())+'\n').encode()
+        bounded.write_bytes(head+b'\n'*(65536-len(head)))
+        self.assertEqual(len(self.checked('@'+str(bounded),env=limit)['files']),1)
+        bounded.write_bytes(head+b'\n'*(65537-len(head)))
+        refused=self.checked('@'+str(bounded),env=limit,expected=2)
+        self.assertEqual(refused['diagnostics'][0]['code'],'FMT0001')
+        self.assertIn('path list exceeds',refused['diagnostics'][0]['message'])
+
     def refused(self,path,text,*arguments,env=None):
         report=json.loads(self.invoke(path,*arguments,'--format','json',expected=2,env=env).stdout)
         self.assertEqual(report['diagnostics'][0]['code'],'FMT0001',report)
