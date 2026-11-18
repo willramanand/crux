@@ -17,7 +17,9 @@ constexpr size_t frontend_stack_size = size_t{256} * 1024 * 1024;
 constexpr size_t main_thread_stack_size = size_t{8} * 1024 * 1024;
 // Runs `body` on a new thread with a frontend_stack_size stack (lowered by the test-only
 // CRUX_INTERNAL_STACK_SIZE, decimal bytes, which can never raise it) and returns its result.
-// An exception escaping `body` is rethrown on the calling thread.
+// An exception escaping `body` is rethrown on the calling thread. If the thread cannot be
+// started, `body` runs on the calling thread under its own (main_thread_stack_size) budget, so the
+// depth guards shrink instead of the invocation failing.
 int run_on_frontend_stack(const std::function<int()>& body);
 // Stack budget of the calling thread: its run_on_frontend_stack reservation, else
 // main_thread_stack_size.

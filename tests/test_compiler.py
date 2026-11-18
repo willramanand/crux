@@ -1385,6 +1385,12 @@ class CompilerTests(unittest.TestCase):
         chain="".join(f"struct T{i} {{next:T{i+1};}}" for i in range(2000))+"struct T2000{x:i32;} fn main(){}"
         self.accept("module limits; "+chain)
         self.reject("module limits; "+chain,"E0002",env={"CRUX_INTERNAL_STACK_SIZE":str(8<<20)})
+        # Review finding: failing to start the big frontend thread was fatal. It now falls back to
+        # the calling thread under the main-thread budget: ordinary programs still compile and the
+        # deep chain gets the 8 MiB guard's E0002 (the old binary ignored the hook and accepted).
+        no_thread={"CRUX_INTERNAL_STACK_THREAD":"fail"}
+        self.accept("module limits; struct T{x:i32;} fn main(){}",env=no_thread)
+        self.reject("module limits; "+chain,"E0002",env=no_thread)
         expanding="struct T0{x:i64;}"+"".join(f"struct T{i} {{a:T{i-1};b:T{i-1};}}" for i in range(1,20))+" fn main(){}"
         self.reject("module limits; "+expanding,"E0002")
 
