@@ -5,10 +5,27 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import statistics
 import subprocess
 import time
 
+
+def captured_link(config, objects, output):
+    """The direct linker argv cruxc runs (src/main.cpp link_command), from the generated config."""
+    text = config.read_text()
+    define = lambda name: re.search(r"#define " + name + r" (.*)", text).group(1)
+    linker = re.fullmatch(r'R"\((.*)\)"', define("CRUX_LINKER_PATH")).group(1)
+    captured = re.findall(r'R"crux\((.*?)\)crux"', define("CRUX_LINK_ARGUMENTS"))
+    placeholder_in = re.fullmatch(r'"(.*)"', define("CRUX_LINK_INPUT_PLACEHOLDER")).group(1)
+    placeholder_out = re.fullmatch(r'"(.*)"', define("CRUX_LINK_OUTPUT_PLACEHOLDER")).group(1)
+    if not captured: raise RuntimeError(f"{config}: no captured link command (check-only compiler?)")
+    arguments = [linker]
+    for argument in captured:
+        if argument == placeholder_in: arguments += objects
+        elif placeholder_out and argument.endswith(placeholder_out): arguments.append(argument[:-len(placeholder_out)] + output)
+        else: arguments.append(argument)
+    return arguments
 
 def main():
     parser = argparse.ArgumentParser()
@@ -17,7 +34,7 @@ def main():
     parser.add_argument("--samples", type=int, default=7)
     parser.add_argument("--compiler-build", default="unknown; supply --compiler-build")
     parser.add_argument("--release", action="store_true", help="measure Crux release optimization separately")
-    parser.add_argument("--legacy-link",action="store_true",help="control experiment: retain the prior driver's link-only flags")
+    parser.add_argument("--legacy-link",action="store_true",help="control experiment: link-only through the clang driver (pre-step-5 path)")
     args = parser.parse_args()
     if args.samples<1: parser.error("--samples must be positive")
     compiler, work = args.compiler.resolve(), args.work.resolve()
@@ -68,10 +85,18 @@ def main():
         # Use the configured pinned backend, without assuming clang is on PATH.
         toolchain = (cache/"inputs").read_text().splitlines()
         clang = toolchain[2]
+        objects = [str(cache/"module.o"), str(cache/"panic.o")]
+        link_output = str(folder/("link-only.exe" if os.name=="nt" else "link-only"))
+        if args.legacy_link:
+            # Control: the clang driver link cruxc used before fast-builds step 5.
+            linker_options=["-fuse-ld=lld"] if os.name=="nt" else []
+            link_args=[clang, "-target", target, *objects, "-o", link_output, *linker_options]
+        else:
+            # cruxc's own link: the lld argv captured at configure time (scripts/link_command.cmake).
+            link_args=captured_link(compiler.parent/"generated"/"config.hpp", objects, link_output)
+            linker_options=link_args[1:]
         start = time.perf_counter()
-        linker_options=["-fuse-ld=lld","-Wl,/OPT:REF"] if os.name=="nt" else ["-Wl,--gc-sections",*(["--ld-path="+cache_values["CRUX_SELECTED_LLD"]] if cache_values.get("CRUX_SELECTED_LLD") else [])]
-        if args.legacy_link:linker_options=["-fuse-ld=lld"] if os.name=="nt" else []
-        run = subprocess.run([clang, "-target", target, str(cache/"module.o"), str(cache/"panic.o"), "-o", str(folder/("link-only.exe" if os.name=="nt" else "link-only")),*linker_options],env=environment,capture_output=True, text=True, timeout=30)
+        run = subprocess.run(link_args,env=environment,capture_output=True, text=True, timeout=30)
         if run.returncode: raise RuntimeError(run.stderr)
         measurements["link_only"].append((time.perf_counter()-start)*1000)
     summary = {}
@@ -86,6 +111,7 @@ def main():
     result["toolchain_environment"]={key:environment.get(key) for key in ("INCLUDE","LIB")}
     result["output_validation"]="every timed build executed and checked after the timing interval"
     result["link_only_flags"]=linker_options
+    result["link_only_path"]="clang driver (legacy control)" if args.legacy_link else "captured lld argv (cruxc link)"
     (work/"results.json").write_text(json.dumps(result, indent=2))
     print(json.dumps({name: {key: value for key,value in stats.items() if key != "samples_ms"} for name,stats in summary.items()}, indent=2))
 
