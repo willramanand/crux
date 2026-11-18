@@ -237,6 +237,41 @@ Reading:
 - This is consistent with store-to-load-forwarding failures, but not proven. Without PMU counters (`ld_blocks.store_forward`) the mechanism is inferred from disassembly + the A/B.
 - The comparison is fair as a call-for-call test of each compiler's default by-value ABI. As a "Crux vs C speed" claim, the by-pointer C reference is the like-for-like one: Crux ~= C there (ratio 0.998-1.02).
 
+## P1a phase end: builds vs 0.3.10 (2026-11-18)
+
+`benchmark_builds.py`, crux only, paired interleaved A/B, 5 samples, seed 1, under the host lease with `--wait-idle 25`; no contended samples. A = 0.3.11 (P1a: direct lld, embedded runtime, O0 IR shape, bool call ABI), B = 0.3.10 (R1c merge 9efb6c0), both Release. 0.3.10 refuses the 100k project (`E0002 module count exceeds prototype limit of 128`, removed in step 1b), so the 100k rows use 0.3.10 with only its 128-module and 16 MiB program caps lifted (`if (false)` at the two checks in `src/modules.cpp`); its 10k rows are identical code either way. Windows 10k = plain 0.3.10, Windows 100k = cap-lifted rerun (`--update`, logged under `reruns`); Linux (WSL ext4) = cap-lifted for both sizes. Wall ms medians, ratio = A / B (wall, then child-tree CPU).
+
+| Host | Size | Opt | Scenario | 0.3.10 ms | 0.3.11 ms | wall ratio | CPU ratio |
+|---|---|---|---|---|---|---|---|
+| Win | 10k | O0 | noop | 103 | 96 | 0.95 | 1.20 |
+| Win | 10k | O0 | one-body | 550 | 412 | 0.79 | 0.77 |
+| Win | 10k | O0 | public | 536 | 410 | 0.77 | 0.74 |
+| Win | 10k | O0 | cold | 571 | 436 | 0.76 | 0.81 |
+| Win | 10k | O2 | one-body | 1847 | 1807 | 0.98 | 0.94 |
+| Win | 10k | O2 | cold | 1925 | 1807 | 0.93 | 0.94 |
+| Win | 100k | O0 | noop | 780 | 775 | 1.00 | 0.98 |
+| Win | 100k | O0 | one-body | 4235 | 3380 | 0.80 | 0.80 |
+| Win | 100k | O0 | public | 4217 | 3384 | 0.80 | 0.81 |
+| Win | 100k | O0 | cold | 4288 | 3409 | 0.79 | 0.80 |
+| Win | 100k | O2 | one-body | 19756 | 19280 | 0.98 | 0.98 |
+| Win | 100k | O2 | cold | 19922 | 19282 | 0.97 | 0.96 |
+| Linux | 10k | O0 | noop | 60 | 61 | 1.00 | 0.96 |
+| Linux | 10k | O0 | one-body | 467 | 344 | 0.73 | 0.74 |
+| Linux | 10k | O0 | public | 469 | 348 | 0.74 | 0.72 |
+| Linux | 10k | O0 | cold | 491 | 349 | 0.71 | 0.71 |
+| Linux | 10k | O2 | one-body | 2490 | 2408 | 0.97 | 0.97 |
+| Linux | 10k | O2 | cold | 2511 | 2460 | 0.98 | 0.98 |
+| Linux | 100k | O0 | noop | 573 | 588 | 1.04 | 1.03 |
+| Linux | 100k | O0 | one-body | 4562 | 3421 | 0.75 | 0.75 |
+| Linux | 100k | O0 | public | 4569 | 3458 | 0.75 | 0.75 |
+| Linux | 100k | O0 | cold | 4596 | 3456 | 0.75 | 0.75 |
+| Linux | 100k | O2 | one-body | 29591 | 29002 | 0.98 | 0.98 |
+| Linux | 100k | O2 | cold | 29752 | 28783 | 0.97 | 0.97 |
+
+- O0 edit / cold builds: 0.71-0.80x on both hosts, both sizes (link-only rows match: 0.73-0.80). O2: 0.93-0.98x (LLVM O2 dominates; P1e). No-op: flat (0.95-1.04; the 10k Win CPU ratio 1.20 is ~100 ms runs at timer granularity; Linux 100k noop +4 % wall / +3 % CPU is within the run's spread but worth a look in P1b step 7's profile).
+- Runtime kernels: no lowering or runtime source change since step 6b (46aef87; `git diff 46aef87..` touches only `src/stack.cpp` / `stack.hpp`, frontend depth budget), so O2 code is the step-6b code measured in band there.
+- Raw: [Windows](../benchmarks/performance/2026-11-18/windows-builds-p1a.json), [Linux](../benchmarks/performance/2026-11-18/linux-builds-p1a.json). 1M rows deferred (ROADMAP P1 hardening debt).
+
 ## Reproduce
 
 After building the host compiler with `scripts/build.ps1 -Configuration Release` or `bash scripts/build-linux.sh Release`:
