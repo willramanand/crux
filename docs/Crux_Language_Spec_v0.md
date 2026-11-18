@@ -201,11 +201,35 @@ Function bodies are checked using signatures, input-origin information and local
 - With ambiguous sources, write a trailing `from NAME` clause: `fn find_named(items: &Array<Item>, name: StringView): &Item? from items;`. An explicit clause can also select a different borrowed input instead of the receiver. The source must be a borrowed input; do not guess from body details or silently select the first parameter.
 - Verify every returned reference against that contract. References to locals, expired temporaries or unrelated inputs remain errors. Initially reject returned borrows requiring several independent input dependencies. A mutable returned reference retains the relevant exclusive borrow; shared inputs cannot manufacture exclusive access.
 - Returned references and optional references cannot outlive their source storage. Wrapping a borrow in an optional or another supported built-in value does not erase its dependency or evade last-use checking. Short call reborrows do not unnecessarily consume the original mutable reference.
-- User-defined borrowed structs/aggregates are a separate later design step. Their dependency representation, permitted storage and function-boundary behavior must be designed explicitly, beginning with one shared borrowing scope and conservative restrictions. Arbitrary independent lifetimes, self-referential structures and references stored in their own owners remain deferred. Globals cannot retain scoped borrows.
+- User-defined borrowed aggregates are `ref struct`s (below). Arbitrary independent lifetimes, self-referential structures and references stored in their own owners remain excluded. Globals cannot retain scoped borrows.
 - Compiler-defined view/slice/reborrow primitives publish the same kind of input-dependency summaries and retain loans through derived views. They do not permit unchecked escape or unrestricted user-declared lifetime syntax.
 - For example, a string-view operation may create a local view, but resizing or destroying its source while the view remains live is rejected.
 - Scoped concurrency is a later compiler-recognized exception with mandatory scope joining, not permission for arbitrary functions to retain borrowed arguments.
 - There are no user-written lifetime parameters, self-referential safe structs, or general pinning API in v0. Programs needing stable relationships use ownership or handles.
+
+### Borrowed structs (`ref struct`)
+
+```c
+ref struct Tokens {
+    text: StringView;
+    pos: usize;
+}
+
+fn Tokens.over(text: StringView): Tokens {
+    return { text: text, pos: 0 };
+}
+
+fn Tokens.next(self: &mut Tokens): StringView? from self.text {
+    // The result depends on the text Tokens borrows, not on this call's `&mut self`.
+}
+```
+
+- Only a `ref struct` may have borrowed fields: `&T`, `&mut T`, `Slice<T>`, `SliceMut<T>`, `StringView`, or another `ref struct`. The marker is explicit and part of the published interface; a borrowed field in an ordinary struct is an error, never an inferred API change.
+- One scope: a `ref struct` value depends on every loan stored into it, at initialization or by later field assignment. Those loans stay live through the value's last transitive use. Storing `&mut T` or `SliceMut<T>` retains an exclusive loan.
+- Storage: locals, parameters, return values, fields of other `ref struct`s and local fixed arrays only. A `ref struct` cannot be placed in `new`, `Array<T>`, `Shared<T>`, owned containers, globals or ordinary-struct fields. Generic containers of `ref struct` values are rejected until generics specify them (section 11).
+- Function boundaries use the returned-borrow rules above; a returned `ref struct` depends on its `from` source. `from self.field` (a field path of a borrowed input) names the loans that field carries instead of the borrow of the input itself, so iterators can yield items that outlive one `next` call.
+- A `ref struct` whose fields are all copyable and contain no exclusive borrow is copyable; copies share its loans. Destructors and `linear` are permitted; destruction runs before its loans end. Self-referential `ref struct`s are rejected.
+- Limitation: loans from several sources share one scope, so all stay live while any is needed. Split the struct or use handles when this is too conservative. There is no lifetime-parameter syntax.
 
 Do not substitute implicit heap promotion or unchecked escape analysis for a verified returned-borrow contract. Checked handles remain the recommendation for persistent relationships. Implement returned borrows and test them against the asset packer and a small Rhift API before broadening borrowed aggregates.
 
@@ -715,7 +739,7 @@ function    = modifiers "fn" [ identifier "." ] identifier
 parameter   = [ "var" ] identifier ":" type ;
 binding     = ( "let" | "var" ) identifier [ ":" type ] "=" expression ";" ;
 constant    = [ "pub" ] "const" identifier ":" type "=" const_expr ";" ;
-struct      = [ "pub" ] [ "c" | "reflect" | "linear" ] "struct" identifier [ generic_params ]
+struct      = [ "pub" ] [ "c" | "reflect" | "linear" | "ref" | "linear" "ref" ] "struct" identifier [ generic_params ]
               "{" { [ "pub" ] identifier ":" type [ "=" const_expr ] ";" } "}" ;
 destructor  = "drop" identifier block ;
 target_annotation = "@" "target" "::" ( "os" | "arch" | "family" ) "(" string_literal ")" ;
