@@ -4629,7 +4629,7 @@ fn main(): i32 {
             with self.subTest(bound=name):
                 started = time.monotonic()
                 self.reject("module main; " + declarations + "fn main() {}", "E0002")
-                self.assertLess(time.monotonic() - started, 10)
+                self.assertLess(time.monotonic() - started, 5)
         # Review finding: each use of a deep alias re-walked its type tree per level (layout,
         # array element traits), so 100 uses of a 4000-deep alias took 33 s. Facts are memoized
         # per distinct type: 3000 uses cost about as much as one.
