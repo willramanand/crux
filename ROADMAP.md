@@ -116,7 +116,15 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
       ownership + moves, borrowing + `from`, cleanup/`defer`/destructors, optionals + enums + `match`, `fails`/`try`,
       modules + `pub` + imports, arrays/views, `@target`, diagnostics guide
 - [ ] Manual rule active (header): later phases (R2 text, R4 generics/closures/`=>`, R5+) each ship their chapter
-- [ ] `crux doc`: std/API reference generated from `///` doc comments (spec §2 line 47), doc-tested examples
+- [ ] `crux doc` (user 2026-11-18: Javadoc / C# docs style), own design doc `docs/architecture/crux-doc.md`:
+      - Source: `///` comments (spec §2), Markdown text + Javadoc-style tags: `@param`, `@returns`, `@fails`
+        (per error case, like `@throws` / `<exception>`), `@panics`, `@example` (doc-tested), `@see`, `@since`,
+        `@deprecated`; `{@link path::Item}` cross-links resolved by the compiler (broken link = error)
+      - Checks: tag/param names match signature, missing docs on `pub` items = warning (std: error)
+      - HTML site, offline, no JS framework: overview -> module pages -> type pages; member summary tables
+        (fields, methods, interface impls) + detail sections; full signatures with linked types; index of all
+        items; search; source links; `@target` availability badges
+      - JSON output (versioned schema) feeds LSP hover / completion docs -> same text in editor and site
 - [ ] Sign-off: user reads tour + ownership chapters, writes a small program from the manual alone
 
 ## R4 Compiler foundations for library growth
