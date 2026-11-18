@@ -34,10 +34,10 @@ is renewed with a rename over it (no other party ever writes an active lease it 
 while >= 6 min remain - more than the 5 min clock skew tolerated, so no peer can see it expired
 yet; closer to expiry it is renewed like a stale one (tombstone + link), so a peer that saw it
 expire cannot lose its takeover to our rename. (Always renewing by tombstone would briefly free
-an active lease for any acquirer.) The lease is read back to
-confirm the owner. Known limit: between moving a changed record aside and putting it back the
-path is briefly missing; a third party that links a new record in that window wins, and the
-moved record is dropped (logged) - the next read sees the third party's record.
+an active lease for any acquirer.) The lease is read back to confirm the owner. Known limit:
+between moving a changed record aside and putting it back the path is briefly missing; a third
+party that links a new record in that window wins, and the moved record is dropped (logged) -
+the next read sees the third party's record.
 
 CLI: python -I scripts/host_lease.py PATH {acquire OWNER MINUTES PURPOSE | release OWNER | show}
 """

@@ -533,25 +533,26 @@ Step 2 (twins + benchmark): `scripts/gen_project.py` emits C++ / Rust / Go / c3c
 - Host lease (cross-session, cross-OS: WSL cannot see Windows processes): `host-lease.json` {owner, purpose,
   start, until}; waiter writes `<stem>.wait.json` {owner, since, poll_s} (re-asserted each poll while missing;
   another waiter's file is never overwritten); acquire = O_EXCL temp + exclusive link (free) / rename of our own
-  active lease (renew, only while >= 6 min remain: > the 5 min skew a peer may run ahead) / stale (expired, corrupt, `until` past start + 60 min =
-  capped, `start` > 5 min in the future = clock skew or bad writer; or ours about to expire) -> rename to a
-  unique tombstone, bytes must equal the stale record read, else put back (retried) -> link; read-back. Release
-  uses the same tombstone check (never deletes a takeover). Known limit: a third party that links a new record
-  while a changed one is moved aside wins; the moved one is dropped, logged. Stamps carry a UTC offset (Win
-  and WSL time zones may differ); an offset-less `start` / `until` = invalid. Corrupt / missing = free, logged;
-  Windows sharing violations retried, never read as free. Renew only if nobody waits, else yield: release,
-  then back off while the lease is free but another owner's wait file is up, until it holds the lease or
-  withdraws (max 2 x the slower of our poll and its `poll_s` (missing = 60 s, cap 600 s) + 15 s; a changed
-  wait record restarts it; then presumed gone and exactly the record seen is removed, so a hard-killed waiter
-  cannot lock out a live one; a live waiter re-asserts). Owner default `crux-<platform>-<host>-<pid>` (unique
-  per run; every other owner, crux siblings included, is a separate party). The bench renews before every
-  build (margin 10 min >= 1.5x the longest build, 1M O2 ~5.2 min); at each sample boundary, after the idle
-  gate, it also renews - or, with a waiter, yields (then re-reads the load) - when the lease ends before 1.5x
-  the longest sample + restore measured for that scenario (first sample: the block's warm-up). A lease that
-  expired or is no longer ours in the file (re-read before every build) during a sample or its untimed
-  restore is logged (`lease_events` "lapsed", reason) and flags that sample contended; at the next sample
-  boundary the bench then drops its in-memory lease and queues again (`lease_events` "requeued"). The
-  projection is kept per (size, opt, scenario), across salts. POSIX SIGTERM ->
+  active lease (renew, only while >= 6 min remain: > the 5 min skew a peer may run ahead) / stale (expired,
+  corrupt, `until` past start + 60 min = capped, `start` > 5 min in the future = clock skew or bad writer; or
+  ours about to expire) -> rename to a unique tombstone, bytes must equal the stale record read, else put back
+  (retried) -> link; read-back. Release uses the same tombstone check (never deletes a takeover). Known
+  limit: a third party that links a new record while a changed one is moved aside wins; the moved one is
+  dropped, logged. Stamps carry a UTC offset (Win and WSL time zones may differ); an offset-less `start` /
+  `until` = invalid. Corrupt / missing = free, logged; Windows sharing violations retried, never read as free.
+  Renew only if nobody waits, else yield: release, then back off while the lease is free but another owner's
+  wait file is up, until it holds the lease or withdraws (max 2 x the slower of our poll and its `poll_s`
+  (missing = 60 s, cap 600 s) + 15 s; a changed wait record restarts it; then presumed gone and exactly the
+  record seen is removed, so a hard-killed waiter cannot lock out a live one; a live waiter re-asserts).
+  Owner default `crux-<platform>-<host>-<pid>` (unique per run; every other owner, crux siblings included, is
+  a separate party). The bench renews before every build (margin 10 min >= 1.5x the longest build, 1M O2
+  ~5.2 min); at each sample boundary, after the idle gate, it also renews - or, with a waiter, yields - when
+  the lease ends before 1.5x the longest sample + restore measured for that scenario, kept per (size, opt,
+  scenario) across salts (first sample: the block's warm-up). A lease that expired or is no longer ours in
+  the file (re-read before every build) during a sample or its untimed restore is logged (`lease_events`
+  "lapsed", reason) and flags that sample contended. At a sample boundary such a loss flags nothing (no
+  sample runs): the bench drops its in-memory lease and queues again (`lease_events` "requeued"). After a
+  yield or requeue it re-reads the load, then checks the lease again (repeat until it holds). POSIX SIGTERM ->
   SystemExit so the lease drops; a killed bench takes its build tree with it on SIGTERM (POSIX process group)
   and on any kill on Windows (job with KILL_ON_JOB_CLOSE). A hard kill leaks the lease until `until`, and a
   POSIX SIGKILL of the harness leaves the running build's process group alive (it finishes or is killed by
@@ -564,8 +565,8 @@ Step 2 (twins + benchmark): `scripts/gen_project.py` emits C++ / Rust / Go / c3c
   own). `--update` refuses another seed / generator format, keeps an ok row over an unavailable / skipped one
   (`--allow-downgrade` overrides), records the rerun's `tools`, marks A/B pairs `stale` when crux is re-timed
   without `--baseline-crux`.
-- Baselines (32-thread i9-13900K, 64 GB, WSL2 VM 32 GB; Win 11 clang 23.1.1 / Rust 1.99.1 / Go 1.26.5 / c3c 0.7.10; WSL2 Ubuntu
-  clang 23.1.6 / Rust 1.94.1, no Go / c3c): 10k + 100k x 5 samples, 1M x 1 sample (Win only). Median wall ms,
+- Baselines (32-thread i9-13900K, 64 GB, WSL2 VM 32 GB; Win 11 clang 23.1.1 / Rust 1.99.1 / Go 1.26.5 /
+  c3c 0.7.10; WSL2 Ubuntu clang 23.1.6 / Rust 1.94.1, no Go / c3c): 10k + 100k x 5 samples, 1M x 1 sample (Win only). Median wall ms,
   100k O0: one-body Crux 3668 / C 117 / C++ 321 / Rust 866 / Go 706 / c3c 638; cold 3855 / 901 / 3695 / 4050 /
   1456 / 657. 1M O0 one-body Crux 36.8 s / C 347 / C++ 568 / Rust 3714 / Go 1159 / c3c 4895; 1M O2 one-body
   Crux 304 s. Linux 100k O0 one-body Crux 3959 / C 103 / C++ 197 / Rust 548; O2 Crux 27.6 s vs Win 19.7 s. Rust
