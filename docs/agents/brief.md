@@ -1,0 +1,40 @@
+# Agent brief rules (builders, reviewers, verifiers)
+
+Lead briefs say "rules: docs/agents/brief.md" instead of pasting these. Read once at start.
+
+## All agents
+- Start: read `STATE.md` only, then only the doc sections / lines the brief names (offset/limit, grep first).
+  Never read whole files > 300 lines.
+- Never run `C:\repos\cairn\build\cruxc.exe` (locks lead rebuilds): build in your worktree or a private copy.
+- Scratch / build dirs only under `C:\repos\tmp\<short>\` (MAX_PATH), never `C:\` root; delete when done.
+- Shell: no `cd` + rm / rmdir / git in one call (absolute paths, `git -C`); scripts via Write tool, no heredocs,
+  no bare `git stash`; stop only PIDs you started, never by image name.
+- Output filtered: logs to scratch files, read failure lines / summaries (`--output-on-failure`, `| tail`).
+  Chain independent queries in one call; build + test in one call.
+- Commands > 4 min -> `run_in_background` to a log; never idle > 4.5 min between tool calls.
+- Host shared with heavy Vortex builds: timing only under `scripts/host_lease.py`, CPU time, paired interleaved runs.
+- One report at the end, caveman ultra. No interim status text while waiting.
+
+## Builders
+- Branch per brief, base `main`; rebase onto `main` tip before reporting. Never merge, never push.
+- Commits: focused conventional, each builds alone, body = why. NO `Co-Authored-By`, `Claude-Session` or
+  "Generated with" trailers. Stage only files you touched.
+- Open calls: design-doc default; user-overridable calls -> next free D-number in the doc "Calls" section +
+  STATE.md "User review" line. Technical detail -> doc implementation notes. Never wait for the user.
+- Tests: targeted per edit; fast ctest per commit; full Win Debug ctest on tip; Linux Debug (WSL,
+  `scripts/build-linux.sh`) when codegen / link / runtime changed. Gates never weakened: no golden re-record or
+  counter re-record without a reason in the commit, no skipped / loosened tests. Bug fixes + guards: show the new
+  test fails on old code.
+- Perf A/B (Release, paired, A/A) only on steps that claim a perf change; else counters + `scripts/perf_gate.py`.
+- Budget: aim <= 60 turns; hard stop ~120 turns / ~200k context -> commit what builds, IN FLIGHT line in STATE.md
+  (done, next sub-task, files, gotchas), report PARTIAL.
+- Code moves by script, never retyped.
+- Finish: rewrite STATE.md (<= 40 lines): NOW = step done + commits, NEXT = brief's next step with exact
+  doc sections / lines.
+- Report (<= 15 lines): done / PARTIAL, branch + commits, key numbers vs budget, gates with counts, deviations,
+  D-numbers, turns, time split.
+
+## Reviewers / verifiers (read-only)
+- No edits, no commits. Read the diff + touched functions, not whole files. Probe risky paths only, capped.
+- Report: PASS or findings (severity, file:line, problem, fix); `TESTED <sha>` if you ran tests.
+- Verifier: re-check fixed findings + gates, not a full re-attack.
