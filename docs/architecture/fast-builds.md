@@ -533,11 +533,12 @@ Step 2 (twins + benchmark): `scripts/gen_project.py` emits C++ / Rust / Go / c3c
 - Host lease (cross-session, cross-OS: WSL cannot see Windows processes): `host-lease.json` {owner, purpose,
   start, until}; waiter writes `<stem>.wait.json` {owner, since, poll_s} (re-asserted each poll while missing;
   another waiter's file is never overwritten); acquire = O_EXCL temp + exclusive link (free) / rename of our own
-  active lease (renew, only while >= 30 s remain) / stale (expired, corrupt, `until` past start + 60 min =
+  active lease (renew, only while >= 6 min remain: > the 5 min skew a peer may run ahead) / stale (expired, corrupt, `until` past start + 60 min =
   capped, `start` > 5 min in the future = clock skew or bad writer; or ours about to expire) -> rename to a
   unique tombstone, bytes must equal the stale record read, else put back (retried) -> link; read-back. Release
   uses the same tombstone check (never deletes a takeover). Known limit: a third party that links a new record
-  while a changed one is moved aside wins; the moved one is dropped, logged. Corrupt / missing = free, logged;
+  while a changed one is moved aside wins; the moved one is dropped, logged. Stamps carry a UTC offset (Win
+  and WSL time zones may differ); an offset-less `start` / `until` = invalid. Corrupt / missing = free, logged;
   Windows sharing violations retried, never read as free. Renew only if nobody waits, else yield: release,
   then back off while the lease is free but another owner's wait file is up, until it holds the lease or
   withdraws (max 2 x the slower of our poll and its `poll_s` (missing = 60 s, cap 600 s) + 15 s; a changed
@@ -548,7 +549,9 @@ Step 2 (twins + benchmark): `scripts/gen_project.py` emits C++ / Rust / Go / c3c
   gate, it also renews - or, with a waiter, yields (then re-reads the load) - when the lease ends before 1.5x
   the longest sample + restore measured for that scenario (first sample: the block's warm-up). A lease that
   expired or is no longer ours in the file (re-read before every build) during a sample or its untimed
-  restore is logged (`lease_events` "lapsed", reason) and flags that sample contended. POSIX SIGTERM ->
+  restore is logged (`lease_events` "lapsed", reason) and flags that sample contended; at the next sample
+  boundary the bench then drops its in-memory lease and queues again (`lease_events` "requeued"). The
+  projection is kept per (size, opt, scenario), across salts. POSIX SIGTERM ->
   SystemExit so the lease drops; a killed bench takes its build tree with it on SIGTERM (POSIX process group)
   and on any kill on Windows (job with KILL_ON_JOB_CLOSE). A hard kill leaks the lease until `until`, and a
   POSIX SIGKILL of the harness leaves the running build's process group alive (it finishes or is killed by
