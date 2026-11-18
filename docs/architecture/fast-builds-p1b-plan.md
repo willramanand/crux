@@ -29,6 +29,8 @@ Line numbers outside `builder.hpp` are from 13b7069 and may be off by up to 5: l
     @6dfe1677, `MANIFEST` (sha256 per file + source commit) + LICENSE.TXT. Only include closure of needed llvm-c
     roots. Never call `LLVMInitializeAll*` / `*Native*`. Why: Win install ships only `llvm-c/Remarks.h` + `lto.h`;
     Linux 23.1.6 headers skew from 23.1.1; builds should not need the checkout. Alt: doc:157-160.
+    Vendored `llvm-config.h` comes from an i686-windows build tree: never use `LLVM_HOST_TRIPLE`, `LLVM_ON_UNIX`
+    or `LLVM_NATIVE_*` from it; triples come from `target.hpp` / `LLVMGetDefaultTargetTriple` at run time.
 21. D21 (11a): module.ll no longer written by default (step 15 item pulled forward). `--emit-llvm` writes TextSink
     module.ll at same cache path (main.cpp:581-592), key joins `"\nemit_llvm=1"`. Why: default TextSink pass keeps
     the cost step 11 removes. Alt: 2nd TextSink lowering every build.

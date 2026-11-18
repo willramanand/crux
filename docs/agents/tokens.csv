@@ -7,3 +7,5 @@ date,step,role,model,tokens,tool_uses,minutes
 2026-11-18,p1a-end,verifier,opus,78747,38,6.5
 2026-11-18,push-fix,builder-sonnet,sonnet,86150,53,12.1
 2026-11-18,p1-7-fix,builder-sonnet,sonnet,98076,75,18.3
+2026-11-18,p1b-plan,planner,opus,83699,93,30.9
+2026-11-18,p1b-8a,builder-sonnet+reviewer,mixed,130410,63,11.2
