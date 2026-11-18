@@ -48,9 +48,10 @@ Line numbers outside `builder.hpp` are from 13b7069 and may be off by up to 5: l
     (ErrorHandling.cpp:117, 132-137). Crash, only around lowering + codegen: Win `SetUnhandledExceptionFilter`;
     POSIX `sigaction` SEGV/BUS/ILL/FPE/ABRT on `sigaltstack`; `write` preformatted E9001 envelope, `_exit(70)`;
     restore previous handlers after. Alt: codegen in child process, or no handler.
-25. D25 (8c, lead): `emit_object` omits `.llvm_addrsig` (cc1 `-faddrsig` has no C API setter). Inert: addrsig only
-    feeds lld safe-ICF; captured links use `/OPT:REF` (Win, may imply full ICF, which ignores addrsig) and
-    `--gc-sections` (Linux, no ICF). Parity gate = `objdump -d` diff 0 + section list equal except `.llvm_addrsig`.
+25. D25 (8c, lead): `emit_object` omits `.llvm_addrsig` (cc1 `-faddrsig` has no C API setter). Inert: no addrsig
+    table = every symbol address-significant, which is conservative (never a miscompile). lld full ICF still folds
+    code; it only skips read-only data COMDATs, and cruxc emits no COMDAT data (LLVM's `__real@`/`__xmm@` constants
+    dedup by name). If cruxc ever emits COMDAT data: linked-exe size A/B (clang path vs `emit_object`) in step 11. Parity gate = `objdump -d` diff 0 + section list equal except `.llvm_addrsig`.
     Revisit if safe-ICF is ever enabled. Alt: C++ shim setting `TargetOptions::EmitAddrsig` (breaks D19 C-only).
 
 ## File map

@@ -11,3 +11,5 @@ date,step,role,model,tokens,tool_uses,minutes
 2026-11-18,p1b-8a,builder-sonnet+reviewer,mixed,130410,63,11.2
 2026-11-18,p1b-8b,builder-sonnet+reviewer,mixed,140492,71,24.3
 2026-11-18,p1b-8d,sonnet x2+reviewer x2,mixed,207800,110,20.4
+2026-11-18,p1b-8c-blocked,builder,opus,108664,45,12.2
+2026-11-18,p1b-8c,builder+reviewer,opus,179193,107,40.2
