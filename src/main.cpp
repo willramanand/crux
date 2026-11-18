@@ -526,7 +526,9 @@ static int run_compiler(int argc, char** argv) {
         std::string environment;
         for (const auto* name :
              {"CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH", "COMPILER_PATH",
-              "GCC_EXEC_PREFIX", "LIBRARY_PATH", "LIB", "LIBPATH", "INCLUDE", "CL", "_CL_"}) {
+              "GCC_EXEC_PREFIX", "LIBRARY_PATH", "LIB", "LIBPATH", "INCLUDE", "CL", "_CL_",
+              // lld-link reads extra options from these, like cl.exe from CL / _CL_.
+              "LINK", "_LINK_"}) {
             auto value = environment_value(name);
             environment += std::string(name) + '=' + (value ? fingerprint(*value) : "unset") + '\n';
         }
@@ -539,8 +541,7 @@ static int run_compiler(int argc, char** argv) {
                      std::to_string(fs::last_write_time(linker_path).time_since_epoch().count());
         // The panic runtime is precompiled into this compiler (runtime_embed.hpp); its bytes are
         // keyed by content, so no runtime cache slot exists (crux-runtime-3 slots are ignored).
-        const auto runtime_object_bytes = std::string(runtime_bytes);
-        const std::string runtime_context = "crux-runtime-4\n" + fingerprint(runtime_object_bytes);
+        const std::string runtime_context = "crux-runtime-4\n" + fingerprint(runtime_bytes);
         std::string key = "crux-cache-3\n" + toolchain + "\n" + triple + "\n" + option + "\n" +
                           fs::canonical(module_root).string() + "\n" + output.string() + "\n" +
                           program_inputs(program) + "\n" + runtime_context +
@@ -662,14 +663,16 @@ static int run_compiler(int argc, char** argv) {
             active = "link";
             // The embedded runtime goes to the private staging directory: no shared slot, so no
             // lock, and nothing another process can swap or damage between write and link.
-            write_file(staged_runtime, runtime_object_bytes);
+            write_file(staged_runtime, runtime_bytes);
             const auto link_args =
                 link_command({staged_object.string(), staged_runtime.string()}, staged_output.path);
             ++timings.counters.processes_spawned;
             status = timings.measure("link", [&] { return process(link_args); });
             if (status) {
                 source.fail("E9002",
-                            "native link failed; install/configure the host C SDK and linker",
+                            "native link failed; the link line (linker, libraries, C runtime and SDK "
+                            "paths) was captured when the compiler was configured: after a "
+                            "C SDK or toolchain update, reconfigure and rebuild the compiler",
                             {0, 0});
             }
             // Record what this build produced, fingerprinted before publication: re-reading the

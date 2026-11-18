@@ -102,7 +102,7 @@ BoundedRead read_bounded(const std::filesystem::path& path, size_t limit);
 // inputs (cache records, build products, manifests).
 std::string read_file(const std::filesystem::path& path, size_t limit = size_t{256} * 1024 * 1024);
 bool same_path(const std::filesystem::path& a, const std::filesystem::path& b);
-void write_file(const std::filesystem::path& path, const std::string& text);
+void write_file(const std::filesystem::path& path, std::string_view text);
 // Writes a sibling staging file and renames it over `path`: readers see old or new, never partial.
 void replace_file(const std::filesystem::path& path, const std::string& text);
 // Renames a fully written staging file over `destination` (same directory/volume).
@@ -142,7 +142,7 @@ struct ProcessOutput {
 // the children are the compiler (diagnostic JSON grows with the project, and a cut envelope is
 // unparseable) and the user's own program. Callers that excerpt output pass a limit.
 ProcessOutput capture_process(const std::vector<std::string>& arguments, size_t limit = SIZE_MAX);
-std::string fingerprint(const std::string& text);
+std::string fingerprint(std::string_view text);
 // fingerprint() of a file's bytes, streamed (no size limit); throws if it cannot be read.
 std::string file_fingerprint(const std::filesystem::path& path);
 // Legacy variable-width spelling persisted in crux.lock (format_version 1); do not change.

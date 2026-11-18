@@ -299,7 +299,7 @@ bool same_path(const std::filesystem::path& a, const std::filesystem::path& b) {
     }
     return std::filesystem::weakly_canonical(a) == std::filesystem::weakly_canonical(b);
 }
-void write_file(const std::filesystem::path& path, const std::string& text) {
+void write_file(const std::filesystem::path& path, std::string_view text) {
     if (!path.parent_path().empty()) {
         std::filesystem::create_directories(path.parent_path());
     }
@@ -402,7 +402,7 @@ void fnv_update(uint64_t& a, uint64_t& b, const char* data, size_t size) {
         b = (b ^ c) * 14029467366897019727ull;
     }
 }
-std::pair<uint64_t, uint64_t> fnv_pair(const std::string& text) {
+std::pair<uint64_t, uint64_t> fnv_pair(std::string_view text) {
     uint64_t a = fnv_seed_a, b = fnv_seed_b;
     fnv_update(a, b, text.data(), text.size());
     return {a, b};
@@ -413,7 +413,7 @@ std::string fixed_width(uint64_t a, uint64_t b) {
     return s.str();
 }
 } // namespace
-std::string fingerprint(const std::string& text) {
+std::string fingerprint(std::string_view text) {
     // Deterministic non-cryptographic cache fingerprint, not a fix-edit content hash.
     // Fixed width (2 x 16 hex digits): concatenated fingerprints stay unambiguous.
     const auto [a, b] = fnv_pair(text);
