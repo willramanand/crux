@@ -229,6 +229,16 @@ if(BUILD_TESTING)
     "--go=$<$<BOOL:${CRUX_BENCH_GO}>:${CRUX_BENCH_GO}>" "--c3c=$<$<BOOL:${CRUX_BENCH_C3C}>:${CRUX_BENCH_C3C}>"
     "--include=${CRUX_GEN_TEST_INCLUDE}" "--lib=${CRUX_GEN_TEST_LIB}" --check
     --lease "${CMAKE_CURRENT_BINARY_DIR}/test-bench-work/host-lease.json" --lease-owner ctest)
+  # Perf counter gate (fast-builds step 3): exact `--timings` counters of the 10k project (cold,
+  # no-op, one-body) vs benchmarks/perf-gate/expected.json, ~5 s Debug. Label perf-gate:
+  # .githooks/pre-push runs it after the fast subset. The timed A/B ratio part is not a ctest
+  # (phase ends / by hand: scripts/perf_gate.py --timed).
+  add_test(NAME perf-gate COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/perf_gate.py"
+    --crux "$<TARGET_FILE:crux>" --work "${CMAKE_CURRENT_BINARY_DIR}/perf-gate-work")
+  set_tests_properties(perf-gate PROPERTIES LABELS perf-gate)
+  # The gate's own tests: drift fixture, slowed candidate (timed, private lease), clean pass. ~2 min.
+  add_test(NAME perf-gate-tests COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_perf_gate.py"
+    "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-perf-gate-work")
   # A few end-to-end compiles (codegen, link, run, diagnostics, cache) for the pre-push subset.
   # CONFIGURATIONS Fast keeps it out of a plain ctest run (conformance already covers these);
   # only `ctest -C Fast -L fast` (.githooks/pre-push) runs it.

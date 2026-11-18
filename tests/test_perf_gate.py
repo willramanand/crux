@@ -1,0 +1,163 @@
+"""scripts/perf_gate.py (fast-builds P1 step 3): verdict units, then end to end on the 10k project:
+counter gate passes clean and fails on a counter-drift fixture; timed gate fails on a deliberately
+slowed candidate (CRUX_INTERNAL_SLOW_LLVM_IR_MS busy-wait in llvm_ir) and passes on equal binaries.
+Usage: test_perf_gate.py CRUX WORK [unittest args]"""
+import copy
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import perf_gate  # noqa: E402
+
+CRUX = WORK = None
+COUNTERS = {"functions_lowered": 10, "ir_instructions": 100, "cgus_built": 1, "cgus_reused": 0,
+            "processes_spawned": 3, "bytes_hashed": 1000}
+
+
+def gate(*args):
+    run = subprocess.run([sys.executable, "-I", str(ROOT / "scripts" / "perf_gate.py"), *map(str, args)],
+                         capture_output=True, text=True, timeout=1800)
+    return run.returncode, run.stdout + run.stderr
+
+
+def ab_document(ratio=1.0, status="ok", contended=False, cpu=True):
+    results = [{"tool": t, "scenario": "one-body", "status": status, "contended": contended, "errors": []}
+               for t in ("crux", "crux-baseline")]
+    ab = [{"scenario": "one-body", "cpu_ratio_median": ratio if cpu else None, "ratio_median": ratio,
+           "a_median_ms": 100, "b_median_ms": 100}] if status == "ok" else []
+    return {"results": results, "ab": ab}
+
+
+class Verdict(unittest.TestCase):
+    def test_compare_exact(self):
+        expected = {"cold": dict(COUNTERS)}
+        self.assertEqual(perf_gate.compare(expected, copy.deepcopy(expected)), [])
+        drift = copy.deepcopy(expected)
+        drift["cold"]["ir_instructions"] += 1
+        self.assertEqual(perf_gate.compare(expected, drift), ["cold.ir_instructions: expected 100, got 101 (+1)"])
+        drift["cold"]["ir_instructions"] -= 2  # a drop is drift too: the gate is exact, not a ceiling
+        self.assertEqual(perf_gate.compare(expected, drift), ["cold.ir_instructions: expected 100, got 99 (-1)"])
+        extra = copy.deepcopy(expected)
+        extra["cold"]["new_counter"] = 5
+        self.assertEqual(len(perf_gate.compare(expected, extra)), 1)
+        self.assertEqual(len(perf_gate.compare(expected, expected | {"noop": dict(COUNTERS)})), 1)
+
+    def test_timed_verdict(self):
+        scenarios = ["one-body"]
+        self.assertEqual(perf_gate.timed_verdict(ab_document(1.10), 1.10, scenarios)[0], [])
+        problems, _ = perf_gate.timed_verdict(ab_document(1.11), 1.10, scenarios)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("CPU-time ratio 1.11 > 1.1", problems[0])
+        # Fails closed: no CPU ratio, a failed build or a missing scenario never passes.
+        self.assertTrue(perf_gate.timed_verdict(ab_document(cpu=False), 1.10, scenarios)[0])
+        self.assertTrue(perf_gate.timed_verdict(ab_document(status="failed"), 1.10, scenarios)[0])
+        self.assertTrue(perf_gate.timed_verdict(ab_document(), 1.10, ["cold"])[0])
+        # Contention is reported; the CPU-time ratio still decides.
+        problems, notes = perf_gate.timed_verdict(ab_document(1.0, contended=True), 1.10, scenarios)
+        self.assertEqual(problems, [])
+        self.assertTrue(any("contended" in n for n in notes))
+
+    def test_record_needs_reason(self):
+        for extra in ([], ["--reason", "  "], ["--reason", "x", "--timed"]):
+            code, output = gate("--crux", "missing", "--record", *extra)
+            self.assertEqual(code, 2, output)
+            self.assertIn("--record needs a non-empty --reason", output)
+
+
+class EndToEnd(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.work = Path(WORK).resolve()
+        shutil.rmtree(cls.work, ignore_errors=True)
+        cls.work.mkdir(parents=True)
+        cls.expected = cls.work / "expected.json"
+        code, output = gate("--crux", CRUX, "--work", cls.work / "gate", "--expected", cls.expected, "--record",
+                            "--reason", "test fixture")
+        assert code == 0, output
+
+    def test_counter_gate_passes_clean(self):
+        code, output = gate("--crux", CRUX, "--work", self.work / "gate", "--expected", self.expected)
+        self.assertEqual(code, 0, output)
+        self.assertIn("counters match", output)
+        data = json.loads(self.expected.read_text())
+        entry = data["platforms"][perf_gate.platform_key()]
+        self.assertEqual(sorted(entry["counters"]), sorted(perf_gate.SCENARIOS))
+        self.assertEqual(entry["reason"], "test fixture")
+        self.assertEqual(data["history"][-1]["reason"], "test fixture")
+        cold, noop, edit = (entry["counters"][s] for s in ("cold", "noop", "one-body"))
+        self.assertEqual((cold["cgus_built"], cold["cgus_reused"], noop["cgus_built"], noop["cgus_reused"]),
+                         (1, 0, 0, 1))
+        self.assertEqual((cold["processes_spawned"], noop["processes_spawned"], edit["processes_spawned"]),
+                         (3, 0, 2))  # runtime + object + link; nothing; runtime cached
+        self.assertGreater(cold["functions_lowered"], 0)
+        self.assertGreater(cold["ir_instructions"], cold["functions_lowered"])
+        self.assertEqual(noop["ir_instructions"], 0)
+
+    def test_counter_gate_fails_on_drift_fixture(self):
+        data = json.loads(self.expected.read_text())
+        entry = data["platforms"][perf_gate.platform_key()]
+        drifts = {
+            "counter": lambda e: e["counters"]["one-body"].__setitem__(
+                "ir_instructions", e["counters"]["one-body"]["ir_instructions"] + 1),
+            "spawn": lambda e: e["counters"]["cold"].__setitem__("processes_spawned", 2),
+            "project": lambda e: e["project"].__setitem__("crux_digest", "0" * 64),
+        }
+        for name, drift in drifts.items():
+            fixture = copy.deepcopy(data)
+            drift(fixture["platforms"][perf_gate.platform_key()])
+            path = self.work / f"drift-{name}.json"
+            path.write_text(json.dumps(fixture))
+            code, output = gate("--crux", CRUX, "--work", self.work / "gate", "--expected", path)
+            self.assertEqual(code, 1, f"{name}: {output}")
+            self.assertIn("FAIL perf gate", output)
+            if name == "counter":
+                self.assertIn("one-body.ir_instructions: expected", output)
+        other = copy.deepcopy(data)
+        other["platforms"] = {"other-os": entry}
+        path = self.work / "drift-platform.json"
+        path.write_text(json.dumps(other))
+        code, output = gate("--crux", CRUX, "--work", self.work / "gate", "--expected", path)
+        self.assertEqual(code, 1, output)
+        self.assertIn("no expected counters", output)
+
+    def baseline(self):
+        """A copy of the same crux + cruxc: the A/B baseline."""
+        base = self.work / "baseline"
+        if not base.is_dir():
+            base.mkdir()
+            crux = Path(CRUX).resolve()
+            for exe in (crux, crux.with_name("cruxc" + perf_gate.EXE)):
+                shutil.copy2(exe, base / exe.name)
+        return base / Path(CRUX).name
+
+    def timed(self, *extra, samples=1):
+        return gate("--crux", CRUX, "--timed", "--baseline-crux", self.baseline(), "--work", self.work / "timed",
+                    "--lease", self.work / "host-lease.json", "--lease-owner", "ctest", "--scenarios", "one-body",
+                    "--samples", samples, *extra)
+
+    def test_timed_gate_fails_on_slowed_build(self):
+        # 3 s of CPU spin in the candidate's llvm_ir: far above 1.10 x a 10k one-body build.
+        code, output = self.timed("--crux-env", "CRUX_INTERNAL_SLOW_LLVM_IR_MS=3000")
+        self.assertEqual(code, 1, output)
+        self.assertIn("one-body: CPU-time ratio", output)
+        self.assertIn("FAIL timed perf gate", output)
+
+    def test_timed_gate_passes_clean(self):
+        code, output = self.timed(samples=3)
+        self.assertEqual(code, 0, output)
+        self.assertIn("every CPU-time ratio <= 1.1", output)
+
+    def test_slow_hook_ignores_bad_values(self):
+        # Garbage or out-of-range values never slow a build (strict parse): the gate stays green.
+        code, output = self.timed("--crux-env", "CRUX_INTERNAL_SLOW_LLVM_IR_MS=3000ms", samples=3)
+        self.assertEqual(code, 0, output)
+
+
+if __name__ == "__main__":
+    CRUX, WORK = sys.argv[1], sys.argv[2]
+    unittest.main(argv=[sys.argv[0], *sys.argv[3:]], verbosity=2)
