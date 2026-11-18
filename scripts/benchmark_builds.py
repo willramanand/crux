@@ -44,8 +44,10 @@ benchmarks/performance/<UTC date>/<os>-builds-<label>.json:
   settings: {seed, sizes, opts, scenarios, samples, samples_1m, order_seed, timeout_s, wait_idle,
              max_wait_s, quiet_cpu, lease}
   contended: [[size, opt, scenario, tool]] results whose load samples saw another build tool or
-             CPU > quiet_cpu, or whose lease lapsed mid-sample (re-run those with --update)
-  lease_events: [{event: acquired | renewed | yielded | lapsed, owner, purpose, start, until}]
+             CPU > quiet_cpu, or whose lease lapsed during the sample or its restore (re-run those
+             with --update)
+  lease_events: [{event: acquired | renewed | yielded | lapsed, owner, purpose, start, until}];
+             lapsed has reason (expired | lost to <owner>), yielded has left_s / needed_s
              (--lease; owner default crux-<platform>-<host>-<pid>, unique per run)
   reruns:    [{invocation, started_utc, finished_utc, harness_sha256, load, settings, lease_events,
                tools, replaced, kept_old}]
@@ -708,7 +710,7 @@ class Bench:
         self.log_dir.mkdir(parents=True, exist_ok=True)
         self.logs = 0
         self.lease, self.lease_events = None, []
-        self.lapsed = False  # the lease ran out at some point since the flag was last cleared
+        self.lapsed = False  # the lease ran out or was lost since the flag was last cleared
 
     def take_lease(self, purpose):
         """--lease: wait for the shared host lease, then hold it (scripts/host_lease.py protocol)."""
@@ -721,38 +723,49 @@ class Bench:
         self.lease_events.append({"event": "acquired", "purpose": purpose} | self.lease)
 
     def check_lapse(self):
-        """Records (once per lapse) that our lease ran out while we were still timing builds."""
+        """Records (once per lapse) that our lease ran out, or is no longer ours in the lease file
+        (taken over, e.g. by a party whose clock runs ahead), while we were still building."""
         if not self.args.lease or self.lease is None or self.lapsed:
             return
-        until = host_lease.parse(self.lease["until"])
-        if host_lease.now() >= until:
+        reason = None
+        if host_lease.now() >= host_lease.parse(self.lease["until"]):
+            reason = "expired"
+        else:
+            current = host_lease.holder(self.args.lease, log=lambda _message: None)
+            if current is None or current["owner"] != self.args.lease_owner:
+                reason = "lost to " + (current["owner"] if current else "nobody (lease file gone or invalid)")
+        if reason:
             self.lapsed = True
-            self.lease_events.append({"event": "lapsed", "until": self.lease["until"],
+            self.lease_events.append({"event": "lapsed", "reason": reason, "until": self.lease["until"],
                                       "noticed": host_lease.stamp(host_lease.now())})
-            print("  host lease: lapsed while timing; samples flagged contended", flush=True)
+            print(f"  host lease: {reason} while building; sample flagged contended", flush=True)
 
-    def keep_lease(self, boundary):
-        """Before every build: renew a lease that runs out within --lease-margin minutes. If another
-        owner waits, renewal is refused; at a sample boundary we then yield (release, queue again
-        behind the waiter), inside a sample we finish it (a lapse is recorded, flags the sample)."""
+    def keep_lease(self, boundary, needed_s=0.0):
+        """Before every build: renew a lease that runs out within --lease-margin minutes, or (at a
+        sample boundary) before `needed_s` - the projected sample + restore time - is over. If
+        another owner waits, renewal is refused; at a sample boundary we then yield (release, queue
+        again behind the waiter), inside a sample we finish it (a lapse is recorded, flags the
+        sample). True if we yielded (the host changed hands: read the load again)."""
         args = self.args
         if not args.lease or self.lease is None:
-            return
+            return False
         self.check_lapse()
-        left = host_lease.parse(self.lease["until"]) - host_lease.now()
-        if left.total_seconds() > args.lease_margin * 60:
-            return
+        left = (host_lease.parse(self.lease["until"]) - host_lease.now()).total_seconds()
+        if left > max(args.lease_margin * 60, needed_s if boundary else 0.0):
+            return False
         renewed = host_lease.renew(args.lease, args.lease_owner, args.lease_minutes, self.purpose)
         if renewed is not None:
             self.lease = renewed
             self.lease_events.append({"event": "renewed"} | renewed)
-            return
+            return False
         if not boundary:
-            return
-        self.lease_events.append({"event": "yielded", "at": host_lease.stamp(host_lease.now())})
+            return False
+        self.lease_events.append({"event": "yielded", "at": host_lease.stamp(host_lease.now()),
+                                  "left_s": round(left, 1), "needed_s": round(needed_s, 1)})
         print("  host lease: another owner waits; yielding", flush=True)
         self.drop_lease()
         self.take_lease(self.purpose)
+        return True
 
     def drop_lease(self):
         if self.args.lease and self.lease is not None:
@@ -800,11 +813,25 @@ def sample_contention(loads, lapses=()):
             for i in range(len(loads) - 1)]
 
 
+def projected_s(durations, key, edits, fallback, factor=1.5):
+    """Lease time one more sample of `key` needs: factor x (longest sample + longest restore seen
+    so far for it; before the first, `fallback` - the block's warm-up, a full build per tool)."""
+    sample = durations.get((key, "sample"), fallback)
+    restore = durations.get((key, "restore"), fallback) if edits else 0.0
+    return factor * (sample + restore)
+
+
+def note_duration(durations, key, part, seconds):
+    durations[(key, part)] = max(durations.get((key, part), 0.0), seconds)
+
+
 def run_block(bench, size, opt, base, base_info, dirs, rng, results, samples):
     """All scenarios for one (size, opt); tools interleaved in a fresh random order per sample."""
     args = bench.args
     live = [t for t in bench.tools if t.status != "unavailable"]
     failed = {}  # tool name -> reason; its build state is unknown for the rest of the block
+    durations = {}  # ((size, opt, scenario), "sample" | "restore") -> longest seconds seen
+    warm_started = time.monotonic()
     for tool in live:
         tool.setup(dirs[tool.name], args.work / size / "build" / f"{tool.name}-{opt}", opt)
         try:
@@ -812,16 +839,20 @@ def run_block(bench, size, opt, base, base_info, dirs, rng, results, samples):
             bench.verify(tool, base_info["expected_exit"], f"{tool.name} {size} {opt} warm-up")
         except Failure as error:
             failed[tool.name] = str(error)
+    warm_s = time.monotonic() - warm_started
     edits = {}
     for scenario in [s for s in SCENARIOS if s in args.scenarios]:
         records = {t.name: {"size": size, "opt": opt, "scenario": scenario, "tool": t.name, "status": "ok",
                             "samples_ms": [], "cpu_ms": [], "rebuilt": [], "salts": [], "exits": [], "errors": [],
                             "load": [], "lease_lapsed": []}
                    for t in live}
+        key = (size, opt, scenario)
         for sample in range(samples):
-            bench.keep_lease(boundary=True)
+            load = gate(args)  # may wait for a quiet host: the lease check comes after it
+            if bench.keep_lease(boundary=True, needed_s=projected_s(durations, key, scenario in EDIT_OPS, warm_s)):
+                load = gate(args)  # yielded: the host changed hands, read the load again
             bench.lapsed = False
-            load = gate(args)
+            sample_started = time.monotonic()
             for record in records.values():
                 record["load"].append(load)
             salt = sample + 1
@@ -861,12 +892,12 @@ def run_block(bench, size, opt, base, base_info, dirs, rng, results, samples):
                     failed[tool.name] = str(error)
                     print(f"  ! {error}", flush=True)
             bench.check_lapse()
-            for record in records.values():
-                record["lease_lapsed"].append(bench.lapsed)
+            note_duration(durations, key, "sample", time.monotonic() - sample_started)
             if sample == samples - 1:  # load after the last sample: overlap shows on both sides
                 load = gate(argparse.Namespace(wait_idle=None, quiet_cpu=args.quiet_cpu))
                 for record in records.values():
                     record["load"].append(load)
+            restore_started = time.monotonic()
             if changed:  # restore the base, rebuild untimed (keeps the next sample's starting state)
                 restore = {p: base[p] for p in changed if p in base}
                 for tool in live:
@@ -881,6 +912,10 @@ def run_block(bench, size, opt, base, base_info, dirs, rng, results, samples):
                         failed[tool.name] = str(error)
                         records[tool.name]["status"] = error.status
                         records[tool.name]["errors"].append(str(error))
+                note_duration(durations, key, "restore", time.monotonic() - restore_started)
+            bench.check_lapse()  # a lapse during the untimed restore loaded the next owner's host too
+            for record in records.values():
+                record["lease_lapsed"].append(bench.lapsed)
         for tool in live:
             record = records[tool.name]
             if record["status"] == "ok" and tool.name in failed and not record["samples_ms"]:
@@ -1067,8 +1102,9 @@ def main(argv=None):
     parser.add_argument("--lease-minutes", type=float, default=60.0, help="lease length (max 60)")
     parser.add_argument("--lease-margin", type=float, default=10.0, metavar="MIN",
                         help="before every build, renew when the lease ends within MIN minutes (default 10 >= "
-                             "1.5x the longest single build seen, 1M O2 crux ~5.2 min); yield only between "
-                             "samples")
+                             "1.5x the longest single build seen, 1M O2 crux ~5.2 min); at a sample boundary "
+                             "(after the idle gate) also when it ends before 1.5x the longest sample + restore "
+                             "measured so far; yield only there")
     parser.add_argument("--lease-poll", type=float, default=60.0, help="seconds between lease checks")
     parser.add_argument("--update", action="store_true",
                         help="merge into an existing --out file: results of this run replace the same "

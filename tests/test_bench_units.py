@@ -2,7 +2,9 @@
 /proc/stat busy %, build-tool process matching, lease keeping (temp lease file), default owner.
 Usage: test_bench_units.py [unittest args]"""
 import contextlib
+import datetime
 import io
+import json
 import os
 from pathlib import Path
 import sys
@@ -54,7 +56,7 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(out["reruns"][-1]["replaced"], [["10k", "O0", "cold", "crux"]])
 
     def test_run_without_crux_keeps_ab_pairs(self):
-        """Regression (92cc51f): a rust-only --update used to erase every A/B pair of the scenario."""
+        """Regression (0d52ef9): a rust-only --update used to erase every A/B pair of the scenario."""
         old = document([row("crux"), row("crux-baseline"), row("rust")], ab=[ab_row()])
         new = document([row("rust", samples=(5.0, 6.0, 7.0))])
         out = merged(old, new)
@@ -120,7 +122,7 @@ class ContentionTests(unittest.TestCase):
         self.assertFalse(bench.contended({"busy_processes": {}, "cpu_percent": None}, 25))
 
     def test_loadavg_alone_is_not_contention(self):
-        """Regression (9a26cc5): the 1-min loadavg still carries our own previous build."""
+        """Regression (fe0a9ea): the 1-min loadavg still carries our own previous build."""
         self.assertFalse(bench.contended({"busy_processes": {}, "loadavg": [10.6, 3.3, 1.2]}, 25))
         self.assertFalse(bench.contended({"busy_processes": {}, "loadavg": [10.6, 3.3, 1.2], "cpu_percent": 0.2}, 25))
 
@@ -207,7 +209,8 @@ class LeaseKeepingTests(unittest.TestCase):
         self.bench.run(tool, "t")
         self.assertEqual(calls, [False], "renewal checked before the build; never a yield mid-sample")
 
-    def test_yields_only_at_boundary(self):
+    def start_waiter(self):
+        """Another owner queues for the host, takes it when offered, holds it 0.2 s."""
         got = {}
 
         def waiter():
@@ -221,14 +224,54 @@ class LeaseKeepingTests(unittest.TestCase):
         deadline = time.monotonic() + 5
         while not wait.exists() and time.monotonic() < deadline:
             time.sleep(0.01)
+        return thread, got
+
+    def test_yields_only_at_boundary(self):
+        thread, got = self.start_waiter()
         self.args.lease_margin = 31
         self.bench.keep_lease(boundary=False)
         self.assertEqual(self.events(), ["acquired"], "mid-sample: refused renew, no yield")
-        self.bench.keep_lease(boundary=True)
+        self.assertTrue(self.bench.keep_lease(boundary=True))
         thread.join()
         self.assertIsNotNone(got["record"], "the waiter got the host")
         self.assertEqual(self.events(), ["acquired", "yielded", "acquired"])
         self.assertEqual(self.bench.lease["owner"], "crux-test")
+
+    def test_yields_when_the_projected_sample_outlasts_the_lease(self):
+        """30 min left, margin 10 min: a sample + restore projected at 40 min must not start while
+        another owner waits (it would run past the lease while the waiter times)."""
+        thread, got = self.start_waiter()
+        self.assertFalse(self.bench.keep_lease(boundary=True, needed_s=60), "fits: keep going")
+        self.assertFalse(self.bench.keep_lease(boundary=False, needed_s=40 * 60), "mid-sample: never")
+        self.assertEqual(self.events(), ["acquired"])
+        self.assertTrue(self.bench.keep_lease(boundary=True, needed_s=40 * 60))
+        thread.join()
+        self.assertIsNotNone(got["record"])
+        self.assertEqual(self.events(), ["acquired", "yielded", "acquired"])
+        self.assertEqual(self.bench.lease_events[1]["needed_s"], 2400)
+
+    def test_lease_taken_over_is_a_lapse(self):
+        start = host_lease.now()
+        self.args.lease.write_text(json.dumps({"owner": "vortex", "purpose": "skewed", "start": host_lease.stamp(start),
+                                               "until": host_lease.stamp(start + datetime.timedelta(minutes=30))}))
+        self.bench.check_lapse()
+        self.assertTrue(self.bench.lapsed)
+        self.assertEqual(self.bench.lease_events[-1]["event"], "lapsed")
+        self.assertEqual(self.bench.lease_events[-1]["reason"], "lost to vortex")
+        self.args.lease.unlink()
+        self.bench.lapsed = False
+        self.bench.check_lapse()
+        self.assertTrue(self.bench.lapsed, "lease file gone: lost too")
+
+    def test_projected_sample_time(self):
+        durations = {}
+        key = ("10k", "O0", "one-body")
+        self.assertEqual(bench.projected_s(durations, key, True, 10.0), 30.0, "before any sample: warm-up")
+        self.assertEqual(bench.projected_s(durations, key, False, 10.0), 15.0, "no edit: no restore")
+        bench.note_duration(durations, key, "sample", 4.0)
+        bench.note_duration(durations, key, "sample", 2.0)
+        bench.note_duration(durations, key, "restore", 6.0)
+        self.assertEqual(bench.projected_s(durations, key, True, 10.0), 15.0, "1.5 x (max 4 + max 6)")
 
 
 class OwnerTests(unittest.TestCase):
