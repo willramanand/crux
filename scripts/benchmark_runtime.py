@@ -111,7 +111,18 @@ def aggregate_sources(kind, count):
     loop = "for (var i: u32 = 0; i < n; i += 1)"
     check = f"if(kernel({count})=={expected}){{return 0;}}return 1;"
     c_main = f"int main(void){{return kernel({count}u)=={expected}u ? 0 : 1;}}\n"
+    extra = {}
     if kind == "struct_step":
+        # Extra C references (the `c` text stays byte-identical to R1/R1b's): `c_byptr` updates the
+        # state in place through a pointer (no by-value copies); `c_x64` is the by-value twin with `x`
+        # widened to 8 bytes. clang splits `c`'s state into `x` (4 B) + a 28-byte tail copied as
+        # overlapping 8/4/16-byte pieces at +4/+0xc; `c_x64` copies 8-byte-aligned pieces instead.
+        extra["c_byptr"] = c + "struct State{uint32_t x;uint64_t count,a,b;};\n"
+        extra["c_byptr"] += "__attribute__((noinline)) static void step(struct State*s){s->x=mix(s->x);s->count+=1;}\n"
+        extra["c_byptr"] += "__attribute__((noinline)) static uint32_t kernel(uint32_t n){struct State s={0x12345678,0,1,2};for(uint32_t i=0;i<n;i=advance(i)){step(&s);}return s.x;}\n"
+        extra["c_x64"] = c + "struct State{uint64_t x,count,a,b;};\n"
+        extra["c_x64"] += "__attribute__((noinline)) static struct State step(struct State s){s.x=mix((uint32_t)s.x);s.count+=1;return s;}\n"
+        extra["c_x64"] += "__attribute__((noinline)) static uint32_t kernel(uint32_t n){struct State s={0x12345678,0,1,2};for(uint32_t i=0;i<n;i=advance(i)){s=step(s);}return (uint32_t)s.x;}\n"
         crn += "struct State { x: u32; count: u64; a: u64; b: u64; }\n"
         crn += "noinline fn step(s: State): State { var t: State = s; t.x ^= t.x << 13; t.x ^= t.x >> 17; t.x ^= t.x << 5; t.count += 1; return t; }\n"
         crn += f"noinline fn kernel(n: u32): u32 {{ var s: State = {{ x: 0x12345678, count: 0, a: 1, b: 2 }}; {loop} {{ s = step(s); }} return s.x; }}\n"
@@ -149,7 +160,7 @@ def aggregate_sources(kind, count):
         c += f"__attribute__((noinline)) static uint32_t kernel(uint32_t n){{struct Table table={{{{{table}}}}};uint32_t x=0x12345678;for(uint32_t i=0;i<n;i=advance(i)){{x=step(table,x);}}return x;}}\n"
     crn += f"fn main(): i32 {{ {check} }}\n"
     c += c_main
-    return {"crux": crn, "c": c, "cpp": None, "rust": None}, expected
+    return {"crux": crn, "c": c, **{name: text + c_main for name, text in extra.items()}, "cpp": None, "rust": None}, expected
 
 
 def particle_reference(count):
@@ -185,7 +196,7 @@ def sources(kind, count):
 
 
 def retained_kernel(objdump, obj, folder, env):
-    assembly = execute([objdump, "-d", "--demangle", "--no-show-raw-insn", obj], folder, env)
+    assembly = execute([objdump, "-d", "-r", "--demangle", "--no-show-raw-insn", obj], folder, env)
     (folder / "assembly.txt").write_text(assembly, encoding="utf-8")
     blocks = re.split(r"(?m)^\s*[0-9a-f]+ <", assembly)
     kernels = [block for block in blocks if "kernel" in block.splitlines()[0]]
@@ -202,6 +213,116 @@ def retained_kernel(objdump, obj, folder, env):
     text_bytes=sum(int(size,16) for name,size in re.findall(r"(?m)^\s*\d+\s+(\S+)\s+([0-9a-f]+)",sections) if name.startswith(".text"))
     return {"kernel_backedges": backedges, "kernel_assembly": kernels, "object_text_bytes":text_bytes,
             "assembly_sha256": hashlib.sha256(assembly.encode()).hexdigest()}
+
+
+FUNCTION = re.compile(r"^[0-9a-f]+ <(.+)>:$")
+RELOCATION = re.compile(r"^\s*[0-9a-f]+:\s+(?:IMAGE_REL_\w+|R_X86_64_\w+)\s+(\S+)")
+INSTRUCTION = re.compile(r"^\s*([0-9a-f]+):\s+([a-z][\w.]*)\s*(.*)$")
+SHIFT = re.compile(r"^(?:sh[lr]|sa[lr])[bwlqx]?$")
+
+
+def functions(assembly):
+    """`llvm-objdump -d -r` text -> {symbol: [[address, mnemonic, operands, relocation symbol]]}."""
+    table, current = {}, None
+    for line in assembly.splitlines():
+        header = FUNCTION.match(line)
+        if header:
+            current = table.setdefault(header[1], [])
+        elif current is not None and (relocation := RELOCATION.match(line)):
+            if current:
+                current[-1][3] = re.sub(r"[-+]0x[0-9a-f]+$", "", relocation[1]).removeprefix(".text.")
+        elif current is not None and (instruction := INSTRUCTION.match(line)):
+            current.append([int(instruction[1], 16), instruction[2], instruction[3], None])
+    return table
+
+
+def callee(instruction):
+    # The relocation names the target in an object; an in-section call resolved by the assembler
+    # (ELF) shows it as an exact `<symbol>` (no offset) instead.
+    exact = re.search(r"<([^>+]+)>", instruction[2])
+    return instruction[3] or (exact[1] if exact else None)
+
+
+def is_step(name):
+    return name is not None and re.search(r"(?:^|[$.])step$", name) is not None
+
+
+def backedges(body):
+    addresses = {item[0] for item in body}
+    found = []
+    for address, mnemonic, operands, _ in body:
+        target = re.match(r"(?:0x)?([0-9a-f]+)\b", operands)
+        if mnemonic.startswith("j") and target and int(target[1], 16) < address and int(target[1], 16) in addresses:
+            found.append((int(target[1], 16), address))
+    return found
+
+
+def call_site_evidence(assembly, iterations):
+    """struct_step: prove `kernel` calls `step` once per iteration, `iterations` times per run.
+    The output oracle needs `iterations` xorshift rounds. `step` is straight-line with exactly the
+    round's 3 shifts and `kernel` has none, so every round is one `step` call; and exactly one call
+    to `step` sits inside `kernel`'s loop. Fails when the call is inlined, elided or moved out of the
+    loop. Instruction counts = the hot path (loop body + `step` entry to first `ret`, branches not taken)."""
+    table = functions(assembly)
+    kernels = [name for name in table if name == "kernel" or name.endswith("$kernel")]
+    steps = [name for name in table if is_step(name)]
+    if len(kernels) != 1:
+        raise RuntimeError(f"struct_step: expected one kernel symbol, found {kernels}")
+    kernel = table[kernels[0]]
+    if any(SHIFT.match(item[1]) for item in kernel):
+        raise RuntimeError("struct_step: kernel shifts itself (step inlined or its work moved into the loop)")
+    if len(steps) != 1:
+        raise RuntimeError(f"struct_step: expected one out-of-line step symbol, found {steps}")
+    step = table[steps[0]]
+    if backedges(step) or sum(1 for item in step if SHIFT.match(item[1])) != 3:
+        raise RuntimeError("struct_step: step is not one straight-line xorshift round")
+    loops = []
+    for start, end in backedges(kernel):
+        body = [item for item in kernel if start <= item[0] <= end]
+        calls = [item for item in body if item[1].startswith("call") and is_step(callee(item))]
+        if calls:
+            loops.append((start, end, body, calls))
+    if len(loops) != 1 or len(loops[0][3]) != 1:
+        raise RuntimeError("struct_step: kernel loop does not hold exactly one call to step")
+    start, end, body, _ = loops[0]
+    returns = [index for index, item in enumerate(step) if item[1].startswith("ret")]
+    hot_step = len(step) if not returns else returns[0] + 1
+    return {"kernel": kernels[0], "step": steps[0], "loop": f"{start:x}-{end:x}",
+            "step_calls_per_iteration": 1, "step_calls_per_run": iterations,
+            "loop_instructions": len(body), "step_hot_path_instructions": hot_step,
+            "static_instructions_per_iteration": len(body) + hot_step}
+
+
+def callgrind_counts(valgrind, binary, folder, env, iterations):
+    """One callgrind run (Linux): exact dynamic `step` calls and retired-instruction counts (Ir)."""
+    output = folder / "callgrind.out"
+    execute([valgrind, "--tool=callgrind", "--compress-strings=no", "--compress-pos=no",
+             f"--callgrind-out-file={output}", binary], folder, env, timeout=3600)
+    self_ir, calls, total, function, called, pending = {}, {}, None, None, None, None
+    for line in output.read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.startswith("fn="):
+            function = line[3:]
+        elif line.startswith("cfn="):
+            called = line[4:]
+        elif line.startswith("calls="):
+            pending = int(line[6:].split()[0])
+        elif line.startswith(("totals:", "summary:")):
+            total = int(line.split()[1])
+        elif line[:1].isdigit():
+            fields = line.split()
+            if pending is not None:
+                calls[(function, called)] = calls.get((function, called), 0) + pending
+                pending = None
+            elif len(fields) > 1:
+                self_ir[function] = self_ir.get(function, 0) + int(fields[1])
+    kernel = next(name for name in self_ir if name == "kernel" or name.endswith("$kernel"))
+    step = next(name for name in self_ir if is_step(name))
+    step_calls = sum(count for (caller, target), count in calls.items() if is_step(target))
+    if step_calls != iterations:
+        raise RuntimeError(f"callgrind: {step_calls} calls to step, expected {iterations}")
+    return {"tool": "callgrind", "total_ir": total, "kernel_self_ir": self_ir[kernel], "step_self_ir": self_ir[step],
+            "step_calls": step_calls, "instructions_per_iteration": (self_ir[kernel] + self_ir[step]) / iterations,
+            "program_instructions_per_iteration": total / iterations}
 
 
 def memory_bytes(process):
@@ -272,7 +393,11 @@ def summarize(trials):
             "regression_review_threshold_ms": max(samples),
             "p95_nearest_rank_ms": sorted(samples)[math.ceil(len(samples) * .95) - 1],
             "mad_ms": statistics.median(abs(sample - median) for sample in samples),
-            "stdev_ms": statistics.stdev(samples) if len(samples) > 1 else None}
+            "stdev_ms": statistics.stdev(samples) if len(samples) > 1 else None,
+            "cpu_median_ms": statistics.median(trial["user_cpu_ms"] + trial["kernel_cpu_ms"] for trial in trials)
+            if all("user_cpu_ms" in trial for trial in trials) else None,
+            "process_cycles_median": statistics.median(trial["process_cycles"] for trial in trials)
+            if all("process_cycles" in trial for trial in trials) else None}
 
 
 def main():
@@ -288,6 +413,9 @@ def main():
     parser.add_argument("--hash-iterations", type=int, default=200_000_000)
     parser.add_argument("--particle-iterations", type=int, default=150_000_000)
     parser.add_argument("--aggregate-iterations", type=int, default=100_000_000)
+    parser.add_argument("--callgrind", type=Path, metavar="VALGRIND",
+                        help="struct_step: also run each binary once under this valgrind launcher (Linux) and "
+                             "record exact step calls + retired instructions per iteration (slow: ~1 min per variant)")
     args = parser.parse_args()
     if not 3 <= args.samples <= 31 or not 0 <= args.warmup <= 5:
         parser.error("samples must be 3..31; warmup 0..5")
@@ -351,8 +479,9 @@ def main():
         print(f"Preparing {kind} ({count} iterations)", flush=True)
         texts, expected = aggregate_sources(kind, count) if kind in AGGREGATE_KINDS else sources(kind, count)
         data = {"iterations": count, "expected": expected, "variants": {}}
-        for language in ("crux", "c", "cpp", "rust"):
-            if texts[language] is None or (language == "rust" and not rust):
+        for language in ("crux", "c", "c_byptr", "c_x64", "cpp", "rust"):
+            base = "c" if language.startswith("c_") else language
+            if texts.get(language) is None or (language == "rust" and not rust):
                 continue
             modes=[(True,False)] if language=="crux" else [(False,False),(True,False)]
             if language=="rust" and os.name=="nt":modes += [(False,True),(True,True)]
@@ -360,15 +489,15 @@ def main():
                 name = language + ("_checked" if checked else "_ordinary") + ("_static_crt" if static_crt else "")
                 folder = work / kind / name
                 folder.mkdir(parents=True, exist_ok=True)
-                source = folder / ("main." + {"crux": "crn", "c": "c", "cpp": "cpp", "rust": "rs"}[language])
+                source = folder / ("main." + {"crux": "crn", "c": "c", "cpp": "cpp", "rust": "rs"}[base])
                 source.write_text(texts[language], encoding="utf-8")
                 binary = folder / ("program.exe" if os.name == "nt" else "program")
                 obj = folder / "kernel.o"
                 commands = []
                 if language == "crux":
                     commands.append([compiler, "build", source, "-o", binary, "--release", "--format", "json"])
-                elif language in ("c", "cpp"):
-                    driver = clang if language == "c" else cpp
+                elif base in ("c", "cpp"):
+                    driver = clang if base == "c" else cpp
                     commands += [[driver, "-O2", "-march=x86-64", "-ffp-contract=off", "-fno-lto", "-ffunction-sections", "-fdata-sections", *(["-DCHECKED"] if checked else []), "-c", source, "-o", obj],
                                  [driver, obj, "-o", binary, *(["-fuse-ld=lld","-Wl,/OPT:REF"] if os.name == "nt" else ["-Wl,--gc-sections",*(["--ld-path="+selected_lld] if selected_lld else [])])]]
                 else:
@@ -382,7 +511,11 @@ def main():
                     metadata = next(path for path in (work / ".crux/compiler/cache").glob("*/metadata.json") if json.loads(path.read_text())["output"] == str(binary))
                     shutil.copyfile(metadata.parent / "module.o", obj)
                 evidence = retained_kernel(objdump, obj, folder, env)
+                if kind == "struct_step":
+                    evidence["call_site"] = call_site_evidence((folder / "assembly.txt").read_text(encoding="utf-8"), count)
                 execute([binary], work, env)
+                if args.callgrind and kind == "struct_step":
+                    evidence["callgrind"] = callgrind_counts(args.callgrind, binary, folder, env, count)
                 data["variants"][name] = {"commands": [list(map(str, command)) for command in commands], "build_stdout": logs,
                     "safety_semantics":"checked arithmetic" if checked else "ordinary optimized baseline on valid inputs",
                     "crt":"static" if os.name=="nt" and (language!="rust" or static_crt) else "platform/compiler default",
@@ -404,6 +537,9 @@ def main():
         for variant in data["variants"].values():
             variant["summary"] = summarize(variant["trials"])
             variant["summary"]["iterations_per_second"]=count*1000/variant["summary"]["median_ms"]
+            variant["summary"]["ns_per_iteration"]=variant["summary"]["median_ms"]*1e6/count
+            if variant["summary"]["process_cycles_median"]:  # QueryProcessCycleTime ticks at the TSC rate, not core clock
+                variant["summary"]["tsc_cycles_per_iteration"]=variant["summary"]["process_cycles_median"]/count
         crux = data["variants"]["crux_checked"]["summary"]["median_ms"]
         data["crux_over_baseline_median_ratios"] = {name: crux / variant["summary"]["median_ms"] for name, variant in data["variants"].items() if name != "crux_checked"}
         if args.baseline:
@@ -422,6 +558,8 @@ def main():
         result["updated_utc"]=datetime.now(timezone.utc).isoformat()
         (work / "results.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
         print(kind, {name: round(variant["summary"]["median_ms"], 3) for name, variant in data["variants"].items()}, flush=True)
+        print(kind, "crux / reference median ratios",
+              {name: round(ratio, 3) for name, ratio in data["crux_over_baseline_median_ratios"].items()}, flush=True)
 
 
 if __name__ == "__main__":

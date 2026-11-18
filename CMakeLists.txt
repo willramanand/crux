@@ -243,6 +243,10 @@ if(BUILD_TESTING)
   add_test(NAME host-lease COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_host_lease.py"
     "${CMAKE_CURRENT_BINARY_DIR}/test-host-lease-work")
   add_test(NAME bench-units COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_bench_units.py")
+  # benchmark_runtime.py struct_step: the kernel loop must call step once per iteration (live
+  # -O2 build + an inlined mutant that must fail).
+  add_test(NAME runtime-struct-step COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_struct_step.py"
+    "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-runtime-struct-step-work")
   # Build benchmark end to end at 10k, one sample, O0 (the Debug crux as both A and B): every
   # scenario, every available twin, exits checked. Minutes, so not "fast".
   add_test(NAME bench-builds COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/benchmark_builds.py"
@@ -280,5 +284,5 @@ if(BUILD_TESTING)
     CompilerTests.test_aggregate_ir_gate CompilerTests.test_aggregate_scratch_reuse)
   # "fast" = everything but the full conformance run; .githooks/pre-push runs ctest -C Fast -L fast.
   set_tests_properties(type-parser utf8-core utf8-oracle target-model ir-failure ir-builder process-capture lowering-escapes runtime-cache build-id project-tool
-    formatter conformance-smoke host-lease bench-units PROPERTIES LABELS fast)
+    formatter conformance-smoke host-lease bench-units runtime-struct-step PROPERTIES LABELS fast)
 endif()
