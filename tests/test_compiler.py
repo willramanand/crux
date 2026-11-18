@@ -1440,13 +1440,14 @@ class CompilerTests(unittest.TestCase):
         # thread with RLIMIT_STACK (`ulimit -s`). Under a 512 KiB limit a 400-level chain passed the
         # 8 MiB guard and overflowed the real stack (SIGSEGV, Debug); the budget now follows the limit.
         if os.name!="nt":
-            import resource
-            small_stack=lambda:resource.setrlimit(resource.RLIMIT_STACK,(512<<10,resource.getrlimit(resource.RLIMIT_STACK)[1]))
+            # The limit is set by a shell that then execs the compiler: preexec_fn can deadlock
+            # in the forked child when the test process runs threads.
+            small_stack=["sh","-c",'ulimit -s 512 && exec "$0" "$@"']
             short_chain="".join(f"struct T{i} {{next:T{i+1};}}" for i in range(400))+"struct T400{x:i32;} fn main(){}"
             for text,code in (("module limits; struct T{x:i32;} fn main(){}",0),("module limits; "+short_chain,1)):
                 with self.subTest(rlimit=len(text)):
-                    result=subprocess.run([str(COMPILER),"check",str(self.fixture(text)),"--format","json"],capture_output=True,text=True,cwd=WORK,
-                                          env={**os.environ,**no_thread},preexec_fn=small_stack,timeout=120)
+                    result=subprocess.run([*small_stack,str(COMPILER),"check",str(self.fixture(text)),"--format","json"],capture_output=True,text=True,cwd=WORK,
+                                          env={**os.environ,**no_thread},timeout=120)
                     self.assertEqual(result.returncode,code,(result.returncode,result.stderr[-2000:]))
                     if code: self.assertIn("E0002",result.stdout)
         expanding="struct T0{x:i64;}"+"".join(f"struct T{i} {{a:T{i-1};b:T{i-1};}}" for i in range(1,20))+" fn main(){}"
