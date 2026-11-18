@@ -1,0 +1,180 @@
+#include "codegen/sink_check.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <map>
+#include <sstream>
+#include <utility>
+#include <vector>
+
+namespace crux {
+namespace {
+std::string take_message(const LlvmApi& api, char* message) {
+    std::string text = message ? message : "unknown LLVM error";
+    if (message) {
+        api.LLVMDisposeMessage(message);
+    }
+    return text;
+}
+// Runs instsimplify on `module` and prints it; "" + `error` on a pass failure.
+std::string simplified_text(const LlvmApi& api, LLVMModuleRef module, std::string& error) {
+    auto* options = api.LLVMCreatePassBuilderOptions();
+    // A null target machine is fine for instsimplify (PassBuilderBindings.cpp).
+    if (auto* failure = api.LLVMRunPasses(module, "instsimplify", nullptr, options)) {
+        auto* message = api.LLVMGetErrorMessage(failure);
+        error = message ? message : "instsimplify failed";
+        api.LLVMDisposeErrorMessage(message);
+    }
+    api.LLVMDisposePassBuilderOptions(options);
+    return take_message(api, api.LLVMPrintModuleToString(module));
+}
+// `line` with every `#N` outside a quoted string replaced by the group's body.
+std::string inline_groups(const std::string& line,
+                          const std::map<std::string, std::string>& groups) {
+    std::string out;
+    bool quoted = false;
+    for (size_t i = 0; i < line.size(); ++i) {
+        const char c = line[i];
+        if (c == '"') {
+            quoted = !quoted;
+        }
+        if (!quoted && c == '#' && i + 1 < line.size() &&
+            std::isdigit(static_cast<unsigned char>(line[i + 1]))) {
+            size_t end = i + 1;
+            while (end < line.size() && std::isdigit(static_cast<unsigned char>(line[end]))) {
+                ++end;
+            }
+            auto found = groups.find(line.substr(i, end - i));
+            if (found != groups.end()) {
+                out += found->second;
+                i = end - 1;
+                continue;
+            }
+        }
+        out += c;
+    }
+    return out;
+}
+// The key an entity sorts and reports under: `@name` of a function or global, `%name` of a
+// type, else the line itself.
+std::string entity_key(const std::string& first) {
+    if (first.rfind("define ", 0) == 0 || first.rfind("declare ", 0) == 0) {
+        const auto at = first.find('@');
+        const auto open = first.find('(', at);
+        if (at != std::string::npos && open != std::string::npos) {
+            return first.substr(at, open - at);
+        }
+    }
+    if (!first.empty() && (first[0] == '@' || first[0] == '%')) {
+        const auto equals = first.find(" = ");
+        if (equals != std::string::npos) {
+            return first.substr(0, equals);
+        }
+    }
+    return first;
+}
+using Entities = std::vector<std::pair<std::string, std::vector<std::string>>>;
+Entities entities(const std::string& printed) {
+    std::istringstream lines(printed);
+    std::string line;
+    std::map<std::string, std::string> groups;
+    std::vector<std::vector<std::string>> raw;
+    bool in_function = false;
+    while (std::getline(lines, line)) {
+        if (in_function) {
+            raw.back().push_back(line);
+            in_function = line != "}";
+            continue;
+        }
+        if (line.empty() || line[0] == ';' || line.rfind("source_filename", 0) == 0) {
+            continue;
+        }
+        if (line.rfind("attributes #", 0) == 0) {
+            const auto equals = line.find(" = ");
+            groups[line.substr(11, equals - 11)] = line.substr(equals + 3);
+            continue;
+        }
+        raw.push_back({line});
+        in_function = line.rfind("define ", 0) == 0 && line.back() == '{';
+    }
+    Entities out;
+    out.reserve(raw.size());
+    for (auto& entity : raw) {
+        for (auto& entity_line : entity) {
+            entity_line = inline_groups(entity_line, groups);
+        }
+        // Comments inside a body (a label's `; preds = ...` follows use-list order, which a
+        // parsed and a built module need not share) are not IR.
+        std::erase_if(entity, [](const std::string& body_line) {
+            const auto first = body_line.find_first_not_of(' ');
+            return first == std::string::npos || body_line[first] == ';';
+        });
+        for (auto& entity_line : entity) {
+            const auto preds = entity_line.find("; preds = ");
+            if (!entity_line.empty() && entity_line[0] != ' ' && preds != std::string::npos) {
+                entity_line.erase(entity_line.find_last_not_of(' ', preds - 1) + 1);
+            }
+        }
+        out.emplace_back(entity_key(entity.front()), std::move(entity));
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+std::string mismatch(const std::string& key, const std::vector<std::string>* text,
+                     const std::vector<std::string>* llvm) {
+    size_t i = 0;
+    while (text && llvm && i < text->size() && i < llvm->size() && (*text)[i] == (*llvm)[i]) {
+        ++i;
+    }
+    const auto line = [i](const std::vector<std::string>* side) -> std::string {
+        return side && i < side->size() ? (*side)[i] : std::string("<none>");
+    };
+    return "mismatch in " + key + ": text '" + line(text) + "' vs llvm '" + line(llvm) + "'";
+}
+} // namespace
+
+std::string sink_mismatch(const LlvmApi& api, const std::string& text, LLVMModuleRef built) {
+    // Text side: its own context (W5), names kept (LLParser refuses a discard-names context).
+    auto* context = api.LLVMContextCreate();
+    auto* buffer =
+        api.LLVMCreateMemoryBufferWithMemoryRangeCopy(text.data(), text.size(), "text sink");
+    LLVMModuleRef parsed = nullptr;
+    char* message = nullptr;
+    // Takes ownership of the buffer, success or not.
+    if (api.LLVMParseIRInContext(context, buffer, &parsed, &message)) {
+        auto error = take_message(api, message);
+        api.LLVMContextDispose(context);
+        return "text sink module does not parse: " + error;
+    }
+    std::string error;
+    const auto text_printed = simplified_text(api, parsed, error);
+    api.LLVMDisposeModule(parsed);
+    api.LLVMContextDispose(context);
+    auto* clone = api.LLVMCloneModule(built);
+    const auto llvm_printed = simplified_text(api, clone, error);
+    api.LLVMDisposeModule(clone);
+    if (!error.empty()) {
+        return "instsimplify failed: " + error;
+    }
+    const auto text_entities = entities(text_printed);
+    const auto llvm_entities = entities(llvm_printed);
+    size_t t = 0, l = 0;
+    while (t < text_entities.size() || l < llvm_entities.size()) {
+        const auto* a = t < text_entities.size() ? &text_entities[t] : nullptr;
+        const auto* b = l < llvm_entities.size() ? &llvm_entities[l] : nullptr;
+        if (a && b && *a == *b) {
+            ++t;
+            ++l;
+            continue;
+        }
+        if (a && b && a->first == b->first) {
+            return mismatch(a->first, &a->second, &b->second);
+        }
+        if (a && (!b || a->first < b->first)) {
+            return mismatch(a->first, &a->second, nullptr);
+        }
+        return mismatch(b->first, nullptr, &b->second);
+    }
+    return "";
+}
+} // namespace crux

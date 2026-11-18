@@ -1,0 +1,636 @@
+#include "codegen/llvm_sink.hpp"
+
+#include "crux.hpp"
+
+#include <bit>
+#include <cstring>
+#include <sstream>
+#include <stdexcept>
+
+namespace crux {
+using lowering::IrType;
+using lowering::IrTypeNode;
+using lowering::Ref;
+
+namespace {
+[[noreturn]] void internal(const std::string& message) {
+    throw std::logic_error("internal error: IR type mismatch: " + message);
+}
+// `%name` / `@name` / `%"name"` -> `name`.
+std::string unsigiled(const std::string& spelled) {
+    std::string out = spelled.empty() ? spelled : spelled.substr(1);
+    if (out.size() >= 2 && out.front() == '"' && out.back() == '"') {
+        out = out.substr(1, out.size() - 2);
+    }
+    return out;
+}
+LLVMIntPredicate predicate(lowering::Pred pred) {
+    switch (pred) {
+    case lowering::Pred::Eq:
+        return LLVMIntEQ;
+    case lowering::Pred::Ne:
+        return LLVMIntNE;
+    case lowering::Pred::Slt:
+        return LLVMIntSLT;
+    case lowering::Pred::Sle:
+        return LLVMIntSLE;
+    case lowering::Pred::Sgt:
+        return LLVMIntSGT;
+    case lowering::Pred::Sge:
+        return LLVMIntSGE;
+    case lowering::Pred::Ult:
+        return LLVMIntULT;
+    case lowering::Pred::Ule:
+        return LLVMIntULE;
+    case lowering::Pred::Ugt:
+        return LLVMIntUGT;
+    case lowering::Pred::Uge:
+        return LLVMIntUGE;
+    }
+    internal("unknown icmp predicate");
+}
+LLVMRealPredicate predicate(lowering::FPred pred) {
+    switch (pred) {
+    case lowering::FPred::Oeq:
+        return LLVMRealOEQ;
+    case lowering::FPred::Une:
+        return LLVMRealUNE;
+    case lowering::FPred::Olt:
+        return LLVMRealOLT;
+    case lowering::FPred::Ole:
+        return LLVMRealOLE;
+    case lowering::FPred::Ogt:
+        return LLVMRealOGT;
+    case lowering::FPred::Oge:
+        return LLVMRealOGE;
+    case lowering::FPred::Uno:
+        return LLVMRealUNO;
+    }
+    internal("unknown fcmp predicate");
+}
+LLVMOpcode opcode(lowering::BinOp op) {
+    switch (op) {
+    case lowering::BinOp::Add:
+        return LLVMAdd;
+    case lowering::BinOp::Sub:
+        return LLVMSub;
+    case lowering::BinOp::Mul:
+        return LLVMMul;
+    case lowering::BinOp::SDiv:
+        return LLVMSDiv;
+    case lowering::BinOp::UDiv:
+        return LLVMUDiv;
+    case lowering::BinOp::SRem:
+        return LLVMSRem;
+    case lowering::BinOp::URem:
+        return LLVMURem;
+    case lowering::BinOp::Shl:
+        return LLVMShl;
+    case lowering::BinOp::AShr:
+        return LLVMAShr;
+    case lowering::BinOp::LShr:
+        return LLVMLShr;
+    case lowering::BinOp::And:
+        return LLVMAnd;
+    case lowering::BinOp::Or:
+        return LLVMOr;
+    case lowering::BinOp::Xor:
+        return LLVMXor;
+    case lowering::BinOp::FAdd:
+        return LLVMFAdd;
+    case lowering::BinOp::FSub:
+        return LLVMFSub;
+    case lowering::BinOp::FMul:
+        return LLVMFMul;
+    case lowering::BinOp::FDiv:
+        return LLVMFDiv;
+    }
+    internal("unknown binary operator");
+}
+LLVMOpcode opcode(lowering::CastOp op) {
+    switch (op) {
+    case lowering::CastOp::Sext:
+        return LLVMSExt;
+    case lowering::CastOp::Zext:
+        return LLVMZExt;
+    case lowering::CastOp::Trunc:
+        return LLVMTrunc;
+    case lowering::CastOp::SIToFP:
+        return LLVMSIToFP;
+    case lowering::CastOp::UIToFP:
+        return LLVMUIToFP;
+    case lowering::CastOp::FPToSI:
+        return LLVMFPToSI;
+    case lowering::CastOp::FPToUI:
+        return LLVMFPToUI;
+    case lowering::CastOp::FPTrunc:
+        return LLVMFPTrunc;
+    case lowering::CastOp::FPExt:
+        return LLVMFPExt;
+    }
+    internal("unknown cast");
+}
+} // namespace
+
+LlvmSink::LlvmSink(const LlvmApi& llvm, LLVMContextRef llvm_context, const std::string& name,
+                   const TargetDescription& target, bool keep_value_names)
+    : api(llvm), context(llvm_context), keep_names(keep_value_names) {
+    if (!keep_names) {
+        api.LLVMContextSetDiscardValueNames(context, 1);
+    }
+    module = api.LLVMModuleCreateWithNameInContext(name.c_str(), context);
+    // Before the first instruction: alloca / load / store alignments come from it (W4).
+    api.LLVMSetDataLayout(module, target.llvm_datalayout);
+    api.LLVMSetTarget(module, target.llvm_triple);
+    builder = api.LLVMCreateBuilderInContext(context);
+    frame_builder = api.LLVMCreateBuilderInContext(context);
+    // The runtime preamble TextSink::finish prints: declared whether or not the module calls it.
+    auto* ptr = api.LLVMPointerTypeInContext(context, 0);
+    auto* i32 = api.LLVMIntTypeInContext(context, 32);
+    auto* i64 = api.LLVMIntTypeInContext(context, 64);
+    auto* none = api.LLVMVoidTypeInContext(context);
+    const auto declare_runtime = [&](const char* function_name, LLVMTypeRef result,
+                                     std::vector<LLVMTypeRef> params) {
+        return api.LLVMAddFunction(
+            module, function_name,
+            api.LLVMFunctionType(result, params.data(), static_cast<unsigned>(params.size()), 0));
+    };
+    auto* panic = declare_runtime("crux_panic", none, {ptr, ptr, i32, i32});
+    api.LLVMAddAttributeAtIndex(panic, static_cast<unsigned>(LLVMAttributeFunctionIndex),
+                                named_attribute("noreturn"));
+    declare_runtime("crux_allocate", ptr, {i64, ptr, ptr, i32, i32});
+    declare_runtime("crux_deallocate", none, {ptr, ptr});
+    declare_runtime("crux_note_drop", none, {ptr});
+}
+LlvmSink::~LlvmSink() {
+    api.LLVMDisposeBuilder(frame_builder);
+    api.LLVMDisposeBuilder(builder);
+    if (module) {
+        api.LLVMDisposeModule(module);
+    }
+}
+LLVMModuleRef LlvmSink::take() {
+    auto* built = module;
+    module = nullptr;
+    return built;
+}
+Ref LlvmSink::make(LLVMValueRef llvm_value, std::optional<bool> literal) {
+    records.push_back({llvm_value, literal});
+    return Ref{&records.back()};
+}
+LLVMValueRef LlvmSink::value(Ref ref) const {
+    if (!ref) {
+        internal("use of a null IR value");
+    }
+    return static_cast<const Record*>(ref.p)->value;
+}
+const char* LlvmSink::temporary_name() {
+    const auto number = temporary++;
+    if (!keep_names) {
+        return "";
+    }
+    name_buffer = "v" + std::to_string(number);
+    return name_buffer.c_str();
+}
+const char* LlvmSink::local_name(const std::string& spelled) {
+    if (!keep_names) {
+        return "";
+    }
+    name_buffer = unsigiled(spelled);
+    return name_buffer.c_str();
+}
+
+LLVMTypeRef LlvmSink::type(IrType ir) {
+    const IrTypeNode* node = ir.operator->();
+    auto found = types.find(node);
+    if (found != types.end()) {
+        return found->second;
+    }
+    LLVMTypeRef built = nullptr;
+    switch (node->kind) {
+    case IrTypeNode::Void:
+        built = api.LLVMVoidTypeInContext(context);
+        break;
+    case IrTypeNode::Int:
+        built = api.LLVMIntTypeInContext(context, node->bits);
+        break;
+    case IrTypeNode::Float:
+        built = api.LLVMFloatTypeInContext(context);
+        break;
+    case IrTypeNode::Double:
+        built = api.LLVMDoubleTypeInContext(context);
+        break;
+    case IrTypeNode::Ptr:
+        built = api.LLVMPointerTypeInContext(context, 0);
+        break;
+    case IrTypeNode::Array:
+        built = api.LLVMArrayType2(type(node->element), node->length);
+        break;
+    case IrTypeNode::Struct:
+        if (node->named) {
+            // The body arrives with named_type (a recursive struct may name itself through a
+            // pointer only, so the opaque type is enough until then).
+            built = api.LLVMStructCreateNamed(context, unsigiled(node->spelling).c_str());
+        } else {
+            std::vector<LLVMTypeRef> fields;
+            fields.reserve(node->fields.size());
+            for (auto field : node->fields) {
+                fields.push_back(type(field));
+            }
+            built = api.LLVMStructTypeInContext(context, fields.data(),
+                                                static_cast<unsigned>(fields.size()), 0);
+        }
+        break;
+    }
+    types.emplace(node, built);
+    return built;
+}
+void LlvmSink::named_type(IrType named_struct, IrType struct_body) {
+    std::vector<LLVMTypeRef> fields;
+    fields.reserve(struct_body->fields.size());
+    for (auto field : struct_body->fields) {
+        fields.push_back(type(field));
+    }
+    api.LLVMStructSetBody(type(named_struct), fields.data(), static_cast<unsigned>(fields.size()),
+                          0);
+}
+
+LLVMValueRef LlvmSink::floating_value(IrType ir, const std::string& bits) {
+    // `0x` + the IEEE double's 16 hex digits (LLVM's spelling for float and double alike; a
+    // float constant is a double that converts exactly).
+    if (bits.size() != 18 || bits.compare(0, 2, "0x") != 0) {
+        internal("floating constant " + bits);
+    }
+    const auto pattern = std::stoull(bits.substr(2), nullptr, 16);
+    return api.LLVMConstReal(type(ir), std::bit_cast<double>(static_cast<uint64_t>(pattern)));
+}
+LLVMValueRef LlvmSink::init_value(IrType ir, const lowering::Init& init) {
+    using Kind = lowering::Init::Kind;
+    switch (init.kind) {
+    case Kind::Integer:
+        return api.LLVMConstIntOfString(type(ir), init.text.c_str(), 10);
+    case Kind::Floating:
+        return floating_value(ir, init.text);
+    case Kind::Zero:
+        return api.LLVMConstNull(type(ir));
+    case Kind::Bytes:
+        // DontNullTerminate = 0: `[n+1 x i8]` with the NUL, as init_spelling appends `\00`.
+        return api.LLVMConstStringInContext2(context, init.text.data(), init.text.size(), 0);
+    case Kind::Array: {
+        std::vector<LLVMValueRef> elements;
+        elements.reserve(init.elements.size());
+        for (const auto& element : init.elements) {
+            elements.push_back(init_value(init.element, element));
+        }
+        return api.LLVMConstArray2(type(init.element), elements.data(), elements.size());
+    }
+    }
+    throw std::logic_error("internal error: unknown initializer kind");
+}
+Ref LlvmSink::global(const std::string& name, const std::string& linkage, IrType ir,
+                     const lowering::Init& init) {
+    auto* variable = api.LLVMAddGlobal(module, type(ir), unsigiled(name).c_str());
+    api.LLVMSetInitializer(variable, init_value(ir, init));
+    std::istringstream tokens(linkage);
+    std::string token;
+    while (tokens >> token) {
+        if (token == "private") {
+            api.LLVMSetLinkage(variable, LLVMPrivateLinkage);
+        } else if (token == "internal") {
+            api.LLVMSetLinkage(variable, LLVMInternalLinkage);
+        } else if (token == "unnamed_addr") {
+            api.LLVMSetUnnamedAddress(variable, LLVMGlobalUnnamedAddr);
+        } else if (token == "constant") {
+            api.LLVMSetGlobalConstant(variable, 1);
+        } else if (token == "global") {
+            api.LLVMSetGlobalConstant(variable, 0);
+        } else {
+            std::string message = "global " + name;
+            message += " linkage token ";
+            message += token;
+            internal(message);
+        }
+    }
+    return make(variable);
+}
+
+unsigned LlvmSink::attribute_kind(const char* name) {
+    auto found = attribute_kinds.find(name);
+    if (found == attribute_kinds.end()) {
+        const unsigned kind = api.LLVMGetEnumAttributeKindForName(name, std::strlen(name));
+        // 0 = no such attribute in this LLVM: stop rather than drop it silently.
+        if (kind == 0) {
+            internal(std::string("LLVM has no attribute ") + name);
+        }
+        found = attribute_kinds.emplace(name, kind).first;
+    }
+    return found->second;
+}
+LLVMAttributeRef LlvmSink::named_attribute(const char* name) {
+    return api.LLVMCreateEnumAttribute(context, attribute_kind(name), 0);
+}
+LLVMAttributeRef LlvmSink::enum_attribute(lowering::Attribute attribute) {
+    // captures(none) is the integer attribute `captures` with CaptureInfo::none() = 0.
+    if (attribute == lowering::Attribute::CapturesNone) {
+        return api.LLVMCreateEnumAttribute(context, attribute_kind("captures"), 0);
+    }
+    return named_attribute(lowering::text(attribute));
+}
+void LlvmSink::add_attributes(LLVMValueRef function_value, LLVMValueRef call_value, unsigned index,
+                              const lowering::Attributes& attributes) {
+    const auto add = [&](LLVMAttributeRef attribute) {
+        if (call_value) {
+            api.LLVMAddCallSiteAttribute(call_value, index, attribute);
+        } else {
+            api.LLVMAddAttributeAtIndex(function_value, index, attribute);
+        }
+    };
+    for (auto kind : attributes.kinds) {
+        add(enum_attribute(kind));
+    }
+    for (const auto& [key, text] : attributes.strings) {
+        add(api.LLVMCreateStringAttribute(context, key.data(), static_cast<unsigned>(key.size()),
+                                          text.data(), static_cast<unsigned>(text.size())));
+    }
+}
+void LlvmSink::add_signature_attributes(LLVMValueRef function_value, LLVMValueRef call_value,
+                                        const lowering::Callee& callee) {
+    add_attributes(function_value, call_value, LLVMAttributeReturnIndex, callee.result_attributes);
+    const unsigned first = callee.sret ? 2 : 1;
+    if (callee.sret) {
+        add_attributes(function_value, call_value, 1, {{lowering::Attribute::NoAlias}});
+        auto* sret =
+            api.LLVMCreateTypeAttribute(context, attribute_kind("sret"), type(callee.sret));
+        if (call_value) {
+            api.LLVMAddCallSiteAttribute(call_value, 1, sret);
+        } else {
+            api.LLVMAddAttributeAtIndex(function_value, 1, sret);
+        }
+    }
+    for (size_t i = 0; i < callee.param_attributes.size(); ++i) {
+        add_attributes(function_value, call_value, first + static_cast<unsigned>(i),
+                       callee.param_attributes[i]);
+    }
+}
+LLVMValueRef LlvmSink::function(const lowering::Callee& callee) {
+    if (auto* found = api.LLVMGetNamedFunction(module, callee.name.c_str())) {
+        return found;
+    }
+    std::vector<LLVMTypeRef> params;
+    params.reserve(callee.params.size() + 1);
+    if (callee.sret) {
+        params.push_back(api.LLVMPointerTypeInContext(context, 0));
+    }
+    for (auto param : callee.params) {
+        params.push_back(type(param));
+    }
+    auto* signature = api.LLVMFunctionType(type(callee.result), params.data(),
+                                           static_cast<unsigned>(params.size()), 0);
+    auto* created = api.LLVMAddFunction(module, callee.name.c_str(), signature);
+    add_signature_attributes(created, nullptr, callee);
+    return created;
+}
+void LlvmSink::declare(const lowering::Callee& callee) {
+    function(callee);
+}
+void LlvmSink::entry_point(const lowering::Callee& main) {
+    auto* i32 = api.LLVMIntTypeInContext(context, 32);
+    auto* entry_function =
+        api.LLVMAddFunction(module, "main", api.LLVMFunctionType(i32, nullptr, 0, 0));
+    api.LLVMPositionBuilderAtEnd(
+        builder, api.LLVMAppendBasicBlockInContext(context, entry_function, "entry"));
+    auto* callee = function(main);
+    auto* signature = api.LLVMGlobalGetValueType(callee);
+    const bool returns_status = main.result->kind == IrTypeNode::Int && main.result->bits == 32;
+    auto* status = api.LLVMBuildCall2(builder, signature, callee, nullptr, 0,
+                                      returns_status ? local_name("%status") : "");
+    api.LLVMBuildRet(builder, returns_status ? status : api.LLVMConstInt(i32, 0, 0));
+}
+
+void LlvmSink::define(const std::string& linkage, const lowering::Callee& callee,
+                      const std::vector<lowering::Parameter>& parameter_list,
+                      const lowering::Attributes& attributes) {
+    current = function(callee);
+    if (linkage == "internal") {
+        api.LLVMSetLinkage(current, LLVMInternalLinkage);
+    } else if (linkage == "private") {
+        api.LLVMSetLinkage(current, LLVMPrivateLinkage);
+    } else {
+        internal("define @" + callee.name + " linkage " + linkage);
+    }
+    add_attributes(current, nullptr, static_cast<unsigned>(LLVMAttributeFunctionIndex), attributes);
+    parameters.clear();
+    unsigned index = 0;
+    if (callee.sret) {
+        auto* sret = api.LLVMGetParam(current, index++);
+        const auto* spelled = local_name("%ret");
+        api.LLVMSetValueName2(sret, spelled, std::strlen(spelled));
+        parameters["%ret"] = make(sret);
+    }
+    for (const auto& parameter_entry : parameter_list) {
+        add_attributes(current, nullptr, index + 1, parameter_entry.attributes);
+        auto* argument = api.LLVMGetParam(current, index++);
+        const auto* spelled = local_name(parameter_entry.name);
+        api.LLVMSetValueName2(argument, spelled, std::strlen(spelled));
+        parameters[parameter_entry.name] = make(argument);
+    }
+}
+void LlvmSink::open(const std::string& name, IrType) {
+    if (!current) {
+        internal("body of @" + name + " opened without a definition");
+    }
+    entry = api.LLVMAppendBasicBlockInContext(context, current, "entry");
+    api.LLVMPositionBuilderAtEnd(builder, entry);
+    frame_end = nullptr;
+    temporary = 0;
+    labels.clear();
+    // The builder names the first block `entry` (FunctionBuilder::open); a phi or branch may
+    // name it like any other label.
+    labels.emplace("entry", std::make_pair(entry, true));
+}
+void LlvmSink::close() {
+    for (const auto& [label, state] : labels) {
+        if (!state.second) {
+            internal("branch to %" + label + ", which never begins");
+        }
+    }
+    current = nullptr;
+    entry = nullptr;
+    frame_end = nullptr;
+    parameters.clear();
+    labels.clear();
+}
+LLVMBasicBlockRef LlvmSink::block(const std::string& label) {
+    auto found = labels.find(label);
+    if (found == labels.end()) {
+        auto* created = api.LLVMCreateBasicBlockInContext(context, keep_names ? label.c_str() : "");
+        found = labels.emplace(label, std::make_pair(created, false)).first;
+    }
+    return found->second.first;
+}
+void LlvmSink::begin(const std::string& label) {
+    auto* target = block(label);
+    labels[label].second = true;
+    api.LLVMAppendExistingBasicBlock(current, target);
+    api.LLVMPositionBuilderAtEnd(builder, target);
+}
+Ref LlvmSink::parameter(const std::string& name) {
+    auto found = parameters.find(name);
+    if (found == parameters.end()) {
+        internal("no parameter " + name);
+    }
+    return found->second;
+}
+void LlvmSink::position_frame() {
+    auto* next =
+        frame_end ? api.LLVMGetNextInstruction(frame_end) : api.LLVMGetFirstInstruction(entry);
+    if (next) {
+        api.LLVMPositionBuilderBefore(frame_builder, next);
+    } else {
+        api.LLVMPositionBuilderAtEnd(frame_builder, entry);
+    }
+}
+Ref LlvmSink::frame_alloca(const std::string& slot, IrType ir) {
+    position_frame();
+    frame_end = api.LLVMBuildAlloca(frame_builder, type(ir), local_name(slot));
+    return make(frame_end);
+}
+void LlvmSink::frame_store(Ref stored, IrType, Ref dest) {
+    position_frame();
+    frame_end = api.LLVMBuildStore(frame_builder, value(stored), value(dest));
+}
+
+Ref LlvmSink::integer(IrType ir, const std::string& digits) {
+    std::optional<bool> literal;
+    if (digits == "1" || digits == "0") {
+        literal = digits == "1";
+    }
+    return make(api.LLVMConstIntOfString(type(ir), digits.c_str(), 10), literal);
+}
+Ref LlvmSink::floating(IrType ir, const std::string& bits) {
+    return make(floating_value(ir, bits));
+}
+Ref LlvmSink::poison(IrType ir) {
+    return make(api.LLVMGetPoison(type(ir)));
+}
+Ref LlvmSink::boolean(bool truth) {
+    return make(api.LLVMConstInt(api.LLVMIntTypeInContext(context, 1), truth ? 1 : 0, 0), truth);
+}
+std::optional<bool> LlvmSink::known_bool(Ref operand) const {
+    if (!operand) {
+        internal("use of a null IR value");
+    }
+    return static_cast<const Record*>(operand.p)->literal;
+}
+
+Ref LlvmSink::load(IrType ir, Ref from) {
+    return make(api.LLVMBuildLoad2(builder, type(ir), value(from), temporary_name()));
+}
+void LlvmSink::store(IrType, Ref stored, Ref dest) {
+    api.LLVMBuildStore(builder, value(stored), value(dest));
+}
+Ref LlvmSink::gep(IrType source, Ref base, const std::vector<std::pair<IrType, Ref>>& indices,
+                  bool inbounds) {
+    std::vector<LLVMValueRef> operands;
+    operands.reserve(indices.size());
+    for (const auto& index : indices) {
+        operands.push_back(value(index.second));
+    }
+    auto* built =
+        inbounds
+            ? api.LLVMBuildInBoundsGEP2(builder, type(source), value(base), operands.data(),
+                                        static_cast<unsigned>(operands.size()), temporary_name())
+            : api.LLVMBuildGEP2(builder, type(source), value(base), operands.data(),
+                                static_cast<unsigned>(operands.size()), temporary_name());
+    return make(built);
+}
+Ref LlvmSink::icmp(lowering::Pred pred, IrType, Ref a, Ref b) {
+    return make(api.LLVMBuildICmp(builder, predicate(pred), value(a), value(b), temporary_name()));
+}
+Ref LlvmSink::fcmp(lowering::FPred pred, IrType, Ref a, Ref b) {
+    return make(api.LLVMBuildFCmp(builder, predicate(pred), value(a), value(b), temporary_name()));
+}
+Ref LlvmSink::binary(lowering::BinOp op, IrType, Ref a, Ref b) {
+    return make(api.LLVMBuildBinOp(builder, opcode(op), value(a), value(b), temporary_name()));
+}
+Ref LlvmSink::fneg(IrType, Ref a) {
+    return make(api.LLVMBuildFNeg(builder, value(a), temporary_name()));
+}
+Ref LlvmSink::cast(lowering::CastOp op, IrType, Ref operand, IrType to) {
+    return make(api.LLVMBuildCast(builder, opcode(op), value(operand), type(to), temporary_name()));
+}
+Ref LlvmSink::extract(IrType, Ref aggregate, size_t index) {
+    return make(api.LLVMBuildExtractValue(builder, value(aggregate), static_cast<unsigned>(index),
+                                          temporary_name()));
+}
+Ref LlvmSink::insert(IrType, Ref aggregate, IrType, Ref element, size_t index) {
+    return make(api.LLVMBuildInsertValue(builder, value(aggregate), value(element),
+                                         static_cast<unsigned>(index), temporary_name()));
+}
+Ref LlvmSink::phi(IrType ir, const std::vector<std::pair<Ref, std::string>>& incoming) {
+    auto* built = api.LLVMBuildPhi(builder, type(ir), temporary_name());
+    std::vector<LLVMValueRef> values;
+    std::vector<LLVMBasicBlockRef> blocks;
+    values.reserve(incoming.size());
+    blocks.reserve(incoming.size());
+    for (const auto& [operand, from] : incoming) {
+        values.push_back(value(operand));
+        blocks.push_back(block(from));
+    }
+    api.LLVMAddIncoming(built, values.data(), blocks.data(), static_cast<unsigned>(values.size()));
+    return make(built);
+}
+Ref LlvmSink::call(const lowering::Callee& callee, const std::vector<Ref>& arguments, Ref sret) {
+    auto* target = function(callee);
+    std::vector<LLVMValueRef> operands;
+    operands.reserve(arguments.size() + 1);
+    if (callee.sret) {
+        operands.push_back(value(sret));
+    }
+    for (auto argument : arguments) {
+        operands.push_back(value(argument));
+    }
+    const bool none = callee.result->kind == IrTypeNode::Void;
+    // A void call takes no name (W2) and, as in TextSink, no temporary number.
+    auto* built =
+        api.LLVMBuildCall2(builder, api.LLVMGlobalGetValueType(target), target, operands.data(),
+                           static_cast<unsigned>(operands.size()), none ? "" : temporary_name());
+    add_signature_attributes(nullptr, built, callee);
+    if (none) {
+        return {};
+    }
+    return make(built);
+}
+
+void LlvmSink::br(const std::string& target) {
+    api.LLVMBuildBr(builder, block(target));
+}
+void LlvmSink::cond_br(Ref condition, const std::string& yes, const std::string& no) {
+    api.LLVMBuildCondBr(builder, value(condition), block(yes), block(no));
+}
+void LlvmSink::switch_(IrType, Ref operand, const std::string& otherwise,
+                       const std::vector<std::pair<Ref, std::string>>& cases) {
+    auto* built = api.LLVMBuildSwitch(builder, value(operand), block(otherwise),
+                                      static_cast<unsigned>(cases.size()));
+    for (const auto& [match, target] : cases) {
+        api.LLVMAddCase(built, value(match), block(target));
+    }
+}
+void LlvmSink::ret(IrType, Ref returned) {
+    api.LLVMBuildRet(builder, value(returned));
+}
+void LlvmSink::ret_void() {
+    api.LLVMBuildRetVoid(builder);
+}
+void LlvmSink::unreachable() {
+    api.LLVMBuildUnreachable(builder);
+}
+
+LLVMModuleRef lower_to_llvm(const Program& program, const LoweringOptions& options,
+                            LLVMContextRef context, bool keep_names) {
+    lowering::IrTypes types;
+    LlvmSink sink(llvm_api(), context, "crux", *program.target, keep_names);
+    lowering::lower(program, options, types, sink);
+    return sink.take();
+}
+} // namespace crux

@@ -167,10 +167,10 @@ target_include_directories(crux_frontend PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}
 target_include_directories(crux_frontend SYSTEM PRIVATE third_party/tomlplusplus)
 target_compile_options(crux_frontend PRIVATE -Wall -Wextra -Wconversion -Wshadow)
 # In-process LLVM (fast-builds P1b): headers vendored in third_party/llvm, library loaded at run time.
-add_library(crux_codegen STATIC src/codegen/llvm_api.cpp src/codegen/link.cpp src/codegen/emit.cpp)
+add_library(crux_codegen STATIC src/codegen/llvm_api.cpp src/codegen/link.cpp src/codegen/emit.cpp src/codegen/llvm_sink.cpp src/codegen/sink_check.cpp)
 target_include_directories(crux_codegen PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_include_directories(crux_codegen SYSTEM PUBLIC third_party/llvm/include)
-target_link_libraries(crux_codegen PUBLIC ${CMAKE_DL_LIBS})
+target_link_libraries(crux_codegen PUBLIC crux_frontend ${CMAKE_DL_LIBS})
 target_compile_options(crux_codegen PRIVATE -Wall -Wextra -Wconversion -Wshadow)
 add_executable(cruxc src/main.cpp "${CMAKE_CURRENT_BINARY_DIR}/generated/build_id.hpp")
 target_link_libraries(cruxc PRIVATE crux_frontend crux_codegen crux_runtime)
@@ -267,6 +267,11 @@ if(BUILD_TESTING)
   target_link_libraries(crux-llvm-smoke PRIVATE crux_frontend crux_codegen)
   target_compile_options(crux-llvm-smoke PRIVATE -Wall -Wextra -Wconversion -Wshadow)
   add_test(NAME llvm-smoke COMMAND crux-llvm-smoke)
+  # TextSink vs LlvmSink per op group, and the D22 sink_mismatch normalisation (P1b 10a-2).
+  add_executable(crux-llvm-sink-tests tests/llvm_sink.cpp)
+  target_link_libraries(crux-llvm-sink-tests PRIVATE crux_frontend crux_codegen)
+  target_compile_options(crux-llvm-sink-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)
+  add_test(NAME llvm-sink COMMAND crux-llvm-sink-tests)
   add_executable(crux-capture-tests tests/process_capture.cpp)
   target_link_libraries(crux-capture-tests PRIVATE crux_frontend)
   target_compile_options(crux-capture-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)
@@ -274,7 +279,7 @@ if(BUILD_TESTING)
   if(WIN32 AND NOT CRUX_FUZZ)
     # Each executable running frontend code reserves the 8 MiB main stack (src/stack.hpp).
     set(CRUX_STACK_CHECKED cruxc crux crux-fuzz-formatter-inject crux-type-tests crux-target-tests
-        crux-ir-failure-tests crux-ir-builder-tests crux-llvm-smoke crux-layout-probe)
+        crux-ir-failure-tests crux-ir-builder-tests crux-llvm-smoke crux-llvm-sink-tests crux-layout-probe)
     foreach(stage IN LISTS CRUX_FUZZ_STAGES)
       list(APPEND CRUX_STACK_CHECKED crux-fuzz-${stage})
     endforeach()
@@ -371,6 +376,6 @@ if(BUILD_TESTING)
     CompilerTests.test_aggregate_copy_semantics CompilerTests.test_aggregate_branch_values
     CompilerTests.test_aggregate_ir_gate CompilerTests.test_aggregate_scratch_reuse)
   # "fast" = everything but the full conformance run; .githooks/pre-push runs ctest -C Fast -L fast.
-  set_tests_properties(type-parser utf8-core utf8-oracle target-model layout-vs-llvm ir-failure ir-builder llvm-smoke process-capture lowering-escapes llvm-vendor runtime-embed build-id project-tool
+  set_tests_properties(type-parser utf8-core utf8-oracle target-model layout-vs-llvm ir-failure ir-builder llvm-smoke llvm-sink process-capture lowering-escapes llvm-vendor runtime-embed build-id project-tool
     formatter conformance-smoke host-lease bench-units runtime-struct-step PROPERTIES LABELS fast)
 endif()
