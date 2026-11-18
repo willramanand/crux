@@ -25,3 +25,4 @@ date,step,role,model,tokens,tool_uses,minutes
 2026-11-18,p1b-10a2,builder+reviewer,opus,214035,185,45.0
 2026-11-18,p1b-10b,builder+reviewer+fix,opus+sonnet,351140,221,67.6
 2026-11-18,tool-gates,builder+reviewer,sonnet+opus,120486,37,13.6
+2026-11-18,p1b-11a,builder+reviewer+fix,opus+sonnet,324621,302,63.3

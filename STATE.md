@@ -18,9 +18,15 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
 
 ## Next
 1. P1b 11b "Fatal + crash (D24)": `docs/architecture/fast-builds-p1b-plan.md` `### 11b` (l.~320); then 11c audit,
-   11d phase end.
-2. After P1b: P1c per ROADMAP P1, then borrow-check stopgap (ROADMAP P1 "Stopgap"), then R2 text (std bar);
-   R3 step 0 + review / merge editors / LSP (rename script first).
+   11d phase end. Autorun (memory `autorun-active`): crew-step workflow `.claude/workflows/crux-step.js`, gates via
+   `scripts/gates.ps1` (pwsh 7). Main local, unpushed since 080eb07; push at 11d (pre-push hook).
+   Carry into 11b brief: drop dead `IrFault::Verify` branch `src/ir_failure.cpp:66-73` + crux.hpp comment;
+   `builder.hpp:~294` comment `lowering::IrCounts`. Into 11d: TOOLCHAIN.md l.86-87,93 + IMPLEMENTATION.md item 1
+   (clang -> in-process LLVM); `benchmark_compile.py:412-418` unchecked rc; gates.ps1 per-gate env (G5 + SINK_CHECK)
+   + pwsh-5 clear error; Linux `test_type_aliases` CPU-ratio flake under load.
+   D18 lead call: stage split moved (verify now in `llvm_ir`) -> judge on llvm_ir+object 0.59x/0.62x <= 0.70 = met.
+2. After P1b: P1c per ROADMAP P1 -> borrow-check stopgap (ROADMAP P1 "Stopgap") -> R1d i128/u128 (ROADMAP R1d)
+   -> R2 text (std bar) -> R3 step 0 + review / merge editors / LSP (rename script first) -> R4 -> P2.
 
 User review: D14 (fast-builds.md "Calls" 14: speed claims quote `c_byptr`, `c` = band reference); D15 (Calls 15:
 timings JSON drops runtime cache stages, schema 0.2); D17 (Calls 17: link guard refuses name-surrogate reparse
