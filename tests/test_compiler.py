@@ -2346,7 +2346,8 @@ class CompilerTests(unittest.TestCase):
                                                        "ir_instructions","processes_spawned"])
         built,reused=first["counters"],second["counters"]
         self.assertEqual((built["cgus_built"],built["cgus_reused"],reused["cgus_built"],reused["cgus_reused"]),(1,0,0,1))
-        self.assertEqual(built["processes_spawned"],2 if first["runtime_cache_hit"] else 3)
+        # Object generation + link; the panic runtime is embedded, never compiled per build.
+        self.assertEqual(built["processes_spawned"],2)
         self.assertEqual(reused["processes_spawned"],0)
         self.assertEqual((reused["functions_lowered"],reused["ir_instructions"]),(0,0))
         self.assertGreaterEqual(built["functions_lowered"],2)  # f, main (+ the entry point)
@@ -2381,43 +2382,63 @@ class CompilerTests(unittest.TestCase):
         after={p:p.stat().st_mtime_ns for p in (WORK/".crux").rglob("*") if p.is_file()}
         self.assertEqual(before,after)
 
-    def test_runtime_object_cache(self):
-        source=self.fixture("module runtime_cache; fn main():i32{return 42;}","runtime cache $ with spaces")
+    def test_embedded_runtime(self):
+        """The panic runtime is precompiled into cruxc: no runtime compile, slot or C headers."""
+        source=self.fixture("module embedded_runtime; fn main():i32{return 42;}","embedded runtime $ with spaces")
         output=source.parent/("program.exe" if os.name=="nt" else "program")
         timing=source.parent/"timings.json"
         # A private cache root keeps the cold build cold regardless of earlier tests.
         cache_root=source.parent/"cache root"
-        def build(env=None,target=output):
-            result=subprocess.run([str(COMPILER),"build",str(source),"-o",str(target),"--timings",str(timing),"--cache-root",str(cache_root),"--format","json"],cwd=WORK,env=env,capture_output=True,text=True,timeout=30)
+        # Leftovers of the old shared runtime cache (crux-runtime-3) are never read: a damaged
+        # slot object would fail the link if it were.
+        stale=cache_root/"runtime"/("0"*32)
+        stale.mkdir(parents=True)
+        (stale/"panic.o").write_bytes(b"damaged runtime")
+        (stale/"runtime-inputs").write_text("crux-runtime-3\n")
+        # C header search overrides cannot matter: nothing is compiled from C at build time.
+        poisoned=source.parent/"poisoned include"
+        poisoned.mkdir()
+        for header in ("stdio.h","stdlib.h","stdint.h","stddef.h"):
+            (poisoned/header).write_text("#error poisoned header\n")
+        env=dict(os.environ);env["CPATH"]=env["C_INCLUDE_PATH"]=env["INCLUDE"]=str(poisoned)
+        def build(*extra,target=output,expected=42):
+            result=subprocess.run([str(COMPILER),"build",str(source),"-o",str(target),"--timings",str(timing),"--cache-root",str(cache_root),"--format","json",*extra],cwd=WORK,env=env,capture_output=True,text=True,timeout=60)
             self.assertEqual(result.returncode,0,self.envelope(result))
-            self.assertEqual(subprocess.run([str(target)]).returncode,42)
-            return json.loads(timing.read_text())
-        cold=build();self.assertFalse(cold["runtime_cache_hit"])
-        self.assertIn("runtime_compilation",cold["milliseconds"])
-        source.write_text(source.read_text().replace("return 42;","return 6*7;"))
-        edited=build();self.assertFalse(edited["cache_hit"]);self.assertTrue(edited["runtime_cache_hit"])
-        self.assertNotIn("runtime_compilation",edited["milliseconds"])
+            self.assertEqual(subprocess.run([str(target)],capture_output=True).returncode,expected)
+            data=json.loads(timing.read_text())
+            self.assertNotIn("runtime_compilation",data["milliseconds"])
+            self.assertNotIn("runtime_cache_validation",data["milliseconds"])
+            self.assertNotIn("runtime_cache_hit",data)
+            return data
+        cold=build()
+        self.assertFalse(cold["cache_hit"])
+        self.assertEqual(cold["counters"]["processes_spawned"],2)  # object generation + link only
+        self.assertIn("link",cold["milliseconds"])
         self.assertTrue(build()["cache_hit"])
-        # The runtime object is shared by every build with the same runtime context.
-        other=source.parent/("other.exe" if os.name=="nt" else "other")
-        shared=build(target=other);self.assertFalse(shared["cache_hit"]);self.assertTrue(shared["runtime_cache_hit"])
-        self.assertNotIn("runtime_compilation",shared["milliseconds"])
-        slots=list((cache_root/"runtime").glob("*/panic.o"))
-        self.assertEqual(len(slots),1,slots)
-        slot=slots[0].parent
-        (slot/"panic.o").write_bytes(b"damaged runtime")
-        damaged=build();self.assertFalse(damaged["cache_hit"]);self.assertFalse(damaged["runtime_cache_hit"])
-        (slot/"panic.d").write_text("malformed dependency output")
-        self.assertFalse(build()["runtime_cache_hit"])
-        self.assertTrue(build()["runtime_cache_hit"])
-        # Include-search overrides are deliberately uncached, including directory additions, and
-        # never publish into (or evict) the shared runtime slot.
-        before=(slot/"panic.o").read_bytes()
-        env=dict(os.environ);env["CPATH"]=str(source.parent)
-        self.assertFalse(build(env)["runtime_cache_hit"])
-        self.assertFalse(build(env)["runtime_cache_hit"])
-        self.assertEqual((slot/"panic.o").read_bytes(),before)
-        self.assertTrue(build()["runtime_cache_hit"])
+        self.assertEqual((stale/"panic.o").read_bytes(),b"damaged runtime")
+        self.assertEqual(sorted(p.name for p in (cache_root/"runtime").iterdir()),[stale.name])
+        # Every embedded variant (O0/O2 x resource tracing) links and runs; a panic reaches the
+        # runtime's handler (exit status and message from runtime/panic.c).
+        build("--release",target=source.parent/("release.exe" if os.name=="nt" else "release"))
+        traced=source.parent/("traced.exe" if os.name=="nt" else "traced")
+        for extra in ((),("--release",)):
+            build("--trace-resources",*extra,target=traced)
+        source.write_text("module embedded_runtime; fn main():i32{var x:i32=2147483647;x=x+1;return x;}")
+        for extra in ((),("--release",)):
+            result=subprocess.run([str(COMPILER),"build",str(source),"-o",str(output),"--cache-root",str(cache_root),"--format","json",*extra],cwd=WORK,env=env,capture_output=True,text=True,timeout=60)
+            self.assertEqual(result.returncode,0,self.envelope(result))
+            run=subprocess.run([str(output)],capture_output=True,text=True,timeout=10)
+            self.assertNotEqual(run.returncode,0)
+            self.assertIn("P0001",run.stderr)
+        # Analysis-only profiles never need an embedded runtime: check passes, build is refused
+        # before any runtime lookup.
+        for target in json.loads(self.invoke("capabilities","--format","json").stdout)["targets"]:
+            if target["code_generation"]=="host_only":continue
+            name=target["name"]
+            self.envelope(self.invoke("check",source,"--target",name,"--format","json"))
+            refused=self.invoke("build",source,"--target",name,"--format","json")
+            self.assertNotEqual(refused.returncode,0)
+            self.assertIn("E0901",refused.stdout)
 
     def test_concurrent_builds(self):
         """Simultaneous builds must serialize per output and never record a stale binary."""
@@ -2449,11 +2470,14 @@ class CompilerTests(unittest.TestCase):
             finish(a);finish(b)
             self.envelope(self.invoke("build",source,"-o",shared,"--cache-root",cache_root,"--format","json"))
             self.assertEqual(subprocess.run([str(shared)],timeout=10).returncode,second,f"round {round}")
-            # Same content, distinct outputs: the shared runtime slot is contended (cold on
-            # round 0, refreshed after damage on later rounds).
+            # Same content, distinct outputs: concurrent cold builds share the cache root. Each
+            # links the embedded runtime from its own staging directory; the published panic.o
+            # copies are never read back, so damaging them (later rounds) changes nothing.
             if round:
-                for slot in (cache_root/"runtime").glob("*/panic.o"):
-                    slot.write_bytes(b"damaged runtime")
+                copies=list((cache_root/"cache").glob("*/panic.o"))
+                self.assertTrue(copies)
+                for copy in copies:
+                    copy.write_bytes(b"damaged runtime")
             outputs=[source.parent/f"copy{round}_{i}{suffix}" for i in range(3)]
             for process in [start(target) for target in outputs]:
                 finish(process)

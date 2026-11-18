@@ -102,9 +102,6 @@ BoundedRead read_bounded(const std::filesystem::path& path, size_t limit);
 // inputs (cache records, build products, manifests).
 std::string read_file(const std::filesystem::path& path, size_t limit = size_t{256} * 1024 * 1024);
 bool same_path(const std::filesystem::path& a, const std::filesystem::path& b);
-std::optional<std::string> runtime_record(const std::filesystem::path& dependencies,
-                                          const std::filesystem::path& object,
-                                          const std::string& context);
 void write_file(const std::filesystem::path& path, const std::string& text);
 // Writes a sibling staging file and renames it over `path`: readers see old or new, never partial.
 void replace_file(const std::filesystem::path& path, const std::string& text);

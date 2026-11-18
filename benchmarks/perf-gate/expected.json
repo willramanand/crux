@@ -22,7 +22,7 @@
      "ir_instructions": 95113,
      "cgus_built": 1,
      "cgus_reused": 0,
-     "processes_spawned": 3,
+     "processes_spawned": 2,
      "bytes_hashed": 4769597
     },
     "noop": {
@@ -42,8 +42,8 @@
      "bytes_hashed": 4769913
     }
    },
-   "recorded_utc": "2026-11-18T03:24:46+00:00",
-   "reason": "step 3: first record (timings schema 0.2 counters)",
+   "recorded_utc": "2026-11-18T09:00:03+00:00",
+   "reason": "fast-builds step 5: panic runtime embedded in cruxc, no per-build runtime compile (cold processes_spawned 3 -> 2)",
    "crux_version": "crux 0.3.10-prototype"
   },
   "windows-amd64": {
@@ -57,7 +57,7 @@
      "ir_instructions": 95113,
      "cgus_built": 1,
      "cgus_reused": 0,
-     "processes_spawned": 3,
+     "processes_spawned": 2,
      "bytes_hashed": 4759848
     },
     "noop": {
@@ -77,8 +77,8 @@
      "bytes_hashed": 4760164
     }
    },
-   "recorded_utc": "2026-11-18T03:20:23+00:00",
-   "reason": "step 3: first record (timings schema 0.2 counters)",
+   "recorded_utc": "2026-11-18T08:56:54+00:00",
+   "reason": "fast-builds step 5: panic runtime embedded in cruxc, no per-build runtime compile (cold processes_spawned 3 -> 2)",
    "crux_version": "crux 0.3.10-prototype"
   }
  },
@@ -92,6 +92,16 @@
    "platform": "linux-x86_64",
    "recorded_utc": "2026-11-18T03:24:46+00:00",
    "reason": "step 3: first record (timings schema 0.2 counters)"
+  },
+  {
+   "platform": "windows-amd64",
+   "recorded_utc": "2026-11-18T08:56:54+00:00",
+   "reason": "fast-builds step 5: panic runtime embedded in cruxc, no per-build runtime compile (cold processes_spawned 3 -> 2)"
+  },
+  {
+   "platform": "linux-x86_64",
+   "recorded_utc": "2026-11-18T09:00:03+00:00",
+   "reason": "fast-builds step 5: panic runtime embedded in cruxc, no per-build runtime compile (cold processes_spawned 3 -> 2)"
   }
  ]
 }

@@ -1,6 +1,7 @@
 #include "build_id.hpp"
 #include "config.hpp"
 #include "crux.hpp"
+#include "runtime_embed.hpp"
 #include "stack.hpp"
 
 #include <chrono>
@@ -17,62 +18,6 @@ namespace fs = std::filesystem;
 using namespace crux;
 namespace {
 const char* const host = host_target().name;
-constexpr char runtime[] = R"C(#include <stdio.h>
-#include <stdlib.h>
-#include <stdint.h>
-#include <stddef.h>
-_Noreturn void crux_panic(const char* category, const char* file, unsigned line, unsigned column) {
-    fprintf(stderr, "%s:%u:%u: %s\n", file, line, column, category);
-    fflush(stderr);
-#ifdef _WIN32
-    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
-#endif
-    abort();
-}
-#if CRUX_TRACE_RESOURCES
-typedef union {
-    long double alignment;
-    void* pointer_alignment;
-    struct { uint64_t id; } info;
-} CruxHeader;
-static uint64_t next_resource;
-#endif
-void* crux_allocate(size_t bytes, const char* type, const char* file, unsigned line, unsigned column) {
-    if (!bytes) { bytes = 1; }
-#if CRUX_TRACE_RESOURCES
-    if (bytes > SIZE_MAX - sizeof(CruxHeader) || next_resource == UINT64_MAX) {
-        crux_panic("P0005: allocation failed", file, line, column);
-    }
-    CruxHeader* header = malloc(sizeof(CruxHeader) + bytes);
-    if (!header) { crux_panic("P0005: allocation failed", file, line, column); }
-    header->info.id = ++next_resource;
-    fprintf(stderr, "crux.alloc %llu %s\n", (unsigned long long)header->info.id, type);
-    return header + 1;
-#else
-    (void)type;
-    void* pointer = malloc(bytes);
-    if (!pointer) { crux_panic("P0005: allocation failed", file, line, column); }
-    return pointer;
-#endif
-}
-void crux_deallocate(void* pointer, const char* type) {
-#if CRUX_TRACE_RESOURCES
-    CruxHeader* header = (CruxHeader*)pointer - 1;
-    fprintf(stderr, "crux.free %llu %s\n", (unsigned long long)header->info.id, type);
-    free(header);
-#else
-    (void)type;
-    free(pointer);
-#endif
-}
-void crux_note_drop(const char* type) {
-#if CRUX_TRACE_RESOURCES
-    fprintf(stderr, "crux.drop %s\n", type);
-#else
-    (void)type;
-#endif
-}
-)C";
 void help() {
     std::cout << "Crux " CRUX_COMPILER_VERSION " (LLVM " CRUX_LLVM_VERSION ")\n"
                  "  cruxc check FILE.cx [--format json]\n"
@@ -190,22 +135,27 @@ void capabilities(const TargetDescription& selected) {
            "\"conservative_analysis_diagnostic\":\"E0902\",\"parser_recovery\":\"statements_and_"
            "declarations\",\"cache_scope\":\"whole_local_module_graph\"}\n";
 }
-void host_paths(std::vector<std::string>& arguments, const std::string& paths,
-                const std::string& flag) {
-#ifdef _WIN32
-    std::istringstream input(paths);
-    std::string path;
-    while (std::getline(input, path, ';')) {
-        if (!path.empty()) {
-            arguments.push_back(flag);
-            arguments.push_back(path);
+// The configured native link (config.hpp, scripts/link_command.cmake): the captured driver
+// arguments with the placeholder input replaced by `objects` and the placeholder output (alone
+// or as a flag's suffix, e.g. `-out:`) by `output`.
+std::vector<std::string> link_command(const std::vector<std::string>& objects,
+                                      const fs::path& output) {
+    static const char* const captured[] = {CRUX_LINK_ARGUMENTS nullptr};
+    const std::string_view input = CRUX_LINK_INPUT_PLACEHOLDER,
+                           placeholder = CRUX_LINK_OUTPUT_PLACEHOLDER;
+    std::vector<std::string> arguments{fs::path(CRUX_LINKER_PATH).string()};
+    for (const auto* const* at = captured; *at; ++at) {
+        const std::string_view argument = *at;
+        if (argument == input) {
+            arguments.insert(arguments.end(), objects.begin(), objects.end());
+        } else if (!placeholder.empty() && argument.ends_with(placeholder)) {
+            arguments.push_back(std::string(argument.substr(0, argument.size() - placeholder.size())) +
+                                output.string());
+        } else {
+            arguments.emplace_back(argument);
         }
     }
-#else
-    (void)arguments;
-    (void)paths;
-    (void)flag;
-#endif
+    return arguments;
 }
 // Emptied on creation (a crashed run may have left files) and removed on scope exit.
 struct ScratchDirectory {
@@ -309,7 +259,6 @@ struct Timings {
     std::map<std::string, double> stages;
     Counters counters;
     bool hit = false;
-    bool runtime_hit = false;
     template <class F> auto measure(const std::string& name, F action) {
         auto before = std::chrono::steady_clock::now();
         if constexpr (std::is_void_v<decltype(action())>) {
@@ -328,7 +277,6 @@ struct Timings {
     std::string json() const {
         std::ostringstream out;
         out << "{\"schema_version\":\"0.2\",\"cache_hit\":" << (hit ? "true" : "false")
-            << ",\"runtime_cache_hit\":" << (runtime_hit ? "true" : "false")
             << ",\"milliseconds\":{";
         size_t i = 0;
         for (const auto& [name, ms] : stages) {
@@ -456,6 +404,16 @@ static int run_compiler(int argc, char** argv) {
                             "' is unavailable; use check for cross-target analysis",
                         {0, 0});
         }
+        std::string_view runtime_bytes;
+        if (command != "check") {
+            runtime_bytes = embedded_runtime(selected->llvm_triple, release, trace_resources);
+            if (runtime_bytes.empty()) {
+                source.fail("E9000",
+                            "this compiler embeds no panic runtime for target '" + target +
+                                "'; rebuild the compiler on that host",
+                            {0, 0});
+            }
+        }
         const char* const triple = selected->llvm_triple;
         auto entry =
             timings.measure("read", [&] { return read_bounded(input, source_size_limit()); });
@@ -566,40 +524,32 @@ static int run_compiler(int argc, char** argv) {
             std::to_string(fs::last_write_time(clang_path).time_since_epoch().count()) + "\n" +
             compiler_identity;
         std::string environment;
-        bool ambient_includes = false;
         for (const auto* name :
              {"CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH", "COMPILER_PATH",
               "GCC_EXEC_PREFIX", "LIBRARY_PATH", "LIB", "LIBPATH", "INCLUDE", "CL", "_CL_"}) {
             auto value = environment_value(name);
             environment += std::string(name) + '=' + (value ? fingerprint(*value) : "unset") + '\n';
-            if (value && !value->empty() &&
-                (std::string_view(name) == "CPATH" || std::string_view(name) == "C_INCLUDE_PATH" ||
-                 std::string_view(name) == "CPLUS_INCLUDE_PATH" ||
-                 std::string_view(name) == "OBJC_INCLUDE_PATH")) {
-                ambient_includes = true;
-            }
         }
         toolchain += "\nenvironment=" + fingerprint(environment);
-        const fs::path linker_path = CRUX_LLD_PATH;
-        if (!linker_path.empty()) {
-            if (!fs::is_regular_file(linker_path)) {
-                source.fail("E9000", "configured LLD is missing; reconfigure the compiler", {0, 0});
-            }
-            toolchain +=
-                "\nlinker=" + linker_path.string() + '\n' +
-                std::to_string(fs::last_write_time(linker_path).time_since_epoch().count());
+        const fs::path linker_path = CRUX_LINKER_PATH;
+        if (!fs::is_regular_file(linker_path)) {
+            source.fail("E9000", "configured linker is missing; reconfigure the compiler", {0, 0});
         }
+        toolchain += "\nlinker=" + linker_path.string() + '\n' +
+                     std::to_string(fs::last_write_time(linker_path).time_since_epoch().count());
+        // The panic runtime is precompiled into this compiler (runtime_embed.hpp); its bytes are
+        // keyed by content, so no runtime cache slot exists (crux-runtime-3 slots are ignored).
+        const auto runtime_object_bytes = std::string(runtime_bytes);
+        const std::string runtime_context = "crux-runtime-4\n" + fingerprint(runtime_object_bytes);
         std::string key = "crux-cache-3\n" + toolchain + "\n" + triple + "\n" + option + "\n" +
                           fs::canonical(module_root).string() + "\n" + output.string() + "\n" +
-                          program_inputs(program) + "\n" + runtime +
+                          program_inputs(program) + "\n" + runtime_context +
                           "\ntrace=" + (trace_resources ? "1" : "0");
         // Concurrency protocol: every build writing `output` holds that output's lock while it
         // validates, builds and publishes, so its per-output cache directories are never shared
         // with a concurrent writer. The output lock lives beside the output, not under the cache
         // root: builds with different --cache-root values (or working directories) that write
-        // the same output must still serialize. Locks are always taken output first, then
-        // runtime slot.
-        const auto lock_directory = fs::absolute(cache_root / "locks");
+        // the same output must still serialize.
         std::optional<FileLock> output_lock;
         output_lock.emplace(fs::absolute(output).parent_path() /
                             ("." + output.filename().string() + ".crux-lock"));
@@ -608,92 +558,23 @@ static int run_compiler(int argc, char** argv) {
                                               "\ntrace=" + (trace_resources ? "1" : "0")));
         fs::create_directories(cache);
         auto ir = cache / "module.ll", object = cache / "module.o", key_file = cache / "inputs",
-             artifact_file = cache / "artifacts";
+             artifact_file = cache / "artifacts", runtime_object = cache / "panic.o";
         // Per-run scratch space: everything is produced here (or beside the output) and renamed
         // into place, so an interrupted build leaves no partially written artifact behind.
         std::optional<ScratchDirectory> staging_scope;
         staging_scope.emplace(cache / "staging");
         const auto& staging = *staging_scope;
-        auto runtime_context = "crux-runtime-3\n" + toolchain + '\n' + triple + '\n' + option +
-                               '\n' + runtime + "\ntrace=" + (trace_resources ? "1" : "0");
-        const auto runtime_id = fingerprint(runtime_context);
-        // The panic runtime depends only on its context, so builds share one slot per context
-        // under the cache root. Ambient include overrides are never cached: they compile into
-        // the per-build directory and leave the shared slot untouched.
-        const auto runtime_slot =
-            ambient_includes ? cache : fs::absolute(cache_root / "runtime" / runtime_id);
-        auto runtime_source = runtime_slot / "panic.c", runtime_object = runtime_slot / "panic.o",
-             runtime_dependencies = runtime_slot / "panic.d",
-             runtime_inputs = runtime_slot / "runtime-inputs";
-        // Links and fingerprints use a private copy, so a concurrent slot refresh can never
-        // swap the object between validation and link (or block a rename on Windows).
-        const auto runtime_copy = staging.path / "panic.o";
         int status = 0;
-        {
-            std::optional<FileLock> runtime_lock;
-            if (!ambient_includes) {
-                runtime_lock.emplace(lock_directory / ("runtime-" + runtime_id + ".lock"));
-            }
-            fs::create_directories(runtime_slot);
-            timings.runtime_hit = timings.measure("runtime_cache_validation", [&] {
-                if (ambient_includes || !fs::is_regular_file(runtime_inputs)) {
-                    return false;
-                }
-                auto record = runtime_record(runtime_dependencies, runtime_object, runtime_context);
-                return record && read_file(runtime_inputs) == *record;
-            });
-            if (!timings.runtime_hit) {
-                active = "code_generation";
-                // Invalidate the record before replacing the files it describes; staged outputs
-                // are renamed into the slot so no reader ever sees a partial file.
-                fs::remove(runtime_inputs);
-                auto staged_object = runtime_object, staged_dependencies = runtime_dependencies;
-                staged_object += ".staged";
-                staged_dependencies += ".staged";
-                replace_file(runtime_source, runtime);
-                std::vector<std::string> runtime_args = {clang_path.string(),
-                                                         "-target",
-                                                         triple,
-                                                         option,
-                                                         "-ffunction-sections",
-                                                         "-fdata-sections",
-                                                         "-c",
-                                                         runtime_source.string(),
-                                                         "-MD",
-                                                         "-MF",
-                                                         staged_dependencies.string(),
-                                                         "-o",
-                                                         staged_object.string()};
-                host_paths(runtime_args, CRUX_HOST_INCLUDE, "-isystem");
-                runtime_args.push_back(std::string("-DCRUX_TRACE_RESOURCES=") +
-                                       (trace_resources ? "1" : "0"));
-                ++timings.counters.processes_spawned;
-                status =
-                    timings.measure("runtime_compilation", [&] { return process(runtime_args); });
-                if (status) {
-                    source.fail("E9001",
-                                "panic runtime compilation failed; check host C headers/toolchain",
-                                {0, 0});
-                }
-                publish_file(staged_object, runtime_object);
-                publish_file(staged_dependencies, runtime_dependencies);
-                auto record = runtime_record(runtime_dependencies, runtime_object, runtime_context);
-                if (record) {
-                    replace_file(runtime_inputs, *record);
-                }
-            }
-            fs::copy_file(runtime_object, runtime_copy, fs::copy_options::overwrite_existing);
-        }
         // Streamed: artifacts have no size limit (a large executable must not fail every build).
+        // The runtime object is not re-read: the key holds its content fingerprint.
         auto artifacts = [&] {
             timings.counters.bytes_hashed += fs::file_size(ir);
-            return file_fingerprint(output) + file_fingerprint(object) +
-                   file_fingerprint(runtime_copy) + file_fingerprint(ir);
+            return file_fingerprint(output) + file_fingerprint(object) + file_fingerprint(ir);
         };
         // A fault-injected build always regenerates, so a cached success can never hide it.
         const auto fault = ir_fault(environment_value("CRUX_INTERNAL_IR_FAULT"));
         const bool hit = timings.measure("artifact_validation", [&] {
-            if (fault != IrFault::None || !timings.runtime_hit || !fs::is_regular_file(key_file) ||
+            if (fault != IrFault::None || !fs::is_regular_file(key_file) ||
                 !fs::is_regular_file(artifact_file) || !fs::is_regular_file(output) ||
                 !fs::is_regular_file(object) || !fs::is_regular_file(ir)) {
                 return false;
@@ -710,7 +591,8 @@ static int run_compiler(int argc, char** argv) {
             // Invalidate the key before touching anything it vouches for; it is written last.
             fs::remove(key_file);
             const auto staged_ir = staging.path / "module.ll",
-                       staged_object = staging.path / "module.o";
+                       staged_object = staging.path / "module.o",
+                       staged_runtime = staging.path / "panic.o";
             // Linked beside the output so the final rename stays on one volume. The name is
             // unique per process and build, so no other writer (or a leftover entry) can collide.
             const RemoveOnExit staged_output(output.parent_path() /
@@ -778,26 +660,11 @@ static int run_compiler(int argc, char** argv) {
             }
             checks[active] = "passed";
             active = "link";
-            std::vector<std::string> link_args = {clang_path.string(),
-                                                  "-target",
-                                                  triple,
-                                                  staged_object.string(),
-                                                  runtime_copy.string(),
-                                                  "-o",
-                                                  staged_output.path.string()};
-#ifdef _WIN32
-            link_args.push_back("-fuse-ld=lld");
-            link_args.push_back("-Wl,/OPT:REF");
-            // An 8 MiB main stack, the Linux/macOS default: values up to the 1 MiB storage
-            // limit live in frames. Overflow still faults on the guard page (__chkstk probes).
-            link_args.push_back("-Wl,/STACK:8388608");
-#else
-            if (!linker_path.empty()) {
-                link_args.push_back("--ld-path=" + linker_path.string());
-            }
-            link_args.push_back("-Wl,--gc-sections");
-#endif
-            host_paths(link_args, CRUX_HOST_LIB, "-L");
+            // The embedded runtime goes to the private staging directory: no shared slot, so no
+            // lock, and nothing another process can swap or damage between write and link.
+            write_file(staged_runtime, runtime_object_bytes);
+            const auto link_args =
+                link_command({staged_object.string(), staged_runtime.string()}, staged_output.path);
             ++timings.counters.processes_spawned;
             status = timings.measure("link", [&] { return process(link_args); });
             if (status) {
@@ -809,10 +676,11 @@ static int run_compiler(int argc, char** argv) {
             // published paths afterwards could fingerprint another writer's file.
             timings.counters.bytes_hashed += fs::file_size(staged_ir);
             const auto produced = file_fingerprint(staged_output.path) +
-                                  file_fingerprint(staged_object) + file_fingerprint(runtime_copy) +
-                                  file_fingerprint(staged_ir);
+                                  file_fingerprint(staged_object) + file_fingerprint(staged_ir);
             publish_file(staged_ir, ir);
             publish_file(staged_object, object);
+            // Kept beside module.o (unrecorded: the key vouches for it) for link-only experiments.
+            publish_file(staged_runtime, runtime_object);
             publish_file(staged_output.path, output);
             replace_file(artifact_file, produced);
             // A good build retires the slot's earlier failed module.

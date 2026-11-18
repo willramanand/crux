@@ -40,6 +40,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     endif()
   endif()
 endif()
+include(scripts/link_command.cmake)
 option(CRUX_SANITIZE "Instrument everything with ASan + UBSan (Linux Clang)" OFF)
 option(CRUX_FUZZ "Build libFuzzer frontend harnesses (Linux Clang; implies CRUX_SANITIZE)" OFF)
 set(CRUX_SANITIZERS_ENABLED OFF)
@@ -63,7 +64,9 @@ file(GLOB CRUX_IDENTITY_INPUTS CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/src/*.h" "${CMAKE_CURRENT_SOURCE_DIR}/src/*.in"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/lowering/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/lowering/*.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/third_party/tomlplusplus/*.hpp")
-list(APPEND CRUX_IDENTITY_INPUTS "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt")
+list(APPEND CRUX_IDENTITY_INPUTS "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt"
+  "${CMAKE_CURRENT_SOURCE_DIR}/runtime/panic.c" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed_runtime.cmake"
+  "${CMAKE_CURRENT_SOURCE_DIR}/scripts/link_command.cmake")
 list(SORT CRUX_IDENTITY_INPUTS)
 string(REPLACE ";" "\n" CRUX_IDENTITY_LIST "${CRUX_IDENTITY_INPUTS}")
 file(CONFIGURE OUTPUT generated/identity-inputs.txt CONTENT "${CRUX_IDENTITY_LIST}\n" @ONLY)
@@ -89,14 +92,62 @@ add_custom_command(
           "${CMAKE_CURRENT_BINARY_DIR}/generated/identity-context.txt"
   COMMENT "Computing compiler build identity"
   VERBATIM)
-add_library(crux_frontend STATIC src/source.cpp src/file_system.cpp src/process_capture.cpp src/source_plan.cpp src/runtime_cache.cpp src/ir_failure.cpp src/parser.cpp src/modules.cpp src/checker.cpp src/borrowing.cpp src/lowering/builder.cpp src/lowering/ir.cpp src/lowering/types.cpp src/lowering/abi.cpp src/lowering/expressions.cpp src/lowering/statements.cpp src/lowering/module.cpp src/formatter.cpp src/formatter_config.cpp src/target.cpp src/stack.cpp)
+# The panic runtime (runtime/panic.c), precompiled per optimization x resource tracing for the
+# host target and embedded in cruxc, so builds need neither a runtime compile nor C headers.
+# Built with the pinned clang and exactly the flags the runtime always had; never the
+# compiler's own (sanitizer / fuzz) flags.
+set(CRUX_RUNTIME_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated/runtime")
+set(CRUX_RUNTIME_INC "${CMAKE_CURRENT_BINARY_DIR}/generated/runtime_objects.inc")
+if(CRUX_RUNTIME_TRIPLE)
+  set(CRUX_RUNTIME_INCLUDES "")
+  if(WIN32)
+    foreach(path IN LISTS CRUX_HOST_INCLUDE)
+      if(path)
+        list(APPEND CRUX_RUNTIME_INCLUDES -isystem "${path}")
+      endif()
+    endforeach()
+  endif()
+  set(CRUX_RUNTIME_OBJECTS "")
+  foreach(variant O0 O0_TRACE O2 O2_TRACE)
+    string(REGEX MATCH "^O[02]" level "${variant}")
+    set(trace 0)
+    if(variant MATCHES "TRACE")
+      set(trace 1)
+    endif()
+    set(object "${CRUX_RUNTIME_DIR}/panic-${variant}.o")
+    add_custom_command(
+      OUTPUT "${object}"
+      COMMAND "${CRUX_CLANG}" -target "${CRUX_RUNTIME_TRIPLE}" "-${level}" -ffunction-sections
+              -fdata-sections -c "${CMAKE_CURRENT_SOURCE_DIR}/runtime/panic.c" ${CRUX_RUNTIME_INCLUDES}
+              "-DCRUX_TRACE_RESOURCES=${trace}" -MD -MF "${object}.d" -o "${object}"
+      DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/runtime/panic.c"
+      DEPFILE "${object}.d"
+      COMMENT "Precompiling the panic runtime (${variant})"
+      VERBATIM)
+    list(APPEND CRUX_RUNTIME_OBJECTS "-D${variant}=${object}")
+    list(APPEND CRUX_RUNTIME_OBJECT_FILES "${object}")
+  endforeach()
+  add_custom_command(
+    OUTPUT "${CRUX_RUNTIME_INC}"
+    COMMAND "${CMAKE_COMMAND}" "-DOUTPUT=${CRUX_RUNTIME_INC}" "-DTRIPLE=${CRUX_RUNTIME_TRIPLE}"
+            ${CRUX_RUNTIME_OBJECTS} -P "${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed_runtime.cmake"
+    DEPENDS ${CRUX_RUNTIME_OBJECT_FILES} "${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed_runtime.cmake"
+    COMMENT "Embedding the panic runtime objects"
+    VERBATIM)
+else()
+  file(WRITE "${CRUX_RUNTIME_INC}" "// No native backend on this host: no embedded runtime.\n")
+endif()
+add_library(crux_runtime STATIC src/runtime_embed.cpp "${CRUX_RUNTIME_INC}")
+target_include_directories(crux_runtime PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_compile_options(crux_runtime PRIVATE -Wall -Wextra -Wconversion -Wshadow)
+add_library(crux_frontend STATIC src/source.cpp src/file_system.cpp src/process_capture.cpp src/source_plan.cpp src/ir_failure.cpp src/parser.cpp src/modules.cpp src/checker.cpp src/borrowing.cpp src/lowering/builder.cpp src/lowering/ir.cpp src/lowering/types.cpp src/lowering/abi.cpp src/lowering/expressions.cpp src/lowering/statements.cpp src/lowering/module.cpp src/formatter.cpp src/formatter_config.cpp src/target.cpp src/stack.cpp)
 find_package(Threads REQUIRED)
 target_link_libraries(crux_frontend PUBLIC Threads::Threads)
 target_include_directories(crux_frontend PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_include_directories(crux_frontend SYSTEM PRIVATE third_party/tomlplusplus)
 target_compile_options(crux_frontend PRIVATE -Wall -Wextra -Wconversion -Wshadow)
 add_executable(cruxc src/main.cpp "${CMAKE_CURRENT_BINARY_DIR}/generated/build_id.hpp")
-target_link_libraries(cruxc PRIVATE crux_frontend)
+target_link_libraries(cruxc PRIVATE crux_frontend crux_runtime)
 target_compile_options(cruxc PRIVATE -Wall -Wextra -Wconversion -Wshadow)
 add_executable(crux src/project_main.cpp src/project.cpp src/format_main.cpp)
 target_link_libraries(crux PRIVATE crux_frontend)
@@ -196,13 +247,10 @@ if(BUILD_TESTING)
     set_tests_properties(stack-reserve PROPERTIES LABELS fast)
   endif()
   add_test(NAME lowering-escapes COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_lowering_escapes.py" "${CMAKE_CURRENT_SOURCE_DIR}/src/lowering")
-  add_executable(crux-cache-tests tests/runtime_cache.cpp src/runtime_cache.cpp src/source.cpp src/file_system.cpp)
-  target_include_directories(crux-cache-tests PRIVATE src "${CMAKE_CURRENT_BINARY_DIR}/generated")
-  target_compile_options(crux-cache-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)
-  if(WIN32)
-    target_link_libraries(crux-cache-tests PRIVATE "${CRUX_BUILTINS}")
-  endif()
-  add_test(NAME runtime-cache COMMAND crux-cache-tests "${CMAKE_CURRENT_BINARY_DIR}/test-runtime-cache")
+  add_executable(crux-runtime-embed-tests tests/runtime_embed.cpp)
+  target_link_libraries(crux-runtime-embed-tests PRIVATE crux_runtime crux_frontend)
+  target_compile_options(crux-runtime-embed-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)
+  add_test(NAME runtime-embed COMMAND crux-runtime-embed-tests)
   add_test(NAME build-id COMMAND "${CMAKE_COMMAND}"
            "-DSCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/scripts/build_id.cmake"
            "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/test-build-id"
@@ -283,6 +331,6 @@ if(BUILD_TESTING)
     CompilerTests.test_aggregate_copy_semantics CompilerTests.test_aggregate_branch_values
     CompilerTests.test_aggregate_ir_gate CompilerTests.test_aggregate_scratch_reuse)
   # "fast" = everything but the full conformance run; .githooks/pre-push runs ctest -C Fast -L fast.
-  set_tests_properties(type-parser utf8-core utf8-oracle target-model ir-failure ir-builder process-capture lowering-escapes runtime-cache build-id project-tool
+  set_tests_properties(type-parser utf8-core utf8-oracle target-model ir-failure ir-builder process-capture lowering-escapes runtime-embed build-id project-tool
     formatter conformance-smoke host-lease bench-units runtime-struct-step PROPERTIES LABELS fast)
 endif()

@@ -1,0 +1,39 @@
+#include "runtime_embed.hpp"
+
+namespace crux {
+namespace {
+#include "runtime_objects.inc"
+
+#ifdef CRUX_RUNTIME_TRIPLE
+template <size_t N> std::string_view bytes(const unsigned char (&object)[N]) {
+    return {reinterpret_cast<const char*>(object), N};
+}
+#endif
+} // namespace
+
+std::string_view embedded_runtime_triple() {
+#ifdef CRUX_RUNTIME_TRIPLE
+    return CRUX_RUNTIME_TRIPLE;
+#else
+    return {};
+#endif
+}
+
+std::string_view embedded_runtime(std::string_view llvm_triple, bool optimized,
+                                  bool trace_resources) {
+#ifdef CRUX_RUNTIME_TRIPLE
+    if (llvm_triple != CRUX_RUNTIME_TRIPLE) {
+        return {};
+    }
+    if (optimized) {
+        return trace_resources ? bytes(runtime_o2_trace) : bytes(runtime_o2);
+    }
+    return trace_resources ? bytes(runtime_o0_trace) : bytes(runtime_o0);
+#else
+    (void)llvm_triple;
+    (void)optimized;
+    (void)trace_resources;
+    return {};
+#endif
+}
+} // namespace crux

@@ -118,7 +118,7 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual((cold["cgus_built"], cold["cgus_reused"], noop["cgus_built"], noop["cgus_reused"]),
                          (1, 0, 0, 1))
         self.assertEqual((cold["processes_spawned"], noop["processes_spawned"], edit["processes_spawned"]),
-                         (3, 0, 2))  # runtime + object + link; nothing; runtime cached
+                         (2, 0, 2))  # object + link (runtime embedded); nothing; object + link
         self.assertGreater(cold["functions_lowered"], 0)
         self.assertGreater(cold["ir_instructions"], cold["functions_lowered"])
         self.assertEqual(noop["ir_instructions"], 0)
@@ -129,7 +129,7 @@ class EndToEnd(unittest.TestCase):
         drifts = {
             "counter": lambda e: e["counters"]["one-body"].__setitem__(
                 "ir_instructions", e["counters"]["one-body"]["ir_instructions"] + 1),
-            "spawn": lambda e: e["counters"]["cold"].__setitem__("processes_spawned", 2),
+            "spawn": lambda e: e["counters"]["cold"].__setitem__("processes_spawned", 3),
             "project": lambda e: e["project"].__setitem__("crux_digest", "0" * 64),
         }
         for name, drift in drifts.items():

@@ -3,7 +3,10 @@
 #define CRUX_LANGUAGE_VERSION "0.2-draft"
 #define CRUX_SYNTAX_ADDENDUM_VERSION "0.3-draft"
 #define CRUX_CLANG_PATH R"(@CRUX_CLANG@)"
-#define CRUX_LLD_PATH R"(@CRUX_SELECTED_LLD@)"
 #define CRUX_LLVM_VERSION "@CRUX_LLVM_VERSION@"
-#define CRUX_HOST_INCLUDE R"(@CRUX_HOST_INCLUDE@)"
-#define CRUX_HOST_LIB R"(@CRUX_HOST_LIB@)"
+// Native link (scripts/link_command.cmake): the linker the clang driver would run and its
+// arguments, captured at configure time with placeholder input and output names.
+#define CRUX_LINKER_PATH R"(@CRUX_LINKER@)"
+#define CRUX_LINK_ARGUMENTS @CRUX_LINK_ARGUMENTS_CXX@
+#define CRUX_LINK_INPUT_PLACEHOLDER "crux-link-input.o"
+#define CRUX_LINK_OUTPUT_PLACEHOLDER "@crux_link_output@"

@@ -1,0 +1,94 @@
+// The panic runtime objects embedded in cruxc (src/runtime_embed.cpp): present for every
+// native target profile, absent for the analysis-only ones, well-formed host objects that
+// define the runtime entry points, and built per optimization level x resource tracing.
+#include "crux.hpp"
+#include "runtime_embed.hpp"
+
+#include <cstdio>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+void require(bool condition, const std::string& message) {
+    if (!condition) {
+        throw std::runtime_error(message);
+    }
+}
+unsigned byte(std::string_view bytes, size_t at) {
+    return static_cast<unsigned char>(bytes[at]);
+}
+void require_host_object(std::string_view object, const std::string& name) {
+    const auto& host = crux::host_target();
+    if (std::string_view(host.os) == "windows") {
+        // COFF header: Machine = IMAGE_FILE_MACHINE_AMD64 (0x8664), little-endian.
+        require(object.size() > 20 && byte(object, 0) == 0x64 && byte(object, 1) == 0x86,
+                name + ": expected an x86-64 COFF object");
+    } else {
+        // ELF64, little-endian, relocatable (ET_REL = 1), e_machine = EM_X86_64 (62).
+        require(object.size() > 64 && object.substr(0, 4) == "\x7f"
+                                                             "ELF" &&
+                    byte(object, 4) == 2 && byte(object, 5) == 1 && byte(object, 16) == 1 &&
+                    byte(object, 18) == 62,
+                name + ": expected an x86-64 ELF relocatable object");
+    }
+    for (const char* symbol : {"crux_panic", "crux_allocate", "crux_deallocate", "crux_note_drop"}) {
+        require(object.find(symbol) != std::string_view::npos,
+                name + ": missing runtime symbol " + symbol);
+    }
+}
+void run() {
+    using namespace crux;
+    size_t native = 0;
+    for (const auto& target : target_descriptions()) {
+        const std::string name = target.name;
+        std::vector<std::string_view> variants;
+        for (bool optimized : {false, true}) {
+            for (bool trace : {false, true}) {
+                variants.push_back(embedded_runtime(target.llvm_triple, optimized, trace));
+            }
+        }
+        if (!native_target_available(target)) {
+            // Analysis-only profiles (check) never reach a link: nothing is embedded for them,
+            // and cruxc refuses to build them before looking (E0901).
+            for (auto variant : variants) {
+                require(variant.empty(), name + ": analysis-only profile has an embedded runtime");
+            }
+            continue;
+        }
+        ++native;
+        require(embedded_runtime_triple() == target.llvm_triple,
+                name + ": embedded runtime built for another triple");
+        const char* labels[] = {"O0", "O0 trace", "O2", "O2 trace"};
+        for (size_t i = 0; i < variants.size(); ++i) {
+            const auto label = name + " " + labels[i];
+            require_host_object(variants[i], label);
+            // The tracing variants print allocation events; the plain ones carry no such code.
+            const bool traced = variants[i].find("crux.alloc %llu") != std::string_view::npos;
+            require(traced == (i % 2 == 1), label + ": resource tracing variant mismatch");
+            for (size_t j = 0; j < i; ++j) {
+                require(variants[i] != variants[j],
+                        label + " and " + labels[j] + ": variants must differ");
+            }
+        }
+    }
+    // Exactly the host profile builds natively (target.cpp); a host without a native backend
+    // embeds nothing at all.
+    require(native == (embedded_runtime_triple().empty() ? 0u : 1u),
+            "one native profile per embedded runtime");
+    require(embedded_runtime("", false, false).empty(), "empty triple has no runtime");
+    require(embedded_runtime("x86_64-unknown-freebsd", true, false).empty(),
+            "unknown triple has no runtime");
+}
+} // namespace
+
+int main() {
+    try {
+        run();
+        std::puts("runtime embed tests passed");
+        return 0;
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "runtime embed test failed: %s\n", error.what());
+        return 1;
+    }
+}
