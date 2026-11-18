@@ -157,6 +157,9 @@ proposed language/std change); reviewed per phase end -> spec amendments or std 
 
 Rhift (`C:/repos/rhift`, C3 GPU layer D3D12 + Vulkan, C ABI, hosts Ptah + ProjectVortex) stays C3 until ported.
 Ships as standalone first-party Crux package, not in std.
+Paused (user 2026-11-18): Rhift + Ptah (UI toolkit, GPUI fork, future bundled first-party package on Rhift)
+development frozen until Crux is ready: R4 generics/unsafe, R5 allocators, R6 C interop, R8 concurrency, closures.
+At resume: decide port behind C ABI vs native rewrite with C3 code as reference.
 - [ ] SIMD vector types (`f32x4` etc.), math lib (vec/mat/quat), float semantics + fast-math stance per spec
 - [ ] G1 Crux uses C3 Rhift via `rhift.h` + header import tool: window + triangle sample, Windows + Linux
 - [ ] G2 Rhift generators (bindings D3D12/DXGI/Vulkan, shader-tool host code) gain Crux output
