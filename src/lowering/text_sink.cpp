@@ -193,12 +193,9 @@ Ref TextSink::cast(CastOp op, IrType from, Ref value, IrType to) {
     return instruction(std::string(lowering::text(op)) + " " + from.text() + " " + spelling(value) +
                        " to " + to.text());
 }
-Ref TextSink::extract(IrType aggregate, Ref value, const std::vector<size_t>& path) {
-    auto instruction_text = "extractvalue " + aggregate.text() + " " + spelling(value);
-    for (auto index : path) {
-        instruction_text += ", " + std::to_string(index);
-    }
-    return instruction(instruction_text);
+Ref TextSink::extract(IrType aggregate, Ref value, size_t index) {
+    return instruction("extractvalue " + aggregate.text() + " " + spelling(value) + ", " +
+                       std::to_string(index));
 }
 Ref TextSink::insert(IrType aggregate, Ref value, IrType element_type, Ref element, size_t index) {
     return instruction("insertvalue " + aggregate.text() + " " + spelling(value) + ", " +

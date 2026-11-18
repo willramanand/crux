@@ -61,7 +61,8 @@ class Sink {
     virtual Ref binary(BinOp op, IrType type, Ref a, Ref b) = 0;
     virtual Ref fneg(IrType type, Ref a) = 0;
     virtual Ref cast(CastOp op, IrType from, Ref value, IrType to) = 0;
-    virtual Ref extract(IrType aggregate, Ref value, const std::vector<size_t>& path) = 0;
+    // One index deep: D26 made every aggregate access a single field.
+    virtual Ref extract(IrType aggregate, Ref value, size_t index) = 0;
     virtual Ref insert(IrType aggregate, Ref value, IrType element_type, Ref element,
                        size_t index) = 0;
     virtual Ref phi(IrType type, const std::vector<std::pair<Ref, std::string>>& incoming) = 0;
@@ -133,7 +134,7 @@ class TextSink final : public Sink {
     Ref binary(BinOp op, IrType type, Ref a, Ref b) override;
     Ref fneg(IrType type, Ref a) override;
     Ref cast(CastOp op, IrType from, Ref value, IrType to) override;
-    Ref extract(IrType aggregate, Ref value, const std::vector<size_t>& path) override;
+    Ref extract(IrType aggregate, Ref value, size_t index) override;
     Ref insert(IrType aggregate, Ref value, IrType element_type, Ref element,
                size_t index) override;
     Ref phi(IrType type, const std::vector<std::pair<Ref, std::string>>& incoming) override;

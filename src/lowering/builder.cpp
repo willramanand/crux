@@ -792,7 +792,7 @@ Value FunctionBuilder::extract(const Value& aggregate, size_t index) {
         mismatch("extractvalue " + std::to_string(index), "a struct with that field",
                  aggregate.type);
     }
-    return {(*fields)[index], sink.extract(aggregate.type, aggregate.ref, {index})};
+    return {(*fields)[index], sink.extract(aggregate.type, aggregate.ref, index)};
 }
 Value FunctionBuilder::insert(const Value& aggregate, const Value& value, size_t index) {
     const auto* fields = types.fields(aggregate.type);
