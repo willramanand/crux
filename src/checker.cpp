@@ -298,9 +298,21 @@ void resolve_alias(Program& program, Unit& owner, TypeAlias& alias) {
     }
     alias.active = true;
     const auto outer_level = std::exchange(program.alias_level, 0);
-    ++program.alias_targets_resolving;
-    auto resolved = resolve_type(program, owner, alias.target, alias.span);
-    --program.alias_targets_resolving;
+    // Scoped like resolve_type's Nesting: a diagnostic thrown from the target must not leave
+    // later uses uncharged (recovery continues with other declarations).
+    struct Resolving {
+        size_t& count;
+        explicit Resolving(size_t& value) : count(++value) {}
+        Resolving(const Resolving&) = delete;
+        Resolving& operator=(const Resolving&) = delete;
+        ~Resolving() {
+            --count;
+        }
+    };
+    auto resolved = [&] {
+        Resolving resolving{program.alias_targets_resolving};
+        return resolve_type(program, owner, alias.target, alias.span);
+    }();
     alias.level = program.alias_level + 1;
     program.alias_level = outer_level;
     if (const auto limit = depth_limits().alias; alias.level > limit) {
