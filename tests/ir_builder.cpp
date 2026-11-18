@@ -289,6 +289,33 @@ void goldens() {
                             Init::array(m.types.i32(), {Init::integer("1")}));
         },
         "initializer: expected [1 x i32], got [1 x i64]", "array element type");
+    expect_mismatch(
+        [](Fixture& m) {
+            m.module.global("@bad", "internal constant", m.types.array(3, m.types.i32()),
+                            Init::array(m.types.i32(), {Init::integer("1"), Init::integer("2")}));
+        },
+        "initializer: expected [2 x i32], got [3 x i32]", "array length");
+    expect_mismatch(
+        [](Fixture& m) {
+            m.module.global("@bad", "internal constant", m.types.i32(), Init::bytes("a"));
+        },
+        "initializer: expected [2 x i8], got i32", "bytes on a scalar");
+    expect_mismatch(
+        [](Fixture& m) {
+            m.module.global("@bad", "internal constant", m.types.f64(), Init::integer("1"));
+        },
+        "initializer: expected an integer type, got double", "integer on a float");
+    expect_mismatch(
+        [](Fixture& m) {
+            m.module.global("@bad", "internal constant", m.types.i32(),
+                            Init::floating("0x3FF0000000000000"));
+        },
+        "initializer: expected float or double, got i32", "floating on an integer");
+    expect_mismatch(
+        [](Fixture& m) {
+            m.module.global("@bad", "internal constant", m.types.void_type(), Init::zero());
+        },
+        "initializer: expected a sized type, got void", "zero on void");
     // Type definitions: an enum body is spaced, a struct body tight.
     Fixture d;
     auto& t = d.types;

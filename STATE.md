@@ -13,7 +13,8 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
   calls it in step 11), `src/codegen/link.*`; parity vs `clang -c` diff 0 Win + Linux, O0 + O2. WSL `/mnt/c`:
   `project-tool` migrate-uninspectable fails (drvfs). 9a (`p1b-9a-detext`): no text reads outside
   `builder.cpp`, escapes `value` 0. 9b (`p1b-9b-init`): `Init` (5 kinds) + `init_text`, `ModuleBuilder::global` takes
-  `Init`, `llvm_bytes` gone (builder escapes Bytes), `constant_text` -> `constant_init`. G5 ref = `p6-snap/snap-main-8c` (`snap-e` predates step 6b `zeroext`).
+  `Init`, `llvm_bytes` gone (builder escapes Bytes), `constant_text` -> `constant_init`. G5 ref =
+  `p6-snap/snap-main-8c` (`snap-e` predates step 6b `zeroext`).
 - R3 editors: branch `worktree-agent-a444167fd8d926c81` done, unreviewed. Bump Zed grammar `rev` if 350116e rewritten.
 - R3 LSP: branch `worktree-agent-a414fa39c8e133a83` (54c0b72) done, unreviewed. Merge: `Program` gains both
   `resolutions` + `traits_final`; `case Type::Array` in `display_type`; IMPLEMENTATION.md "no LSP" l.45 + 336.

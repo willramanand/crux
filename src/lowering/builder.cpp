@@ -361,9 +361,19 @@ static void init_mismatch(const std::string& expected, IrType got) {
 std::string init_text(const IrTypes& types, IrType type, const Init& init) {
     switch (init.kind) {
     case Init::Kind::Integer:
+        if (!integer(type)) {
+            init_mismatch("an integer type", type);
+        }
+        return init.text;
     case Init::Kind::Floating:
+        if (!floating(type)) {
+            init_mismatch("float or double", type);
+        }
         return init.text;
     case Init::Kind::Zero:
+        if (type->kind == IrTypeNode::Void) {
+            init_mismatch("a sized type", type);
+        }
         return "zeroinitializer";
     case Init::Kind::Bytes:
         if (type->kind != IrTypeNode::Array || type->element != types.i8() ||

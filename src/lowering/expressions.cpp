@@ -446,7 +446,9 @@ Value Backend::expression(const Expr& e) {
     // width is a lowering bug, caught here rather than by every consumer.
     if (e.type.name == "void") {
         if (value || !value.text.empty()) {
-            type_mismatch("expression", "no value", value.type.text(), fn.function());
+            type_mismatch("expression", "no value",
+                          value.type ? value.type.text() : std::string("untyped value"),
+                          fn.function());
         }
     } else if (value.type != ir(e.type)) {
         type_mismatch("expression", ir(e.type).text(),
