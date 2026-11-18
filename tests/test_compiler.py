@@ -4625,6 +4625,14 @@ fn main(): i32 {
                 started = time.monotonic()
                 self.reject("module main; " + declarations + "fn main() {}", "E0002")
                 self.assertLess(time.monotonic() - started, 10)
+        # Review finding: each use of a deep alias re-walked its type tree per level (layout,
+        # array element traits), so 100 uses of a 4000-deep alias took 33 s. Facts are memoized
+        # per distinct type: 3000 uses cost about as much as one.
+        started = time.monotonic()
+        self.accept("module main; type A0 = u8; "
+                    + "".join(f"type A{i} = A{i - 1}[1]; " for i in range(1, 4001))
+                    + "".join(f"fn g{j}(x: A4000) {{}} " for j in range(3000)) + "fn main() {}")
+        self.assertLess(time.monotonic() - started, 5)
         # Alias targets are not charged (only final uses expand): 1600 aliases of 2047-position
         # results pass in a small program.
         self.accept("module main; type R0 = Result<u8, u8>; "

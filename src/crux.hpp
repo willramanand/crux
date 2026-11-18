@@ -752,6 +752,14 @@ struct StorageLayout {
 // room for the copies by-value passing makes and for the caller frames below. Heap storage
 // (owners, slices) is not bounded by it.
 constexpr uint64_t storage_limit = uint64_t{1} << 20;
+// Trait-dependent facts of one distinct type (checker.cpp type_facts), memoized per name
+// identity; `name` keeps that identity alive.
+struct TypeFacts {
+    TypeName name;
+    std::optional<StorageLayout> layout;
+    bool contains_result = false, cleanup = false, copyable = true;
+    bool storage_valid = false; // passed validate_array_storage
+};
 struct Program {
     const TargetDescription* target = &host_target();
     std::vector<std::unique_ptr<Unit>> units;
@@ -791,6 +799,8 @@ struct Program {
     // throw.
     std::unique_ptr<std::unordered_map<const std::string*, std::pair<TypeName, size_t>>>
         result_position_memo;
+    // Per distinct type, after traits_final (a memo: filled through const Program&).
+    mutable std::unique_ptr<std::unordered_map<const std::string*, TypeFacts>> type_facts;
 };
 // Natural storage of a checked value type, as lowering lays it out (64-bit targets). Sizes
 // saturate just above `storage_limit`, so oversized nested arrays cannot overflow.

@@ -506,21 +506,24 @@ struct Binding {
 // Struct layout arithmetic, saturating just above the storage limit (no overflow).
 constexpr uint64_t saturated_size = storage_limit + 1;
 void append_field(StorageLayout& record, StorageLayout field) {
-    auto offset = (record.size + field.align - 1) / field.align * field.align;
+    // Alignment is at least 1 for every layout; the floor keeps the division total.
+    const auto align = std::max<uint64_t>(field.align, 1);
+    auto offset = (record.size + align - 1) / align * align;
     record.size = std::min(saturated_size, offset + field.size);
-    record.align = std::max(record.align, field.align);
+    record.align = std::max(record.align, align);
 }
 StorageLayout finish_record(StorageLayout record) {
     record.size = (record.size + record.align - 1) / record.align * record.align;
     return record;
 }
-// Storage of a non-nominal type from the storage of its parts; `nominal` lays out a named
-// struct or enum.
-template <typename Nominal> StorageLayout layout_with(const Type& type, const Nominal& nominal) {
+// Storage of a type from the storage of its parts (`part` lays out an element / error);
+// `nominal` lays out a named struct or enum.
+template <typename Part, typename Nominal>
+StorageLayout layout_step(const Type& type, const Part& part, const Nominal& nominal) {
     if (type.form == Type::Result) {
         StorageLayout out{4, 4};
-        append_field(out, layout_with(*type.element, nominal));
-        append_field(out, layout_with(*type.error, nominal));
+        append_field(out, part(*type.element));
+        append_field(out, part(*type.error));
         return finish_record(out);
     }
     if (type.slice()) {
@@ -533,7 +536,7 @@ template <typename Nominal> StorageLayout layout_with(const Type& type, const No
         if (type.length == Type::unsized) {
             return {};
         }
-        auto element = layout_with(*type.element, nominal);
+        auto element = part(*type.element);
         auto size = element.size != 0 && type.length > saturated_size / element.size
                         ? saturated_size
                         : element.size * type.length;
@@ -541,7 +544,7 @@ template <typename Nominal> StorageLayout layout_with(const Type& type, const No
     }
     if (type.form == Type::Optional) {
         StorageLayout out{1, 1};
-        append_field(out, layout_with(*type.element, nominal));
+        append_field(out, part(*type.element));
         return finish_record(out);
     }
     if (type.name == "void") {
@@ -553,11 +556,64 @@ template <typename Nominal> StorageLayout layout_with(const Type& type, const No
     }
     return nominal(type);
 }
+template <typename Nominal> StorageLayout layout_with(const Type& type, const Nominal& nominal) {
+    return layout_step(
+        type, [&](const Type& child) { return layout_with(child, nominal); }, nominal);
+}
 } // namespace
 StorageLayout storage_layout(const Program& program, const Type& type) {
     return layout_with(type,
                        [&](const Type& named) { return program.nominal_layouts->at(named.name); });
 }
+namespace {
+// Trait-dependent facts of one distinct type, built from its parts' memoized facts so a deep
+// alias (`type A4000 = A3999[1]`) costs O(1) per use instead of re-walking its tree per level
+// (see validate_array_storage). Valid once traits are final.
+TypeFacts& type_facts(const Program& program, const Type& type) {
+    auto& memo = *program.type_facts;
+    if (auto found = memo.find(type.name.identity()); found != memo.end()) {
+        return found->second;
+    }
+    const TypeFacts* element = type.element ? &type_facts(program, *type.element) : nullptr;
+    const TypeFacts* error = type.error ? &type_facts(program, *type.error) : nullptr;
+    // Arrays, optionals and results always carry their parts; a missing part adds nothing.
+    const bool element_copyable = !element || element->copyable;
+    const bool element_cleanup = element && element->cleanup;
+    const bool error_copyable = !error || error->copyable;
+    const bool error_cleanup = error && error->cleanup;
+    TypeFacts facts;
+    facts.name = type.name;
+    facts.contains_result = type.form == Type::Result || (type.traits && type.traits->results) ||
+                            (element && element->contains_result);
+    if (type.form == Type::Array) {
+        facts.copyable = element_copyable;
+        facts.cleanup = element_cleanup;
+    } else if (type.form == Type::Result) {
+        facts.copyable = element_copyable && error_copyable;
+        facts.cleanup = element_cleanup || error_cleanup;
+    } else if (type.form == Type::Named) {
+        facts.copyable = !type.traits || type.traits->copyable;
+        facts.cleanup = type.traits && type.traits->cleanup;
+    } else {
+        facts.copyable = type.form != Type::MutableReference && type.form != Type::Owner &&
+                         (type.form != Type::Optional || element_copyable);
+        facts.cleanup =
+            type.form == Type::Owner || (type.form == Type::Optional && element_cleanup);
+    }
+    return memo.emplace(type.name.identity(), std::move(facts)).first->second;
+}
+// storage_layout() through the memo: computed on first need (a reference's referent is never
+// laid out for the reference), then O(1).
+StorageLayout memoized_layout(const Program& program, const Type& type) {
+    auto& facts = type_facts(program, type);
+    if (!facts.layout) {
+        facts.layout = layout_step(
+            type, [&](const Type& child) { return memoized_layout(program, child); },
+            [&](const Type& named) { return program.nominal_layouts->at(named.name); });
+    }
+    return *facts.layout;
+}
+} // namespace
 bool contains_array(const Program& program, const Type& type) {
     if (type.form == Type::Array) {
         return true;
@@ -600,10 +656,18 @@ bool contains_array(const Program& program, const Type& type) {
 }
 namespace {
 // Trait-dependent array checks run once nominal traits are settled.
+// Memoized per distinct type: a type that passed once is not walked again.
 void validate_array_storage(const Program& program, Source& source, const Type& type, Span span) {
+    if (!program.type_facts) {
+        program.type_facts = std::make_unique<std::unordered_map<const std::string*, TypeFacts>>();
+    }
+    auto& facts = type_facts(program, type);
+    if (facts.storage_valid) {
+        return;
+    }
     if (type.form == Type::Array) {
-        const auto& element = *type.element;
-        if (element.contains_result() || element.needs_cleanup() || !element.copyable()) {
+        const auto& element = type_facts(program, *type.element);
+        if (element.contains_result || element.cleanup || !element.copyable) {
             source.fail("E0901",
                         "arrays of result-bearing or noncopyable elements are not implemented",
                         span);
@@ -616,12 +680,13 @@ void validate_array_storage(const Program& program, Source& source, const Type& 
         validate_array_storage(program, source, *type.error, span);
     }
     if (!type.reference() && type.form != Type::Owner &&
-        storage_layout(program, type).size > storage_limit) {
+        memoized_layout(program, type).size > storage_limit) {
         source.fail("E0002",
                     "implementation limit: a value may occupy at most 1 MiB (" +
                         std::to_string(storage_limit) + " bytes)",
                     span);
     }
+    facts.storage_valid = true; // unordered_map references survive the rehashes above
 }
 void validate_result_storage(Source& source, const Type& type, Span span) {
     if ((type.reference() || type.form == Type::Owner) && type.element->contains_result()) {
