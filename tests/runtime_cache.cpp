@@ -162,6 +162,14 @@ int main(int argc, char** argv) {
                 "restoring object content must restore its cache identity");
         require(first != crux::runtime_record(dependencies, object, "different context"),
                 "compiler and option changes must invalidate the runtime");
+        // No dependency count cap (the old one was 4096 paths): 5000 headers validate.
+        std::string many = make_path(object) + ":";
+        for (int i = 0; i < 5000; ++i) {
+            many += " \\\n  " + make_path(header);
+        }
+        crux::write_file(dependencies, many + "\n");
+        require(crux::runtime_record(dependencies, object, "context").has_value(),
+                "a runtime depending on more than 4096 headers must stay cacheable");
         crux::write_file(dependencies, "malformed dependencies");
         require(!crux::runtime_record(dependencies, object, "context"),
                 "malformed dependency records must be rebuilt");

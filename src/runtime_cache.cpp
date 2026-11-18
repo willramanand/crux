@@ -49,7 +49,9 @@ std::optional<std::string> runtime_record(const fs::path& dependencies, const fs
         if (!path.empty()) {
             paths.push_back(std::move(path));
         }
-        if (paths.empty() || paths.size() > 4096) {
+        // No count bound: the depfile is Clang's output for the runtime build in our own cache,
+        // and every listed path is read and fingerprinted anyway (work linear in its size).
+        if (paths.empty()) {
             return {};
         }
         std::string record = context + '\n' + file_fingerprint(object) + '\n';

@@ -128,8 +128,10 @@ struct ProcessOutput {
     std::string out, err;
     bool truncated = false;
 };
-ProcessOutput capture_process(const std::vector<std::string>& arguments,
-                              size_t limit = size_t{4} * 1024 * 1024);
+// Captures stdout and stderr, each up to `limit` bytes (then `truncated`). Unbounded by default:
+// the children are the compiler (diagnostic JSON grows with the project, and a cut envelope is
+// unparseable) and the user's own program. Callers that excerpt output pass a limit.
+ProcessOutput capture_process(const std::vector<std::string>& arguments, size_t limit = SIZE_MAX);
 std::string fingerprint(const std::string& text);
 // fingerprint() of a file's bytes, streamed (no size limit); throws if it cannot be read.
 std::string file_fingerprint(const std::filesystem::path& path);
@@ -664,11 +666,9 @@ bool llvm_rejected_ir(const ProcessOutput& verify);
 // outside printable ASCII replaced by '?', capped at `limit` bytes.
 std::string ir_error_excerpt(const std::string& diagnostics, const std::string& staged,
                              const std::string& dump_name, size_t limit = 512);
-// The rejected module is kept as one fixed file per cache slot, at most 32 MiB of it.
-constexpr uintmax_t failed_ir_limit = uintmax_t{32} * 1024 * 1024;
+// The rejected module is kept whole as one fixed file per cache slot: a rename of the staged
+// module (no copy, so its size costs nothing), replacing the slot's previous dump.
 std::filesystem::path failed_ir_path(const std::filesystem::path& slot);
-// Moves `staged` to `dump`, or writes its first `limit` bytes and a truncation marker.
-void save_failed_ir(const std::filesystem::path& staged, const std::filesystem::path& dump,
-                    uintmax_t limit = failed_ir_limit);
+void save_failed_ir(const std::filesystem::path& staged, const std::filesystem::path& dump);
 std::string interface_text(const Module& module);
 } // namespace crux

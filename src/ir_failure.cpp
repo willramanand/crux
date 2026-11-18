@@ -112,19 +112,7 @@ std::string ir_error_excerpt(const std::string& diagnostics, const std::string& 
 std::filesystem::path failed_ir_path(const std::filesystem::path& slot) {
     return slot / "failed-module.ll";
 }
-void save_failed_ir(const std::filesystem::path& staged, const std::filesystem::path& dump,
-                    uintmax_t limit) {
-    const auto size = std::filesystem::file_size(staged);
-    if (size <= limit) {
-        publish_file(staged, dump);
-        return;
-    }
-    // Only the first `limit` bytes are ever read.
-    std::ifstream in(staged, std::ios::binary);
-    std::string head(static_cast<size_t>(limit), '\0');
-    in.read(head.data(), static_cast<std::streamsize>(limit));
-    head.resize(static_cast<size_t>(in.gcount()));
-    replace_file(dump, head + "\n; crux: IR truncated at " + std::to_string(limit) + " of " +
-                           std::to_string(size) + " bytes\n");
+void save_failed_ir(const std::filesystem::path& staged, const std::filesystem::path& dump) {
+    publish_file(staged, dump);
 }
 } // namespace crux

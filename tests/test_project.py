@@ -53,6 +53,7 @@ class ProjectTests(unittest.TestCase):
             built=self.invoke('run','--manifest-path',app/'crux.toml','--offline','--locked',*mode)
             self.assertEqual(len(built['packages']),2)
             self.assertIn('execution',[phase['name'] for phase in built['phases']])
+            self.assertFalse(built['program_output_truncated'])
         objects=lambda: {str(p):p.stat().st_mtime_ns for p in (app/'.crux/compiler/cache').glob('*/module.o')}
         initial_objects=objects()
         self.assertEqual(len(initial_objects),2)
@@ -376,6 +377,7 @@ class ProjectTests(unittest.TestCase):
         for mode in ([],['--release']):
             report=self.invoke('test','--manifest-path',app/'crux.toml','--offline','--locked',*mode)
             self.assertEqual(len(report['tests']),2)
+            self.assertEqual([test['output_truncated'] for test in report['tests']],[False,False])
         (app/'tests/answer.cx').write_text('module answer; fn main():i32{return 7;}')
         report=self.invoke('test','--manifest-path',app/'crux.toml','--offline','--locked',expected=7)
         self.assertEqual(report['tests'][0]['exit_code'],7)

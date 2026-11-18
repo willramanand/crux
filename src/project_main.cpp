@@ -17,6 +17,10 @@ constexpr const char* executable_suffix = ".exe";
 #else
 constexpr const char* executable_suffix = "";
 #endif
+// The user's program is not ours: a print loop must not grow `crux` without bound while its
+// output is buffered for the report. Past this, the report says program_output_truncated.
+// (Compiler output is captured whole; see capture_process.)
+constexpr size_t program_output_limit = size_t{4} * 1024 * 1024;
 const char* const host = crux::host_target().name;
 // CRUX_INTERNAL_MIGRATE_FAULT (src/project.hpp): only the exact value `restore` injects a fault.
 // Unlike the driver's environment_value (src/main.cpp), an unreadable environment is not an
@@ -73,6 +77,7 @@ struct TestResult {
     std::string path;
     int exit_code;
     std::string compiler_json, out, err;
+    bool output_truncated = false;
 };
 struct Report {
     std::string command;
@@ -123,7 +128,9 @@ struct Report {
         }
         if (program) {
             std::cout << ",\"program_stdout\":" << crux::json_string(program->out)
-                      << ",\"program_stderr\":" << crux::json_string(program->err);
+                      << ",\"program_stderr\":" << crux::json_string(program->err)
+                      << ",\"program_output_truncated\":"
+                      << (program->truncated ? "true" : "false");
         }
         std::cout << ",\"tests\":[";
         first = true;
@@ -136,7 +143,9 @@ struct Report {
                       << ",\"exit_code\":" << test.exit_code
                       << ",\"compiler_report_json\":" << crux::json_string(test.compiler_json)
                       << ",\"stdout\":" << crux::json_string(test.out)
-                      << ",\"stderr\":" << crux::json_string(test.err) << '}';
+                      << ",\"stderr\":" << crux::json_string(test.err)
+                      << ",\"output_truncated\":" << (test.output_truncated ? "true" : "false")
+                      << '}';
         }
         std::cout << "],\"diagnostics\":[";
         if (!diagnostic.empty()) {
@@ -378,7 +387,8 @@ int run_project(int argc, char** argv) {
             }
             if (report.command == "run" || report.command == "test") {
                 start = std::chrono::steady_clock::now();
-                report.program = crux::capture_process({destination.string()});
+                report.program =
+                    crux::capture_process({destination.string()}, program_output_limit);
                 report.phases.push_back({"execution", elapsed(start), std::nullopt});
                 return report.program->exit_code;
             }
@@ -408,7 +418,8 @@ int run_project(int argc, char** argv) {
                 report.tests.push_back({fs::relative(file, root).generic_string(), code,
                                         report.compiler ? report.compiler->out : "",
                                         report.program ? report.program->out : "",
-                                        report.program ? report.program->err : ""});
+                                        report.program ? report.program->err : "",
+                                        report.program && report.program->truncated});
                 if (!report.json) {
                     report.emit(code);
                     report.compiler.reset();
