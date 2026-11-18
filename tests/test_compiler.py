@@ -4616,6 +4616,11 @@ fn main(): i32 {
                          + "".join(f"type R{i} = Result<R{i - 1}, R{i - 1}>; " for i in range(1, 12))
                          + "".join(f"fn g{i}(a: R11, b: R11, c: R11, d: R11) {{}} "
                                    for i in range(2000)),
+            # Review finding: result positions reached through struct fields double per level
+            # too (65536 per use of L16) and were never charged (80 uses ran for ~32 s Debug).
+            "struct layers": "struct L0 { v: Result<u8, u8>; } "
+                             + "".join(f"struct L{i} {{ a: L{i - 1}; b: L{i - 1}; }} " for i in range(1, 17))
+                             + "".join(f"fn g{i}(x: L16) {{ discard x; }} " for i in range(80)),
             "absurd chain": "type A0 = u8; "
                             + "".join(f"type A{i} = A{i - 1}; " for i in range(1, 100001))
                             + "fn f(x: A100000) {} ",

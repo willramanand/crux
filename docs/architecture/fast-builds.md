@@ -689,8 +689,13 @@ Borrow-checker scaling after the removals (Release unless noted, Win):
   facts 4096 (covered indirectly by `layers(13)`, 8192 positions) have no dedicated test. Program-output truncation
   (`program_output_truncated` / per-test `output_truncated` true) is untested end to end: Crux has no output API
   yet, so no test program can print 4 MiB; only the false case is asserted.
-- Open: result positions through nominal types (struct fields of nested `Result`) are charged per use, not memoized
-  through structs (`structescape` probe, base 2.3 s Release, unchanged).
+- Result positions reached through struct fields / enum payloads (`struct L1 { a: L0; b: L0; }` doubles them per
+  level) are memoized per distinct type and charged per spelled use (signatures once traits are final, later
+  `resolve_type` uses) against the alias budget (one per source byte, >= 2^22) -> E0002. Review repro `L16`
+  (65536 positions per use): 1 / 10 / 40 uses 0.4 / 4.0 / 16.2 s Debug, unchanged (cost = borrow tracking per
+  position); 80 uses refused in 0.01 s (was accepted after ~32 s). Worst accepted program ~4 Mi positions.
+- Deep alias uses: storage facts (layout, element result / cleanup / copy traits, validation) memoized per
+  distinct type; 100 uses of a 4000-deep `A[1]` alias 33 s -> 0.5 s Debug.
 
 `crux fmt` project-scale input (`src/format_main.cpp`, `project::package_sources` / `directory_sources`):
 - No operand -> discover the manifest upward from cwd; format the package's `source_root`, `tests/`, `examples/`

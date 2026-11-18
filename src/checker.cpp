@@ -73,6 +73,7 @@ std::optional<std::pair<Module*, std::string>> module_member(Program& program, U
     return {};
 }
 void validate_array_storage(const Program& program, Source& source, const Type& type, Span span);
+void charge_nominal_results(Program& program, Source& source, const Type& type, Span span);
 // Answers whether a plain name is a local binding where a type is resolved inside a body.
 using LocalNames = std::function<bool(const std::string&)>;
 // Folds an array length: integer literals, integer const items and + - * / with parentheses.
@@ -491,6 +492,10 @@ Type resolve_type(Program& program, Unit& unit, const Type& type, Span span,
     }
     if (program.traits_final) {
         validate_array_storage(program, *unit.source, resolved, span);
+        // One charge per spelled use: the outermost frame, not inside an alias target.
+        if (program.type_nesting == 1 && program.alias_targets_resolving == 0) {
+            charge_nominal_results(program, *unit.source, resolved, span);
+        }
     }
     return resolved;
 }
@@ -612,6 +617,71 @@ StorageLayout memoized_layout(const Program& program, const Type& type) {
             [&](const Type& named) { return program.nominal_layouts->at(named.name); });
     }
     return *facts.layout;
+}
+size_t saturating_add(size_t a, size_t b) {
+    return b > SIZE_MAX - a ? SIZE_MAX : a + b;
+}
+// Result positions reached through struct fields and enum payloads, with multiplicity:
+// `struct L1 { a: L0; b: L0; }` doubles them per level while source grows linearly, the same
+// amplification as a doubling alias (whose own positions result_positions counts). Memoized
+// per distinct type. References and owners hold no results (validate_result_storage), which
+// also keeps recursive nominal types finite.
+size_t nominal_result_positions(Program& program, const Type& type) {
+    if (type.reference() || type.form == Type::Owner) {
+        return 0;
+    }
+    auto& facts = type_facts(program, type);
+    if (facts.nominal_results) {
+        return *facts.nominal_results;
+    }
+    size_t count = 0;
+    auto add_field = [&](const Type& field) {
+        count = saturating_add(count, saturating_add(result_positions(program, field),
+                                                     nominal_result_positions(program, field)));
+    };
+    if (type.form != Type::Named) {
+        if (type.element) {
+            count = saturating_add(count, nominal_result_positions(program, *type.element));
+        }
+        if (type.error) {
+            count = saturating_add(count, nominal_result_positions(program, *type.error));
+        }
+    } else if (type.traits && type.traits->results) {
+        if (type.traits->enumeration) {
+            if (auto found = program.enumerations->find(type.name);
+                found != program.enumerations->end()) {
+                for (const auto& variant : found->second->variants) {
+                    for (const auto& field : variant.fields) {
+                        add_field(field.type);
+                    }
+                }
+            }
+        } else if (auto found = program.structures->find(type.name);
+                   found != program.structures->end()) {
+            for (const auto& field : found->second->fields) {
+                add_field(field.type);
+            }
+        }
+    }
+    facts.nominal_results = count; // unordered_map references survive the inserts above
+    return count;
+}
+// Each use of a type spends its nominal result positions from the same budget alias uses
+// spend theirs from (one per source byte, at least 2^22): result tracking enumerates every
+// position of every value.
+void charge_nominal_results(Program& program, Source& source, const Type& type, Span span) {
+    if (!program.type_facts) {
+        program.type_facts = std::make_unique<std::unordered_map<const std::string*, TypeFacts>>();
+    }
+    program.alias_result_positions =
+        saturating_add(program.alias_result_positions, nominal_result_positions(program, type));
+    if (program.alias_result_positions > program.alias_result_budget) {
+        source.fail("E0002",
+                    "type uses reach more nested result positions (through aliases, struct fields "
+                    "and enum payloads) than one per source byte (at least 4 Mi); results are "
+                    "tracked per position",
+                    span);
+    }
 }
 } // namespace
 bool contains_array(const Program& program, const Type& type) {
@@ -2950,6 +3020,14 @@ void check(Program& program, bool executable) {
                 validate_result_storage(*unit.source, function.result, function.span);
                 for (const auto& parameter : function.parameters) {
                     validate_result_storage(*unit.source, parameter.type, parameter.span);
+                }
+            }
+            // Signatures resolved before traits were final; charge their nominal result
+            // positions now (later uses are charged by resolve_type).
+            for (const auto& function : unit.module.functions) {
+                charge_nominal_results(program, *unit.source, function.result, function.span);
+                for (const auto& parameter : function.parameters) {
+                    charge_nominal_results(program, *unit.source, parameter.type, parameter.span);
                 }
             }
             checkers[index]->run(executable && index == 0);

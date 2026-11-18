@@ -758,7 +758,8 @@ struct TypeFacts {
     TypeName name;
     std::optional<StorageLayout> layout;
     bool contains_result = false, cleanup = false, copyable = true;
-    bool storage_valid = false; // passed validate_array_storage
+    bool storage_valid = false;            // passed validate_array_storage
+    std::optional<size_t> nominal_results; // nominal_result_positions
 };
 struct Program {
     const TargetDescription* target = &host_target();
