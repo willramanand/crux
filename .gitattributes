@@ -24,3 +24,5 @@ docs/Crux_Ownership_Refinements.md -text
 docs/Crux_Editor_Tooling_Requirements.md -text
 docs/Crux_Std_Imports_Amendment.md -text
 docs/Crux_Target_Platform_Requirements.md -text
+# Vendored LLVM C API headers: bytes must match MANIFEST (git must not rewrite line endings).
+third_party/llvm/** -text

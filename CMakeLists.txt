@@ -66,7 +66,7 @@ file(GLOB CRUX_IDENTITY_INPUTS CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/third_party/tomlplusplus/*.hpp")
 list(APPEND CRUX_IDENTITY_INPUTS "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt"
   "${CMAKE_CURRENT_SOURCE_DIR}/runtime/panic.c" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed_runtime.cmake"
-  "${CMAKE_CURRENT_SOURCE_DIR}/scripts/link_command.cmake")
+  "${CMAKE_CURRENT_SOURCE_DIR}/scripts/link_command.cmake" "${CMAKE_CURRENT_SOURCE_DIR}/third_party/llvm/MANIFEST")
 list(SORT CRUX_IDENTITY_INPUTS)
 string(REPLACE ";" "\n" CRUX_IDENTITY_LIST "${CRUX_IDENTITY_INPUTS}")
 file(CONFIGURE OUTPUT generated/identity-inputs.txt CONTENT "${CRUX_IDENTITY_LIST}\n" @ONLY)
@@ -155,6 +155,7 @@ target_include_directories(crux SYSTEM PRIVATE third_party/tomlplusplus)
 target_compile_options(crux PRIVATE -Wall -Wextra -Wconversion -Wshadow)
 install(TARGETS cruxc crux RUNTIME DESTINATION bin)
 install(FILES third_party/tomlplusplus/LICENSE third_party/tomlplusplus/NOTICE.md DESTINATION share/licenses/crux/tomlplusplus)
+install(FILES third_party/llvm/LICENSE.TXT DESTINATION share/licenses/crux RENAME LICENSE-LLVM.txt)
 if(WIN32)
   # Every executable that runs frontend code reserves main_thread_stack_size (src/stack.hpp,
   # 8 MiB; the Windows default is 1 MiB): the depth guards of a thread not started by
@@ -253,6 +254,9 @@ if(BUILD_TESTING)
     set_tests_properties(stack-reserve PROPERTIES LABELS fast)
   endif()
   add_test(NAME lowering-escapes COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_lowering_escapes.py" "${CMAKE_CURRENT_SOURCE_DIR}/src/lowering")
+  # Vendored LLVM C API headers match third_party/llvm/MANIFEST (fast-builds P1b 8a, D20).
+  add_test(NAME llvm-vendor COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/vendor_llvm_headers.py"
+    --check "${CMAKE_CURRENT_SOURCE_DIR}/third_party/llvm")
   add_executable(crux-runtime-embed-tests tests/runtime_embed.cpp)
   target_link_libraries(crux-runtime-embed-tests PRIVATE crux_runtime crux_frontend)
   target_compile_options(crux-runtime-embed-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)
@@ -337,6 +341,6 @@ if(BUILD_TESTING)
     CompilerTests.test_aggregate_copy_semantics CompilerTests.test_aggregate_branch_values
     CompilerTests.test_aggregate_ir_gate CompilerTests.test_aggregate_scratch_reuse)
   # "fast" = everything but the full conformance run; .githooks/pre-push runs ctest -C Fast -L fast.
-  set_tests_properties(type-parser utf8-core utf8-oracle target-model layout-vs-llvm ir-failure ir-builder process-capture lowering-escapes runtime-embed build-id project-tool
+  set_tests_properties(type-parser utf8-core utf8-oracle target-model layout-vs-llvm ir-failure ir-builder process-capture lowering-escapes llvm-vendor runtime-embed build-id project-tool
     formatter conformance-smoke host-lease bench-units runtime-struct-step PROPERTIES LABELS fast)
 endif()
