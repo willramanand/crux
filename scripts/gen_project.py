@@ -1,8 +1,18 @@
-"""Seeded, deterministic generator of a large Crux project plus a C twin (fast-builds P1 step 1).
+"""Seeded, deterministic generator of a large Crux project plus reference twins (fast-builds P1
+steps 1-2): C, C++, Rust, Go and C3.
 
-Both trees come from one internal program model, so they share semantics and exit code; a Python
-reference evaluator runs the same model, proves every operation stays in range (Crux traps on
-overflow and bounds, C does not) and records the expected exit code in `project.json`.
+All trees come from one internal program model, so they share semantics and exit code; a Python
+reference evaluator runs the same model, proves every operation stays in range (Crux and Rust debug
+trap on overflow and bounds, C does not) and records the expected exit code in `project.json`.
+
+Twin layout (each mirrors the Crux package / module structure; build commands live in
+scripts/benchmark_builds.py, which also matches debug info (none) and opt level per twin):
+  crux/<pkg>/src/unit{k}.cx     crux packages with path dependencies
+  c/pkg{p}/unit{k}.{h,c}        C11, plus c/sources.rsp
+  cpp/pkg{p}/unit{k}.{hpp,cpp}  C++20: namespace per module, std::array, std::span, enum class
+  rust/<pkg>/src/unit{k}.rs     cargo workspace, one crate per package, `mod` per module
+  go/pkg{p}/unit{k}/unit{k}.go  one Go module, one package per Crux module
+  c3/pkg{p}/unit{k}.c3          one C3 project (c3/project.json), module per Crux module
 
 Shape (docs/architecture/fast-builds.md "Budgets"): ~500 formatted lines per module; 10k = 20
 modules / 1 package, 100k = 200 / 4, 1M = 2000 / 16; import DAG depth 8-12 with every module
@@ -18,16 +28,20 @@ linear in size; guarded cross-module calls (the fan-in) add a bounded cascade on
 Edit ops are pure functions of (seed, shape, op): rerunning with `--edit OP` into an existing
 output directory rewrites only the files whose bytes change (mtimes of the rest are kept), and
 `--edit none` restores the base project. body / leaf / public always change the result
-(`expected_total`); layout only permutes struct fields.
-  body    `+ 1` in a private fn body of a mid-DAG module          (one .cx + one .c)
+(`expected_total`); layout only permutes struct fields. Every op applies to every twin.
+  body    `+ 1` in a private fn body of a mid-DAG module          (one source file per twin)
   public  extra parameter on a pub fn of a module imported by ~5% of modules (+ all call sites)
-  layout  field order of a mid-DAG module's pub struct            (one .cx + one .h)
-  leaf    `+ 1` in a pub fn body of the most-imported leaf        (one .cx + one .c)
+  layout  field order of a mid-DAG module's pub struct            (.cx, .h, .hpp, .rs, .go, .c3;
+          C++ designated initializers follow declaration order, so its .cpp construction sites too)
+  leaf    `+ 1` in a pub fn body of the most-imported leaf        (one source file per twin)
+`--salt N` (default 1, body / leaf / public) makes the edit's constant N (`+ N`; public: call-site
+arguments + N - 1), so repeated benchmark samples never hit a content-keyed cache. Salt 1 = the
+plain op's bytes.
 
 Step 1b removed cruxc's program-size caps (128 modules, 16 MiB of module source), so 100k / 1M
 build as Crux too.
 
-Usage: python -I scripts/gen_project.py --size 10k --seed 1 --out DIR [--edit OP]
+Usage: python -I scripts/gen_project.py --size 10k --seed 1 --out DIR [--edit OP] [--salt N]
 """
 import argparse
 import hashlib
@@ -36,9 +50,9 @@ from pathlib import Path
 import sys
 
 # Rule: any change to the output bytes for a given (seed, shape, op) -> bump FORMAT_VERSION and
-# re-pin SEED1_10K_DIGEST in tests/test_gen_project.py (benchmark results are only comparable
-# across runs of the same format version).
-FORMAT_VERSION = 1
+# re-pin the digests in tests/test_gen_project.py (benchmark results are only comparable across
+# runs of the same format version). 2 = twins added; crux/ and c/ bytes identical to version 1.
+FORMAT_VERSION = 2
 SIZES = {"10k": (10_000, 20, 1), "100k": (100_000, 200, 4), "1M": (1_000_000, 2000, 16)}
 EDITS = ("none", "body", "public", "layout", "leaf")
 MOD = 1000003          # every running total is reduced below this
@@ -98,10 +112,24 @@ class Ctx:
 
 
 class Stmt:
+    """One statement in every twin: crux / c / cpp / rust / go / c3 return lines, run executes."""
+
     def crux(self, fn):
         raise NotImplementedError
 
     def c(self, fn):
+        raise NotImplementedError
+
+    def cpp(self, fn):
+        raise NotImplementedError
+
+    def rust(self, fn):
+        raise NotImplementedError
+
+    def go(self, fn):
+        raise NotImplementedError
+
+    def c3(self, fn):
         raise NotImplementedError
 
     def run(self, env, ctx):
@@ -123,6 +151,23 @@ class Seed(Stmt):
         extra = f" + {self.offset}u" if self.offset else ""
         return [f"uint64_t total = value % {self.modulus}u + record.alpha + (uint64_t)record.gamma{extra};"]
 
+    def cpp(self, fn):
+        extra = f" + {self.offset}u" if self.offset else ""
+        return [f"std::uint64_t total = value % {self.modulus}u + record.alpha + "
+                f"std::uint64_t{{record.gamma}}{extra};"]
+
+    def rust(self, fn):
+        extra = f" + {self.offset}" if self.offset else ""
+        return [f"let mut total: u64 = value % {self.modulus} + record.alpha + (record.gamma as u64){extra};"]
+
+    def go(self, fn):
+        extra = f" + {self.offset}" if self.offset else ""
+        return [f"var total uint64 = value%{self.modulus} + record.Alpha + uint64(record.Gamma){extra}"]
+
+    def c3(self, fn):
+        extra = f" + {self.offset}" if self.offset else ""
+        return [f"ulong total = value % {self.modulus} + record.alpha + (ulong)record.gamma{extra};"]
+
     def run(self, env, ctx):
         record = env["record"]
         env["total"] = check(env["value"] % self.modulus + record["alpha"] + record["gamma"] + self.offset)
@@ -136,6 +181,16 @@ class Bias(Stmt):
 
     def c(self, fn):
         return ["total = (total + adjustment % 7u) % 1000003u;"]
+
+    cpp = c
+
+    def rust(self, fn):
+        return ["total = (total + adjustment % 7) % 1000003;"]
+
+    def go(self, fn):
+        return ["total = (total + adjustment%7) % 1000003"]
+
+    c3 = rust
 
     def run(self, env, ctx):
         env["total"] = check(env["total"] + env["adjustment"] % 7) % MOD
@@ -169,6 +224,59 @@ class Cells(Stmt):
             "}",
             f"total = (total + accumulate{fn.module.index}({name} + {self.start}, "
             f"{self.stop - self.start})) % 1000003u;",
+        ]
+
+    def cpp(self, fn):
+        name = f"cells{self.slot}"
+        return [
+            f"std::array<std::uint64_t, {CELLS}> {name};",
+            f"{name}.fill(total % {self.seed}u);",
+            f"for (std::size_t index = 0; index < {CELLS}; index += 1) {{",
+            f"    {name}[index] = ({name}[index] * {self.factor}u + index) % 65521u;",
+            f"    total += {name}[index];",
+            "}",
+            f"total = (total + accumulate{fn.module.index}(std::span<const std::uint64_t>({name})"
+            f".subspan({self.start}, {self.stop - self.start}))) % 1000003u;",
+        ]
+
+    def rust(self, fn):
+        name = f"cells{self.slot}"
+        return [
+            f"let mut {name}: [u64; {CELLS}] = [total % {self.seed}; {CELLS}];",
+            f"for index in 0..{CELLS}usize {{",
+            f"    {name}[index] = ({name}[index] * {self.factor} + (index as u64)) % 65521;",
+            f"    total += {name}[index];",
+            "}",
+            f"total = (total + accumulate{fn.module.index}(&{name}[{self.start}..{self.stop}])) % 1000003;",
+        ]
+
+    def go(self, fn):
+        name = f"cells{self.slot}"
+        return [
+            f"var {name} [{CELLS}]uint64",
+            f"for index := 0; index < {CELLS}; index += 1 {{",
+            f"\t{name}[index] = total % {self.seed}",
+            "}",
+            f"for index := 0; index < {CELLS}; index += 1 {{",
+            f"\t{name}[index] = ({name}[index]*{self.factor} + uint64(index)) % 65521",
+            f"\ttotal += {name}[index]",
+            "}",
+            f"total = (total + accumulate{fn.module.index}({name}[{self.start}:{self.stop}])) % 1000003",
+        ]
+
+    def c3(self, fn):
+        name = f"cells{self.slot}"
+        return [
+            f"ulong[{CELLS}] {name};",
+            f"for (usz index = 0; index < {CELLS}; index += 1) {{",
+            f"    {name}[index] = total % {self.seed};",
+            "}",
+            f"for (usz index = 0; index < {CELLS}; index += 1) {{",
+            f"    {name}[index] = ({name}[index] * {self.factor} + (ulong)index) % 65521;",
+            f"    total += {name}[index];",
+            "}",
+            f"total = (total + accumulate{fn.module.index}({name}[{self.start}:{self.stop - self.start}]))"
+            " % 1000003;",
         ]
 
     def run(self, env, ctx):
@@ -208,6 +316,41 @@ class Flag(Stmt):
             "}",
         ]
 
+    cpp = c
+
+    def rust(self, fn):
+        name = f"flag{self.slot}"
+        return [
+            f"let {name}: bool = total % {self.modulus} == {self.residue};",
+            f"if {name} || record.beta > {self.limit} {{",
+            f"    total = (total + {self.bonus}) % 1000003;",
+            "} else {",
+            f"    total = total * {self.factor} % 1000003;",
+            "}",
+        ]
+
+    def go(self, fn):
+        name = f"flag{self.slot}"
+        return [
+            f"{name} := total%{self.modulus} == {self.residue}",
+            f"if {name} || record.Beta > {self.limit} {{",
+            f"\ttotal = (total + {self.bonus}) % 1000003",
+            "} else {",
+            f"\ttotal = total * {self.factor} % 1000003",
+            "}",
+        ]
+
+    def c3(self, fn):
+        name = f"flag{self.slot}"
+        return [
+            f"bool {name} = total % {self.modulus} == {self.residue};",
+            f"if ({name} || record.beta > {self.limit}) {{",
+            f"    total = (total + {self.bonus}) % 1000003;",
+            "} else {",
+            f"    total = total * {self.factor} % 1000003;",
+            "}",
+        ]
+
     def run(self, env, ctx):
         total = env["total"]
         if total % self.modulus == self.residue or env["record"]["beta"] > self.limit:
@@ -238,6 +381,46 @@ class Choose(Stmt):
             f"uint64_t bonus{self.slot} = mode{self.slot}.tag == 0 ? {self.idle}u : "
             f"mode{self.slot}.factor % {self.modulus}u;",
             f"total = (total + bonus{self.slot}) % 1000003u;",
+        ]
+
+    def cpp(self, fn):
+        k = fn.module.index
+        return [
+            f"const Mode{k} mode{self.slot} = classify{k}(total);",
+            f"const std::uint64_t bonus{self.slot} = mode{self.slot}.tag == ModeTag{k}::idle ? {self.idle}u : "
+            f"mode{self.slot}.factor % {self.modulus}u;",
+            f"total = (total + bonus{self.slot}) % 1000003u;",
+        ]
+
+    def rust(self, fn):
+        k = fn.module.index
+        return [
+            f"let mode{self.slot} = classify{k}(total);",
+            f"let bonus{self.slot}: u64 = match mode{self.slot} {{",
+            f"    Mode{k}::Idle => {self.idle},",
+            f"    Mode{k}::Scaled {{ factor }} => factor % {self.modulus},",
+            "};",
+            f"total = (total + bonus{self.slot}) % 1000003;",
+        ]
+
+    def go(self, fn):
+        k = fn.module.index
+        return [
+            f"mode{self.slot} := classify{k}(total)",
+            f"var bonus{self.slot} uint64 = {self.idle}",
+            f"if mode{self.slot}.tag != 0 {{",
+            f"\tbonus{self.slot} = mode{self.slot}.factor % {self.modulus}",
+            "}",
+            f"total = (total + bonus{self.slot}) % 1000003",
+        ]
+
+    def c3(self, fn):
+        k = fn.module.index
+        return [
+            f"Mode{k} mode{self.slot} = classify{k}(total);",
+            f"ulong bonus{self.slot} = mode{self.slot}.tag == 0 ? {self.idle} : "
+            f"mode{self.slot}.factor % {self.modulus};",
+            f"total = (total + bonus{self.slot}) % 1000003;",
         ]
 
     def run(self, env, ctx):
@@ -271,6 +454,39 @@ class Spin(Stmt):
             "}",
         ]
 
+    def cpp(self, fn):
+        return ["std::" + line if line.startswith("uint64_t") else line for line in self.c(fn)]
+
+    def rust(self, fn):
+        name = f"round{self.slot}"
+        return [
+            f"let mut {name}: u64 = 0;",
+            f"while {name} < {self.rounds} {{",
+            f"    total = (total * {self.factor} + {name}) % 1000003;",
+            f"    {name} += 1;",
+            "}",
+        ]
+
+    def go(self, fn):
+        name = f"round{self.slot}"
+        return [
+            f"var {name} uint64 = 0",
+            f"for {name} < {self.rounds} {{",
+            f"\ttotal = (total*{self.factor} + {name}) % 1000003",
+            f"\t{name} += 1",
+            "}",
+        ]
+
+    def c3(self, fn):
+        name = f"round{self.slot}"
+        return [
+            f"ulong {name} = 0;",
+            f"while ({name} < {self.rounds}) {{",
+            f"    total = (total * {self.factor} + {name}) % 1000003;",
+            f"    {name} += 1;",
+            "}",
+        ]
+
     def run(self, env, ctx):
         total = env["total"]
         for index in range(self.rounds):
@@ -290,6 +506,16 @@ class Local(Stmt):
     def c(self, fn):
         return [f"total = (total + {self.callee.cname}(total % {self.modulus}u, record)) % 1000003u;"]
 
+    cpp = c
+
+    def rust(self, fn):
+        return [f"total = (total + {self.callee.name}(total % {self.modulus}, record)) % 1000003;"]
+
+    def go(self, fn):
+        return [f"total = (total + {self.callee.goname}(total%{self.modulus}, record)) % 1000003"]
+
+    c3 = rust
+
     def run(self, env, ctx):
         result = call(self.callee, env["total"] % self.modulus, env["record"], None, ctx)
         env["total"] = check(env["total"] + result) % MOD
@@ -302,9 +528,9 @@ class Cross(Stmt):
         self.slot, self.callee, self.modulus, self.residue = slot, callee, modulus, residue
         self.alpha, self.beta, self.gamma, self.adjustment = alpha, beta, gamma, adjustment
 
-    def args(self, fn, suffix):
-        extra = f", {self.adjustment}{suffix}" if self.callee.biased else ""
-        return f"total % 1000{suffix}, peer{self.slot}{extra}"
+    def args(self, fn, suffix, mod="total % 1000"):
+        extra = f", {self.adjustment + self.callee.bias_extra}{suffix}" if self.callee.biased else ""
+        return f"{mod}{suffix}, peer{self.slot}{extra}"
 
     def crux(self, fn):
         target = self.callee.module
@@ -329,12 +555,65 @@ class Cross(Stmt):
             "}",
         ]
 
+    def values(self, suffix):
+        return {"alpha": f"total % {self.alpha}{suffix}", "beta": f"{self.beta}{suffix}",
+                "gamma": f"{self.gamma}{suffix}"}
+
+    def cpp(self, fn):
+        target = self.callee.module
+        ns = target.name
+        values = self.values("u")
+        # C++20 designated initializers must follow declaration order (the `layout` edit's order).
+        init = ", ".join(f".{field} = {values[field]}" for field in target.fields)
+        return [
+            f"if (total % {self.modulus}u == {self.residue}u) {{",
+            f"    const {ns}::Record{target.index} peer{self.slot}{{{init}}};",
+            f"    const std::uint64_t reply{self.slot} = {ns}::{self.callee.name}({self.args(fn, 'u')});",
+            f"    total = (total + reply{self.slot}) % 1000003u;",
+            "}",
+        ]
+
+    def rust(self, fn):
+        target = self.callee.module
+        path = rust_path(fn.module.package, target)
+        return [
+            f"if total % {self.modulus} == {self.residue} {{",
+            f"    let peer{self.slot} = {path}::Record{target.index} {{ alpha: total % {self.alpha}, "
+            f"beta: {self.beta}, gamma: {self.gamma} }};",
+            f"    let reply{self.slot} = {path}::{self.callee.name}({self.args(fn, '')});",
+            f"    total = (total + reply{self.slot}) % 1000003;",
+            "}",
+        ]
+
+    def go(self, fn):
+        target = self.callee.module
+        alias = target.name
+        return [
+            f"if total%{self.modulus} == {self.residue} {{",
+            f"\tpeer{self.slot} := {alias}.Record{target.index}{{Alpha: total % {self.alpha}, "
+            f"Beta: {self.beta}, Gamma: {self.gamma}}}",
+            f"\treply{self.slot} := {alias}.{self.callee.goname}({self.args(fn, '', 'total%1000')})",
+            f"\ttotal = (total + reply{self.slot}) % 1000003",
+            "}",
+        ]
+
+    def c3(self, fn):
+        target = self.callee.module
+        return [
+            f"if (total % {self.modulus} == {self.residue}) {{",
+            f"    Record{target.index} peer{self.slot} = {{ .alpha = total % {self.alpha}, "
+            f".beta = {self.beta}, .gamma = {self.gamma} }};",
+            f"    ulong reply{self.slot} = {target.name}::{self.callee.name}({self.args(fn, '')});",
+            f"    total = (total + reply{self.slot}) % 1000003;",
+            "}",
+        ]
+
     def run(self, env, ctx):
         total = env["total"]
         if total % self.modulus != self.residue:
             return
         record = {"alpha": total % self.alpha, "beta": self.beta, "gamma": self.gamma}
-        adjustment = self.adjustment if self.callee.biased else None
+        adjustment = self.adjustment + self.callee.bias_extra if self.callee.biased else None
         result = call(self.callee, total % 1000, record, adjustment, ctx)
         env["total"] = check(total + result) % MOD
 
@@ -345,8 +624,10 @@ class Fn:
         kind = "process" if public else "blend"
         self.name = f"{kind}{module.index}_{slot}"
         self.cname = self.name
+        self.goname = self.name[0].upper() + self.name[1:] if public else self.name  # Go exports
         self.body = []
         self.biased = False  # `public` edit: extra `adjustment` parameter
+        self.bias_extra = 0  # `public` edit salt - 1, added to every argument passed for it
 
     def params(self, c):
         k = self.module.index
@@ -371,6 +652,43 @@ class Fn:
         for stmt in self.body:
             lines += ["    " + line for line in stmt.c(self)]
         return lines + ["    return total % 1000003u;", "}"]
+
+    def cpp_prototype(self):
+        k = self.module.index
+        extra = ", std::uint64_t adjustment" if self.biased else ""
+        return (f"{'' if self.public else 'static '}std::uint64_t {self.name}(std::uint64_t value, "
+                f"Record{k} record{extra})")
+
+    def cpp(self):
+        lines = [self.cpp_prototype() + " {"]
+        for stmt in self.body:
+            lines += ["    " + line for line in stmt.cpp(self)]
+        return lines + ["    return total % 1000003u;", "}"]
+
+    def rust(self):
+        k = self.module.index
+        extra = ", adjustment: u64" if self.biased else ""
+        lines = [f"{'pub ' if self.public else ''}fn {self.name}(value: u64, record: Record{k}{extra}) -> u64 {{"]
+        for stmt in self.body:
+            lines += ["    " + line for line in stmt.rust(self)]
+        return lines + ["    total % 1000003", "}"]
+
+    def go(self):
+        k = self.module.index
+        extra = ", adjustment uint64" if self.biased else ""
+        lines = [f"func {self.goname}(value uint64, record Record{k}{extra}) uint64 {{"]
+        for stmt in self.body:
+            lines += ["\t" + line for line in stmt.go(self)]
+        return lines + ["\treturn total % 1000003", "}"]
+
+    def c3(self):
+        k = self.module.index
+        extra = ", ulong adjustment" if self.biased else ""
+        private = "" if self.public else " @private"
+        lines = [f"fn ulong {self.name}(ulong value, Record{k} record{extra}){private} {{"]
+        for stmt in self.body:
+            lines += ["    " + line for line in stmt.c3(self)]
+        return lines + ["    return total % 1000003;", "}"]
 
 
 class Module:
@@ -432,6 +750,10 @@ def call(fn, value, record, adjustment, ctx):
 RUN_ADJUSTMENT = 5  # `public` edit: the argument run{k} passes for the new parameter
 
 
+def run_adjustment(fn):
+    return RUN_ADJUSTMENT + fn.bias_extra
+
+
 def run_record(fn):
     """Fixed per-call record constants of run{k} (no RNG, so they never shift the base)."""
     return {"alpha": None, "beta": (fn.slot * 7 + fn.module.index) % 99 + 1, "gamma": fn.slot % 50 + 1}
@@ -443,7 +765,7 @@ def run_module(module, value, ctx):
     total = value
     for fn in module.fns:
         record = dict(run_record(fn), alpha=total % 1000)
-        result = call(fn, total, record, RUN_ADJUSTMENT if fn.biased else None, ctx)
+        result = call(fn, total, record, run_adjustment(fn) if fn.biased else None, ctx)
         total = check(total + result) % MOD
     for child in module.children:
         total = check(total + run_module(child, total, ctx)) % MOD
@@ -587,7 +909,7 @@ def crux_module(module):
     out += ["", f"pub fn run{k}(value: u64): u64 {{", "    var total: u64 = value;"]
     for fn in module.fns:
         record = run_record(fn)
-        extra = f", {RUN_ADJUSTMENT}" if fn.biased else ""
+        extra = f", {run_adjustment(fn)}" if fn.biased else ""
         out += [f"    let input{fn.slot} = Record{k} {{ alpha: total % 1000, beta: {record['beta']}, "
                 f"gamma: {record['gamma']} }};",
                 f"    total = (total + {fn.name}(total, input{fn.slot}{extra})) % 1000003;"]
@@ -601,7 +923,7 @@ def c_run(module):
     out = [f"uint64_t run{k}(uint64_t value) {{", "    uint64_t total = value;"]
     for fn in module.fns:
         record = run_record(fn)
-        extra = f", {RUN_ADJUSTMENT}u" if fn.biased else ""
+        extra = f", {run_adjustment(fn)}u" if fn.biased else ""
         out += [f"    Record{k} input{fn.slot} = {{ .alpha = total % 1000u, .beta = {record['beta']}u, "
                 f".gamma = {record['gamma']}u }};",
                 f"    total = (total + {fn.cname}(total, input{fn.slot}{extra})) % 1000003u;"]
@@ -676,6 +998,260 @@ def c_main(model):
     return "\n".join(out) + "\n"
 
 
+# C++ twin: one namespace per module, std::array / std::span / enum class (C++20 for span and
+# designated initializers), so clang++ pays for real standard headers like an idiomatic project.
+
+
+def cpp_include(owner_package, module):
+    if owner_package is module.package:
+        return f'#include "{module.name}.hpp"'
+    return f'#include "../{module.package.alias}/{module.name}.hpp"'
+
+
+def cpp_header(module):
+    k = module.index
+    guard = f"GEN_UNIT{k}_HPP"
+    out = [f"#ifndef {guard}", f"#define {guard}", "", "#include <cstdint>", "", f"namespace {module.name} {{", "",
+           f"struct Record{k} {{"]
+    out += [f"    std::{FIELD_TYPES[field][1]} {field};" for field in module.fields]
+    out += ["};", ""]
+    out += [fn.cpp_prototype() + ";" for fn in module.pubs()]
+    out += [f"std::uint64_t run{k}(std::uint64_t value);", "", f"}}  // namespace {module.name}", "", "#endif"]
+    return "\n".join(out) + "\n"
+
+
+def cpp_record(module, values):
+    """Designated initializer in declaration order (C++20 rejects any other order)."""
+    return ", ".join(f".{field} = {values[field]}" for field in module.fields)
+
+
+def cpp_module(module):
+    k = module.index
+    out = [cpp_include(module.package, module)]
+    out += [cpp_include(module.package, m) for m in module.imports]
+    out += ["", "#include <array>", "#include <cstddef>", "#include <cstdint>", "#include <span>", "",
+            f"namespace {module.name} {{", "",
+            f"enum class ModeTag{k} : std::uint32_t {{ idle, scaled }};", "",
+            f"struct Mode{k} {{", f"    ModeTag{k} tag;", "    std::uint64_t factor;", "};", "",
+            f"static Mode{k} classify{k}(std::uint64_t value) {{",
+            "    if (value % 3u == 0u) {",
+            f"        return Mode{k}{{ModeTag{k}::idle, 0u}};",
+            "    }",
+            f"    return Mode{k}{{ModeTag{k}::scaled, value * {module.classify_factor}u % 65521u}};",
+            "}", "",
+            f"static std::uint64_t accumulate{k}(std::span<const std::uint64_t> view) {{",
+            "    std::uint64_t sum = 0;",
+            "    for (const std::uint64_t item : view) {",
+            "        sum += item;",
+            "    }",
+            "    return sum;",
+            "}"]
+    out += [""] + [fn.cpp_prototype() + ";" for fn in module.fns if not fn.public]
+    for fn in module.fns:
+        out += [""] + fn.cpp()
+    out += ["", f"std::uint64_t run{k}(std::uint64_t value) {{", "    std::uint64_t total = value;"]
+    for fn in module.fns:
+        record = run_record(fn)
+        extra = f", {run_adjustment(fn)}u" if fn.biased else ""
+        values = {"alpha": "total % 1000u", "beta": f"{record['beta']}u", "gamma": f"{record['gamma']}u"}
+        out += [f"    const Record{k} input{fn.slot}{{{cpp_record(module, values)}}};",
+                f"    total = (total + {fn.name}(total, input{fn.slot}{extra})) % 1000003u;"]
+    out += [f"    total = (total + {c.name}::run{c.index}(total)) % 1000003u;" for c in module.children]
+    out += ["    return total;", "}", "", f"}}  // namespace {module.name}"]
+    return "\n".join(out) + "\n"
+
+
+def cpp_main(model):
+    top, start = roots(model), model["main"]
+    out = [cpp_include(model["packages"][-1], m) for m in top]
+    out += ["", "#include <cstdint>", "", "int main() {", f"    std::uint64_t total = {start};"]
+    out += [f"    total = (total + {m.name}::run{m.index}(total)) % 1000003u;" for m in top]
+    out += ["    return static_cast<int>(total % 200u);", "}"]
+    return "\n".join(out) + "\n"
+
+
+# Rust twin: a cargo workspace, one crate per Crux package (the app crate is the binary), one
+# `mod` file per Crux module; crate-wide `allow(warnings)` (generated names are not snake_case).
+
+
+def rust_path(owner_package, module):
+    if owner_package is module.package:
+        return f"crate::{module.name}"
+    return f"{module.package.alias}::{module.name}"
+
+
+def rust_module(module):
+    k = module.index
+    out = ["#[derive(Clone, Copy)]", f"pub struct Record{k} {{"]
+    out += [f"    pub {field}: {FIELD_TYPES[field][0]}," for field in module.fields]
+    out += ["}", "", f"enum Mode{k} {{", "    Idle,", "    Scaled { factor: u64 },", "}", "",
+            f"fn classify{k}(value: u64) -> Mode{k} {{",
+            "    if value % 3 == 0 {",
+            f"        return Mode{k}::Idle;",
+            "    }",
+            f"    Mode{k}::Scaled {{ factor: value * {module.classify_factor} % 65521 }}",
+            "}", "",
+            f"fn accumulate{k}(view: &[u64]) -> u64 {{",
+            "    let mut sum: u64 = 0;",
+            "    let mut index: usize = 0;",
+            "    while index < view.len() {",
+            "        sum += view[index];",
+            "        index += 1;",
+            "    }",
+            "    sum",
+            "}"]
+    for fn in module.fns:
+        out += [""] + fn.rust()
+    out += ["", f"pub fn run{k}(value: u64) -> u64 {{", "    let mut total: u64 = value;"]
+    for fn in module.fns:
+        record = run_record(fn)
+        extra = f", {run_adjustment(fn)}" if fn.biased else ""
+        out += [f"    let input{fn.slot} = Record{k} {{ alpha: total % 1000, beta: {record['beta']}, "
+                f"gamma: {record['gamma']} }};",
+                f"    total = (total + {fn.name}(total, input{fn.slot}{extra})) % 1000003;"]
+    out += [f"    total = (total + {rust_path(module.package, c)}::run{c.index}(total)) % 1000003;"
+            for c in module.children]
+    out += ["    total", "}"]
+    return "\n".join(out) + "\n"
+
+
+def rust_manifest(package):
+    out = ["[package]", f'name = "{"app" if package.app else package.alias}"', 'version = "0.1.0"',
+           'edition = "2021"']
+    if package.dependencies:
+        out += ["", "[dependencies]"]
+        out += [f'{d.alias} = {{ path = "../{d.alias}" }}' for d in package.dependencies]
+    return "\n".join(out) + "\n"
+
+
+def rust_workspace(model):
+    members = ", ".join(f'"{package_dir(p)}"' for p in model["packages"])
+    # Profiles: no debug info in either (the budgets' rule); O2 = opt-level 2, not cargo's default 3.
+    return "\n".join([
+        "[workspace]", 'resolver = "2"', f"members = [{members}]", "",
+        "[profile.dev]", "opt-level = 0", "debug = 0", "incremental = true", "",
+        "[profile.release]", "opt-level = 2", "debug = 0", "incremental = false", ""])
+
+
+def rust_crate_root(package, model):
+    mods = [f"{'' if package.app else 'pub '}mod {m.name};" for m in package.modules]
+    out = ["#![allow(warnings)]", ""] + mods
+    if package.app:
+        top, start = roots(model), model["main"]
+        out += ["", "fn main() {", f"    let mut total: u64 = {start};"]
+        out += [f"    total = (total + {rust_path(package, m)}::run{m.index}(total)) % 1000003;" for m in top]
+        out += ["    std::process::exit((total % 200) as i32);", "}"]
+    return "\n".join(out) + "\n"
+
+
+# Go twin: one module (`gen`), one package per Crux module (Go's unit of incremental build).
+
+GO_MODULE = "gen"
+
+
+def go_import(module):
+    return f'"{GO_MODULE}/{module.package.alias}/{module.name}"'
+
+
+def go_module(module):
+    k = module.index
+    out = [f"package {module.name}", ""]
+    if module.imports:
+        out += ["import ("] + [f"\t{go_import(m)}" for m in module.imports] + [")", ""]
+    out += [f"type Record{k} struct {{"]
+    out += [f"\t{field.capitalize()} {FIELD_TYPES[field][1][:-2]}" for field in module.fields]
+    out += ["}", "", f"type mode{k} struct {{", "\ttag    uint32", "\tfactor uint64", "}", "",
+            f"func classify{k}(value uint64) mode{k} {{",
+            "\tif value%3 == 0 {",
+            f"\t\treturn mode{k}{{tag: 0, factor: 0}}",
+            "\t}",
+            f"\treturn mode{k}{{tag: 1, factor: value * {module.classify_factor} % 65521}}",
+            "}", "",
+            f"func accumulate{k}(view []uint64) uint64 {{",
+            "\tvar sum uint64 = 0",
+            "\tfor index := 0; index < len(view); index += 1 {",
+            "\t\tsum += view[index]",
+            "\t}",
+            "\treturn sum",
+            "}"]
+    for fn in module.fns:
+        out += [""] + fn.go()
+    out += ["", f"func Run{k}(value uint64) uint64 {{", "\tvar total uint64 = value"]
+    for fn in module.fns:
+        record = run_record(fn)
+        extra = f", {run_adjustment(fn)}" if fn.biased else ""
+        out += [f"\tinput{fn.slot} := Record{k}{{Alpha: total % 1000, Beta: {record['beta']}, "
+                f"Gamma: {record['gamma']}}}",
+                f"\ttotal = (total + {fn.goname}(total, input{fn.slot}{extra})) % 1000003"]
+    out += [f"\ttotal = (total + {c.name}.Run{c.index}(total)) % 1000003" for c in module.children]
+    out += ["\treturn total", "}"]
+    return "\n".join(out) + "\n"
+
+
+def go_main(model):
+    top, start = roots(model), model["main"]
+    out = ["package main", "", "import (", '\t"os"', ""] + [f"\t{go_import(m)}" for m in top] + [")", ""]
+    out += ["func main() {", f"\tvar total uint64 = {start}"]
+    out += [f"\ttotal = (total + {m.name}.Run{m.index}(total)) % 1000003" for m in top]
+    out += ["\tos.Exit(int(total % 200))", "}"]
+    return "\n".join(out) + "\n"
+
+
+# C3 twin: one project, one C3 module per Crux module (C3 has no package / incremental unit).
+
+
+def c3_module(module):
+    k = module.index
+    out = [f"module {module.name};", ""]
+    if module.imports:
+        out += [f"import {m.name};" for m in module.imports] + [""]
+    out += [f"struct Record{k} {{"]
+    c3_types = {"u64": "ulong", "u32": "uint"}
+    out += [f"    {c3_types[FIELD_TYPES[field][0]]} {field};" for field in module.fields]
+    out += ["}", "", f"struct Mode{k} {{", "    uint tag;", "    ulong factor;", "}", "",
+            f"fn Mode{k} classify{k}(ulong value) @private {{",
+            "    if (value % 3 == 0) {",
+            "        return { .tag = 0, .factor = 0 };",
+            "    }",
+            f"    return {{ .tag = 1, .factor = value * {module.classify_factor} % 65521 }};",
+            "}", "",
+            f"fn ulong accumulate{k}(ulong[] view) @private {{",
+            "    ulong sum = 0;",
+            "    for (usz index = 0; index < view.len; index += 1) {",
+            "        sum += view[index];",
+            "    }",
+            "    return sum;",
+            "}"]
+    for fn in module.fns:
+        out += [""] + fn.c3()
+    out += ["", f"fn ulong run{k}(ulong value) {{", "    ulong total = value;"]
+    for fn in module.fns:
+        record = run_record(fn)
+        extra = f", {run_adjustment(fn)}" if fn.biased else ""
+        out += [f"    Record{k} input{fn.slot} = {{ .alpha = total % 1000, .beta = {record['beta']}, "
+                f".gamma = {record['gamma']} }};",
+                f"    total = (total + {fn.name}(total, input{fn.slot}{extra})) % 1000003;"]
+    out += [f"    total = (total + {c.name}::run{c.index}(total)) % 1000003;" for c in module.children]
+    out += ["    return total;", "}"]
+    return "\n".join(out) + "\n"
+
+
+def c3_main(model):
+    top, start = roots(model), model["main"]
+    out = ["module main;", ""] + [f"import {m.name};" for m in top] + [""]
+    out += ["fn int main() {", f"    ulong total = {start};"]
+    out += [f"    total = (total + {m.name}::run{m.index}(total)) % 1000003;" for m in top]
+    out += ["    return (int)(total % 200);", "}"]
+    return "\n".join(out) + "\n"
+
+
+def c3_project(model):
+    sources = [f"{p.alias}/**" for p in model["packages"]] + ["app/**"]
+    project = {"langrev": "1", "version": "0.1.0", "authors": [], "sources": sources,
+               "targets": {"app": {"type": "executable"}}}
+    return json.dumps(project, indent=2) + "\n"
+
+
 def evaluate(model):
     """Returns (exit code, final total before `% 200`, dynamic calls, fns reached)."""
     ctx = Ctx(model)
@@ -713,23 +1289,49 @@ def emit(model):
             files[f"{root}/src/lib.cx"] = (f"module lib;\n\npub fn package_index(): u64 {{\n"
                                            f"    return {package.index};\n}}\n")
         croot = f"c/{package.alias}"
+        rust_root = f"rust/{package_dir(package)}"
+        files[f"{rust_root}/Cargo.toml"] = rust_manifest(package)
+        files[f"{rust_root}/src/{'main' if package.app else 'lib'}.rs"] = rust_crate_root(package, model)
         for module in package.modules:
             files[f"{root}/src/{module.name}.cx"] = crux_module(module)
             files[f"{croot}/{module.name}.h"] = c_header(module)
             files[f"{croot}/{module.name}.c"] = c_module(module)
             rsp.append(f"{package.alias}/{module.name}.c")
+            files[f"cpp/{package.alias}/{module.name}.hpp"] = cpp_header(module)
+            files[f"cpp/{package.alias}/{module.name}.cpp"] = cpp_module(module)
+            files[f"{rust_root}/src/{module.name}.rs"] = rust_module(module)
+            files[f"go/{package.alias}/{module.name}/{module.name}.go"] = go_module(module)
+            files[f"c3/{package.alias}/{module.name}.c3"] = c3_module(module)
     app = model["packages"][-1]
     files[f"c/{app.alias}/main.c"] = c_main(model)
     rsp.append(f"{app.alias}/main.c")
     files["c/sources.rsp"] = "\n".join(rsp) + "\n"
+    files[f"cpp/{app.alias}/main.cpp"] = cpp_main(model)
+    files["cpp/sources.rsp"] = "\n".join(path[:-2] + ".cpp" for path in rsp) + "\n"
+    files["rust/Cargo.toml"] = rust_workspace(model)
+    files["go/go.mod"] = f"module {GO_MODULE}\n\ngo 1.22\n"
+    files["go/app/main.go"] = go_main(model)
+    files["c3/project.json"] = c3_project(model)
+    files["c3/app/main.c3"] = c3_main(model)
     return {path: text.encode() for path, text in files.items()}
+
+
+# Where each twin lives (project.json "twins"); build commands: scripts/benchmark_builds.py.
+TWINS = {
+    "crux": {"directory": "crux", "manifest": "crux/app/crux.toml"},
+    "c": {"directory": "c", "response_file": "sources.rsp", "std": "c11"},
+    "cpp": {"directory": "cpp", "response_file": "sources.rsp", "std": "c++20"},
+    "rust": {"directory": "rust", "manifest": "rust/Cargo.toml", "binary": "app", "edition": "2021"},
+    "go": {"directory": "go", "module": GO_MODULE, "main": "./app"},
+    "c3": {"directory": "c3", "project": "c3/project.json", "target": "app"},
+}
 
 
 # ---------------------------------------------------------------------------------------------
 # Edit ops (applied to the model after the RNG is done, so the base never shifts).
 
 
-def pick_edit(model, op):
+def pick_edit(model, op, salt=1):
     modules, depth = model["modules"], model["depth"]
     mid = [m for m in modules if m.level == depth // 2]
     if op == "body":
@@ -737,7 +1339,7 @@ def pick_edit(model, op):
         fn = next((f for f in module.fns if not f.public), None)
         if fn is None:  # build_model gives every module a private fn; keep the failure readable
             raise SystemExit(f"edit body: {module.name} has no private fn")
-        fn.body[0].offset = 1
+        fn.body[0].offset = salt
         return {"module": module.name, "function": fn.name}
     if op == "public":
         want = max(1, round(0.05 * len(modules)))
@@ -745,6 +1347,7 @@ def pick_edit(model, op):
         module = min(candidates, key=lambda m: (abs(len(m.importers) - want), m.index))
         fn = module.pubs()[0]
         fn.biased = True
+        fn.bias_extra = salt - 1
         fn.body.insert(1, Bias())
         return {"module": module.name, "function": fn.name, "importers": len(module.importers),
                 "importer_fraction": round(len(module.importers) / len(modules), 4),
@@ -752,26 +1355,32 @@ def pick_edit(model, op):
     if op == "layout":
         module = max(mid, key=lambda m: (len(m.importers), -m.index))
         module.fields = module.fields[1:] + module.fields[:1]
+        # Importers build this Record (C++ designated initializers follow the new order).
         return {"module": module.name, "struct": f"Record{module.index}", "fields": module.fields,
-                "importers": len(module.importers)}
+                "importers": len(module.importers), "importer_modules": [m.name for m in module.importers]}
     if op == "leaf":
         leaves = [m for m in modules if m.level == 0]
         module = max(leaves, key=lambda m: (len(m.importers), -m.index))
         fn = module.pubs()[0]
-        fn.body[0].offset = 1
+        fn.body[0].offset = salt
         return {"module": module.name, "function": fn.name, "importers": len(module.importers)}
     return None
 
 
-def generate(seed, size, lines=None, modules=None, packages=None, edit="none"):
+SALTED = ("body", "public", "leaf")
+
+
+def generate(seed, size, lines=None, modules=None, packages=None, edit="none", salt=1):
     base_lines, base_modules, base_packages = SIZES[size]
     lines = base_lines if lines is None else lines
     modules = base_modules if modules is None else modules
     packages = base_packages if packages is None else packages
     if not (lines >= 1 and 1 <= packages <= modules):
         raise ValueError("need lines >= 1 and 1 <= packages <= modules")
+    if salt < 1 or (salt != 1 and edit not in SALTED):
+        raise ValueError(f"--salt must be >= 1 and only differs from 1 for {', '.join(SALTED)}")
     model = build_model(seed, lines, modules, packages)
-    edit_info = pick_edit(model, edit)
+    edit_info = pick_edit(model, edit, salt)
     files = emit(model)
     exit_code, final_total, calls, reached = evaluate(model)
     crux_files = [data for path, data in files.items() if path.endswith(".cx")]
@@ -784,6 +1393,7 @@ def generate(seed, size, lines=None, modules=None, packages=None, edit="none"):
         "seed": seed,
         "size": size,
         "edit": edit,
+        "edit_salt": salt,
         "edit_target": edit_info,
         "shape": {"lines_target": lines, "modules": modules, "packages": packages, "depth": model["depth"],
                   "imports": sum(len(m.imports) for m in model["modules"]),
@@ -792,6 +1402,7 @@ def generate(seed, size, lines=None, modules=None, packages=None, edit="none"):
         "crux": {"manifest": "crux/app/crux.toml", "files": len(crux_files), "lines": crux_lines,
                  "bytes": crux_bytes, "bytes_per_line": round(crux_bytes / crux_lines, 2)},
         "c": {"directory": "c", "response_file": "sources.rsp"},
+        "twins": TWINS,
         "expected_exit": exit_code,
         "expected_total": final_total,
         "dynamic_calls": calls,
@@ -852,15 +1463,20 @@ def main(argv=None):
     parser.add_argument("--lines", type=positive, help="override the size's line target")
     parser.add_argument("--modules", type=positive, help="override the size's module count")
     parser.add_argument("--packages", type=positive, help="override the size's package count")
+    parser.add_argument("--salt", type=positive, default=1,
+                        help="edit constant for body / leaf / public (1 = the plain op; see above)")
     args = parser.parse_args(argv)
     sys.setrecursionlimit(10_000)
     try:
-        files, info = generate(args.seed, args.size, args.lines, args.modules, args.packages, args.edit)
+        files, info = generate(args.seed, args.size, args.lines, args.modules, args.packages, args.edit,
+                               args.salt)
     except ValueError as error:
         parser.error(str(error))
+    existed = (Path(args.out) / "project.json").exists()
     changed = write(args.out, files)
     keys = ("expected_exit", "expected_total", "dynamic_calls", "functions_reached", "crux", "shape", "edit_target")
-    summary = {"digest": tree_digest(files), "changed": changed if len(changed) <= 32 else len(changed)}
+    # Rewrites of an existing project list every changed path; a fresh tree reports its file count.
+    summary = {"digest": tree_digest(files), "changed": changed if existed else len(changed)}
     print(json.dumps(summary | {key: info[key] for key in keys}, indent=1))
 
 
