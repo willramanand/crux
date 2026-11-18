@@ -3722,6 +3722,38 @@ fn main(): i32 {
 }
 """
 
+    # Direct values (at most 32 bytes) with more than 3 scalar leaves: passed one scalar per leaf,
+    # returned through sret (fast-builds step 6 (d)).
+    AGGREGATE_LEAVES = """module main;
+struct Pair { a: i32; b: i32; }
+struct Quad { a: i64; b: i64; c: i64; d: i64; }
+struct Four { a: i32; b: i32; c: i32; d: i32; }
+struct Nest { p: Pair; q: Pair; }
+fn quad(q: Quad): Quad { return Quad { a: q.d, b: q.a, c: q.b, d: q.c }; }
+fn four(f: Four): Four { return Four { a: f.d, b: f.a, c: f.b, d: f.c }; }
+fn nest(n: Nest): Nest { return Nest { p: n.q, q: n.p }; }
+fn res(p: Pair, bad: bool): Result<Pair, i32> {
+    if (bad) { return err(p.a); }
+    return ok(Pair { a: p.b, b: p.a });
+}
+fn relay(r: Result<Pair, i32>): Result<Pair, i32> {
+    let p = try r;
+    return ok(Pair { a: p.a + 1, b: p.b });
+}
+fn main(): i32 {
+    let q = quad(Quad { a: 1, b: 2, c: 3, d: 4 });
+    if (q.a != 4 || q.b != 1 || q.c != 2 || q.d != 3) { return 1; }
+    let f = four(Four { a: 1, b: 2, c: 3, d: 4 });
+    if (f.a != 4 || f.b != 1 || f.c != 2 || f.d != 3) { return 2; }
+    let n = nest(Nest { p: Pair { a: 1, b: 2 }, q: Pair { a: 3, b: 4 } });
+    if (n.p.a != 3 || n.p.b != 4 || n.q.a != 1 || n.q.b != 2) { return 3; }
+    let good = match relay(res(Pair { a: 5, b: 6 }, false)) { ok(v) => v.a * 10 + v.b, err(e) => -1, };
+    let bad = match relay(res(Pair { a: 7, b: 8 }, true)) { ok(v) => -1, err(e) => e, };
+    if (good != 75 || bad != 7) { return 4; }
+    return 42;
+}
+"""
+
     # Values up to the 1 MiB storage limit build and run in every shape that moves them, and stay
     # in memory: the IR does not grow with the value.
     def test_large_aggregate_values(self):
@@ -3824,6 +3856,27 @@ fn main(): i32 { var i: usize = 4; return pick(Holder { n: 1, d: [5, 6, 7, 8] },
                     r"void @crux_fn_main\$idv\(ptr noalias sret\(%crux_user_main\.Big\) %ret, "
                     r"ptr noalias readonly captures\(none\) %s\d+\)"):
                 self.assertRegex(ir, "define internal " + signature + " ")
+        # More than 3 leaves (fast-builds step 6 (d)): Direct parameters stay scalar leaves, the
+        # result goes through sret; owned results of deferred calls (sret and Direct) drop at once.
+        owned = """struct Item { n: i32; }
+struct Held { item: own Item; a: i32; b: i32; c: i32; }
+struct Duo { item: own Item; a: i32; }
+fn held(n: i32): Held { return Held { item: new Item { n: n }, a: 1, b: 2, c: 3 }; }
+fn duo(n: i32): Duo { return Duo { item: new Item { n: n }, a: 4 }; }
+fn later(out: &mut i32) { defer held(3); defer duo(4);
+    let x = held(1); let y = duo(2); *out = x.item.n + y.a * 0; }
+fn main(): i32 { var w = 0; later(&mut w); let h = held(5); return w + h.c + h.item.n + 33; }
+"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode, program="leaves"):
+                self.native(self.AGGREGATE_LEAVES, 42, mode=mode)
+                self.resources(owned, frees=[2, 1, 3, 4, 5],
+                               drops=["Duo", "Held", "Duo", "Held", "Held"], mode=mode)
+        for ir in self.generated_ir("module resources; " + owned):
+            self.assertRegex(ir, r"define internal void @crux_fn_resources\$held\(ptr noalias "
+                                 r"sret\(%crux_user_resources\.Held\) %ret, i32 %arg0\) ")
+            self.assertRegex(ir, r"define internal %crux_user_resources\.Duo "
+                                 r"@crux_fn_resources\$duo\(i32 %arg0\) ")
         # The boundary exemption is per function: `%v1` is a call in @a but a load in @b.
         unpacked = "  %v2 = extractvalue %crux_user_main.Pair %v1, 0\n"
         self.assert_memory_values("define void @a() {\n  %v1 = call %crux_user_main.Pair @p()\n"
@@ -3832,6 +3885,25 @@ fn main(): i32 { var i: usize = 4; return pick(Holder { n: 1, d: [5, 6, 7, 8] },
             self.assert_memory_values(
                 "define void @a() {\n  %v1 = call %crux_user_main.Pair @p()\n}\n"
                 "define void @b() {\n  %v1 = load %crux_user_main.Pair, ptr %s\n" + unpacked + "}\n")
+        quad = r"%crux_user_main\.Quad"
+        four = r"%crux_user_main\.Four"
+        nest = r"%crux_user_main\.Nest"
+        result = r"\{ i32, \{%crux_user_main\.Pair\}, \{i32\} \}"
+        for ir in self.generated_ir(self.AGGREGATE_LEAVES):
+            self.assert_memory_values(ir)
+            self.assert_call_boundaries(ir)
+            for signature in (
+                    rf"void @crux_fn_main\$quad\(ptr noalias sret\({quad}\) %ret, i64 %arg0\.0, "
+                    r"i64 %arg0\.1, i64 %arg0\.2, i64 %arg0\.3\)",
+                    rf"void @crux_fn_main\$four\(ptr noalias sret\({four}\) %ret, i32 %arg0\.0, "
+                    r"i32 %arg0\.1, i32 %arg0\.2, i32 %arg0\.3\)",
+                    rf"void @crux_fn_main\$nest\(ptr noalias sret\({nest}\) %ret, i32 %arg0\.0, "
+                    r"i32 %arg0\.1, i32 %arg0\.2, i32 %arg0\.3\)",
+                    rf"void @crux_fn_main\$res\(ptr noalias sret\({result}\) %ret, i32 %arg0\.0, "
+                    r"i32 %arg0\.1, i1 %arg1\)",
+                    rf"void @crux_fn_main\$relay\(ptr noalias sret\({result}\) %ret, "
+                    r"i32 %arg0\.0, i32 %arg0\.1, i32 %arg0\.2, i32 %arg0\.3\)"):
+                self.assertRegex(ir, "define internal " + signature + " ")
         # An argument copy is dead once its call returns: four calls in one expression share
         # one copy slot, so -O0 frames stay bounded by the live values.
         repeated = """module main;
