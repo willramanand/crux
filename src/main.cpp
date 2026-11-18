@@ -244,8 +244,66 @@ struct RemoveOnExit {
     RemoveOnExit(const RemoveOnExit&) = delete;
     RemoveOnExit& operator=(const RemoveOnExit&) = delete;
 };
+// Deterministic work counters for the perf gate (scripts/perf_gate.py): equal inputs and cache
+// state give equal values on every run, machine and checkout directory.
+struct Counters {
+    uint64_t functions_lowered = 0; // `define`s in the emitted module (helpers included)
+    uint64_t ir_instructions = 0;   // instruction lines inside those definitions
+    uint64_t cgus_built = 0;        // codegen units lowered + compiled this build
+    uint64_t cgus_reused = 0;       // codegen units taken from the cache
+    uint64_t processes_spawned = 0; // child processes started (not the program `run` executes)
+    // Bytes of compiler-determined content fingerprinted: module sources, interfaces and IR.
+    // Native artifacts (object, executable, runtime: host toolchain + SDK) and key strings
+    // (paths, environment) are hashed too but vary per host / directory, so are not counted.
+    uint64_t bytes_hashed = 0;
+    void count_ir(const std::string& ir) {
+        bool body = false;
+        for (size_t at = 0; at < ir.size();) {
+            auto end = ir.find('\n', at);
+            if (end == std::string::npos) {
+                end = ir.size();
+            }
+            const std::string_view line(ir.data() + at, end - at);
+            if (line.starts_with("define ")) {
+                ++functions_lowered;
+                body = true;
+            } else if (line == "}") {
+                body = false;
+            } else if (body && line.starts_with("  ") && !line.starts_with("  ;")) {
+                ++ir_instructions;
+            }
+            at = end + 1;
+        }
+    }
+};
+// Test-only (perf gate tests): CRUX_INTERNAL_SLOW_LLVM_IR_MS=N (decimal, <= 600000) makes the
+// llvm_ir stage busy-wait N ms. A spin, not a sleep: the gate compares child-tree CPU time, which
+// a sleeping process would not raise. Anything else (empty, non-digits, too large) is ignored.
+uint64_t slow_llvm_ir_ms() {
+    constexpr uint64_t ceiling = 600000;
+    const auto raw = environment_value("CRUX_INTERNAL_SLOW_LLVM_IR_MS");
+    if (!raw || raw->empty() || raw->size() > 6) {
+        return 0;
+    }
+    uint64_t value = 0;
+    for (char c : *raw) {
+        if (c < '0' || c > '9') {
+            return 0;
+        }
+        value = value * 10 + static_cast<uint64_t>(c - '0');
+    }
+    return value <= ceiling ? value : 0;
+}
+void spin_for(uint64_t milliseconds) {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(milliseconds);
+    volatile uint64_t sink = 0;
+    while (std::chrono::steady_clock::now() < until) {
+        sink = sink + 1;
+    }
+}
 struct Timings {
     std::map<std::string, double> stages;
+    Counters counters;
     bool hit = false;
     bool runtime_hit = false;
     template <class F> auto measure(const std::string& name, F action) {
@@ -265,13 +323,19 @@ struct Timings {
     }
     std::string json() const {
         std::ostringstream out;
-        out << "{\"schema_version\":\"0.1\",\"cache_hit\":" << (hit ? "true" : "false")
+        out << "{\"schema_version\":\"0.2\",\"cache_hit\":" << (hit ? "true" : "false")
             << ",\"runtime_cache_hit\":" << (runtime_hit ? "true" : "false")
             << ",\"milliseconds\":{";
         size_t i = 0;
         for (const auto& [name, ms] : stages) {
             out << (i++ ? "," : "") << json_string(name) << ':' << ms;
         }
+        const auto& c = counters;
+        out << "},\"counters\":{\"functions_lowered\":" << c.functions_lowered
+            << ",\"ir_instructions\":" << c.ir_instructions << ",\"cgus_built\":" << c.cgus_built
+            << ",\"cgus_reused\":" << c.cgus_reused
+            << ",\"processes_spawned\":" << c.processes_spawned
+            << ",\"bytes_hashed\":" << c.bytes_hashed;
         return out.str() + "}}\n";
     }
 };
@@ -592,6 +656,7 @@ static int run_compiler(int argc, char** argv) {
                 host_paths(runtime_args, CRUX_HOST_INCLUDE, "-isystem");
                 runtime_args.push_back(std::string("-DCRUX_TRACE_RESOURCES=") +
                                        (trace_resources ? "1" : "0"));
+                ++timings.counters.processes_spawned;
                 status =
                     timings.measure("runtime_compilation", [&] { return process(runtime_args); });
                 if (status) {
@@ -610,6 +675,7 @@ static int run_compiler(int argc, char** argv) {
         }
         // Streamed: artifacts have no size limit (a large executable must not fail every build).
         auto artifacts = [&] {
+            timings.counters.bytes_hashed += fs::file_size(ir);
             return file_fingerprint(output) + file_fingerprint(object) +
                    file_fingerprint(runtime_copy) + file_fingerprint(ir);
         };
@@ -639,12 +705,16 @@ static int run_compiler(int argc, char** argv) {
             const RemoveOnExit staged_output(output.parent_path() /
                                              ("." + output.stem().string() + ".crux-staged-" +
                                               unique_suffix() + output.extension().string()));
+            ++timings.counters.cgus_built;
             timings.measure("llvm_ir", [&] {
                 auto ir_text = llvm_ir(
                     program, {trace_resources, fault == IrFault::Type, fault == IrFault::Width});
+                spin_for(slow_llvm_ir_ms());
                 inject_ir_fault(ir_text, fault);
+                timings.counters.count_ir(ir_text);
                 write_file(staged_ir, ir_text);
             });
+            ++timings.counters.processes_spawned;
             status = timings.measure("object_generation", [&] {
                 return process({clang_path.string(), "-Wno-override-module", "-target", triple,
                                 option, "-x", "ir", "-c", staged_ir.string(), "-o",
@@ -665,6 +735,7 @@ static int run_compiler(int argc, char** argv) {
 #else
                     const std::string null_device = "/dev/null";
 #endif
+                    ++timings.counters.processes_spawned;
                     const auto verify = capture_process(
                         {clang_path.string(), "-Wno-override-module", "-target", triple, "-x", "ir",
                          "-S", "-emit-llvm", staged_ir.string(), "-o", null_device},
@@ -716,6 +787,7 @@ static int run_compiler(int argc, char** argv) {
             link_args.push_back("-Wl,--gc-sections");
 #endif
             host_paths(link_args, CRUX_HOST_LIB, "-L");
+            ++timings.counters.processes_spawned;
             status = timings.measure("link", [&] { return process(link_args); });
             if (status) {
                 source.fail("E9002",
@@ -724,6 +796,7 @@ static int run_compiler(int argc, char** argv) {
             }
             // Record what this build produced, fingerprinted before publication: re-reading the
             // published paths afterwards could fingerprint another writer's file.
+            timings.counters.bytes_hashed += fs::file_size(staged_ir);
             const auto produced = file_fingerprint(staged_output.path) +
                                   file_fingerprint(staged_object) + file_fingerprint(runtime_copy) +
                                   file_fingerprint(staged_ir);
@@ -736,14 +809,21 @@ static int run_compiler(int argc, char** argv) {
             fs::remove(failed_ir_path(cache), ignored);
         } else {
             timings.hit = true;
+            ++timings.counters.cgus_reused;
         }
         checks["code_generation"] = "passed";
         checks["link"] = "passed";
         active.clear();
+        // Content hashes (sources, interfaces) count toward the bytes_hashed counter.
+        auto content_fingerprint = [&](const std::string& text) {
+            timings.counters.bytes_hashed += text.size();
+            return fingerprint(text);
+        };
         std::ostringstream metadata;
         metadata << "{\"schema_version\":\"0.1\",\"source_fingerprint\":"
-                 << json_string(fingerprint(source.text)) << ",\"public_interface_fingerprint\":"
-                 << json_string(fingerprint(interface_text(entry_module)))
+                 << json_string(content_fingerprint(source.text))
+                 << ",\"public_interface_fingerprint\":"
+                 << json_string(content_fingerprint(interface_text(entry_module)))
                  << ",\"target\":" << json_string(triple)
                  << ",\"target_model\":" << target_description_json(*selected)
                  << ",\"optimization\":" << json_string(option)
@@ -752,10 +832,10 @@ static int run_compiler(int argc, char** argv) {
         for (size_t i = 0; i < program.units.size(); ++i) {
             const auto& unit = *program.units[i];
             metadata << (i ? "," : "") << "{\"name\":" << json_string(unit.module.name)
-                     << ",\"file\":" << json_string(unit.source->path)
-                     << ",\"source_fingerprint\":" << json_string(fingerprint(unit.source->text))
+                     << ",\"file\":" << json_string(unit.source->path) << ",\"source_fingerprint\":"
+                     << json_string(content_fingerprint(unit.source->text))
                      << ",\"public_interface_fingerprint\":"
-                     << json_string(fingerprint(interface_text(unit.module)))
+                     << json_string(content_fingerprint(interface_text(unit.module)))
                      << ",\"inactive_spans\":[";
             for (size_t j = 0; j < unit.inactive_spans.size(); ++j) {
                 metadata << (j ? "," : "") << "{\"start_byte\":" << unit.inactive_spans[j].start

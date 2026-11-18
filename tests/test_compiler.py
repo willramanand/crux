@@ -2152,6 +2152,21 @@ class CompilerTests(unittest.TestCase):
         first=build(); second=build()
         self.assertTrue(second["cache_hit"])
         self.assertNotIn("object_generation",second["milliseconds"])
+        # Timings schema 0.2: deterministic work counters (scripts/perf_gate.py gates them exactly).
+        for data in (first,second):
+            self.assertEqual(data["schema_version"],"0.2")
+            self.assertEqual(sorted(data["counters"]),["bytes_hashed","cgus_built","cgus_reused","functions_lowered",
+                                                       "ir_instructions","processes_spawned"])
+        built,reused=first["counters"],second["counters"]
+        self.assertEqual((built["cgus_built"],built["cgus_reused"],reused["cgus_built"],reused["cgus_reused"]),(1,0,0,1))
+        self.assertEqual(built["processes_spawned"],2 if first["runtime_cache_hit"] else 3)
+        self.assertEqual(reused["processes_spawned"],0)
+        self.assertEqual((reused["functions_lowered"],reused["ir_instructions"]),(0,0))
+        self.assertGreaterEqual(built["functions_lowered"],2)  # f, main (+ the entry point)
+        self.assertGreater(built["ir_instructions"],built["functions_lowered"])
+        # Sources + interfaces + IR: equal on a hit (the IR is re-validated, not re-lowered).
+        self.assertEqual(reused["bytes_hashed"],built["bytes_hashed"])
+        self.assertGreater(built["bytes_hashed"],len(source.read_bytes()))
         source.write_text(source.read_text().replace("return 1;","return 2;"))
         self.assertFalse(build()["cache_hit"])
         output.write_bytes(b"invalid executable")
