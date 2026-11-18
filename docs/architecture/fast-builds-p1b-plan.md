@@ -292,7 +292,7 @@ Doc check: ctest `ir-sink-equivalence` (D22) over whole corpus, Win + Linux.
 ## Step 11: driver switch + ICE + handlers (security review here)
 Doc check: suite O0 + O2; `ir-failure` + ICE e2e (fail-on-old shown); A/B per D23; phase end.
 
-### 11a [O] Switch
+### 11a [O] Switch (done)
 - Pipeline: `lower_to_llvm(keep_names=false)` -> `LLVMVerifyModule(ReturnStatus)` -> `emit_object` -> write object.
   Verify fail -> E9000 `ir_error_excerpt("error: " + msg, ...)`, TextSink re-lower -> dump (`failed_ir_path`,
   ir_failure.cpp:112-117).
@@ -309,6 +309,19 @@ Doc check: suite O0 + O2; `ir-failure` + ICE e2e (fail-on-old shown); A/B per D2
 - Old default module.ll callers add `--emit-llvm`: test_compiler.py :654, :3263, :3733-3740; benchmark_compile.py:401
   (optional ir_bytes); ir_snapshot.py:50. Clang-text tests :3968-3983, :4186-4198 stay as IR-shape tests only.
 - Check: G3, G4, O2 suite; 8d test asserts cold `llvm_loaded` True.
+- Notes: key per D29 (no `LLVMGetVersion`: hit must not load LLVM); missing library -> E9000 "reconfigure". Counts =
+  `lowering::IrCounts` from `ModuleBuilder` (`FunctionBuilder::emit()` per sink op), returned by `lower()`;
+  `CRUX_INTERNAL_SINK_CHECK=1` also compares them with `count_ir` on TextSink text. Object emit failure -> E9001.
+  Walls (before fixes): Win full ctest 33/34 (perf-gate only: processes_spawned 2->1, bytes_hashed drops IR);
+  Linux 31/33 (perf-gate same; conformance `test_type_aliases` CPU-ratio flake under -j4 + Win load, passes alone
+  2/2). G5 (+ sink check): 2360/2360 IR byte-identical; case_54 plain + trace timeout (120 s cap, parallel, Debug +
+  sink check), alone ok 95.7 s, IR hash identical. functions_lowered / ir_instructions unchanged on both platforms.
+  O2 suite = conformance `--release` cases + corpus `--release` build + run parity vs base (Release cruxc): 2019
+  fixtures, 1182 ran, status + exit + stdout equal except case_49 (deep nested types): base timeout 300 s, new ok.
+  A/B (Release, Win, host lease, paired, base = d3f9fae): p10k (10 rounds) llvm_ir 1.18x, object_generation 0.48x,
+  llvm_ir + object 0.59x; p100k (5 rounds) 1.12x / 0.53x / 0.62x; A/A 0.98-1.00. `llvm_ir` now builds the LLVM
+  module through the C API + verifies (was text only; clang's parse sat in object_generation), so D18's `llvm_ir`
+  <= 0.70x is not comparable stage for stage: front-to-object time 0.59-0.62x. No tuning here (measure only).
 
 ### 11b [O] Fatal + crash (D24)
 - `LLVMInstallFatalErrorHandler` -> E9001 "internal compiler error: LLVM failed: <reason>; please report", flush.
