@@ -1,4 +1,5 @@
 #include "build_id.hpp"
+#include "codegen/llvm_api.hpp"
 #include "config.hpp"
 #include "crux.hpp"
 #include "runtime_embed.hpp"
@@ -278,7 +279,7 @@ struct Timings {
     std::string json() const {
         std::ostringstream out;
         out << "{\"schema_version\":\"0.2\",\"cache_hit\":" << (hit ? "true" : "false")
-            << ",\"milliseconds\":{";
+            << ",\"llvm_loaded\":" << (llvm_loaded() ? "true" : "false") << ",\"milliseconds\":{";
         size_t i = 0;
         for (const auto& [name, ms] : stages) {
             out << (i++ ? "," : "") << json_string(name) << ':' << ms;

@@ -2438,6 +2438,20 @@ fn main():i32{
         after={p:p.stat().st_mtime_ns for p in (WORK/".crux").rglob("*") if p.is_file()}
         self.assertEqual(before,after)
 
+    def test_noop_build_does_not_load_llvm(self):
+        """A cache hit never maps the LLVM library (fast-builds P1b D19); timings report it."""
+        source=self.fixture("module noload; fn main():i32{return 3;}","noload")
+        output=source.parent/"noload.exe"
+        timing=source.parent/"timings.json"
+        def build():
+            self.envelope(self.invoke("build",source,"-o",output,"--timings",timing,"--format","json"))
+            return json.loads(timing.read_text())
+        first,second=build(),build()
+        self.assertIn("llvm_loaded",first)
+        self.assertIn("llvm_loaded",second)
+        self.assertTrue(second["cache_hit"])
+        self.assertFalse(second["llvm_loaded"])
+
     def test_cache_links_are_refused(self):
         """A checkout may ship `.crux` (or anything below it) as a link: cruxc must refuse it with
         E9000 instead of emptying staging or renaming artifacts through it, and the link target
