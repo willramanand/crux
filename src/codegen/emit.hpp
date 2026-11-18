@@ -21,4 +21,19 @@ struct EmitResult {
 // `module`.
 // Throws std::runtime_error only when the LLVM library cannot be loaded (llvm_api()).
 EmitResult emit_object(LLVMModuleRef module, const EmitOptions& options);
+struct LlvmApi;
+// RAII (D24): routes LLVM fatal errors (report_fatal_error) to crash_fatal_error (crash.hpp) for
+// its lifetime, then restores LLVM's default handler.
+class LlvmFatalScope {
+  public:
+    explicit LlvmFatalScope(const LlvmApi& api);
+    ~LlvmFatalScope();
+    LlvmFatalScope(const LlvmFatalScope&) = delete;
+    LlvmFatalScope& operator=(const LlvmFatalScope&) = delete;
+    LlvmFatalScope(LlvmFatalScope&&) = delete;
+    LlvmFatalScope& operator=(LlvmFatalScope&&) = delete;
+
+  private:
+    const LlvmApi& api;
+};
 } // namespace crux

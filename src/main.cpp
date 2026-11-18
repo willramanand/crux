@@ -5,6 +5,7 @@
 #include "codegen/llvm_sink.hpp"
 #include "codegen/sink_check.hpp"
 #include "config.hpp"
+#include "crash.hpp"
 #include "crux.hpp"
 #include "runtime_embed.hpp"
 #include "stack.hpp"
@@ -668,9 +669,9 @@ static int run_compiler(int argc, char** argv) {
                                              ("." + output.stem().string() + ".crux-staged-" +
                                               unique_suffix() + output.extension().string()));
             ++timings.counters.cgus_built;
-            const LoweringOptions lowering_options{trace_resources, fault == IrFault::Type,
-                                                   fault == IrFault::Width,
-                                                   fault == IrFault::Verify};
+            const LoweringOptions lowering_options{
+                trace_resources, fault == IrFault::Type, fault == IrFault::Width,
+                fault == IrFault::Verify, fault == IrFault::LlvmFatal};
             const bool check_sinks_enabled =
                 environment_value("CRUX_INTERNAL_SINK_CHECK") == std::optional<std::string>("1");
             // A module LLVM rejects is a compiler bug (E9000): reported with a bounded excerpt,
@@ -694,12 +695,38 @@ static int run_compiler(int argc, char** argv) {
                                 "; please report",
                             {0, 0});
             };
+            // D24: from here to the object, an LLVM fatal error or a crash ends the process with
+            // this E9001 report, formatted now so the handlers only write it.
+            const auto report_text = [&](const std::string& message) {
+                auto failed = checks;
+                failed[active] = "failed";
+                source.diagnostics.push_back({"E9001", message, {0, 0}, std::nullopt});
+                std::ostringstream text;
+                source.report(json, failed, "build", target, text, text);
+                source.diagnostics.pop_back();
+                return text.str();
+            };
+            CrashEnvelope envelope;
+            envelope.fd = json ? 1 : 2;
+            envelope.json = json;
+            envelope.crash = report_text(
+                "internal compiler error: compiler crashed during code generation; please report");
+            const std::string reason_mark = "@crux-llvm-reason@";
+            const auto fatal = report_text("internal compiler error: LLVM failed: " + reason_mark +
+                                           "; please report");
+            const auto reason_at = fatal.find(reason_mark);
+            envelope.fatal_prefix = fatal.substr(0, reason_at);
+            envelope.fatal_suffix = fatal.substr(reason_at + reason_mark.size());
+            std::optional<CrashGuard> crash_guard;
+            crash_guard.emplace(std::move(envelope));
+            std::optional<LlvmFatalScope> fatal_scope;
             std::optional<LlvmModule> built;
             lowering::IrCounts counts;
             std::string parse_error, verify_error, faulted_text;
             timings.measure("llvm_ir", [&] {
                 built.emplace(llvm_api());
                 const auto& api = built->api;
+                fatal_scope.emplace(api);
                 if (fault == IrFault::Text) {
                     // ir-text: the TextSink text with a parse error appended goes through
                     // LLVM's IR parser under the staged module's name, in a context that keeps
@@ -767,6 +794,9 @@ static int run_compiler(int argc, char** argv) {
                 }
             }
             const auto emit_error = timings.measure("object_generation", [&] {
+                if (fault == IrFault::LlvmCrash) {
+                    raise_crash_for_test();
+                }
                 const auto emitted = emit_object(built->module, {triple, release, true});
                 if (emitted.error.empty()) {
                     write_file(staged_object, emitted.object);
@@ -774,6 +804,8 @@ static int run_compiler(int argc, char** argv) {
                 return emitted.error;
             });
             built.reset();
+            fatal_scope.reset();
+            crash_guard.reset();
             if (!emit_error.empty()) {
                 source.fail("E9001", "LLVM object generation failed: " + emit_error, {0, 0});
             }

@@ -1,4 +1,4 @@
-// Unit tests for the rejected-IR report (src/ir_failure.cpp): verdict, excerpt, bounded dump.
+// Unit tests for the rejected-IR report (src/ir_failure.cpp): excerpt, bounded dump, fault kinds.
 #include "crux.hpp"
 
 #include <cstdio>
@@ -22,38 +22,6 @@ std::string read(const fs::path& path) {
 void write(const fs::path& path, const std::string& text) {
     std::ofstream out(path, std::ios::binary);
     out << text;
-}
-
-void verdict() {
-    using crux::llvm_rejected_ir;
-    using crux::ProcessOutput;
-    const std::string verifier =
-        "error: invalid LLVM IR input: Instruction does not dominate all uses!\n";
-    require(llvm_rejected_ir(ProcessOutput{1, "", verifier}), "verifier error is a rejection");
-    require(llvm_rejected_ir(ProcessOutput{1, "", "m.ll:3:1: error: expected top-level entity\n"}),
-            "parse error is a rejection");
-    require(!llvm_rejected_ir(ProcessOutput{0, "", ""}), "success is no rejection");
-    require(!llvm_rejected_ir(ProcessOutput{1, "", "warning: only a warning\n"}),
-            "an error exit without an error line is no verdict");
-    require(!llvm_rejected_ir(ProcessOutput{1, "", verifier + "PLEASE submit a bug report to x\n"}),
-            "a crash is a toolchain failure, not a rejection");
-    require(!llvm_rejected_ir(ProcessOutput{139, "", verifier}), "a signal exit is no verdict");
-    require(!llvm_rejected_ir(ProcessOutput{-1073741819, "", verifier}),
-            "a Windows exception exit is no verdict");
-    require(!llvm_rejected_ir(ProcessOutput{127, "", ""}), "a launch failure is no verdict");
-    require(!llvm_rejected_ir(ProcessOutput{
-                1, "", "error: unable to open output file 'v.ll': 'Permission denied'\n"}),
-            "an unwritable verify output is no verdict");
-    require(llvm_rejected_ir(ProcessOutput{
-                1, "",
-                "C:/cache/unable to open output file/m.ll:3:1: error: expected top-level "
-                "entity\nunable to open output file 'x'\n^\n"}),
-            "a rejection whose path or echoed IR holds the phrase is still a rejection");
-    require(llvm_rejected_ir(
-                ProcessOutput{1, "",
-                              "m.ll:2:9: error: use of undefined value '%x'\n"
-                              "  call void @\"error: unable to open output file 'q'\"()\n"}),
-            "echoed IR naming the output error mid-line is still a rejection");
 }
 
 void excerpt() {
@@ -124,6 +92,8 @@ void fault_kinds() {
     require(crux::ir_fault(std::string("ir-type")) == IrFault::Type, "ir-type");
     require(crux::ir_fault(std::string("ir-width")) == IrFault::Width, "ir-width");
     require(crux::ir_fault(std::string("sink-mismatch")) == IrFault::SinkMismatch, "sink-mismatch");
+    require(crux::ir_fault(std::string("llvm-fatal")) == IrFault::LlvmFatal, "llvm-fatal");
+    require(crux::ir_fault(std::string("llvm-crash")) == IrFault::LlvmCrash, "llvm-crash");
     require(crux::ir_fault(std::nullopt) == IrFault::None, "unset");
     require(crux::ir_fault(std::string("IR-TEXT")) == IrFault::None, "exact spelling only");
     std::string ir = "; module\n";
@@ -131,6 +101,8 @@ void fault_kinds() {
     require(ir == "; module\n", "no fault, no change");
     crux::inject_ir_fault(ir, IrFault::SinkMismatch);
     require(ir == "; module\n", "sink-mismatch leaves the written IR alone");
+    crux::inject_ir_fault(ir, IrFault::Verify);
+    require(ir == "; module\n", "ir-verify is injected by lowering, not into the text");
     crux::inject_sink_fault(ir, IrFault::None);
     require(ir == "; module\n", "no sink fault, no change");
     crux::inject_sink_fault(ir, IrFault::SinkMismatch);
@@ -143,7 +115,6 @@ int main(int argc, char** argv) {
         if (argc != 2) {
             throw std::runtime_error("usage: crux-ir-failure-tests WORK");
         }
-        verdict();
         excerpt();
         dump(fs::path(argv[1]));
         fault_kinds();

@@ -235,16 +235,17 @@ std::string decode_text(Source& source, const Token& token) {
     return result;
 }
 void Source::report(bool json, const std::map<std::string, std::string>& checks,
-                    const std::string& command, const std::string& target) const {
+                    const std::string& command, const std::string& target, std::ostream& out,
+                    std::ostream& err) const {
     if (!json) {
         for (const auto& d : diagnostics) {
             auto location = d.location.value_or(locate(d.span));
             auto [line, col] = location.start;
-            std::cerr << location.file << ':' << line << ':' << col << ": error " << d.code << ": "
-                      << d.message << '\n';
+            err << location.file << ':' << line << ':' << col << ": error " << d.code << ": "
+                << d.message << '\n';
             for (const auto& [related, message] : d.related) {
-                std::cerr << related.file << ':' << related.start.first << ':'
-                          << related.start.second << ": note: " << message << '\n';
+                err << related.file << ':' << related.start.first << ':' << related.start.second
+                    << ": note: " << message << '\n';
             }
         }
         return;
@@ -252,44 +253,43 @@ void Source::report(bool json, const std::map<std::string, std::string>& checks,
     bool unsupported = std::any_of(diagnostics.begin(), diagnostics.end(), [](const auto& d) {
         return d.code == "E0901" || d.code == "E0902";
     });
-    std::cout << "{\"schema_version\":\"1.0\",\"language_version\":\"" CRUX_LANGUAGE_VERSION
-                 "\",\"compiler_version\":\"" CRUX_COMPILER_VERSION "\",\"command\":"
-              << json_string(command) << ",\"status\":"
-              << json_string(diagnostics.empty() ? "success"
-                             : unsupported       ? "unsupported"
-                                                 : "error")
-              << ",\"target\":" << json_string(target) << ",\"checks\":{";
+    out << "{\"schema_version\":\"1.0\",\"language_version\":\"" CRUX_LANGUAGE_VERSION
+           "\",\"compiler_version\":\"" CRUX_COMPILER_VERSION "\",\"command\":"
+        << json_string(command) << ",\"status\":"
+        << json_string(diagnostics.empty() ? "success"
+                       : unsupported       ? "unsupported"
+                                           : "error")
+        << ",\"target\":" << json_string(target) << ",\"checks\":{";
     size_t count = 0;
     for (const auto& [name, status] : checks) {
-        std::cout << (count++ ? "," : "") << json_string(name) << ':' << json_string(status);
+        out << (count++ ? "," : "") << json_string(name) << ':' << json_string(status);
     }
-    std::cout << "},\"diagnostics\":[";
+    out << "},\"diagnostics\":[";
     for (size_t i = 0; i < diagnostics.size(); ++i) {
         const auto& d = diagnostics[i];
         auto location = d.location.value_or(locate(d.span));
         auto [line, col] = location.start;
         auto [endline, endcol] = location.end;
-        std::cout << (i ? "," : "") << "{\"code\":" << json_string(d.code)
-                  << ",\"severity\":\"error\",\"message\":" << json_string(d.message)
-                  << ",\"primary_span\":{\"file\":" << json_string(location.file)
-                  << ",\"start_byte\":" << d.span.start << ",\"end_byte\":" << d.span.end
-                  << ",\"start_line\":" << line << ",\"start_column\":" << col
-                  << ",\"end_line\":" << endline << ",\"end_column\":" << endcol
-                  << "},\"related\":[";
+        out << (i ? "," : "") << "{\"code\":" << json_string(d.code)
+            << ",\"severity\":\"error\",\"message\":" << json_string(d.message)
+            << ",\"primary_span\":{\"file\":" << json_string(location.file)
+            << ",\"start_byte\":" << d.span.start << ",\"end_byte\":" << d.span.end
+            << ",\"start_line\":" << line << ",\"start_column\":" << col
+            << ",\"end_line\":" << endline << ",\"end_column\":" << endcol << "},\"related\":[";
         for (size_t j = 0; j < d.related.size(); ++j) {
             const auto& [related, message] = d.related[j];
-            std::cout << (j ? "," : "") << "{\"message\":" << json_string(message)
-                      << ",\"span\":{\"file\":" << json_string(related.file)
-                      << ",\"start_byte\":" << related.bytes.start
-                      << ",\"end_byte\":" << related.bytes.end
-                      << ",\"start_line\":" << related.start.first
-                      << ",\"start_column\":" << related.start.second
-                      << ",\"end_line\":" << related.end.first
-                      << ",\"end_column\":" << related.end.second << "}}";
+            out << (j ? "," : "") << "{\"message\":" << json_string(message)
+                << ",\"span\":{\"file\":" << json_string(related.file)
+                << ",\"start_byte\":" << related.bytes.start
+                << ",\"end_byte\":" << related.bytes.end
+                << ",\"start_line\":" << related.start.first
+                << ",\"start_column\":" << related.start.second
+                << ",\"end_line\":" << related.end.first << ",\"end_column\":" << related.end.second
+                << "}}";
         }
-        std::cout << "],\"notes\":[],\"fixes\":[]}";
+        out << "],\"notes\":[],\"fixes\":[]}";
     }
-    std::cout << "]}\n";
+    out << "]}\n";
 }
 bool same_path(const std::filesystem::path& a, const std::filesystem::path& b) {
     std::error_code error;

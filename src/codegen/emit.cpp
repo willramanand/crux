@@ -1,6 +1,7 @@
 #include "codegen/emit.hpp"
 
 #include "codegen/llvm_api.hpp"
+#include "crash.hpp"
 
 #include <string_view>
 
@@ -108,5 +109,11 @@ EmitResult emit_object(LLVMModuleRef module, const EmitOptions& options) {
     result.object.assign(api.LLVMGetBufferStart(object.handle),
                          api.LLVMGetBufferSize(object.handle));
     return result;
+}
+LlvmFatalScope::LlvmFatalScope(const LlvmApi& api) : api(api) {
+    api.LLVMInstallFatalErrorHandler(crash_fatal_error);
+}
+LlvmFatalScope::~LlvmFatalScope() {
+    api.LLVMResetFatalErrorHandler();
 }
 } // namespace crux

@@ -45,8 +45,10 @@ struct Source {
     std::pair<size_t, size_t> position(size_t byte) const;
     Location locate(Span span) const;
     void validate();
+    // JSON goes to `out`, human diagnostics to `err` (the driver preformats crash reports, D24).
     void report(bool json, const std::map<std::string, std::string>& checks,
-                const std::string& command, const std::string& target) const;
+                const std::string& command, const std::string& target,
+                std::ostream& out = std::cout, std::ostream& err = std::cerr) const;
     // Line-start index for position(), built eagerly by validate() (text is final from then on;
     // re-validate after replacing it), so position() is a const read, safe to share across
     // threads, costing O(log lines + column). Offsets fit u32: validate() bounds text to
@@ -839,25 +841,29 @@ struct LoweringOptions {
     // Fault injection: lowering adds `@crux.fault` with an unterminated entry block, which the
     // LLVM verifier must reject (CRUX_INTERNAL_IR_FAULT=ir-verify).
     bool verify_fault = false;
+    // Fault injection: lowering adds `@crux.fault.fatal`, which calls the AArch64-only
+    // `llvm.aarch64.irg`: the verifier accepts it, x86 instruction selection reports a fatal
+    // error ("Cannot select"; CRUX_INTERNAL_IR_FAULT=llvm-fatal, D24).
+    bool fatal_fault = false;
 };
 std::string llvm_ir(const Program& program, const LoweringOptions& options = {});
-// Internal fault injection (src/ir_failure.cpp): CRUX_INTERNAL_IR_FAULT makes the driver hand
-// clang a module it must reject, so the rejected-IR path is testable in every build type.
-// ir-text appends a parse error, ir-verify a function the IR verifier rejects; ir-type makes
-// lowering itself emit a mistyped instruction (LoweringOptions::type_fault), ir-width a
-// producer return a value of the wrong width (LoweringOptions::width_fault). Any other value
-// (or none) injects nothing.
-enum class IrFault { None, Text, Verify, Type, Width, SinkMismatch };
+// Internal fault injection (src/ir_failure.cpp): CRUX_INTERNAL_IR_FAULT makes code generation
+// fail on purpose, so every internal-error path is testable in every build type. ir-text
+// appends a parse error to the text LLVM parses (inject_ir_fault); ir-verify makes lowering add a
+// function the IR verifier rejects (LoweringOptions::verify_fault); ir-type makes lowering emit
+// a mistyped instruction (type_fault), ir-width a producer return a value of the wrong width
+// (width_fault); llvm-fatal makes LLVM report a fatal error (fatal_fault), llvm-crash makes the
+// driver fault inside the crash guard (raise_crash_for_test, crash.hpp). Any other value (or
+// none) injects nothing.
+enum class IrFault { None, Text, Verify, Type, Width, SinkMismatch, LlvmFatal, LlvmCrash };
 IrFault ir_fault(const std::optional<std::string>& value);
 void inject_ir_fault(std::string& ir, IrFault fault);
 // `sink-mismatch`: makes the TextSink text the sink check compares differ from the LlvmSink
 // module, so the check's fail path can be tested. The written IR is untouched.
 void inject_sink_fault(std::string& checked_text, IrFault fault);
-// Rejected-IR report (src/ir_failure.cpp). llvm_rejected_ir: did a clang verify run reject its
-// input (an ordinary error exit with an error line), as opposed to a crash or launch failure?
-bool llvm_rejected_ir(const ProcessOutput& verify);
-// The first error line of `diagnostics`, the staged module path replaced by `dump_name`, bytes
-// outside printable ASCII replaced by '?', capped at `limit` bytes.
+// Rejected-IR report (src/ir_failure.cpp). The first error line of `diagnostics`, the staged module
+// path replaced by `dump_name`, bytes outside printable ASCII replaced by '?', capped at `limit`
+// bytes.
 std::string ir_error_excerpt(const std::string& diagnostics, const std::string& staged,
                              const std::string& dump_name, size_t limit = 512);
 // The rejected module is kept whole as one fixed file per cache slot: a rename of the staged

@@ -49,6 +49,12 @@ IrFault ir_fault(const std::optional<std::string>& value) {
     if (value == "sink-mismatch") {
         return IrFault::SinkMismatch;
     }
+    if (value == "llvm-fatal") {
+        return IrFault::LlvmFatal;
+    }
+    if (value == "llvm-crash") {
+        return IrFault::LlvmCrash;
+    }
     return IrFault::None;
 }
 void inject_sink_fault(std::string& checked_text, IrFault fault) {
@@ -63,38 +69,7 @@ void inject_sink_fault(std::string& checked_text, IrFault fault) {
 void inject_ir_fault(std::string& ir, IrFault fault) {
     if (fault == IrFault::Text) {
         ir += "crux_internal_ir_fault ir-text\n";
-    } else if (fault == IrFault::Verify) {
-        // Parses, but the verifier rejects it: %a uses %b before its definition.
-        ir += "define internal void @crux.fault() {\n"
-              "entry:\n"
-              "  %a = add i32 %b, 1\n"
-              "  %b = add i32 0, 1\n"
-              "  ret void\n"
-              "}\n";
     }
-}
-bool llvm_rejected_ir(const ProcessOutput& verify) {
-    // 1 is clang's ordinary error exit. A crash can also exit 1 (the Windows driver maps
-    // abnormal termination to 1), so LLVM's crash banner rules a verdict out. So does an
-    // output the driver could not open: that error says nothing about the module. It is
-    // matched only as a whole diagnostic line, so a path or echoed IR that merely contains
-    // the phrase cannot turn a real rejection into no verdict.
-    if (verify.exit_code != 1 ||
-        verify.err.find("PLEASE submit a bug report") != std::string::npos) {
-        return false;
-    }
-    static const std::string unopened = "error: unable to open output file '";
-    bool error = false;
-    bool output_failed = false;
-    each_line(verify.err, [&](const std::string& line) {
-        if (line.compare(0, unopened.size(), unopened) == 0) {
-            output_failed = true;
-            return true;
-        }
-        error = error || line.find("error:") != std::string::npos;
-        return false;
-    });
-    return error && !output_failed;
 }
 std::string ir_error_excerpt(const std::string& diagnostics, const std::string& staged,
                              const std::string& dump_name, size_t limit) {

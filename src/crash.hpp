@@ -1,0 +1,57 @@
+// In-process containment of LLVM failures during code generation (fast-builds P1b D24). An LLVM
+// fatal error (report_fatal_error) or a hardware fault while lowering or emitting the object
+// would otherwise kill cruxc with no diagnostic (or a host crash dialog / signal exit). Inside a
+// CrashGuard both end the process with an E9001 report written from a buffer formatted before the
+// guarded region started, so the handlers do no formatting, allocation or locking of their own.
+#pragma once
+
+#include <memory>
+#include <string>
+
+namespace crux {
+// What a fault writes instead of the normal diagnostics output.
+struct CrashEnvelope {
+    // 1 (stdout, --format json) or 2 (stderr, human diagnostics).
+    int fd = 2;
+    // The whole report for a crash (hardware fault, abort).
+    std::string crash;
+    // The report around an LLVM fatal-error reason: fatal_prefix + reason + fatal_suffix.
+    std::string fatal_prefix, fatal_suffix;
+    // The reason is written as the body of a JSON string (escaped), else with bytes outside
+    // printable ASCII replaced by '?'.
+    bool json = false;
+};
+// Exit status after a crash report (EX_SOFTWARE): an ordinary exit, never an exception or signal
+// status, so callers and test harnesses see a failed compile, not a crashed host.
+constexpr int crash_exit_code = 70;
+// Exit status after an LLVM fatal-error report (LLVM's own fatal exit status).
+constexpr int fatal_exit_code = 1;
+
+// RAII: from construction to destruction a hardware fault (Windows: an unhandled SEH exception;
+// POSIX: SIGSEGV / SIGBUS / SIGILL / SIGFPE / SIGABRT, handled on an alternate signal stack) writes
+// `envelope.crash` and exits with crash_exit_code. crash_fatal_error writes the fatal envelope.
+// Flushes stdout / stderr on entry; restores the previous handlers (and alternate stack) on exit.
+// One guard at a time per process.
+class CrashGuard {
+  public:
+    explicit CrashGuard(CrashEnvelope envelope);
+    ~CrashGuard();
+    CrashGuard(const CrashGuard&) = delete;
+    CrashGuard& operator=(const CrashGuard&) = delete;
+    CrashGuard(CrashGuard&&) = delete;
+    CrashGuard& operator=(CrashGuard&&) = delete;
+
+  private:
+    CrashEnvelope envelope;
+    struct Saved;
+    std::unique_ptr<Saved> saved;
+};
+// LLVMFatalErrorHandler (installed by LlvmFatalScope, codegen/emit.hpp): writes the active
+// guard's fatal envelope around `reason` and exits with fatal_exit_code. Without a guard it
+// writes "cruxc: LLVM fatal error: <reason>" to stderr. Never returns: LLVM would abort() after
+// a returning handler.
+[[noreturn]] void crash_fatal_error(const char* reason);
+// Test-only fault (CRUX_INTERNAL_IR_FAULT=llvm-crash): Windows RaiseException(ACCESS_VIOLATION),
+// POSIX raise(SIGSEGV). Returns only if no handler ends the process.
+void raise_crash_for_test();
+} // namespace crux

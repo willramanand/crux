@@ -291,7 +291,7 @@ class ModuleBuilder {
     const Callee& callee(const std::string& name) const;
     // Records an LLVM intrinsic and declares it to the sink on first use.
     const Callee& intrinsic(const Callee& callee);
-    // What this module emitted so far (the perf gate counters, crux::IrCounts): FunctionBuilder
+    // What this module emitted so far (the perf gate counters, lowering::IrCounts): FunctionBuilder
     // counts each definition and each instruction it hands the sink.
     const IrCounts& counts() const {
         return counted;

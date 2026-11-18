@@ -151,6 +151,18 @@ void Backend::run() {
         fn.set_ended(true);
         close_function();
     }
+    if (options.fatal_fault) {
+        // Fault injection (D24): an AArch64-only intrinsic the verifier accepts and x86
+        // instruction selection cannot select, so LLVM reports a fatal error during emission.
+        module.declare({"crux.fault.fatal", types.void_type(), {}, {}, {}});
+        fn.define("internal", module.callee("crux.fault.fatal"), {}, {});
+        const auto ptr = types.ptr();
+        const auto& irg =
+            module.intrinsic({"llvm.aarch64.irg", ptr, {ptr, types.i64()}, {{}, {}}, {}});
+        fn.call(irg, {fn.poison(ptr), fn.integer(types.i64(), "0")});
+        fn.ret();
+        close_function();
+    }
 }
 IrCounts lower(const Program& program, const LoweringOptions& options, IrTypes& types, Sink& sink) {
     Backend backend(program, options, types, sink);

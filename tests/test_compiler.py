@@ -1396,6 +1396,42 @@ class CompilerTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertEqual(subprocess.run([str(output)]).returncode, 42)
 
+    # D24: an LLVM fatal error or a crash during code generation ends cruxc with an E9001 report
+    # and an ordinary exit status (never a host crash), and leaves no lock behind.
+    def test_llvm_fatal_and_crash_are_internal_errors(self):
+        source = self.fixture("module main; fn main():i32{return 42;}", "llvm fatal crash")
+        output = source.parent / ("program.exe" if os.name == "nt" else "program")
+        cache_root = source.parent / "cache"
+        def build(fault=None, json_format=True):
+            env = {k: v for k, v in os.environ.items() if k != "CRUX_INTERNAL_IR_FAULT"}
+            if fault:
+                env["CRUX_INTERNAL_IR_FAULT"] = fault
+            command = [str(COMPILER), "build", str(source), "-o", str(output), "--cache-root", str(cache_root)]
+            if json_format:
+                command += ["--format", "json"]
+            return subprocess.run(command, cwd=WORK, env=env, capture_output=True, text=True, timeout=60)
+        # A cached success must not hide the fault.
+        self.assertEqual(build().returncode, 0)
+        for fault, status, message in (
+                ("llvm-fatal", 1, "internal compiler error: LLVM failed: Cannot select: intrinsic %llvm.aarch64.irg; please report"),
+                ("llvm-crash", 70, "internal compiler error: compiler crashed during code generation; please report")):
+            with self.subTest(fault=fault):
+                result = build(fault)
+                # An ordinary exit: no Windows exception status (>= 0x80000000), no POSIX signal (< 0).
+                self.assertEqual(result.returncode, status, (result.returncode, result.stdout, result.stderr))
+                report = json.loads(result.stdout)
+                self.assertEqual(report["status"], "error", report)
+                self.assertEqual(report["checks"]["code_generation"], "failed", report)
+                self.assertEqual([d["code"] for d in report["diagnostics"]], ["E9001"], report)
+                self.assertEqual(report["diagnostics"][0]["message"], message, report)
+                result = build(fault, json_format=False)
+                self.assertEqual(result.returncode, status, (result.returncode, result.stdout, result.stderr))
+                self.assertIn("error E9001: " + message, result.stderr)
+                # The output lock and cache slot are free again: the next build succeeds.
+                result = build()
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(subprocess.run([str(output)]).returncode, 42)
+
     def test_struct_rejections(self):
         cases = [
             ("struct Pair{x:i32;y:i32;} fn main(){let p:Pair={x:1};}","E0103"),

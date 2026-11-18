@@ -123,5 +123,8 @@ CRUX_LLVM_FN(LLVMConstFPFromBits)
 CRUX_LLVM_FN(LLVMCountBasicBlocks)
 // Driver (11a): the ir-text fault parses the faulted text (buffer kept by the caller).
 CRUX_LLVM_FN(LLVMParseIRInContext2)
+// 11b (D24): LLVM fatal errors end in an E9001 report (crash.hpp).
+CRUX_LLVM_FN(LLVMInstallFatalErrorHandler)
+CRUX_LLVM_FN(LLVMResetFatalErrorHandler)
 #undef CRUX_LLVM_FN
 #undef CRUX_LLVM_INIT
