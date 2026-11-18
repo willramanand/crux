@@ -212,6 +212,28 @@ class LeaseTests(unittest.TestCase):
         host_lease.acquire(self.path, "crux-a", 5, "bench", poll=0.1, slack=0.1, log=quiet)
         self.assertLess(time.monotonic() - begin, 0.2, "same silent waiter: no second back-off")
 
+    def test_dead_waiter_does_not_starve_a_live_one(self):
+        """A hard-killed waiter's file stays up. Once the holder presumes it gone, a live third party
+        must be able to queue and get the host (not be locked out while the holder renews freely)."""
+        self.wait.write_text(json.dumps({"owner": "crux-dead", "since": host_lease.stamp(host_lease.now())}))
+        self.assertIsNotNone(host_lease.acquire(self.path, "crux-a", 30, "bench", poll=0.1, slack=0.1, log=quiet))
+        got = {}
+
+        def live_waiter():
+            got["b"] = host_lease.acquire(self.path, "vortex", 30, "build", poll=0.1, slack=0.1, max_wait=3,
+                                          log=quiet)
+        thread = threading.Thread(target=live_waiter)
+        thread.start()
+        deadline = time.monotonic() + 4
+        while thread.is_alive() and time.monotonic() < deadline:  # crux-a's bench: renew before each build
+            if host_lease.renew(self.path, "crux-a", 30, "bench", log=quiet) is None:
+                host_lease.release(self.path, "crux-a", log=quiet)  # yield
+                break
+            time.sleep(0.05)
+        thread.join()
+        self.assertIsNotNone(got.get("b"), "live waiter got the host")
+        self.assertEqual(host_lease.read(self.path, log=quiet)["owner"], "vortex")
+
     def test_context_manager_releases_on_failure(self):
         with self.assertRaises(RuntimeError):
             with host_lease.lease(self.path, "crux", 5, "bench", log=quiet):

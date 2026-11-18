@@ -12,7 +12,8 @@ Protocol:
   at most 60 min after `start` (a longer one is capped). Held by another owner -> write the wait
   file (re-asserted each poll while missing or ours), poll (~1 min).
 - Free, but another owner's wait file is up -> that owner is due: back off until it holds the lease
-  or withdraws its wait file, at most 2 polls + slack (then it is presumed gone).
+  or withdraws its wait file, at most 2 polls + slack (then it is presumed gone and its wait file
+  removed, so a live third party can queue; a live waiter re-asserts it next poll).
 - Take the lease (at most 60 min, sized to the block), drop our wait file. Delete the lease when
   the block ends, failures included (`with lease(...)` / `release`).
 - Renew only while nobody else waits; otherwise yield (release, then queue again behind the waiter).
@@ -216,6 +217,20 @@ def _announce(path, owner, log):
         _link_new(wait, {"owner": owner, "since": stamp(now())})
 
 
+def _drop_silent_waiter(path, log):
+    """A waiter let the free lease pass 2 polls + slack: presumed gone (e.g. hard-killed). Its wait
+    file is removed (exact bytes only) so a live third party can announce itself - otherwise that
+    party could never queue and we would renew past it forever. A live waiter re-asserts on its
+    next poll. Remembered too, in case the removal fails."""
+    wait = wait_path(path)
+    raw = _raw(wait)
+    record = _decode(raw, wait, log) or {}
+    log(f"host lease: waiting owner {record.get('owner')} did not take the lease; presumed gone")
+    _presumed_gone.add((str(wait), raw))
+    if raw is not None:
+        _tombstone(wait, raw, log)
+
+
 def _take(path, owner, minutes, purpose, log):
     """One attempt to take a free lease (or extend ours). Returns the record or None (lost a race)."""
     raw = _raw(path)
@@ -258,8 +273,7 @@ def acquire(path, owner, minutes, purpose, poll=60.0, max_wait=None, slack=SLACK
                 pass  # keep backing off
             else:
                 if due:
-                    log("host lease: waiting owner did not take the lease; presumed gone")
-                    _presumed_gone.add((str(wait_path(path)), _raw(wait_path(path))))
+                    _drop_silent_waiter(path, log)
                 record = _take(path, owner, minutes, purpose, log)
                 if record is not None:
                     _remove_if_owner(wait_path(path), owner, log)
