@@ -237,7 +237,7 @@ Doc check: ctest `ir-sink-equivalence` (D22) over whole corpus, Win + Linux.
   `p6-snap\snap-10a-d26`. Linux `bench-builds` failed once (c/cpp baseline restore exit 174, crux not involved),
   passed on rerun.
 
-### 10a-2 [O] `LlvmSink` + `sink_check`
+### 10a-2 [O] `LlvmSink` + `sink_check` (done)
 - Read `docs/architecture/fast-builds-p1b-capi-audit.md` first (walls W1-W5, D27 literal-flag Refs, D28 structured
   attributes, plan fixes).
 - `class LlvmSink final : public Sink { LlvmSink(const LlvmApi&, LLVMContextRef, std::string name, const Target&,
@@ -258,6 +258,13 @@ Doc check: ctest `ir-sink-equivalence` (D22) over whole corpus, Win + Linux.
   `LLVMVerifyModule` ok; unit: entity order swapped -> ""; `#0`/`#1` swapped -> ""; `icmp uge i64 5, 3` vs folded ->
   ""; `add` vs `sub` in @f -> contains "@f".
 - Stop if: attribute off whitelist, or diff class not removed by D22.
+- Notes: `Backend` takes `IrTypes&` + `Sink&`; seam `lowering::lower()` (sink.hpp) so codegen never includes
+  backend.hpp. `lower_to_llvm` declared in `codegen/llvm_sink.hpp`, not crux.hpp (crux.hpp sees no LLVM types).
+  `keep_names == false` -> `LLVMContextSetDiscardValueNames` on the caller's context. 63 C API entries appended
+  to `llvm_api.def` (Win `LLVM-C.dll` + Linux `libLLVM-23.so` checked). Walls run (scratch cruxc harness, corpus
+  plain + trace): 1 class, 41 builds "branch to %entry, which never begins" (phi naming the first block) -> `open`
+  registers `entry` as a label; rerun 2323 builds, 0 mismatch. W1b pinned in `llvm-sink` as a known mismatch
+  (text side folds to `getelementptr inbounds nuw (i8, ptr @g, i64 4)`); corpus count 0. G5 2362/2362 identical.
 
 ### 10b [O] Driver hook + `ir-sink-equivalence`
 - `CRUX_INTERNAL_SINK_CHECK=1` -> driver also runs `lower_to_llvm(keep_names=true)` + `sink_mismatch` on TextSink
