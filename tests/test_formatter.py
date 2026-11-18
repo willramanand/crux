@@ -343,6 +343,30 @@ class FormatterTests(unittest.TestCase):
                 self.assertIn('@'+str(listing)+':3: ',report['diagnostics'][0]['message'])
                 self.assertIn('NUL byte' if name=='nul' else 'not valid UTF-8',report['diagnostics'][0]['message'])
 
+    def test_help_names_every_operand_kind(self):
+        # Review finding: `crux --help` still advertised `crux fmt FILE...` only.
+        top=subprocess.run([str(TOOL),'--help'],capture_output=True,text=True,timeout=60)
+        self.assertIn('crux fmt [FILE|DIR|@LIST]...',top.stdout+top.stderr)
+        own=subprocess.run([str(TOOL),'fmt','--help'],capture_output=True,text=True,timeout=60)
+        self.assertIn('relative to the current directory',own.stdout)
+
+    def test_directory_walk_skips_links(self):
+        # Review finding: a symlinked file or directory below a DIR operand or the package is
+        # neither followed nor formatted (a rename would replace the link with a file).
+        package=self.root/'linked';(package/'src').mkdir(parents=True)
+        (package/'crux.toml').write_bytes(b"[package]\nentry = 'src/main.cx'\nname = 'linked'\nversion = '0.1.0'\n")
+        (package/'src/main.cx').write_bytes(b'module main;\n')
+        outside=self.root/'outside';outside.mkdir()
+        (outside/'o.cx').write_bytes(b'module o;\n')
+        try:
+            os.symlink(outside/'o.cx',package/'src/file_link.cx')
+            os.symlink(outside,package/'src/dir_link',target_is_directory=True)
+        except OSError as error:
+            self.skipTest(f'cannot create symlinks here: {error}')
+        names=lambda report:sorted(Path(item['path']).name for item in report['files'])
+        self.assertEqual(names(self.checked('src',cwd=package)),['main.cx'])
+        self.assertEqual(names(self.checked(cwd=package)),['main.cx'])
+
     def refused(self,path,text,*arguments,env=None):
         report=json.loads(self.invoke(path,*arguments,'--format','json',expected=2,env=env).stdout)
         self.assertEqual(report['diagnostics'][0]['code'],'FMT0001',report)

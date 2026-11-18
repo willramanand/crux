@@ -171,7 +171,7 @@ void help() {
            "unlimited)\n"
            "  crux test [--release]  (standalone tests/*.cx programs; zero means success)\n"
            "  crux migrate [DIRECTORY]  (explicit legacy format migration)\n"
-           "  crux fmt FILE... [--check] [--config PATH]\n"
+           "  crux fmt [FILE|DIR|@LIST]... [--check] [--config PATH]  (no operand = package)\n"
            "  crux fmt --stdin --stdin-filepath PATH\n"
            "  crux capabilities [--format json]\n"
            "  cruxc check|build FILE.cx  (direct standalone compiler)\n"

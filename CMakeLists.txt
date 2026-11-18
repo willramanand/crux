@@ -179,6 +179,10 @@ if(BUILD_TESTING)
   target_link_libraries(crux-ir-builder-tests PRIVATE crux_frontend)
   target_compile_options(crux-ir-builder-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)
   add_test(NAME ir-builder COMMAND crux-ir-builder-tests)
+  add_executable(crux-capture-tests tests/process_capture.cpp)
+  target_link_libraries(crux-capture-tests PRIVATE crux_frontend)
+  target_compile_options(crux-capture-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)
+  add_test(NAME process-capture COMMAND crux-capture-tests)
   if(WIN32 AND NOT CRUX_FUZZ)
     # Each executable running frontend code reserves the 8 MiB main stack (src/stack.hpp).
     set(CRUX_STACK_CHECKED cruxc crux crux-fuzz-formatter-inject crux-type-tests crux-target-tests
@@ -275,6 +279,6 @@ if(BUILD_TESTING)
     CompilerTests.test_aggregate_copy_semantics CompilerTests.test_aggregate_branch_values
     CompilerTests.test_aggregate_ir_gate CompilerTests.test_aggregate_scratch_reuse)
   # "fast" = everything but the full conformance run; .githooks/pre-push runs ctest -C Fast -L fast.
-  set_tests_properties(type-parser utf8-core utf8-oracle target-model ir-failure ir-builder lowering-escapes runtime-cache build-id project-tool
+  set_tests_properties(type-parser utf8-core utf8-oracle target-model ir-failure ir-builder process-capture lowering-escapes runtime-cache build-id project-tool
     formatter conformance-smoke host-lease bench-units PROPERTIES LABELS fast)
 endif()
