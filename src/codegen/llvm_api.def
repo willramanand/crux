@@ -50,6 +50,7 @@ CRUX_LLVM_FN(LLVMPositionBuilderAtEnd)
 CRUX_LLVM_FN(LLVMConstInt)
 CRUX_LLVM_FN(LLVMBuildRet)
 CRUX_LLVM_FN(LLVMDisposeBuilder)
+// test-only (llvm-smoke --emit); appended per D19 rule
 CRUX_LLVM_FN(LLVMCreateMemoryBufferWithContentsOfFile)
 CRUX_LLVM_FN(LLVMParseIRInContext)
 #undef CRUX_LLVM_FN

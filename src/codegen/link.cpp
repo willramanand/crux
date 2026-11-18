@@ -7,9 +7,6 @@
 namespace crux {
 namespace fs = std::filesystem;
 
-// The configured native link (config.hpp, scripts/link_command.cmake): the captured driver
-// arguments with the placeholder input replaced by `objects` and the placeholder output (alone
-// or as a flag's suffix, e.g. `-out:`) by `output`.
 std::vector<std::string> link_command(const std::vector<std::string>& objects,
                                       const fs::path& output) {
     static const char* const captured[] = {CRUX_LINK_ARGUMENTS nullptr};

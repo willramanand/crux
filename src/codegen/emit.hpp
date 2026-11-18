@@ -16,8 +16,9 @@ struct EmitOptions {
 struct EmitResult {
     std::string object, error; // error non-empty -> object empty
 };
-// Initializes the target for `options.triple` once (x86_64 only), sets the module's triple and
-// data layout, runs the pass pipeline and emits an object file. Mutates `module`.
+// Initializes the target for `options.triple` once (x86_64-* triples, X86 target only), sets the
+// module's triple and data layout, runs the pass pipeline and emits an object file. Mutates
+// `module`.
 // Throws std::runtime_error only when the LLVM library cannot be loaded (llvm_api()).
 EmitResult emit_object(LLVMModuleRef module, const EmitOptions& options);
 } // namespace crux
