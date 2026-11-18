@@ -1,0 +1,16 @@
+// X-macro list of the LLVM C API entry points cruxc binds at run time (fast-builds P1b D19).
+// CRUX_LLVM_FN(name): a function declared in the vendored llvm-c headers; the member is typed
+// `decltype(&::name)`. CRUX_LLVM_INIT(name): a target initializer, typed `void (*)()` (the
+// vendored Targets.def lists X86 only, and no `LLVMInitializeAll*` / `*Native*` is ever bound).
+// Later steps append here only.
+CRUX_LLVM_FN(LLVMGetVersion)
+CRUX_LLVM_FN(LLVMContextCreate)
+CRUX_LLVM_FN(LLVMContextDispose)
+CRUX_LLVM_FN(LLVMModuleCreateWithNameInContext)
+CRUX_LLVM_FN(LLVMDisposeModule)
+CRUX_LLVM_INIT(LLVMInitializeX86TargetInfo)
+CRUX_LLVM_INIT(LLVMInitializeX86Target)
+CRUX_LLVM_INIT(LLVMInitializeX86TargetMC)
+CRUX_LLVM_INIT(LLVMInitializeX86AsmPrinter)
+#undef CRUX_LLVM_FN
+#undef CRUX_LLVM_INIT

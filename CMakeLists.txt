@@ -40,6 +40,18 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     endif()
   endif()
 endif()
+# The LLVM shared library cruxc loads at run time (fast-builds P1b D19); never linked. Not found:
+# "" and the first use reports "cannot load LLVM library".
+get_filename_component(CRUX_LLVM_CLANG_DIR "${CRUX_CLANG}" DIRECTORY)
+if(WIN32)
+  find_file(CRUX_LLVM_LIBRARY NAMES LLVM-C.dll HINTS "${CRUX_LLVM_CLANG_DIR}" NO_DEFAULT_PATH)
+else()
+  find_library(CRUX_LLVM_LIBRARY NAMES LLVM-23 HINTS /usr/lib/llvm-23/lib "${CRUX_LLVM_CLANG_DIR}/../lib" NO_DEFAULT_PATH)
+endif()
+if(NOT CRUX_LLVM_LIBRARY)
+  set(CRUX_LLVM_LIBRARY "")
+  message(STATUS "No LLVM shared library found; in-process LLVM is unavailable")
+endif()
 include(scripts/link_command.cmake)
 option(CRUX_SANITIZE "Instrument everything with ASan + UBSan (Linux Clang)" OFF)
 option(CRUX_FUZZ "Build libFuzzer frontend harnesses (Linux Clang; implies CRUX_SANITIZE)" OFF)
@@ -63,6 +75,8 @@ file(GLOB CRUX_IDENTITY_INPUTS CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/*.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/*.h" "${CMAKE_CURRENT_SOURCE_DIR}/src/*.in"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/lowering/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/lowering/*.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/codegen/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/codegen/*.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/codegen/*.def"
   "${CMAKE_CURRENT_SOURCE_DIR}/third_party/tomlplusplus/*.hpp")
 list(APPEND CRUX_IDENTITY_INPUTS "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt"
   "${CMAKE_CURRENT_SOURCE_DIR}/runtime/panic.c" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed_runtime.cmake"
@@ -146,8 +160,14 @@ target_link_libraries(crux_frontend PUBLIC Threads::Threads)
 target_include_directories(crux_frontend PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_include_directories(crux_frontend SYSTEM PRIVATE third_party/tomlplusplus)
 target_compile_options(crux_frontend PRIVATE -Wall -Wextra -Wconversion -Wshadow)
+# In-process LLVM (fast-builds P1b): headers vendored in third_party/llvm, library loaded at run time.
+add_library(crux_codegen STATIC src/codegen/llvm_api.cpp)
+target_include_directories(crux_codegen PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_include_directories(crux_codegen SYSTEM PUBLIC third_party/llvm/include)
+target_link_libraries(crux_codegen PUBLIC ${CMAKE_DL_LIBS})
+target_compile_options(crux_codegen PRIVATE -Wall -Wextra -Wconversion -Wshadow)
 add_executable(cruxc src/main.cpp "${CMAKE_CURRENT_BINARY_DIR}/generated/build_id.hpp")
-target_link_libraries(cruxc PRIVATE crux_frontend crux_runtime)
+target_link_libraries(cruxc PRIVATE crux_frontend crux_codegen crux_runtime)
 target_compile_options(cruxc PRIVATE -Wall -Wextra -Wconversion -Wshadow)
 add_executable(crux src/project_main.cpp src/project.cpp src/format_main.cpp)
 target_link_libraries(crux PRIVATE crux_frontend)
@@ -237,6 +257,10 @@ if(BUILD_TESTING)
   target_link_libraries(crux-ir-builder-tests PRIVATE crux_frontend)
   target_compile_options(crux-ir-builder-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)
   add_test(NAME ir-builder COMMAND crux-ir-builder-tests)
+  add_executable(crux-llvm-smoke tests/llvm_smoke.cpp)
+  target_link_libraries(crux-llvm-smoke PRIVATE crux_frontend crux_codegen)
+  target_compile_options(crux-llvm-smoke PRIVATE -Wall -Wextra -Wconversion -Wshadow)
+  add_test(NAME llvm-smoke COMMAND crux-llvm-smoke)
   add_executable(crux-capture-tests tests/process_capture.cpp)
   target_link_libraries(crux-capture-tests PRIVATE crux_frontend)
   target_compile_options(crux-capture-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)
@@ -244,7 +268,7 @@ if(BUILD_TESTING)
   if(WIN32 AND NOT CRUX_FUZZ)
     # Each executable running frontend code reserves the 8 MiB main stack (src/stack.hpp).
     set(CRUX_STACK_CHECKED cruxc crux crux-fuzz-formatter-inject crux-type-tests crux-target-tests
-        crux-ir-failure-tests crux-ir-builder-tests crux-layout-probe)
+        crux-ir-failure-tests crux-ir-builder-tests crux-llvm-smoke crux-layout-probe)
     foreach(stage IN LISTS CRUX_FUZZ_STAGES)
       list(APPEND CRUX_STACK_CHECKED crux-fuzz-${stage})
     endforeach()
@@ -341,6 +365,6 @@ if(BUILD_TESTING)
     CompilerTests.test_aggregate_copy_semantics CompilerTests.test_aggregate_branch_values
     CompilerTests.test_aggregate_ir_gate CompilerTests.test_aggregate_scratch_reuse)
   # "fast" = everything but the full conformance run; .githooks/pre-push runs ctest -C Fast -L fast.
-  set_tests_properties(type-parser utf8-core utf8-oracle target-model layout-vs-llvm ir-failure ir-builder process-capture lowering-escapes llvm-vendor runtime-embed build-id project-tool
+  set_tests_properties(type-parser utf8-core utf8-oracle target-model layout-vs-llvm ir-failure ir-builder llvm-smoke process-capture lowering-escapes llvm-vendor runtime-embed build-id project-tool
     formatter conformance-smoke host-lease bench-units runtime-struct-step PROPERTIES LABELS fast)
 endif()
