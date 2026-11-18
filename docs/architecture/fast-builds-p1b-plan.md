@@ -70,6 +70,11 @@ Line numbers outside `builder.hpp` are from 13b7069 and may be off by up to 5: l
     library would map it on every no-op build (D19; `test_noop_build_does_not_load_llvm`). Path + size + mtime
     pin the binary; a library of another major fails `check_llvm_version` on first use (E9000). Alt: key the
     version from a sidecar read without loading (none ships).
+30. D30 (11b, builder): fatal handler ends the process itself (status 1, `TerminateProcess` / `_exit`) instead of
+    returning to LLVM (D24 "LLVM exits 1"): `report_fatal_error` with GenCrashDiag (default; "Cannot select")
+    calls `abort()` after a returning handler -> Win 0xC0000409 / POSIX SIGABRT. Crash -> status 70, message
+    "internal compiler error: compiler crashed during code generation; please report". Both E9001, checks
+    `code_generation: failed`. Alt: return + let SIGABRT reach the crash handler (POSIX only; Win abort bypasses).
 
 ## File map
 - New: `src/codegen/{llvm_api.def,llvm_api.hpp,llvm_api.cpp,emit.hpp,emit.cpp,link.hpp,link.cpp,llvm_sink.hpp,
@@ -323,7 +328,7 @@ Doc check: suite O0 + O2; `ir-failure` + ICE e2e (fail-on-old shown); A/B per D2
   module through the C API + verifies (was text only; clang's parse sat in object_generation), so D18's `llvm_ir`
   <= 0.70x is not comparable stage for stage: front-to-object time 0.59-0.62x. No tuning here (measure only).
 
-### 11b [O] Fatal + crash (D24)
+### 11b [O] Fatal + crash (D24) (done)
 - `LLVMInstallFatalErrorHandler` -> E9001 "internal compiler error: LLVM failed: <reason>; please report", flush.
 - `crash.{hpp,cpp}` `CrashGuard` RAII around lowering + emit; envelope preformatted before entry.
 - Faults `llvm-fatal` (call `llvm.aarch64.irg` on x86 -> "Cannot select"), `llvm-crash` (Win
@@ -332,6 +337,15 @@ Doc check: suite O0 + O2; `ir-failure` + ICE e2e (fail-on-old shown); A/B per D2
   guard -> host crash.
 - Retire `llvm_rejected_ir` (ir_failure.cpp:64-86) + `verdict()` (tests/ir_failure.cpp:27-57).
 - Stop if: `llvm.aarch64.irg` does not hit fatal, or stack checker owns signals.
+- Notes (done): `src/crash.{hpp,cpp}` in crux_frontend; `LlvmFatalScope` (codegen/emit) binds
+  `LLVMInstallFatalErrorHandler` / `LLVMResetFatalErrorHandler` (appended to `.def`). Envelope = `Source::report`
+  (now takes out / err streams) rendered into a string with the E9001 diagnostic; fatal split at a marker into
+  prefix + suffix, reason JSON-escaped (json) or non-printables -> '?' (human). Guard spans `llvm_ir` +
+  `object_generation` (C++ exceptions unwind it); handlers write via `WriteFile(GetStdHandle)` / `write`, then
+  `TerminateProcess` / `_exit` (no CRT / DLL teardown). POSIX: 64 KiB `sigaltstack` per guard, SA_ONSTACK, old
+  actions + stack restored. Stack checker (stack.cpp) installs no handlers. irg: verifier accepts, FastISel ->
+  SDAG "Cannot select: intrinsic %llvm.aarch64.irg". Exit policy: D30. RED: guard off -> `llvm-crash` exit
+  0xC0000005, empty stdout. Test `test_llvm_fatal_and_crash_are_internal_errors` (json + human, 2nd build ok).
 
 ### 11c [O] Security audit `docs/audits/<date>-p1b-security.md`
 One test per mitigation: absolute-path load + version check; verify always before codegen (Release too); parse path
