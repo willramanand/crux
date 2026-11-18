@@ -37,7 +37,7 @@ constexpr size_t smallest_frontend_stack = main_thread_stack_size;
 // to the RLIMIT_STACK soft limit the main thread was started with (`ulimit -s 1024` gives a 1 MiB
 // main stack; assuming 8 MiB there let a deep source overflow it instead of getting E0002).
 // Windows main threads reserve main_thread_stack_size through /STACK (stack-reserve test).
-size_t calling_thread_stack() {
+size_t calling_thread_stack() noexcept {
 #ifdef _WIN32
     return main_thread_stack_size;
 #else
