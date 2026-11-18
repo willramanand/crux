@@ -83,10 +83,21 @@ All scenarios: no debug info (IR has no `!dbg`, no `/DEBUG`; reference twins bui
 | Scenario | 10k O0 | 100k O0 | 1M O0 | 10k O2 | 100k O2 | 1M O2 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | no-op | 20 | 40 | 250 | 20 | 40 | 250 |
-| one-body | 100 | 150 | 500 | 300 | 600 | 2000 |
-| public | 150 | 400 | 2000 | 600 | 2500 | 15000 |
-| cold | 300 | 1000 | 5000 | 1000 | 6000 | 60000 |
+| one-body | 100 | 150 | 500 | 300 | 400 (was 600) | 600 (was 2000) p |
+| public | 150 | 400 | 2000 | 400 (was 600) | 500 (was 2500) | 2500 (was 15000) p |
+| cold | 300 | 1000 | 5000 | 700 (was 1000) | 5000 (was 6000) | 40000 (was 60000) p |
 | link-only | 30 | 60 | 300 | 30 | 60 | 300 |
+
+Re-fit at step 2 (baselines `benchmarks/performance/2026-11-17/{windows,linux}-builds-baseline*.json`, all rows
+quiet): budget tightened to the smallest of 1 / 1.5 / 2 / 2.5 / 3 / 4 / 5 / 6 / 7 / 8 x 10^k at or above the
+clang++ twin median (max of Win, Linux) wherever the old budget was looser; never loosened. Every O0 one-body /
+public / cold budget was already at or below clang++ -> unchanged. No-op exempt: its reference is Go (whole-project
+staleness check, 100k 179 ms), budget already below it; ninja / cargo no-op only stats a prebuilt graph (1-46 ms).
+p = provisional: 1M = 1 sample, Windows only (WSL 1M deferred to the P1a phase end); p cells are re-fitted at the
+P1a end from multi-sample Win + Linux data and may move either way without counting as loosening. Open (user): link-only 30 / 60 ms sits below the C twin's own link (clang driver + lld: Win 65 / 88,
+Linux 70-81 ms); keep as a stretch target for direct lld (step 5) or loosen. Crux today (whole program, one
+codegen unit, rebuilt every time except no-op): 100k O0 one-body 3.7 s Win / 4.0 s Linux, O2 19.7 / 27.6 s; no-op
+745 / 546 ms -> every row misses, as expected before P1.
 
 Model behind the numbers (target rates, re-fit at step 2):
 - frontend >= 20 MB/s/thread (4x today), parallel;
@@ -98,6 +109,10 @@ Model behind the numbers (target rates, re-fit at step 2):
 References:
 - Measured at step 2 on the generated twins (C, C++ clang; Rust 1.99.1 cargo debug-incremental + release; Go; c3c).
   Target: one-body at 100k <= 0.2x clang++ and <= 0.1x rustc incremental, no-op <= Go.
+  Win quiet medians, 100k O0 (ms): one-body C 117, C++ 321, Rust 866, Go 706, c3c 638 (always full); no-op Go 179.
+  -> 0.2x clang++ = 64 ms, 0.1x rustc = 87 ms, both under the 150 ms budget and under the C twin's own link
+  (88 ms) -> open (user): keep 150 (ratio targets need step 5 direct lld + P2 incremental link) or tighten.
+  No-op <= Go already holds in the budget (40 vs 179).
 - Unsourced claims, to be verified by web-reader before any external quote:
   - Jai: "~1M lines/s" goal (Blow streams);
   - Zig: millisecond incremental rebuilds (devlog);
@@ -319,6 +334,10 @@ Phase P1e: O2, link, sign-off:
 - Correctness: full suite O0 + O2; `ir_snapshot` (re-freezes only at steps 6, 12); `ir-sink-equivalence`; runtime
   kernels within band; incremental differential fuzz (step 16, rerun at 19).
 - Gate shown failing on old / slowed code (step 3). Cache mitigations each have a test (step 14).
+- Host is shared (other build sessions, Win + WSL) -> gates prefer paired interleaved A/B ratios (wall
+  `ratio_median` + child-tree `cpu_ratio_median`) over absolute wall ms. Absolute budgets = trend targets, checked
+  only on rows with `contended: false`. Timed runs take the host lease (`--lease`, `scripts/host_lease.py`) and
+  `--wait-idle` / `--max-wait`; contended samples stay in the JSON, flagged, and are re-timed with `--update`.
 
 ## Risks
 
@@ -483,3 +502,45 @@ external metadata / `crux migrate`.
   resolved alias types so each use is O(1), then delete the budget. Host bounds stay: over-long import paths
   (`modules.cpp:91`).
 - Untested by design: `fresh_id` 2^31 (infeasible).
+
+Step 2 (twins + benchmark): `scripts/gen_project.py` emits C++ / Rust / Go / c3c twins beside Crux + C;
+`scripts/benchmark_builds.py` (schema in its docstring); `scripts/host_lease.py`; ctests `gen-project`,
+`bench-builds` (10k, 1 sample, O0, `--check`, ~60 s Debug -> not `fast`), `host-lease` (`fast`).
+- `FORMAT_VERSION` 2: full-tree digest re-pinned; `crux/` + `c/` subtree digests pinned too and byte-identical to
+  v1 at 10k / 100k / 1M. `--salt N` varies body / public / leaf edits per sample so content-keyed caches
+  (ccache-like, cargo fingerprints, GOCACHE) never hit a previous sample's result.
+- Every twin builds + exits = evaluator at 10k after every op (test); missing toolchain -> skipped, printed. Twin
+  builds: C / C++ via a generated `build.ninja` outside the tree (`-MD` depfiles, clang driver + `-fuse-ld=lld`,
+  no `-g`); Rust cargo workspace (dev = opt 0 debug 0 incremental, release = opt 2 debug 0); Go `-ldflags=-w`,
+  O0 `-gcflags=all=-N -l`, std pre-built into a template GOCACHE copied for cold (so cold = project only);
+  c3c `-O0|-O2 -g0` (calls: c3c O2 is its "unsafe, high optimization" level - closest to the others' O2; c3c has
+  no incremental cache, every build is full). C++ idiom (C++20): `.hpp` + `.cpp` per module, namespace per
+  module, `std::array`, `std::span`, `enum class`.
+- Rebuild evidence per tool (counts in `rebuilt`): ninja `CC` lines, cargo `Compiling`, go `-v` package lines,
+  crux = cache entries whose `module.o` mtime changed. Crux cache dirs are keyed per build output, not content ->
+  one dir rewritten each rebuild, so entry-name diffs showed a false "cache hit"; mtime fixes that.
+- Crux today: whole program = 1 codegen unit, `rebuilt` = 1 on every non-no-op scenario, link-only = full rebuild
+  (cache keyed on output exe). No-op = hash + lookup: 10k 98 ms, 100k 745 ms, 1M 7.4 s Win (Linux 55 / 546).
+- Host contention: the host runs other build sessions (Win + WSL). Load read before every sample + after the
+  last (Win processor LoadPercentage; Linux /proc/stat busy % over 1 s - 1-min loadavg flagged our own previous
+  cold build as contention); contended = known build tool running or busy > `--quiet-cpu` 25 %.
+  `--wait-idle` / `--max-wait` per sample, `--update` re-times rows into an existing JSON (`reruns` log).
+  Child-tree CPU ms per build (Win job object, CREATE_SUSPENDED then assign; POSIX RUSAGE_CHILDREN) -> `cpu_ms`,
+  A/B `cpu_ratio_median`. Final baselines: 0 contended rows.
+- Host lease (cross-session, cross-OS: WSL cannot see Windows processes): `host-lease.json` {owner, purpose,
+  start, until}; waiter writes `<stem>.wait.json`; acquire = O_EXCL temp + link (free) / replace (expired or
+  corrupt) + read-back; corrupt / missing = free, logged; Windows sharing violations retried, never read as free;
+  max 60 min, renew only if nobody waits, else yield; POSIX SIGTERM -> SystemExit so the lease drops (a hard
+  kill, incl. Windows TerminateProcess, leaks it until `until`). Normal builds and
+  tests take no lease (ctest uses a private lease file).
+- Baselines (32-thread i9-13900K, 64 GB, WSL2 VM 32 GB; Win 11 clang 23.1.1 / Rust 1.99.1 / Go 1.26.5 / c3c 0.7.10; WSL2 Ubuntu
+  clang 23.1.6 / Rust 1.94.1, no Go / c3c): 10k + 100k x 5 samples, 1M x 1 sample (Win only). Median wall ms,
+  100k O0: one-body Crux 3668 / C 117 / C++ 321 / Rust 866 / Go 706 / c3c 638; cold 3855 / 901 / 3695 / 4050 /
+  1456 / 657. 1M O0 one-body Crux 36.8 s / C 347 / C++ 568 / Rust 3714 / Go 1159 / c3c 4895; 1M O2 one-body
+  Crux 304 s. Linux 100k O0 one-body Crux 3959 / C 103 / C++ 197 / Rust 548; O2 Crux 27.6 s vs Win 19.7 s. Rust
+  link-only ~= no-op on both hosts: cargo re-copies the deleted exe from `deps/`, no relink -> not a link time.
+- Deferred: WSL 1M (host never quiet long enough; runs at the P1a phase end); Go + c3c on WSL (not installed).
+- WSL run: `wsl -e` is a non-login shell -> `~/.cargo/bin` not on PATH -> Rust silently "unavailable". Invocation
+  used: `PATH=~/.cargo/bin:$PATH python3 -I scripts/benchmark_builds.py --crux build-linux-release/crux
+  --clang /usr/bin/clang-23 --sizes 10k,100k --wait-idle 25 --max-wait 600 --lease /mnt/c/repos/tmp/host-lease.json
+  --work ... --out ...`. Clone from the main checkout, not a worktree (its `.git` file holds a Windows path).
