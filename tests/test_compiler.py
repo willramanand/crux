@@ -2527,6 +2527,41 @@ fn main():i32{
             self.assertEqual(code,0,data)
             self.assertFalse((slot/"inputs").is_symlink())
             self.assertFalse((slot/"staging").exists())
+        # File links at the predictable sibling names the slot writes (`<record>.staged`) and at
+        # the output lock: never written through, and a dangling lock link creates nothing at its
+        # target (POSIX refuses it, Windows locks the link itself).
+        with self.subTest(link="staged record and lock names"):
+            tree,fp,victim=setup("staged_names")
+            slot=tree/".crux/compiler/cache"/fp
+            source=tree/"main.cx";source.write_text(text.replace("return 0","return 3"))  # force a rebuild
+            lock=tree/(".out"+exe+".crux-lock");lock.unlink()
+            try:
+                for record in ("inputs","artifacts","metadata.json"):
+                    os.symlink(victim/"s",slot/(record+".staged"))
+                os.symlink(victim/"lock target",lock)
+            except OSError as error:
+                if os.name!="nt":
+                    raise
+                self.skipTest("no symlink privilege: %s"%error)
+            before=files(victim)
+            code,data=build(tree,"-o","out"+exe)
+            self.assertEqual(files(victim),before)
+            self.assertFalse(os.path.lexists(victim/"lock target"))
+            if os.name=="nt":
+                self.assertEqual(code,0,data)
+                for record in ("inputs","artifacts","metadata.json"):
+                    self.assertFalse((slot/record).is_symlink())
+                    self.assertFalse(os.path.lexists(slot/(record+".staged")))
+            else:
+                self.assertEqual(code,1,data)
+                self.assertIn("symbolic link",data["diagnostics"][0]["message"])
+                lock.unlink()
+                code,data=build(tree,"-o","out"+exe)
+                self.assertEqual(files(victim),before)
+                self.assertEqual(code,0,data)
+                for record in ("inputs","artifacts","metadata.json"):
+                    self.assertFalse((slot/record).is_symlink())
+                    self.assertFalse(os.path.lexists(slot/(record+".staged")))
 
     def test_embedded_runtime(self):
         """The panic runtime is precompiled into cruxc: no runtime compile, slot or C headers."""

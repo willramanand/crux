@@ -308,9 +308,12 @@ FileLock::FileLock(const std::filesystem::path& path) {
 #ifdef _WIN32
     // Lock files persist: deleting one would let a waiter lock an unlinked file while a newcomer
     // locks its replacement. Sharing flags keep the file openable by every concurrent build.
-    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE,
-                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                              OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    // A link planted at the lock name (it may sit in an untrusted tree's `.crux/build`) is opened
+    // itself, never followed: no file is created or opened at its target.
+    HANDLE file =
+        CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS,
+                    FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (file == INVALID_HANDLE_VALUE) {
         throw std::runtime_error("cannot open cache lock " + path.string());
     }
@@ -331,10 +334,12 @@ FileLock::FileLock(const std::filesystem::path& path) {
 #else
     int file = -1;
     do {
-        file = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+        // O_NOFOLLOW: a link planted at the lock name fails closed instead of being followed.
+        file = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0644);
     } while (file < 0 && errno == EINTR);
     if (file < 0) {
-        throw std::runtime_error("cannot open cache lock " + path.string());
+        throw std::runtime_error("cannot open cache lock " + path.string() +
+                                 (errno == ELOOP ? " (it is a symbolic link; remove it)" : ""));
     }
     auto attempt = [&](bool wait) {
         int status = 0;

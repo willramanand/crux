@@ -333,7 +333,12 @@ void publish_file(const std::filesystem::path& staged, const std::filesystem::pa
 void replace_file(const std::filesystem::path& path, const std::string& text) {
     auto staged = path;
     staged += ".staged";
-    write_file(staged, text);
+    // The name is predictable and may sit in an untrusted tree's cache slot: stage_file unlinks
+    // a planted link there and creates the file exclusively, never writing through it.
+    if (!path.parent_path().empty()) {
+        std::filesystem::create_directories(path.parent_path());
+    }
+    stage_file(staged, text, path);
     publish_file(staged, path);
 }
 int process(const std::vector<std::string>& arguments) {
