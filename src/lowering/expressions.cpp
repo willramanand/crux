@@ -106,14 +106,23 @@ Value Backend::cast(const Value& v, const Type& from, const Type& to, Span span)
         }
         return fn.cast(from.bits() > to.bits() ? CastOp::FPTrunc : CastOp::FPExt, v, target);
     }
-    // Compare in i128 before truncation or sign change, so checks cannot themselves overflow.
-    if (minimum(to) > minimum(from) || maximum(to) < maximum(from)) {
-        auto i128 = types.integer(128);
-        auto wide = fn.cast(from.signed_int() ? CastOp::Sext : CastOp::Zext, v, i128);
-        auto low = fn.icmp(Pred::Slt, wide, fn.integer(i128, number(minimum(to))));
-        auto high = fn.icmp(Pred::Sgt, wide, fn.integer(i128, number(maximum(to))));
-        auto invalid = fn.binary(BinOp::Or, low, high);
-        guard(invalid, "P0004", span);
+    // Check in the source type before truncation or sign change. A bound is only checked when it
+    // lies inside the source range, so it is representable there (no i128: FastISel misses it).
+    const bool check_low = minimum(to) > minimum(from);
+    const bool check_high = maximum(to) < maximum(from);
+    if (check_low || check_high) {
+        const auto& source = v.type;
+        const bool sign = from.signed_int();
+        std::optional<Value> invalid;
+        if (check_low) {
+            invalid = fn.icmp(Pred::Slt, v, fn.integer(source, number(minimum(to))));
+        }
+        if (check_high) {
+            auto high = fn.icmp(sign ? Pred::Sgt : Pred::Ugt, v,
+                                fn.integer(source, number(maximum(to))));
+            invalid = invalid ? fn.binary(BinOp::Or, *invalid, high) : high;
+        }
+        guard(*invalid, "P0004", span);
     }
     if (from.bits() == to.bits()) {
         // Same width: signedness is not part of the IR type.
