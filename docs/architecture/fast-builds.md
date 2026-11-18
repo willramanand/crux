@@ -826,7 +826,7 @@ load_leaves,extract}`.
   `lowering-escapes` abi.cpp value 1 -> 2 (the `%argN.J` leaf spill), perf-gate Windows `ir_instructions` 95113 ->
   101920, `bytes_hashed` 4759848 -> 5127084 (more, but selectable instructions).
 - `ir_snapshot` re-frozen (Windows, same frozen corpus as base): 4038 builds, 2362 with IR, all 2362 differ from
-  base (every module gains the datalayout line + literal sizes; intended). `verify` (llvm-as) runs on WSL.
+  base (every module gains the datalayout line + literal sizes; intended). `verify` (WSL llvm-as 23): 0 rejected.
 - Kernels (Release, O2, 6 paired interleaved rounds base / A-A / new, 3 samples each, host lease), new / base
   median: struct_step 0.979, result_try 1.050, optional 0.982, enum_match 0.988, array_param 0.963 (A-A 0.96-1.00;
   per-round spread +-20%). Machine code: result_try / optional / enum_match / array_param byte-identical
@@ -834,7 +834,8 @@ load_leaves,extract}`.
 - `object_generation` O0 (`lowering_mix`, 10 paired interleaved rounds base / A-A / new, host lease): 586.6 ->
   295.5 ms = 0.504x (A-A 0.999x; doc baseline 565 -> 0.52x). Target <= 0.50 missed by 0.4 pt -> D16. `llvm_ir`
   56.2 -> 68.2 ms (+21%, +7% instructions, leaf traffic); stage sum 739 -> 463 ms (0.63x).
-- Commits c8d39f9 / 4f968d3 alone fail the 2 aggregate IR gate tests and `lowering-escapes`; gates follow in
-  453e2ad / the escape commit (deviation: "each builds alone" holds, "each passes alone" does not).
+- Commits be45149 / 868cf95 alone fail the 2 aggregate IR gate tests (gate follows in a883d93); 868cf95 through
+  5b039e3 fail `lowering-escapes` (count follows in 3a734b8). Deviation: "each builds alone" holds, "each passes
+  alone" does not.
 - Follow-ups: `i1` call args -> pass `i8` (1023 call misses in `lowering_mix`); <= 3-leaf FCA `ret` -> store leaves
   to `%retslot`, `ret` via one exit block; views `{ptr,i64}` still built with `insertvalue`.
