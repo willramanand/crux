@@ -142,6 +142,8 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
       before R5 collections/iterators. Design pass done: generics+operators + closures specified (§11); implement with R4 generics
 - [ ] Expression bodies `=> expr` (spec §4, user 2026-11-18): named functions first (parser, formatter, LSP/editor
       grammars, `fails` + void cases, tests); closure `=>` bodies land with closure stage 1. No implicit block returns.
+- [ ] Error wrapping `name wraps E` (spec §8, user 2026-11-18): enum variant with `cause: E`, one-step wrap in `try` /
+      `return call()`; duplicate-wrap + chain rejection tests, traces, `match .v { cause }`; update fallible examples
 - [ ] Destruction redesign (spec §9, user 2026-11-18): `drop T { }` with owned `self` (fields may move out),
       field defaults (const), `errdefer`, `linear struct` must-finish types; replace `drop fn` (no compat)
 - [ ] CFG worklist borrow/liveness (linear in loop nesting) + E0202/E0902 split (audit #4, #7)

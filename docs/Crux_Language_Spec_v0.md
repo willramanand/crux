@@ -286,12 +286,13 @@ No unchecked optional-unwrapping punctuation is introduced. A checked library un
 ```c
 enum LoadError {
     not_found,
-    invalid_data,
+    io wraps IoError,
+    parse wraps ParseError,
 }
 
 fn load_profile(path: StringView): Profile fails LoadError {
-    let text = try read_text(path);
-    let profile = try parse_profile(&text);
+    let text = try read_text(path);          // fails IoError -> LoadError.io
+    let profile = try parse_profile(&text);  // fails ParseError -> LoadError.parse
     return ok(move profile);
 }
 ```
@@ -300,7 +301,8 @@ fn load_profile(path: StringView): Profile fails LoadError {
 
 - `ok(value)` and `err(error)` are contextual result constructors. Existing noncopyable inputs require `move`.
 - `try expression` evaluates once. On success it yields the payload; on failure it returns that error result from the current function and runs ordinary scope cleanup.
-- The enclosing function must declare the same error type. Different error types require an explicit mapping, for example `.map_error(convert_error)`; no implicit conversion graph is searched.
+- The enclosing function must declare the same error type, or an error enum that declares a wrapping variant for it. Otherwise different error types require an explicit mapping, for example `.map_error(convert_error)`.
+- Wrapping variants (user 2026-11-18): inside an error enum, `name wraps E` declares a variant with one field `cause: E` (`match` binds it as `.io { cause }`). When `try` or `return other_fallible_call();` meets error type `E` in a function that `fails Outer`, and `Outer` declares exactly one variant wrapping `E`, the error is wrapped into that variant; the source error is kept intact. One step only: wrapping never chains (`A wraps B`, `B wraps C` does not let a `fails A` function `try` a `C`), no implicit conversion graph is searched, and nothing user-written runs. Two variants wrapping the same `E` in one enum is a compile error. `E` is matched by exact nominal type (after generic substitution); optionals, references and `Result` itself cannot be wrapped. Explicit `err(...)` construction never wraps implicitly. Error-return traces record the wrap site like any failing `try`. Tooling (`crux doc`, LSP hover) lists wrapped types under the enum and `@fails`.
 - `return other_fallible_call();` directly returns a compatible result without an extra `try`.
 - Results MUST be handled, propagated, returned, or explicitly discarded with `discard expression;`. Accidental unused results are errors. Explicit discard is linted in strict profiles, not universally forbidden.
 - `match` handles errors locally. There is no catch stack, implicit exception propagation, or hidden cross-function unwinding.
