@@ -118,5 +118,6 @@ CRUX_LLVM_FN(LLVMCloneModule)
 CRUX_LLVM_FN(LLVMPrintModuleToString)
 CRUX_LLVM_FN(LLVMCreateMemoryBufferWithMemoryRangeCopy)
 CRUX_LLVM_FN(LLVMVerifyModule)
+CRUX_LLVM_FN(LLVMConstFPFromBits)
 #undef CRUX_LLVM_FN
 #undef CRUX_LLVM_INIT

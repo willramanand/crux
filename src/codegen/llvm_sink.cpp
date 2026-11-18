@@ -2,7 +2,9 @@
 
 #include "crux.hpp"
 
+#include <algorithm>
 #include <bit>
+#include <cctype>
 #include <cstring>
 #include <sstream>
 #include <stdexcept>
@@ -14,7 +16,7 @@ using lowering::Ref;
 
 namespace {
 [[noreturn]] void internal(const std::string& message) {
-    throw std::logic_error("internal error: IR type mismatch: " + message);
+    throw std::logic_error("internal error: LlvmSink: " + message);
 }
 // `%name` / `@name` / `%"name"` -> `name`.
 std::string unsigiled(const std::string& spelled) {
@@ -163,6 +165,7 @@ LlvmSink::LlvmSink(const LlvmApi& llvm, LLVMContextRef llvm_context, const std::
     declare_runtime("crux_note_drop", none, {ptr});
 }
 LlvmSink::~LlvmSink() {
+    adopt_unbegun();
     api.LLVMDisposeBuilder(frame_builder);
     api.LLVMDisposeBuilder(builder);
     if (module) {
@@ -257,12 +260,21 @@ void LlvmSink::named_type(IrType named_struct, IrType struct_body) {
 
 LLVMValueRef LlvmSink::floating_value(IrType ir, const std::string& bits) {
     // `0x` + the IEEE double's 16 hex digits (LLVM's spelling for float and double alike; a
-    // float constant is a double that converts exactly).
-    if (bits.size() != 18 || bits.compare(0, 2, "0x") != 0) {
+    // float constant is a double that converts exactly). Checked digit by digit: stoull would
+    // also take a sign, blanks or a second `0x`.
+    if (bits.size() != 18 || bits.compare(0, 2, "0x") != 0 ||
+        !std::all_of(bits.begin() + 2, bits.end(),
+                     [](char c) { return std::isxdigit(static_cast<unsigned char>(c)) != 0; })) {
         internal("floating constant " + bits);
     }
-    const auto pattern = std::stoull(bits.substr(2), nullptr, 16);
-    return api.LLVMConstReal(type(ir), std::bit_cast<double>(static_cast<uint64_t>(pattern)));
+    const uint64_t pattern = std::stoull(bits.substr(2), nullptr, 16);
+    if (ir->kind == IrTypeNode::Double) {
+        // The exact bits: a signalling NaN stays signalling (ConstReal goes through a double).
+        return api.LLVMConstFPFromBits(type(ir), &pattern);
+    }
+    // float: the double converts exactly except a signalling NaN, which the conversion quiets
+    // (sNaN limit of ConstReal); lowering emits no float sNaN constant.
+    return api.LLVMConstReal(type(ir), std::bit_cast<double>(pattern));
 }
 LLVMValueRef LlvmSink::init_value(IrType ir, const lowering::Init& init) {
     using Kind = lowering::Init::Kind;
@@ -451,7 +463,9 @@ void LlvmSink::open(const std::string& name, IrType) {
 void LlvmSink::close() {
     for (const auto& [label, state] : labels) {
         if (!state.second) {
-            internal("branch to %" + label + ", which never begins");
+            const auto message = "branch to %" + label + ", which never begins";
+            adopt_unbegun();
+            internal(message);
         }
     }
     current = nullptr;
@@ -459,6 +473,20 @@ void LlvmSink::close() {
     frame_end = nullptr;
     parameters.clear();
     labels.clear();
+}
+void LlvmSink::adopt_unbegun() {
+    if (!current) {
+        return;
+    }
+    // A label referenced but never begun is a detached block a terminator still uses. Deleting it
+    // is unsafe (LLVMDeleteBasicBlock erases from a parent it lacks, and the branch would dangle);
+    // owned by the function, it goes with the module, which drops every use before freeing.
+    for (auto& [label, state] : labels) {
+        if (!state.second) {
+            api.LLVMAppendExistingBasicBlock(current, state.first);
+            state.second = true;
+        }
+    }
 }
 LLVMBasicBlockRef LlvmSink::block(const std::string& label) {
     auto found = labels.find(label);

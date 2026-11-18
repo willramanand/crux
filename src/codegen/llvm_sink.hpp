@@ -29,8 +29,6 @@ class LlvmSink final : public lowering::Sink {
     LlvmSink& operator=(const LlvmSink&) = delete;
     // The built module, now owned by the caller (the sink no longer disposes it).
     LLVMModuleRef take();
-    // The LLVM value of an operand this sink made (tests).
-    LLVMValueRef value(lowering::Ref ref) const;
 
     void named_type(lowering::IrType named_struct, lowering::IrType struct_body) override;
     lowering::Ref global(const std::string& name, const std::string& linkage, lowering::IrType type,
@@ -92,6 +90,11 @@ class LlvmSink final : public lowering::Sink {
         std::optional<bool> literal;
     };
     lowering::Ref make(LLVMValueRef value, std::optional<bool> literal = std::nullopt);
+    // The LLVM value of an operand this sink made.
+    LLVMValueRef value(lowering::Ref ref) const;
+    // Hands every label referenced but never begun to the current function, so the module frees
+    // it (the ICE path: close() throwing, or the sink destroyed mid-function).
+    void adopt_unbegun();
     LLVMTypeRef type(lowering::IrType type);
     LLVMValueRef function(const lowering::Callee& callee);
     LLVMBasicBlockRef block(const std::string& label);

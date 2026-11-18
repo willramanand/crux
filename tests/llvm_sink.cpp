@@ -84,39 +84,135 @@ void equivalent(const std::string& what, const Emit& emit) {
 }
 
 // Allocas, frame stores, loads, stores, every GEP form, leaf moves, memcpy / memset.
+void emit_memory(IrTypes& t, ModuleBuilder& m, FunctionBuilder& fn) {
+    auto named = t.named("crux_user_S");
+    m.define_type(named, t.literal({t.i32(), t.array(4, t.i32())}, true));
+    auto nested = t.literal({t.i32(), t.literal({t.i32(), t.i64()}, true)}, true);
+    m.declare({"memory", t.i64(), {t.ptr()}, {}, {}});
+    fn.define("internal", m.callee("memory"), {{{}, "%arg0"}}, {});
+    auto pointer = fn.stack_slot("%p", t.ptr());
+    fn.frame_store(fn.argument("%arg0"), pointer);
+    auto s = fn.stack_slot("%s0", named), copy = fn.stack_slot("%s1", named);
+    auto live = fn.flag("%live0");
+    fn.store(fn.boolean(true), live);
+    auto x = fn.field(s, 0);
+    fn.store(fn.integer(t.i32(), "7"), x);
+    auto array = fn.field(s, 1);
+    fn.store(fn.load(x), fn.element(array, fn.integer(t.i64(), "2"), true));
+    auto index = fn.cast(CastOp::Sext, fn.load(x), t.i64());
+    fn.store(fn.integer(t.i32(), "-1"), fn.element(array, index, false));
+    auto heap = Addr::assume(fn.load(pointer), t.i32());
+    fn.store(fn.integer(t.i32(), "3"), fn.offset(heap, index));
+    fn.memcpy(copy, s);
+    fn.memset0(s);
+    auto n = fn.stack_slot("%n", nested);
+    auto flat = t.flat(nested);
+    auto packed = fn.insert(fn.poison(flat), fn.integer(t.i32(), "1"), 0);
+    packed = fn.insert(packed, fn.load(x), 1);
+    packed = fn.insert(packed, index, 2);
+    fn.store_leaves(packed, n);
+    auto leaves = fn.load_leaves(n);
+    fn.store(leaves[1], fn.field(n, 1, 0));
+    fn.ret(fn.binary(BinOp::Add, leaves[2], fn.load(fn.at(n, {1, 1}))));
+    fn.close();
+}
 void memory() {
-    equivalent("memory", [](IrTypes& t, ModuleBuilder& m, FunctionBuilder& fn) {
-        auto named = t.named("crux_user_S");
-        m.define_type(named, t.literal({t.i32(), t.array(4, t.i32())}, true));
-        auto nested = t.literal({t.i32(), t.literal({t.i32(), t.i64()}, true)}, true);
-        m.declare({"memory", t.i64(), {t.ptr()}, {}, {}});
-        fn.define("internal", m.callee("memory"), {{{}, "%arg0"}}, {});
-        auto pointer = fn.stack_slot("%p", t.ptr());
-        fn.frame_store(fn.argument("%arg0"), pointer);
-        auto s = fn.stack_slot("%s0", named), copy = fn.stack_slot("%s1", named);
-        auto live = fn.flag("%live0");
-        fn.store(fn.boolean(true), live);
-        auto x = fn.field(s, 0);
-        fn.store(fn.integer(t.i32(), "7"), x);
-        auto array = fn.field(s, 1);
-        fn.store(fn.load(x), fn.element(array, fn.integer(t.i64(), "2"), true));
-        auto index = fn.cast(CastOp::Sext, fn.load(x), t.i64());
-        fn.store(fn.integer(t.i32(), "-1"), fn.element(array, index, false));
-        auto heap = Addr::assume(fn.load(pointer), t.i32());
-        fn.store(fn.integer(t.i32(), "3"), fn.offset(heap, index));
-        fn.memcpy(copy, s);
-        fn.memset0(s);
-        auto n = fn.stack_slot("%n", nested);
-        auto flat = t.flat(nested);
-        auto packed = fn.insert(fn.poison(flat), fn.integer(t.i32(), "1"), 0);
-        packed = fn.insert(packed, fn.load(x), 1);
-        packed = fn.insert(packed, index, 2);
-        fn.store_leaves(packed, n);
-        auto leaves = fn.load_leaves(n);
-        fn.store(leaves[1], fn.field(n, 1, 0));
-        fn.ret(fn.binary(BinOp::Add, leaves[2], fn.load(fn.at(n, {1, 1}))));
+    equivalent("memory", emit_memory);
+}
+
+// keep_names == false: the context discards local names, the module still verifies.
+void discarded_names() {
+    const auto& api = llvm_api();
+    auto* context = api.LLVMContextCreate();
+    LLVMModuleRef built = nullptr;
+    {
+        IrTypes types;
+        LlvmSink sink(api, context, "names", host_target(), false);
+        ModuleBuilder module{types, sink};
+        FunctionBuilder fn{types, module};
+        declare_runtime(types, module);
+        emit_memory(types, module, fn);
+        built = sink.take();
+    }
+    char* error = nullptr;
+    const bool broken = api.LLVMVerifyModule(built, LLVMReturnStatusAction, &error) != 0;
+    const std::string verify = error ? error : "";
+    api.LLVMDisposeMessage(error);
+    char* printed = api.LLVMPrintModuleToString(built);
+    const std::string text = printed;
+    api.LLVMDisposeMessage(printed);
+    api.LLVMDisposeModule(built);
+    api.LLVMContextDispose(context);
+    require(!broken, "discarded names: verify: " + verify);
+    require(text.find("%v") == std::string::npos && text.find("%arg") == std::string::npos &&
+                text.find("%s0") == std::string::npos,
+            "discarded names still printed:\n" + text);
+}
+
+// The ICE path: a label branched to but never begun makes close() throw; the sink, its module
+// and context then go away cleanly (the block is adopted by the function, not leaked), also when
+// the sink dies mid-function without close().
+void unbegun_label() {
+    const auto& api = llvm_api();
+    const auto run = [&](bool closes) {
+        auto* context = api.LLVMContextCreate();
+        std::string thrown;
+        {
+            IrTypes types;
+            LlvmSink sink(api, context, "unbegun", host_target(), true);
+            ModuleBuilder module{types, sink};
+            declare_runtime(types, module);
+            module.declare({"f", types.void_type(), {}, {}, {}});
+            sink.define("internal", module.callee("f"), {}, {});
+            sink.open("@f", types.void_type());
+            sink.br("never");
+            if (closes) {
+                try {
+                    sink.close();
+                } catch (const std::logic_error& error) {
+                    thrown = error.what();
+                }
+            }
+        }
+        api.LLVMContextDispose(context);
+        return thrown;
+    };
+    const auto thrown = run(true);
+    require(thrown == "internal error: LlvmSink: branch to %never, which never begins",
+            "unbegun label: " + thrown);
+    require(run(false).empty(), "sink destroyed mid-function");
+}
+
+// The f64 constant keeps its exact bits (LLVMConstFPFromBits), a signalling NaN included;
+// anything but `0x` + 16 hex digits is an internal error.
+void float_bits() {
+    equivalent("float_bits", [](IrTypes& t, ModuleBuilder& m, FunctionBuilder& fn) {
+        m.declare({"bits", t.f64(), {}, {}, {}});
+        fn.define("internal", m.callee("bits"), {}, {});
+        auto slot = fn.stack_slot("%d", t.f64());
+        fn.store(fn.floating_constant(t.f64(), "0x7FF0000000000001"), slot);
+        fn.ret(fn.load(slot));
         fn.close();
     });
+    const auto& api = llvm_api();
+    for (const std::string bad :
+         {"0x+FF0000000000001", "0x 7F0000000000001", "0x0x00000000000000"}) {
+        auto* context = api.LLVMContextCreate();
+        std::string thrown;
+        {
+            IrTypes types;
+            LlvmSink sink(api, context, "bad", host_target(), true);
+            try {
+                sink.floating(types.f64(), bad);
+            } catch (const std::logic_error& error) {
+                thrown = error.what();
+            }
+        }
+        api.LLVMContextDispose(context);
+        std::string expected = "internal error: LlvmSink: floating constant ";
+        expected += bad;
+        require(thrown == expected, "bad float bits: " + thrown);
+    }
 }
 
 // Compares, arithmetic, casts, constants; a folded compare still widens through zext (W1a).
@@ -401,6 +497,9 @@ int main() {
     try {
         normalisation();
         memory();
+        discarded_names();
+        unbegun_label();
+        float_bits();
         scalars();
         aggregates();
         control();
