@@ -13,10 +13,18 @@ Backend::Passing Backend::passing(const Type& type) const {
                ? Passing::Direct
                : Passing::Indirect;
 }
+Backend::Passing Backend::returning(const Type& type) {
+    const auto how = passing(type);
+    if (how == Passing::Direct &&
+        types.leaves(ir(type)).size() > direct_result_leaves) {
+        return Passing::Indirect;
+    }
+    return how;
+}
 // The IR signature of `f`: an Indirect result becomes a leading sret pointer, an Indirect
 // parameter a pointer to the caller's copy. Computes types only; prints nothing.
 Callee Backend::signature(const Function& f) {
-    const auto result = passing(f.result);
+    const auto result = returning(f.result);
     Callee callee{f.link_name,
                   result == Passing::Indirect ? types.void_type() : ir(f.result),
                   {},
@@ -38,7 +46,7 @@ Callee Backend::signature(const Function& f) {
     return callee;
 }
 void Backend::begin_function(const Function& f) {
-    const auto result = passing(f.result);
+    const auto result = returning(f.result);
     std::vector<Parameter> parameters;
     for (size_t i = 0; i < f.parameters.size(); ++i) {
         const auto& p = f.parameters[i];

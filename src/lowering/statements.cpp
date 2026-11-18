@@ -60,13 +60,13 @@ void Backend::cleanup_deferred(const Stmt& st) {
     // The result is discarded; one that needs cleanup is dropped at once.
     const bool owned = call.type.needs_cleanup();
     Addr dest;
-    if (passing(call.type) == Passing::Indirect) {
+    if (returning(call.type) == Passing::Indirect) {
         dest = owned ? owned_temporary(call, false).pointer : deferred.result;
     }
     auto result = invoke(call, captured, dest);
     if (owned) {
         const auto& resource = owned_temporary(call, false);
-        if (passing(call.type) == Passing::Direct) {
+        if (returning(call.type) == Passing::Direct) {
             fn.store_leaves(result, resource.pointer);
         } else if (dest.ptr.empty()) {
             fn.store(result, resource.pointer);
@@ -244,7 +244,7 @@ void Backend::lower_statement(const Stmt& st) {
                 fn.stack_slot(name + ".arg" + std::to_string(i), ir(st.expr->args[i]->type)));
         }
         const auto& result = st.expr->type;
-        if (passing(result) == Passing::Indirect && !result.needs_cleanup()) {
+        if (returning(result) == Passing::Indirect && !result.needs_cleanup()) {
             slots.result = fn.stack_slot(name + ".result", ir(result));
         }
         const auto& deferred = deferred_calls.emplace(&st, std::move(slots)).first->second;
