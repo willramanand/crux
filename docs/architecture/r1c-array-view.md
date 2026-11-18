@@ -256,7 +256,8 @@ compare unsigned before subtracting. Each mitigation tested.
 12. (builder, step 5) Alias bounds, all E0002: chain level > 64 (order independent: level = 1 + deepest alias the
     target names), resolved type name > 64 KiB (checked every `resolve_type` level), structural depth / resolve
     recursion > 512 levels (alias depth checked at each use site too), total alias expansion > 64 MiB of type text
-    per program. Last one added after measuring: 2000 fns x 4 params of a 49 KiB alias took 18.7 s / 381 MB
+    per program (superseded: P1 step 1b scales it to max(64 MiB, 16 B per source byte), see
+    `fast-builds.md` Step 1b). Last one added after measuring: 2000 fns x 4 params of a 49 KiB alias took 18.7 s / 381 MB
     Debug; with the budget it stops in 0.25 s.
 13. (builder, step 5) `Alias.variant` works for enum aliases (`enum_named` resolves aliases). Result alias
     `R.ok(..)` not supported (E0110); bare `ok(..)` with expected `R` works.

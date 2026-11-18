@@ -385,9 +385,6 @@ int run_project(int argc, char** argv) {
                     }
                 }
             }
-            if (files.size() > 128) {
-                throw cp::Error("PKG0001", "test count exceeds the prototype limit of 128");
-            }
             std::sort(files.begin(), files.end());
             for (const auto& file : files) {
                 auto graph = *report.graph;

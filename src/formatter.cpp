@@ -95,10 +95,9 @@ class Writer {
     size_t column = 0, pending_lines = 0;
     bool pending_space = false;
     void budget(size_t extra) const {
-        if (extra > size_t{4} * 1024 * 1024 - output.size()) {
-            throw FormatError(
-                "FMT0001",
-                "formatted source would exceed the 4 MiB source limit; source unchanged");
+        if (extra > source_size_limit() - output.size()) {
+            throw FormatError("FMT0001", "formatted source would exceed " +
+                                             source_size_limit_text() + "; source unchanged");
         }
     }
     void flush_lines() {
@@ -456,8 +455,8 @@ std::string format_source(Source& source, const FormatOptions& options) {
     }
     auto original = syntax(source);
     auto result = Formatter(source, original, options).run();
-    if (result.size() > size_t{4} * 1024 * 1024) {
-        source.fail("E0002", "formatted source exceeds the 4 MiB source limit", {0, 0});
+    if (result.size() > source_size_limit()) {
+        source.fail("E0002", "formatted source exceeds " + source_size_limit_text(), {0, 0});
     }
     Source formatted{source.path, result, {}};
     try {

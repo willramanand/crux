@@ -23,8 +23,8 @@ class ProjectTests(unittest.TestCase):
     def setUp(self):
         self.root=Path(tempfile.mkdtemp(prefix='packages $ & with spaces-',dir=WORK))
 
-    def invoke(self,*args,expected=0,tool=TOOL,env=None):
-        run=subprocess.run([str(tool),*map(str,args),'--format','json'],cwd=self.root,capture_output=True,text=True,timeout=45,env=env)
+    def invoke(self,*args,expected=0,tool=TOOL,env=None,timeout=45):
+        run=subprocess.run([str(tool),*map(str,args),'--format','json'],cwd=self.root,capture_output=True,text=True,timeout=timeout,env=env)
         self.assertEqual(run.returncode,expected,run.stdout+run.stderr)
         data=json.loads(run.stdout)
         self.assertEqual(data['schema_version'],'1.0')
@@ -65,6 +65,142 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual((app/'crux.lock').read_bytes(),locked)
         self.assertTrue(list((app/'.crux/compiler/cache').glob('*/metadata.json')))
         self.assertNotIn(str(self.root).replace('\\','/'),locked.decode())
+
+    def test_package_graph_size_is_not_capped(self):
+        # A 130-package dependency chain: the prototype refused more than 128 packages (graph,
+        # lock and compiler source plan) and dependency chains deeper than 64.
+        count=130
+        for index in range(count):
+            package=self.root/('p%d'%index)
+            (package/'src').mkdir(parents=True)
+            manifest="[package]\nname = 'p%d'\nversion = '0.1.0'\nentry = 'src/lib.cx'\n"%index
+            if index+1<count:
+                manifest+="\n[dependencies]\np%d = { path = '../p%d' }\n"%(index+1,index+1)
+                body='module lib; import p%d; pub fn value():i32{return p%d::value()+1;}'%(index+1,index+1)
+            else:
+                body='module lib; pub fn value():i32{return 0;}'
+            (package/'crux.toml').write_text(manifest)
+            (package/'src/lib.cx').write_text(body)
+        app=self.new('chain-app')
+        self.invoke('add','p0','--path',self.root/'p0','--manifest-path',app/'crux.toml','--offline')
+        (app/'src/main.cx').write_text('module main; import p0; fn main():i32{return p0::value();}')
+        built=self.invoke('run','--manifest-path',app/'crux.toml','--offline',expected=count-1)
+        self.assertEqual(len(built['packages']),count+1)
+        self.assertEqual(len(tomllib.loads((app/'crux.lock').read_text())['packages']),count+1)
+        # The lock is reread (locked graph walk) on the next build.
+        self.invoke('run','--manifest-path',app/'crux.toml','--offline','--locked',expected=count-1)
+
+    def test_test_file_count_is_not_capped(self):
+        # The prototype refused more than 128 test files.
+        app=self.new('many-tests')
+        count=130
+        (app/'tests').mkdir(exist_ok=True)
+        for index in range(count):
+            (app/('tests/t%d.cx'%index)).write_text('module t%d; fn main(){}'%index)
+        report=self.invoke('test','--manifest-path',app/'crux.toml','--offline',timeout=600)
+        self.assertEqual(len(report['tests']),count)
+
+    def limited_metadata(self,limit):
+        env=dict(os.environ);env['CRUX_INTERNAL_METADATA_LIMIT']=str(limit)
+        return env
+
+    def test_metadata_bound_holds_on_read_and_write(self):
+        # Manifest, lock and compiler source plan share one metadata bound (256 MiB; lowered here by
+        # the test-only override). crux writes the lock and plan itself, so it checks them before
+        # writing: it never writes metadata the next run would refuse.
+        padded=self.new('metadata-read')
+        manifest=padded/'crux.toml'
+        # Padded so the manifest is the largest of manifest, lock and plan: its bound decides.
+        manifest.write_bytes(manifest.read_bytes()+b'#'*4096+b'\n')
+        size=len(manifest.read_bytes())
+        self.invoke('check','--manifest-path',manifest,'--offline',env=self.limited_metadata(size))
+        failed=self.invoke('check','--manifest-path',manifest,'--offline',expected=1,env=self.limited_metadata(size-1))
+        self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
+        self.assertIn('%d-byte metadata limit'%(size-1),failed['diagnostics'][0]['message'])
+        # A dependency grows manifest and lock past a bound both current files fit: refused
+        # before either is written.
+        app=self.new('metadata-app')
+        library=self.new('metadata-lib',True)
+        manifest=app/'crux.toml'
+        current=max(len(manifest.read_bytes()),len((app/'crux.lock').read_bytes()))
+        before=self.snapshot(app)
+        failed=self.invoke('add','metadata_lib','--path',library,'--manifest-path',manifest,'--offline',
+                           expected=1,env=self.limited_metadata(current))
+        self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
+        self.assertIn('nothing was written',failed['diagnostics'][0]['message'])
+        self.assertEqual(self.snapshot(app),before)
+        # With the dependency added, the source plan (absolute package roots) outgrows a bound the
+        # manifest and lock fit: refused before cruxc is started.
+        self.invoke('add','metadata_lib','--path',library,'--manifest-path',manifest,'--offline')
+        fitted=max(len(manifest.read_bytes()),len((app/'crux.lock').read_bytes()))
+        failed=self.invoke('check','--manifest-path',manifest,'--offline','--locked',expected=1,
+                           env=self.limited_metadata(fitted))
+        self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
+        self.assertIn('compiler source plan',failed['diagnostics'][0]['message'])
+
+    def test_failed_metadata_write_leaves_the_pair_intact(self):
+        # add stages lock and manifest beside their targets and renames only after both writes
+        # succeed. A directory squatting on the manifest's staging name makes the second write
+        # fail: neither file may change and the lock's staged copy must be gone.
+        app=self.new('atomic-app')
+        library=self.new('atomic-lib',True)
+        blocker=app/'crux.toml.staged'
+        blocker.mkdir()
+        before=self.snapshot(app)
+        self.invoke('add','atomic_lib','--path',library,'--manifest-path',app/'crux.toml','--offline',expected=1)
+        self.assertEqual(self.snapshot(app),before)
+        self.assertFalse((app/'crux.lock.staged').exists())
+        self.assertTrue(blocker.is_dir())
+        blocker.rmdir()
+        self.invoke('add','atomic_lib','--path',library,'--manifest-path',app/'crux.toml','--offline')
+        self.assertIn('atomic_lib',(app/'crux.toml').read_text())
+        self.assertIn('atomic-lib',(app/'crux.lock').read_text())
+        self.assertEqual(sorted(p.name for p in app.glob('*.staged')),[])
+
+    def test_staging_links_are_never_followed(self):
+        # A link planted on the staging name must be replaced, never written through: the victim
+        # stays unchanged, the manifest stays a regular file, and the lock keeps its permissions.
+        for kind in ('symlink','hardlink'):
+            with self.subTest(kind=kind):
+                app=self.new('link-%s-app'%kind)
+                library=self.new('link-%s-lib'%kind,True)
+                victim=self.root/('victim-%s.txt'%kind)
+                victim.write_bytes(b'victim\n')
+                staged=app/'crux.toml.staged'
+                try:
+                    (os.symlink if kind=='symlink' else os.link)(victim,staged)
+                except (OSError,NotImplementedError) as error:
+                    self.skipTest('cannot create a %s here: %s'%(kind,error))
+                if os.name!='nt':
+                    os.chmod(app/'crux.lock',0o600)
+                self.invoke('add','link_%s_lib'%kind,'--path',library,'--manifest-path',app/'crux.toml','--offline')
+                self.assertEqual(victim.read_bytes(),b'victim\n')
+                self.assertEqual(os.stat(victim).st_nlink,1)
+                manifest=app/'crux.toml'
+                self.assertFalse(manifest.is_symlink())
+                self.assertEqual(os.stat(manifest).st_nlink,1)
+                self.assertIn('link_%s_lib'%kind,manifest.read_text())
+                self.assertFalse(os.path.lexists(staged))
+                if os.name!='nt':
+                    self.assertEqual(os.stat(app/'crux.lock').st_mode&0o777,0o600)
+
+    @unittest.skipUnless(os.name=='nt','an open handle blocks a rename only on Windows')
+    def test_failed_manifest_publish_names_the_replaced_lock(self):
+        # The lock publishes first; when the manifest rename then fails, the error says the lock
+        # was replaced and how to repair it.
+        app=self.new('publish-app')
+        library=self.new('publish-lib',True)
+        manifest=app/'crux.toml'
+        before=manifest.read_bytes()
+        with open(manifest,'rb'):
+            failed=self.invoke('add','publish_lib','--path',library,'--manifest-path',manifest,'--offline',expected=1)
+        message=failed['diagnostics'][0]['message']
+        self.assertIn('already replaced: '+str(app/'crux.lock'),message)
+        self.assertIn('crux fetch',message)
+        self.assertEqual(manifest.read_bytes(),before)
+        self.assertFalse((app/'crux.toml.staged').exists())
+        self.invoke('fetch','--manifest-path',manifest,'--offline')
+        self.assertNotIn('publish-lib',(app/'crux.lock').read_text())
 
     def test_dependency_panic_paths_name_the_package(self):
         # A panic inside a dependency prints `<package>/<path>`: the name, `name@version` when two
@@ -874,9 +1010,11 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(self.snapshot(app),before)
 
     def manifest_limit(self,app,expected=1):
-        failed=self.invoke('check','--manifest-path',app/'crux.toml','--offline',expected=expected)
+        # The 256 MiB bound, lowered to 1 MiB by the test-only override.
+        failed=self.invoke('check','--manifest-path',app/'crux.toml','--offline',expected=expected,
+                           env=self.limited_metadata(1024*1024))
         self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
-        self.assertIn('1 MiB',failed['diagnostics'][0]['message'])
+        self.assertIn('1048576-byte metadata limit',failed['diagnostics'][0]['message'])
 
     def test_manifest_over_limit_is_refused(self):
         app=self.new('large-manifest')

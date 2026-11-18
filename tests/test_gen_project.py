@@ -109,7 +109,7 @@ class GeneratorTests(unittest.TestCase):
 
     def assert_formatted(self, root):
         files = sorted(str(p) for p in root.rglob("*.cx") if "/.crux/" not in p.as_posix())
-        for start in range(0, len(files), 100):  # `crux fmt` takes at most 128 files
+        for start in range(0, len(files), 100):  # keeps the Windows command line short
             run = subprocess.run([str(TOOL), "fmt", "--check", *files[start:start + 100]],
                                  capture_output=True, text=True, timeout=120)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)

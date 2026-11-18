@@ -37,9 +37,9 @@ bool label_part(const std::string& value, std::string_view extra) {
 std::unique_ptr<SourcePlan> read_source_plan(Source& diagnostics, const fs::path& path) {
     Source input{path.string(), {}, {}};
     try {
-        auto read = read_bounded(path, size_t{1024} * 1024);
+        auto read = read_bounded(path, metadata_size_limit());
         if (read.status == BoundedRead::TooLarge) {
-            throw std::runtime_error("compiler source plan exceeds 1 MiB");
+            throw std::runtime_error("compiler source plan exceeds " + metadata_size_limit_text());
         }
         if (read.status != BoundedRead::Ok) {
             throw std::runtime_error("cannot read compiler source plan " + path.string());
@@ -60,8 +60,8 @@ std::unique_ptr<SourcePlan> read_source_plan(Source& diagnostics, const fs::path
         result->identity = fingerprint(input.text);
         result->entry_package = data["entry_package"].value_or(std::string{});
         auto* packages = data["packages"].as_array();
-        if (!packages || packages->empty() || packages->size() > 128) {
-            throw std::runtime_error("compiler source plan requires 1..128 packages");
+        if (!packages || packages->empty()) {
+            throw std::runtime_error("compiler source plan requires at least one package");
         }
         for (const auto& node : *packages) {
             const auto* table = node.as_table();

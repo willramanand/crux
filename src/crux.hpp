@@ -45,10 +45,38 @@ struct Source {
     void validate();
     void report(bool json, const std::map<std::string, std::string>& checks,
                 const std::string& command, const std::string& target) const;
+    // Line-start index for position(), built eagerly by validate() (text is final from then on;
+    // re-validate after replacing it), so position() is a const read, safe to share across
+    // threads, costing O(log lines + column). Offsets fit u32: validate() bounds text to
+    // source_size_limit() first. Without an index (unvalidated source, or a text-size change),
+    // position() scans from the file start - diagnostics only, never on a hot path.
+    std::vector<uint32_t> line_starts = {};
+    size_t indexed_size = 0;
+    void index_lines();
 };
+// Value of an environment variable, or nullopt when unset; throws if it cannot be inspected.
+std::optional<std::string> environment_value(const char* name);
 std::string json_string(const std::string& value);
-// Per-file prototype source limit (entry file and every imported module).
-constexpr size_t source_size_limit = size_t{4} * 1024 * 1024;
+// Per-file source bound (entry file, every imported module, `crux fmt` input and output). Not a
+// size policy - a program may hold any number of files - but a representation limit: runtime
+// panics and allocation traces pass a source line and column as i32 (`crux_panic`), and both are
+// at most the file's byte count + 1 (Source::position, end-of-file spans included), so a file of
+// at most INT32_MAX - 1 bytes always fits.
+constexpr size_t source_size_representation_limit = size_t{INT32_MAX} - 1;
+// The per-file bound in effect: source_size_representation_limit, unless the test-only
+// CRUX_INTERNAL_SOURCE_LIMIT (decimal bytes) lowers it, so boundary tests need no 2 GiB files.
+// The override can never raise the bound.
+size_t source_size_limit();
+// "the per-file source limit of N bytes", for diagnostics.
+std::string source_size_limit_text();
+// Bound on project metadata: crux.toml, crux.lock and the compiler source plan. The lock and plan
+// are written by `crux` and grow with the package count (~250 B per package), so the bound sits
+// far above any real graph and is checked on write too: crux never writes what it would refuse.
+constexpr size_t metadata_size_ceiling = size_t{256} * 1024 * 1024;
+// metadata_size_ceiling, unless the test-only CRUX_INTERNAL_METADATA_LIMIT lowers it.
+size_t metadata_size_limit();
+// "the N-byte metadata limit", for diagnostics.
+std::string metadata_size_limit_text();
 struct BoundedRead {
     enum Status { Ok, TooLarge, NotRegular, Unreadable } status = Unreadable;
     std::string text;
@@ -69,6 +97,11 @@ void write_file(const std::filesystem::path& path, const std::string& text);
 void replace_file(const std::filesystem::path& path, const std::string& text);
 // Renames a fully written staging file over `destination` (same directory/volume).
 void publish_file(const std::filesystem::path& staged, const std::filesystem::path& destination);
+// Creates `staged` exclusively (never following a link: a leftover non-directory entry is
+// unlinked first, anything that reappears fails closed), writes `text`, and on POSIX copies the
+// permission bits of `like` when it is a regular file. A failed write removes `staged`.
+void stage_file(const std::filesystem::path& staged, const std::string& text,
+                const std::filesystem::path& like);
 // Best-effort removal of a directory tree (cleanup paths): on failure prints a warning naming
 // the path and the reason to stderr and returns false instead of throwing.
 bool remove_tree_or_warn(const std::filesystem::path& path);
@@ -587,7 +620,10 @@ struct Program {
     size_t type_nesting = 0;
     size_t alias_level = 0;
     // Total name bytes produced by alias uses; caps work amplified from short alias spellings.
+    // The budget scales with the program (check() sets 16x its source bytes, at least 64 MiB),
+    // so it bounds amplification, never program size.
     size_t alias_expansion_bytes = 0;
+    size_t alias_expansion_limit = size_t{1} << 26;
 };
 // Natural storage of a checked value type, as lowering lays it out (64-bit targets). Sizes
 // saturate just above `storage_limit`, so oversized nested arrays cannot overflow.

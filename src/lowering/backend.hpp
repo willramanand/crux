@@ -57,7 +57,7 @@ class Backend {
     std::vector<ResourceSlot> pending_temporaries;
     std::map<std::string, std::string> drop_names, type_labels;
     std::vector<Type> drop_types;
-    int owned_temporary_id = 0, scratch_id = 0;
+    uint64_t owned_temporary_id = 0, scratch_id = 0; // per function; 64-bit, cannot overflow
     // Scratch slots by IR type that hold nothing live: free for the next scratch().
     std::map<std::string, std::vector<std::string>> spare_scratch;
     // Scratch slots in use, as (IR type, slot), in the order taken. A statement or a scalar

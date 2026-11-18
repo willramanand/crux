@@ -341,7 +341,9 @@ class FunctionBuilder {
     ModuleBuilder& module;
     std::string name, block;
     IrType result;
-    int temporary = 0, label_id = 0, counter_id = 0;
+    // 64-bit: labels and counters number across the whole program's module, so a 32-bit counter
+    // would be a program-size cap (and signed overflow undefined).
+    uint64_t temporary = 0, label_id = 0, counter_id = 0;
     bool terminated = false;
     std::ostringstream frame, body;
     std::set<std::string> slots;

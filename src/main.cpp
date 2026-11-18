@@ -244,20 +244,6 @@ struct RemoveOnExit {
     RemoveOnExit(const RemoveOnExit&) = delete;
     RemoveOnExit& operator=(const RemoveOnExit&) = delete;
 };
-std::optional<std::string> environment_value(const char* name) {
-#ifdef _WIN32
-    char* value = nullptr;
-    size_t size = 0;
-    auto status = _dupenv_s(&value, &size, name);
-    std::unique_ptr<char, decltype(&std::free)> storage(value, &std::free);
-    if (status) {
-        throw std::runtime_error("cannot inspect compiler environment");
-    }
-#else
-    const char* value = std::getenv(name);
-#endif
-    return value ? std::optional<std::string>{value} : std::nullopt;
-}
 struct Timings {
     std::map<std::string, double> stages;
     bool hit = false;
@@ -397,9 +383,9 @@ static int run_compiler(int argc, char** argv) {
         }
         const char* const triple = selected->llvm_triple;
         auto entry =
-            timings.measure("read", [&] { return read_bounded(input, source_size_limit); });
+            timings.measure("read", [&] { return read_bounded(input, source_size_limit()); });
         if (entry.status == BoundedRead::TooLarge) {
-            source.fail("E0002", "prototype source limit is 4 MiB", {0, 0});
+            source.fail("E0002", "source exceeds " + source_size_limit_text(), {0, 0});
         }
         if (entry.status == BoundedRead::NotRegular) {
             source.fail("E0005", "source input must be a regular file", {0, 0});
@@ -635,7 +621,12 @@ static int run_compiler(int argc, char** argv) {
                 !fs::is_regular_file(object) || !fs::is_regular_file(ir)) {
                 return false;
             }
-            return read_file(key_file) == key && read_file(artifact_file) == artifacts();
+            // The key embeds every source byte, so it is as large as the program: read at most
+            // its own size (a longer record is a miss), never a fixed cap that large programs
+            // would exceed.
+            const auto recorded = read_bounded(key_file, key.size());
+            return recorded.status == BoundedRead::Ok && recorded.text == key &&
+                   read_file(artifact_file) == artifacts();
         });
         if (!hit) {
             active = "code_generation";

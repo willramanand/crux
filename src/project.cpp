@@ -1,5 +1,6 @@
 #include "project.hpp"
 
+#include <fstream>
 #include <toml.hpp>
 
 namespace crux::project {
@@ -50,22 +51,30 @@ std::string text(const toml::table& table) {
     out << table;
     return out.str() + '\n';
 }
-// Manifest and lock inputs (prototype limit).
-constexpr size_t manifest_limit = size_t{1024} * 1024;
-// Sources one migration reads and holds (each at most source_size_limit) before writing any.
+// Legacy manifest and lock inputs of a migration (prototype bound, unchanged; current metadata
+// uses metadata_size_limit()).
+constexpr size_t migrate_metadata_limit = size_t{1024} * 1024;
+// Per-file bound of a migration read (kept from the prototype: migration rewrites legacy trees
+// in place, so its bounds stay fixed independent of the compiler's source_size_limit()).
+constexpr size_t migrate_file_limit = size_t{4} * 1024 * 1024;
+// Sources one migration reads and holds (each at most migrate_file_limit) before writing any.
 constexpr size_t migrate_source_limit = 10000;
 // Total source bytes one migration holds in memory (twice, for edited sources) before writing.
 constexpr size_t migrate_bytes_limit = size_t{256} * 1024 * 1024;
-toml::table document(const fs::path& path) {
+// `legacy`: a migration input, held to the unchanged prototype bound.
+toml::table document(const fs::path& path, bool legacy = false) {
     if (!fs::is_regular_file(path)) {
         fail("PKG0002",
              "missing input: " + path.string() + "; prepare declared dependencies with crux fetch");
     }
     // The limit is enforced on the bytes read, not the stat size, which can understate a
     // growing file or a /proc-style file that reports 0.
-    auto input = read_bounded(path, manifest_limit);
+    auto input = read_bounded(path, legacy ? migrate_metadata_limit : metadata_size_limit());
     if (input.status == BoundedRead::TooLarge) {
-        fail("PKG0001", "manifest/lock input exceeds the 1 MiB prototype limit: " + path.string());
+        fail("PKG0001", "manifest/lock input exceeds " +
+                            (legacy ? std::string("the 1 MiB legacy migration limit")
+                                    : metadata_size_limit_text()) +
+                            ": " + path.string());
     }
     if (input.status != BoundedRead::Ok) {
         fail("PKG0002", "cannot read input: " + path.string());
@@ -258,13 +267,71 @@ void writable_metadata(const fs::path& path) {
         fail("PKG0003", "project metadata path is not a regular file: " + path.string());
     }
 }
-void write_changed(const fs::path& path, const std::string& value) {
-    writable_metadata(path);
-    // Reading one byte past the expected size is enough to tell whether the file differs.
-    const auto current = read_bounded(path, value.size());
-    if (current.status != BoundedRead::Ok || current.text != value) {
-        write_file(path, value);
+// Each changed file is written to `<name>.staged` beside its target and renamed over it, so an
+// I/O failure never leaves a truncated file. Every file is staged before any is published: a
+// failed write leaves all targets untouched and removes the staged copies. Files publish in the
+// order given (callers put the lock before the manifest), each by an atomic rename.
+void write_changed(const std::vector<std::pair<fs::path, std::string>>& files) {
+    // Only staging files this call created are listed, so cleanup never removes a foreign entry.
+    std::vector<std::pair<fs::path, fs::path>> staged;
+    auto discard = [&](size_t from) {
+        for (size_t i = from; i < staged.size(); ++i) {
+            std::error_code ignored;
+            fs::remove(staged[i].first, ignored);
+        }
+    };
+    try {
+        for (const auto& [path, value] : files) {
+            writable_metadata(path);
+            // Reading one byte past the expected size is enough to tell whether the file differs.
+            const auto current = read_bounded(path, value.size());
+            if (current.status == BoundedRead::Ok && current.text == value) {
+                continue;
+            }
+            // A rename would replace a read-only file the in-place writer refused; keep refusing.
+            if (fs::exists(path) && !std::ofstream(path, std::ios::binary | std::ios::app)) {
+                throw std::runtime_error("cannot write " + path.string());
+            }
+            auto temporary = path;
+            temporary += ".staged";
+            stage_file(temporary, value, path);
+            staged.emplace_back(temporary, path);
+        }
+    } catch (...) {
+        discard(0);
+        throw;
     }
+    for (size_t i = 0; i < staged.size(); ++i) {
+        try {
+            publish_file(staged[i].first, staged[i].second);
+        } catch (const std::exception& error) {
+            discard(i + 1);
+            if (i == 0) {
+                throw;
+            }
+            // Earlier files are already replaced; say which, so the pair can be repaired.
+            std::string replaced;
+            for (size_t j = 0; j < i; ++j) {
+                replaced += (j ? ", " : "") + staged[j].second.string();
+            }
+            throw std::runtime_error(std::string(error.what()) + "; already replaced: " + replaced +
+                                     " (run `crux fetch` to re-resolve the lock)");
+        }
+    }
+}
+void write_changed(const fs::path& path, const std::string& value) {
+    write_changed({{path, value}});
+}
+// Current manifest / lock: refuse to write what the next read would refuse.
+void check_metadata_size(const fs::path& path, const std::string& value) {
+    if (value.size() > metadata_size_limit()) {
+        fail("PKG0001", "generated metadata (" + std::to_string(value.size()) + " bytes) exceeds " +
+                            metadata_size_limit_text() + "; nothing was written: " + path.string());
+    }
+}
+void write_metadata(const fs::path& path, const std::string& value) {
+    check_metadata_size(path, value);
+    write_changed(path, value);
 }
 std::string migrate_visibility(const std::string& input) {
     std::string output;
@@ -458,38 +525,46 @@ std::string migrate_module_paths(const std::string& input, const fs::path& path)
     }
     return result;
 }
+// Depth-first with an explicit stack (no native recursion), so a dependency chain may be as long
+// as the graph.
 void validate_cycle(const Graph& graph) {
     std::set<std::string> active, complete;
-    std::vector<std::string> chain;
-    std::function<void(const std::string&)> visit = [&](const std::string& id) {
+    struct Frame {
+        std::string id;
+        std::map<std::string, std::string>::const_iterator next;
+    };
+    std::vector<Frame> chain;
+    auto enter = [&](const std::string& id) {
         if (complete.contains(id)) {
             return;
         }
         const auto& package = graph.packages.at(id);
         if (active.contains(id)) {
             std::string paths;
-            for (const auto& name : chain) {
-                paths += graph.packages.at(name).root.string() + " -> ";
+            for (const auto& frame : chain) {
+                paths += graph.packages.at(frame.id).root.string() + " -> ";
             }
             fail("PKG0005", "dependency cycle: " + paths + package.root.string());
         }
-        if (chain.size() >= 64) {
-            fail("PKG0001", "dependency depth exceeds the prototype limit of 64");
-        }
         active.insert(id);
-        chain.push_back(id);
-        for (const auto& [alias, target] : package.dependencies) {
-            (void)alias;
-            if (!graph.packages.contains(target)) {
-                fail("PKG0001", "lock refers to an unavailable package identity: " + target);
-            }
-            visit(target);
-        }
-        chain.pop_back();
-        active.erase(id);
-        complete.insert(id);
+        chain.push_back({id, package.dependencies.begin()});
     };
-    visit(graph.entry);
+    enter(graph.entry);
+    while (!chain.empty()) {
+        auto& frame = chain.back();
+        const auto& package = graph.packages.at(frame.id);
+        if (frame.next == package.dependencies.end()) {
+            active.erase(frame.id);
+            complete.insert(frame.id);
+            chain.pop_back();
+            continue;
+        }
+        const auto target = (frame.next++)->second;
+        if (!graph.packages.contains(target)) {
+            fail("PKG0001", "lock refers to an unavailable package identity: " + target);
+        }
+        enter(target); // may invalidate `frame`; the loop re-reads it
+    }
     if (complete.size() != graph.packages.size()) {
         fail("PKG0001", "lock contains packages unreachable from its root");
     }
@@ -498,13 +573,12 @@ Graph fresh_graph(const fs::path& root, const toml::table* replacement = nullptr
     Graph graph;
     graph.root = root;
     std::map<fs::path, std::string> loaded;
-    std::function<std::string(const fs::path&)> visit = [&](const fs::path& path) {
+    // Loads the package at `path` unless already loaded; returns its identity and whether it is
+    // new (its requirements still to be walked).
+    auto load = [&](const fs::path& path) -> std::pair<std::string, bool> {
         const auto canonical = fs::canonical(path);
         if (loaded.contains(canonical)) {
-            return loaded.at(canonical);
-        }
-        if (graph.packages.size() >= 128) {
-            fail("PKG0001", "package count exceeds the prototype limit of 128");
+            return {loaded.at(canonical), false};
         }
         auto package = package_at(canonical, root, canonical == root ? replacement : nullptr);
         const auto id = package.id;
@@ -514,18 +588,52 @@ Graph fresh_graph(const fs::path& root, const toml::table* replacement = nullptr
                 "PKG0001",
                 "distinct package sources produced a colliding identity; no aliasing is permitted");
         }
-        for (const auto& [alias, requirement] : graph.packages.at(id).requirements) {
-            const auto target = visit(requirement.path);
-            if (!requirement.version.empty() &&
-                graph.packages.at(target).version != requirement.version) {
-                fail("PKG0006", "local dependency requires exact version " + requirement.version +
-                                    ": " + requirement.path.string());
-            }
-            graph.packages.at(id).dependencies.emplace(alias, target);
-        }
-        return id;
+        return {id, true};
     };
-    graph.entry = visit(root);
+    using Requirement = std::pair<const std::string, Dependency>;
+    auto link = [&](const std::string& id, const Requirement& edge, const std::string& target) {
+        const auto& [alias, requirement] = edge;
+        if (!requirement.version.empty() &&
+            graph.packages.at(target).version != requirement.version) {
+            fail("PKG0006", "local dependency requires exact version " + requirement.version +
+                                ": " + requirement.path.string());
+        }
+        graph.packages.at(id).dependencies.emplace(alias, target);
+    };
+    // Depth-first with an explicit stack (no native recursion), so a dependency chain may be as
+    // long as the graph. A requirement whose target is new links once that target's walk ends,
+    // as the recursive walk did.
+    struct Frame {
+        std::string id;
+        std::map<std::string, Dependency>::const_iterator next;
+        const Requirement* pending = nullptr;
+        std::string pending_target;
+    };
+    graph.entry = load(root).first;
+    std::vector<Frame> stack;
+    stack.push_back(
+        {graph.entry, graph.packages.at(graph.entry).requirements.begin(), nullptr, {}});
+    while (!stack.empty()) {
+        auto& frame = stack.back();
+        if (frame.pending) {
+            link(frame.id, *frame.pending, frame.pending_target);
+            frame.pending = nullptr;
+        }
+        if (frame.next == graph.packages.at(frame.id).requirements.end()) {
+            stack.pop_back();
+            continue;
+        }
+        const auto& edge = *frame.next++;
+        const auto [target, fresh] = load(edge.second.path);
+        if (!fresh) {
+            link(frame.id, edge, target);
+            continue;
+        }
+        frame.pending = &edge;
+        frame.pending_target = target;
+        // Invalidates `frame`; the loop re-reads it.
+        stack.push_back({target, graph.packages.at(target).requirements.begin(), nullptr, {}});
+    }
     validate_cycle(graph);
     return graph;
 }
@@ -541,8 +649,14 @@ bool legacy_declaration(const fs::path& root, const fs::path& workspace,
 std::optional<Graph> locked_selection(const fs::path& root, const toml::table& data,
                                       bool migration = false) {
     const auto* nodes = data["packages"].as_array();
-    if (!nodes || nodes->empty() || nodes->size() > 128) {
-        fail("PKG0007", "lock requires 1..128 package selections");
+    // No count cap for current locks: the lock is bounded by metadata_size_limit() bytes (on
+    // read and write), and the package graph it records has no size limit. Migration keeps its
+    // prototype bound: a legacy lock was written by a tool that refused more than 128 packages.
+    if (!nodes || nodes->empty()) {
+        fail("PKG0007", "lock requires at least one package selection");
+    }
+    if (migration && nodes->size() > 128) {
+        fail("PKG0007", "legacy lock requires 1..128 package selections");
     }
     for (const auto& [key, unused] : data) {
         (void)unused;
@@ -694,7 +808,7 @@ Graph resolve(const fs::path& root, bool locked, bool prepare) {
                             "declaration change");
         }
         auto graph = fresh_graph(root);
-        write_changed(lock, text(locked_graph(graph)));
+        write_metadata(lock, text(locked_graph(graph)));
         return graph;
     }
     if (locked) {
@@ -705,7 +819,7 @@ Graph resolve(const fs::path& root, bool locked, bool prepare) {
         fail("PKG0007", "dependencies are not prepared; run crux fetch explicitly before checking");
     }
     if (prepare) {
-        write_changed(lock, text(locked_graph(graph)));
+        write_metadata(lock, text(locked_graph(graph)));
     }
     return graph;
 }
@@ -747,8 +861,14 @@ void add_dependency(const fs::path& root, const std::string& alias, const fs::pa
     auto candidate = fresh_graph(root, &manifest);
     writable_metadata(root / "crux.toml");
     writable_metadata(root / "crux.lock");
-    write_changed(root / "crux.toml", text(manifest));
-    write_changed(root / "crux.lock", text(locked_graph(candidate)));
+    // Check both sizes before writing either, so a refusal leaves the pair consistent.
+    const auto manifest_text = text(manifest);
+    const auto lock_text = text(locked_graph(candidate));
+    check_metadata_size(root / "crux.toml", manifest_text);
+    check_metadata_size(root / "crux.lock", lock_text);
+    // Both are staged before either is published; lock first, so a failed second rename leaves
+    // the user-authored manifest exactly as it was.
+    write_changed({{root / "crux.lock", lock_text}, {root / "crux.toml", manifest_text}});
 }
 std::string source_plan(const Graph& graph) {
     toml::array nodes;
@@ -765,8 +885,14 @@ std::string source_plan(const Graph& graph) {
                                     {"entry", portable(package.entry, package.root)},
                                     {"dependencies", std::move(dependencies)}});
     }
-    return text(toml::table{
+    auto plan = text(toml::table{
         {"schema_version", 1}, {"entry_package", graph.entry}, {"packages", std::move(nodes)}});
+    // cruxc reads the plan under the same bound: refuse here rather than hand it an unreadable one.
+    if (plan.size() > metadata_size_limit()) {
+        fail("PKG0001", "compiler source plan (" + std::to_string(plan.size()) +
+                            " bytes) exceeds " + metadata_size_limit_text());
+    }
+    return plan;
 }
 std::string graph_json(const Graph& graph) {
     std::string result = "[";
@@ -829,8 +955,8 @@ size_t migrate(const fs::path& root, MigrateFault fault) {
     std::set<fs::path> sources;
     std::vector<fs::path> roots;
     if (fs::is_regular_file(manifest_path)) {
-        manifest = document(manifest_path);
-        manifest_before = read_file(manifest_path, manifest_limit);
+        manifest = document(manifest_path, true);
+        manifest_before = read_file(manifest_path, migrate_metadata_limit);
         auto package = package_at(directory, directory, &*manifest, true);
         roots = {package.source_root, directory / "tests", directory / "examples"};
         if (fs::is_regular_file(package.entry)) {
@@ -926,7 +1052,7 @@ size_t migrate(const fs::path& root, MigrateFault fault) {
         if (rename) {
             moves.emplace_back(source, destination);
         }
-        auto input = read_bounded(source, source_size_limit);
+        auto input = read_bounded(source, migrate_file_limit);
         if (input.status == BoundedRead::TooLarge) {
             fail("PKG0001", "source exceeds the 4 MiB source limit: " + source.string());
         }
@@ -945,8 +1071,8 @@ size_t migrate(const fs::path& root, MigrateFault fault) {
         }
     }
     if (fs::is_regular_file(lock_path)) {
-        auto data = document(lock_path);
-        lock_before = read_file(lock_path, manifest_limit);
+        auto data = document(lock_path, true);
+        lock_before = read_file(lock_path, migrate_metadata_limit);
         if (data["format_version"].value_or(int64_t{0}) != 1 || !data["packages"].is_array()) {
             fail("PKG0007", "unsupported legacy lock format; preserve it and use a compatible "
                             "explicit migration");

@@ -251,16 +251,32 @@ class FormatterTests(unittest.TestCase):
         report=json.loads(self.invoke('--stdin','--stdin-filepath',self.root/'main.cx','--format','json',data=source,expected=2).stdout)
         self.assertTrue(any(item['code']=='E0002' for item in report['diagnostics']))
 
+    def limited(self,limit):
+        """Environment with the test-only CRUX_INTERNAL_SOURCE_LIMIT lowering the per-file bound
+        (the real bound, INT32_MAX - 1 bytes, would need 2 GiB fixtures)."""
+        env=dict(os.environ);env['CRUX_INTERNAL_SOURCE_LIMIT']=str(limit)
+        return env
+
     def test_expanded_output_is_bounded_before_editing(self):
+        # 120 KB that formats to ~4.4 MB (indentation), against a 4 MiB bound.
+        limit=4*1024*1024
         source=b'module test;fn f(){'+b'{'*100+b'discard 1;'*12000+b'}'*100+b'}'
         path=self.root/'large.cx';path.write_bytes(source)
-        report=json.loads(self.invoke(path,'--format','json',expected=2).stdout)
+        report=json.loads(self.invoke(path,'--format','json',expected=2,env=self.limited(limit)).stdout)
         self.assertEqual(report['diagnostics'][0]['code'],'FMT0001')
-        self.assertIn('4 MiB',report['diagnostics'][0]['message'])
+        self.assertIn('per-file source limit of %d bytes'%limit,report['diagnostics'][0]['message'])
         self.assertEqual(path.read_bytes(),source)
 
-    def refused(self,path,text,*arguments):
-        report=json.loads(self.invoke(path,*arguments,'--format','json',expected=2).stdout)
+    def test_file_count_is_not_capped(self):
+        # The prototype refused more than 128 file arguments. Names relative to cwd keep the
+        # command line under the Windows 32767-character limit however deep the work directory is.
+        names=[]
+        for index in range(300):
+            path=self.root/('m%d.cx'%index);path.write_bytes(b'module m%d;\n'%index);names.append(path.name)
+        self.invoke('--check',*names)
+
+    def refused(self,path,text,*arguments,env=None):
+        report=json.loads(self.invoke(path,*arguments,'--format','json',expected=2,env=env).stdout)
         self.assertEqual(report['diagnostics'][0]['code'],'FMT0001',report)
         self.assertIn(text,report['diagnostics'][0]['message'])
 
@@ -268,14 +284,22 @@ class FormatterTests(unittest.TestCase):
         source=self.root/'main.cx';source.write_text('module test;\n')
         config=self.root/'large.toml';config.write_bytes(b'#'*65536+b'\n')
         self.refused(source,'64 KiB','--config',config)
-        large=self.root/'large.cx';large.write_bytes(b' '*(4*1024*1024+1))
-        self.refused(large,'4 MiB')
+        limit=64*1024
+        large=self.root/'large.cx';large.write_bytes(b' '*(limit+1))
+        self.refused(large,'per-file source limit of %d bytes'%limit,env=self.limited(limit))
+        large.write_bytes(b'module test;\n'.ljust(limit-1,b' ')+b'\n')
+        self.invoke(large,env=self.limited(limit))
+        self.assertEqual(large.read_bytes(),b'module test;\n')
+        # Standard input has the same bound.
+        report=json.loads(self.invoke('--stdin','--stdin-filepath',self.root/'main.cx','--format','json',
+                                      data=b' '*(limit+1),expected=2,env=self.limited(limit)).stdout)
+        self.assertIn('per-file source limit of %d bytes'%limit,report['diagnostics'][0]['message'])
 
     @unittest.skipUnless(sys.platform.startswith('linux'),'needs /proc files that report size 0')
     def test_limits_count_bytes_read_not_stat_size(self):
         # /proc files report st_size 0 whatever they hold, so a stat-based check passes them and
         # the whole file used to be read before any limit applied. (No readable /proc file is
-        # reliably over the 4 MiB source limit, so only the configuration limit is covered here.)
+        # reliably over the ~2 GiB per-file source limit, so only the configuration limit is covered here.)
         with open('/proc/kallsyms','rb') as kallsyms:
             if len(kallsyms.read(65537))<=65536:
                 self.skipTest('/proc/kallsyms is under 64 KiB here')

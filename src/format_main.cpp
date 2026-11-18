@@ -22,9 +22,10 @@ struct FileEdit {
 // Source reads are bounded by the bytes read, not the stat size, which a growing file or a
 // /proc-style file (size 0) understates.
 std::string source_text(const FileEdit& edit) {
-    auto source = read_bounded(edit.target, source_size_limit);
+    auto source = read_bounded(edit.target, source_size_limit());
     if (source.status == BoundedRead::TooLarge) {
-        throw FormatError("FMT0001", "source exceeds 4 MiB: " + edit.logical.string());
+        throw FormatError("FMT0001", "source exceeds " + source_size_limit_text() + ": " +
+                                         edit.logical.string());
     }
     if (source.status != BoundedRead::Ok) {
         throw FormatError("FMT0002", "cannot read source: " + edit.logical.string());
@@ -82,8 +83,8 @@ std::string input() {
     while (std::cin) {
         std::cin.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
         text.append(buffer.data(), static_cast<size_t>(std::cin.gcount()));
-        if (text.size() > size_t{4} * 1024 * 1024) {
-            throw FormatError("FMT0001", "standard input exceeds the 4 MiB source limit");
+        if (text.size() > source_size_limit()) {
+            throw FormatError("FMT0001", "standard input exceeds " + source_size_limit_text());
         }
     }
     if (std::cin.bad() || !std::cin.eof()) {
@@ -192,10 +193,9 @@ int run_formatter(int argc, char** argv) {
             }
         }
         if ((stdin_mode && (!paths.empty() || stdin_path.empty())) ||
-            (!stdin_mode && (!stdin_path.empty() || paths.empty())) || paths.size() > 128) {
-            throw FormatError(
-                "FMT0001",
-                "provide 1..128 files, or --stdin --stdin-filepath PATH without file arguments");
+            (!stdin_mode && (!stdin_path.empty() || paths.empty()))) {
+            throw FormatError("FMT0001", "provide one or more files, or --stdin --stdin-filepath "
+                                         "PATH without file arguments");
         }
         if (stdin_mode) {
             paths.push_back(stdin_path);

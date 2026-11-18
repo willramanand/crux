@@ -170,6 +170,64 @@ template <typename Attempt> bool acquire(const std::filesystem::path& path, Atte
     return attempt(true) == LockAttempt::Locked;
 }
 } // namespace
+void stage_file(const std::filesystem::path& staged, const std::string& text,
+                [[maybe_unused]] const std::filesystem::path& like) {
+    // A leftover staging entry is removed by name and never followed: writing through a planted
+    // symlink or hard link would overwrite whatever it points at. A directory is left in place,
+    // so the exclusive create below fails closed.
+    std::error_code error;
+    const auto existing = std::filesystem::symlink_status(staged, error);
+    if (!error && std::filesystem::exists(existing) && !std::filesystem::is_directory(existing)) {
+        std::filesystem::remove(staged, error);
+    }
+    const auto failed = [&](const std::string& reason) {
+        return std::runtime_error("cannot stage " + staged.string() + ": " + reason);
+    };
+#ifdef _WIN32
+    HANDLE file = CreateFileW(staged.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                              FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        throw failed("the file already exists or cannot be created");
+    }
+    size_t total = 0;
+    bool written = true;
+    while (written && total < text.size()) {
+        DWORD chunk = 0;
+        const auto request = static_cast<DWORD>(std::min<size_t>(text.size() - total, 1u << 20));
+        written = WriteFile(file, text.data() + total, request, &chunk, nullptr) && chunk != 0;
+        total += chunk;
+    }
+    written = CloseHandle(file) && written;
+#else
+    int file = -1;
+    do {
+        file = ::open(staged.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0666);
+    } while (file < 0 && errno == EINTR);
+    if (file < 0) {
+        throw failed("the file already exists or cannot be created");
+    }
+    bool written = true;
+    // The replacement keeps the target's permission bits (a 0600 lock stays 0600).
+    struct stat target{};
+    if (::lstat(like.c_str(), &target) == 0 && S_ISREG(target.st_mode)) {
+        written = ::fchmod(file, target.st_mode & 07777) == 0;
+    }
+    size_t total = 0;
+    while (written && total < text.size()) {
+        const auto chunk = ::write(file, text.data() + total, text.size() - total);
+        if (chunk < 0 && errno == EINTR) {
+            continue;
+        }
+        written = chunk > 0;
+        total += written ? static_cast<size_t>(chunk) : 0;
+    }
+    written = ::close(file) == 0 && written;
+#endif
+    if (!written) {
+        std::filesystem::remove(staged, error);
+        throw failed("write failed");
+    }
+}
 bool remove_tree_or_warn(const std::filesystem::path& path) {
     std::error_code error;
     std::filesystem::remove_all(path, error);

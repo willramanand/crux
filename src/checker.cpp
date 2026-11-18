@@ -229,9 +229,10 @@ Type resolve_type(Program& program, Unit& unit, const Type& type, Span span,
 constexpr size_t type_name_limit = 65536;
 constexpr size_t type_nesting_limit = 512;
 constexpr size_t alias_level_limit = 64;
-// Each alias use copies and walks its expansion: 2^26 bytes total (16x the 4 MiB source limit)
-// keeps the worst case near a second while ordinary aliases never approach it.
-constexpr size_t alias_expansion_limit = size_t{1} << 26;
+// Each alias use copies and walks its expansion: a budget of 16 bytes of expansion per source
+// byte (at least 2^26, Program::alias_expansion_limit) keeps the worst case near a second per
+// 4 MiB of source while ordinary aliases never approach it.
+constexpr size_t alias_expansion_per_source_byte = 16;
 constexpr const char* type_nesting_message =
     "prototype type nesting limit is 512 levels, including expanded type aliases";
 Unit& owner_unit(Program& program, const Module& module) {
@@ -392,9 +393,12 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
             unit.source->fail("E0002", type_nesting_message, span);
         }
         program.alias_expansion_bytes += alias.resolved->name.size();
-        if (program.alias_expansion_bytes > alias_expansion_limit) {
+        if (program.alias_expansion_bytes > program.alias_expansion_limit) {
             unit.source->fail("E0002",
-                              "prototype type alias expansion limit is 64 MiB of type text", span);
+                              "type alias expansion exceeds " +
+                                  std::to_string(alias_expansion_per_source_byte) +
+                                  " bytes of type text per source byte (at least 64 MiB)",
+                              span);
         }
         auto resolved = *alias.resolved;
         resolved.spelling = type.name;
@@ -625,6 +629,14 @@ class Checker {
     std::map<std::string, Function*> functions;
     std::vector<std::map<std::string, Binding>> scopes{1};
     int next_id = 0;
+    // Local symbol ids are per module (one Checker per unit) and stored as int: checked, so a
+    // module can never wrap them (a module of at most source_size_limit() bytes stays far below).
+    int fresh_id(Span span) {
+        if (next_id == INT32_MAX) {
+            s.fail("E0002", "module has more than 2^31 - 1 local bindings and temporaries", span);
+        }
+        return next_id++;
+    }
     // One entry per enclosing loop: whether a `break` targets it.
     std::vector<bool> loop_breaks;
     bool constant_initializer = false;
@@ -899,7 +911,7 @@ class Checker {
             temporary->kind = Expr::Temporary;
             temporary->span = e->span;
             temporary->type = e->type;
-            temporary->symbol = next_id++;
+            temporary->symbol = fresh_id(temporary->span);
             temporary->is_place = temporary->mutable_place = true;
             temporary->args.push_back(std::move(e));
             e = std::move(temporary);
@@ -1044,7 +1056,7 @@ class Checker {
             temporary->kind = Expr::Temporary;
             temporary->span = e->span;
             temporary->type = e->type;
-            temporary->symbol = next_id++;
+            temporary->symbol = fresh_id(temporary->span);
             temporary->is_place = temporary->mutable_place = true;
             temporary->args.push_back(std::move(e));
             e = std::move(temporary);
@@ -1124,7 +1136,7 @@ class Checker {
         if (scopes.back().contains(name)) {
             s.fail("E0101", "duplicate name in the same block: '" + name + "'", span);
         }
-        int id = next_id++;
+        int id = fresh_id(span);
         scopes.back()[name] = {type, id, mut, constant, floating_constant, {}};
         return id;
     }
@@ -1419,7 +1431,7 @@ class Checker {
             temporary->kind = Expr::Temporary;
             temporary->span = e->span;
             temporary->type = e->type;
-            temporary->symbol = next_id++;
+            temporary->symbol = fresh_id(temporary->span);
             temporary->is_place = true;
             temporary->args.push_back(std::move(e));
             e = std::move(temporary);
@@ -2403,6 +2415,14 @@ void check(Program& program, bool executable) {
     // Allocate semantic lookup state after loading. Moving a Program remains allocation-free.
     program.structures = std::make_unique<std::map<std::string, Structure*>>();
     program.enumerations = std::make_unique<std::map<std::string, Enumeration*>>();
+    size_t source_bytes = 0;
+    for (const auto& unit : program.units) {
+        source_bytes += unit->source->text.size();
+    }
+    program.alias_expansion_limit = std::max(
+        program.alias_expansion_limit, source_bytes > SIZE_MAX / alias_expansion_per_source_byte
+                                           ? SIZE_MAX
+                                           : source_bytes * alias_expansion_per_source_byte);
     for (auto& unit : program.units) {
         auto& source = *unit->source;
         std::set<std::string> names;

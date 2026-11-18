@@ -1,7 +1,9 @@
 #include "crux.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdio>
+#include <utility>
 
 static_assert(alignof(decltype(crux::Expr::constant)) >= 16,
               "compiler constant storage must retain the alignment of its 128-bit value");
@@ -22,7 +24,58 @@ Type parameter(const std::string& spelling) {
     return module.functions.at(0).parameters.at(0).type;
 }
 
+// Reference: the original scan-from-start definition of Source::position.
+std::pair<size_t, size_t> scanned_position(const std::string& text, size_t byte) {
+    size_t line = 1, column = 1;
+    for (size_t i = 0; i < std::min(byte, text.size()); ++i) {
+        auto c = static_cast<unsigned char>(text[i]);
+        if (c == '\n') {
+            ++line;
+            column = 1;
+        } else if ((c & 0xc0) != 0x80) {
+            ++column;
+        }
+    }
+    return {line, column};
+}
+
+void require_scanned(const crux::Source& source, const char* message) {
+    // Every byte, including one just after each '\n' and positions past the end.
+    for (size_t byte = 0; byte <= source.text.size() + 3; ++byte) {
+        require(source.position(byte) == scanned_position(source.text, byte), message);
+    }
+}
+
+void source_positions() {
+    const std::string first = "\n\nmodule caf\xc3\xa9;\r\n// \xe2\x82\xac x\n\nfn f(){}\n";
+    crux::Source source{"positions.cx", first, {}};
+    require_scanned(source, "unvalidated position must match a scan from the file start");
+    source.validate();
+    require(source.line_starts.size() == 7, "validate must index every line start");
+    require_scanned(source, "indexed position must match a scan from the file start");
+    require(source.position(first.size() + 100) == source.position(first.size()),
+            "positions past the end must clamp to the end");
+    const crux::Source copy = source;
+    require_scanned(copy, "a copied source must keep a valid index");
+    // Same-size replacement before validation (the entry's text is assigned, then validated):
+    // the unindexed scan reads the current text, and re-validation re-indexes it.
+    crux::Source swapped{"swap.cx", "ab\ncd\nef", {}};
+    require_scanned(swapped, "unvalidated position must scan the current text");
+    swapped.text = "a\nbcd\nef";
+    require_scanned(swapped, "a same-size replacement must be scanned as it stands");
+    swapped.validate();
+    swapped.text = "abcd\ne\nf";
+    swapped.validate();
+    require_scanned(swapped, "re-validation must re-index a same-size replacement");
+    // A size change after validation is detected and falls back to the scan.
+    source.text = "module x;\nfn g(){}";
+    require_scanned(source, "position must not use an index built for other text");
+    source.text.clear();
+    require(source.position(5) == std::pair<size_t, size_t>{1, 1}, "empty text is line 1 column 1");
+}
+
 void run() {
+    source_positions();
     crux::Source preserved{
         "syntax-layout.cx",
         "\xef\xbb\xbfmodule syntax; // café\r\n/* keep\n * text */\nfn "
