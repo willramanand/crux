@@ -43,8 +43,9 @@ endif()
 # The LLVM shared library cruxc loads at run time (fast-builds P1b D19); never linked. Not found:
 # "" and the first use reports "cannot load LLVM library".
 get_filename_component(CRUX_LLVM_CLANG_DIR "${CRUX_CLANG}" DIRECTORY)
-# find_* caches its result: drop a library found for another clang before searching again.
-if(NOT "${CRUX_CLANG}" STREQUAL "${CRUX_LLVM_LIBRARY_FOR_CLANG}")
+# find_* caches its result: drop a library found for another clang before searching again. A
+# fresh configure has no record yet, so a user -DCRUX_LLVM_LIBRARY value is kept.
+if(DEFINED CRUX_LLVM_LIBRARY_FOR_CLANG AND NOT "${CRUX_CLANG}" STREQUAL "${CRUX_LLVM_LIBRARY_FOR_CLANG}")
   unset(CRUX_LLVM_LIBRARY CACHE)
 endif()
 if(WIN32)

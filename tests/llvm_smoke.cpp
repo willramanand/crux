@@ -15,6 +15,9 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#else
+#include <dlfcn.h>
+#include <unistd.h>
 #endif
 
 namespace {
@@ -26,7 +29,13 @@ std::filesystem::path non_llvm_library() {
     directory.resize(size);
     return std::filesystem::path(directory) / "kernel32.dll";
 #else
-    return "libc.so.6";
+    // libc's own absolute path, from a symbol it defines (the loader takes absolute paths only).
+    // `getpid` is not a sanitizer interceptor, so it resolves to libc itself.
+    Dl_info info{};
+    if (::dladdr(reinterpret_cast<void*>(&::getpid), &info) == 0 || !info.dli_fname) {
+        throw std::runtime_error("dladdr cannot locate libc");
+    }
+    return info.dli_fname;
 #endif
 }
 void require(bool value, const std::string& message) {
@@ -64,7 +73,9 @@ int main() {
         // A loadable library without the table: reports the first missing symbol, unloads, and
         // leaves the table empty.
         crux::LlvmApi foreign;
-        const std::string lacks = crux::load_llvm_api(non_llvm_library(), foreign);
+        const std::filesystem::path foreign_path = non_llvm_library();
+        require(foreign_path.is_absolute(), "non-LLVM library path not absolute");
+        const std::string lacks = crux::load_llvm_api(foreign_path, foreign);
         require(lacks.find("lacks LLVMGetVersion") != std::string::npos,
                 "non-LLVM library error: '" + lacks + "'");
         require(foreign.LLVMGetVersion == nullptr, "table not reset after a missing symbol");
