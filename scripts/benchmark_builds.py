@@ -63,8 +63,8 @@ benchmarks/performance/<UTC date>/<os>-builds-<label>.json:
              object, POSIX RUSAGE_CHILDREN; less sensitive to host contention than wall), cpu_median_ms,
              sample_contended (per sample: load before or after it was contended, or lease lapsed),
              lease_lapsed (per sample),
-             rebuilt (per sample; crux: cache entries whose module.o was rewritten, ninja: compile steps, cargo: crates
-             compiled, go: packages built, c3: null = always full), salts, exits, errors,
+             rebuilt (per sample; crux: cache entries whose module.o was rewritten, ninja: compile steps,
+             cargo: crates compiled, go: packages built, c3: null = always full), salts, exits, errors,
              load (sampled between builds: before each sample + after the last), contended}]
   ab: [{size, opt, scenario, a, b, pairs, ratio_median (median of per-sample a/b wall),
         cpu_ratio_median (same on cpu_ms; paired + interleaved, so gates prefer these), a_median_ms,
@@ -757,8 +757,9 @@ class Bench:
         args = self.args
         if not args.lease or self.lease is None:
             return False
-        self.check_lapse()
-        if boundary:
+        if not boundary:  # mid-sample: a lapse flags that sample
+            self.check_lapse()
+        else:  # between samples no sample is running (the restore checked its own): a loss just requeues
             lost = self.lost_to()
             if lost:  # our in-memory lease no longer counts: queue for the host before the next sample
                 self.lease_events.append({"event": "requeued", "reason": lost,
@@ -866,8 +867,9 @@ def run_block(bench, size, opt, base, base_info, dirs, rng, results, samples):
         key = (size, opt, scenario)  # durations key: every sample of the scenario (not per salt)
         for sample in range(samples):
             load = gate(args)  # may wait for a quiet host: the lease check comes after it
-            if bench.keep_lease(boundary=True, needed_s=projected_s(durations, key, scenario in EDIT_OPS, warm_s)):
-                load = gate(args)  # the host changed hands: read the load again
+            while bench.keep_lease(boundary=True,
+                                   needed_s=projected_s(durations, key, scenario in EDIT_OPS, warm_s)):
+                load = gate(args)  # the host changed hands: read the load again (and recheck the lease after)
             bench.lapsed = False
             sample_started = time.monotonic()
             for record in records.values():

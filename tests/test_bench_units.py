@@ -30,7 +30,8 @@ def row(tool, scenario="cold", status="ok", samples=(100.0, 110.0, 120.0), cpu=N
 
 def document(results, ab=(), seed=1, format_version=2, tools=None, harness="h1"):
     return {"settings": {"seed": seed}, "generator": {"format_version": format_version},
-            "results": list(results), "ab": list(ab), "tools": tools or {r["tool"]: {"version": "1"} for r in results},
+            "results": list(results), "ab": list(ab),
+            "tools": tools or {r["tool"]: {"version": "1"} for r in results},
             "harness_sha256": harness, "invocation": ["x"], "started_utc": "s", "finished_utc": "f", "load": [],
             "lease_events": []}
 
@@ -91,7 +92,8 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(out["tools"]["rust"], {"version": "1.99"}, "tool record follows the kept row")
         self.assertEqual(len(out["reruns"][-1]["kept_old"]), 2)
         forced = merged(old, new, allow_downgrade=True)
-        self.assertEqual({r["tool"]: r["status"] for r in forced["results"]}, {"rust": "unavailable", "go": "skipped"})
+        self.assertEqual({r["tool"]: r["status"] for r in forced["results"]},
+                         {"rust": "unavailable", "go": "skipped"})
 
     def test_rerun_records_its_tools(self):
         old = document([row("crux")], tools={"crux": {"version": "a"}})
@@ -183,6 +185,13 @@ class LeaseKeepingTests(unittest.TestCase):
     def events(self):
         return [event["event"] for event in self.bench.lease_events]
 
+    def vortex_holds(self, purpose):
+        """Another party's active lease in the file (e.g. a takeover by a peer whose clock runs ahead)."""
+        start = host_lease.now()
+        until = start + datetime.timedelta(minutes=30)
+        self.args.lease.write_text(json.dumps({"owner": "vortex", "purpose": purpose,
+                                               "start": host_lease.stamp(start), "until": host_lease.stamp(until)}))
+
     def test_far_from_expiry_no_renew(self):
         self.bench.keep_lease(boundary=False)
         self.assertEqual(self.events(), ["acquired"])
@@ -252,9 +261,7 @@ class LeaseKeepingTests(unittest.TestCase):
         self.assertEqual(self.bench.lease_events[1]["needed_s"], 2400)
 
     def test_lease_taken_over_is_a_lapse(self):
-        start = host_lease.now()
-        self.args.lease.write_text(json.dumps({"owner": "vortex", "purpose": "skewed", "start": host_lease.stamp(start),
-                                               "until": host_lease.stamp(start + datetime.timedelta(minutes=30))}))
+        self.vortex_holds("skewed")
         self.bench.check_lapse()
         self.assertTrue(self.bench.lapsed)
         self.assertEqual(self.bench.lease_events[-1]["event"], "lapsed")
@@ -266,14 +273,23 @@ class LeaseKeepingTests(unittest.TestCase):
 
     def test_lease_taken_over_requeues_at_boundary(self):
         """The file says another owner holds the host: never start a sample on our stale in-memory lease."""
-        start = host_lease.now()
-        self.args.lease.write_text(json.dumps({"owner": "vortex", "purpose": "build", "start": host_lease.stamp(start),
-                                               "until": host_lease.stamp(start + datetime.timedelta(minutes=30))}))
+        self.vortex_holds("build")
         self.assertFalse(self.bench.keep_lease(boundary=False), "mid-sample: finish it")
         threading.Timer(0.2, host_lease.release, (self.args.lease, "vortex"), {"log": lambda _m: None}).start()
         self.assertTrue(self.bench.keep_lease(boundary=True))
         self.assertEqual(self.events(), ["acquired", "lapsed", "requeued", "acquired"])
         self.assertEqual(host_lease.read(self.args.lease, log=lambda _m: None)["owner"], "crux-test")
+
+    def test_loss_seen_between_samples_flags_no_sample(self):
+        """At a boundary no sample is running: a loss requeues, it is no "lapsed ... sample flagged"."""
+        self.vortex_holds("build")
+        threading.Timer(0.2, host_lease.release, (self.args.lease, "vortex"), {"log": lambda _m: None}).start()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertTrue(self.bench.keep_lease(boundary=True))
+        self.assertEqual(self.events(), ["acquired", "requeued", "acquired"])
+        self.assertFalse(self.bench.lapsed)
+        self.assertNotIn("flagged", out.getvalue())
 
     def test_projected_sample_time(self):
         durations = {}
@@ -289,7 +305,10 @@ class LeaseKeepingTests(unittest.TestCase):
 class RunBlockTests(unittest.TestCase):
     """run_block with stub builds: what it asks keep_lease for at each sample boundary."""
 
-    def test_projection_remembers_every_sample_of_the_scenario(self):
+    def run_stub_block(self, keep_lease, samples):
+        """run_block over one-body with stub builds (sample #0 takes 0.4 s); returns the call trace:
+        ("gate",) and ("keep", needed_s) in order."""
+        trace = []
         with tempfile.TemporaryDirectory() as temp:
             work = Path(temp)
             args = types.SimpleNamespace(work=work, lease=None, scenarios=["one-body"], seed=1, timeout=60,
@@ -297,8 +316,11 @@ class RunBlockTests(unittest.TestCase):
             tool = types.SimpleNamespace(name="crux", status="ok", twin="crux", setup=lambda *a: None,
                                          clean=lambda: None, exe=lambda: work / "none")
             runner = bench.Bench(args, [tool])
-            needed = []
-            runner.keep_lease = lambda boundary, needed_s=0.0: needed.append(needed_s) and False
+
+            def keep(boundary, needed_s=0.0):
+                trace.append(("keep", needed_s))
+                return keep_lease(len([t for t in trace if t[0] == "keep"]))
+            runner.keep_lease = keep
 
             def build(_tool, label):
                 time.sleep(0.4 if label.endswith("#0") else 0.0)  # the first sample is the long one
@@ -306,17 +328,32 @@ class RunBlockTests(unittest.TestCase):
             runner.run = build
             runner.verify = lambda *a: 0
             saved = bench.gate, bench.gen_project
-            bench.gate = lambda _args: {"contended": False}
+
+            def gate(_args):
+                trace.append(("gate",))
+                return {"contended": False}
+            bench.gate = gate
             bench.gen_project = types.SimpleNamespace(generate=lambda *a, **k: ({}, {"expected_exit": 0}))
             try:
                 with contextlib.redirect_stdout(io.StringIO()):
                     bench.run_block(runner, "10k", "O0", {}, {"expected_exit": 0}, {"crux": work},
-                                    random.Random(1), [], 4)
+                                    random.Random(1), [], samples)
             finally:
                 bench.gate, bench.gen_project = saved
+        return trace
+
+    def test_projection_remembers_every_sample_of_the_scenario(self):
+        trace = self.run_stub_block(lambda _call: False, 4)
+        needed = [t[1] for t in trace if t[0] == "keep"]
         self.assertEqual(len(needed), 4)
-        for later in needed[1:]:
-            self.assertGreaterEqual(later, 1.5 * 0.4, needed)
+        for later in needed[1:]:  # 0.4 s sleep, less a little timer slack
+            self.assertGreaterEqual(later, 1.5 * 0.35, needed)
+
+    def test_lease_rechecked_after_the_regate(self):
+        """After a yield / requeue the load is read again (may wait a long time for a quiet host);
+        the lease must be checked again after that wait, before the sample starts."""
+        trace = self.run_stub_block(lambda call: call in (1, 2), 1)
+        self.assertEqual([t[0] for t in trace], ["gate", "keep", "gate", "keep", "gate", "keep", "gate"])
 
 
 class OwnerTests(unittest.TestCase):
