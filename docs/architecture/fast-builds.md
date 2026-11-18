@@ -711,11 +711,16 @@ Borrow-checker scaling after the removals (Release unless noted, Win):
   `expression_value`), and so do match / if-let bindings. Probes (Debug, 80 values each, old binary all
   accept): inferred lets ~5 s, call temporaries 50 s, match bindings 133 s, if-let bindings 119 s -> all E0002
   in <= 0.07 s. Charged positions per program <= max(2^22, source bytes): one walk of every value is linear in
-  source. A spelled value spends its positions more than once (its type use, then each expression or binding
+  source only while no value stays live across control flow (see open item below). A spelled value spends its positions more than once (its type use, then each expression or binding
   that carries it). Worst accepted at the 2^22 floor (1-2 KB programs): 60 `discard mk();` call temporaries
   22.4 s Debug / 1.8 s Release, 20 `match mk() { .v{p} => ... }` 19.7 s Debug / 1.7 s Release (30 refused);
   ~5-7.5 us per position in Debug. Loop fixpoint rounds re-walk a body (rounds bounded by facts, no iteration
   cap): `let a = mk(); let b = a;` of `L16` inside 1 / 2 / 3 nested `while` loops 0.84 / 0.84 / 0.85 s Debug.
+- Open (pre-existing at 3175187, deferred to P1d): cost = control-flow statements x positions of values live
+  across them, and only positions are charged. `fn g(x: L16, c: bool)` + N empty `if (c) { }`: N = 20 / 40 / 80
+  -> 5.5 / 10.6 / 21.0 s Debug (~0.26 s per `if`); N empty `while (c) { }`: 20 / 40 -> 15.8 / 31.1 s, 300 > 138 s
+  (1.1 KB source at N = 40). Suspect state merge at joins (`unite`, `src/borrowing.cpp`); fix = charge joins /
+  loop rounds by live positions, or make the merge cost proportional to changed facts.
 - Deep alias uses: storage facts (layout, element result / cleanup / copy traits, validation) memoized per
   distinct type; 100 uses of a 4000-deep `A[1]` alias 33 s -> 0.5 s Debug.
 
