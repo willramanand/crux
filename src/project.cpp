@@ -272,13 +272,12 @@ void writable_metadata(const fs::path& path) {
 // failed write leaves all targets untouched and removes the staged copies. Files publish in the
 // order given (callers put the lock before the manifest), each by an atomic rename.
 void write_changed(const std::vector<std::pair<fs::path, std::string>>& files) {
+    // Only staging files this call created are listed, so cleanup never removes a foreign entry.
     std::vector<std::pair<fs::path, fs::path>> staged;
     auto discard = [&](size_t from) {
         for (size_t i = from; i < staged.size(); ++i) {
             std::error_code ignored;
-            if (fs::is_regular_file(staged[i].first, ignored)) {
-                fs::remove(staged[i].first, ignored);
-            }
+            fs::remove(staged[i].first, ignored);
         }
     };
     try {
@@ -295,8 +294,8 @@ void write_changed(const std::vector<std::pair<fs::path, std::string>>& files) {
             }
             auto temporary = path;
             temporary += ".staged";
+            stage_file(temporary, value, path);
             staged.emplace_back(temporary, path);
-            write_file(temporary, value);
         }
     } catch (...) {
         discard(0);
@@ -305,9 +304,18 @@ void write_changed(const std::vector<std::pair<fs::path, std::string>>& files) {
     for (size_t i = 0; i < staged.size(); ++i) {
         try {
             publish_file(staged[i].first, staged[i].second);
-        } catch (...) {
+        } catch (const std::exception& error) {
             discard(i + 1);
-            throw;
+            if (i == 0) {
+                throw;
+            }
+            // Earlier files are already replaced; say which, so the pair can be repaired.
+            std::string replaced;
+            for (size_t j = 0; j < i; ++j) {
+                replaced += (j ? ", " : "") + staged[j].second.string();
+            }
+            throw std::runtime_error(std::string(error.what()) + "; already replaced: " + replaced +
+                                     " (run `crux fetch` to re-resolve the lock)");
         }
     }
 }

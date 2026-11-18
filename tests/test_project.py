@@ -157,6 +157,51 @@ class ProjectTests(unittest.TestCase):
         self.assertIn('atomic-lib',(app/'crux.lock').read_text())
         self.assertEqual(sorted(p.name for p in app.glob('*.staged')),[])
 
+    def test_staging_links_are_never_followed(self):
+        # A link planted on the staging name must be replaced, never written through: the victim
+        # stays unchanged, the manifest stays a regular file, and the lock keeps its permissions.
+        for kind in ('symlink','hardlink'):
+            with self.subTest(kind=kind):
+                app=self.new('link-%s-app'%kind)
+                library=self.new('link-%s-lib'%kind,True)
+                victim=self.root/('victim-%s.txt'%kind)
+                victim.write_bytes(b'victim\n')
+                staged=app/'crux.toml.staged'
+                try:
+                    (os.symlink if kind=='symlink' else os.link)(victim,staged)
+                except (OSError,NotImplementedError) as error:
+                    self.skipTest('cannot create a %s here: %s'%(kind,error))
+                if os.name!='nt':
+                    os.chmod(app/'crux.lock',0o600)
+                self.invoke('add','link_%s_lib'%kind,'--path',library,'--manifest-path',app/'crux.toml','--offline')
+                self.assertEqual(victim.read_bytes(),b'victim\n')
+                self.assertEqual(os.stat(victim).st_nlink,1)
+                manifest=app/'crux.toml'
+                self.assertFalse(manifest.is_symlink())
+                self.assertEqual(os.stat(manifest).st_nlink,1)
+                self.assertIn('link_%s_lib'%kind,manifest.read_text())
+                self.assertFalse(os.path.lexists(staged))
+                if os.name!='nt':
+                    self.assertEqual(os.stat(app/'crux.lock').st_mode&0o777,0o600)
+
+    @unittest.skipUnless(os.name=='nt','an open handle blocks a rename only on Windows')
+    def test_failed_manifest_publish_names_the_replaced_lock(self):
+        # The lock publishes first; when the manifest rename then fails, the error says the lock
+        # was replaced and how to repair it.
+        app=self.new('publish-app')
+        library=self.new('publish-lib',True)
+        manifest=app/'crux.toml'
+        before=manifest.read_bytes()
+        with open(manifest,'rb'):
+            failed=self.invoke('add','publish_lib','--path',library,'--manifest-path',manifest,'--offline',expected=1)
+        message=failed['diagnostics'][0]['message']
+        self.assertIn('already replaced: '+str(app/'crux.lock'),message)
+        self.assertIn('crux fetch',message)
+        self.assertEqual(manifest.read_bytes(),before)
+        self.assertFalse((app/'crux.toml.staged').exists())
+        self.invoke('fetch','--manifest-path',manifest,'--offline')
+        self.assertNotIn('publish-lib',(app/'crux.lock').read_text())
+
     def test_dependency_panic_paths_name_the_package(self):
         # A panic inside a dependency prints `<package>/<path>`: the name, `name@version` when two
         # packages share a name, and never the absolute directory the build ran in.
