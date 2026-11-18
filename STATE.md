@@ -19,9 +19,8 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
 
 ## Next
 
-1. P1a: steps 1, 1b merged (d297809, 2a45302; not pushed). Step 2 (`p1-step2-bench`) review FAIL fixed,
-   rebasing onto main -> fresh reviewer -> merge. Next: 1c (deferred caps list in doc + `crux fmt` project
-   input), then steps 3-6. Host shared w/ Vortex session: lease `scripts/host_lease.py` (memory `shared-bench-host`).
+1. P1a: steps 1, 1b, 2 merged (d297809, 2a45302, e47dee6; not pushed). 1c (`p1-step1c-caps`) building.
+   Next: steps 3-6. WSL 1M + Go/c3c/rustup on WSL deferred to phase end (user). Host shared w/ Vortex session: lease `scripts/host_lease.py` (memory `shared-bench-host`).
 2. R2 text (std bar applies). 3. R3 step 0 + review/merge editors/LSP (rename script first).
 Cleanup (user OK needed, top-level dirs): `C:\r1c2`, `C:\v1c`, `C:\vrn`, `C:\p1`; WSL `~/crux-rename*`; `build-step9/`.
 
