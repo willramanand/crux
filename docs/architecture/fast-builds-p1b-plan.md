@@ -66,7 +66,7 @@ Line numbers outside `builder.hpp` are from 13b7069 and may be off by up to 5: l
 ## Gates (commands per brief.md)
 - G1 Win Debug build. G2 fast ctest. G3 full Win Debug ctest on tip. G4 `scripts/build-linux.sh` + Linux Debug
   ctest (codegen / link / runtime touch). G5 snapshot diff 0: `python scripts/ir_snapshot.py snapshot <cruxc>
-  C:\repos\tmp\p6-snap\corpus <out>` (plain + trace), `diff C:\repos\tmp\p6-snap\snap-e <out>`; corpus missing ->
+  C:\repos\tmp\p6-snap\corpus <out>` (plain + trace), `diff C:\repos\tmp\p6-snap\snap-main-8c <out>` (snap-e predates 6b zeroext; stale); corpus missing ->
   `freeze <suite-run> <corpus>` then snapshot base binary as reference. G6 `python scripts/check_lowering_escapes.py`,
   counts never raised. G7 perf-gate ctest. G8 `scripts/check-cpp.ps1 -RequireCommitted` rc 0. G9 paired Release
   A/B under `scripts/host_lease.py` (11d only).
