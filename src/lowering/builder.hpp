@@ -327,6 +327,11 @@ class FunctionBuilder {
     // Control flow. Terminators end the block.
     void br(const Value& condition, const std::string& yes, const std::string& no);
     // Up to `switch_chain_limit` cases lower as an `icmp eq` + `br` chain, more as a `switch`.
+    // FastISel selects no `switch` (its block goes to SelectionDAG); a chain stays on FastISel
+    // (fast-builds step 6: lowering_mix ISel 118 -> 63 ms). 4 is chosen, not tuned: a longer
+    // chain is a linear scan at O0, so larger matches keep the `switch`.
+    // A chain reaches case 2.. from new blocks, not the switch block: a target that needs a phi
+    // naming its predecessor must not be a chained case (phi() checks this).
     static constexpr size_t switch_chain_limit = 4;
     void switch_(const Value& value, const std::string& otherwise,
                  const std::vector<std::pair<Value, std::string>>& cases);
@@ -368,5 +373,8 @@ class FunctionBuilder {
     bool terminated = false;
     std::ostringstream frame, body;
     std::set<std::string> slots;
+    // Blocks that ended in a compare chain (switch_) -> the successors they really branch to.
+    // phi() checks an incoming edge from such a block against it.
+    std::map<std::string, std::vector<std::string>> chain_successors;
 };
 } // namespace crux::lowering

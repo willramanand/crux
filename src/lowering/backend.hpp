@@ -120,7 +120,9 @@ class Backend {
     // How a result of `type` returns: Direct ones with more than `direct_result_leaves` scalar
     // leaves go Indirect (sret). x86-64 returns at most 3 integer registers and LLVM demotes a
     // larger first-class result to a hidden sret pointer anyway; spelling it out keeps the
-    // call and the `ret` FastISel-selectable (fast-builds step 6 (d)).
+    // call and the `ret` FastISel-selectable (fast-builds step 6 (d)). 3 is the x86-64 integer
+    // case only: AArch64 returns up to 8 leaves in x0-x7 and float leaves in XMM / v registers,
+    // so the limit should become per target (fast-builds step 6 follow-ups).
     static constexpr size_t direct_result_leaves = 3;
     Passing returning(const Type& type);
     // Where the current function builds its result: `%ret` (sret) or `%retslot` (Direct).

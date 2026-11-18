@@ -1,5 +1,6 @@
 #include "lowering/builder.hpp"
 
+#include <algorithm>
 #include <stdexcept>
 
 namespace crux::lowering {
@@ -438,6 +439,7 @@ void FunctionBuilder::close() {
     frame.str("");
     body.str("");
     slots.clear();
+    chain_successors.clear();
 }
 std::string FunctionBuilder::temp() {
     return "%v" + std::to_string(temporary++);
@@ -746,6 +748,14 @@ Value FunctionBuilder::phi(IrType type,
     std::string text = "phi " + type.text();
     for (size_t i = 0; i < incoming.size(); ++i) {
         expect("phi", type, incoming[i].first.type);
+        const auto chained = chain_successors.find(incoming[i].second);
+        if (chained != chain_successors.end() &&
+            std::find(chained->second.begin(), chained->second.end(), block) ==
+                chained->second.end()) {
+            throw std::logic_error("internal error: IR type mismatch: phi in %" + block +
+                                   " names %" + incoming[i].second +
+                                   ", whose switch was lowered as a compare chain");
+        }
         text += i ? ", [ " : " [ ";
         text += incoming[i].first.text;
         text += ", %";
@@ -766,7 +776,13 @@ void FunctionBuilder::switch_(const Value& value, const std::string& otherwise,
     }
     // FastISel selects no `switch`: a few cases become an icmp + br chain, which it does
     // select (simplifycfg turns the chain back into a switch at O2).
+    // The chain assumes no case target has a phi naming this block: only the first case (and
+    // `otherwise` when there is one case) is still entered from it. phi() enforces that.
     if (cases.size() <= switch_chain_limit) {
+        if (!cases.empty()) {
+            auto& successors = chain_successors[block];
+            successors = {cases[0].second, cases.size() == 1 ? otherwise : std::string()};
+        }
         for (size_t i = 0; i < cases.size(); ++i) {
             expect("switch case", value.type, cases[i].first.type);
             const bool last = i + 1 == cases.size();
