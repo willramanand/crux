@@ -11,7 +11,7 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
 - NOW: P1b 7 + 8 + 9a done. 7: `llvm_ir` 0.84x, D18 open (<= 0.70 needs steps 8-10). 8: `third_party/llvm` @6dfe1677,
   `src/codegen/llvm_api.*` (append to `.def` only), timings `llvm_loaded`; `emit_object` (`src/codegen/emit.*`, cruxc
   calls it in step 11), `src/codegen/link.*`; parity vs `clang -c` diff 0 Win + Linux, O0 + O2. WSL `/mnt/c`:
-  `project-tool` migrate-uninspectable fails (drvfs). 9a (`p1b-9a-detext`, 05bef56): no text reads outside
+  `project-tool` migrate-uninspectable fails (drvfs). 9a (`p1b-9a-detext`): no text reads outside
   `builder.cpp`, escapes `value` 0. G5 ref = `p6-snap/snap-main-8c` (`snap-e` predates step 6b `zeroext`).
 - R3 editors: branch `worktree-agent-a444167fd8d926c81` done, unreviewed. Bump Zed grammar `rev` if 350116e rewritten.
 - R3 LSP: branch `worktree-agent-a414fa39c8e133a83` (54c0b72) done, unreviewed. Merge: `Program` gains both

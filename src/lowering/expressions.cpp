@@ -434,7 +434,7 @@ Value Backend::expression(const Expr& e) {
     // The producer's own result type against the Crux type: a producer that emitted the wrong
     // width is a lowering bug, caught here rather than by every consumer.
     if (e.type.name == "void") {
-        if (value) {
+        if (value || !value.text.empty()) {
             type_mismatch("expression", "no value", value.type.text(), fn.function());
         }
     } else if (value.type != ir(e.type)) {

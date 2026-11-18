@@ -27,8 +27,7 @@ std::string take_message(const LlvmApi& api, char* message) {
     }
     return text;
 }
-// The vendored Targets.def lists X86 only, so only x86_64-* triples (X86 target only) are
-// initialized.
+// The vendored Targets.def lists X86 only, so only x86_64-* triples are initialized.
 bool initialize_target(const LlvmApi& api, std::string_view triple) {
     if (!triple.starts_with("x86_64-")) {
         return false;
