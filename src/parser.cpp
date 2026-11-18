@@ -467,7 +467,10 @@ class Parser {
         return 0;
     }
     void tree_limit(Expr& e) {
-        e.tree_depth = 1;
+        // A call through a dotted name keeps its segments' depth (see the name fold in
+        // postfix parsing).
+        e.tree_depth =
+            e.kind == Expr::Call ? 1 + static_cast<size_t>(std::ranges::count(e.text, '.')) : 1;
         for (const auto& arg : e.args) {
             e.tree_depth = std::max(e.tree_depth, arg->tree_depth + 1);
         }
@@ -698,6 +701,16 @@ class Parser {
                 take();
                 left->text += '.' + identifier().text;
                 left->span.end = ts[pos - 1].span.end;
+                // The checker expands a local-rooted dotted name into one Member node per
+                // segment, and every later pass recurses through that chain: charge it as
+                // expression depth here, before any tree is built.
+                ++left->tree_depth;
+                if (left->tree_depth > limits.expression) {
+                    s.fail("E0002",
+                           "expression tree depth exceeds the compiler's stack-derived limit of " +
+                               std::to_string(limits.expression),
+                           left->span);
+                }
                 continue;
             }
             if (at(".") && lowest <= 13) {

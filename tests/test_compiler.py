@@ -1914,6 +1914,25 @@ class CompilerTests(unittest.TestCase):
             "module x; fn main(){let x="+"-"*100000+"1;}",
         ):
             with self.subTest(absurd=absurd[:40]):self.reject(absurd,"E0002")
+        # Review finding: a dotted field chain is folded into one name token, and the checker
+        # expands it into one Member node per segment; the chain was not charged as expression
+        # depth, so a long one overflowed the stack (0xC00000FD at 12751 valid levels). The
+        # segments count against the expression limit (1024 at 256 MiB) before any tree exists.
+        def chain(levels):
+            structs="struct T0{x:i32;} "+"".join(f"struct T{i}{{next:T{i-1};}} " for i in range(1,levels+1))
+            return "module fields; "+structs+f"fn f(v:T{levels}):i32{{return v"+".next"*levels+".x;} fn main(){}"
+        self.accept(chain(1000))
+        self.reject(chain(1000),"E0002",env=small)
+        self.reject(chain(1100),"E0002")
+        self.reject(chain(14000),"E0002")  # under the aggregate limit (16384); crashed before
+        for absurd in (
+            "module fields; fn main(){let v=1;let x=v"+".a"*100000+";}",
+            "module fields; fn main(){let x=v"+".a"*100000+";}",
+            "module fields; fn main(){let v=1;v"+".a"*100000+"();}",
+        ):
+            with self.subTest(absurd=absurd[-40:]):
+                self.reject(absurd,"E0002")
+                self.reject(absurd,"E0002",env=small)
         # The per-file parse error cutoff defaults to 32 and is configurable (0 = unlimited).
         broken=self.fixture("module errors; fn main(){"+"let = 1;"*40+"}")
         def errors(*options):
