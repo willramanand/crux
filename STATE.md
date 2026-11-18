@@ -10,7 +10,7 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
   debt: ROADMAP P1 "Hardening debt". Follow-ups: `src/project.cpp:992` wrong path; `:892`/`:968` dangling `.cx`.
 - NOW: P1b 7 + 8a + 8b + 8d done. 7: `llvm_ir` 0.84x, D18 open (<= 0.70 needs in-process LLVM, steps 8-10). 8a:
   `third_party/llvm` @6dfe1677 (X86-only). 8b: `src/codegen/llvm_api.*` (table; later steps append to the `.def`
-  only), `crux_codegen`, `CRUX_LLVM_LIBRARY`, `llvm-smoke`. 8d, branch `p1b-8d-loaded` (5818273, 500c844): timings
+  only), `crux_codegen`, `CRUX_LLVM_LIBRARY`, `llvm-smoke`. 8d, branch `p1b-8d-loaded` (2718cb8, 4083f29): timings
   `llvm_loaded` (schema 0.2) + 8b nits. WSL on `/mnt/c`: `project-tool` migrate-uninspectable test fails (drvfs).
 - R3 editors: branch `worktree-agent-a444167fd8d926c81` done, unreviewed. Bump Zed grammar `rev` if 350116e rewritten.
 - R3 LSP: branch `worktree-agent-a414fa39c8e133a83` (54c0b72) done, unreviewed. Merge: `Program` gains both
