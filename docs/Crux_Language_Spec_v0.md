@@ -434,7 +434,17 @@ Generic bodies are checked against declared requirements without speculative ove
 
 `&Drawable` is an explicitly dynamically dispatched read-only interface reference. `&mut Drawable` is its exclusive mutable counterpart. An interface reference may be wider than an ordinary reference, and has the same escape restrictions. Generic `&T` with a declared interface constraint uses static dispatch. Only object-safe signatures qualify for interface references; generic methods and methods returning bare `Self` are not dynamically callable. Owned interface objects and richer dispatch features can be deferred with clear diagnostics.
 
-Closure expressions use `fn(parameters) { body }`; owned capture lists, when needed, are explicit, for example `fn [move request]() { ... }`. v0 callable captures are inferred only as non-escaping loans or copies; ownership transfers require a named `move` capture. Creating a closure does not imply heap allocation. Converting it into an owned callback requires an explicit owning callable constructor. Borrowed captures cannot escape. Overloaded callable conversion and implicit boxing are excluded.
+### Closures and callable types
+
+Closure expressions use `fn(parameters): R { body }`; capture lists are explicit only for moves: `fn [move request]() { ... }`.
+
+- Captures: a variable used without a capture-list entry is borrowed, `&` or `&mut` according to use; mutating a captured variable mutates the original. `[move x]` moves `x` into the closure (copies it when copyable). No implicit copies or clones.
+- A closure is an anonymous struct of its captures. If it borrows anything it is an anonymous `ref struct` (section 6) and obeys its storage and escape rules. Creating a closure never allocates.
+- Built-in call interfaces, written with function-signature syntax, are implemented by the compiler according to the body: `Fn(A, B): R` (reads captures; callable through `&`, any number of times), `FnMut(A): R` (mutates captures; callable through `&mut`), `FnOnce(): R` (may consume captures; callable once by value). `Fn` implies `FnMut` implies `FnOnce`. `fails E` may follow the result type.
+- Static dispatch (default): `fn sort_by<T, F: Fn(&T, &T): Ordering>(items: SliceMut<T>, compare: F)`; each closure type instantiates and may inline. Dynamic dispatch without allocation: `&Fn(Event)` / `&mut FnMut(Event)` interface references.
+- Function pointers: `fn(i32): bool` is a copyable one-pointer type for named functions and non-capturing closures. `extern "C" fn(...)` stays the separate C ABI type; capturing closures never convert to either.
+- Stored callbacks: `new` applied to a closure yields `own Fn(...)`, `own FnMut(...)` or `own FnOnce(...)`: `let handler: own FnMut(Event) = new fn [move state](e: Event) { state.apply(e); };`. All captures must be owned (a borrowing closure is a `ref struct` and cannot be allocated). Allocation uses `new`'s allocator rules.
+- Closures cannot refer to themselves and cannot declare type parameters; use named functions.
 
 The compiler's internal representation of captures and dispatch must be visible to inspection tooling. Library callback aliases should keep ordinary signatures readable.
 
@@ -512,17 +522,9 @@ Compiler-supported derived equality/hash/serialization may be considered after M
 
 `inline` and `noinline` are optimization requests, not alternate execution semantics. There is no mandatory force-inline feature initially. Cross-module inlining may invalidate caller caches when an implementation changes; ordinary non-inlined callers depend on published interface hashes. Expensive whole-program optimization and LTO are opt-in.
 
-### Future design: anonymous functions and closures
+### Closure implementation staging
 
-Anonymous functions and closures are planned features. Continue the current compiler and asset-packer milestones without implementing them prematurely.
-
-Use ordinary function-expression syntax: `fn(value: i32): i32 { return value * 2; }`. Preserve the proposed explicit ownership-capture form `fn [move resource]() { ... }`. Captures must obey Crux's normal copy, explicit move and borrowing rules. Borrowed captures cannot escape their valid scope. Capture support must never silently clone a resource or weaken safety checks.
-
-Creating a closure does not imply heap allocation. A capturing closure does not implicitly convert to a C function pointer. Owned callback conversion must be explicit, with its ownership, allocation and lifetime behavior specified.
-
-Before implementation, specify callable parameter and storage types, mutable captures, repeated versus consuming invocation, and explicit owned-callback conversion. Implement incrementally: noncapturing function expressions, then scoped borrowing closures, then owned captures and stored callbacks. Each stage requires ownership rejection tests and clear diagnostics for unsupported forms. Callable type spelling and callback-conversion APIs remain undecided; this note does not approve additional syntax for them.
-
-The current compiler explicitly reports function expressions and closures as unsupported. No closure capture or callback generation is implemented.
+Closures are specified in section 11. Implement incrementally: non-capturing function expressions and `fn(...)` pointer types, then borrowing closures (`ref struct` captures) with `Fn`/`FnMut`/`FnOnce` static dispatch, then `&Fn` references, then `[move]` captures and `own Fn…` stored callbacks. Each stage requires ownership rejection tests and clear diagnostics for unsupported forms. The current compiler reports function expressions and closures as unsupported.
 
 ### Future design: namespaced annotations
 
