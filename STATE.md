@@ -4,13 +4,9 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
 
 ## Current
 
-- R1, R1b (incl. step 9 typed IR builder), Q: done, pushed.
-- Rename to Crux: merged + pushed (ea4b7ed), GitHub repo `willramanand/crux`, remote updated. Script
-  `scripts/rename_to_crux.py` (`--check` = 0 pending); apply to every old branch before merge.
-  Follow-ups (verifier shoulds, verify at next milestone end): src/project.cpp:992 restore-fail message names
-  wrong path; :892/:968 dangling symlink `.cx` replaced silently (use `symlink_status`).
-- R1c: merged (9efb6c0, 0.3.10), review PASS + fixes verified. Linux Release not re-run after rename replay
-  (tier = Win Release + Linux Debug, both green). Old branches archived as 7 `backup/*` tags, deleted.
+- R1, R1b, Q, R1c (9efb6c0, 0.3.10) done. Rename to Crux pushed (ea4b7ed); `scripts/rename_to_crux.py` on old
+  branches before merge. Follow-ups (milestone end): src/project.cpp:992 restore-fail message names wrong path;
+  :892/:968 dangling symlink `.cx` replaced silently (use `symlink_status`). R1c Linux Release not re-run.
 - P1: design doc `docs/architecture/fast-builds.md` (22 steps, P1a-P1e).
 - R3 editors: branch `worktree-agent-a444167fd8d926c81` done, unreviewed. Bump Zed grammar `rev` if 350116e rewritten.
 - R3 LSP: branch `worktree-agent-a414fa39c8e133a83` (54c0b72) done, unreviewed. Merge note: `Program` gains both
@@ -20,7 +16,13 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
 ## Next
 
 1. P1a: steps 1, 1b, 1c, 2, 3 merged (d297809, 2a45302, 99ac20f, e47dee6, 788c2c0; not pushed; perf counters
-   unchanged by 1c). Next: step 4 (`struct_step` sanity, doc "Steps"), then 5, 6, phase end. One lane only.
+   unchanged by 1c). Step 4 (`struct_step` sanity) done on branch `p1-step4-struct-step`, merge pending
+   (result: fair, 1e8 calls both sides; C by-pointer = Crux; `PERFORMANCE.md` "`struct_step` sanity").
+   Next: step 5 `[S]` direct lld-link / ld.lld + embedded runtime: fast-builds.md "### Runtime + link" (line 173)
+   + "Steps" item 5 (line 279). Then 6, phase end. One lane only.
+   User review: D14 (fast-builds.md "Calls" 14: speed claims quote `c_byptr`, `c` stays band reference).
+   Pre-existing on main 3bb324d: conformance `test_package_integrity` fails - `docs/Crux_Language_Spec_v0.md`
+   92313 B vs manifest 82561 (spec design pass 3c929fe..f66e7c8 did not update `design_extensions_manifest.json`).
    Step 3 follow-ups (non-blocking, `-o` same at base): `--timings`/`-o` overwrite unloaded `.cx` (protects_input
    = loaded units only, src/main.cpp:486); Win case-variant of absent legacy name (`CAIRN.TOML`) created ->
    PKG0003 later (same_path case-sensitive fallback, src/source.cpp:278).
