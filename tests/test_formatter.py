@@ -268,11 +268,12 @@ class FormatterTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(),source)
 
     def test_file_count_is_not_capped(self):
-        # The prototype refused more than 128 file arguments.
-        paths=[]
+        # The prototype refused more than 128 file arguments. Names relative to cwd keep the
+        # command line under the Windows 32767-character limit however deep the work directory is.
+        names=[]
         for index in range(300):
-            path=self.root/('m%d.cx'%index);path.write_bytes(b'module m%d;\n'%index);paths.append(path)
-        self.invoke('--check',*paths)
+            path=self.root/('m%d.cx'%index);path.write_bytes(b'module m%d;\n'%index);names.append(path.name)
+        self.invoke('--check',*names)
 
     def refused(self,path,text,*arguments,env=None):
         report=json.loads(self.invoke(path,*arguments,'--format','json',expected=2,env=env).stdout)
