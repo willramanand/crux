@@ -19,11 +19,11 @@
    "counters": {
     "cold": {
      "functions_lowered": 362,
-     "ir_instructions": 95113,
+     "ir_instructions": 101920,
      "cgus_built": 1,
      "cgus_reused": 0,
      "processes_spawned": 2,
-     "bytes_hashed": 4769597
+     "bytes_hashed": 5136833
     },
     "noop": {
      "functions_lowered": 0,
@@ -31,19 +31,19 @@
      "cgus_built": 0,
      "cgus_reused": 1,
      "processes_spawned": 0,
-     "bytes_hashed": 4769597
+     "bytes_hashed": 5136833
     },
     "one-body": {
      "functions_lowered": 362,
-     "ir_instructions": 95119,
+     "ir_instructions": 101926,
      "cgus_built": 1,
      "cgus_reused": 0,
      "processes_spawned": 2,
-     "bytes_hashed": 4769913
+     "bytes_hashed": 5137148
     }
    },
-   "recorded_utc": "2026-11-18T09:00:03+00:00",
-   "reason": "fast-builds step 5: panic runtime embedded in cruxc, no per-build runtime compile (cold processes_spawned 3 -> 2)",
+   "recorded_utc": "2026-11-18T09:52:26+00:00",
+   "reason": "fast-builds step 6 O0 IR shape: Direct values move leaf by leaf (scalar params, leaf stores), results above 3 leaves sret, small switches as compare chains, literal sizes; more but FastISel-selectable instructions",
    "crux_version": "crux 0.3.10-prototype"
   },
   "windows-amd64": {
@@ -54,11 +54,11 @@
    "counters": {
     "cold": {
      "functions_lowered": 362,
-     "ir_instructions": 95113,
+     "ir_instructions": 101920,
      "cgus_built": 1,
      "cgus_reused": 0,
      "processes_spawned": 2,
-     "bytes_hashed": 4759848
+     "bytes_hashed": 5127084
     },
     "noop": {
      "functions_lowered": 0,
@@ -66,19 +66,19 @@
      "cgus_built": 0,
      "cgus_reused": 1,
      "processes_spawned": 0,
-     "bytes_hashed": 4759848
+     "bytes_hashed": 5127084
     },
     "one-body": {
      "functions_lowered": 362,
-     "ir_instructions": 95119,
+     "ir_instructions": 101926,
      "cgus_built": 1,
      "cgus_reused": 0,
      "processes_spawned": 2,
-     "bytes_hashed": 4760164
+     "bytes_hashed": 5127399
     }
    },
-   "recorded_utc": "2026-11-18T08:56:54+00:00",
-   "reason": "fast-builds step 5: panic runtime embedded in cruxc, no per-build runtime compile (cold processes_spawned 3 -> 2)",
+   "recorded_utc": "2026-11-18T09:32:22+00:00",
+   "reason": "fast-builds step 6 O0 IR shape: Direct values move leaf by leaf (scalar params, leaf stores), >3-leaf results sret, small switches as compare chains, literal sizes; more but FastISel-selectable instructions (lowering_mix ISel 357 -> 63 ms)",
    "crux_version": "crux 0.3.10-prototype"
   }
  },
@@ -102,6 +102,16 @@
    "platform": "linux-x86_64",
    "recorded_utc": "2026-11-18T09:00:03+00:00",
    "reason": "fast-builds step 5: panic runtime embedded in cruxc, no per-build runtime compile (cold processes_spawned 3 -> 2)"
+  },
+  {
+   "platform": "windows-amd64",
+   "recorded_utc": "2026-11-18T09:32:22+00:00",
+   "reason": "fast-builds step 6 O0 IR shape: Direct values move leaf by leaf (scalar params, leaf stores), >3-leaf results sret, small switches as compare chains, literal sizes; more but FastISel-selectable instructions (lowering_mix ISel 357 -> 63 ms)"
+  },
+  {
+   "platform": "linux-x86_64",
+   "recorded_utc": "2026-11-18T09:52:26+00:00",
+   "reason": "fast-builds step 6 O0 IR shape: Direct values move leaf by leaf (scalar params, leaf stores), results above 3 leaves sret, small switches as compare chains, literal sizes; more but FastISel-selectable instructions"
   }
  ]
 }
