@@ -1,0 +1,97 @@
+{
+ "schema": "crux-perf-gate/1",
+ "project": {
+  "generator": "scripts/gen_project.py",
+  "size": "10k",
+  "seed": 1
+ },
+ "scenarios": [
+  "cold",
+  "noop",
+  "one-body"
+ ],
+ "platforms": {
+  "linux-x86_64": {
+   "project": {
+    "format_version": 2,
+    "crux_digest": "641853eaf8adacfc8622d82d2427207655cdbc364cb3fa0c6a52cefbf7fbe063"
+   },
+   "counters": {
+    "cold": {
+     "functions_lowered": 362,
+     "ir_instructions": 95113,
+     "cgus_built": 1,
+     "cgus_reused": 0,
+     "processes_spawned": 3,
+     "bytes_hashed": 4769597
+    },
+    "noop": {
+     "functions_lowered": 0,
+     "ir_instructions": 0,
+     "cgus_built": 0,
+     "cgus_reused": 1,
+     "processes_spawned": 0,
+     "bytes_hashed": 4769597
+    },
+    "one-body": {
+     "functions_lowered": 362,
+     "ir_instructions": 95119,
+     "cgus_built": 1,
+     "cgus_reused": 0,
+     "processes_spawned": 2,
+     "bytes_hashed": 4769913
+    }
+   },
+   "recorded_utc": "2026-11-18T03:24:46+00:00",
+   "reason": "step 3: first record (timings schema 0.2 counters)",
+   "crux_version": "crux 0.3.10-prototype"
+  },
+  "windows-amd64": {
+   "project": {
+    "format_version": 2,
+    "crux_digest": "641853eaf8adacfc8622d82d2427207655cdbc364cb3fa0c6a52cefbf7fbe063"
+   },
+   "counters": {
+    "cold": {
+     "functions_lowered": 362,
+     "ir_instructions": 95113,
+     "cgus_built": 1,
+     "cgus_reused": 0,
+     "processes_spawned": 3,
+     "bytes_hashed": 4759848
+    },
+    "noop": {
+     "functions_lowered": 0,
+     "ir_instructions": 0,
+     "cgus_built": 0,
+     "cgus_reused": 1,
+     "processes_spawned": 0,
+     "bytes_hashed": 4759848
+    },
+    "one-body": {
+     "functions_lowered": 362,
+     "ir_instructions": 95119,
+     "cgus_built": 1,
+     "cgus_reused": 0,
+     "processes_spawned": 2,
+     "bytes_hashed": 4760164
+    }
+   },
+   "recorded_utc": "2026-11-18T03:20:23+00:00",
+   "reason": "step 3: first record (timings schema 0.2 counters)",
+   "crux_version": "crux 0.3.10-prototype"
+  }
+ },
+ "history": [
+  {
+   "platform": "windows-amd64",
+   "recorded_utc": "2026-11-18T03:20:23+00:00",
+   "reason": "step 3: first record (timings schema 0.2 counters)"
+  },
+  {
+   "platform": "linux-x86_64",
+   "recorded_utc": "2026-11-18T03:24:46+00:00",
+   "reason": "step 3: first record (timings schema 0.2 counters)"
+  }
+ ]
+}

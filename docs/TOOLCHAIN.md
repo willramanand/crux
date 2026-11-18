@@ -78,6 +78,16 @@ Compiler diagnostics retain schema 1.0; compiler capabilities retain schema 0.1 
 
 Graph validation reports actual lock reuse. Compiler/execution phase `cache_hit:null` means unmeasured. Compiler `--timings` provides its finer stages and cache decisions. A cache directory alone is not evidence of a hit.
 
+`--timings FILE` (cruxc `check|build|run`; `crux build|run` passes it through to cruxc) writes schema 0.2: `{"schema_version":"0.2","cache_hit":bool,"runtime_cache_hit":bool,"milliseconds":{stage:ms},"counters":{...}}`. Stages appear only when they ran. Counters are deterministic: equal inputs and cache state give equal values on any host directory and cruxc build type; `scripts/perf_gate.py` gates them exactly (`benchmarks/perf-gate/expected.json`, pre-push).
+
+- `functions_lowered`: `define`s in the emitted LLVM module (drop helpers and the entry point included); 0 on a cache hit.
+- `ir_instructions`: instruction lines inside those definitions.
+- `cgus_built` / `cgus_reused`: codegen units lowered + compiled vs taken from the cache (today one unit per program).
+- `processes_spawned`: child processes cruxc started (runtime compile, object generation, IR verify on failure, link); not the program `run` executes.
+- `bytes_hashed`: bytes of compiler-determined content fingerprinted (module sources, interfaces, IR). Native artifacts (object, executable, runtime) and key strings (paths, environment) are also hashed but vary per host or directory, so are not counted.
+
+Schema 0.1 (before P1 step 3) had no `counters`. Test-only: `CRUX_INTERNAL_SLOW_LLVM_IR_MS=N` (decimal, at most 600000; anything else ignored) busy-waits N ms in `llvm_ir`, so perf-gate tests can show a slowed build failing the CPU-time ratio.
+
 Compiler caches default to `.crux/compiler/cache`. The project driver explicitly roots these in the project, independently of invocation directory. Source-plan identity, loaded sources, interfaces, compiler/toolchain, options, target, runtime and relevant environment affect reuse. Fixed runtime objects validate transitive header/object content independently. Whole-graph object emission remains; selective module emission and native/binding/download caches are future work.
 
 Orchestration/capture is serial and uses structured argv, including paths with spaces/shell metacharacters. Parallel scheduling requires child-specific redirection. Execution is not sandboxed or hermetic. The configured native Clang/host SDK is the current selected provider; missing compiler/unsupported targets fail explicitly.

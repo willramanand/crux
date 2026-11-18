@@ -156,7 +156,7 @@ void help() {
            "  crux new DIRECTORY [--lib]\n"
            "  crux add ALIAS --path DIRECTORY\n"
            "  crux fetch|check|build|run|test|plan [--manifest-path PATH] [--locked] [--offline]\n"
-           "  crux build|run [--release] [-o PATH]\n"
+           "  crux build|run [--release] [-o PATH] [--timings PATH.json]\n"
            "  crux test [--release]  (standalone tests/*.cx programs; zero means success)\n"
            "  crux migrate [DIRECTORY]  (explicit legacy format migration)\n"
            "  crux fmt FILE... [--check] [--config PATH]\n"
@@ -179,7 +179,7 @@ int run_project(int argc, char** argv) {
         }
     }
     try {
-        fs::path manifest = fs::current_path(), output, path;
+        fs::path manifest = fs::current_path(), output, path, timings;
         std::vector<std::string> positional;
         bool release = false, library = false;
         std::string target = host;
@@ -211,6 +211,8 @@ int run_project(int argc, char** argv) {
                 target = value();
             } else if (arg == "-o") {
                 output = value();
+            } else if (arg == "--timings") {
+                timings = value();
             } else if (arg == "--path") {
                 path = value();
             } else if (arg.starts_with('-')) {
@@ -259,7 +261,7 @@ int run_project(int argc, char** argv) {
         }
         const bool executable_command = report.command == "build" || report.command == "run";
         if ((library && report.command != "new") || (!path.empty() && report.command != "add") ||
-            (!output.empty() && !executable_command) ||
+            ((!output.empty() || !timings.empty()) && !executable_command) ||
             (release && !executable_command && report.command != "test")) {
             throw cp::Error("PKG0001", "option does not apply to the requested command");
         }
@@ -334,27 +336,36 @@ int run_project(int argc, char** argv) {
             if (release) {
                 command.push_back("--release");
             }
+            auto guard_metadata = [&](const fs::path& written, const char* what) {
+                for (const auto& [id, package] : graph.packages) {
+                    (void)id;
+                    bool metadata = crux::same_path(written, package.root / "crux.toml") ||
+                                    crux::same_path(written, package.root / "crux.lock");
+                    for (const auto& format : cp::legacy_formats) {
+                        metadata = metadata ||
+                                   crux::same_path(written, package.root / format.manifest) ||
+                                   crux::same_path(written, package.root / format.lock);
+                    }
+                    if (metadata) {
+                        throw cp::Error("PKG0003",
+                                        std::string(what) +
+                                            " must not overwrite package metadata or a linked "
+                                            "alias of it");
+                    }
+                }
+            };
+            if (!timings.empty()) {
+                fs::path report_path = fs::absolute(timings);
+                guard_metadata(report_path, "timings report");
+                command.insert(command.end(), {"--timings", report_path.string()});
+            }
             if (report.command != "check") {
                 if (destination.empty()) {
                     destination = root / ".crux/build" / (release ? "release" : "dev") /
                                   (entry.name + executable_suffix);
                 }
                 destination = fs::absolute(destination);
-                for (const auto& [id, package] : graph.packages) {
-                    (void)id;
-                    bool metadata = crux::same_path(destination, package.root / "crux.toml") ||
-                                    crux::same_path(destination, package.root / "crux.lock");
-                    for (const auto& format : cp::legacy_formats) {
-                        metadata = metadata ||
-                                   crux::same_path(destination, package.root / format.manifest) ||
-                                   crux::same_path(destination, package.root / format.lock);
-                    }
-                    if (metadata) {
-                        throw cp::Error(
-                            "PKG0003",
-                            "output must not overwrite package metadata or a linked alias of it");
-                    }
-                }
+                guard_metadata(destination, "output");
                 command.insert(command.end(), {"-o", destination.string()});
             }
             start = std::chrono::steady_clock::now();

@@ -75,6 +75,8 @@ benchmarks/performance/<UTC date>/<os>-builds-<label>.json:
 Usage (Windows: run from a VS x64 environment or pass --include / --lib for clang):
   python -I scripts/benchmark_builds.py --crux PATH/crux.exe [--baseline-crux PATH/crux.exe]
       --work DIR [--sizes 10k,100k] [--opts O0,O2] [--samples 5] [--samples-1m 1] [--check]
+  --crux-env NAME=VALUE (repeatable) sets a variable for --crux builds only, never the baseline
+  (scripts/perf_gate.py tests slow the candidate with CRUX_INTERNAL_SLOW_LLVM_IR_MS).
 """
 import argparse
 import contextlib
@@ -295,14 +297,18 @@ class Tool:
 class Crux(Tool):
     twin = "crux"
 
-    def __init__(self, name, crux):
+    def __init__(self, name, crux, extra_env=None):
         super().__init__(name)
+        self.extra_env = dict(extra_env or {})  # --crux-env: this tool only (A/B test hook)
         self.crux = Path(crux).resolve()
         self.cruxc = self.crux.with_name("cruxc" + EXE)
         if not self.crux.is_file() or not self.cruxc.is_file():
             self.unavailable(f"missing {self.crux} or its sibling cruxc")
             return
         self.version = first_line([str(self.crux), "--version"])
+
+    def env(self):
+        return os.environ | self.extra_env if self.extra_env else None
 
     def app(self):
         return self.project / "crux" / "app"
@@ -335,6 +341,8 @@ class Crux(Tool):
 
     def describe(self):
         info = super().describe()
+        if self.extra_env:
+            info["extra_env"] = self.extra_env
         if self.status != "unavailable":
             info |= {"paths": {"crux": str(self.crux), "cruxc": str(self.cruxc)},
                      "sha256": {"crux": sha256(self.crux), "cruxc": sha256(self.cruxc)}}
@@ -1083,6 +1091,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--crux", type=Path, required=True, help="crux executable (cruxc beside it)")
     parser.add_argument("--baseline-crux", type=Path, help="A/B: baseline crux (cruxc beside it)")
+    parser.add_argument("--crux-env", action="append", default=[], metavar="NAME=VALUE",
+                        help="environment for --crux builds only, not the baseline (test hook, e.g. "
+                             "CRUX_INTERNAL_SLOW_LLVM_IR_MS; recorded in tools.crux.extra_env)")
     parser.add_argument("--work", type=Path, required=True, help="scratch directory (projects, build dirs)")
     parser.add_argument("--out", type=Path, help="result JSON (default benchmarks/performance/<date>/...)")
     parser.add_argument("--label", default="baseline")
@@ -1146,6 +1157,12 @@ def main(argv=None):
             parser.error(f"unknown {name}: {', '.join(bad)}")
     if args.samples < 1 or args.samples_1m < 1:
         parser.error("samples must be >= 1")
+    crux_env = {}
+    for item in args.crux_env:
+        name, sep, value = item.partition("=")
+        if not sep or not name:
+            parser.error(f"--crux-env needs NAME=VALUE, got {item!r}")
+        crux_env[name] = value
     sys.setrecursionlimit(10_000)
     args.work = args.work.resolve()
     args.work.mkdir(parents=True, exist_ok=True)
@@ -1156,7 +1173,7 @@ def main(argv=None):
     ninja = find_ninja(args.ninja)
     include, lib = paths_arg(args.include), paths_arg(args.lib)
     makers = {
-        "crux": lambda: [Crux("crux", args.crux)] + ([Crux("crux-baseline", args.baseline_crux)]
+        "crux": lambda: [Crux("crux", args.crux, crux_env)] + ([Crux("crux-baseline", args.baseline_crux)]
                                                        if args.baseline_crux else []),
         "c": lambda: [Ninja("c", clang, ninja, "c11", include, lib)],
         "cpp": lambda: [Ninja("cpp", cxx_for(clang), ninja, "c++20", include, lib)],

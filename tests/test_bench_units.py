@@ -356,6 +356,22 @@ class RunBlockTests(unittest.TestCase):
         self.assertEqual([t[0] for t in trace], ["gate", "keep", "gate", "keep", "gate", "keep", "gate"])
 
 
+class CruxEnvTests(unittest.TestCase):
+    def test_extra_env_reaches_the_candidate_only(self):
+        candidate = bench.Crux("crux", "missing-crux", {"CRUX_INTERNAL_SLOW_LLVM_IR_MS": "5"})
+        baseline = bench.Crux("crux-baseline", "missing-crux")
+        env = candidate.env()
+        self.assertEqual(env["CRUX_INTERNAL_SLOW_LLVM_IR_MS"], "5")
+        self.assertEqual(env.get("PATH"), os.environ.get("PATH"), "the rest of the environment is inherited")
+        self.assertIsNone(baseline.env(), "the baseline inherits the plain environment")
+        self.assertEqual(candidate.describe()["extra_env"], {"CRUX_INTERNAL_SLOW_LLVM_IR_MS": "5"})
+        self.assertNotIn("extra_env", baseline.describe())
+
+    def test_crux_env_needs_name_and_value(self):
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            bench.main(["--crux", "x", "--work", tempfile.gettempdir(), "--crux-env", "NOVALUE"])
+
+
 class OwnerTests(unittest.TestCase):
     def test_default_owner_is_unique_and_crux_side(self):
         owner = bench.default_owner()
