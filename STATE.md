@@ -15,13 +15,13 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
 
 ## Next
 
-1. P1a: steps 1, 1b, 1c, 2, 3 merged (d297809, 2a45302, 99ac20f, e47dee6, 788c2c0; not pushed; perf counters
-   unchanged by 1c). Step 4 (`struct_step` sanity) done on branch `p1-step4-struct-step`, merge pending
-   (result: fair, 1e8 calls both sides; C by-pointer = Crux; `PERFORMANCE.md` "`struct_step` sanity").
-   Next: step 5 `[S]` direct lld-link / ld.lld + embedded runtime: fast-builds.md "### Runtime + link" (line 173)
-   + "Steps" item 5 (line 279). Then 6, phase end. One lane only.
-   User review: D14 (fast-builds.md "Calls" 14: speed claims quote `c_byptr`, `c` stays band reference).
-   Main 3bb324d: conformance `test_package_integrity` fails (spec pass ..f66e7c8: Spec_v0 92313 B, manifest 82561).
+1. P1a: steps 1, 1b, 1c, 2, 3 merged (d297809, 2a45302, 99ac20f, e47dee6, 788c2c0; not pushed). Step 4 on branch
+   `p1-step4-struct-step`, step 5 on `p1-step5-direct-lld` (stacked on 4; 6bf337d manifest refresh, 0c33168
+   embed + direct lld): merges pending, 4 first. Step 5: link Win 79 -> 39 ms, Linux 20 -> 12 ms, cold
+   `processes_spawned` 3 -> 2 (both re-recorded). Next: step 6 `[O]` O0 IR shape A/B: fast-builds.md "### O0 IR
+   shape (FastISel)" (lines 144-153) + "Steps" item 6 (lines 282-284). Then phase end (0.3.11 bump). One lane.
+   User review: D14 (fast-builds.md "Calls" 14: speed claims quote `c_byptr`, `c` stays band reference);
+   D15 (Calls 15: timings JSON drops `runtime_cache_hit` + runtime stages, schema stays 0.2).
    Step 3 follow-ups (non-blocking, `-o` same at base): `--timings`/`-o` overwrite unloaded `.cx` (protects_input
    = loaded units only, src/main.cpp:486); Win case-variant of absent legacy name (`CAIRN.TOML`) created ->
    PKG0003 later (same_path case-sensitive fallback, src/source.cpp:278).

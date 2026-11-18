@@ -411,6 +411,9 @@ Phase P1e: O2, link, sign-off:
 14. D14 (step 4): `struct_step` C reference. The R1 `c` (by value) stays the band / continuity reference.
     Speed claims quote `c_byptr` (like-for-like; Crux ~= C), never the 12x vs `c`. Alt: retire `c` as a
     reference, or make `c_byptr` the band reference.
+15. D15 (step 5): timings JSON drops `runtime_cache_hit` (no runtime cache left) + stages `runtime_compilation` /
+    `runtime_cache_validation`; schema stays 0.2 (fields only removed, readers ignore absence). Alt: keep the
+    field as constant `true`, or bump to 0.3.
 
 ## Implementation notes
 
@@ -770,3 +773,24 @@ Step 4 (`struct_step` sanity): `scripts/benchmark_runtime.py` `call_site_evidenc
   `tsc_cycles_per_iteration`. `GetProcessTimes` CPU is 15.6 ms granular.
 - First `c_nohole` try (explicit `pad` field) gave byte-identical code: SROA still splits `x` from a 28-byte
   tail. Replaced by `c_x64` (`x` widened).
+
+Step 5 (direct link + embedded runtime): `runtime/panic.c`, `scripts/embed_runtime.cmake`,
+`scripts/link_command.cmake`, `src/runtime_embed.{hpp,cpp}`; ctest `runtime-embed` replaces `runtime-cache`.
+- Axes = host triple only (`native_target_available` = host x86_64 win/linux) x O0/O2 x trace = 4 objects
+  (3-7 KB each on Windows). The 5 non-host profiles stay check-only; `build` for them still stops at E0901. A
+  native target with no embedded runtime -> E9000 "rebuild the compiler on that host".
+- Link capture: configure runs `clang -### -target <triple> <flags> crux-link-input.o -o crux-link-output[.exe]`,
+  parses the one link line into argv (tokens quoted `"..."`, `\"` / `\\` unescaped), argv[0] = linker. cruxc
+  swaps the input placeholder for `object + panic.o` and the output placeholder (whole token or `-out:` suffix).
+  Windows: `LIB` set to the host lib dirs during capture + `-L` each -> no relative `-libpath:lib\amd64` from the
+  driver; any relative libpath is dropped anyway. Cruxc started outside vcvars links the same. Linux: the
+  configured LLD (`--ld-path`) flows into the captured argv. Linker path + mtime join the toolchain key.
+- Runtime bytes: written into the per-build staging dir on each miss, linked, then published as
+  `cache/<slot>/panic.o` (unrecorded, outside the artifact list; `scripts/benchmark.py` link-only reuses it). No
+  shared runtime slot, lock or header records; old `runtime/` slots ignored. `runtime_cache.cpp` 4096-path bound
+  retired with it. Runtime fingerprint (<= 7 KB/build) not in `bytes_hashed` (like the old runtime record).
+- Measured (Release, paired interleaved, 9 pairs + warm-up, fresh cache root, host lease; base = main 5a3924e):
+  Win `link` median 78.8 -> 38.9 ms tiny, 79.2 -> 39.0 `lowering_mix` 64 KiB (paired delta -41.5 / -37.9);
+  cold wall tiny 181 -> 85 ms (runtime compile gone). Linux (WSL2, ld.lld) 19.5 -> 11.5 / 22.5 -> 14.1 ms (-8.2 /
+  -8.7): driver spawn removed. Counters: `cold.processes_spawned` 3 -> 2 both platforms; no other drift.
+- One commit for embed + link (deviation from 2): both rewrite the same `main.cpp` build block.
