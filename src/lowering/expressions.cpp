@@ -111,15 +111,15 @@ Value Backend::cast(const Value& v, const Type& from, const Type& to, Span span)
     const bool check_low = minimum(to) > minimum(from);
     const bool check_high = maximum(to) < maximum(from);
     if (check_low || check_high) {
-        const auto& source = v.type;
+        const auto& source_type = v.type;
         const bool sign = from.signed_int();
         std::optional<Value> invalid;
         if (check_low) {
-            invalid = fn.icmp(Pred::Slt, v, fn.integer(source, number(minimum(to))));
+            invalid = fn.icmp(Pred::Slt, v, fn.integer(source_type, number(minimum(to))));
         }
         if (check_high) {
-            auto high =
-                fn.icmp(sign ? Pred::Sgt : Pred::Ugt, v, fn.integer(source, number(maximum(to))));
+            auto high = fn.icmp(sign ? Pred::Sgt : Pred::Ugt, v,
+                                fn.integer(source_type, number(maximum(to))));
             invalid = invalid ? fn.binary(BinOp::Or, *invalid, high) : high;
         }
         guard(*invalid, "P0004", span);
