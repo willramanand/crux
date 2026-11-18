@@ -167,6 +167,10 @@ Doc check: G5 diff 0 (plain + trace); `ir-builder` ctest; G6 not raised.
 - Callers: module.cpp:99-101, ir.cpp:68-70, expressions.cpp:247-286 (`constant_text` -> `Init`), types.cpp:94-100.
 - Check: G5 diff 0; ir-builder: one global per Kind, exact text.
 - Stop if: initializer form outside the 5 kinds (e.g. `ptr @x` element).
+- Done (notes): `Init` + `init_text` + `escape_bytes` in builder.{hpp,cpp} (`Init::integer/floating/zero/bytes/array`
+  factories); `init_text` checks Bytes (`[len+1 x i8]`) and Array (length, element) against the global's type, mismatch
+  = IR type-mismatch error. `constant_text` -> `Backend::constant_init` (`zero_bits` = Zero, Integer "0", +0.0 bits);
+  dedupe key `ty + ' ' + init_text`. Test `@.msg0` now `c"\61\00"` (input is raw bytes). G5 2362/2362 identical.
 
 ### 9c [S] `Ref` + `Sink` + `TextSink` (`src/lowering/sink.hpp`)
 - `struct Ref { const void* p = nullptr; explicit operator bool() const { return p != nullptr; } bool
