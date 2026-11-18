@@ -328,6 +328,20 @@ class FormatterTests(unittest.TestCase):
         refused=self.checked('@'+str(bounded),env=limit,expected=2)
         self.assertEqual(refused['diagnostics'][0]['code'],'FMT0001')
         self.assertIn('path list exceeds',refused['diagnostics'][0]['message'])
+        # Review finding: listed paths are relative to the current directory (not the list's).
+        lists=self.root/'lists';lists.mkdir()
+        relative=lists/'relative.txt';relative.write_bytes(b'many/module_with_a_long_descriptive_name_0001.cx\n')
+        self.assertEqual(len(self.checked('@'+str(relative),cwd=self.root)['files']),1)
+        self.assertEqual(self.checked('@'+str(relative),cwd=lists,expected=2)['diagnostics'][0]['code'],'FMT0002')
+        # A NUL cut the path at the OS boundary silently, and invalid UTF-8 surfaced a bare OS
+        # error: both are refused as FMT0001 naming the list and line, before anything is read.
+        for name,line in (('nul',head.rstrip(b'\n')+b'\0.bak'),('utf8',b'bad\xff.cx')):
+            with self.subTest(name=name):
+                listing=lists/(name+'.txt');listing.write_bytes(b'\n'+head.rstrip(b'\n')+b'\r\n'+line+b'\n')
+                report=self.checked('@'+str(listing),expected=2)
+                self.assertEqual(report['diagnostics'][0]['code'],'FMT0001',report)
+                self.assertIn('@'+str(listing)+':3: ',report['diagnostics'][0]['message'])
+                self.assertIn('NUL byte' if name=='nul' else 'not valid UTF-8',report['diagnostics'][0]['message'])
 
     def refused(self,path,text,*arguments,env=None):
         report=json.loads(self.invoke(path,*arguments,'--format','json',expected=2,env=env).stdout)

@@ -1,6 +1,7 @@
 #include "config.hpp"
 #include "formatter.hpp"
 #include "project.hpp"
+#include "utf8.h"
 
 #include <array>
 #include <map>
@@ -98,7 +99,9 @@ std::string input() {
 // `@LIST` operands: one path per line (relative to the current directory), so any number of
 // files fits regardless of the host's command-line length. A UTF-8 BOM, CR line endings and
 // blank lines are ignored; lines are not trimmed or nested. The list is untrusted metadata,
-// bounded like manifests (metadata_size_limit).
+// bounded like manifests (metadata_size_limit). Each path must be UTF-8 without NUL bytes (a NUL
+// would silently cut the path at the OS boundary; invalid UTF-8 has no portable path spelling):
+// such a line is refused as FMT0001 naming `@LIST:LINE`.
 std::vector<fs::path> response_file(const std::string& name) {
     if (name.empty()) {
         throw FormatError("FMT0001", "@ must be followed by a path list file");
@@ -116,16 +119,25 @@ std::vector<fs::path> response_file(const std::string& name) {
         text.remove_prefix(3);
     }
     std::vector<fs::path> paths;
-    while (!text.empty()) {
+    for (size_t number = 1; !text.empty(); ++number) {
         const auto end = text.find('\n');
         auto line = text.substr(0, end);
         text.remove_prefix(end == std::string_view::npos ? text.size() : end + 1);
         if (line.ends_with('\r')) {
             line.remove_suffix(1);
         }
-        if (!line.empty()) {
-            paths.emplace_back(std::u8string(line.begin(), line.end()));
+        if (line.empty()) {
+            continue;
         }
+        const auto where = "@" + name + ":" + std::to_string(number) + ": ";
+        if (line.find('\0') != std::string_view::npos) {
+            throw FormatError("FMT0001", where + "path contains a NUL byte");
+        }
+        const auto* bytes = reinterpret_cast<const unsigned char*>(line.data());
+        if (!crux_utf8_validate(bytes, line.size()).valid) {
+            throw FormatError("FMT0001", where + "path is not valid UTF-8");
+        }
+        paths.emplace_back(std::u8string(line.begin(), line.end()));
     }
     return paths;
 }
@@ -221,7 +233,8 @@ int run_formatter(int argc, char** argv) {
                        "crux fmt --stdin --stdin-filepath PATH [--check] [--config PATH]\n"
                        "No operand: every .cx source of the package around the current "
                        "directory.\n"
-                       "DIR: every .cx file below it. @LIST: one path per line.\n"
+                       "DIR: every .cx file below it (links skipped). @LIST: one UTF-8 path per "
+                       "line, relative to the current directory.\n"
                        "Files are replaced only after all inputs pass syntax/preservation checks.\n"
                        "Exit: 0 success, 1 needs formatting in check mode, 2 error.\n"
                        "Syntax/configuration errors apply no edits; replacements are atomic per "
