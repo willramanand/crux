@@ -14,6 +14,7 @@
 #include <windows.h>
 #else
 #include <pthread.h>
+#include <sys/resource.h>
 #endif
 
 namespace crux {
@@ -32,7 +33,25 @@ constexpr size_t aggregate_level_bytes = size_t{16} * 1024;   // struct S1 { v: 
 // Never below the budget every host executable's main thread has.
 constexpr size_t smallest_frontend_stack = main_thread_stack_size;
 
-thread_local size_t stack_budget = main_thread_stack_size;
+// Budget of a thread run_on_frontend_stack did not start: main_thread_stack_size, lowered on POSIX
+// to the RLIMIT_STACK soft limit the main thread was started with (`ulimit -s 1024` gives a 1 MiB
+// main stack; assuming 8 MiB there let a deep source overflow it instead of getting E0002).
+// Windows main threads reserve main_thread_stack_size through /STACK (stack-reserve test).
+size_t calling_thread_stack() {
+#ifdef _WIN32
+    return main_thread_stack_size;
+#else
+    static const size_t size = [] {
+        rlimit limit{};
+        if (getrlimit(RLIMIT_STACK, &limit) != 0 || limit.rlim_cur == RLIM_INFINITY) {
+            return main_thread_stack_size;
+        }
+        return std::min(main_thread_stack_size, static_cast<size_t>(limit.rlim_cur));
+    }();
+    return size;
+#endif
+}
+thread_local size_t stack_budget = calling_thread_stack();
 
 struct Task {
     const std::function<int()>* body;
@@ -104,7 +123,7 @@ int run_on_frontend_stack(const std::function<int()>& body) {
     Task task{&body, frontend_stack(), 1, {}};
     if (!start_and_join(task)) {
         // No address space or thread for the big stack (a constrained host): compile on the
-        // calling thread instead. Its budget (main_thread_stack_size) stays in force, so the
+        // calling thread instead. Its budget (calling_thread_stack) stays in force, so the
         // depth guards shrink to fit it and deep sources get E0002 rather than a crash.
         return body();
     }
