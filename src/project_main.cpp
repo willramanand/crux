@@ -338,6 +338,8 @@ int run_project(int argc, char** argv) {
         }
         auto compile = [&](const cp::Graph& graph, fs::path destination) {
             const auto& entry = graph.packages.at(graph.entry);
+            // cruxc checks its cache root from `compiler` down; `.crux` is the project's.
+            crux::require_no_links(root, fs::path(".crux") / "compiler", "cache directory");
             PlanFile plan(cp::source_plan(graph));
             std::vector<std::string> command{compiler.string(),
                                              report.command == "check" ? "check" : "build",
@@ -384,6 +386,12 @@ int run_project(int argc, char** argv) {
                 if (destination.empty()) {
                     destination = root / ".crux/build" / (release ? "release" : "dev") /
                                   (entry.name + executable_suffix);
+                }
+                // Default (and test) products live under the project's `.crux`: refuse a planted
+                // link there before cruxc creates, locks or replaces anything through it.
+                const auto inside = destination.lexically_normal().lexically_relative(root);
+                if (!inside.empty() && *inside.begin() == ".crux") {
+                    crux::require_no_links(root, inside.parent_path(), "build output directory");
                 }
                 destination = fs::absolute(destination);
                 guard_metadata(destination, "output");

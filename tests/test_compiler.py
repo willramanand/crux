@@ -2437,6 +2437,96 @@ fn main():i32{
         after={p:p.stat().st_mtime_ns for p in (WORK/".crux").rglob("*") if p.is_file()}
         self.assertEqual(before,after)
 
+    def test_cache_links_are_refused(self):
+        """A checkout may ship `.crux` (or anything below it) as a link: cruxc must refuse it with
+        E9000 instead of emptying staging or renaming artifacts through it, and the link target
+        stays byte for byte unchanged. Windows plants both a junction (always allowed) and a
+        directory symlink (when the privilege is held)."""
+        import shutil
+        text="module guard; fn main():i32{return 0;}"
+        exe=".exe" if os.name=="nt" else ""
+        kinds=("junction","symlink") if os.name=="nt" else ("symlink",)
+        def plant(link,target,kind):
+            if kind=="junction":
+                subprocess.run(["cmd","/d","/c","mklink","/J",str(link),str(target)],check=True,capture_output=True)
+                return
+            try:
+                os.symlink(target,link,target_is_directory=True)
+            except OSError as error:
+                if os.name!="nt":
+                    raise
+                self.skipTest("no symlink privilege: %s"%error)
+        def unlink(link):
+            # A junction is removed as a directory entry, never through its target.
+            os.rmdir(link) if os.name=="nt" and not link.is_symlink() else link.unlink()
+        def files(root):
+            return {p.relative_to(root).as_posix():p.read_bytes() for p in root.rglob("*") if p.is_file()}
+        def build(tree,*extra):
+            result=subprocess.run([str(COMPILER),"build","main.cx",*map(str,extra),"--format","json"],cwd=tree,
+                                  capture_output=True,text=True,encoding="utf-8",timeout=120)
+            data=json.loads(result.stdout);validate(data,SCHEMA)
+            return result.returncode,data
+        def refused(result):
+            code,data=result
+            self.assertEqual(code,1,data)
+            self.assertEqual(data["diagnostics"][0]["code"],"E9000",data)
+            self.assertIn("symbolic link or junction",data["diagnostics"][0]["message"])
+        def setup(name):
+            tree=self.fixture(text,"link guard "+name).parent
+            self.assertEqual(build(tree,"-o","out"+exe)[0],0)
+            slots=list((tree/".crux/compiler/cache").iterdir())
+            self.assertEqual(len(slots),1,slots)
+            # Victim holds a sentinel at every depth a link could land the cache slot on.
+            victim=RUN/("victim "+name);victim.mkdir()
+            fp=slots[0].name
+            for rel in ("s","staging/s",fp+"/staging/s","cache/"+fp+"/staging/s","compiler/cache/"+fp+"/staging/s",
+                        "build/s"):
+                (victim/rel).parent.mkdir(parents=True,exist_ok=True);(victim/rel).write_bytes(b"victim "+rel.encode())
+            return tree,fp,victim
+        cases=[(".crux",["-o","out"+exe]),(".crux",[]),(".crux/compiler",["-o","out"+exe]),
+               (".crux/compiler/cache/{fp}",["-o","out"+exe]),(".crux/compiler/cache/{fp}/staging",["-o","out"+exe])]
+        for (at,extra),kind in [(case,kind) for case in cases for kind in kinds]:
+            with self.subTest(link=at,default_output=not extra,kind=kind):
+                tree,fp,victim=setup(at.replace("/","_").replace("{fp}","fp")+("_default" if not extra else "")+"_"+kind)
+                link=tree/at.format(fp=fp)
+                if link.exists():
+                    shutil.rmtree(link)
+                plant(link,victim,kind)
+                before=files(victim)
+                result=build(tree,*extra)
+                self.assertEqual(files(victim),before)
+                refused(result)
+                unlink(link)
+        # An absolute (user-chosen) cache root is checked from its own last component down.
+        for kind in kinds:
+            with self.subTest(link="--cache-root",kind=kind):
+                tree,fp,victim=setup("explicit_root_"+kind)
+                root=tree/"linked root";plant(root,victim,kind)
+                before=files(victim)
+                result=build(tree,"-o","out"+exe,"--cache-root",root)
+                self.assertEqual(files(victim),before)
+                refused(result)
+                unlink(root)
+        # Links inside real cache directories are never followed: a planted file link is a miss
+        # replaced by a real file, a link left inside staging is removed as an entry.
+        with self.subTest(link="entries inside the slot",kind=kinds[0]):
+            tree,fp,victim=setup("inner_entries")
+            slot=tree/".crux/compiler/cache"/fp
+            (slot/"inputs").unlink()
+            try:
+                os.symlink(victim/"s",slot/"inputs")
+            except OSError:
+                if os.name!="nt":
+                    raise
+                (slot/"inputs").write_bytes(b"stale")  # no file symlink without the privilege
+            (slot/"staging").mkdir(exist_ok=True);plant(slot/"staging"/"escape",victim,kinds[0])
+            before=files(victim)
+            code,data=build(tree,"-o","out"+exe)
+            self.assertEqual(files(victim),before)
+            self.assertEqual(code,0,data)
+            self.assertFalse((slot/"inputs").is_symlink())
+            self.assertFalse((slot/"staging").exists())
+
     def test_embedded_runtime(self):
         """The panic runtime is precompiled into cruxc: no runtime compile, slot or C headers."""
         source=self.fixture("module embedded_runtime; fn main():i32{return 42;}","embedded runtime $ with spaces")

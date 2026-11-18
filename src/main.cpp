@@ -499,6 +499,9 @@ static int run_compiler(int argc, char** argv) {
                       ""
 #endif
                      );
+            // The working directory may be an untrusted checkout: a planted `.crux` link must
+            // not redirect the output, its lock or staged link products elsewhere.
+            require_no_links({}, output.parent_path(), "build output directory");
         }
         output = fs::absolute(output).lexically_normal();
         if (protects_input(output)) {
@@ -551,12 +554,33 @@ static int run_compiler(int argc, char** argv) {
         // with a concurrent writer. The output lock lives beside the output, not under the cache
         // root: builds with different --cache-root values (or working directories) that write
         // the same output must still serialize.
+        const auto slot =
+            fs::path("cache") / fingerprint(source.path + '\n' + output.string() + '\n' + option +
+                                            "\ntrace=" + (trace_resources ? "1" : "0"));
+        // The default cache root is relative to the working directory, possibly an untrusted
+        // checkout that ships `.crux` (or anything below it) as a link: staging is emptied with
+        // remove_all and artifacts are renamed into the slot, so a link anywhere on the way
+        // would delete or write outside the tree, and a linked slot would be read as a cache.
+        // Refuse before anything is created, read or removed there. A relative root is checked
+        // from its first component; an absolute (user-chosen) root from its own last component.
+        {
+            auto root = cache_root.lexically_normal();
+            if (!root.has_filename() && root.has_relative_path()) {
+                root = root.parent_path(); // "dir/" -> "dir"
+            }
+            if (root.is_relative()) {
+                require_no_links({}, root / slot / "staging", "cache directory");
+            } else if (root.has_relative_path()) {
+                require_no_links(root.parent_path(), root.filename() / slot / "staging",
+                                 "cache directory");
+            } else {
+                require_no_links(root, slot / "staging", "cache directory");
+            }
+        }
         std::optional<FileLock> output_lock;
         output_lock.emplace(fs::absolute(output).parent_path() /
                             ("." + output.filename().string() + ".crux-lock"));
-        auto cache = fs::absolute(cache_root / "cache" /
-                                  fingerprint(source.path + '\n' + output.string() + '\n' + option +
-                                              "\ntrace=" + (trace_resources ? "1" : "0")));
+        auto cache = fs::absolute(cache_root / slot);
         fs::create_directories(cache);
         auto ir = cache / "module.ll", object = cache / "module.o", key_file = cache / "inputs",
              artifact_file = cache / "artifacts", runtime_object = cache / "panic.o";
@@ -575,9 +599,13 @@ static int run_compiler(int argc, char** argv) {
         // A fault-injected build always regenerates, so a cached success can never hide it.
         const auto fault = ir_fault(environment_value("CRUX_INTERNAL_IR_FAULT"));
         const bool hit = timings.measure("artifact_validation", [&] {
-            if (fault != IrFault::None || !fs::is_regular_file(key_file) ||
-                !fs::is_regular_file(artifact_file) || !fs::is_regular_file(output) ||
-                !fs::is_regular_file(object) || !fs::is_regular_file(ir)) {
+            // Cache entries count only as regular files themselves: a planted link is a miss
+            // (never read through) and the rebuild renames real files over it.
+            const auto plain = [](const fs::path& file) {
+                return fs::is_regular_file(fs::symlink_status(file));
+            };
+            if (fault != IrFault::None || !plain(key_file) || !plain(artifact_file) ||
+                !fs::is_regular_file(output) || !plain(object) || !plain(ir)) {
                 return false;
             }
             // The key embeds every source byte, so it is as large as the program: read at most

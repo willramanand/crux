@@ -115,6 +115,15 @@ void stage_file(const std::filesystem::path& staged, const std::string& text,
 // Best-effort removal of a directory tree (cleanup paths): on failure prints a warning naming
 // the path and the reason to stderr and returns false instead of throwing.
 bool remove_tree_or_warn(const std::filesystem::path& path);
+// Refuses (std::runtime_error naming the entry and `what`) a tool-managed directory reached
+// through a link: each existing entry from `base / <first component of relative>` down to
+// `base / relative` must not be a symlink or a Windows name-surrogate reparse point (junction,
+// mount point, symlink). `base` itself is trusted and never inspected (empty = the working
+// directory); the walk stops at the first missing entry, since the caller creates the rest as
+// real directories. Guards build-tree paths inside a possibly untrusted checkout
+// (`.crux/compiler/...`, `.crux/build/...`) before anything is removed, written or read there.
+void require_no_links(const std::filesystem::path& base, const std::filesystem::path& relative,
+                      std::string_view what);
 // Exclusive OS advisory lock (LockFileEx / flock) on a persistent lock file, held until
 // destruction; the OS releases it if the process dies. Lock files are never deleted. A holder
 // that waits more than about 2 s says so on stderr ("waiting for lock <path>").

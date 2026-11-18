@@ -15,6 +15,7 @@
 #include <windows.h>
 #else
 #include <cerrno>
+#include <cstring>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -237,6 +238,68 @@ bool remove_tree_or_warn(const std::filesystem::path& path) {
     std::fprintf(stderr, "warning: could not remove %s: %s\n", path.string().c_str(),
                  error.message().c_str());
     return false;
+}
+namespace {
+enum class Entry { Missing, Plain, Link };
+// The entry itself, never what it points at.
+Entry inspect_entry(const std::filesystem::path& path) {
+#ifdef _WIN32
+    const DWORD attributes = GetFileAttributesW(path.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
+        const DWORD code = GetLastError();
+        if (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND) {
+            return Entry::Missing;
+        }
+        throw std::runtime_error("cannot inspect " + path.string() + " (error " +
+                                 std::to_string(code) + ")");
+    }
+    if (!(attributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        return Entry::Plain;
+    }
+    // Only name surrogates (symlinks, junctions, mount points) redirect to another path; other
+    // tags (cloud-file placeholders, deduplication, WOF compression) stay where they are. A tag
+    // that cannot be read counts as a link (fail closed).
+    WIN32_FIND_DATAW data{};
+    HANDLE find = FindFirstFileW(path.c_str(), &data);
+    if (find == INVALID_HANDLE_VALUE) {
+        return Entry::Link;
+    }
+    FindClose(find);
+    return IsReparseTagNameSurrogate(data.dwReserved0) ? Entry::Link : Entry::Plain;
+#else
+    struct stat entry{};
+    if (::lstat(path.c_str(), &entry) != 0) {
+        if (errno == ENOENT) {
+            return Entry::Missing;
+        }
+        throw std::runtime_error("cannot inspect " + path.string() + ": " + std::strerror(errno));
+    }
+    return S_ISLNK(entry.st_mode) ? Entry::Link : Entry::Plain;
+#endif
+}
+} // namespace
+void require_no_links(const std::filesystem::path& base, const std::filesystem::path& relative,
+                      std::string_view what) {
+    auto at = base;
+    for (const auto& component : relative.relative_path()) {
+        if (component.empty() || component == ".") {
+            continue;
+        }
+        at = at.empty() ? component : at / component;
+        switch (inspect_entry(at)) {
+        case Entry::Missing:
+            return;
+        case Entry::Link:
+            throw std::runtime_error(
+                "refusing to use " + std::string(what) + " " + (base / relative).string() + ": " +
+                at.string() +
+                " is a symbolic link or junction, which could redirect writes and deletions "
+                "outside this directory; remove it (a build directory is always a real "
+                "directory) or choose another location");
+        case Entry::Plain:
+            break;
+        }
+    }
 }
 FileLock::FileLock(const std::filesystem::path& path) {
     if (!path.parent_path().empty()) {

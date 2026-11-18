@@ -185,6 +185,39 @@ class ProjectTests(unittest.TestCase):
                 if os.name!='nt':
                     self.assertEqual(os.stat(app/'crux.lock').st_mode&0o777,0o600)
 
+    def test_build_tree_links_are_refused(self):
+        # A checkout may ship `.crux` (or its build / compiler directory) as a link: crux build
+        # refuses it before cruxc runs and the link target stays unchanged. Windows plants both a
+        # junction (always allowed) and a directory symlink (when the privilege is held).
+        def plant(link,target,kind):
+            if kind=='junction':
+                subprocess.run(['cmd','/d','/c','mklink','/J',str(link),str(target)],check=True,capture_output=True)
+                return
+            try:
+                os.symlink(target,link,target_is_directory=True)
+            except OSError as error:
+                if os.name!='nt':
+                    raise
+                self.skipTest('no symlink privilege: %s'%error)
+        def files(root):
+            return {p.relative_to(root).as_posix():p.read_bytes() for p in root.rglob('*') if p.is_file()}
+        kinds=('junction','symlink') if os.name=='nt' else ('symlink',)
+        for at,kind in [(at,kind) for at in ('.crux','.crux/build','.crux/build/dev','.crux/compiler') for kind in kinds]:
+            with self.subTest(link=at,kind=kind):
+                name='links-'+at.replace('/','-').strip('.-')+'-'+kind
+                app=self.new(name)
+                self.invoke('build','--manifest-path',app/'crux.toml','--offline')
+                victim=self.root/(name+'-victim')
+                for rel in ('s','dev/s','build/dev/s','compiler/cache/s','cache/s'):
+                    (victim/rel).parent.mkdir(parents=True,exist_ok=True)
+                    (victim/rel).write_bytes(b'victim '+rel.encode())
+                shutil.rmtree(app/at)
+                plant(app/at,victim,kind)
+                before=files(victim)
+                failed=self.invoke('build','--manifest-path',app/'crux.toml','--offline',expected=1)
+                self.assertEqual(files(victim),before)
+                self.assertIn('symbolic link or junction',failed['diagnostics'][0]['message'])
+
     @unittest.skipUnless(os.name=='nt','an open handle blocks a rename only on Windows')
     def test_failed_manifest_publish_names_the_replaced_lock(self):
         # The lock publishes first; when the manifest rename then fails, the error says the lock
