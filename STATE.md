@@ -16,17 +16,16 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
 
 ## Next
 
-1. P1b step 8 (LLVM supply): `docs/architecture/fast-builds.md` "### In-process LLVM (C API)" (lines 154-171) +
-   "## Steps" step 8 (line 290): CMake finds C API lib + pinned headers + generated config (Win, Linux),
-   delay-load, licenses. Check: ctest `llvm-smoke` (module via C API -> object -> link -> exit 42, Win + Linux);
-   no-op build does not load the DLL.
+1. P1b sub-steps per `docs/architecture/fast-builds-p1b-plan.md` (order at end): next 8a "Vendor headers +
+   manifest". Run each via `.claude/workflows/crux-step.js`.
 2. R2 text (std bar applies).
 3. R3 step 0 + review / merge editors / LSP (rename script first).
 
 User review: D14 (fast-builds.md "Calls" 14: speed claims quote `c_byptr`, `c` stays band reference); D15
 (Calls 15: timings JSON drops runtime cache stages, schema 0.2); D17 (Calls 17: link guard refuses name-surrogate
 reparse points only, cloud placeholders allowed); D18 (Calls 18: step 7 `llvm_ir` 0.83-0.84x, target 0.70 missed,
-rest ~80% text -> in-process LLVM, steps 8-10).
+rest ~80% text -> in-process LLVM, steps 8-10); D19-D21 (p1b-plan "Calls": LLVM via runtime function table,
+vendored headers, no module.ll by default / `--emit-llvm`).
 
 Cleanup (user OK needed, top-level dirs): `C:\r1c2`, `C:\v1c`, `C:\vrn`, `C:\p1`; WSL `~/crux-rename*`; `build-step9/`.
 
