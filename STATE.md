@@ -8,17 +8,17 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
 - P1a done (0.3.11), gates green (Win + Linux, Release + Debug, `perf-gate-timed`). A/B vs 0.3.10: O0 0.71-0.80x,
   O2 0.93-0.98x (`docs/PERFORMANCE.md` "P1a phase end"); security `docs/audits/2026-11-18-p1a-security.md`;
   debt: ROADMAP P1 "Hardening debt". Follow-ups: `src/project.cpp:992` wrong path; `:892`/`:968` dangling `.cx`.
-- NOW: P1b 7 + 8a done. 7: `llvm_ir` 0.84x, D18 open (<= 0.70 needs in-process LLVM, steps 8-10). 8a, branch
-  `p1b-8a-vendor` (0cc6f81 script, 92279b6 tree + `llvm-vendor` ctest): `third_party/llvm` = 19 headers + LICENSE
-  + MANIFEST @6dfe1677 (Targets.def X86-only); refresh `scripts/vendor_llvm_headers.py copy <checkout> <dest>`.
+- NOW: P1b 7 + 8a + 8b done. 7: `llvm_ir` 0.84x, D18 open (<= 0.70 needs in-process LLVM, steps 8-10). 8a (main):
+  `third_party/llvm` @6dfe1677 (X86-only). 8b, branch `p1b-8b-loader` (977c61b): `src/codegen/llvm_api.*`
+  (function table; later steps append to the `.def` only), `crux_codegen` in `cruxc`, `CRUX_LLVM_LIBRARY`, `llvm-smoke`.
 - R3 editors: branch `worktree-agent-a444167fd8d926c81` done, unreviewed. Bump Zed grammar `rev` if 350116e rewritten.
 - R3 LSP: branch `worktree-agent-a414fa39c8e133a83` (54c0b72) done, unreviewed. Merge: `Program` gains both
   `resolutions` + `traits_final`; `case Type::Array` in `display_type`; IMPLEMENTATION.md "no LSP" l.45 + 336.
 
 ## Next
 
-1. P1b sub-steps per `docs/architecture/fast-builds-p1b-plan.md` (order at end): next 8b "Loader + CMake"
-   (plan `### 8b`). Run each via `.claude/workflows/crux-step.js`.
+1. P1b sub-steps per `docs/architecture/fast-builds-p1b-plan.md` (order at end): next 8d "Timings `llvm_loaded`"
+   (plan `### 8d`; then 8c). Run each via `.claude/workflows/crux-step.js`.
 2. R2 text (std bar applies).
 3. R3 step 0 + review / merge editors / LSP (rename script first).
 
