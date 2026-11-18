@@ -1,4 +1,5 @@
 #include "crux.hpp"
+#include "stack.hpp"
 
 #include <cctype>
 #include <charconv>
@@ -216,25 +217,28 @@ Wide fold_length_value(Program& program, Unit& unit, const Expr& e, const LocalN
 }
 uint64_t fold_length(Program& program, Unit& unit, const Expr& e, const LocalNames* locals) {
     const Wide value = fold_length_value(program, unit, e, locals);
-    if (value > (Wide{1} << 31)) {
-        unit.source->fail("E0002", "prototype array length limit is 2^31 elements", e.span);
+    // Representation bound: lowering indexes and counts elements in i64.
+    if (value > Wide{INT64_MAX}) {
+        unit.source->fail("E0002", "array length exceeds 2^63 - 1 elements (64-bit signed index)",
+                          e.span);
     }
     return static_cast<uint64_t>(value);
 }
 Type resolve_type(Program& program, Unit& unit, const Type& type, Span span,
                   const LocalNames* locals = nullptr);
-// Aliases make short source expand to large types, so resolved types are bounded: names (which
-// spell out the whole tree, e.g. doubling `type B = Result<A, A>` chains), structural depth and
-// resolve_type recursion (lazy alias chains nest resolutions), and alias chain length.
-constexpr size_t type_name_limit = 65536;
-constexpr size_t type_nesting_limit = 512;
-constexpr size_t alias_level_limit = 64;
-// Each alias use copies and walks its expansion: a budget of 16 bytes of expansion per source
-// byte (at least 2^26, Program::alias_expansion_limit) keeps the worst case near a second per
-// 4 MiB of source while ordinary aliases never approach it.
-constexpr size_t alias_expansion_per_source_byte = 16;
-constexpr const char* type_nesting_message =
-    "prototype type nesting limit is 512 levels, including expanded type aliases";
+// Aliases make short source expand to large types, so resolved types are bounded: structural
+// depth and resolve_type recursion (lazy alias chains nest resolutions) and alias chain length
+// by stack-derived guards (depth_limits), and the text of distinct type names (which spell out
+// the whole tree, e.g. doubling `type B = Result<A, A>` chains) by a budget relative to the
+// program's source (Program::type_name_budget). Alias uses are interned and cost O(1).
+constexpr size_t type_name_bytes_per_source_byte = 16;
+size_t type_nesting_limit() {
+    return depth_limits().type;
+}
+std::string type_nesting_message() {
+    return "type nesting exceeds the compiler's stack-derived limit of " +
+           std::to_string(type_nesting_limit()) + " levels, including expanded type aliases";
+}
 Unit& owner_unit(Program& program, const Module& module) {
     for (auto& unit : program.units) {
         if (&unit->module == &module) {
@@ -245,7 +249,7 @@ Unit& owner_unit(Program& program, const Module& module) {
 }
 // Diagnostics show both spellings of an aliased type (top level only): `Bytes (= u8[4])`.
 std::string display(const Type& type) {
-    return type.spelling.empty() ? type.name : type.spelling + " (= " + type.name + ")";
+    return type.spelling.empty() ? type.name.str() : type.spelling + " (= " + type.name + ")";
 }
 size_t type_depth(const Type& type) {
     size_t depth = 0;
@@ -256,6 +260,31 @@ size_t type_depth(const Type& type) {
         depth = std::max(depth, type_depth(*type.error));
     }
     return depth + 1;
+}
+// Structural result positions of a type with multiplicity (nominal types are spelled in source,
+// so they are not alias amplification), memoized per distinct type: O(distinct nodes).
+size_t result_positions(Program& program, const Type& type) {
+    if (type.form == Type::Named) {
+        return 0;
+    }
+    if (!program.result_position_memo) {
+        program.result_position_memo =
+            std::make_unique<std::unordered_map<const std::string*, std::pair<TypeName, size_t>>>();
+    }
+    auto& memo = *program.result_position_memo;
+    if (auto found = memo.find(type.name.identity()); found != memo.end()) {
+        return found->second.second;
+    }
+    size_t count = type.form == Type::Result ? 1 : 0;
+    auto add = [&](size_t more) { count = more > SIZE_MAX - count ? SIZE_MAX : count + more; };
+    if (type.element) {
+        add(result_positions(program, *type.element));
+    }
+    if (type.error) {
+        add(result_positions(program, *type.error));
+    }
+    memo.emplace(type.name.identity(), std::pair{type.name, count});
+    return count;
 }
 // Resolves an alias target once, in its declaring unit (imports and constants are the
 // declaring module's). Diagnostics point at the declaration.
@@ -268,17 +297,23 @@ void resolve_alias(Program& program, Unit& owner, TypeAlias& alias) {
     }
     alias.active = true;
     const auto outer_level = std::exchange(program.alias_level, 0);
+    ++program.alias_targets_resolving;
     auto resolved = resolve_type(program, owner, alias.target, alias.span);
+    --program.alias_targets_resolving;
     alias.level = program.alias_level + 1;
     program.alias_level = outer_level;
-    if (alias.level > alias_level_limit) {
-        owner.source->fail("E0002", "prototype type alias chain limit is 64", alias.span);
+    if (const auto limit = depth_limits().alias; alias.level > limit) {
+        owner.source->fail("E0002",
+                           "type alias chain exceeds the compiler's stack-derived limit of " +
+                               std::to_string(limit),
+                           alias.span);
     }
     alias.depth = type_depth(resolved);
-    if (alias.depth > type_nesting_limit) {
-        owner.source->fail("E0002", type_nesting_message, alias.span);
+    if (alias.depth > type_nesting_limit()) {
+        owner.source->fail("E0002", type_nesting_message(), alias.span);
     }
     resolved.spelling.clear();
+    alias.result_positions = result_positions(program, resolved);
     alias.resolved = std::move(resolved);
     alias.active = false;
 }
@@ -365,7 +400,7 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
         return Type::compose(Type::Owner, std::move(element));
     }
     if (type.bits() || type.name == "void") {
-        return type;
+        return canonical_type(type.name);
     }
     Module* target = &unit.module;
     std::string member = type.name;
@@ -389,15 +424,19 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
             resolve_alias(program, owner_unit(program, *target), alias);
         }
         program.alias_level = std::max(program.alias_level, alias.level);
-        if (program.type_nesting + alias.depth > type_nesting_limit) {
-            unit.source->fail("E0002", type_nesting_message, span);
+        if (program.type_nesting + alias.depth > type_nesting_limit()) {
+            unit.source->fail("E0002", type_nesting_message(), span);
         }
-        program.alias_expansion_bytes += alias.resolved->name.size();
-        if (program.alias_expansion_bytes > program.alias_expansion_limit) {
+        if (program.alias_targets_resolving == 0) {
+            program.alias_result_positions =
+                alias.result_positions > SIZE_MAX - program.alias_result_positions
+                    ? SIZE_MAX
+                    : program.alias_result_positions + alias.result_positions;
+        }
+        if (program.alias_result_positions > program.alias_result_budget) {
             unit.source->fail("E0002",
-                              "type alias expansion exceeds " +
-                                  std::to_string(alias_expansion_per_source_byte) +
-                                  " bytes of type text per source byte (at least 64 MiB)",
+                              "type alias uses expand to more nested result positions than one "
+                              "per source byte (at least 4 Mi); results are tracked per position",
                               span);
         }
         auto resolved = *alias.resolved;
@@ -429,8 +468,8 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
 // checked against array element rules and the prototype value-size bound.
 Type resolve_type(Program& program, Unit& unit, const Type& type, Span span,
                   const LocalNames* locals) {
-    if (program.type_nesting >= type_nesting_limit) {
-        unit.source->fail("E0002", type_nesting_message, span);
+    if (program.type_nesting >= type_nesting_limit()) {
+        unit.source->fail("E0002", type_nesting_message(), span);
     }
     struct Nesting {
         size_t& depth;
@@ -442,10 +481,12 @@ Type resolve_type(Program& program, Unit& unit, const Type& type, Span span,
         }
     } nesting{program.type_nesting};
     auto resolved = resolve_type_shape(program, unit, type, span, locals);
-    if (resolved.name.size() > type_name_limit) {
+    if (interned_type_name_bytes() - program.type_name_bytes_start > program.type_name_budget) {
         unit.source->fail("E0002",
-                          "prototype type name limit is 64 KiB, including expanded type "
-                          "aliases",
+                          "distinct type names exceed " +
+                              std::to_string(type_name_bytes_per_source_byte) +
+                              " bytes per source byte (at least 64 MiB); type aliases expand "
+                              "into names that spell the whole type",
                           span);
     }
     if (program.traits_final) {
@@ -2419,10 +2460,12 @@ void check(Program& program, bool executable) {
     for (const auto& unit : program.units) {
         source_bytes += unit->source->text.size();
     }
-    program.alias_expansion_limit = std::max(
-        program.alias_expansion_limit, source_bytes > SIZE_MAX / alias_expansion_per_source_byte
-                                           ? SIZE_MAX
-                                           : source_bytes * alias_expansion_per_source_byte);
+    program.type_name_budget =
+        std::max(program.type_name_budget, source_bytes > SIZE_MAX / type_name_bytes_per_source_byte
+                                               ? SIZE_MAX
+                                               : source_bytes * type_name_bytes_per_source_byte);
+    program.type_name_bytes_start = interned_type_name_bytes();
+    program.alias_result_budget = std::max(program.alias_result_budget, source_bytes);
     for (auto& unit : program.units) {
         auto& source = *unit->source;
         std::set<std::string> names;
@@ -2524,14 +2567,10 @@ void check(Program& program, bool executable) {
                     unit->source->fail("E0102", "an enum requires at least one variant",
                                        enumeration.span);
                 }
-                size_t members = enumeration.variants.size();
-                for (const auto& variant : enumeration.variants) {
-                    members += variant.fields.size();
-                }
-                if (members > 4096) {
-                    unit->source->fail(
-                        "E0002", "prototype enum limit is 4096 total variants and payload fields",
-                        enumeration.span);
+                // Representation bound only: the tag is an i32.
+                if (enumeration.variants.size() > static_cast<size_t>(INT32_MAX)) {
+                    unit->source->fail("E0002", "an enum exceeds 2^31 - 1 variants (i32 tag)",
+                                       enumeration.span);
                 }
                 std::set<std::string> names;
                 for (auto& variant : enumeration.variants) {
@@ -2676,10 +2715,18 @@ void check(Program& program, bool executable) {
     std::map<std::string, size_t> depths;
     using Measured = std::pair<StorageLayout, size_t>;
     std::function<Measured(const Type&, Source&, Span)> layout;
+    const size_t aggregate_limit = depth_limits().aggregate;
+    const auto aggregate_message = [&] {
+        return "aggregate nesting exceeds the compiler's stack-derived limit of " +
+               std::to_string(aggregate_limit) + " levels";
+    };
     layout = [&](const Type& type, Source& source, Span span) -> Measured {
         const auto check = [&](const Measured& measured) {
-            if (measured.first.size > storage_limit || measured.second > 64) {
-                source.fail("E0002", "aggregate layout exceeds 1 MiB or 64 levels", span);
+            if (measured.first.size > storage_limit) {
+                source.fail("E0002", "aggregate layout exceeds 1 MiB", span);
+            }
+            if (measured.second > aggregate_limit) {
+                source.fail("E0002", aggregate_message(), span);
             }
             return measured;
         };
@@ -2706,8 +2753,8 @@ void check(Program& program, bool executable) {
             found != program.nominal_layouts->end()) {
             return {found->second, depths.at(type.name)};
         }
-        if (active.size() >= 64) {
-            source.fail("E0002", "aggregate nesting limit is 64", span);
+        if (active.size() >= aggregate_limit) {
+            source.fail("E0002", aggregate_message(), span);
         }
         active.insert(type.name);
         size_t depth = 1;

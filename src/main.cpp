@@ -1,6 +1,7 @@
 #include "build_id.hpp"
 #include "config.hpp"
 #include "crux.hpp"
+#include "stack.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -80,7 +81,10 @@ void help() {
                  "  cruxc capabilities [--format json]\n"
                  "Options: --module-root DIRECTORY or --source-plan INPUTS.toml, --cache-root "
                  "DIRECTORY, --target "
-              << host << ", --timings PATH.json, --trace-resources\n";
+              << host
+              << ", --timings PATH.json, --trace-resources, --error-limit N (per-file parser "
+                 "errors, default "
+              << default_error_limit << ", 0 = unlimited)\n";
 }
 std::string target_capabilities() {
     std::string result = "[";
@@ -394,6 +398,13 @@ static int run_compiler(int argc, char** argv) {
                 cache_root = value();
             } else if (arg == "--target") {
                 target = value();
+            } else if (arg == "--error-limit") {
+                const auto limit = parse_count(value());
+                if (!limit) {
+                    source.fail("E0005", "--error-limit takes a decimal count (0 = unlimited)",
+                                {0, 0});
+                }
+                set_error_limit(*limit);
             } else if (arg.starts_with('-')) {
                 source.fail("E0005", "unknown option '" + arg + "'", {0, 0});
             } else if (input.empty()) {
@@ -882,7 +893,8 @@ static int run_compiler(int argc, char** argv) {
 
 int main(int argc, char** argv) {
     try {
-        return run_compiler(argc, argv);
+        // The whole invocation, destructors included, runs on the frontend stack (stack.hpp).
+        return crux::run_on_frontend_stack([&] { return run_compiler(argc, argv); });
     } catch (const std::exception& error) {
         std::fprintf(stderr, "cruxc: fatal error: %s\n", error.what());
     } catch (...) {

@@ -263,6 +263,23 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(compiler['diagnostics'][0]['code'],'E0110')
         self.assertEqual(self.snapshot(app),before)
 
+    def test_error_limit_and_large_compiler_reports(self):
+        # --error-limit reaches the compiler, and its report is captured whole: 15000 diagnostics
+        # are over the old 4 MiB capture cap that cut the envelope mid-string.
+        app=self.new('errors-app')
+        (app/'src/main.cx').write_text('module main; fn main(){'+'let = 1;'*15000+'}')
+        def codes(*options):
+            report=self.invoke('check','--manifest-path',app/'crux.toml','--offline',*options,expected=1)
+            self.assertFalse(report['compiler_output_truncated'],report.keys())
+            return report['compiler_report_json'],[d['code'] for d in json.loads(report['compiler_report_json'])['diagnostics']]
+        self.assertEqual(codes()[1].count('E0003'),32)
+        self.assertEqual(codes('--error-limit','3')[1].count('E0003'),3)
+        text,unlimited=codes('--error-limit','0')
+        self.assertEqual(unlimited.count('E0003'),15000)
+        self.assertGreater(len(text),4<<20)
+        bad=self.invoke('check','--manifest-path',app/'crux.toml','--offline','--error-limit','many',expected=1)
+        self.assertEqual(bad['diagnostics'][0]['code'],'PKG0001')
+
     def test_target_cross_check_uses_configured_profile(self):
         app=self.new('target-check')
         (app/'src/main.cx').write_text('''module main;

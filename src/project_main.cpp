@@ -1,6 +1,7 @@
 #include "config.hpp"
 #include "formatter.hpp"
 #include "project.hpp"
+#include "stack.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -166,6 +167,8 @@ void help() {
            "  crux add ALIAS --path DIRECTORY\n"
            "  crux fetch|check|build|run|test|plan [--manifest-path PATH] [--locked] [--offline]\n"
            "  crux build|run [--release] [-o PATH] [--timings PATH.json]\n"
+           "  crux check|build|run|test [--error-limit N]  (per-file parser errors, 0 = "
+           "unlimited)\n"
            "  crux test [--release]  (standalone tests/*.cx programs; zero means success)\n"
            "  crux migrate [DIRECTORY]  (explicit legacy format migration)\n"
            "  crux fmt FILE... [--check] [--config PATH]\n"
@@ -191,7 +194,7 @@ int run_project(int argc, char** argv) {
         fs::path manifest = fs::current_path(), output, path, timings;
         std::vector<std::string> positional;
         bool release = false, library = false;
-        std::string target = host;
+        std::string target = host, error_limit;
         for (int i = 2; i < argc; ++i) {
             const std::string arg = argv[i];
             auto value = [&]() -> std::string {
@@ -218,6 +221,12 @@ int run_project(int argc, char** argv) {
                 library = true;
             } else if (arg == "--target") {
                 target = value();
+            } else if (arg == "--error-limit") {
+                error_limit = value();
+                if (!crux::parse_count(error_limit)) {
+                    throw cp::Error("PKG0001",
+                                    "--error-limit takes a decimal count (0 = unlimited)");
+                }
             } else if (arg == "-o") {
                 output = value();
             } else if (arg == "--timings") {
@@ -368,6 +377,9 @@ int run_project(int argc, char** argv) {
                 guard_metadata(report_path, "timings report");
                 command.insert(command.end(), {"--timings", report_path.string()});
             }
+            if (!error_limit.empty()) {
+                command.insert(command.end(), {"--error-limit", error_limit});
+            }
             if (report.command != "check") {
                 if (destination.empty()) {
                     destination = root / ".crux/build" / (release ? "release" : "dev") /
@@ -450,7 +462,8 @@ int run_project(int argc, char** argv) {
 
 int main(int argc, char** argv) {
     try {
-        return run_project(argc, argv);
+        // `crux fmt` parses in process: run every command on the frontend stack (stack.hpp).
+        return crux::run_on_frontend_stack([&] { return run_project(argc, argv); });
     } catch (const std::exception& error) {
         std::fprintf(stderr, "crux: fatal error: %s\n", error.what());
     } catch (...) {

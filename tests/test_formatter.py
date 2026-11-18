@@ -247,8 +247,11 @@ class FormatterTests(unittest.TestCase):
             self.stable(source)
 
     def test_nesting_refusal_is_structured(self):
-        source=b'module test;fn f():i32{return '+b'('*400+b'1'+b')'*400+b';}'
-        report=json.loads(self.invoke('--stdin','--stdin-filepath',self.root/'main.cx','--format','json',data=source,expected=2).stdout)
+        # The parser's depth guard is stack-derived (the old fixed cap was 256): 400 levels format,
+        # absurd nesting gets a structured E0002 instead of overflowing the stack.
+        deep=lambda n:b'module test;fn f():i32{return '+b'('*n+b'1'+b')'*n+b';}'
+        self.invoke('--stdin','--stdin-filepath',self.root/'main.cx','--format','json',data=deep(400),expected=0)
+        report=json.loads(self.invoke('--stdin','--stdin-filepath',self.root/'main.cx','--format','json',data=deep(100000),expected=2).stdout)
         self.assertTrue(any(item['code']=='E0002' for item in report['diagnostics']))
 
     def limited(self,limit):
