@@ -5,6 +5,9 @@
 # (ctest -C Fast -L fast: unit tests, fuzz replays, formatter, project tool, conformance smoke;
 # -C Fast enables conformance-smoke, which a plain ctest run skips; --no-tests=error fails the
 # push when a renamed label or missing build dir would otherwise select nothing and pass).
+# Then the perf counter gate (ctest perf-gate = scripts/perf_gate.py: exact --timings counters on the
+# generated 10k project vs benchmarks/perf-gate/expected.json, ~5 s). Deterministic, so safe on the
+# shared host; the timed A/B ratio check (perf_gate.py --timed) runs at phase ends, not here.
 set -eu
 root=$(git rev-parse --show-toplevel)
 case "$(uname -s)" in
@@ -12,10 +15,12 @@ case "$(uname -s)" in
     powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$root/scripts/build.ps1")" -SkipTests
     powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$root/scripts/check-cpp.ps1")" -RequireCommitted
     ctest --test-dir "$root/build" -C Fast -L fast -j 4 --no-tests=error --output-on-failure
+    ctest --test-dir "$root/build" -C Fast -L '^perf-gate$' --no-tests=error --output-on-failure
     ;;
   *)
     bash "$root/scripts/build-linux.sh" --skip-tests
     python3 "$root/scripts/check_cpp.py" --build-dir "$root/build-linux" --require-committed
     ctest --test-dir "$root/build-linux" -C Fast -L fast -j 4 --no-tests=error --output-on-failure
+    ctest --test-dir "$root/build-linux" -C Fast -L '^perf-gate$' --no-tests=error --output-on-failure
     ;;
 esac
