@@ -326,6 +326,8 @@ class FunctionBuilder {
 
     // Control flow. Terminators end the block.
     void br(const Value& condition, const std::string& yes, const std::string& no);
+    // Up to `switch_chain_limit` cases lower as an `icmp eq` + `br` chain, more as a `switch`.
+    static constexpr size_t switch_chain_limit = 4;
     void switch_(const Value& value, const std::string& otherwise,
                  const std::vector<std::pair<Value, std::string>>& cases);
     void ret();

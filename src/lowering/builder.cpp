@@ -764,6 +764,23 @@ void FunctionBuilder::switch_(const Value& value, const std::string& otherwise,
     if (!lowering::integer(value.type)) {
         mismatch("switch", "an integer type", value.type);
     }
+    // FastISel selects no `switch`: a few cases become an icmp + br chain, which it does
+    // select (simplifycfg turns the chain back into a switch at O2).
+    if (cases.size() <= switch_chain_limit) {
+        for (size_t i = 0; i < cases.size(); ++i) {
+            expect("switch case", value.type, cases[i].first.type);
+            const bool last = i + 1 == cases.size();
+            auto next = last ? otherwise : label();
+            br(icmp(Pred::Eq, value, cases[i].first), cases[i].second, next);
+            if (!last) {
+                begin(next);
+            }
+        }
+        if (cases.empty()) {
+            jump(otherwise);
+        }
+        return;
+    }
     std::string text =
         "switch " + value.type.text() + " " + value.text + ", label %" + otherwise + " [";
     for (const auto& [match, target] : cases) {

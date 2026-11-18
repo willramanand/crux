@@ -188,8 +188,22 @@ void goldens() {
                "  %v2 = fptosi double %v0 to i32\n  br i1 %v1, label %b0, label %b1\nb1:\n  br "
                "label %b0\nb0:\n"
                "  %v3 = phi i32 [ %v2, %entry ], [ 0, %b1 ]\n"
-               "  switch i32 %v3, label %b0 [ i32 0, label %b1 i32 1, label %b0 ]\n}\n\n",
-        "fneg/fcmp/cast/br/jump/phi/switch");
+               "  %v4 = icmp eq i32 %v3, 0\n  br i1 %v4, label %b1, label %b2\nb2:\n"
+               "  %v5 = icmp eq i32 %v3, 1\n  br i1 %v5, label %b0, label %b0\n}\n\n",
+        "fneg/fcmp/cast/br/jump/phi/switch chain");
+    expect_text(
+        [](Fixture& f) {
+            auto& t = f.types;
+            auto v = f.fn.integer(t.i32(), "7");
+            std::vector<std::pair<Value, std::string>> cases;
+            for (int i = 0; i < 5; ++i) {
+                cases.emplace_back(f.fn.integer(t.i32(), std::to_string(i)), "entry");
+            }
+            f.fn.switch_(v, "entry", cases);
+        },
+        head + "  switch i32 7, label %entry [ i32 0, label %entry i32 1, label %entry i32 2, "
+               "label %entry i32 3, label %entry i32 4, label %entry ]\n}\n\n",
+        "switch above the chain limit");
     expect_text(
         [](Fixture& f) {
             auto& t = f.types;
