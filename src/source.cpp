@@ -603,23 +603,29 @@ Type Type::make_composite(Form form, Type element) {
     result.element = std::make_shared<const Type>(std::move(element));
     return result;
 }
+// Hot in lowering (every IR type query): dispatch on the length first, then compare against
+// fixed-length views, instead of a chain of strlen + compare calls.
 int Type::bits() const {
-    if (name == "bool") {
-        return 1;
+    using namespace std::string_view_literals;
+    const std::string_view n = name.str();
+    switch (n.size()) {
+    case 2:
+        return n == "i8"sv || n == "u8"sv ? 8 : 0;
+    case 3:
+        if (n == "i16"sv || n == "u16"sv) {
+            return 16;
+        }
+        if (n == "i32"sv || n == "u32"sv || n == "f32"sv) {
+            return 32;
+        }
+        return n == "i64"sv || n == "u64"sv || n == "f64"sv ? 64 : 0;
+    case 4:
+        return n == "bool"sv ? 1 : 0;
+    case 5:
+        return n == "isize"sv || n == "usize"sv ? 64 : 0;
+    default:
+        return 0;
     }
-    if (name == "i8" || name == "u8") {
-        return 8;
-    }
-    if (name == "i16" || name == "u16") {
-        return 16;
-    }
-    if (name == "i32" || name == "u32" || name == "f32") {
-        return 32;
-    }
-    if (name == "i64" || name == "u64" || name == "f64" || name == "isize" || name == "usize") {
-        return 64;
-    }
-    return 0;
 }
 Wide minimum(const Type& t) {
     int bits = t.bits();

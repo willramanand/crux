@@ -26,11 +26,17 @@ IrType ir_type(IrTypes& types, const Type& t) {
     if (t.form != Type::Named) {
         throw std::logic_error("internal error: unsupported type reached LLVM lowering");
     }
-    return t.name == "void"  ? types.void_type()
-           : t.name == "f32" ? types.f32()
-           : t.name == "f64" ? types.f64()
-           : t.bits()        ? types.integer(static_cast<unsigned>(t.bits()))
-                             : types.named("crux_user_" + t.name);
+    // f32 / f64 report bits() too, so the floats go first; bits() runs once.
+    if (t.name == "f32") {
+        return types.f32();
+    }
+    if (t.name == "f64") {
+        return types.f64();
+    }
+    if (const int bits = t.bits()) {
+        return types.integer(static_cast<unsigned>(bits));
+    }
+    return t.name == "void" ? types.void_type() : types.named("crux_user_" + t.name);
 }
 IrType Backend::ir(const Type& t) {
     return ir_type(types, t);

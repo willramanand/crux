@@ -205,8 +205,7 @@ bool Backend::memory(const Type& type) const {
     if (type.form == Type::Optional || type.form == Type::Result) {
         return true;
     }
-    return type.form == Type::Named && (program.structures->count(type.name) != 0 ||
-                                        program.enumerations->count(type.name) != 0);
+    return type.form == Type::Named && memory_names.contains(type.name.str());
 }
 // A pointer to `e`'s value, readable until other user code runs. Places are not copied.
 Addr Backend::view(const Expr& e) {

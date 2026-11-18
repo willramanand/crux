@@ -76,6 +76,18 @@ void Backend::emit_drop(const Type& type) {
 }
 Backend::Backend(const Program& program, const LoweringOptions& options)
     : program(program), options(options) {
+    // memory() runs per expression; one hash probe replaces two ordered-map walks. The keys view
+    // the checker's maps, which lowering never changes.
+    if (program.structures) {
+        for (const auto& entry : *program.structures) {
+            memory_names.insert(entry.first);
+        }
+    }
+    if (program.enumerations) {
+        for (const auto& entry : *program.enumerations) {
+            memory_names.insert(entry.first);
+        }
+    }
     // The runtime (runtime/panic.c); run() prints these declarations.
     auto ptr = types.ptr(), i32 = types.i32(), none = types.void_type();
     module.declare({"crux_panic", none, {ptr, ptr, i32, i32}, {}, {}});

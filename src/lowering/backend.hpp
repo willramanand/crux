@@ -4,6 +4,9 @@
 #include "lowering/builder.hpp"
 #include "lowering/ir.hpp"
 
+#include <string_view>
+#include <unordered_set>
+
 namespace crux::lowering {
 // The IR type of a Crux type, interned in `types`.
 IrType ir_type(IrTypes& types, const Type& t);
@@ -56,6 +59,8 @@ class Backend {
     std::map<const Expr*, ResourceSlot> owned_temporaries;
     std::vector<ResourceSlot> pending_temporaries;
     std::map<std::string, std::string> drop_names, type_labels;
+    // Names of the program's structs and enums: the Named types memory() keeps in memory.
+    std::unordered_set<std::string_view> memory_names;
     std::vector<Type> drop_types;
     uint64_t owned_temporary_id = 0, scratch_id = 0; // per function; 64-bit, cannot overflow
     // Scratch slots by IR type that hold nothing live: free for the next scratch().
