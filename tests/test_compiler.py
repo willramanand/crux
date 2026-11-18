@@ -3978,6 +3978,15 @@ fn both(a: bool, b: bool, c: bool, d: bool, e: bool, f: bool): i32 {
 }
 fn note(out: &mut i32, b: bool) { if (b) { *out += 100; } else { *out += 1000; } }
 fn later(out: &mut i32, b: bool) { defer note(out, !b); }
+fn mark(out: &mut i32, f: Flag) { if (f.on && f.n == 7) { *out += 10007; } else { *out += 20000; } }
+fn later_flag(out: &mut i32, f: Flag) { defer mark(out, f); }
+enum Bad { bad, }
+fn check(x: i64): Result<bool, Bad> { if (x < 0) { return err(Bad.bad); } return ok(x > 10); }
+fn score(v: bool): i32 { if (v) { return 1; } return 2; }
+fn rank(r: Result<bool, Bad>): i32 { return match r { ok(v) => score(v), err(_) => 3, }; }
+enum Sig { off, on{flag: bool, n: i32}, }
+fn signal(b: bool): Sig { if (b) { return .on{flag: b, n: 4}; } return .off; }
+fn read(s: Sig): i32 { return match s { .on{flag, n} => score(flag) + n, .off => 9, }; }
 fn main(): i32 {
     if (!pick(true, 3) || pick(true, -3) || !pick(false, -3) || pick(false, 3)) { return 1; }
     let x: i64 = 5;
@@ -3995,6 +4004,11 @@ fn main(): i32 {
     var n = 0;
     later(&mut n, true);
     if (n != 1000) { return 10; }
+    later_flag(&mut n, Flag { on: true, n: 7 });
+    later_flag(&mut n, Flag { on: false, n: 7 });
+    if (n != 31007) { return 11; }
+    if (rank(check(20)) != 1 || rank(check(5)) != 2 || rank(check(-1)) != 3) { return 12; }
+    if (read(signal(true)) != 5 || read(signal(false)) != 9) { return 13; }
     return 42;
 }
 """
@@ -4017,17 +4031,24 @@ fn main(): i32 {
                 r"%crux_user_main\.Flag @crux_fn_main\$flip\(i8 zeroext %arg0\.0, i64 %arg0\.1\)",
                 r"void @crux_fn_main\$wide\(ptr noalias sret\(%crux_user_main\.Wide\) %ret, "
                 r"i8 zeroext %arg0\.0, i32 %arg0\.1, i8 zeroext %arg0\.2, i32 %arg0\.3\)",
-                r"i32 @crux_fn_main\$take\(i8 zeroext %arg0\.0, i8 zeroext %arg0\.1\)"):
+                r"i32 @crux_fn_main\$take\(i8 zeroext %arg0\.0, i8 zeroext %arg0\.1\)",
+                r"void @crux_fn_main\$mark\(ptr %arg0, i8 zeroext %arg1\.0, i64 %arg1\.1\)",
+                r"i32 @crux_fn_main\$rank\(i32 %arg0\.0, i8 zeroext %arg0\.1, i32 %arg0\.2\)",
+                r"i32 @crux_fn_main\$read\(i32 %arg0\.0, i8 zeroext %arg0\.1, i32 %arg0\.2\)"):
             self.assertRegex(ir, "define internal " + signature + " ")
         # Constant bool arguments fold to `i8 0` / `i8 1`; no `zext` of a constant.
         self.assertRegex(ir, r"call zeroext i1 @crux_fn_main\$pick\(i8 zeroext 1, i64 3\)")
         self.assertNotRegex(ir, r"zext i1 (true|false|0|1) to")
-        # FastISel lowers every call; no bool `ret` falls back to the DAG selector.
+
+    def test_bool_call_isel(self):
+        # FastISel lowers every call; no bool `ret` falls back to the DAG selector. Split from
+        # test_bool_call_abi so a build without CRUX_CLANG skips only this check.
         sys.path.insert(0, str(ROOT / "scripts"))
         import benchmark_compile
         clang = benchmark_compile.cache_values(COMPILER.parent).get("CRUX_CLANG")
         if not clang:
             self.skipTest("compiler build has no CMakeCache.txt naming CRUX_CLANG")
+        ir = self.generated_ir(self.BOOL_CALLS)[0]
         folder = RUN / "bool_isel"
         folder.mkdir(exist_ok=True)
         (folder / "module.ll").write_text(ir)
