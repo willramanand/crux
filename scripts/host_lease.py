@@ -2,18 +2,22 @@
 
 Sessions that share a host agree on one lease file (JSON):
   {"owner": "<name>", "purpose": "...", "start": "<ISO local>", "until": "<ISO local>"}
-and one wait file next to it (<lease stem>.wait.json): {"owner": "<name>", "since": "<ISO local>"}.
+and one wait file next to it (<lease stem>.wait.json):
+  {"owner": "<name>", "since": "<ISO local>", "poll_s": <seconds between the waiter's polls>}
+(`poll_s` optional; missing = 60, values above 600 count as 600).
 Owner names are unique per run (e.g. `crux-win32-<host>-<pid>`); the part before the first '-'
 names the side (`crux`, `vortex`) for humans and other tools. Every other owner, sibling runs of
 the same side included, is a separate party: it excludes us and we yield to it.
 
 Protocol:
-- Before a timed block, read the lease. Missing, corrupt (logged) or expired = free. `until` counts
-  at most 60 min after `start` (a longer one is capped). Held by another owner -> write the wait
-  file (re-asserted each poll while missing or ours), poll (~1 min).
+- Before a timed block, read the lease. Missing, corrupt (logged), expired or starting more than
+  5 min in the future (clock skew / bad writer; logged) = free. `until` counts at most 60 min after
+  `start` (a longer one is capped). Held by another owner -> write the wait file (re-asserted each
+  poll while missing or ours), poll (~1 min).
 - Free, but another owner's wait file is up -> that owner is due: back off until it holds the lease
-  or withdraws its wait file, at most 2 polls + slack (then it is presumed gone and its wait file
-  removed, so a live third party can queue; a live waiter re-asserts it next poll).
+  or withdraws its wait file, at most 2 x the slower of our poll and its `poll_s`, + slack; a
+  changed wait file restarts the wait. Then it is presumed gone and exactly that wait record is
+  removed, so a live third party can queue; a live waiter re-asserts it next poll.
 - Take the lease (at most 60 min, sized to the block), drop our wait file. Delete the lease when
   the block ends, failures included (`with lease(...)` / `release`).
 - Renew only while nobody else waits; otherwise yield (release, then queue again behind the waiter).
@@ -23,8 +27,12 @@ Writes are atomic: content goes to an O_EXCL temp file, then a hard link that fa
 exists. A stale (expired / corrupt) lease is first renamed to a unique tombstone - only one of
 several contenders' renames succeeds - and the tombstone must hold exactly the stale bytes seen,
 else it is put back. Removing our own record uses the same tombstone check. Our own active lease
-is renewed with a rename over it (no other party ever writes an active lease it does not own).
-The lease is read back to confirm the owner.
+is renewed with a rename over it (no other party ever writes an active lease it does not own)
+while >= 30 s remain; closer to expiry it is renewed like a stale one (tombstone + link), so a
+party that saw it expire cannot lose its takeover to our rename. The lease is read back to
+confirm the owner. Known limit: between moving a changed record aside and putting it back the
+path is briefly missing; a third party that links a new record in that window wins, and the
+moved record is dropped (logged) - the next read sees the third party's record.
 
 CLI: python -I scripts/host_lease.py PATH {acquire OWNER MINUTES PURPOSE | release OWNER | show}
 """
@@ -41,6 +49,10 @@ import time
 
 MAX_MINUTES = 60
 SLACK_S = 15.0
+DEFAULT_POLL_S = 60.0  # a waiter that does not say how often it polls
+MAX_POLL_S = 600.0  # bounds the back-off a wait file can demand
+FUTURE_START = datetime.timedelta(minutes=5)  # clock skew tolerated for another writer's `start`
+REPLACE_MIN_LEFT = datetime.timedelta(seconds=30)  # renew in place only this far from expiry
 _names = itertools.count()
 
 
@@ -111,19 +123,24 @@ def read(path, log=print):
 
 
 def _active(lease, path, log, moment=None):
-    """`lease` if it still runs (`until` capped at `start` + 60 min), else None (logged if invalid)."""
+    """`lease` if it still runs (`until` capped at `start` + 60 min), else None (logged if invalid;
+    a `start` more than 5 min ahead of our clock is invalid, so a skewed clock cannot hold the host)."""
     if lease is None:
         return None
+    moment = moment or now()
     try:
         start, until = parse(lease["start"]), parse(lease["until"])
     except (KeyError, TypeError, ValueError) as error:
         log(f"host lease: ignoring lease without a valid 'start' / 'until' in {path}: {error}")
         return None
+    if start > moment + FUTURE_START:
+        log(f"host lease: ignoring {lease['owner']}'s lease starting in the future ({lease['start']}) in {path}")
+        return None
     cap = start + datetime.timedelta(minutes=MAX_MINUTES)
     if until > cap:
         log(f"host lease: {lease['owner']}'s lease runs past start + {MAX_MINUTES} min; capped at {stamp(cap)}")
         until = cap
-    return lease if until > (moment or now()) else None
+    return lease if until > moment else None
 
 
 def holder(path, log=print, moment=None):
@@ -165,9 +182,11 @@ def _replace(path, data):
 
 
 def _tombstone(path, expected, log):
-    """Moves `path` aside iff it still holds exactly `expected` bytes. True if moved (and deleted).
-    Only one of several concurrent callers can rename a given file; a file that changed between
-    the read and the rename is put back."""
+    """Deletes `path` iff it still holds exactly `expected` bytes; True if this call deleted it.
+    The file is first renamed to a unique tombstone - only one of several concurrent callers can
+    rename a given file. A file that changed between the read and the rename is linked back
+    (False); if a third party created a new record meanwhile, that one stays and the moved one is
+    dropped (logged; see the module docstring)."""
     path = Path(path)
     tomb = path.with_name(f"{path.name}.{_unique()}.tomb")
     try:
@@ -178,7 +197,7 @@ def _tombstone(path, expected, log):
         if _raw(tomb) == expected:
             return True
         try:  # not what we saw: someone else's newer record - restore it unless a newer one exists
-            os.link(tomb, path)
+            _retry(lambda: os.link(tomb, path))
         except (FileExistsError, FileNotFoundError):
             log(f"host lease: {path} changed during removal; a newer record exists, dropped the moved one")
         return False
@@ -205,7 +224,7 @@ def someone_waiting(path, owner, log=print):
     return record is not None and record["owner"] != owner and (str(wait), raw) not in _presumed_gone
 
 
-def _announce(path, owner, log):
+def _announce(path, owner, poll, log):
     """Re-asserts our wait file each poll: written when missing (or corrupt), kept when ours. Another
     waiter's file is never overwritten (that would erase its claim); ours goes up once it is gone."""
     wait = wait_path(path)
@@ -214,16 +233,23 @@ def _announce(path, owner, log):
         _tombstone(wait, raw, log)  # corrupt
         raw = None
     if raw is None:
-        _link_new(wait, {"owner": owner, "since": stamp(now())})
+        _link_new(wait, {"owner": owner, "since": stamp(now()), "poll_s": poll})
 
 
-def _drop_silent_waiter(path, log):
-    """A waiter let the free lease pass 2 polls + slack: presumed gone (e.g. hard-killed). Its wait
-    file is removed (exact bytes only) so a live third party can announce itself - otherwise that
-    party could never queue and we would renew past it forever. A live waiter re-asserts on its
-    next poll. Remembered too, in case the removal fails."""
+def _waiter_poll(record):
+    """The waiter's stated poll interval in seconds (missing / invalid = 60, at most 600)."""
+    value = record.get("poll_s") if record else None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not value > 0:
+        return DEFAULT_POLL_S
+    return min(float(value), MAX_POLL_S)
+
+
+def _drop_silent_waiter(path, raw, log):
+    """A waiter let the free lease pass 2 of its polls + slack: presumed gone (e.g. hard-killed).
+    Exactly the wait record seen when the back-off started is removed, so a live third party can
+    announce itself - otherwise that party could never queue and we would renew past it forever.
+    A live waiter re-asserts on its next poll. Remembered too, in case the removal fails."""
     wait = wait_path(path)
-    raw = _raw(wait)
     record = _decode(raw, wait, log) or {}
     log(f"host lease: waiting owner {record.get('owner')} did not take the lease; presumed gone")
     _presumed_gone.add((str(wait), raw))
@@ -243,10 +269,10 @@ def _take(path, owner, minutes, purpose, log):
               "until": stamp(start + datetime.timedelta(minutes=minutes))}
     if raw is None:
         taken = _link_new(path, record)
-    elif active is not None:  # ours and running: nobody else writes it
-        _replace(path, record)
+    elif active is not None and parse(active["until"]) - start >= REPLACE_MIN_LEFT:
+        _replace(path, record)  # ours and running for a while yet: nobody else writes it
         taken = True
-    else:  # stale (expired / corrupt / capped out): exactly one contender may clear it
+    else:  # stale (expired / corrupt / capped out) or ours about to expire: one contender clears it
         taken = _tombstone(path, raw, log) and _link_new(path, record)
     return record if taken and read(path, log) == record else None
 
@@ -259,21 +285,25 @@ def acquire(path, owner, minutes, purpose, poll=60.0, max_wait=None, slack=SLACK
     started = time.monotonic()
     announced = False
     deferring = None  # monotonic time we started letting a waiting owner go first
+    deferred_raw, window = None, None  # its wait record as seen then; how long we let it take
     step = min(poll, 1.0)
     while True:
         current = holder(path, log)
         mine = current is not None and current["owner"] == owner
         if current is None or mine:
             due = not mine and someone_waiting(path, owner, log)
-            if due and deferring is None:
-                deferring = time.monotonic()
-                waiter = read(wait_path(path), log) or {}
-                log(f"host lease: free, but {waiter.get('owner')} waits; letting it go first")
-            if due and time.monotonic() - deferring < 2 * poll + slack:
+            if due:
+                raw = _raw(wait_path(path))
+                if deferring is None or raw != deferred_raw:  # new or changed wait record: (re)start
+                    waiter = _decode(raw, wait_path(path), log) or {}
+                    deferring, deferred_raw = time.monotonic(), raw
+                    window = 2 * max(poll, _waiter_poll(waiter)) + slack
+                    log(f"host lease: free, but {waiter.get('owner')} waits; letting it go first")
+            if due and time.monotonic() - deferring < window:
                 pass  # keep backing off
             else:
                 if due:
-                    _drop_silent_waiter(path, log)
+                    _drop_silent_waiter(path, deferred_raw, log)
                 record = _take(path, owner, minutes, purpose, log)
                 if record is not None:
                     _remove_if_owner(wait_path(path), owner, log)
@@ -290,7 +320,7 @@ def acquire(path, owner, minutes, purpose, poll=60.0, max_wait=None, slack=SLACK
             _remove_if_owner(wait_path(path), owner, log)
             return None
         if current is not None and not mine:
-            _announce(path, owner, log)
+            _announce(path, owner, poll, log)
         time.sleep(step if deferring is not None else poll)
 
 

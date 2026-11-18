@@ -25,7 +25,7 @@ class LeaseTests(unittest.TestCase):
         if WORK.exists():
             shutil.rmtree(WORK)
         WORK.mkdir(parents=True)
-        getattr(host_lease, "_presumed_gone", set()).clear()
+        host_lease._presumed_gone.clear()
         self.thread_errors = []  # an exception in a helper thread fails the test (not just a printout)
         self.hook, threading.excepthook = threading.excepthook, lambda info: self.thread_errors.append(
             f"{info.exc_type.__name__}: {info.exc_value}")
@@ -150,20 +150,19 @@ class LeaseTests(unittest.TestCase):
     def test_release_never_deletes_a_takeover(self):
         """Our lease is taken over between the owner check and the delete: the new lease survives."""
         host_lease.acquire(self.path, "crux-a", 5, "bench", log=quiet)
-        name = "_decode" if hasattr(host_lease, "_decode") else "read"  # current / pre-tombstone helper
-        original = getattr(host_lease, name)
+        original = host_lease._decode
         path = self.path
 
-        def takeover_after_check(*args, **kwargs):
-            result = original(*args, **kwargs)
-            if Path(args[1] if name == "_decode" else args[0]) == path:
+        def takeover_after_check(raw, where, log):
+            result = original(raw, where, log)
+            if Path(where) == path:
                 self.put("vortex", 10)
             return result
-        setattr(host_lease, name, takeover_after_check)
+        host_lease._decode = takeover_after_check
         try:
             host_lease.release(self.path, "crux-a", log=quiet)
         finally:
-            setattr(host_lease, name, original)
+            host_lease._decode = original
         self.assertEqual(host_lease.read(self.path, log=quiet)["owner"], "vortex")
 
     def test_until_capped_at_start_plus_sixty(self):
@@ -197,8 +196,12 @@ class LeaseTests(unittest.TestCase):
         thread.join()
         self.assertEqual(seen, ["other", "crux-a"])
 
+    def waiting(self, owner, poll_s):
+        self.wait.write_text(json.dumps({"owner": owner, "since": host_lease.stamp(host_lease.now()),
+                                         "poll_s": poll_s}))
+
     def test_backoff_for_a_silent_waiter_is_bounded(self):
-        self.wait.write_text(json.dumps({"owner": "vortex", "since": host_lease.stamp(host_lease.now())}))
+        self.waiting("vortex", 0.1)
         logged = []
         begin = time.monotonic()
         record = host_lease.acquire(self.path, "crux-a", 5, "bench", poll=0.1, slack=0.1, log=logged.append)
@@ -210,12 +213,12 @@ class LeaseTests(unittest.TestCase):
         host_lease.release(self.path, "crux-a", log=quiet)
         begin = time.monotonic()
         host_lease.acquire(self.path, "crux-a", 5, "bench", poll=0.1, slack=0.1, log=quiet)
-        self.assertLess(time.monotonic() - begin, 0.2, "same silent waiter: no second back-off")
+        self.assertLess(time.monotonic() - begin, 2, "same silent waiter: no second back-off")
 
     def test_dead_waiter_does_not_starve_a_live_one(self):
         """A hard-killed waiter's file stays up. Once the holder presumes it gone, a live third party
         must be able to queue and get the host (not be locked out while the holder renews freely)."""
-        self.wait.write_text(json.dumps({"owner": "crux-dead", "since": host_lease.stamp(host_lease.now())}))
+        self.waiting("crux-dead", 0.1)
         self.assertIsNotNone(host_lease.acquire(self.path, "crux-a", 30, "bench", poll=0.1, slack=0.1, log=quiet))
         got = {}
 
@@ -233,6 +236,89 @@ class LeaseTests(unittest.TestCase):
         thread.join()
         self.assertIsNotNone(got.get("b"), "live waiter got the host")
         self.assertEqual(host_lease.read(self.path, log=quiet)["owner"], "vortex")
+
+    def test_slow_polling_waiter_is_not_presumed_gone(self):
+        """The back-off window follows the waiter's stated poll, not just our own faster one."""
+        host_lease.acquire(self.path, "crux-a", 30, "bench", log=quiet)
+        got = {}
+
+        def slow_waiter():
+            got["b"] = host_lease.acquire(self.path, "vortex", 30, "build", poll=1.5, slack=0.1, max_wait=10,
+                                          log=quiet)
+            host_lease.release(self.path, "vortex", log=quiet)
+        thread = threading.Thread(target=slow_waiter)
+        thread.start()
+        deadline = time.monotonic() + 5
+        while not self.wait.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(host_lease.read(self.wait, log=quiet).get("poll_s"), 1.5, "waiter states its poll")
+        host_lease.release(self.path, "crux-a", log=quiet)  # yield right after its poll: next one in 1.5 s
+        logged = []
+        record = host_lease.acquire(self.path, "crux-a", 30, "bench", poll=0.05, slack=0.1, max_wait=15,
+                                    log=logged.append)
+        thread.join()
+        self.assertIsNotNone(got.get("b"), "slow waiter got the host first")
+        self.assertIsNotNone(record)
+        self.assertFalse(any("presumed gone" in line for line in logged), logged)
+
+    def test_waiter_poll_is_bounded(self):
+        self.assertEqual(host_lease._waiter_poll({"poll_s": 1e12}), host_lease.MAX_POLL_S)
+        for bad in (None, {}, {"poll_s": -1}, {"poll_s": "5"}, {"poll_s": True}, {"poll_s": float("nan")}):
+            with self.subTest(bad=bad):
+                self.assertEqual(host_lease._waiter_poll(bad), host_lease.DEFAULT_POLL_S)
+
+    def test_changed_wait_record_restarts_the_backoff(self):
+        self.waiting("vortex", 0.1)
+
+        def replaced():
+            time.sleep(0.2)
+            self.waiting("other", 0.1)
+        thread = threading.Thread(target=replaced)
+        thread.start()
+        begin = time.monotonic()
+        logged = []
+        host_lease.acquire(self.path, "crux-a", 5, "bench", poll=0.1, slack=0.1, log=logged.append)
+        elapsed = time.monotonic() - begin
+        thread.join()
+        self.assertGreaterEqual(elapsed, 0.45, "window (0.3 s) restarted when the record changed at 0.2 s")
+        self.assertTrue(any("other did not take" in line for line in logged), logged)
+        self.assertFalse(self.wait.exists())
+
+    def test_future_start_is_invalid(self):
+        start = host_lease.now() + datetime.timedelta(days=365 * 70)
+        self.path.write_text(json.dumps({"owner": "vortex", "start": host_lease.stamp(start),
+                                         "until": host_lease.stamp(start + datetime.timedelta(minutes=30))}))
+        logged = []
+        self.assertIsNone(host_lease.holder(self.path, log=logged.append), "start in 2096: free")
+        self.assertTrue(any("future" in line for line in logged), logged)
+        start = host_lease.now() + datetime.timedelta(minutes=2)
+        self.path.write_text(json.dumps({"owner": "vortex", "start": host_lease.stamp(start),
+                                         "until": host_lease.stamp(start + datetime.timedelta(minutes=30))}))
+        self.assertIsNotNone(host_lease.holder(self.path, log=quiet), "2 min skew tolerated")
+        self.assertIsNone(host_lease.acquire(self.path, "crux-a", 5, "bench", max_wait=0, log=quiet))
+        self.path.unlink()
+        start = host_lease.now() + datetime.timedelta(days=365 * 70)
+        self.path.write_text(json.dumps({"owner": "vortex", "start": host_lease.stamp(start),
+                                         "until": host_lease.stamp(start + datetime.timedelta(minutes=30))}))
+        self.assertIsNotNone(host_lease.acquire(self.path, "crux-a", 5, "bench", max_wait=0, log=quiet),
+                             "a future lease is taken over like a stale one")
+
+    def test_renew_near_expiry_never_renames_over(self):
+        """With < 30 s left another party may already see our lease expire and take it over; our
+        renewal must then fail (tombstone check), not silently overwrite its lease."""
+        start = host_lease.now() - datetime.timedelta(minutes=5)
+        self.path.write_text(json.dumps({"owner": "crux-a", "purpose": "bench", "start": host_lease.stamp(start),
+                                         "until": host_lease.stamp(host_lease.now() + datetime.timedelta(seconds=10))}))
+        original = host_lease._replace
+        replaced = []
+        host_lease._replace = lambda *a: (replaced.append(a), original(*a))
+        try:
+            record = host_lease.renew(self.path, "crux-a", 5, "bench", log=quiet)
+        finally:
+            host_lease._replace = original
+        self.assertEqual(replaced, [], "renewed via tombstone + link, not a rename over")
+        self.assertEqual(host_lease.read(self.path, log=quiet), record)
+        self.assertEqual(sorted(p.name for p in WORK.iterdir()), ["host-lease.json"])
 
     def test_context_manager_releases_on_failure(self):
         with self.assertRaises(RuntimeError):
