@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import random
 import sys
 import tempfile
 import threading
@@ -263,6 +264,17 @@ class LeaseKeepingTests(unittest.TestCase):
         self.bench.check_lapse()
         self.assertTrue(self.bench.lapsed, "lease file gone: lost too")
 
+    def test_lease_taken_over_requeues_at_boundary(self):
+        """The file says another owner holds the host: never start a sample on our stale in-memory lease."""
+        start = host_lease.now()
+        self.args.lease.write_text(json.dumps({"owner": "vortex", "purpose": "build", "start": host_lease.stamp(start),
+                                               "until": host_lease.stamp(start + datetime.timedelta(minutes=30))}))
+        self.assertFalse(self.bench.keep_lease(boundary=False), "mid-sample: finish it")
+        threading.Timer(0.2, host_lease.release, (self.args.lease, "vortex"), {"log": lambda _m: None}).start()
+        self.assertTrue(self.bench.keep_lease(boundary=True))
+        self.assertEqual(self.events(), ["acquired", "lapsed", "requeued", "acquired"])
+        self.assertEqual(host_lease.read(self.args.lease, log=lambda _m: None)["owner"], "crux-test")
+
     def test_projected_sample_time(self):
         durations = {}
         key = ("10k", "O0", "one-body")
@@ -272,6 +284,39 @@ class LeaseKeepingTests(unittest.TestCase):
         bench.note_duration(durations, key, "sample", 2.0)
         bench.note_duration(durations, key, "restore", 6.0)
         self.assertEqual(bench.projected_s(durations, key, True, 10.0), 15.0, "1.5 x (max 4 + max 6)")
+
+
+class RunBlockTests(unittest.TestCase):
+    """run_block with stub builds: what it asks keep_lease for at each sample boundary."""
+
+    def test_projection_remembers_every_sample_of_the_scenario(self):
+        with tempfile.TemporaryDirectory() as temp:
+            work = Path(temp)
+            args = types.SimpleNamespace(work=work, lease=None, scenarios=["one-body"], seed=1, timeout=60,
+                                         wait_idle=None, quiet_cpu=25, max_wait=None)
+            tool = types.SimpleNamespace(name="crux", status="ok", twin="crux", setup=lambda *a: None,
+                                         clean=lambda: None, exe=lambda: work / "none")
+            runner = bench.Bench(args, [tool])
+            needed = []
+            runner.keep_lease = lambda boundary, needed_s=0.0: needed.append(needed_s) and False
+
+            def build(_tool, label):
+                time.sleep(0.4 if label.endswith("#0") else 0.0)  # the first sample is the long one
+                return bench.Completed(0, "", "", 1.0, None), 1
+            runner.run = build
+            runner.verify = lambda *a: 0
+            saved = bench.gate, bench.gen_project
+            bench.gate = lambda _args: {"contended": False}
+            bench.gen_project = types.SimpleNamespace(generate=lambda *a, **k: ({}, {"expected_exit": 0}))
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    bench.run_block(runner, "10k", "O0", {}, {"expected_exit": 0}, {"crux": work},
+                                    random.Random(1), [], 4)
+            finally:
+                bench.gate, bench.gen_project = saved
+        self.assertEqual(len(needed), 4)
+        for later in needed[1:]:
+            self.assertGreaterEqual(later, 1.5 * 0.4, needed)
 
 
 class OwnerTests(unittest.TestCase):

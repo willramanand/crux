@@ -46,7 +46,8 @@ benchmarks/performance/<UTC date>/<os>-builds-<label>.json:
   contended: [[size, opt, scenario, tool]] results whose load samples saw another build tool or
              CPU > quiet_cpu, or whose lease lapsed during the sample or its restore (re-run those
              with --update)
-  lease_events: [{event: acquired | renewed | yielded | lapsed, owner, purpose, start, until}];
+  lease_events: [{event: acquired | renewed | yielded | requeued | lapsed, owner, purpose, start, until}];
+             requeued (at a sample boundary the lease file no longer held our lease) has reason;
              lapsed has reason (expired | lost to <owner>), yielded has left_s / needed_s
              (--lease; owner default crux-<platform>-<host>-<pid>, unique per run)
   reruns:    [{invocation, started_utc, finished_utc, harness_sha256, load, settings, lease_events,
@@ -731,25 +732,41 @@ class Bench:
         if host_lease.now() >= host_lease.parse(self.lease["until"]):
             reason = "expired"
         else:
-            current = host_lease.holder(self.args.lease, log=lambda _message: None)
-            if current is None or current["owner"] != self.args.lease_owner:
-                reason = "lost to " + (current["owner"] if current else "nobody (lease file gone or invalid)")
+            reason = self.lost_to()
         if reason:
             self.lapsed = True
             self.lease_events.append({"event": "lapsed", "reason": reason, "until": self.lease["until"],
                                       "noticed": host_lease.stamp(host_lease.now())})
             print(f"  host lease: {reason} while building; sample flagged contended", flush=True)
 
+    def lost_to(self):
+        """None while the lease file holds our active lease; else why not ("lost to <owner>")."""
+        current = host_lease.holder(self.args.lease, log=lambda _message: None)
+        if current is not None and current["owner"] == self.args.lease_owner:
+            return None
+        return "lost to " + (current["owner"] if current else "nobody (lease file gone, invalid or expired)")
+
     def keep_lease(self, boundary, needed_s=0.0):
         """Before every build: renew a lease that runs out within --lease-margin minutes, or (at a
         sample boundary) before `needed_s` - the projected sample + restore time - is over. If
         another owner waits, renewal is refused; at a sample boundary we then yield (release, queue
         again behind the waiter), inside a sample we finish it (a lapse is recorded, flags the
-        sample). True if we yielded (the host changed hands: read the load again)."""
+        sample). At a sample boundary a lease file no longer holding our lease (taken over, gone)
+        means we queue again before the next sample. True if we yielded or queued again (the host
+        may have changed hands: read the load again)."""
         args = self.args
         if not args.lease or self.lease is None:
             return False
         self.check_lapse()
+        if boundary:
+            lost = self.lost_to()
+            if lost:  # our in-memory lease no longer counts: queue for the host before the next sample
+                self.lease_events.append({"event": "requeued", "reason": lost,
+                                          "at": host_lease.stamp(host_lease.now())})
+                print(f"  host lease: {lost}; queueing again", flush=True)
+                self.drop_lease()
+                self.take_lease(self.purpose)
+                return True
         left = (host_lease.parse(self.lease["until"]) - host_lease.now()).total_seconds()
         if left > max(args.lease_margin * 60, needed_s if boundary else 0.0):
             return False
@@ -846,11 +863,11 @@ def run_block(bench, size, opt, base, base_info, dirs, rng, results, samples):
                             "samples_ms": [], "cpu_ms": [], "rebuilt": [], "salts": [], "exits": [], "errors": [],
                             "load": [], "lease_lapsed": []}
                    for t in live}
-        key = (size, opt, scenario)
+        key = (size, opt, scenario)  # durations key: every sample of the scenario (not per salt)
         for sample in range(samples):
             load = gate(args)  # may wait for a quiet host: the lease check comes after it
             if bench.keep_lease(boundary=True, needed_s=projected_s(durations, key, scenario in EDIT_OPS, warm_s)):
-                load = gate(args)  # yielded: the host changed hands, read the load again
+                load = gate(args)  # the host changed hands: read the load again
             bench.lapsed = False
             sample_started = time.monotonic()
             for record in records.values():
@@ -859,11 +876,11 @@ def run_block(bench, size, opt, base, base_info, dirs, rng, results, samples):
             expected = base_info["expected_exit"]
             changed = {}
             if scenario in EDIT_OPS:
-                key = (scenario, salt)
-                if key not in edits:
+                edit_key = (scenario, salt)
+                if edit_key not in edits:
                     files, info = gen_project.generate(args.seed, size, edit=EDIT_OPS[scenario], salt=salt)
-                    edits[key] = ({p: d for p, d in files.items() if base.get(p) != d}, info["expected_exit"])
-                changed, expected = edits[key]
+                    edits[edit_key] = ({p: d for p, d in files.items() if base.get(p) != d}, info["expected_exit"])
+                changed, expected = edits[edit_key]
                 for tool in live:
                     write_files(dirs[tool.name], changed, tool.twin)
             order = list(live)
