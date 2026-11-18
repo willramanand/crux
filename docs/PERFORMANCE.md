@@ -200,7 +200,42 @@ All medians are at or below R1's observed maximum. A separate 7-sample `--baseli
 
 Conformance wall time, Windows Release, the R1 suite (`tests/test_compiler.py` at `75ee66b`, 151 test groups, O0 + O2), two alternating rounds: R1 281.5 s / 263.0 s, R1b 256.5 s / 268.2 s. The difference is within round-to-round noise. The only R1b failures are R1's 4096-byte rejection cases, which R1b now accepts; the R1 benchmark binary predates the R1 milestone-review fixes and fails those ten cases (all fast rejections). The current suite (155 groups, including the 64 KiB and 1 MiB aggregate tests) took 258.7 s on R1b.
 
-Linux (WSL, ext4 build dir, clang 23, Release host compiler, 3 samples at 64 KiB and 1 MiB): every shape compiles and runs at both levels in at most 0.27 s. Frames from `-fstack-size-section` + `llvm-readobj --stack-sizes` match the Windows multiples on every shape except `result_try` at -O2 (1x on Linux, 0x on Windows), before and after the scratch-pool fix and after statement slots ([scratch, 64 KiB](../benchmarks/performance/2026-11-17/linux-frames-scratch-reuse.json), [statement slots, 64 KiB](../benchmarks/performance/2026-11-17/linux-frames-statement-slots.json)). [Raw Linux runs](../benchmarks/performance/2026-11-17/linux-compile-r1b.json). Linux runtime kernels were not run.
+Linux (WSL, ext4 build dir, clang 23, Release host compiler, 3 samples at 64 KiB and 1 MiB): every shape compiles and runs at both levels in at most 0.27 s. Frames from `-fstack-size-section` + `llvm-readobj --stack-sizes` match the Windows multiples on every shape except `result_try` at -O2 (1x on Linux, 0x on Windows), before and after the scratch-pool fix and after statement slots ([scratch, 64 KiB](../benchmarks/performance/2026-11-17/linux-frames-scratch-reuse.json), [statement slots, 64 KiB](../benchmarks/performance/2026-11-17/linux-frames-statement-slots.json)). [Raw Linux runs](../benchmarks/performance/2026-11-17/linux-compile-r1b.json). Of the Linux runtime kernels only `struct_step` has been run (next section).
+
+## `struct_step` sanity (P1a step 4, 2026-11-18)
+
+Question: is the R1b gap (Crux 119 ms vs C 1464 ms) a fair comparison, or did one side lose or inline its `step` calls? Answer: fair as a call-for-call comparison. Both sides make exactly 1e8 out-of-line calls. The C reference is slow because of how clang copies its by-value 32-byte state, not because Crux skips work. C passing the state by pointer runs at Crux's speed.
+
+Method: `benchmark_runtime.py --workload struct_step` (harness `1714dff5`, O2, CPU 2, 7 samples + 2 warmup, shuffled paired rounds, under the host lease), Release `cruxc` 0.3.10 from main `3bb324d`. Two new C references (the R1/R1b `c` text is unchanged):
+- `c_byptr` updates the state in place through `struct State*`;
+- `c_x64` is the by-value twin with `x` widened to `uint64_t`.
+
+Every variant passes `call_site_evidence` (asserted by the harness and by ctest `runtime-struct-step`):
+- `kernel` contains no shift;
+- `step` is one straight-line xorshift round (3 shifts, no backedge);
+- exactly one call to `step` sits inside `kernel`'s loop.
+
+The output oracle needs 1e8 rounds, so this forces 1e8 calls. Load-proof: the live ctest builds the Crux kernel with `noinline` dropped from `step`. LLVM then inlines it (no `step` symbol, the shifts move into `kernel`) and the check fails.
+
+On Linux, callgrind (valgrind 3.22, one run per variant) counted exactly 100,000,000 `kernel -> step` calls on every variant. Its retired instructions per iteration equal the static hot-path count (loop body + `step` entry to `ret`) on all 7 variants. WSL2 exposes no hardware PMU, so `perf stat` cycle and stall counters are unavailable. Windows has only the static count plus `QueryProcessCycleTime` ticks (TSC rate, not core clock).
+
+| Variant | Win median ms | Win ns/iter | Win instr/iter (static) | Linux median ms | Linux instr/iter (callgrind) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| crux_checked | 127.0 | 1.27 | 29 | 119.9 | 25 |
+| c_ordinary | 1505.7 | 15.06 | 37 | 1074.4 | 34 |
+| c_checked | 1528.5 | 15.28 | 37 | 1065.6 | 34 |
+| c_byptr_ordinary | 124.4 | 1.24 | 17 | 120.2 | 17 |
+| c_byptr_checked | 127.1 | 1.27 | 17 | 120.2 | 17 |
+| c_x64_ordinary | 530.0 | 5.30 | 35 | 772.0 | 32 |
+| c_x64_checked | 548.3 | 5.48 | 35 | 764.1 | 32 |
+
+Raw: [Windows](../benchmarks/performance/2026-11-18/windows-runtime-struct-step.json), [Linux](../benchmarks/performance/2026-11-18/linux-runtime-struct-step.json) (disassembly, call-site and callgrind evidence per variant). Reproduce: `python scripts/benchmark_runtime.py <cruxc> --work DIR --workload struct_step --samples 7 --warmup 2 --cpu 2`, adding `--callgrind <valgrind>` on Linux. Crux / C medians: Windows 0.084 (`c_ordinary`), 1.02 (`c_byptr_ordinary`); Linux 0.112 and 0.998.
+
+Reading:
+- Instruction count does not explain the gap. C by value retires 1.3x Crux's instructions per iteration but takes 9-12x the time. C by pointer retires fewer instructions than Crux (17) at the same 1.2 ns. Crux's 32-byte state is Direct: it travels in registers, with `sret` only on return, and the loop reloads four aligned fields.
+- The by-value C code splits the state into `x` (4 B) plus a 28-byte tail. It copies the tail as overlapping 8/4/16-byte pieces at `+4` / `+0xc` (Win) or as 16-byte pieces at `+0x18` (Linux). So per iteration there are loads that straddle two older stores, e.g. `movq 0x4(%rdx)` after `movl (%rdx)` and `incq 0x8(%rdx)`. On Windows `c_x64` copies 8-byte-aligned field pieces instead, so the straddling `+4` / `+0xc` loads disappear. Time drops 1506 -> 530 ms with 2 fewer instructions. The remaining 4x over Crux is the Win64 by-reference argument + `sret` memory round trip, the same order as Crux's own all-Indirect A/B (737 ms). On Linux `c_x64` keeps one straddling 16-byte load (`movaps 0x18(%rsp)`) and stays at 772 ms.
+- This is consistent with store-to-load-forwarding failures, but not proven. Without PMU counters (`ld_blocks.store_forward`) the mechanism is inferred from disassembly + the A/B.
+- The comparison is fair as a call-for-call test of each compiler's default by-value ABI. As a "Crux vs C speed" claim, the by-pointer C reference is the like-for-like one: Crux ~= C there (ratio 0.998-1.02).
 
 ## Reproduce
 

@@ -1,0 +1,1208 @@
+{
+  "schema_version": "0.1",
+  "compiler": {
+    "schema_version": "0.1",
+    "compiler_version": "0.3.10-prototype",
+    "language_version": "0.2-draft",
+    "stage": "M0/M1/M2 partial",
+    "llvm_version": "23.1.6",
+    "host": "linux-x64",
+    "commands": [
+      "check",
+      "build",
+      "run",
+      "capabilities"
+    ],
+    "features": [
+      "local_modules",
+      "import_aliases",
+      "module_privacy",
+      "scalar_functions",
+      "integer_types",
+      "floating_types",
+      "pointer_width_integers",
+      "inline_hints",
+      "bool",
+      "locals",
+      "scalar_constants",
+      "if",
+      "while",
+      "for",
+      "break_continue",
+      "checked_arithmetic",
+      "checked_numeric_casts",
+      "json_diagnostics",
+      "object_generation",
+      "native_linking",
+      "whole_source_cache",
+      "value_structs",
+      "contextual_initializers",
+      "field_privacy",
+      "copyable_aggregates",
+      "optional_values",
+      "optional_default",
+      "optional_if_let",
+      "optional_null_comparison",
+      "type_grouping",
+      "shared_references",
+      "exclusive_references",
+      "reference_loans",
+      "reference_moves",
+      "native_methods",
+      "receiver_borrows",
+      "reference_parameters",
+      "owning_allocations",
+      "resource_moves",
+      "automatic_cleanup",
+      "owned_fields",
+      "owned_optionals",
+      "resource_tracing",
+      "custom_destructors",
+      "deferred_calls",
+      "destructor_replacement_effects",
+      "tagged_enums",
+      "enum_payloads",
+      "exhaustive_enum_matching",
+      "typed_results",
+      "fails_sugar",
+      "try_propagation",
+      "result_obligations",
+      "partial_construction_cleanup",
+      "nested_results",
+      "optional_results",
+      "result_aggregate_fields",
+      "explicit_source_plans",
+      "configurable_compiler_cache",
+      "pub_visibility",
+      "module_qualification",
+      "returned_borrows",
+      "returned_borrow_from",
+      "optional_returned_borrows",
+      "borrowed_enum_matching",
+      "borrowed_enum_payload_references",
+      "borrowed_result_payloads",
+      "borrowed_result_parameters",
+      "borrowed_error_propagation",
+      "symbol_imports",
+      "symbol_import_aliases",
+      "target_conditions",
+      "conditional_imports",
+      "cross_target_checking",
+      "fixed_arrays",
+      "array_literals",
+      "checked_indexing",
+      "shared_slices",
+      "repeat_literals",
+      "constant_lengths",
+      "mutable_slices",
+      "subslicing",
+      "type_aliases"
+    ],
+    "supported_seed_cases": [
+      "scalar_arithmetic",
+      "constant_overflow",
+      "runtime_overflow",
+      "contextual_struct_literal",
+      "missing_field",
+      "null_requires_optional",
+      "optional_default",
+      "exclusive_borrow",
+      "conflicting_borrows",
+      "borrowed_return_forbidden",
+      "borrowed_field_forbidden",
+      "optional_reference_grouping",
+      "reference_to_optional_grouping",
+      "use_after_move",
+      "duplicate_ownership_argument",
+      "explicit_ownership_transfer",
+      "branch_dependent_move",
+      "deferred_call",
+      "defer_retains_borrow",
+      "fallible_propagation",
+      "unhandled_result",
+      "error_type_mismatch"
+    ],
+    "supported_c_interop_seed_cases": [],
+    "c_interop_checkpoints": {
+      "M3a": "unsupported",
+      "M3b": "unsupported",
+      "M3c": "unsupported"
+    },
+    "syntax_addendum_version": "0.3-draft",
+    "supported_syntax_seed_cases": [
+      "inline_hint_preserves_overflow_checks",
+      "ordinary_function_also_valid_without_inline",
+      "inline_hint_preserves_results",
+      "named_assignment_requires_move",
+      "named_argument_requires_move",
+      "named_return_requires_move",
+      "explicit_owner_transfer",
+      "fresh_temporary_needs_no_move",
+      "use_after_explicit_move_rejected"
+    ],
+    "unsupported": [
+      "cyclic_imports",
+      "interfaces",
+      "partial_moves",
+      "nested_reference_storage",
+      "loop_carried_reborrow_cycles",
+      "optional_match",
+      "result_owned_storage",
+      "borrowed_result_handling",
+      "value_match_block_arms",
+      "enum_methods",
+      "strings_arrays",
+      "c_abi",
+      "generics",
+      "threads_async",
+      "packages",
+      "compiler_format_command",
+      "queries",
+      "cross_compilation",
+      "annotations",
+      "annotation_generation",
+      "anonymous_functions",
+      "closures",
+      "owned_callbacks"
+    ],
+    "unsupported_details": {
+      "borrowed_result_handling": "Borrowing Result storage itself (&Result) remains unsupported; references carried by value in Result are supported.",
+      "annotations": "General user-defined annotations remain unsupported; built-in target annotations are supported.",
+      "cross_compilation": "Cross-target checking is available; nonhost native builds remain unsupported."
+    },
+    "formatter": {
+      "command": "crux fmt",
+      "engine": "shared_frontend",
+      "syntax": "implemented_parser_subset"
+    },
+    "target_model": {
+      "name": "linux-x64",
+      "os": "linux",
+      "arch": "x86_64",
+      "abi": "sysv",
+      "environment": "gnu",
+      "llvm_triple": "x86_64-unknown-linux-gnu",
+      "pointer_bits": 64,
+      "families": [
+        "posix"
+      ]
+    },
+    "builtin_annotations": [
+      "target::os",
+      "target::arch",
+      "target::family"
+    ],
+    "targets": [
+      {
+        "name": "linux-x64",
+        "os": "linux",
+        "arch": "x86_64",
+        "abi": "sysv",
+        "environment": "gnu",
+        "llvm_triple": "x86_64-unknown-linux-gnu",
+        "pointer_bits": 64,
+        "families": [
+          "posix"
+        ],
+        "triple": "x86_64-unknown-linux-gnu",
+        "code_generation": "host_only",
+        "native_execution": "available_requires_host_C_toolchain",
+        "standard_library": "none"
+      },
+      {
+        "name": "windows-x64",
+        "os": "windows",
+        "arch": "x86_64",
+        "abi": "msvc",
+        "environment": "msvc",
+        "llvm_triple": "x86_64-pc-windows-msvc",
+        "pointer_bits": 64,
+        "families": [
+          "windows"
+        ],
+        "triple": "x86_64-pc-windows-msvc",
+        "code_generation": "analysis_only",
+        "native_execution": "unavailable",
+        "standard_library": "none"
+      },
+      {
+        "name": "macos-arm64",
+        "os": "macos",
+        "arch": "aarch64",
+        "abi": "darwin",
+        "environment": "darwin",
+        "llvm_triple": "arm64-apple-darwin",
+        "pointer_bits": 64,
+        "families": [
+          "posix"
+        ],
+        "triple": "arm64-apple-darwin",
+        "code_generation": "analysis_only",
+        "native_execution": "unavailable",
+        "standard_library": "none"
+      },
+      {
+        "name": "windows-arm64",
+        "os": "windows",
+        "arch": "aarch64",
+        "abi": "msvc",
+        "environment": "msvc",
+        "llvm_triple": "aarch64-pc-windows-msvc",
+        "pointer_bits": 64,
+        "families": [
+          "windows"
+        ],
+        "triple": "aarch64-pc-windows-msvc",
+        "code_generation": "analysis_only",
+        "native_execution": "unavailable",
+        "standard_library": "none"
+      },
+      {
+        "name": "linux-arm64",
+        "os": "linux",
+        "arch": "aarch64",
+        "abi": "aapcs64",
+        "environment": "gnu",
+        "llvm_triple": "aarch64-unknown-linux-gnu",
+        "pointer_bits": 64,
+        "families": [
+          "posix"
+        ],
+        "triple": "aarch64-unknown-linux-gnu",
+        "code_generation": "analysis_only",
+        "native_execution": "unavailable",
+        "standard_library": "none"
+      },
+      {
+        "name": "macos-x64",
+        "os": "macos",
+        "arch": "x86_64",
+        "abi": "darwin",
+        "environment": "darwin",
+        "llvm_triple": "x86_64-apple-darwin",
+        "pointer_bits": 64,
+        "families": [
+          "posix"
+        ],
+        "triple": "x86_64-apple-darwin",
+        "code_generation": "analysis_only",
+        "native_execution": "unavailable",
+        "standard_library": "none"
+      }
+    ],
+    "ownership_analysis": "intraprocedural_loans_resource_moves_and_cleanup",
+    "conservative_analysis_diagnostic": "E0902",
+    "parser_recovery": "statements_and_declarations",
+    "cache_scope": "whole_local_module_graph"
+  },
+  "started_utc": "2026-11-18T08:34:51.324511+00:00",
+  "compiler_sha256": "5b6eea0528e9ba193a52a5ee302ee8bf828378bdc2bafd120fa4a56dd661fb6f",
+  "host": "Linux-5.15.167.4-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+  "processor": "x86_64",
+  "logical_cpus": 32,
+  "tools": {
+    "clang": "Ubuntu clang version 23.1.6 (++20261115084006+551bf48cf74f-1~exp1~20261115204016.97)\nTarget: x86_64-pc-linux-gnu\nThread model: posix\nInstalledDir: /usr/lib/llvm-23/bin\n",
+    "rust": "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.0\nLLVM version: 23.1.5\n",
+    "linker": "Ubuntu LLD 23.1.6 (compatible with GNU linkers)\n"
+  },
+  "cpu_isa": "generic x86-64/SSE2",
+  "optimization": "O2; LTO off; no fast-math/FMA contraction",
+  "toolchain_environment": {
+    "INCLUDE": "",
+    "LIB": ""
+  },
+  "method": "fixed inputs, full output oracle, object disassembly must retain kernel backedge; process-inclusive wall time; randomized paired order",
+  "memory_method": "5ms sampling of process peak working set (Windows) / VmHWM (Linux); sampled lower bound",
+  "explicit_workload_allocations": 0,
+  "allocator": "no explicit heap operations; compiler/CRT startup costs remain",
+  "samples": 7,
+  "warmup": 2,
+  "schedule_seed": 1729,
+  "unavailable": [],
+  "workloads": {
+    "struct_step": {
+      "iterations": 100000000,
+      "expected": 1293436906,
+      "variants": {
+        "crux_checked": {
+          "commands": [
+            [
+              "/home/will/tmp/p1s4/src/build-linux-release/cruxc",
+              "build",
+              "/home/will/tmp/p1s4/wlt/struct_step/crux_checked/main.crn",
+              "-o",
+              "/home/will/tmp/p1s4/wlt/struct_step/crux_checked/program",
+              "--release",
+              "--format",
+              "json"
+            ]
+          ],
+          "build_stdout": [
+            "{\"schema_version\":\"1.0\",\"language_version\":\"0.2-draft\",\"compiler_version\":\"0.3.10-prototype\",\"command\":\"build\",\"status\":\"success\",\"target\":\"linux-x64\",\"checks\":{\"code_generation\":\"passed\",\"link\":\"passed\",\"ownership\":\"passed\",\"syntax\":\"passed\",\"types\":\"passed\"},\"diagnostics\":[]}\n"
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "platform/compiler default",
+          "binary": "/home/will/tmp/p1s4/wlt/struct_step/crux_checked/program",
+          "binary_bytes": 6832,
+          "object_bytes": 1688,
+          "binary_sha256": "6acfc0a4d422d39692862cfbf34f67f3bbfd33606c0566d32d42b5bb5ac3138a",
+          "source_sha256": "9cf50b1588cd779dc942c5b03b2ff7269d30c272d272a40d86b6b3fb4b42380b",
+          "work_evidence": {
+            "kernel_backedges": [
+              "9d:      \tjne\t0x80"
+            ],
+            "kernel_assembly": [
+              "crux_fn_runtime_bench$kernel>:\n      50:      \tpushq\t%rbp\n      51:      \tpushq\t%rbx\n      52:      \tsubq\t$0x28, %rsp\n      56:      \tmovl\t$0x12345678, %esi       # imm = 0x12345678\n      5b:      \tmovl\t$0x1, %ecx\n      60:      \tmovl\t$0x2, %r8d\n      66:      \tmovl\t$0x5f5e100, %ebp        # imm = 0x5F5E100\n      6b:      \txorl\t%edx, %edx\n      6d:      \tleaq\t0x8(%rsp), %rbx\n      72:      \tnopw\t%cs:(%rax,%rax)\n      80:      \tmovq\t%rbx, %rdi\n      83:      \tcallq\t0x0 <crux_fn_runtime_bench$step>\n      88:      \tmovl\t0x8(%rsp), %esi\n      8c:      \tmovq\t0x10(%rsp), %rdx\n      91:      \tmovq\t0x18(%rsp), %rcx\n      96:      \tmovq\t0x20(%rsp), %r8\n      9b:      \tdecl\t%ebp\n      9d:      \tjne\t0x80 <crux_fn_runtime_bench$kernel+0x30>\n      9f:      \tmovl\t%esi, %eax\n      a1:      \taddq\t$0x28, %rsp\n      a5:      \tpopq\t%rbx\n      a6:      \tpopq\t%rbp\n      a7:      \tretq\n      a8:      \tnopl\t(%rax,%rax)\n"
+            ],
+            "object_text_bytes": 196,
+            "assembly_sha256": "9b631ac99f964e353f83559a2707d27ffd271eff722f50df9c4411b310ae9de3",
+            "call_site": {
+              "kernel": "crux_fn_runtime_bench$kernel",
+              "step": "crux_fn_runtime_bench$step",
+              "loop": "80-9d",
+              "step_calls_per_iteration": 1,
+              "step_calls_per_run": 100000000,
+              "loop_instructions": 8,
+              "step_hot_path_instructions": 17,
+              "static_instructions_per_iteration": 25
+            },
+            "callgrind": {
+              "tool": "callgrind",
+              "total_ir": 2500128735,
+              "kernel_self_ir": 800000015,
+              "step_self_ir": 1700000000,
+              "step_calls": 100000000,
+              "instructions_per_iteration": 25.00000015,
+              "program_instructions_per_iteration": 25.00128735
+            }
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 119.635452,
+              "sampled_peak_rss_bytes": 1064960,
+              "user_cpu_ms": 110.81500000000233,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 121.110628,
+              "sampled_peak_rss_bytes": 1077248,
+              "user_cpu_ms": 112.48700000000156,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 120.36828,
+              "sampled_peak_rss_bytes": 1097728,
+              "user_cpu_ms": 111.7139999999992,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 120.891018,
+              "sampled_peak_rss_bytes": 1040384,
+              "user_cpu_ms": 111.89600000000155,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 119.482639,
+              "sampled_peak_rss_bytes": 1069056,
+              "user_cpu_ms": 110.98199999999281,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 119.201179,
+              "sampled_peak_rss_bytes": 1126400,
+              "user_cpu_ms": 110.68400000000622,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 119.916876,
+              "sampled_peak_rss_bytes": 1114112,
+              "user_cpu_ms": 111.18299999999692,
+              "kernel_cpu_ms": 0.0
+            }
+          ],
+          "runtime_libraries": "\nFile: /home/will/tmp/p1s4/wlt/struct_step/crux_checked/program\nFormat: elf64-x86-64\nArch: x86_64\nAddressSize: 64bit\nLoadName: <Not found>\nNeededLibraries [\n  libc.so.6\n]\n",
+          "summary": {
+            "median_ms": 119.916876,
+            "min_ms": 119.201179,
+            "max_ms": 121.110628,
+            "regression_review_threshold_ms": 121.110628,
+            "p95_nearest_rank_ms": 121.110628,
+            "mad_ms": 0.4514039999999966,
+            "stdev_ms": 0.7252752666412756,
+            "cpu_median_ms": 111.18299999999692,
+            "process_cycles_median": null,
+            "iterations_per_second": 833910983.4715841,
+            "ns_per_iteration": 1.19916876
+          }
+        },
+        "c_ordinary": {
+          "commands": [
+            [
+              "/usr/bin/clang-23",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-c",
+              "/home/will/tmp/p1s4/wlt/struct_step/c_ordinary/main.c",
+              "-o",
+              "/home/will/tmp/p1s4/wlt/struct_step/c_ordinary/kernel.o"
+            ],
+            [
+              "/usr/bin/clang-23",
+              "/home/will/tmp/p1s4/wlt/struct_step/c_ordinary/kernel.o",
+              "-o",
+              "/home/will/tmp/p1s4/wlt/struct_step/c_ordinary/program",
+              "-Wl,--gc-sections",
+              "--ld-path=/usr/bin/ld.lld-23"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "ordinary optimized baseline on valid inputs",
+          "crt": "platform/compiler default",
+          "binary": "/home/will/tmp/p1s4/wlt/struct_step/c_ordinary/program",
+          "binary_bytes": 6192,
+          "object_bytes": 2024,
+          "binary_sha256": "97cd157ea2860b5c26795d75000db9f05bd575918b0ec7e0a1837dc1223a0a2d",
+          "source_sha256": "d4c6442046be7119d1aafa528f9141de82aa526e3c4c698c20dda8a1ad2d2e87",
+          "work_evidence": {
+            "kernel_backedges": [
+              "61:      \tjne\t0x30"
+            ],
+            "kernel_assembly": [
+              "kernel>:\n       0:      \tpushq\t%rbp\n       1:      \tpushq\t%rbx\n       2:      \tsubq\t$0x68, %rsp\n       6:      \tmovups\t(%rip), %xmm0           # 0xd <kernel+0xd>\n\t\t0000000000000009:  R_X86_64_PC32\t.L__const.kernel.s+0xc\n       d:      \tmovaps\t%xmm0, 0x30(%rsp)\n      12:      \tmovups\t(%rip), %xmm0           # 0x19 <kernel+0x19>\n\t\t0000000000000015:  R_X86_64_PC32\t.L__const.kernel.s-0x4\n      19:      \tmovaps\t%xmm0, 0x20(%rsp)\n      1e:      \tmovl\t$0x5f5e100, %ebp        # imm = 0x5F5E100\n      23:      \tleaq\t0x48(%rsp), %rbx\n      28:      \tnopl\t(%rax,%rax)\n      30:      \tmovaps\t0x20(%rsp), %xmm0\n      35:      \tmovaps\t0x30(%rsp), %xmm1\n      3a:      \tmovups\t%xmm1, 0x10(%rsp)\n      3f:      \tmovups\t%xmm0, (%rsp)\n      43:      \tmovq\t%rbx, %rdi\n      46:      \tcallq\t0x4b <kernel+0x4b>\n\t\t0000000000000047:  R_X86_64_PLT32\t.text.step-0x4\n      4b:      \tmovups\t0x48(%rsp), %xmm0\n      50:      \tmovups\t0x58(%rsp), %xmm1\n      55:      \tmovaps\t%xmm1, 0x30(%rsp)\n      5a:      \tmovaps\t%xmm0, 0x20(%rsp)\n      5f:      \tdecl\t%ebp\n      61:      \tjne\t0x30 <kernel+0x30>\n      63:      \tmovl\t0x20(%rsp), %eax\n      67:      \taddq\t$0x68, %rsp\n      6b:      \tpopq\t%rbx\n      6c:      \tpopq\t%rbp\n      6d:      \tretq\n\nDisassembly of section .text.step:\n"
+            ],
+            "object_text_bytes": 199,
+            "assembly_sha256": "3c5db4d7c052cf3092b497faccdf83f9f166aef59137e65691040a05bfe9e2a0",
+            "call_site": {
+              "kernel": "kernel",
+              "step": "step",
+              "loop": "30-61",
+              "step_calls_per_iteration": 1,
+              "step_calls_per_run": 100000000,
+              "loop_instructions": 12,
+              "step_hot_path_instructions": 22,
+              "static_instructions_per_iteration": 34
+            },
+            "callgrind": {
+              "tool": "callgrind",
+              "total_ir": 3400128103,
+              "kernel_self_ir": 1200000015,
+              "step_self_ir": 2200000000,
+              "step_calls": 100000000,
+              "instructions_per_iteration": 34.00000015,
+              "program_instructions_per_iteration": 34.00128103
+            }
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 1061.301721,
+              "sampled_peak_rss_bytes": 1040384,
+              "user_cpu_ms": 994.9899999999943,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 1059.352779,
+              "sampled_peak_rss_bytes": 1122304,
+              "user_cpu_ms": 993.6780000000027,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 1130.916425,
+              "sampled_peak_rss_bytes": 1118208,
+              "user_cpu_ms": 1049.114000000003,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 1074.435082,
+              "sampled_peak_rss_bytes": 1196032,
+              "user_cpu_ms": 1003.350999999995,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 1105.125401,
+              "sampled_peak_rss_bytes": 1110016,
+              "user_cpu_ms": 1036.2209999999977,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 1103.356465,
+              "sampled_peak_rss_bytes": 1122304,
+              "user_cpu_ms": 1034.9479999999999,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 1064.072809,
+              "sampled_peak_rss_bytes": 1077248,
+              "user_cpu_ms": 998.2260000000025,
+              "kernel_cpu_ms": 0.0
+            }
+          ],
+          "runtime_libraries": "\nFile: /home/will/tmp/p1s4/wlt/struct_step/c_ordinary/program\nFormat: elf64-x86-64\nArch: x86_64\nAddressSize: 64bit\nLoadName: <Not found>\nNeededLibraries [\n  libc.so.6\n]\n",
+          "summary": {
+            "median_ms": 1074.435082,
+            "min_ms": 1059.352779,
+            "max_ms": 1130.916425,
+            "regression_review_threshold_ms": 1130.916425,
+            "p95_nearest_rank_ms": 1130.916425,
+            "mad_ms": 15.08230299999991,
+            "stdev_ms": 27.74121974465055,
+            "cpu_median_ms": 1003.350999999995,
+            "process_cycles_median": null,
+            "iterations_per_second": 93072165.71321896,
+            "ns_per_iteration": 10.74435082
+          }
+        },
+        "c_checked": {
+          "commands": [
+            [
+              "/usr/bin/clang-23",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-DCHECKED",
+              "-c",
+              "/home/will/tmp/p1s4/wlt/struct_step/c_checked/main.c",
+              "-o",
+              "/home/will/tmp/p1s4/wlt/struct_step/c_checked/kernel.o"
+            ],
+            [
+              "/usr/bin/clang-23",
+              "/home/will/tmp/p1s4/wlt/struct_step/c_checked/kernel.o",
+              "-o",
+              "/home/will/tmp/p1s4/wlt/struct_step/c_checked/program",
+              "-Wl,--gc-sections",
+              "--ld-path=/usr/bin/ld.lld-23"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "platform/compiler default",
+          "binary": "/home/will/tmp/p1s4/wlt/struct_step/c_checked/program",
+          "binary_bytes": 6192,
+          "object_bytes": 2024,
+          "binary_sha256": "97cd157ea2860b5c26795d75000db9f05bd575918b0ec7e0a1837dc1223a0a2d",
+          "source_sha256": "d4c6442046be7119d1aafa528f9141de82aa526e3c4c698c20dda8a1ad2d2e87",
+          "work_evidence": {
+            "kernel_backedges": [
+              "61:      \tjne\t0x30"
+            ],
+            "kernel_assembly": [
+              "kernel>:\n       0:      \tpushq\t%rbp\n       1:      \tpushq\t%rbx\n       2:      \tsubq\t$0x68, %rsp\n       6:      \tmovups\t(%rip), %xmm0           # 0xd <kernel+0xd>\n\t\t0000000000000009:  R_X86_64_PC32\t.L__const.kernel.s+0xc\n       d:      \tmovaps\t%xmm0, 0x30(%rsp)\n      12:      \tmovups\t(%rip), %xmm0           # 0x19 <kernel+0x19>\n\t\t0000000000000015:  R_X86_64_PC32\t.L__const.kernel.s-0x4\n      19:      \tmovaps\t%xmm0, 0x20(%rsp)\n      1e:      \tmovl\t$0x5f5e100, %ebp        # imm = 0x5F5E100\n      23:      \tleaq\t0x48(%rsp), %rbx\n      28:      \tnopl\t(%rax,%rax)\n      30:      \tmovaps\t0x20(%rsp), %xmm0\n      35:      \tmovaps\t0x30(%rsp), %xmm1\n      3a:      \tmovups\t%xmm1, 0x10(%rsp)\n      3f:      \tmovups\t%xmm0, (%rsp)\n      43:      \tmovq\t%rbx, %rdi\n      46:      \tcallq\t0x4b <kernel+0x4b>\n\t\t0000000000000047:  R_X86_64_PLT32\t.text.step-0x4\n      4b:      \tmovups\t0x48(%rsp), %xmm0\n      50:      \tmovups\t0x58(%rsp), %xmm1\n      55:      \tmovaps\t%xmm1, 0x30(%rsp)\n      5a:      \tmovaps\t%xmm0, 0x20(%rsp)\n      5f:      \tdecl\t%ebp\n      61:      \tjne\t0x30 <kernel+0x30>\n      63:      \tmovl\t0x20(%rsp), %eax\n      67:      \taddq\t$0x68, %rsp\n      6b:      \tpopq\t%rbx\n      6c:      \tpopq\t%rbp\n      6d:      \tretq\n\nDisassembly of section .text.step:\n"
+            ],
+            "object_text_bytes": 199,
+            "assembly_sha256": "c6d46ec5757d6ce1fb00e36b54a2c04453699956f0eb5948c648dae57edbddf9",
+            "call_site": {
+              "kernel": "kernel",
+              "step": "step",
+              "loop": "30-61",
+              "step_calls_per_iteration": 1,
+              "step_calls_per_run": 100000000,
+              "loop_instructions": 12,
+              "step_hot_path_instructions": 22,
+              "static_instructions_per_iteration": 34
+            },
+            "callgrind": {
+              "tool": "callgrind",
+              "total_ir": 3400128089,
+              "kernel_self_ir": 1200000015,
+              "step_self_ir": 2200000000,
+              "step_calls": 100000000,
+              "instructions_per_iteration": 34.00000015,
+              "program_instructions_per_iteration": 34.00128089
+            }
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 1107.212637,
+              "sampled_peak_rss_bytes": 1036288,
+              "user_cpu_ms": 1037.230000000001,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 1061.782061,
+              "sampled_peak_rss_bytes": 1191936,
+              "user_cpu_ms": 995.0179999999946,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 1065.562689,
+              "sampled_peak_rss_bytes": 1064960,
+              "user_cpu_ms": 999.2630000000063,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 1070.62203,
+              "sampled_peak_rss_bytes": 1093632,
+              "user_cpu_ms": 1001.4030000000105,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 1059.120911,
+              "sampled_peak_rss_bytes": 1122304,
+              "user_cpu_ms": 993.0810000000037,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 1049.704201,
+              "sampled_peak_rss_bytes": 1196032,
+              "user_cpu_ms": 985.4839999999996,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 1110.420179,
+              "sampled_peak_rss_bytes": 1118208,
+              "user_cpu_ms": 1041.4940000000001,
+              "kernel_cpu_ms": 0.0
+            }
+          ],
+          "runtime_libraries": "\nFile: /home/will/tmp/p1s4/wlt/struct_step/c_checked/program\nFormat: elf64-x86-64\nArch: x86_64\nAddressSize: 64bit\nLoadName: <Not found>\nNeededLibraries [\n  libc.so.6\n]\n",
+          "summary": {
+            "median_ms": 1065.562689,
+            "min_ms": 1049.704201,
+            "max_ms": 1110.420179,
+            "regression_review_threshold_ms": 1110.420179,
+            "p95_nearest_rank_ms": 1110.420179,
+            "mad_ms": 6.441778000000113,
+            "stdev_ms": 24.0387259400223,
+            "cpu_median_ms": 999.2630000000063,
+            "process_cycles_median": null,
+            "iterations_per_second": 93847129.81443365,
+            "ns_per_iteration": 10.65562689
+          }
+        },
+        "c_byptr_ordinary": {
+          "commands": [
+            [
+              "/usr/bin/clang-23",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-c",
+              "/home/will/tmp/p1s4/wlt/struct_step/c_byptr_ordinary/main.c",
+              "-o",
+              "/home/will/tmp/p1s4/wlt/struct_step/c_byptr_ordinary/kernel.o"
+            ],
+            [
+              "/usr/bin/clang-23",
+              "/home/will/tmp/p1s4/wlt/struct_step/c_byptr_ordinary/kernel.o",
+              "-o",
+              "/home/will/tmp/p1s4/wlt/struct_step/c_byptr_ordinary/program",
+              "-Wl,--gc-sections",
+              "--ld-path=/usr/bin/ld.lld-23"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "ordinary optimized baseline on valid inputs",
+          "crt": "platform/compiler default",
+          "binary": "/home/will/tmp/p1s4/wlt/struct_step/c_byptr_ordinary/program",
+          "binary_bytes": 6112,
+          "object_bytes": 1952,
+          "binary_sha256": "818c0b6fbc32226d258138c8177fbde8fabb9dc9c5a5a138cabcd864a9db7d7f",
+          "source_sha256": "77208dff36883f2a009ecc874a161248bcd85d3d60ee0af877a6a7c07fe778c2",
+          "work_evidence": {
+            "kernel_backedges": [
+              "3a:      \tjne\t0x30"
+            ],
+            "kernel_assembly": [
+              "kernel>:\n       0:      \tpushq\t%rbp\n       1:      \tpushq\t%rbx\n       2:      \tsubq\t$0x28, %rsp\n       6:      \tmovups\t(%rip), %xmm0           # 0xd <kernel+0xd>\n\t\t0000000000000009:  R_X86_64_PC32\t.L__const.kernel.s+0xc\n       d:      \tmovaps\t%xmm0, 0x10(%rsp)\n      12:      \tmovups\t(%rip), %xmm0           # 0x19 <kernel+0x19>\n\t\t0000000000000015:  R_X86_64_PC32\t.L__const.kernel.s-0x4\n      19:      \tmovaps\t%xmm0, (%rsp)\n      1d:      \tmovl\t$0x5f5e100, %ebp        # imm = 0x5F5E100\n      22:      \tmovq\t%rsp, %rbx\n      25:      \tnopw\t%cs:(%rax,%rax)\n      30:      \tmovq\t%rbx, %rdi\n      33:      \tcallq\t0x38 <kernel+0x38>\n\t\t0000000000000034:  R_X86_64_PLT32\t.text.step-0x4\n      38:      \tdecl\t%ebp\n      3a:      \tjne\t0x30 <kernel+0x30>\n      3c:      \tmovl\t(%rsp), %eax\n      3f:      \taddq\t$0x28, %rsp\n      43:      \tpopq\t%rbx\n      44:      \tpopq\t%rbp\n      45:      \tretq\n\nDisassembly of section .text.step:\n"
+            ],
+            "object_text_bytes": 120,
+            "assembly_sha256": "281e5f28fa203973b686ef23a7c9d1b8dac8634506d375ae3df5004f08b3d161",
+            "call_site": {
+              "kernel": "kernel",
+              "step": "step",
+              "loop": "30-3a",
+              "step_calls_per_iteration": 1,
+              "step_calls_per_run": 100000000,
+              "loop_instructions": 4,
+              "step_hot_path_instructions": 13,
+              "static_instructions_per_iteration": 17
+            },
+            "callgrind": {
+              "tool": "callgrind",
+              "total_ir": 1700128098,
+              "kernel_self_ir": 400000015,
+              "step_self_ir": 1300000000,
+              "step_calls": 100000000,
+              "instructions_per_iteration": 17.00000015,
+              "program_instructions_per_iteration": 17.00128098
+            }
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 119.47209,
+              "sampled_peak_rss_bytes": 1130496,
+              "user_cpu_ms": 110.91399999999396,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 119.104352,
+              "sampled_peak_rss_bytes": 1114112,
+              "user_cpu_ms": 110.66800000000399,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 121.271644,
+              "sampled_peak_rss_bytes": 1036288,
+              "user_cpu_ms": 112.3929999999973,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 121.462349,
+              "sampled_peak_rss_bytes": 1110016,
+              "user_cpu_ms": 112.22500000000224,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 121.080694,
+              "sampled_peak_rss_bytes": 1122304,
+              "user_cpu_ms": 112.28200000000754,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 120.059195,
+              "sampled_peak_rss_bytes": 1110016,
+              "user_cpu_ms": 111.5039999999965,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 120.202893,
+              "sampled_peak_rss_bytes": 1040384,
+              "user_cpu_ms": 111.7619999999988,
+              "kernel_cpu_ms": 0.0
+            }
+          ],
+          "runtime_libraries": "\nFile: /home/will/tmp/p1s4/wlt/struct_step/c_byptr_ordinary/program\nFormat: elf64-x86-64\nArch: x86_64\nAddressSize: 64bit\nLoadName: <Not found>\nNeededLibraries [\n  libc.so.6\n]\n",
+          "summary": {
+            "median_ms": 120.202893,
+            "min_ms": 119.104352,
+            "max_ms": 121.462349,
+            "regression_review_threshold_ms": 121.462349,
+            "p95_nearest_rank_ms": 121.462349,
+            "mad_ms": 0.877800999999991,
+            "stdev_ms": 0.9168183221449404,
+            "cpu_median_ms": 111.7619999999988,
+            "process_cycles_median": null,
+            "iterations_per_second": 831926732.4123389,
+            "ns_per_iteration": 1.20202893
+          }
+        },
+        "c_byptr_checked": {
+          "commands": [
+            [
+              "/usr/bin/clang-23",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-DCHECKED",
+              "-c",
+              "/home/will/tmp/p1s4/wlt/struct_step/c_byptr_checked/main.c",
+              "-o",
+              "/home/will/tmp/p1s4/wlt/struct_step/c_byptr_checked/kernel.o"
+            ],
+            [
+              "/usr/bin/clang-23",
+              "/home/will/tmp/p1s4/wlt/struct_step/c_byptr_checked/kernel.o",
+              "-o",
+              "/home/will/tmp/p1s4/wlt/struct_step/c_byptr_checked/program",
+              "-Wl,--gc-sections",
+              "--ld-path=/usr/bin/ld.lld-23"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "platform/compiler default",
+          "binary": "/home/will/tmp/p1s4/wlt/struct_step/c_byptr_checked/program",
+          "binary_bytes": 6112,
+          "object_bytes": 1952,
+          "binary_sha256": "818c0b6fbc32226d258138c8177fbde8fabb9dc9c5a5a138cabcd864a9db7d7f",
+          "source_sha256": "77208dff36883f2a009ecc874a161248bcd85d3d60ee0af877a6a7c07fe778c2",
+          "work_evidence": {
+            "kernel_backedges": [
+              "3a:      \tjne\t0x30"
+            ],
+            "kernel_assembly": [
+              "kernel>:\n       0:      \tpushq\t%rbp\n       1:      \tpushq\t%rbx\n       2:      \tsubq\t$0x28, %rsp\n       6:      \tmovups\t(%rip), %xmm0           # 0xd <kernel+0xd>\n\t\t0000000000000009:  R_X86_64_PC32\t.L__const.kernel.s+0xc\n       d:      \tmovaps\t%xmm0, 0x10(%rsp)\n      12:      \tmovups\t(%rip), %xmm0           # 0x19 <kernel+0x19>\n\t\t0000000000000015:  R_X86_64_PC32\t.L__const.kernel.s-0x4\n      19:      \tmovaps\t%xmm0, (%rsp)\n      1d:      \tmovl\t$0x5f5e100, %ebp        # imm = 0x5F5E100\n      22:      \tmovq\t%rsp, %rbx\n      25:      \tnopw\t%cs:(%rax,%rax)\n      30:      \tmovq\t%rbx, %rdi\n      33:      \tcallq\t0x38 <kernel+0x38>\n\t\t0000000000000034:  R_X86_64_PLT32\t.text.step-0x4\n      38:      \tdecl\t%ebp\n      3a:      \tjne\t0x30 <kernel+0x30>\n      3c:      \tmovl\t(%rsp), %eax\n      3f:      \taddq\t$0x28, %rsp\n      43:      \tpopq\t%rbx\n      44:      \tpopq\t%rbp\n      45:      \tretq\n\nDisassembly of section .text.step:\n"
+            ],
+            "object_text_bytes": 120,
+            "assembly_sha256": "d609799bf887e649cdd40ca7eccb5bbe22b461842a2129225e30a8ea36f6a85a",
+            "call_site": {
+              "kernel": "kernel",
+              "step": "step",
+              "loop": "30-3a",
+              "step_calls_per_iteration": 1,
+              "step_calls_per_run": 100000000,
+              "loop_instructions": 4,
+              "step_hot_path_instructions": 13,
+              "static_instructions_per_iteration": 17
+            },
+            "callgrind": {
+              "tool": "callgrind",
+              "total_ir": 1700128084,
+              "kernel_self_ir": 400000015,
+              "step_self_ir": 1300000000,
+              "step_calls": 100000000,
+              "instructions_per_iteration": 17.00000015,
+              "program_instructions_per_iteration": 17.00128084
+            }
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 119.165117,
+              "sampled_peak_rss_bytes": 1081344,
+              "user_cpu_ms": 110.6760000000051,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 119.489218,
+              "sampled_peak_rss_bytes": 1064960,
+              "user_cpu_ms": 110.92199999999508,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 122.966858,
+              "sampled_peak_rss_bytes": 1093632,
+              "user_cpu_ms": 113.25799999999475,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 121.05138,
+              "sampled_peak_rss_bytes": 1126400,
+              "user_cpu_ms": 112.16299999999535,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 123.055168,
+              "sampled_peak_rss_bytes": 1077248,
+              "user_cpu_ms": 114.0010000000018,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 116.917325,
+              "sampled_peak_rss_bytes": 1110016,
+              "user_cpu_ms": 108.62399999999184,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 120.211837,
+              "sampled_peak_rss_bytes": 1089536,
+              "user_cpu_ms": 111.51200000000472,
+              "kernel_cpu_ms": 0.0
+            }
+          ],
+          "runtime_libraries": "\nFile: /home/will/tmp/p1s4/wlt/struct_step/c_byptr_checked/program\nFormat: elf64-x86-64\nArch: x86_64\nAddressSize: 64bit\nLoadName: <Not found>\nNeededLibraries [\n  libc.so.6\n]\n",
+          "summary": {
+            "median_ms": 120.211837,
+            "min_ms": 116.917325,
+            "max_ms": 123.055168,
+            "regression_review_threshold_ms": 123.055168,
+            "p95_nearest_rank_ms": 123.055168,
+            "mad_ms": 1.0467200000000076,
+            "stdev_ms": 2.182559689359719,
+            "cpu_median_ms": 111.51200000000472,
+            "process_cycles_median": null,
+            "iterations_per_second": 831864835.4071821,
+            "ns_per_iteration": 1.20211837
+          }
+        },
+        "c_x64_ordinary": {
+          "commands": [
+            [
+              "/usr/bin/clang-23",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-c",
+              "/home/will/tmp/p1s4/wlt/struct_step/c_x64_ordinary/main.c",
+              "-o",
+              "/home/will/tmp/p1s4/wlt/struct_step/c_x64_ordinary/kernel.o"
+            ],
+            [
+              "/usr/bin/clang-23",
+              "/home/will/tmp/p1s4/wlt/struct_step/c_x64_ordinary/kernel.o",
+              "-o",
+              "/home/will/tmp/p1s4/wlt/struct_step/c_x64_ordinary/program",
+              "-Wl,--gc-sections",
+              "--ld-path=/usr/bin/ld.lld-23"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "ordinary optimized baseline on valid inputs",
+          "crt": "platform/compiler default",
+          "binary": "/home/will/tmp/p1s4/wlt/struct_step/c_x64_ordinary/program",
+          "binary_bytes": 6176,
+          "object_bytes": 2024,
+          "binary_sha256": "d82f67faeaf424ed920579ca1bf7ec18406086409e20200bffa8c8bf7842fcf1",
+          "source_sha256": "9273896e2db0e6c0e822aa29454a6cc065a4c3660594671159e09f5969002877",
+          "work_evidence": {
+            "kernel_backedges": [
+              "61:      \tjne\t0x30"
+            ],
+            "kernel_assembly": [
+              "kernel>:\n       0:      \tpushq\t%rbp\n       1:      \tpushq\t%rbx\n       2:      \tsubq\t$0x68, %rsp\n       6:      \tmovups\t(%rip), %xmm0           # 0xd <kernel+0xd>\n\t\t0000000000000009:  R_X86_64_PC32\t.L__const.kernel.s+0xc\n       d:      \tmovaps\t%xmm0, 0x30(%rsp)\n      12:      \tmovups\t(%rip), %xmm0           # 0x19 <kernel+0x19>\n\t\t0000000000000015:  R_X86_64_PC32\t.L__const.kernel.s-0x4\n      19:      \tmovaps\t%xmm0, 0x20(%rsp)\n      1e:      \tmovl\t$0x5f5e100, %ebp        # imm = 0x5F5E100\n      23:      \tleaq\t0x48(%rsp), %rbx\n      28:      \tnopl\t(%rax,%rax)\n      30:      \tmovaps\t0x20(%rsp), %xmm0\n      35:      \tmovaps\t0x30(%rsp), %xmm1\n      3a:      \tmovups\t%xmm1, 0x10(%rsp)\n      3f:      \tmovups\t%xmm0, (%rsp)\n      43:      \tmovq\t%rbx, %rdi\n      46:      \tcallq\t0x4b <kernel+0x4b>\n\t\t0000000000000047:  R_X86_64_PLT32\t.text.step-0x4\n      4b:      \tmovups\t0x48(%rsp), %xmm0\n      50:      \tmovups\t0x58(%rsp), %xmm1\n      55:      \tmovaps\t%xmm1, 0x30(%rsp)\n      5a:      \tmovaps\t%xmm0, 0x20(%rsp)\n      5f:      \tdecl\t%ebp\n      61:      \tjne\t0x30 <kernel+0x30>\n      63:      \tmovl\t0x20(%rsp), %eax\n      67:      \taddq\t$0x68, %rsp\n      6b:      \tpopq\t%rbx\n      6c:      \tpopq\t%rbp\n      6d:      \tretq\n\nDisassembly of section .text.step:\n"
+            ],
+            "object_text_bytes": 195,
+            "assembly_sha256": "4b71aa869d68870029135e955a472bc772b5db577854b6f3838a4e55ed6f33b2",
+            "call_site": {
+              "kernel": "kernel",
+              "step": "step",
+              "loop": "30-61",
+              "step_calls_per_iteration": 1,
+              "step_calls_per_run": 100000000,
+              "loop_instructions": 12,
+              "step_hot_path_instructions": 20,
+              "static_instructions_per_iteration": 32
+            },
+            "callgrind": {
+              "tool": "callgrind",
+              "total_ir": 3200128098,
+              "kernel_self_ir": 1200000015,
+              "step_self_ir": 2000000000,
+              "step_calls": 100000000,
+              "instructions_per_iteration": 32.00000015,
+              "program_instructions_per_iteration": 32.00128098
+            }
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 786.846091,
+              "sampled_peak_rss_bytes": 1114112,
+              "user_cpu_ms": 738.1060000000019,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 784.688668,
+              "sampled_peak_rss_bytes": 1130496,
+              "user_cpu_ms": 736.4090000000019,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 765.234989,
+              "sampled_peak_rss_bytes": 1077248,
+              "user_cpu_ms": 713.9710000000008,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 755.385744,
+              "sampled_peak_rss_bytes": 1060864,
+              "user_cpu_ms": 707.4039999999968,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 792.658396,
+              "sampled_peak_rss_bytes": 1093632,
+              "user_cpu_ms": 741.7259999999999,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 771.986945,
+              "sampled_peak_rss_bytes": 1056768,
+              "user_cpu_ms": 722.9019999999906,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 745.676787,
+              "sampled_peak_rss_bytes": 1126400,
+              "user_cpu_ms": 699.3839999999949,
+              "kernel_cpu_ms": 0.0
+            }
+          ],
+          "runtime_libraries": "\nFile: /home/will/tmp/p1s4/wlt/struct_step/c_x64_ordinary/program\nFormat: elf64-x86-64\nArch: x86_64\nAddressSize: 64bit\nLoadName: <Not found>\nNeededLibraries [\n  libc.so.6\n]\n",
+          "summary": {
+            "median_ms": 771.986945,
+            "min_ms": 745.676787,
+            "max_ms": 792.658396,
+            "regression_review_threshold_ms": 792.658396,
+            "p95_nearest_rank_ms": 792.658396,
+            "mad_ms": 14.85914600000001,
+            "stdev_ms": 17.428700165126653,
+            "cpu_median_ms": 722.9019999999906,
+            "process_cycles_median": null,
+            "iterations_per_second": 129535869.2885668,
+            "ns_per_iteration": 7.71986945
+          }
+        },
+        "c_x64_checked": {
+          "commands": [
+            [
+              "/usr/bin/clang-23",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-DCHECKED",
+              "-c",
+              "/home/will/tmp/p1s4/wlt/struct_step/c_x64_checked/main.c",
+              "-o",
+              "/home/will/tmp/p1s4/wlt/struct_step/c_x64_checked/kernel.o"
+            ],
+            [
+              "/usr/bin/clang-23",
+              "/home/will/tmp/p1s4/wlt/struct_step/c_x64_checked/kernel.o",
+              "-o",
+              "/home/will/tmp/p1s4/wlt/struct_step/c_x64_checked/program",
+              "-Wl,--gc-sections",
+              "--ld-path=/usr/bin/ld.lld-23"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "platform/compiler default",
+          "binary": "/home/will/tmp/p1s4/wlt/struct_step/c_x64_checked/program",
+          "binary_bytes": 6176,
+          "object_bytes": 2024,
+          "binary_sha256": "d82f67faeaf424ed920579ca1bf7ec18406086409e20200bffa8c8bf7842fcf1",
+          "source_sha256": "9273896e2db0e6c0e822aa29454a6cc065a4c3660594671159e09f5969002877",
+          "work_evidence": {
+            "kernel_backedges": [
+              "61:      \tjne\t0x30"
+            ],
+            "kernel_assembly": [
+              "kernel>:\n       0:      \tpushq\t%rbp\n       1:      \tpushq\t%rbx\n       2:      \tsubq\t$0x68, %rsp\n       6:      \tmovups\t(%rip), %xmm0           # 0xd <kernel+0xd>\n\t\t0000000000000009:  R_X86_64_PC32\t.L__const.kernel.s+0xc\n       d:      \tmovaps\t%xmm0, 0x30(%rsp)\n      12:      \tmovups\t(%rip), %xmm0           # 0x19 <kernel+0x19>\n\t\t0000000000000015:  R_X86_64_PC32\t.L__const.kernel.s-0x4\n      19:      \tmovaps\t%xmm0, 0x20(%rsp)\n      1e:      \tmovl\t$0x5f5e100, %ebp        # imm = 0x5F5E100\n      23:      \tleaq\t0x48(%rsp), %rbx\n      28:      \tnopl\t(%rax,%rax)\n      30:      \tmovaps\t0x20(%rsp), %xmm0\n      35:      \tmovaps\t0x30(%rsp), %xmm1\n      3a:      \tmovups\t%xmm1, 0x10(%rsp)\n      3f:      \tmovups\t%xmm0, (%rsp)\n      43:      \tmovq\t%rbx, %rdi\n      46:      \tcallq\t0x4b <kernel+0x4b>\n\t\t0000000000000047:  R_X86_64_PLT32\t.text.step-0x4\n      4b:      \tmovups\t0x48(%rsp), %xmm0\n      50:      \tmovups\t0x58(%rsp), %xmm1\n      55:      \tmovaps\t%xmm1, 0x30(%rsp)\n      5a:      \tmovaps\t%xmm0, 0x20(%rsp)\n      5f:      \tdecl\t%ebp\n      61:      \tjne\t0x30 <kernel+0x30>\n      63:      \tmovl\t0x20(%rsp), %eax\n      67:      \taddq\t$0x68, %rsp\n      6b:      \tpopq\t%rbx\n      6c:      \tpopq\t%rbp\n      6d:      \tretq\n\nDisassembly of section .text.step:\n"
+            ],
+            "object_text_bytes": 195,
+            "assembly_sha256": "8f984c6f03bc88581ddd68657a2eb85792ddd913ad40abb1af880c479f6ec21c",
+            "call_site": {
+              "kernel": "kernel",
+              "step": "step",
+              "loop": "30-61",
+              "step_calls_per_iteration": 1,
+              "step_calls_per_run": 100000000,
+              "loop_instructions": 12,
+              "step_hot_path_instructions": 20,
+              "static_instructions_per_iteration": 32
+            },
+            "callgrind": {
+              "tool": "callgrind",
+              "total_ir": 3200128079,
+              "kernel_self_ir": 1200000015,
+              "step_self_ir": 2000000000,
+              "step_calls": 100000000,
+              "instructions_per_iteration": 32.00000015,
+              "program_instructions_per_iteration": 32.00128079
+            }
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 741.740074,
+              "sampled_peak_rss_bytes": 1126400,
+              "user_cpu_ms": 696.550000000002,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 764.125079,
+              "sampled_peak_rss_bytes": 1069056,
+              "user_cpu_ms": 716.5609999999987,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 791.873744,
+              "sampled_peak_rss_bytes": 1069056,
+              "user_cpu_ms": 740.9609999999986,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 787.588216,
+              "sampled_peak_rss_bytes": 1064960,
+              "user_cpu_ms": 728.1440000000003,
+              "kernel_cpu_ms": 9.334999999999983
+            },
+            {
+              "wall_ms": 805.627533,
+              "sampled_peak_rss_bytes": 1036288,
+              "user_cpu_ms": 754.8359999999974,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 742.880865,
+              "sampled_peak_rss_bytes": 1114112,
+              "user_cpu_ms": 696.7890000000097,
+              "kernel_cpu_ms": 0.0
+            },
+            {
+              "wall_ms": 746.699041,
+              "sampled_peak_rss_bytes": 1077248,
+              "user_cpu_ms": 700.041000000013,
+              "kernel_cpu_ms": 0.0
+            }
+          ],
+          "runtime_libraries": "\nFile: /home/will/tmp/p1s4/wlt/struct_step/c_x64_checked/program\nFormat: elf64-x86-64\nArch: x86_64\nAddressSize: 64bit\nLoadName: <Not found>\nNeededLibraries [\n  libc.so.6\n]\n",
+          "summary": {
+            "median_ms": 764.125079,
+            "min_ms": 741.740074,
+            "max_ms": 805.627533,
+            "regression_review_threshold_ms": 805.627533,
+            "p95_nearest_rank_ms": 805.627533,
+            "mad_ms": 22.38500499999998,
+            "stdev_ms": 26.31808050993452,
+            "cpu_median_ms": 716.5609999999987,
+            "process_cycles_median": null,
+            "iterations_per_second": 130868627.07198228,
+            "ns_per_iteration": 7.64125079
+          }
+        }
+      },
+      "crux_over_baseline_median_ratios": {
+        "c_ordinary": 0.1116092335488353,
+        "c_checked": 0.11253854628913343,
+        "c_byptr_ordinary": 0.9976205481177562,
+        "c_byptr_checked": 0.9975463231628346,
+        "c_x64_ordinary": 0.15533536775029272,
+        "c_x64_checked": 0.1569335692488114
+      }
+    }
+  },
+  "harness_sha256": "1714dff557ef26b0fbb43c5690e7c28c8b42bbc1581af3dc53d5414fe88096df",
+  "cpu_model": "13th Gen Intel(R) Core(TM) i9-13900K",
+  "load_average_start": [
+    0.4833984375,
+    0.7939453125,
+    0.958984375
+  ],
+  "affinity": [
+    2
+  ],
+  "updated_utc": "2026-11-18T08:36:10.234783+00:00"
+}

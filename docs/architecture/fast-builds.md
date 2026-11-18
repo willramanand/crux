@@ -61,7 +61,10 @@ Findings:
 - **`struct_step`** (`windows-runtime-aggregates-r1b.json`, 1e8 iterations): Crux 119 ms (1.2 ns/iter = same as the
   hash kernel) vs C 1464 ms (14.6 ns/iter).
   - C is 2x slower than Crux's own all-Indirect variant (737-770 ms). So the anomaly looks to be on the C side.
-  - Cause unproven. Do not state one.
+  - Step 4 (2026-11-18, `PERFORMANCE.md` "`struct_step` sanity"): both sides make exactly 1e8 out-of-line calls
+    (static proof + Linux callgrind). C by pointer = Crux (124 vs 127 ms Win, 120 vs 120 Linux). C by value is
+    slow because of clang's overlapping copies of the padded state: `x` widened -> 530 ms Win. Consistent with
+    store-forwarding failures; no PMU -> not proven.
 - Extrapolation at `lowering_mix` density: 100k lines (3.5 MB) O0 ~13 s cold, and a one-body edit costs the same
   (whole-program rebuild). 1M: likely unbuildable (one module, IR ~1 GB est.). Step 2 measures it.
 
@@ -405,6 +408,9 @@ Phase P1e: O2, link, sign-off:
     per phase, 22 steps -> 5 phases.
 13. Fast-dev optimized profile (step 20b, user OK 2026-11-17): O0 too slow to play-test games -> devs live in
     optimized builds -> needs incremental O1-class builds. O2 cold target = clang parity, not better (LLVM-bound).
+14. D14 (step 4): `struct_step` C reference. The R1 `c` (by value) stays the band / continuity reference.
+    Speed claims quote `c_byptr` (like-for-like; Crux ~= C), never the 12x vs `c`. Alt: retire `c` as a
+    reference, or make `c_byptr` the band reference.
 
 ## Implementation notes
 
@@ -750,3 +756,17 @@ in Debug, so a 5 s wall bound measures host load. Native-build wall bounds (8 s 
 remain wall-clock (their CPU is in clang / linker grandchildren). Thin margins use
 a scaling ratio instead (absurd chain 4x length <= 8x CPU; deep alias D=4000 x U=3000 uses <= 3x (D alone + U
 alone) + 1 s). The 20 s invoke timeout is the hang guard.
+
+Step 4 (`struct_step` sanity): `scripts/benchmark_runtime.py` `call_site_evidence` + `callgrind_counts`; ctest
+`runtime-struct-step` (fast, ~1 s). Results + reading: `PERFORMANCE.md` "`struct_step` sanity"; call D14.
+- Proof of 1e8 calls = static + oracle: `kernel` has no shift, `step` = one straight-line round (3 shifts), one
+  `step` call inside `kernel`'s loop, and the output oracle needs 1e8 rounds. Runs on every variant, C included.
+- Callee lookup: objdump now runs with `-r`. COFF calls resolve by relocation; ELF in-section calls have no
+  relocation, so they resolve by the exact `<symbol>` target. ELF `.text.step-0x4` section relocations are stripped.
+- Instructions/iteration: `perf` is impossible here (WSL2 has no `cpu` PMU device; `perf_event_paranoid` irrelevant).
+  Used callgrind instead (valgrind 3.22 extracted from the .deb without root, `VALGRIND_LIB` set):
+  exact `calls=`, Ir. Static hot-path count == callgrind Ir on all 7 Linux variants -> Windows static count trusted.
+- `QueryProcessCycleTime` ticks at TSC rate (~2.7 GHz effective here), not core clock -> named
+  `tsc_cycles_per_iteration`. `GetProcessTimes` CPU is 15.6 ms granular.
+- First `c_nohole` try (explicit `pad` field) gave byte-identical code: SROA still splits `x` from a 28-byte
+  tail. Replaced by `c_x64` (`x` widened).

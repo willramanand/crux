@@ -1,0 +1,1210 @@
+{
+  "schema_version": "0.1",
+  "compiler": {
+    "schema_version": "0.1",
+    "compiler_version": "0.3.10-prototype",
+    "language_version": "0.2-draft",
+    "stage": "M0/M1/M2 partial",
+    "llvm_version": "23.1.1",
+    "host": "windows-x64",
+    "commands": [
+      "check",
+      "build",
+      "run",
+      "capabilities"
+    ],
+    "features": [
+      "local_modules",
+      "import_aliases",
+      "module_privacy",
+      "scalar_functions",
+      "integer_types",
+      "floating_types",
+      "pointer_width_integers",
+      "inline_hints",
+      "bool",
+      "locals",
+      "scalar_constants",
+      "if",
+      "while",
+      "for",
+      "break_continue",
+      "checked_arithmetic",
+      "checked_numeric_casts",
+      "json_diagnostics",
+      "object_generation",
+      "native_linking",
+      "whole_source_cache",
+      "value_structs",
+      "contextual_initializers",
+      "field_privacy",
+      "copyable_aggregates",
+      "optional_values",
+      "optional_default",
+      "optional_if_let",
+      "optional_null_comparison",
+      "type_grouping",
+      "shared_references",
+      "exclusive_references",
+      "reference_loans",
+      "reference_moves",
+      "native_methods",
+      "receiver_borrows",
+      "reference_parameters",
+      "owning_allocations",
+      "resource_moves",
+      "automatic_cleanup",
+      "owned_fields",
+      "owned_optionals",
+      "resource_tracing",
+      "custom_destructors",
+      "deferred_calls",
+      "destructor_replacement_effects",
+      "tagged_enums",
+      "enum_payloads",
+      "exhaustive_enum_matching",
+      "typed_results",
+      "fails_sugar",
+      "try_propagation",
+      "result_obligations",
+      "partial_construction_cleanup",
+      "nested_results",
+      "optional_results",
+      "result_aggregate_fields",
+      "explicit_source_plans",
+      "configurable_compiler_cache",
+      "pub_visibility",
+      "module_qualification",
+      "returned_borrows",
+      "returned_borrow_from",
+      "optional_returned_borrows",
+      "borrowed_enum_matching",
+      "borrowed_enum_payload_references",
+      "borrowed_result_payloads",
+      "borrowed_result_parameters",
+      "borrowed_error_propagation",
+      "symbol_imports",
+      "symbol_import_aliases",
+      "target_conditions",
+      "conditional_imports",
+      "cross_target_checking",
+      "fixed_arrays",
+      "array_literals",
+      "checked_indexing",
+      "shared_slices",
+      "repeat_literals",
+      "constant_lengths",
+      "mutable_slices",
+      "subslicing",
+      "type_aliases"
+    ],
+    "supported_seed_cases": [
+      "scalar_arithmetic",
+      "constant_overflow",
+      "runtime_overflow",
+      "contextual_struct_literal",
+      "missing_field",
+      "null_requires_optional",
+      "optional_default",
+      "exclusive_borrow",
+      "conflicting_borrows",
+      "borrowed_return_forbidden",
+      "borrowed_field_forbidden",
+      "optional_reference_grouping",
+      "reference_to_optional_grouping",
+      "use_after_move",
+      "duplicate_ownership_argument",
+      "explicit_ownership_transfer",
+      "branch_dependent_move",
+      "deferred_call",
+      "defer_retains_borrow",
+      "fallible_propagation",
+      "unhandled_result",
+      "error_type_mismatch"
+    ],
+    "supported_c_interop_seed_cases": [],
+    "c_interop_checkpoints": {
+      "M3a": "unsupported",
+      "M3b": "unsupported",
+      "M3c": "unsupported"
+    },
+    "syntax_addendum_version": "0.3-draft",
+    "supported_syntax_seed_cases": [
+      "inline_hint_preserves_overflow_checks",
+      "ordinary_function_also_valid_without_inline",
+      "inline_hint_preserves_results",
+      "named_assignment_requires_move",
+      "named_argument_requires_move",
+      "named_return_requires_move",
+      "explicit_owner_transfer",
+      "fresh_temporary_needs_no_move",
+      "use_after_explicit_move_rejected"
+    ],
+    "unsupported": [
+      "cyclic_imports",
+      "interfaces",
+      "partial_moves",
+      "nested_reference_storage",
+      "loop_carried_reborrow_cycles",
+      "optional_match",
+      "result_owned_storage",
+      "borrowed_result_handling",
+      "value_match_block_arms",
+      "enum_methods",
+      "strings_arrays",
+      "c_abi",
+      "generics",
+      "threads_async",
+      "packages",
+      "compiler_format_command",
+      "queries",
+      "cross_compilation",
+      "annotations",
+      "annotation_generation",
+      "anonymous_functions",
+      "closures",
+      "owned_callbacks"
+    ],
+    "unsupported_details": {
+      "borrowed_result_handling": "Borrowing Result storage itself (&Result) remains unsupported; references carried by value in Result are supported.",
+      "annotations": "General user-defined annotations remain unsupported; built-in target annotations are supported.",
+      "cross_compilation": "Cross-target checking is available; nonhost native builds remain unsupported."
+    },
+    "formatter": {
+      "command": "crux fmt",
+      "engine": "shared_frontend",
+      "syntax": "implemented_parser_subset"
+    },
+    "target_model": {
+      "name": "windows-x64",
+      "os": "windows",
+      "arch": "x86_64",
+      "abi": "msvc",
+      "environment": "msvc",
+      "llvm_triple": "x86_64-pc-windows-msvc",
+      "pointer_bits": 64,
+      "families": [
+        "windows"
+      ]
+    },
+    "builtin_annotations": [
+      "target::os",
+      "target::arch",
+      "target::family"
+    ],
+    "targets": [
+      {
+        "name": "windows-x64",
+        "os": "windows",
+        "arch": "x86_64",
+        "abi": "msvc",
+        "environment": "msvc",
+        "llvm_triple": "x86_64-pc-windows-msvc",
+        "pointer_bits": 64,
+        "families": [
+          "windows"
+        ],
+        "triple": "x86_64-pc-windows-msvc",
+        "code_generation": "host_only",
+        "native_execution": "available_requires_host_C_toolchain",
+        "standard_library": "none"
+      },
+      {
+        "name": "linux-x64",
+        "os": "linux",
+        "arch": "x86_64",
+        "abi": "sysv",
+        "environment": "gnu",
+        "llvm_triple": "x86_64-unknown-linux-gnu",
+        "pointer_bits": 64,
+        "families": [
+          "posix"
+        ],
+        "triple": "x86_64-unknown-linux-gnu",
+        "code_generation": "analysis_only",
+        "native_execution": "unavailable",
+        "standard_library": "none"
+      },
+      {
+        "name": "macos-arm64",
+        "os": "macos",
+        "arch": "aarch64",
+        "abi": "darwin",
+        "environment": "darwin",
+        "llvm_triple": "arm64-apple-darwin",
+        "pointer_bits": 64,
+        "families": [
+          "posix"
+        ],
+        "triple": "arm64-apple-darwin",
+        "code_generation": "analysis_only",
+        "native_execution": "unavailable",
+        "standard_library": "none"
+      },
+      {
+        "name": "windows-arm64",
+        "os": "windows",
+        "arch": "aarch64",
+        "abi": "msvc",
+        "environment": "msvc",
+        "llvm_triple": "aarch64-pc-windows-msvc",
+        "pointer_bits": 64,
+        "families": [
+          "windows"
+        ],
+        "triple": "aarch64-pc-windows-msvc",
+        "code_generation": "analysis_only",
+        "native_execution": "unavailable",
+        "standard_library": "none"
+      },
+      {
+        "name": "linux-arm64",
+        "os": "linux",
+        "arch": "aarch64",
+        "abi": "aapcs64",
+        "environment": "gnu",
+        "llvm_triple": "aarch64-unknown-linux-gnu",
+        "pointer_bits": 64,
+        "families": [
+          "posix"
+        ],
+        "triple": "aarch64-unknown-linux-gnu",
+        "code_generation": "analysis_only",
+        "native_execution": "unavailable",
+        "standard_library": "none"
+      },
+      {
+        "name": "macos-x64",
+        "os": "macos",
+        "arch": "x86_64",
+        "abi": "darwin",
+        "environment": "darwin",
+        "llvm_triple": "x86_64-apple-darwin",
+        "pointer_bits": 64,
+        "families": [
+          "posix"
+        ],
+        "triple": "x86_64-apple-darwin",
+        "code_generation": "analysis_only",
+        "native_execution": "unavailable",
+        "standard_library": "none"
+      }
+    ],
+    "ownership_analysis": "intraprocedural_loans_resource_moves_and_cleanup",
+    "conservative_analysis_diagnostic": "E0902",
+    "parser_recovery": "statements_and_declarations",
+    "cache_scope": "whole_local_module_graph"
+  },
+  "started_utc": "2026-11-18T08:33:34.746359+00:00",
+  "compiler_sha256": "008f210f2d71025892f1a4483917a98055e751653c71238ce4472a9eea3040a8",
+  "host": "Windows-11-10.0.26300-SP0",
+  "processor": "Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",
+  "logical_cpus": 32,
+  "tools": {
+    "clang": "clang version 23.1.1 (https://github.com/llvm/llvm-project 6dfe1677ab8dffbc6ec13d53a1e0215d75147689)\nTarget: x86_64-pc-windows-msvc\nThread model: posix\nInstalledDir: C:\\Program Files\\LLVM\\bin\nBuild config: +alloc:rpmalloc\n",
+    "rust": "rustc 1.99.1 (58cf8f9c3 2026-10-13)\nbinary: rustc\ncommit-hash: 58cf8f9c35b355199727627d07ae34a4e2846d67\ncommit-date: 2026-10-13\nhost: x86_64-pc-windows-msvc\nrelease: 1.99.1\nLLVM version: 23.1.1\n",
+    "linker": "LLD 23.1.1 (https://github.com/llvm/llvm-project 6dfe1677ab8dffbc6ec13d53a1e0215d75147689)\n"
+  },
+  "cpu_isa": "generic x86-64/SSE2",
+  "optimization": "O2; LTO off; no fast-math/FMA contraction",
+  "toolchain_environment": {
+    "INCLUDE": "C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\VC\\Tools\\MSVC\\14.51.36231\\include;C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\VC\\Tools\\MSVC\\14.51.36231\\ATLMFC\\include;C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\VC\\Auxiliary\\VS\\include;C:\\Program Files (x86)\\Windows Kits\\10\\include\\10.0.26100.0\\ucrt;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\um;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\shared;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\winrt;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\cppwinrt;C:\\Program Files (x86)\\Windows Kits\\NETFXSDK\\4.8.1\\include\\um",
+    "LIB": "C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\VC\\Tools\\MSVC\\14.51.36231\\ATLMFC\\lib\\x64;C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\VC\\Tools\\MSVC\\14.51.36231\\lib\\x64;C:\\Program Files (x86)\\Windows Kits\\NETFXSDK\\4.8.1\\lib\\um\\x64;C:\\Program Files (x86)\\Windows Kits\\10\\lib\\10.0.26100.0\\ucrt\\x64;C:\\Program Files (x86)\\Windows Kits\\10\\\\lib\\10.0.26100.0\\\\um\\x64"
+  },
+  "method": "fixed inputs, full output oracle, object disassembly must retain kernel backedge; process-inclusive wall time; randomized paired order",
+  "memory_method": "5ms sampling of process peak working set (Windows) / VmHWM (Linux); sampled lower bound",
+  "explicit_workload_allocations": 0,
+  "allocator": "no explicit heap operations; compiler/CRT startup costs remain",
+  "samples": 7,
+  "warmup": 2,
+  "schedule_seed": 1729,
+  "unavailable": [],
+  "workloads": {
+    "struct_step": {
+      "iterations": 100000000,
+      "expected": 1293436906,
+      "variants": {
+        "crux_checked": {
+          "commands": [
+            [
+              "C:\\repos\\tmp\\p1s4\\rel\\cruxc.exe",
+              "build",
+              "C:\\repos\\tmp\\p1s4\\wt\\struct_step\\crux_checked\\main.crn",
+              "-o",
+              "C:\\repos\\tmp\\p1s4\\wt\\struct_step\\crux_checked\\program.exe",
+              "--release",
+              "--format",
+              "json"
+            ]
+          ],
+          "build_stdout": [
+            "{\"schema_version\":\"1.0\",\"language_version\":\"0.2-draft\",\"compiler_version\":\"0.3.10-prototype\",\"command\":\"build\",\"status\":\"success\",\"target\":\"windows-x64\",\"checks\":{\"code_generation\":\"passed\",\"link\":\"passed\",\"ownership\":\"passed\",\"syntax\":\"passed\",\"types\":\"passed\"},\"diagnostics\":[]}\n"
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "static",
+          "binary": "C:\\repos\\tmp\\p1s4\\wt\\struct_step\\crux_checked\\program.exe",
+          "binary_bytes": 147456,
+          "object_bytes": 1241,
+          "binary_sha256": "dd1243c400645cee8f0f9fa1338ef4bde304c98e99ce9524600280710603204e",
+          "source_sha256": "d8b6e11d8a01c38375c6477bfef9298bbfbcdf31617561fbe2331820ae7c6ec7",
+          "work_evidence": {
+            "kernel_backedges": [
+              "c2:      \tjne\t0xa0"
+            ],
+            "kernel_assembly": [
+              "crux_fn_runtime_bench$kernel>:\n      70:      \tpushq\t%rsi\n      71:      \tpushq\t%rdi\n      72:      \tsubq\t$0x48, %rsp\n      76:      \tmovl\t$0x12345678, %edx       # imm = 0x12345678\n      7b:      \tmovl\t$0x1, %r9d\n      81:      \tmovl\t$0x2, %eax\n      86:      \tmovl\t$0x5f5e100, %edi        # imm = 0x5F5E100\n      8b:      \txorl\t%r8d, %r8d\n      8e:      \tleaq\t0x28(%rsp), %rsi\n      93:      \tnopw\t%cs:(%rax,%rax)\n      a0:      \tmovq\t%rax, 0x20(%rsp)\n      a5:      \tmovq\t%rsi, %rcx\n      a8:      \tcallq\t0xad <crux_fn_runtime_bench$kernel+0x3d>\n\t\t00000000000000a9:  IMAGE_REL_AMD64_REL32\tcrux_fn_runtime_bench$step\n      ad:      \tmovl\t0x28(%rsp), %edx\n      b1:      \tmovq\t0x30(%rsp), %r8\n      b6:      \tmovq\t0x38(%rsp), %r9\n      bb:      \tmovq\t0x40(%rsp), %rax\n      c0:      \tdecl\t%edi\n      c2:      \tjne\t0xa0 <crux_fn_runtime_bench$kernel+0x30>\n      c4:      \tmovl\t%edx, %eax\n      c6:      \taddq\t$0x48, %rsp\n      ca:      \tpopq\t%rdi\n      cb:      \tpopq\t%rsi\n      cc:      \tretq\n      cd:      \tnopl\t(%rax)\n"
+            ],
+            "object_text_bytes": 234,
+            "assembly_sha256": "367bb3c7da7ac07edecd48f81e1b759b1b2312c6ea0f2b3b6b6e31fec76d9e60",
+            "call_site": {
+              "kernel": "crux_fn_runtime_bench$kernel",
+              "step": "crux_fn_runtime_bench$step",
+              "loop": "a0-c2",
+              "step_calls_per_iteration": 1,
+              "step_calls_per_run": 100000000,
+              "loop_instructions": 9,
+              "step_hot_path_instructions": 20,
+              "static_instructions_per_iteration": 29
+            }
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 120.8292,
+              "sampled_peak_rss_bytes": 4001792,
+              "kernel_cpu_ms": 0.0,
+              "user_cpu_ms": 93.75,
+              "process_cycles": 340718090
+            },
+            {
+              "wall_ms": 132.4391,
+              "sampled_peak_rss_bytes": 4001792,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 93.75,
+              "process_cycles": 348026774
+            },
+            {
+              "wall_ms": 123.9103,
+              "sampled_peak_rss_bytes": 4005888,
+              "kernel_cpu_ms": 46.875,
+              "user_cpu_ms": 78.125,
+              "process_cycles": 344988353
+            },
+            {
+              "wall_ms": 130.1358,
+              "sampled_peak_rss_bytes": 3559424,
+              "kernel_cpu_ms": 0.0,
+              "user_cpu_ms": 125.0,
+              "process_cycles": 347208251
+            },
+            {
+              "wall_ms": 126.9599,
+              "sampled_peak_rss_bytes": 4005888,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 93.75,
+              "process_cycles": 345273491
+            },
+            {
+              "wall_ms": 124.1131,
+              "sampled_peak_rss_bytes": 4005888,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 109.375,
+              "process_cycles": 345304634
+            },
+            {
+              "wall_ms": 127.1104,
+              "sampled_peak_rss_bytes": 3559424,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 78.125,
+              "process_cycles": 347926755
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll"
+          ],
+          "summary": {
+            "median_ms": 126.9599,
+            "min_ms": 120.8292,
+            "max_ms": 132.4391,
+            "regression_review_threshold_ms": 132.4391,
+            "p95_nearest_rank_ms": 132.4391,
+            "mad_ms": 3.049599999999998,
+            "stdev_ms": 3.9504821703299977,
+            "cpu_median_ms": 125.0,
+            "process_cycles_median": 345304634,
+            "iterations_per_second": 787650273.8266177,
+            "ns_per_iteration": 1.269599,
+            "tsc_cycles_per_iteration": 3.45304634
+          }
+        },
+        "c_ordinary": {
+          "commands": [
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-c",
+              "C:\\repos\\tmp\\p1s4\\wt\\struct_step\\c_ordinary\\main.c",
+              "-o",
+              "C:\\repos\\tmp\\p1s4\\wt\\struct_step\\c_ordinary\\kernel.o"
+            ],
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "C:\\repos\\tmp\\p1s4\\wt\\struct_step\\c_ordinary\\kernel.o",
+              "-o",
+              "C:\\repos\\tmp\\p1s4\\wt\\struct_step\\c_ordinary\\program.exe",
+              "-fuse-ld=lld",
+              "-Wl,/OPT:REF"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "ordinary optimized baseline on valid inputs",
+          "crt": "static",
+          "binary": "C:\\repos\\tmp\\p1s4\\wt\\struct_step\\c_ordinary\\program.exe",
+          "binary_bytes": 114688,
+          "object_bytes": 1748,
+          "binary_sha256": "c125fbf1f88207d6f2695a02d69330b352cb0bdef64f5697f0b4ccb984d0af82",
+          "source_sha256": "3e193ac7059439602425aa02656489ca0076d488ab7e62d7d01ab0fe4216f74c",
+          "work_evidence": {
+            "kernel_backedges": [
+              "89:      \tjne\t0x50"
+            ],
+            "kernel_assembly": [
+              "kernel>:\n       0:      \tpushq\t%r14\n       2:      \tpushq\t%rsi\n       3:      \tpushq\t%rdi\n       4:      \tpushq\t%rbp\n       5:      \tpushq\t%rbx\n       6:      \tsubq\t$0x80, %rsp\n       d:      \tmovups\t0x10(%rip), %xmm0       # 0x24 <kernel+0x24>\n\t\t0000000000000010:  IMAGE_REL_AMD64_REL32\t__const.kernel.s\n      14:      \tmovups\t%xmm0, 0x2c(%rsp)\n      19:      \tmovups\t0x4(%rip), %xmm0        # 0x24 <kernel+0x24>\n\t\t000000000000001c:  IMAGE_REL_AMD64_REL32\t__const.kernel.s\n      20:      \tmovaps\t%xmm0, 0x20(%rsp)\n      25:      \tleaq\t0x44(%rsp), %rbx\n      2a:      \tmovl\t$0x12345678, %eax       # imm = 0x12345678\n      2f:      \tmovl\t$0x5f5e100, %ebp        # imm = 0x5F5E100\n      34:      \tleaq\t0x64(%rsp), %r14\n      39:      \tleaq\t0x60(%rsp), %rsi\n      3e:      \tleaq\t0x40(%rsp), %rdi\n      43:      \tnopw\t%cs:(%rax,%rax)\n      50:      \tmovl\t%eax, 0x40(%rsp)\n      54:      \tmovups\t0x2c(%rsp), %xmm0\n      59:      \tmovups\t%xmm0, 0xc(%rbx)\n      5d:      \tmovaps\t0x20(%rsp), %xmm0\n      62:      \tmovups\t%xmm0, (%rbx)\n      65:      \tmovq\t%rsi, %rcx\n      68:      \tmovq\t%rdi, %rdx\n      6b:      \tcallq\t0x70 <kernel+0x70>\n\t\t000000000000006c:  IMAGE_REL_AMD64_REL32\tstep\n      70:      \tmovl\t0x60(%rsp), %eax\n      74:      \tmovups\t(%r14), %xmm0\n      78:      \tmovups\t0xc(%r14), %xmm1\n      7d:      \tmovaps\t%xmm0, 0x20(%rsp)\n      82:      \tmovups\t%xmm1, 0x2c(%rsp)\n      87:      \tdecl\t%ebp\n      89:      \tjne\t0x50 <kernel+0x50>\n      8b:      \taddq\t$0x80, %rsp\n      92:      \tpopq\t%rbx\n      93:      \tpopq\t%rbp\n      94:      \tpopq\t%rdi\n      95:      \tpopq\t%rsi\n      96:      \tpopq\t%r14\n      98:      \tretq\n\nDisassembly of section .text:\n"
+            ],
+            "object_text_bytes": 247,
+            "assembly_sha256": "7b3bc9981e5220a1a2426bf221cba99f3f970bdc88126979a46b2d52c75ed367",
+            "call_site": {
+              "kernel": "kernel",
+              "step": "step",
+              "loop": "50-89",
+              "step_calls_per_iteration": 1,
+              "step_calls_per_run": 100000000,
+              "loop_instructions": 15,
+              "step_hot_path_instructions": 22,
+              "static_instructions_per_iteration": 37
+            }
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 1488.9634,
+              "sampled_peak_rss_bytes": 3993600,
+              "kernel_cpu_ms": 46.875,
+              "user_cpu_ms": 1390.625,
+              "process_cycles": 4232446541
+            },
+            {
+              "wall_ms": 1501.1586,
+              "sampled_peak_rss_bytes": 3989504,
+              "kernel_cpu_ms": 78.125,
+              "user_cpu_ms": 1375.0,
+              "process_cycles": 4239921739
+            },
+            {
+              "wall_ms": 1500.9935,
+              "sampled_peak_rss_bytes": 3538944,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 1390.625,
+              "process_cycles": 4244230072
+            },
+            {
+              "wall_ms": 1544.5979,
+              "sampled_peak_rss_bytes": 3993600,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 1390.625,
+              "process_cycles": 4278516811
+            },
+            {
+              "wall_ms": 1534.6333,
+              "sampled_peak_rss_bytes": 3993600,
+              "kernel_cpu_ms": 78.125,
+              "user_cpu_ms": 1343.75,
+              "process_cycles": 4241319873
+            },
+            {
+              "wall_ms": 1534.7958,
+              "sampled_peak_rss_bytes": 3543040,
+              "kernel_cpu_ms": 62.5,
+              "user_cpu_ms": 1375.0,
+              "process_cycles": 4274982474
+            },
+            {
+              "wall_ms": 1505.6581,
+              "sampled_peak_rss_bytes": 3989504,
+              "kernel_cpu_ms": 109.375,
+              "user_cpu_ms": 1359.375,
+              "process_cycles": 4234029957
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll"
+          ],
+          "summary": {
+            "median_ms": 1505.6581,
+            "min_ms": 1488.9634,
+            "max_ms": 1544.5979,
+            "regression_review_threshold_ms": 1544.5979,
+            "p95_nearest_rank_ms": 1544.5979,
+            "mad_ms": 16.69470000000001,
+            "stdev_ms": 21.608297687451522,
+            "cpu_median_ms": 1437.5,
+            "process_cycles_median": 4241319873,
+            "iterations_per_second": 66416140.55674392,
+            "ns_per_iteration": 15.056581,
+            "tsc_cycles_per_iteration": 42.41319873
+          }
+        },
+        "c_checked": {
+          "commands": [
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-DCHECKED",
+              "-c",
+              "C:\\repos\\tmp\\p1s4\\wt\\struct_step\\c_checked\\main.c",
+              "-o",
+              "C:\\repos\\tmp\\p1s4\\wt\\struct_step\\c_checked\\kernel.o"
+            ],
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "C:\\repos\\tmp\\p1s4\\wt\\struct_step\\c_checked\\kernel.o",
+              "-o",
+              "C:\\repos\\tmp\\p1s4\\wt\\struct_step\\c_checked\\program.exe",
+              "-fuse-ld=lld",
+              "-Wl,/OPT:REF"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "static",
+          "binary": "C:\\repos\\tmp\\p1s4\\wt\\struct_step\\c_checked\\program.exe",
+          "binary_bytes": 114688,
+          "object_bytes": 1748,
+          "binary_sha256": "b9ed9c43849bd0b346946cebe8df4eb3566c11a3a26e5ccb71b26149cfd18178",
+          "source_sha256": "3e193ac7059439602425aa02656489ca0076d488ab7e62d7d01ab0fe4216f74c",
+          "work_evidence": {
+            "kernel_backedges": [
+              "89:      \tjne\t0x50"
+            ],
+            "kernel_assembly": [
+              "kernel>:\n       0:      \tpushq\t%r14\n       2:      \tpushq\t%rsi\n       3:      \tpushq\t%rdi\n       4:      \tpushq\t%rbp\n       5:      \tpushq\t%rbx\n       6:      \tsubq\t$0x80, %rsp\n       d:      \tmovups\t0x10(%rip), %xmm0       # 0x24 <kernel+0x24>\n\t\t0000000000000010:  IMAGE_REL_AMD64_REL32\t__const.kernel.s\n      14:      \tmovups\t%xmm0, 0x2c(%rsp)\n      19:      \tmovups\t0x4(%rip), %xmm0        # 0x24 <kernel+0x24>\n\t\t000000000000001c:  IMAGE_REL_AMD64_REL32\t__const.kernel.s\n      20:      \tmovaps\t%xmm0, 0x20(%rsp)\n      25:      \tleaq\t0x44(%rsp), %rbx\n      2a:      \tmovl\t$0x12345678, %eax       # imm = 0x12345678\n      2f:      \tmovl\t$0x5f5e100, %ebp        # imm = 0x5F5E100\n      34:      \tleaq\t0x64(%rsp), %r14\n      39:      \tleaq\t0x60(%rsp), %rsi\n      3e:      \tleaq\t0x40(%rsp), %rdi\n      43:      \tnopw\t%cs:(%rax,%rax)\n      50:      \tmovl\t%eax, 0x40(%rsp)\n      54:      \tmovups\t0x2c(%rsp), %xmm0\n      59:      \tmovups\t%xmm0, 0xc(%rbx)\n      5d:      \tmovaps\t0x20(%rsp), %xmm0\n      62:      \tmovups\t%xmm0, (%rbx)\n      65:      \tmovq\t%rsi, %rcx\n      68:      \tmovq\t%rdi, %rdx\n      6b:      \tcallq\t0x70 <kernel+0x70>\n\t\t000000000000006c:  IMAGE_REL_AMD64_REL32\tstep\n      70:      \tmovl\t0x60(%rsp), %eax\n      74:      \tmovups\t(%r14), %xmm0\n      78:      \tmovups\t0xc(%r14), %xmm1\n      7d:      \tmovaps\t%xmm0, 0x20(%rsp)\n      82:      \tmovups\t%xmm1, 0x2c(%rsp)\n      87:      \tdecl\t%ebp\n      89:      \tjne\t0x50 <kernel+0x50>\n      8b:      \taddq\t$0x80, %rsp\n      92:      \tpopq\t%rbx\n      93:      \tpopq\t%rbp\n      94:      \tpopq\t%rdi\n      95:      \tpopq\t%rsi\n      96:      \tpopq\t%r14\n      98:      \tretq\n\nDisassembly of section .text:\n"
+            ],
+            "object_text_bytes": 247,
+            "assembly_sha256": "e48ab20a7f74fa12c7e3e288401aa9d6ae53f5e562bd0f870182322e76955e26",
+            "call_site": {
+              "kernel": "kernel",
+              "step": "step",
+              "loop": "50-89",
+              "step_calls_per_iteration": 1,
+              "step_calls_per_run": 100000000,
+              "loop_instructions": 15,
+              "step_hot_path_instructions": 22,
+              "static_instructions_per_iteration": 37
+            }
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 1486.297,
+              "sampled_peak_rss_bytes": 3538944,
+              "kernel_cpu_ms": 78.125,
+              "user_cpu_ms": 1390.625,
+              "process_cycles": 4292632885
+            },
+            {
+              "wall_ms": 1549.2191,
+              "sampled_peak_rss_bytes": 3989504,
+              "kernel_cpu_ms": 93.75,
+              "user_cpu_ms": 1281.25,
+              "process_cycles": 4235235532
+            },
+            {
+              "wall_ms": 1689.6452,
+              "sampled_peak_rss_bytes": 3993600,
+              "kernel_cpu_ms": 78.125,
+              "user_cpu_ms": 1390.625,
+              "process_cycles": 4281325562
+            },
+            {
+              "wall_ms": 1533.8035,
+              "sampled_peak_rss_bytes": 3989504,
+              "kernel_cpu_ms": 78.125,
+              "user_cpu_ms": 1359.375,
+              "process_cycles": 4279224595
+            },
+            {
+              "wall_ms": 1528.4801,
+              "sampled_peak_rss_bytes": 3543040,
+              "kernel_cpu_ms": 62.5,
+              "user_cpu_ms": 1437.5,
+              "process_cycles": 4276807307
+            },
+            {
+              "wall_ms": 1483.4585,
+              "sampled_peak_rss_bytes": 3993600,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 1390.625,
+              "process_cycles": 4234397797
+            },
+            {
+              "wall_ms": 1509.0266,
+              "sampled_peak_rss_bytes": 3579904,
+              "kernel_cpu_ms": 78.125,
+              "user_cpu_ms": 1390.625,
+              "process_cycles": 4235063268
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll"
+          ],
+          "summary": {
+            "median_ms": 1528.4801,
+            "min_ms": 1483.4585,
+            "max_ms": 1689.6452,
+            "regression_review_threshold_ms": 1689.6452,
+            "p95_nearest_rank_ms": 1689.6452,
+            "mad_ms": 20.739000000000033,
+            "stdev_ms": 70.34449354773027,
+            "cpu_median_ms": 1468.75,
+            "process_cycles_median": 4276807307,
+            "iterations_per_second": 65424469.70686763,
+            "ns_per_iteration": 15.284801,
+            "tsc_cycles_per_iteration": 42.76807307
+          }
+        },
+        "c_byptr_ordinary": {
+          "commands": [
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-c",
+              "C:\\repos\\tmp\\p1s4\\wt\\struct_step\\c_byptr_ordinary\\main.c",
+              "-o",
+              "C:\\repos\\tmp\\p1s4\\wt\\struct_step\\c_byptr_ordinary\\kernel.o"
+            ],
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "C:\\repos\\tmp\\p1s4\\wt\\struct_step\\c_byptr_ordinary\\kernel.o",
+              "-o",
+              "C:\\repos\\tmp\\p1s4\\wt\\struct_step\\c_byptr_ordinary\\program.exe",
+              "-fuse-ld=lld",
+              "-Wl,/OPT:REF"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "ordinary optimized baseline on valid inputs",
+          "crt": "static",
+          "binary": "C:\\repos\\tmp\\p1s4\\wt\\struct_step\\c_byptr_ordinary\\program.exe",
+          "binary_bytes": 114688,
+          "object_bytes": 1624,
+          "binary_sha256": "6d6539248dfeb6867dddf884da39bd523fe7eb8a88d8b4262c65b98520fdd70a",
+          "source_sha256": "b5fe54d757409a09d84f2f092f92fda3c0be20e75bb34925fa71e442a649ae63",
+          "work_evidence": {
+            "kernel_backedges": [
+              "3a:      \tjne\t0x30"
+            ],
+            "kernel_assembly": [
+              "kernel>:\n       0:      \tpushq\t%rsi\n       1:      \tpushq\t%rdi\n       2:      \tsubq\t$0x48, %rsp\n       6:      \tmovups\t0x10(%rip), %xmm0       # 0x1d <kernel+0x1d>\n\t\t0000000000000009:  IMAGE_REL_AMD64_REL32\t__const.kernel.s\n       d:      \tmovaps\t%xmm0, 0x30(%rsp)\n      12:      \tmovups\t(%rip), %xmm0           # 0x19 <kernel+0x19>\n\t\t0000000000000015:  IMAGE_REL_AMD64_REL32\t__const.kernel.s\n      19:      \tmovaps\t%xmm0, 0x20(%rsp)\n      1e:      \tmovl\t$0x5f5e100, %edi        # imm = 0x5F5E100\n      23:      \tleaq\t0x20(%rsp), %rsi\n      28:      \tnopl\t(%rax,%rax)\n      30:      \tmovq\t%rsi, %rcx\n      33:      \tcallq\t0x38 <kernel+0x38>\n\t\t0000000000000034:  IMAGE_REL_AMD64_REL32\tstep\n      38:      \tdecl\t%edi\n      3a:      \tjne\t0x30 <kernel+0x30>\n      3c:      \tmovl\t0x20(%rsp), %eax\n      40:      \taddq\t$0x48, %rsp\n      44:      \tpopq\t%rdi\n      45:      \tpopq\t%rsi\n      46:      \tretq\n\nDisassembly of section .text:\n"
+            ],
+            "object_text_bytes": 127,
+            "assembly_sha256": "09e150331846bcc3da633606a7dc156dc65ad385d3177e6c65cce2f5e7021413",
+            "call_site": {
+              "kernel": "kernel",
+              "step": "step",
+              "loop": "30-3a",
+              "step_calls_per_iteration": 1,
+              "step_calls_per_run": 100000000,
+              "loop_instructions": 4,
+              "step_hot_path_instructions": 13,
+              "static_instructions_per_iteration": 17
+            }
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 116.616,
+              "sampled_peak_rss_bytes": 3538944,
+              "kernel_cpu_ms": 46.875,
+              "user_cpu_ms": 78.125,
+              "process_cycles": 336686818
+            },
+            {
+              "wall_ms": 135.0477,
+              "sampled_peak_rss_bytes": 3538944,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 109.375,
+              "process_cycles": 341828050
+            },
+            {
+              "wall_ms": 117.6225,
+              "sampled_peak_rss_bytes": 3985408,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 93.75,
+              "process_cycles": 337204653
+            },
+            {
+              "wall_ms": 125.6083,
+              "sampled_peak_rss_bytes": 3985408,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 93.75,
+              "process_cycles": 338983087
+            },
+            {
+              "wall_ms": 124.4165,
+              "sampled_peak_rss_bytes": 3985408,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 78.125,
+              "process_cycles": 338370904
+            },
+            {
+              "wall_ms": 124.1954,
+              "sampled_peak_rss_bytes": 3538944,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 78.125,
+              "process_cycles": 339744384
+            },
+            {
+              "wall_ms": 136.0139,
+              "sampled_peak_rss_bytes": 3538944,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 93.75,
+              "process_cycles": 343948801
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll"
+          ],
+          "summary": {
+            "median_ms": 124.4165,
+            "min_ms": 116.616,
+            "max_ms": 136.0139,
+            "regression_review_threshold_ms": 136.0139,
+            "p95_nearest_rank_ms": 136.0139,
+            "mad_ms": 6.793999999999997,
+            "stdev_ms": 7.58749076921067,
+            "cpu_median_ms": 125.0,
+            "process_cycles_median": 338983087,
+            "iterations_per_second": 803751913.9342451,
+            "ns_per_iteration": 1.244165,
+            "tsc_cycles_per_iteration": 3.38983087
+          }
+        },
+        "c_byptr_checked": {
+          "commands": [
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-DCHECKED",
+              "-c",
+              "C:\\repos\\tmp\\p1s4\\wt\\struct_step\\c_byptr_checked\\main.c",
+              "-o",
+              "C:\\repos\\tmp\\p1s4\\wt\\struct_step\\c_byptr_checked\\kernel.o"
+            ],
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "C:\\repos\\tmp\\p1s4\\wt\\struct_step\\c_byptr_checked\\kernel.o",
+              "-o",
+              "C:\\repos\\tmp\\p1s4\\wt\\struct_step\\c_byptr_checked\\program.exe",
+              "-fuse-ld=lld",
+              "-Wl,/OPT:REF"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "static",
+          "binary": "C:\\repos\\tmp\\p1s4\\wt\\struct_step\\c_byptr_checked\\program.exe",
+          "binary_bytes": 114688,
+          "object_bytes": 1624,
+          "binary_sha256": "67c7a2e3b7a67af0d646b657147e50e88a7386f4db452a6ce311e698a22c3c32",
+          "source_sha256": "b5fe54d757409a09d84f2f092f92fda3c0be20e75bb34925fa71e442a649ae63",
+          "work_evidence": {
+            "kernel_backedges": [
+              "3a:      \tjne\t0x30"
+            ],
+            "kernel_assembly": [
+              "kernel>:\n       0:      \tpushq\t%rsi\n       1:      \tpushq\t%rdi\n       2:      \tsubq\t$0x48, %rsp\n       6:      \tmovups\t0x10(%rip), %xmm0       # 0x1d <kernel+0x1d>\n\t\t0000000000000009:  IMAGE_REL_AMD64_REL32\t__const.kernel.s\n       d:      \tmovaps\t%xmm0, 0x30(%rsp)\n      12:      \tmovups\t(%rip), %xmm0           # 0x19 <kernel+0x19>\n\t\t0000000000000015:  IMAGE_REL_AMD64_REL32\t__const.kernel.s\n      19:      \tmovaps\t%xmm0, 0x20(%rsp)\n      1e:      \tmovl\t$0x5f5e100, %edi        # imm = 0x5F5E100\n      23:      \tleaq\t0x20(%rsp), %rsi\n      28:      \tnopl\t(%rax,%rax)\n      30:      \tmovq\t%rsi, %rcx\n      33:      \tcallq\t0x38 <kernel+0x38>\n\t\t0000000000000034:  IMAGE_REL_AMD64_REL32\tstep\n      38:      \tdecl\t%edi\n      3a:      \tjne\t0x30 <kernel+0x30>\n      3c:      \tmovl\t0x20(%rsp), %eax\n      40:      \taddq\t$0x48, %rsp\n      44:      \tpopq\t%rdi\n      45:      \tpopq\t%rsi\n      46:      \tretq\n\nDisassembly of section .text:\n"
+            ],
+            "object_text_bytes": 127,
+            "assembly_sha256": "8c0d78a3961b9c8144cf88c8bd1ed2507819f2862318f8c76b980d7652f46447",
+            "call_site": {
+              "kernel": "kernel",
+              "step": "step",
+              "loop": "30-3a",
+              "step_calls_per_iteration": 1,
+              "step_calls_per_run": 100000000,
+              "loop_instructions": 4,
+              "step_hot_path_instructions": 13,
+              "static_instructions_per_iteration": 17
+            }
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 123.3095,
+              "sampled_peak_rss_bytes": 3538944,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 109.375,
+              "process_cycles": 336534072
+            },
+            {
+              "wall_ms": 118.9755,
+              "sampled_peak_rss_bytes": 3538944,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 93.75,
+              "process_cycles": 338818961
+            },
+            {
+              "wall_ms": 133.0166,
+              "sampled_peak_rss_bytes": 3989504,
+              "kernel_cpu_ms": 0.0,
+              "user_cpu_ms": 125.0,
+              "process_cycles": 338683287
+            },
+            {
+              "wall_ms": 123.7901,
+              "sampled_peak_rss_bytes": 3538944,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 78.125,
+              "process_cycles": 339672833
+            },
+            {
+              "wall_ms": 127.0648,
+              "sampled_peak_rss_bytes": 3985408,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 109.375,
+              "process_cycles": 337776989
+            },
+            {
+              "wall_ms": 160.108,
+              "sampled_peak_rss_bytes": 3985408,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 93.75,
+              "process_cycles": 342106849
+            },
+            {
+              "wall_ms": 160.613,
+              "sampled_peak_rss_bytes": 3538944,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 109.375,
+              "process_cycles": 338551208
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll"
+          ],
+          "summary": {
+            "median_ms": 127.0648,
+            "min_ms": 118.9755,
+            "max_ms": 160.613,
+            "regression_review_threshold_ms": 160.613,
+            "p95_nearest_rank_ms": 160.613,
+            "mad_ms": 5.951800000000006,
+            "stdev_ms": 17.6632829328175,
+            "cpu_median_ms": 125.0,
+            "process_cycles_median": 338683287,
+            "iterations_per_second": 787000018.8880004,
+            "ns_per_iteration": 1.270648,
+            "tsc_cycles_per_iteration": 3.38683287
+          }
+        },
+        "c_x64_ordinary": {
+          "commands": [
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-c",
+              "C:\\repos\\tmp\\p1s4\\wt\\struct_step\\c_x64_ordinary\\main.c",
+              "-o",
+              "C:\\repos\\tmp\\p1s4\\wt\\struct_step\\c_x64_ordinary\\kernel.o"
+            ],
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "C:\\repos\\tmp\\p1s4\\wt\\struct_step\\c_x64_ordinary\\kernel.o",
+              "-o",
+              "C:\\repos\\tmp\\p1s4\\wt\\struct_step\\c_x64_ordinary\\program.exe",
+              "-fuse-ld=lld",
+              "-Wl,/OPT:REF"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "ordinary optimized baseline on valid inputs",
+          "crt": "static",
+          "binary": "C:\\repos\\tmp\\p1s4\\wt\\struct_step\\c_x64_ordinary\\program.exe",
+          "binary_bytes": 114688,
+          "object_bytes": 1545,
+          "binary_sha256": "bbc311b8871a8344be24412b0fa77bbafd9621c5b33c500ea2c029fdbb565146",
+          "source_sha256": "4275b2dd1fde18227d7e7d6097f88bfc90a2429e3d0574c97174ff736bd9f758",
+          "work_evidence": {
+            "kernel_backedges": [
+              "6f:      \tjne\t0x30"
+            ],
+            "kernel_assembly": [
+              "kernel>:\n       0:      \tpushq\t%rsi\n       1:      \tpushq\t%rdi\n       2:      \tpushq\t%rbx\n       3:      \tsubq\t$0x60, %rsp\n       7:      \tmovl\t$0x2, %edx\n       c:      \tmovl\t$0x1, %ecx\n      11:      \tmovl\t$0x12345678, %eax       # imm = 0x12345678\n      16:      \tmovl\t$0x5f5e100, %ebx        # imm = 0x5F5E100\n      1b:      \txorl\t%r8d, %r8d\n      1e:      \tleaq\t0x20(%rsp), %rsi\n      23:      \tleaq\t0x40(%rsp), %rdi\n      28:      \tnopl\t(%rax,%rax)\n      30:      \tmovq\t%rax, 0x40(%rsp)\n      35:      \tmovq\t%rdx, 0x58(%rsp)\n      3a:      \tmovq\t%r8, %xmm0\n      3f:      \tmovq\t%rcx, %xmm1\n      44:      \tpunpcklqdq\t%xmm1, %xmm0    # xmm0 = xmm0[0],xmm1[0]\n      48:      \tmovdqu\t%xmm0, 0x48(%rsp)\n      4e:      \tmovq\t%rsi, %rcx\n      51:      \tmovq\t%rdi, %rdx\n      54:      \tcallq\t0x59 <kernel+0x59>\n\t\t0000000000000055:  IMAGE_REL_AMD64_REL32\tstep\n      59:      \tmovq\t0x20(%rsp), %rax\n      5e:      \tmovq\t0x28(%rsp), %r8\n      63:      \tmovq\t0x38(%rsp), %rdx\n      68:      \tmovq\t0x30(%rsp), %rcx\n      6d:      \tdecl\t%ebx\n      6f:      \tjne\t0x30 <kernel+0x30>\n      71:      \taddq\t$0x60, %rsp\n      75:      \tpopq\t%rbx\n      76:      \tpopq\t%rdi\n      77:      \tpopq\t%rsi\n      78:      \tretq\n\nDisassembly of section .text:\n"
+            ],
+            "object_text_bytes": 211,
+            "assembly_sha256": "b9c306dea127b501697dd2b56d5a246891649e03a5ad2e37d6ba3cdd5dcab51c",
+            "call_site": {
+              "kernel": "kernel",
+              "step": "step",
+              "loop": "30-6f",
+              "step_calls_per_iteration": 1,
+              "step_calls_per_run": 100000000,
+              "loop_instructions": 15,
+              "step_hot_path_instructions": 20,
+              "static_instructions_per_iteration": 35
+            }
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 522.4745,
+              "sampled_peak_rss_bytes": 3989504,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 468.75,
+              "process_cycles": 1507408042
+            },
+            {
+              "wall_ms": 520.2938,
+              "sampled_peak_rss_bytes": 3543040,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 453.125,
+              "process_cycles": 1494868279
+            },
+            {
+              "wall_ms": 548.2936,
+              "sampled_peak_rss_bytes": 3989504,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 500.0,
+              "process_cycles": 1497543428
+            },
+            {
+              "wall_ms": 558.133,
+              "sampled_peak_rss_bytes": 3993600,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 468.75,
+              "process_cycles": 1539351838
+            },
+            {
+              "wall_ms": 530.0275,
+              "sampled_peak_rss_bytes": 3543040,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 484.375,
+              "process_cycles": 1494601147
+            },
+            {
+              "wall_ms": 528.0747,
+              "sampled_peak_rss_bytes": 3538944,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 437.5,
+              "process_cycles": 1496608944
+            },
+            {
+              "wall_ms": 671.2078,
+              "sampled_peak_rss_bytes": 3661824,
+              "kernel_cpu_ms": 46.875,
+              "user_cpu_ms": 468.75,
+              "process_cycles": 1503223149
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll"
+          ],
+          "summary": {
+            "median_ms": 530.0275,
+            "min_ms": 520.2938,
+            "max_ms": 671.2078,
+            "regression_review_threshold_ms": 671.2078,
+            "p95_nearest_rank_ms": 671.2078,
+            "mad_ms": 9.733699999999999,
+            "stdev_ms": 53.48526846729899,
+            "cpu_median_ms": 500.0,
+            "process_cycles_median": 1497543428,
+            "iterations_per_second": 188669455.83012202,
+            "ns_per_iteration": 5.300275000000001,
+            "tsc_cycles_per_iteration": 14.97543428
+          }
+        },
+        "c_x64_checked": {
+          "commands": [
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "-O2",
+              "-march=x86-64",
+              "-ffp-contract=off",
+              "-fno-lto",
+              "-ffunction-sections",
+              "-fdata-sections",
+              "-DCHECKED",
+              "-c",
+              "C:\\repos\\tmp\\p1s4\\wt\\struct_step\\c_x64_checked\\main.c",
+              "-o",
+              "C:\\repos\\tmp\\p1s4\\wt\\struct_step\\c_x64_checked\\kernel.o"
+            ],
+            [
+              "C:\\Program Files\\LLVM\\bin\\clang.exe",
+              "C:\\repos\\tmp\\p1s4\\wt\\struct_step\\c_x64_checked\\kernel.o",
+              "-o",
+              "C:\\repos\\tmp\\p1s4\\wt\\struct_step\\c_x64_checked\\program.exe",
+              "-fuse-ld=lld",
+              "-Wl,/OPT:REF"
+            ]
+          ],
+          "build_stdout": [
+            "",
+            ""
+          ],
+          "safety_semantics": "checked arithmetic",
+          "crt": "static",
+          "binary": "C:\\repos\\tmp\\p1s4\\wt\\struct_step\\c_x64_checked\\program.exe",
+          "binary_bytes": 114688,
+          "object_bytes": 1545,
+          "binary_sha256": "dfd872313fe89d9803e01dc6506f713cdf4491234418a0b891c6989f78d06351",
+          "source_sha256": "4275b2dd1fde18227d7e7d6097f88bfc90a2429e3d0574c97174ff736bd9f758",
+          "work_evidence": {
+            "kernel_backedges": [
+              "6f:      \tjne\t0x30"
+            ],
+            "kernel_assembly": [
+              "kernel>:\n       0:      \tpushq\t%rsi\n       1:      \tpushq\t%rdi\n       2:      \tpushq\t%rbx\n       3:      \tsubq\t$0x60, %rsp\n       7:      \tmovl\t$0x2, %edx\n       c:      \tmovl\t$0x1, %ecx\n      11:      \tmovl\t$0x12345678, %eax       # imm = 0x12345678\n      16:      \tmovl\t$0x5f5e100, %ebx        # imm = 0x5F5E100\n      1b:      \txorl\t%r8d, %r8d\n      1e:      \tleaq\t0x20(%rsp), %rsi\n      23:      \tleaq\t0x40(%rsp), %rdi\n      28:      \tnopl\t(%rax,%rax)\n      30:      \tmovq\t%rax, 0x40(%rsp)\n      35:      \tmovq\t%rdx, 0x58(%rsp)\n      3a:      \tmovq\t%r8, %xmm0\n      3f:      \tmovq\t%rcx, %xmm1\n      44:      \tpunpcklqdq\t%xmm1, %xmm0    # xmm0 = xmm0[0],xmm1[0]\n      48:      \tmovdqu\t%xmm0, 0x48(%rsp)\n      4e:      \tmovq\t%rsi, %rcx\n      51:      \tmovq\t%rdi, %rdx\n      54:      \tcallq\t0x59 <kernel+0x59>\n\t\t0000000000000055:  IMAGE_REL_AMD64_REL32\tstep\n      59:      \tmovq\t0x20(%rsp), %rax\n      5e:      \tmovq\t0x28(%rsp), %r8\n      63:      \tmovq\t0x38(%rsp), %rdx\n      68:      \tmovq\t0x30(%rsp), %rcx\n      6d:      \tdecl\t%ebx\n      6f:      \tjne\t0x30 <kernel+0x30>\n      71:      \taddq\t$0x60, %rsp\n      75:      \tpopq\t%rbx\n      76:      \tpopq\t%rdi\n      77:      \tpopq\t%rsi\n      78:      \tretq\n\nDisassembly of section .text:\n"
+            ],
+            "object_text_bytes": 211,
+            "assembly_sha256": "5f140d8164fd5aee1497d50b5620a88a57d6730d1d34af0a936d2ddc737908b4",
+            "call_site": {
+              "kernel": "kernel",
+              "step": "step",
+              "loop": "30-6f",
+              "step_calls_per_iteration": 1,
+              "step_calls_per_run": 100000000,
+              "loop_instructions": 15,
+              "step_hot_path_instructions": 20,
+              "static_instructions_per_iteration": 35
+            }
+          },
+          "correctness": "passed",
+          "trials": [
+            {
+              "wall_ms": 517.3821,
+              "sampled_peak_rss_bytes": 3538944,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 421.875,
+              "process_cycles": 1496506558
+            },
+            {
+              "wall_ms": 611.7542,
+              "sampled_peak_rss_bytes": 3989504,
+              "kernel_cpu_ms": 93.75,
+              "user_cpu_ms": 453.125,
+              "process_cycles": 1543939565
+            },
+            {
+              "wall_ms": 548.2615,
+              "sampled_peak_rss_bytes": 3993600,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 484.375,
+              "process_cycles": 1504479266
+            },
+            {
+              "wall_ms": 549.4537,
+              "sampled_peak_rss_bytes": 3989504,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 437.5,
+              "process_cycles": 1498649758
+            },
+            {
+              "wall_ms": 520.8585,
+              "sampled_peak_rss_bytes": 3993600,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 500.0,
+              "process_cycles": 1494856009
+            },
+            {
+              "wall_ms": 512.8439,
+              "sampled_peak_rss_bytes": 3993600,
+              "kernel_cpu_ms": 31.25,
+              "user_cpu_ms": 484.375,
+              "process_cycles": 1496915977
+            },
+            {
+              "wall_ms": 571.6988,
+              "sampled_peak_rss_bytes": 3993600,
+              "kernel_cpu_ms": 15.625,
+              "user_cpu_ms": 453.125,
+              "process_cycles": 1501306333
+            }
+          ],
+          "runtime_libraries": [
+            "KERNEL32.dll"
+          ],
+          "summary": {
+            "median_ms": 548.2615,
+            "min_ms": 512.8439,
+            "max_ms": 611.7542,
+            "regression_review_threshold_ms": 611.7542,
+            "p95_nearest_rank_ms": 611.7542,
+            "mad_ms": 27.402999999999906,
+            "stdev_ms": 35.441206991613306,
+            "cpu_median_ms": 500.0,
+            "process_cycles_median": 1498649758,
+            "iterations_per_second": 182394714.93074018,
+            "ns_per_iteration": 5.482615,
+            "tsc_cycles_per_iteration": 14.98649758
+          }
+        }
+      },
+      "crux_over_baseline_median_ratios": {
+        "c_ordinary": 0.08432186563470152,
+        "c_checked": 0.08306284131536944,
+        "c_byptr_ordinary": 1.0204426261790036,
+        "c_byptr_checked": 0.9991744369801865,
+        "c_x64_ordinary": 0.23953455245246708,
+        "c_x64_checked": 0.2315681476813528
+      }
+    }
+  },
+  "harness_sha256": "1714dff557ef26b0fbb43c5690e7c28c8b42bbc1581af3dc53d5414fe88096df",
+  "cpu_model": "13th Gen Intel(R) Core(TM) i9-13900K",
+  "affinity": [
+    2
+  ],
+  "updated_utc": "2026-11-18T08:34:21.699838+00:00"
+}
