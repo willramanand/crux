@@ -40,8 +40,8 @@ MAXIMUM = {
     "statements.cpp": {},
     "types.cpp": {},
 }
-# The builder itself prints IR; it is the one place raw text is allowed.
-EXEMPT = {"builder.cpp"}
+# The builder and the TextSink (which prints the IR) are the only places raw text is allowed.
+EXEMPT = {"builder.cpp", "text_sink.cpp"}
 
 
 def strip_comments(text):

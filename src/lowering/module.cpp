@@ -2,7 +2,6 @@
 
 namespace crux::lowering {
 void Backend::emit_drop(const Type& type) {
-    fn.restart_temps();
     const auto& name = drop_names.at(type.name);
     fn.define("internal", module.callee(name), {{"", "%object"}}, {});
     const auto object = fn.parameter("%object", ir(type));
@@ -75,7 +74,8 @@ void Backend::emit_drop(const Type& type) {
     close_function();
 }
 Backend::Backend(const Program& program, const LoweringOptions& options)
-    : program(program), options(options) {
+    : program(program), options(options),
+      sink(types, program.target->llvm_datalayout, program.target->llvm_triple) {
     // memory() runs per expression; one hash probe replaces two ordered-map walks. The keys view
     // the checker's maps, which lowering never changes.
     if (program.structures) {
@@ -113,7 +113,6 @@ std::string Backend::run() {
                           types.array(path.size() + 1, types.i8()), Init::bytes(path));
         for (const auto& f : unit.module.functions) {
             current_result = f.result;
-            fn.restart_temps();
             owned_temporary_id = 0;
             scratch_id = 0;
             spare_scratch.clear();
@@ -148,16 +147,7 @@ std::string Backend::run() {
         auto type = drop_types[i];
         emit_drop(type);
     }
-    return "; Crux typed value lowering; runtime checks precede optimization\n" +
-           (*program.target->llvm_datalayout
-                ? std::string("target datalayout = \"") + program.target->llvm_datalayout + "\"\n"
-                : std::string()) +
-           std::string("target triple = \"") + program.target->llvm_triple + "\"\n" +
-           module.globals_text() + "\ndeclare void @crux_panic(ptr, ptr, i32, i32) noreturn\n" +
-           "declare ptr @crux_allocate(i64, ptr, ptr, i32, i32)\n"
-           "declare void @crux_deallocate(ptr, ptr)\n"
-           "declare void @crux_note_drop(ptr)\n" +
-           module.declarations_text() + "\n" + module.code_text();
+    return sink.finish();
 }
 } // namespace crux::lowering
 

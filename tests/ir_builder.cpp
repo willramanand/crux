@@ -1,7 +1,7 @@
 // Unit tests for the typed IR builder (src/lowering/builder.cpp): every operation prints the
 // text lowering printed by hand (goldens taken from IR snapshots), and every mismatch class throws
 // the type-mismatch internal error.
-#include "lowering/builder.hpp"
+#include "lowering/sink.hpp"
 
 #include <cstdio>
 #include <functional>
@@ -20,7 +20,8 @@ void require(bool condition, const std::string& message) {
 // A module with one open function `@f` returning `result`, and the crux_panic signature.
 struct Fixture {
     IrTypes types;
-    ModuleBuilder module{types};
+    TextSink sink{types};
+    ModuleBuilder module{types, sink};
     FunctionBuilder fn{types, module};
     explicit Fixture(bool void_result = false) {
         auto ptr = types.ptr(), i32 = types.i32();
@@ -31,7 +32,7 @@ struct Fixture {
     // The body text emitted so far (the function is closed).
     std::string body() {
         fn.close();
-        auto text = module.take_code();
+        auto text = sink.take_code();
         return text;
     }
 };
@@ -125,7 +126,8 @@ void goldens() {
             f.fn.memcpy(a, b);
             f.fn.memset0(b);
             auto inner = f.fn.field(a, 1, 0);
-            require(inner.pointee == t.i64() && inner.root == "%agg0", "field type and root");
+            require(inner.pointee == t.i64() && f.sink.text(inner.root) == "%agg0",
+                    "field type and root");
             f.fn.unreachable();
         },
         head + "  %agg0 = alloca %crux_user_P\n  %agg1 = alloca %crux_user_P\n"
@@ -154,8 +156,9 @@ void goldens() {
             auto pair = f.fn.overflow(Overflow::SAdd, a, b);
             auto value = f.fn.extract(pair, 0);
             auto flag = f.fn.extract(pair, 1);
-            f.fn.guard(flag, Addr{"@.msg0", t.array(1, t.i8()), "@.msg0"},
-                       Addr{"@.source.0", t.array(1, t.i8()), "@.source.0"}, 3, 7);
+            const auto msg = f.sink.named("@.msg0"), source = f.sink.named("@.source.0");
+            f.fn.guard(flag, Addr{msg, t.array(1, t.i8()), msg},
+                       Addr{source, t.array(1, t.i8()), source}, 3, 7);
             auto lt = f.fn.icmp(Pred::Slt, value, b);
             auto x = f.fn.binary(BinOp::Xor, lt, f.fn.boolean(true));
             auto w = f.fn.cast(CastOp::Zext, x, t.i32());
@@ -210,7 +213,7 @@ void goldens() {
         [](Fixture& f) {
             auto& t = f.types;
             auto slice = t.literal({t.ptr(), t.i64()}, true);
-            auto v = f.fn.insert(f.fn.poison(slice), Value{t.ptr(), "%p"}, 0);
+            auto v = f.fn.insert(f.fn.poison(slice), Value{t.ptr(), f.sink.named("%p")}, 0);
             auto w = f.fn.insert(v, f.fn.integer(t.i64(), "3"), 1);
             auto big = t.named("crux_user_Big");
             t.set_body(big, {t.array(4096, t.i8())});
@@ -245,15 +248,16 @@ void goldens() {
     auto a = f.fn.integer(f.types.i64(), "1");
     f.fn.overflow(Overflow::UAdd, a, a);
     f.fn.overflow(Overflow::UAdd, a, a);
-    require(f.module.declarations_text() ==
+    require(f.sink.declarations_text() ==
                 "declare { i64, i1 } @llvm.uadd.with.overflow.i64(i64, i64)\n",
-            "intrinsic declared once: " + f.module.declarations_text());
+            "intrinsic declared once: " + f.sink.declarations_text());
     auto g = f.module.global("@.msg0", "private unnamed_addr constant",
                              f.types.array(2, f.types.i8()), Init::bytes("a"));
-    require(f.module.globals_text() ==
+    require(f.sink.globals_text() ==
                 "@.msg0 = private unnamed_addr constant [2 x i8] c\"\\61\\00\"\n",
-            "global text " + f.module.globals_text());
-    require(g.pointee == f.types.array(2, f.types.i8()) && g.root == "@.msg0", "global address");
+            "global text " + f.sink.globals_text());
+    require(g.pointee == f.types.array(2, f.types.i8()) && f.sink.text(g.root) == "@.msg0",
+            "global address");
     // One global per initializer kind: the exact text, bytes escaped with the NUL appended.
     Fixture k;
     auto& kt = k.types;
@@ -267,7 +271,7 @@ void goldens() {
     k.module.global("@c5", "private unnamed_addr constant", kt.array(2, kt.array(1, kt.i8())),
                     Init::array(kt.array(1, kt.i8()),
                                 {Init::zero(), Init::array(kt.i8(), {Init::integer("7")})}));
-    require(k.module.globals_text() ==
+    require(k.sink.globals_text() ==
                 "@c0 = internal constant i32 -5\n"
                 "@c1 = internal constant double 0x3FF0000000000000\n"
                 "@c2 = private unnamed_addr constant [4 x i32] zeroinitializer\n"
@@ -275,7 +279,7 @@ void goldens() {
                 "@c4 = private unnamed_addr constant [2 x i32] [i32 1, i32 2]\n"
                 "@c5 = private unnamed_addr constant [2 x [1 x i8]] [[1 x i8] zeroinitializer, "
                 "[1 x i8] [i8 7]]\n",
-            "initializer kinds: " + k.module.globals_text());
+            "initializer kinds: " + k.sink.globals_text());
     // An initializer that does not fit its type is a mismatch.
     expect_mismatch(
         [](Fixture& m) {
@@ -323,15 +327,15 @@ void goldens() {
     d.module.define_type(
         e, t.literal({t.i32(), t.literal({t.i64(), t.i1()}, false), t.literal({}, false)}, true));
     d.module.define_type(s, t.literal({}, false));
-    require(d.module.declarations_text() ==
+    require(d.sink.declarations_text() ==
                 "%crux_user_E = type { i32, {i64, i1}, {} }\n%crux_user_S = type {}\n",
-            "type definitions: " + d.module.declarations_text());
+            "type definitions: " + d.sink.declarations_text());
     require(t.fields(e) && t.fields(e)->size() == 3 && t.fields(s) && t.fields(s)->empty(),
             "definitions register the bodies");
     // Definitions: the header comes from the registered signature; sret first.
     Fixture h;
     auto& ht = h.types;
-    h.module.take_code();
+    h.sink.take_code();
     const Callee big{"big", ht.void_type(), {ht.ptr(), ht.i64()}, {s, {}}, s};
     h.module.declare(big);
     h.fn.define("internal", h.module.callee("big"),
@@ -342,7 +346,7 @@ void goldens() {
     const Callee entry{"user_main", ht.i32(), {}, {}, {}};
     h.module.declare(entry);
     h.module.entry_point(h.module.callee("user_main"));
-    auto code = h.module.take_code();
+    auto code = h.sink.take_code();
     require(code == "define internal void @big(ptr noalias sret(%crux_user_S) %ret, ptr noalias "
                     "readonly captures(none) %s0, i64 %arg1) inlinehint "
                     "\"probe-stack\"=\"inline-asm\" {\nentry:\n  ret void\n}\n\n"
@@ -387,8 +391,8 @@ void mismatches() {
         [](Fixture& f) {
             auto& t = f.types;
             f.fn.call(f.module.callee("crux_panic"),
-                      {Value{t.ptr(), "@a"}, Value{t.ptr(), "@b"}, f.fn.integer(t.i64(), "1"),
-                       f.fn.integer(t.i32(), "1")});
+                      {Value{t.ptr(), f.sink.named("@a")}, Value{t.ptr(), f.sink.named("@b")},
+                       f.fn.integer(t.i64(), "1"), f.fn.integer(t.i32(), "1")});
         },
         "call @crux_panic argument 2: expected i32, got i64", "call argument");
     expect_mismatch(
@@ -555,8 +559,8 @@ void arguments() {
     f.module.declare({"two", t.void_type(), {t.i8(), t.i64()}, {}, {}});
     f.fn.define("internal", f.module.callee("two"), {{"zeroext", "%arg0"}, {"", "%arg1"}}, {});
     const auto narrow = f.fn.argument("%arg0"), wide = f.fn.argument("%arg1");
-    require(narrow.type == t.i8() && narrow.text == "%arg0", "argument i8");
-    require(wide.type == t.i64() && wide.text == "%arg1", "argument i64");
+    require(narrow.type == t.i8() && f.sink.text(narrow.ref) == "%arg0", "argument i8");
+    require(wide.type == t.i64() && f.sink.text(wide.ref) == "%arg1", "argument i64");
     require(f.fn.known_bool(f.fn.boolean(true)) == std::optional<bool>(true), "known true");
     require(f.fn.known_bool(f.fn.boolean(false)) == std::optional<bool>(false), "known false");
     require(f.fn.known_bool(f.fn.integer(t.i1(), "1")) == std::optional<bool>(true), "known 1");

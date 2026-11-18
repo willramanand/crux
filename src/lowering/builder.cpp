@@ -1,11 +1,13 @@
 #include "lowering/builder.hpp"
 
+#include "lowering/sink.hpp"
+
 #include <algorithm>
 #include <iomanip>
+#include <sstream>
 #include <stdexcept>
 
 namespace crux::lowering {
-namespace {
 std::string join(const std::vector<IrType>& types) {
     std::string out;
     for (size_t i = 0; i < types.size(); ++i) {
@@ -13,20 +15,9 @@ std::string join(const std::vector<IrType>& types) {
     }
     return out;
 }
+namespace {
 bool integer(IrType type) {
     return type->kind == IrTypeNode::Int;
-}
-// A parameter's type as the definition and every call print it: `T` or `T attrs`.
-std::string param_text(const Callee& callee, size_t i) {
-    auto out = callee.params[i].text();
-    if (i < callee.param_attributes.size() && !callee.param_attributes[i].empty()) {
-        out += ' ' + callee.param_attributes[i];
-    }
-    return out;
-}
-std::string result_text(const Callee& callee) {
-    return callee.result_attribute.empty() ? callee.result.text()
-                                           : callee.result_attribute + ' ' + callee.result.text();
 }
 bool floating(IrType type) {
     return type->kind == IrTypeNode::Float || type->kind == IrTypeNode::Double;
@@ -34,6 +25,7 @@ bool floating(IrType type) {
 unsigned float_rank(IrType type) {
     return type->kind == IrTypeNode::Double ? 2 : 1;
 }
+} // namespace
 const char* text(Pred pred) {
     switch (pred) {
     case Pred::Eq:
@@ -157,7 +149,6 @@ const char* text(Overflow op) {
     }
     return "";
 }
-} // namespace
 
 void IrType::null_type() {
     throw std::logic_error("internal error: IR type mismatch: use of a null IR type");
@@ -335,7 +326,7 @@ Addr Addr::assume(const Value& pointer, IrType pointee) {
         throw std::logic_error("internal error: IR type mismatch: assume: expected ptr, got " +
                                pointer.type.text());
     }
-    return {pointer.text, pointee, pointer.text};
+    return {pointer.ref, pointee, pointer.ref};
 }
 
 void type_mismatch(const std::string& op, const std::string& expected, const std::string& got,
@@ -358,58 +349,75 @@ static void init_mismatch(const std::string& expected, IrType got) {
     throw std::logic_error("internal error: IR type mismatch: initializer: expected " + expected +
                            ", got " + got.text());
 }
-std::string init_text(const IrTypes& types, IrType type, const Init& init) {
+void check_init(const IrTypes& types, IrType type, const Init& init) {
     switch (init.kind) {
     case Init::Kind::Integer:
         if (!integer(type)) {
             init_mismatch("an integer type", type);
         }
-        return init.text;
+        return;
     case Init::Kind::Floating:
         if (!floating(type)) {
             init_mismatch("float or double", type);
         }
-        return init.text;
+        return;
     case Init::Kind::Zero:
         if (type->kind == IrTypeNode::Void) {
             init_mismatch("a sized type", type);
         }
-        return "zeroinitializer";
+        return;
     case Init::Kind::Bytes:
         if (type->kind != IrTypeNode::Array || type->element != types.i8() ||
             type->length != init.text.size() + 1) {
             init_mismatch("[" + std::to_string(init.text.size() + 1) + " x i8]", type);
         }
-        return "c\"" + escape_bytes(init.text) + "\"";
-    case Init::Kind::Array: {
+        return;
+    case Init::Kind::Array:
         if (type->kind != IrTypeNode::Array || type->element != init.element ||
             type->length != init.elements.size()) {
             init_mismatch("[" + std::to_string(init.elements.size()) + " x " +
                               (init.element ? init.element.text() : std::string("nothing")) + "]",
                           type);
         }
+        for (const auto& element : init.elements) {
+            check_init(types, init.element, element);
+        }
+        return;
+    }
+    throw std::logic_error("internal error: unknown initializer kind");
+}
+// The spelling of an initializer check_init accepted.
+static std::string init_spelling(const Init& init) {
+    switch (init.kind) {
+    case Init::Kind::Integer:
+    case Init::Kind::Floating:
+        return init.text;
+    case Init::Kind::Zero:
+        return "zeroinitializer";
+    case Init::Kind::Bytes:
+        return "c\"" + escape_bytes(init.text) + "\"";
+    case Init::Kind::Array: {
         std::string text = "[";
         for (size_t i = 0; i < init.elements.size(); ++i) {
             text.append(i ? ", " : "")
                 .append(init.element.text())
                 .append(" ")
-                .append(init_text(types, init.element, init.elements[i]));
+                .append(init_spelling(init.elements[i]));
         }
         return text + "]";
     }
     }
     throw std::logic_error("internal error: unknown initializer kind");
 }
+std::string init_text(const IrTypes& types, IrType type, const Init& init) {
+    check_init(types, type, init);
+    return init_spelling(init);
+}
 Addr ModuleBuilder::global(const std::string& name, const std::string& linkage, IrType type,
                            const Init& init) {
-    globals << name << " = " << linkage << ' ' << type.text() << ' ' << init_text(types, type, init)
-            << '\n';
-    return {name, type, name};
-}
-std::string ModuleBuilder::take_code() {
-    auto text = code.str();
-    code.str("");
-    return text;
+    check_init(types, type, init);
+    const auto ref = sink.global(name, linkage, type, init);
+    return {ref, type, ref};
 }
 void ModuleBuilder::entry_point(const Callee& main) {
     const bool returns_status = main.result == types.i32();
@@ -418,13 +426,7 @@ void ModuleBuilder::entry_point(const Callee& main) {
         type_mismatch("entry point @" + main.name, "() -> void or i32",
                       main.result ? main.result.text() : "nothing", "main");
     }
-    code << "define i32 @main() {\nentry:\n";
-    if (returns_status) {
-        code << "  %status = call i32 @" << main.name << "()\n  ret i32 %status\n";
-    } else {
-        code << "  call void @" << main.name << "()\n  ret i32 0\n";
-    }
-    code << "}\n";
+    sink.entry_point(main);
 }
 void ModuleBuilder::define_type(IrType named, IrType body) {
     const auto* fields = types.fields(body);
@@ -433,7 +435,7 @@ void ModuleBuilder::define_type(IrType named, IrType body) {
                                ": expected a literal struct, got " + body.text());
     }
     types.set_body(named, *fields);
-    declarations << named.text() << " = type " << body.text() << '\n';
+    sink.named_type(named, body);
 }
 void ModuleBuilder::declare(const Callee& callee) {
     auto [found, inserted] = callees.emplace(callee.name, callee);
@@ -452,8 +454,7 @@ const Callee& ModuleBuilder::callee(const std::string& name) const {
 const Callee& ModuleBuilder::intrinsic(const Callee& callee) {
     auto [found, inserted] = callees.emplace(callee.name, callee);
     if (inserted) {
-        declarations << "declare " << callee.result.text() << " @" << callee.name << '('
-                     << join(callee.params) << ")\n";
+        sink.declare(callee);
     } else if (!(found->second == callee)) {
         throw std::logic_error("internal error: IR type mismatch: two signatures for @" +
                                callee.name);
@@ -490,143 +491,97 @@ void FunctionBuilder::define(const std::string& linkage, const Callee& callee,
     for (size_t i = 0; i < parameters.size(); ++i) {
         parameter_types[parameters[i].name] = callee.params[i];
     }
-    auto& out = module.code;
-    out << "define " << linkage << ' ' << result_text(callee) << " @" << callee.name << '(';
-    const char* separator = "";
-    if (callee.sret) {
-        out << "ptr noalias sret(" << callee.sret.text() << ") %ret";
-        separator = ", ";
-    }
-    for (size_t i = 0; i < parameters.size(); ++i) {
-        out << separator << param_text(callee, i) << ' ';
-        if (!parameters[i].attributes.empty()) {
-            out << parameters[i].attributes << ' ';
-        }
-        out << parameters[i].name;
-        separator = ", ";
-    }
-    out << ')';
-    for (const auto& attribute : attributes) {
-        out << ' ' << attribute;
-    }
-    out << " {\n";
+    sink.define(linkage, callee, parameters, attributes);
     open(callee.name, callee.result);
 }
 void FunctionBuilder::open(const std::string& function_name, IrType result_type) {
     name = function_name;
     result = result_type;
-    module.code << "entry:\n";
+    sink.open(function_name, result_type);
     block = "entry";
     terminated = false;
 }
 void FunctionBuilder::close() {
-    module.code << frame.str() << body.str() << "}\n\n";
-    frame.str("");
-    body.str("");
+    sink.close();
     slots.clear();
     parameter_types.clear();
     chain_successors.clear();
 }
-std::string FunctionBuilder::temp() {
-    return "%v" + std::to_string(temporary++);
-}
 std::string FunctionBuilder::label() {
     return "b" + std::to_string(label_id++);
 }
-void FunctionBuilder::line(const std::string& text) {
-    body << "  " << text << '\n';
-}
-std::string FunctionBuilder::instruction(const std::string& text) {
-    auto v = temp();
-    line(v + " = " + text);
-    return v;
-}
-Value FunctionBuilder::emit(IrType type, const std::string& text) {
-    return {type, instruction(text)};
-}
-void FunctionBuilder::terminate(const std::string& text) {
-    line(text);
-    terminated = true;
-}
 void FunctionBuilder::begin(const std::string& target) {
-    body << target << ":\n";
+    sink.begin(target);
     block = target;
     terminated = false;
 }
 void FunctionBuilder::jump(const std::string& target) {
     if (!terminated) {
-        terminate("br label %" + target);
+        sink.br(target);
+        terminated = true;
     }
 }
 
-void FunctionBuilder::frame_line(const std::string& text) {
-    frame << "  " << text << '\n';
-}
-std::string FunctionBuilder::frame_slot(const std::string& slot, const std::string& type) {
-    if (slots.insert(slot).second) {
-        frame_line(slot + " = alloca " + type);
-    }
-    return slot;
-}
-std::string FunctionBuilder::frame_flag(const std::string& slot) {
-    if (slots.insert(slot).second) {
-        frame_line(slot + " = alloca i1");
-        frame_line("store i1 false, ptr " + slot);
-    }
-    return slot;
-}
 Addr FunctionBuilder::stack_slot(const std::string& slot, IrType type) {
-    frame_slot(slot, type.text());
-    return {slot, type, slot};
+    auto found = slots.find(slot);
+    if (found == slots.end()) {
+        found = slots.emplace(slot, sink.frame_alloca(slot, type)).first;
+    }
+    return {found->second, type, found->second};
 }
 Addr FunctionBuilder::flag(const std::string& slot) {
-    frame_flag(slot);
-    return {slot, types.i1(), slot};
+    auto found = slots.find(slot);
+    if (found == slots.end()) {
+        const auto ref = sink.frame_alloca(slot, types.i1());
+        sink.frame_store(sink.boolean(false), types.i1(), ref);
+        found = slots.emplace(slot, ref).first;
+    }
+    return {found->second, types.i1(), found->second};
 }
 void FunctionBuilder::frame_store(const Value& value, const Addr& dest) {
     expect("store", dest.pointee, value.type);
-    frame_line("store " + value.type.text() + " " + value.text + ", ptr " + dest.ptr);
+    sink.frame_store(value.ref, value.type, dest.ptr);
 }
-Addr FunctionBuilder::parameter(const std::string& parameter_name, IrType pointee) const {
-    return {parameter_name, pointee, parameter_name};
+Addr FunctionBuilder::parameter(const std::string& parameter_name, IrType pointee) {
+    const auto ref = sink.parameter(parameter_name);
+    return {ref, pointee, ref};
 }
-Value FunctionBuilder::argument(const std::string& argument_name) const {
+Value FunctionBuilder::argument(const std::string& argument_name) {
     auto found = parameter_types.find(argument_name);
     if (found == parameter_types.end()) {
         type_mismatch("argument", "a parameter of @" + name, argument_name, name);
     }
-    return {found->second, argument_name};
+    return {found->second, sink.parameter(argument_name)};
 }
 
 Value FunctionBuilder::load(const Addr& from) {
     if (from.pointee->kind == IrTypeNode::Void) {
         mismatch("load", "a sized type", from.pointee);
     }
-    return emit(from.pointee, "load " + from.pointee.text() + ", ptr " + from.ptr);
+    return {from.pointee, sink.load(from.pointee, from.ptr)};
 }
 void FunctionBuilder::store(const Value& value, const Addr& dest) {
     expect("store", dest.pointee, value.type);
-    line("store " + value.type.text() + " " + value.text + ", ptr " + dest.ptr);
+    sink.store(value.type, value.ref, dest.ptr);
 }
 void FunctionBuilder::memcpy(const Addr& dest, const Addr& from) {
     expect("memcpy", dest.pointee, from.pointee);
     auto ptr = types.ptr();
-    module.intrinsic({"llvm.memcpy.p0.p0.i64",
-                      types.void_type(),
-                      {ptr, ptr, types.i64(), types.i1()},
-                      {{}, {}, {}, {}},
-                      {}});
-    line("call void @llvm.memcpy.p0.p0.i64(ptr " + dest.ptr + ", ptr " + from.ptr + ", i64 " +
-         size_of(dest.pointee).text + ", i1 false)");
+    const auto& callee = module.intrinsic({"llvm.memcpy.p0.p0.i64",
+                                           types.void_type(),
+                                           {ptr, ptr, types.i64(), types.i1()},
+                                           {{}, {}, {}, {}},
+                                           {}});
+    call(callee, {dest.value(types), from.value(types), size_of(dest.pointee), boolean(false)});
 }
 void FunctionBuilder::memset0(const Addr& dest) {
-    module.intrinsic({"llvm.memset.p0.i64",
-                      types.void_type(),
-                      {types.ptr(), types.i8(), types.i64(), types.i1()},
-                      {{}, {}, {}, {}},
-                      {}});
-    line("call void @llvm.memset.p0.i64(ptr " + dest.ptr + ", i8 0, i64 " +
-         size_of(dest.pointee).text + ", i1 false)");
+    const auto& callee = module.intrinsic({"llvm.memset.p0.i64",
+                                           types.void_type(),
+                                           {types.ptr(), types.i8(), types.i64(), types.i1()},
+                                           {{}, {}, {}, {}},
+                                           {}});
+    call(callee,
+         {dest.value(types), integer(types.i8(), "0"), size_of(dest.pointee), boolean(false)});
 }
 namespace {
 // What a field index out of range expected: "a struct with at least N fields".
@@ -643,8 +598,9 @@ Addr FunctionBuilder::field(const Addr& base, size_t index, std::optional<size_t
         mismatch("field " + std::to_string(index), field_count(index), base.pointee);
     }
     auto target = (*outer)[index];
-    auto text = "getelementptr " + base.pointee.text() + ", ptr " + base.ptr + ", i32 0, i32 " +
-                std::to_string(index);
+    std::vector<std::pair<IrType, Ref>> indices{
+        {types.i32(), sink.integer(types.i32(), "0")},
+        {types.i32(), sink.integer(types.i32(), std::to_string(index))}};
     if (inner) {
         const auto* fields = types.fields(target);
         if (!fields) {
@@ -654,22 +610,22 @@ Addr FunctionBuilder::field(const Addr& base, size_t index, std::optional<size_t
             mismatch("field " + std::to_string(*inner), field_count(*inner), target);
         }
         target = (*fields)[*inner];
-        text += ", i32 " + std::to_string(*inner);
+        indices.emplace_back(types.i32(), sink.integer(types.i32(), std::to_string(*inner)));
     }
-    return {instruction(text), target, base.root};
+    return {sink.gep(base.pointee, base.ptr, indices, false), target, base.root};
 }
 Addr FunctionBuilder::at(const Addr& base, const std::vector<size_t>& path) {
     auto target = base.pointee;
-    auto text = "getelementptr " + base.pointee.text() + ", ptr " + base.ptr + ", i32 0";
+    std::vector<std::pair<IrType, Ref>> indices{{types.i32(), sink.integer(types.i32(), "0")}};
     for (auto index : path) {
         const auto* fields = types.fields(target);
         if (!fields || index >= fields->size()) {
             mismatch("field " + std::to_string(index), field_count(index), target);
         }
         target = (*fields)[index];
-        text += ", i32 " + std::to_string(index);
+        indices.emplace_back(types.i32(), sink.integer(types.i32(), std::to_string(index)));
     }
-    return {instruction(text), target, base.root};
+    return {sink.gep(base.pointee, base.ptr, indices, false), target, base.root};
 }
 void FunctionBuilder::store_leaves(const Value& aggregate, const Addr& dest) {
     expect("store_leaves", dest.pointee, aggregate.type);
@@ -690,49 +646,43 @@ Addr FunctionBuilder::element(const Addr& array, const Value& index, bool inboun
         mismatch("element", "an array", array.pointee);
     }
     expect("element index", types.i64(), index.type);
-    auto text = std::string("getelementptr ") + (inbounds ? "inbounds " : "") +
-                array.pointee.text() + ", ptr " + array.ptr + ", i64 0, i64 " + index.text;
-    return {instruction(text), array.pointee->element, array.root};
+    const std::vector<std::pair<IrType, Ref>> indices{{types.i64(), sink.integer(types.i64(), "0")},
+                                                      {types.i64(), index.ref}};
+    return {sink.gep(array.pointee, array.ptr, indices, inbounds), array.pointee->element,
+            array.root};
 }
 Addr FunctionBuilder::offset(const Addr& base, const Value& index) {
     expect("offset index", types.i64(), index.type);
-    auto text = "getelementptr inbounds " + base.pointee.text() + ", ptr " + base.ptr + ", i64 " +
-                index.text;
-    return {instruction(text), base.pointee, base.root};
+    const std::vector<std::pair<IrType, Ref>> indices{{types.i64(), index.ref}};
+    return {sink.gep(base.pointee, base.ptr, indices, true), base.pointee, base.root};
 }
 
 Value FunctionBuilder::integer(IrType type, const std::string& digits) const {
     if (!lowering::integer(type)) {
         mismatch("integer constant", "an integer type", type);
     }
-    return {type, digits};
+    return {type, sink.integer(type, digits)};
 }
 Value FunctionBuilder::floating_constant(IrType type, const std::string& bits) const {
     if (!lowering::floating(type)) {
         mismatch("floating constant", "float or double", type);
     }
-    return {type, bits};
+    return {type, sink.floating(type, bits)};
 }
 Value FunctionBuilder::boolean(bool value) const {
-    return {types.i1(), value ? "true" : "false"};
+    return {types.i1(), sink.boolean(value)};
 }
 Value FunctionBuilder::poison(IrType type) const {
-    return {type, "poison"};
+    return {type, sink.poison(type)};
 }
 Value FunctionBuilder::size_of(IrType type) const {
-    return {types.i64(), std::to_string(types.alloc_size(type))};
+    return {types.i64(), sink.integer(types.i64(), std::to_string(types.alloc_size(type)))};
 }
 std::optional<bool> FunctionBuilder::known_bool(const Value& value) const {
     if (value.type != types.i1()) {
         return std::nullopt;
     }
-    if (value.text == "true" || value.text == "1") {
-        return true;
-    }
-    if (value.text == "false" || value.text == "0") {
-        return false;
-    }
-    return std::nullopt;
+    return sink.known_bool(value.ref);
 }
 
 Value FunctionBuilder::icmp(Pred pred, const Value& a, const Value& b) {
@@ -740,16 +690,14 @@ Value FunctionBuilder::icmp(Pred pred, const Value& a, const Value& b) {
         mismatch("icmp", "an integer or ptr", a.type);
     }
     expect("icmp", a.type, b.type);
-    return emit(types.i1(), std::string("icmp ") + text(pred) + " " + a.type.text() + " " + a.text +
-                                ", " + b.text);
+    return {types.i1(), sink.icmp(pred, a.type, a.ref, b.ref)};
 }
 Value FunctionBuilder::fcmp(FPred pred, const Value& a, const Value& b) {
     if (!floating(a.type)) {
         mismatch("fcmp", "a floating type", a.type);
     }
     expect("fcmp", a.type, b.type);
-    return emit(types.i1(), std::string("fcmp ") + text(pred) + " " + a.type.text() + " " + a.text +
-                                ", " + b.text);
+    return {types.i1(), sink.fcmp(pred, a.type, a.ref, b.ref)};
 }
 Value FunctionBuilder::binary(BinOp op, const Value& a, const Value& b) {
     bool fp = op == BinOp::FAdd || op == BinOp::FSub || op == BinOp::FMul || op == BinOp::FDiv;
@@ -757,13 +705,13 @@ Value FunctionBuilder::binary(BinOp op, const Value& a, const Value& b) {
         mismatch(text(op), fp ? "a floating type" : "an integer type", a.type);
     }
     expect(text(op), a.type, b.type);
-    return emit(a.type, std::string(text(op)) + " " + a.type.text() + " " + a.text + ", " + b.text);
+    return {a.type, sink.binary(op, a.type, a.ref, b.ref)};
 }
 Value FunctionBuilder::fneg(const Value& a) {
     if (!floating(a.type)) {
         mismatch("fneg", "a floating type", a.type);
     }
-    return emit(a.type, "fneg " + a.type.text() + " " + a.text);
+    return {a.type, sink.fneg(a.type, a.ref)};
 }
 Value FunctionBuilder::cast(CastOp op, const Value& value, IrType to) {
     auto from = value.type;
@@ -794,8 +742,7 @@ Value FunctionBuilder::cast(CastOp op, const Value& value, IrType to) {
     if (!ok) {
         mismatch(std::string(text(op)) + " to " + to.text(), "a convertible type", from);
     }
-    return emit(to,
-                std::string(text(op)) + " " + from.text() + " " + value.text + " to " + to.text());
+    return {to, sink.cast(op, from, value.ref, to)};
 }
 Value FunctionBuilder::extract(const Value& aggregate, size_t index) {
     const auto* fields = types.fields(aggregate.type);
@@ -803,22 +750,18 @@ Value FunctionBuilder::extract(const Value& aggregate, size_t index) {
         mismatch("extractvalue " + std::to_string(index), "a struct with that field",
                  aggregate.type);
     }
-    return emit((*fields)[index], "extractvalue " + aggregate.type.text() + " " + aggregate.text +
-                                      ", " + std::to_string(index));
+    return {(*fields)[index], sink.extract(aggregate.type, aggregate.ref, {index})};
 }
 Value FunctionBuilder::extract(const Value& aggregate, const std::vector<size_t>& path) {
     auto target = aggregate.type;
-    auto text = "extractvalue " + aggregate.type.text() + " " + aggregate.text;
-    const char* separator = ", ";
     for (auto index : path) {
         const auto* fields = types.fields(target);
         if (!fields || index >= fields->size()) {
             mismatch("extractvalue " + std::to_string(index), "a struct with that field", target);
         }
         target = (*fields)[index];
-        text += separator + std::to_string(index);
     }
-    return emit(target, text);
+    return {target, sink.extract(aggregate.type, aggregate.ref, path)};
 }
 Value FunctionBuilder::insert(const Value& aggregate, const Value& value, size_t index) {
     const auto* fields = types.fields(aggregate.type);
@@ -827,9 +770,8 @@ Value FunctionBuilder::insert(const Value& aggregate, const Value& value, size_t
                  aggregate.type);
     }
     expect("insertvalue", (*fields)[index], value.type);
-    return emit(aggregate.type, "insertvalue " + aggregate.type.text() + " " + aggregate.text +
-                                    ", " + value.type.text() + " " + value.text + ", " +
-                                    std::to_string(index));
+    return {aggregate.type,
+            sink.insert(aggregate.type, aggregate.ref, value.type, value.ref, index)};
 }
 Value FunctionBuilder::overflow(Overflow op, const Value& a, const Value& b) {
     if (!lowering::integer(a.type)) {
@@ -847,29 +789,27 @@ Value FunctionBuilder::overflow(Overflow op, const Value& a, const Value& b) {
 }
 Value FunctionBuilder::phi(IrType type,
                            const std::vector<std::pair<Value, std::string>>& incoming) {
-    std::string text = "phi " + type.text();
-    for (size_t i = 0; i < incoming.size(); ++i) {
-        expect("phi", type, incoming[i].first.type);
-        const auto chained = chain_successors.find(incoming[i].second);
+    std::vector<std::pair<Ref, std::string>> edges;
+    edges.reserve(incoming.size());
+    for (const auto& [value, from] : incoming) {
+        expect("phi", type, value.type);
+        const auto chained = chain_successors.find(from);
         if (chained != chain_successors.end() &&
             std::find(chained->second.begin(), chained->second.end(), block) ==
                 chained->second.end()) {
             throw std::logic_error("internal error: IR type mismatch: phi in %" + block +
-                                   " names %" + incoming[i].second +
+                                   " names %" + from +
                                    ", whose switch was lowered as a compare chain");
         }
-        text += i ? ", [ " : " [ ";
-        text += incoming[i].first.text;
-        text += ", %";
-        text += incoming[i].second;
-        text += " ]";
+        edges.emplace_back(value.ref, from);
     }
-    return emit(type, text);
+    return {type, sink.phi(type, edges)};
 }
 
 void FunctionBuilder::br(const Value& condition, const std::string& yes, const std::string& no) {
     expect("br", types.i1(), condition.type);
-    terminate("br i1 " + condition.text + ", label %" + yes + ", label %" + no);
+    sink.cond_br(condition.ref, yes, no);
+    terminated = true;
 }
 void FunctionBuilder::switch_(const Value& value, const std::string& otherwise,
                               const std::vector<std::pair<Value, std::string>>& cases) {
@@ -899,24 +839,28 @@ void FunctionBuilder::switch_(const Value& value, const std::string& otherwise,
         }
         return;
     }
-    std::string text =
-        "switch " + value.type.text() + " " + value.text + ", label %" + otherwise + " [";
+    std::vector<std::pair<Ref, std::string>> targets;
+    targets.reserve(cases.size());
     for (const auto& [match, target] : cases) {
         expect("switch case", value.type, match.type);
-        text += " " + match.type.text() + " " + match.text + ", label %" + target;
+        targets.emplace_back(match.ref, target);
     }
-    terminate(text + " ]");
+    sink.switch_(value.type, value.ref, otherwise, targets);
+    terminated = true;
 }
 void FunctionBuilder::ret() {
     expect("ret", result, types.void_type());
-    terminate("ret void");
+    sink.ret_void();
+    terminated = true;
 }
 void FunctionBuilder::ret(const Value& value) {
     expect("ret", result, value.type);
-    terminate("ret " + value.type.text() + " " + value.text);
+    sink.ret(value.type, value.ref);
+    terminated = true;
 }
 void FunctionBuilder::unreachable() {
-    terminate("unreachable");
+    sink.unreachable();
+    terminated = true;
 }
 void FunctionBuilder::guard(const Value& failure, const Addr& message, const Addr& source,
                             size_t line_number, size_t column) {
@@ -955,7 +899,7 @@ std::optional<Value> FunctionBuilder::call(const Callee& callee, const std::vect
         type_mismatch("call @" + callee.name, std::to_string(callee.params.size()) + " arguments",
                       std::to_string(arguments.size()), name);
     }
-    std::string args;
+    Ref sret_pointer;
     if (callee.sret) {
         if (!sret) {
             mismatch("call @" + callee.name + " sret", callee.sret, IrType());
@@ -963,7 +907,7 @@ std::optional<Value> FunctionBuilder::call(const Callee& callee, const std::vect
         if (callee.sret != sret->pointee) {
             mismatch("call @" + callee.name + " sret", callee.sret, sret->pointee);
         }
-        args = "ptr noalias sret(" + callee.sret.text() + ") " + sret->ptr;
+        sret_pointer = sret->ptr;
     } else if (sret) {
         mismatch("call @" + callee.name + " sret", IrType(), sret->pointee);
     }
@@ -972,6 +916,8 @@ std::optional<Value> FunctionBuilder::call(const Callee& callee, const std::vect
     const auto argument_op = [&](size_t i) {
         return "call @" + callee.name + " argument " + std::to_string(i);
     };
+    std::vector<Ref> operands;
+    operands.reserve(arguments.size());
     for (size_t i = 0; i < arguments.size(); ++i) {
         const auto& arg = arguments[i];
         if (callee.params[i] != arg.value.type) {
@@ -980,16 +926,12 @@ std::optional<Value> FunctionBuilder::call(const Callee& callee, const std::vect
         if (i < callee.pointees.size() && callee.pointees[i] && callee.pointees[i] != arg.pointee) {
             mismatch(argument_op(i), callee.pointees[i], arg.pointee);
         }
-        args.append(args.empty() ? "" : ", ")
-            .append(param_text(callee, i))
-            .append(" ")
-            .append(arg.value.text);
+        operands.push_back(arg.value.ref);
     }
-    auto text = "call " + result_text(callee) + " @" + callee.name + "(" + args + ")";
+    const auto ref = sink.call(callee, operands, sret_pointer);
     if (callee.result == types.void_type()) {
-        line(text);
         return std::nullopt;
     }
-    return emit(callee.result, text);
+    return Value{callee.result, ref};
 }
 } // namespace crux::lowering

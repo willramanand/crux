@@ -2,18 +2,16 @@
 
 // Typed LLVM IR builder (docs/architecture/typed-ir-builder.md). Every value carries its IR type
 // and every address the type of what it points to; each instruction helper checks its operands,
-// then prints the same text lowering printed when it built instructions by hand. A mismatch is a
-// compiler bug: it throws std::logic_error("internal error: IR type mismatch: ..."), which the
-// driver reports as E9000, so a mistyped module never reaches clang. Checks stay on in every
-// build type: types are interned, so a check is a pointer comparison.
+// then hands the instruction to a Sink (sink.hpp), which prints it (TextSink) or builds it. A
+// mismatch is a compiler bug: it throws std::logic_error("internal error: IR type mismatch:
+// ..."), which the driver reports as E9000, so a mistyped module never reaches clang. Checks
+// stay on in every build type: types are interned, so a check is a pointer comparison.
 #include <array>
 #include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
 #include <optional>
-#include <set>
-#include <sstream>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -128,10 +126,21 @@ class IrTypes {
     std::array<IrType, 129> small_integers{};
 };
 
+// An operand a Sink produced: an SSA value, a constant, a parameter, an alloca or a global. Opaque
+// here: only the Sink that made it knows what it points at (sink.hpp). Two Refs are equal when
+// they name the same operand; a default Ref names none.
+struct Ref {
+    const void* p = nullptr;
+    explicit operator bool() const {
+        return p != nullptr;
+    }
+    bool operator==(const Ref&) const = default;
+};
+
 // An SSA value or a constant operand.
 struct Value {
     IrType type;
-    std::string text;
+    Ref ref;
     // A default Value is no value (void); every value an instruction produced has a type.
     explicit operator bool() const {
         return static_cast<bool>(type);
@@ -141,9 +150,9 @@ struct Value {
 // A pointer with the type of what it points to, and the alloca, parameter or global it derives
 // from (addressing keeps it), so slot reuse can see pointers derived from a slot.
 struct Addr {
-    std::string ptr;
+    Ref ptr;
     IrType pointee;
-    std::string root;
+    Ref root;
     // Escape hatch (counted by scripts/check_lowering_escapes.py): a pointer whose pointee the IR
     // erases by design, such as slice data, allocation results and references. Its root is
     // itself.
@@ -153,19 +162,19 @@ struct Addr {
     }
     // False for a default Addr (no place).
     explicit operator bool() const {
-        return !ptr.empty();
+        return static_cast<bool>(ptr);
     }
 };
 
 // A call argument: a value, or a pointer to a caller copy (Indirect passing).
 struct Arg {
-    Arg(Value value) : value(std::move(value)) {}
+    Arg(Value value) : value(value) {}
     Arg(const Addr& address, const IrTypes& types)
         : value(address.value(types)), pointee(address.pointee), slot(address.ptr) {}
     Value value;
     IrType pointee;
-    // The caller copy an Indirect argument points to (empty for a value).
-    std::string slot;
+    // The caller copy an Indirect argument points to (no Ref for a value).
+    Ref slot;
 };
 
 // A function signature, shared by its definition and every call to it.
@@ -209,31 +218,30 @@ struct Init {
     }
 };
 
+// Throws the type-mismatch internal error unless `init` is a valid initializer of a global of
+// `type`: Integer needs an integer type, Floating float or double, Zero any sized type, and a
+// Bytes or Array its length and element type.
+void check_init(const IrTypes& types, IrType type, const Init& init);
+
 // The initializer's spelling as a value of `type`: `5`, `0x3FF0000000000000`, `zeroinitializer`,
-// `c"a\00"`, `[i32 1, i32 2]`. A Bytes or Array that does not match `type` (length, element
-// type) is a mismatch.
+// `c"a\00"`, `[i32 1, i32 2]`. Checks it first (check_init).
 std::string init_text(const IrTypes& types, IrType type, const Init& init);
+
+// The types of a signature as `a, b` (an intrinsic's declaration, a struct body).
+std::string join(const std::vector<IrType>& types);
 
 // Throws the type-mismatch internal error.
 [[noreturn]] void type_mismatch(const std::string& op, const std::string& expected,
                                 const std::string& got, const std::string& function);
 
+class Sink;
+
+// The module level of the typed builder: it checks what it is given, keeps the signatures, and
+// hands each declaration to the Sink that prints (or builds) it.
 class ModuleBuilder {
   public:
-    explicit ModuleBuilder(IrTypes& types) : types(types) {}
+    ModuleBuilder(IrTypes& types, Sink& sink) : types(types), sink(sink) {}
     IrTypes& types;
-    // The module text so far, by section; only the builders write it.
-    std::string globals_text() const {
-        return globals.str();
-    }
-    std::string declarations_text() const {
-        return declarations.str();
-    }
-    std::string code_text() const {
-        return code.str();
-    }
-    // The function definitions so far, which are then dropped (unit tests).
-    std::string take_code();
     // `define i32 @main()` calling `main`, which takes nothing and returns void or i32 (a void
     // main exits with status 0).
     void entry_point(const Callee& main);
@@ -242,15 +250,17 @@ class ModuleBuilder {
     // Registers `body` (a literal struct) as the body of `named` and declares
     // `%name = type <body>`.
     void define_type(IrType named, IrType body);
-    // Records a signature; registering a different one under the same name throws.
+    // Records a signature; registering a different one under the same name throws. Prints
+    // nothing: a function is declared by its definition, and the runtime's by the sink's own
+    // preamble.
     void declare(const Callee& callee);
     const Callee& callee(const std::string& name) const;
-    // Records an LLVM intrinsic and writes its declaration on first use.
+    // Records an LLVM intrinsic and declares it to the sink on first use.
     const Callee& intrinsic(const Callee& callee);
 
   private:
     friend class FunctionBuilder;
-    std::ostringstream globals, declarations, code;
+    Sink& sink;
     std::map<std::string, Callee> callees;
 };
 
@@ -284,11 +294,21 @@ enum class BinOp {
 enum class CastOp { Sext, Zext, Trunc, SIToFP, UIToFP, FPToSI, FPToUI, FPTrunc, FPExt };
 enum class Overflow { SAdd, UAdd, SSub, USub, SMul, UMul };
 
+// The spelling of each operator in the textual IR (mismatch messages, TextSink).
+const char* text(Pred pred);
+const char* text(FPred pred);
+const char* text(BinOp op);
+const char* text(CastOp op);
+const char* text(Overflow op);
+
 // The function being emitted. One builder serves every function of a module in turn: labels are
-// numbered across the module, temporaries per function (restart_temps).
+// numbered across the module. It keeps every check, type computation and label, and composes
+// the compound operations (guard, loops, leaf moves, intrinsic calls); each instruction itself
+// is the Sink's.
 class FunctionBuilder {
   public:
-    FunctionBuilder(IrTypes& types, ModuleBuilder& module) : types(types), module(module) {}
+    FunctionBuilder(IrTypes& types, ModuleBuilder& module)
+        : types(types), module(module), sink(module.sink) {}
 
     // Writes `define <linkage> R @name(<params>) <attributes> {` for the registered signature
     // `callee` (R is its result; an sret signature gets `ptr noalias sret(T) %ret` first), then
@@ -301,9 +321,6 @@ class FunctionBuilder {
     // body and `}`.
     void open(const std::string& name, IrType result);
     void close();
-    void restart_temps() {
-        temporary = 0;
-    }
     const std::string& function() const {
         return name;
     }
@@ -329,9 +346,9 @@ class FunctionBuilder {
     // A store placed with the entry-block slots (parameter spills, live flags).
     void frame_store(const Value& value, const Addr& dest);
     // A pointer parameter the signature types (an Indirect parameter or `%ret`).
-    Addr parameter(const std::string& name, IrType pointee) const;
+    Addr parameter(const std::string& name, IrType pointee);
     // The incoming value of a parameter define() named, typed by the signature (a bool is `i8`).
-    Value argument(const std::string& name) const;
+    Value argument(const std::string& name);
 
     // Memory.
     Value load(const Addr& from);
@@ -402,32 +419,24 @@ class FunctionBuilder {
                               const Addr* sret = nullptr);
 
   private:
-    // Raw text: the typed operations above are the only callers.
-    std::string temp();
-    void line(const std::string& text);
-    std::string instruction(const std::string& text);
-    void frame_line(const std::string& text);
-    std::string frame_slot(const std::string& slot, const std::string& type);
-    std::string frame_flag(const std::string& slot);
     [[noreturn]] void mismatch(const std::string& op, IrType expected, IrType got) const;
     [[noreturn]] void mismatch(const std::string& op, const std::string& expected,
                                IrType got) const;
     // `op` is a literal, so a passing check builds no text.
     void expect(const char* op, IrType expected, IrType got) const;
-    Value emit(IrType type, const std::string& text);
-    void terminate(const std::string& text);
     IrTypes& types;
     ModuleBuilder& module;
+    Sink& sink;
     std::string name, block;
     IrType result;
     // The parameters define() named -> their signature types (argument()).
     std::map<std::string, IrType> parameter_types;
     // 64-bit: labels and counters number across the whole program's module, so a 32-bit counter
     // would be a program-size cap (and signed overflow undefined).
-    uint64_t temporary = 0, label_id = 0, counter_id = 0;
+    uint64_t label_id = 0, counter_id = 0;
     bool terminated = false;
-    std::ostringstream frame, body;
-    std::set<std::string> slots;
+    // The entry-block slots of this function by name: one alloca per name, one Ref per slot.
+    std::map<std::string, Ref> slots;
     // Blocks that ended in a compare chain (switch_) -> the successors they really branch to.
     // phi() checks an incoming edge from such a block against it.
     std::map<std::string, std::vector<std::string>> chain_successors;

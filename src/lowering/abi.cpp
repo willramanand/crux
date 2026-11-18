@@ -143,14 +143,14 @@ std::vector<Arg> Backend::operands(const Expr& call) {
             if (value.type == types.i1()) {
                 value = widen_bool(value);
             }
-            out.emplace_back(std::move(value));
+            out.emplace_back(value);
             break;
         }
         case Passing::Direct: {
             // Read at the argument's position: later arguments may mutate the place.
             auto place = view(*arg);
             for (auto& leaf : fn.load_leaves(place)) {
-                out.emplace_back(leaf.type == types.i1() ? widen_bool(leaf) : std::move(leaf));
+                out.emplace_back(leaf.type == types.i1() ? widen_bool(leaf) : leaf);
             }
             break;
         }
@@ -180,14 +180,15 @@ Value Backend::call_value(const Expr& call, const Addr& dest) {
         }
         const auto at = index++;
         if (how == Passing::Indirect) {
-            auto slot = args[at].slot;
+            const auto slot = args[at].slot;
             auto taken = std::find_if(taken_scratch.rbegin(), taken_scratch.rend(),
-                                      [&](const auto& entry) { return entry.second == slot; });
+                                      [&](const Addr& entry) { return entry.ptr == slot; });
             if (taken == taken_scratch.rend()) {
                 throw std::logic_error("internal error: argument copy released twice");
             }
+            const auto freed = *taken;
             taken_scratch.erase(std::next(taken).base());
-            spare_scratch[ir(call.args[i]->type)].push_back(std::move(slot));
+            spare_scratch[ir(call.args[i]->type)].push_back(freed);
         }
     }
     return value;

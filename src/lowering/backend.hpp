@@ -3,6 +3,7 @@
 // Internal to src/lowering: the typed LLVM IR emitter behind crux::llvm_ir().
 #include "lowering/builder.hpp"
 #include "lowering/ir.hpp"
+#include "lowering/sink.hpp"
 
 #include <string_view>
 #include <unordered_set>
@@ -18,14 +19,18 @@ class Backend {
     LoweringOptions options;
     // The current unit's path, for panics.
     Addr source_global;
-    // The module's types and text, and the function being emitted (block, temporaries, labels,
-    // entry-block slots).
+    // The module's types, the sink the instructions go to (textual IR), the module level of the
+    // builder, and the function being emitted (block, labels, entry-block slots).
     IrTypes types;
-    ModuleBuilder module{types};
+    TextSink sink;
+    ModuleBuilder module{types, sink};
     FunctionBuilder fn{types, module};
     // One panic message global per category per module (`@.panic.Pxxxx`).
     std::map<std::string, Addr> panic_messages;
     std::vector<std::pair<std::string, std::string>> loops;
+    // Addr is trivially copyable now, so the implicit copy assignment is noexcept, while
+    // Type's by-value `operator=` copies (and may throw bad_alloc) at the call.
+    // NOLINTNEXTLINE(bugprone-exception-escape)
     struct ResourceSlot {
         Addr pointer, flag;
         Type type;
@@ -66,11 +71,11 @@ class Backend {
     std::vector<Type> drop_types;
     uint64_t owned_temporary_id = 0, scratch_id = 0; // per function; 64-bit, cannot overflow
     // Scratch slots by IR type that hold nothing live: free for the next scratch().
-    std::map<IrType, std::vector<std::string>> spare_scratch;
-    // Scratch slots in use, as (IR type, slot), in the order taken. A statement or a scalar
-    // expression hands back every slot taken since it began (release_scratch), since nothing
-    // reads a scratch copy after its statement ends or its scalar result is computed.
-    std::vector<std::pair<IrType, std::string>> taken_scratch;
+    std::map<IrType, std::vector<Addr>> spare_scratch;
+    // Scratch slots in use, in the order taken. A statement or a scalar expression hands back
+    // every slot taken since it began (release_scratch), since nothing reads a scratch copy after
+    // its statement ends or its scalar result is computed.
+    std::vector<Addr> taken_scratch;
     // Pooled memory slots that live until the end of the statement that took them: match
     // scrutinees, `if let` and arm bindings, checker temporaries. A scalar expression never
     // frees them early, since its result may point into one. They share the scratch spare pool.

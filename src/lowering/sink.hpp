@@ -1,0 +1,168 @@
+#pragma once
+
+// Where the typed builder's instructions go. FunctionBuilder / ModuleBuilder (builder.hpp) check
+// every operand and compute every type, label and composite operation; a Sink only records one
+// already-checked instruction or declaration and returns the Ref of its result. TextSink prints
+// the textual IR; a Sink that builds LLVM objects implements the same interface (fast-builds
+// P1b step 10). Refs belong to the Sink that made them.
+#include "lowering/builder.hpp"
+
+#include <deque>
+#include <sstream>
+#include <unordered_map>
+
+namespace crux::lowering {
+class Sink {
+  public:
+    virtual ~Sink() = default;
+
+    // Module.
+    // `%name = type <body>`: registers the body of a named struct (the builder checked it).
+    virtual void named_type(IrType named, IrType body) = 0;
+    // A global of `type` with `init` (the builder checked the pair); the address of the global.
+    virtual Ref global(const std::string& name, const std::string& linkage, IrType type,
+                       const Init& init) = 0;
+    // An external function the module calls but does not define: an LLVM intrinsic, declared on
+    // first use. The module's own functions and the runtime's are not declared here.
+    virtual void declare(const Callee& callee) = 0;
+    // `define i32 @main()` calling the checked `main`.
+    virtual void entry_point(const Callee& main) = 0;
+
+    // Function. `define` writes the header of a registered signature; `open` starts the body;
+    // `close` ends it. Entry-block slots come before the body, in creation order.
+    virtual void define(const std::string& linkage, const Callee& callee,
+                        const std::vector<Parameter>& parameters,
+                        const std::vector<std::string>& attributes) = 0;
+    virtual void open(const std::string& name, IrType result) = 0;
+    virtual void close() = 0;
+    virtual void begin(const std::string& label) = 0;
+    // The incoming value of the parameter `define` named (`%ret` for the sret one).
+    virtual Ref parameter(const std::string& name) = 0;
+    virtual Ref frame_alloca(const std::string& slot, IrType type) = 0;
+    // A store placed with the entry-block slots.
+    virtual void frame_store(Ref value, IrType type, Ref dest) = 0;
+
+    // Constants.
+    virtual Ref integer(IrType type, const std::string& digits) = 0;
+    // A float or double constant spelled as its bits (`0x...`).
+    virtual Ref floating(IrType type, const std::string& bits) = 0;
+    virtual Ref poison(IrType type) = 0;
+    virtual Ref boolean(bool value) = 0;
+    // The value of an `i1` constant, or nothing for any other operand.
+    virtual std::optional<bool> known_bool(Ref value) const = 0;
+
+    // Operations: the types are the operands' (checked by the builder).
+    virtual Ref load(IrType type, Ref from) = 0;
+    virtual void store(IrType type, Ref value, Ref dest) = 0;
+    // One `getelementptr` of `source` from `base` by the typed indices.
+    virtual Ref gep(IrType source, Ref base, const std::vector<std::pair<IrType, Ref>>& indices,
+                    bool inbounds) = 0;
+    virtual Ref icmp(Pred pred, IrType type, Ref a, Ref b) = 0;
+    virtual Ref fcmp(FPred pred, IrType type, Ref a, Ref b) = 0;
+    virtual Ref binary(BinOp op, IrType type, Ref a, Ref b) = 0;
+    virtual Ref fneg(IrType type, Ref a) = 0;
+    virtual Ref cast(CastOp op, IrType from, Ref value, IrType to) = 0;
+    virtual Ref extract(IrType aggregate, Ref value, const std::vector<size_t>& path) = 0;
+    virtual Ref insert(IrType aggregate, Ref value, IrType element_type, Ref element,
+                       size_t index) = 0;
+    virtual Ref phi(IrType type, const std::vector<std::pair<Ref, std::string>>& incoming) = 0;
+    // The result of the call, or no Ref for a void one; `sret` is the sret pointer when the
+    // signature has one.
+    virtual Ref call(const Callee& callee, const std::vector<Ref>& arguments, Ref sret) = 0;
+
+    // Terminators.
+    virtual void br(const std::string& target) = 0;
+    virtual void cond_br(Ref condition, const std::string& yes, const std::string& no) = 0;
+    virtual void switch_(IrType type, Ref value, const std::string& otherwise,
+                         const std::vector<std::pair<Ref, std::string>>& cases) = 0;
+    virtual void ret(IrType type, Ref value) = 0;
+    virtual void ret_void() = 0;
+    virtual void unreachable() = 0;
+};
+
+// The textual IR, byte for byte what lowering printed before the Sink existed. A Ref points at
+// the operand's spelling (`%v3`, `@.msg0`, `42`); named operands and constants are interned, so
+// one spelling is one Ref, and the strings live as long as the sink.
+class TextSink final : public Sink {
+  public:
+    // `datalayout` and `triple` head the module finish() assembles (an empty datalayout is
+    // left out).
+    explicit TextSink(IrTypes& types, std::string datalayout = {}, std::string triple = {})
+        : types(types), datalayout(std::move(datalayout)), triple(std::move(triple)) {}
+    // The module text: header, globals, the runtime's declarations, declarations, code.
+    std::string finish() const;
+    // The module text so far, by section.
+    std::string globals_text() const {
+        return globals.str();
+    }
+    std::string declarations_text() const {
+        return declarations.str();
+    }
+    std::string code_text() const {
+        return code.str();
+    }
+    // The function definitions so far, which are then dropped (unit tests).
+    std::string take_code();
+    // Test helpers: the spelling of an operand, and the operand with a spelling.
+    std::string text(Ref ref) const;
+    Ref named(const std::string& operand);
+
+    void named_type(IrType named_struct, IrType struct_body) override;
+    Ref global(const std::string& name, const std::string& linkage, IrType type,
+               const Init& init) override;
+    void declare(const Callee& callee) override;
+    void entry_point(const Callee& main) override;
+    void define(const std::string& linkage, const Callee& callee,
+                const std::vector<Parameter>& parameters,
+                const std::vector<std::string>& attributes) override;
+    void open(const std::string& name, IrType result) override;
+    void close() override;
+    void begin(const std::string& label) override;
+    Ref parameter(const std::string& name) override;
+    Ref frame_alloca(const std::string& slot, IrType type) override;
+    void frame_store(Ref value, IrType type, Ref dest) override;
+    Ref integer(IrType type, const std::string& digits) override;
+    Ref floating(IrType type, const std::string& bits) override;
+    Ref poison(IrType type) override;
+    Ref boolean(bool value) override;
+    std::optional<bool> known_bool(Ref value) const override;
+    Ref load(IrType type, Ref from) override;
+    void store(IrType type, Ref value, Ref dest) override;
+    Ref gep(IrType source, Ref base, const std::vector<std::pair<IrType, Ref>>& indices,
+            bool inbounds) override;
+    Ref icmp(Pred pred, IrType type, Ref a, Ref b) override;
+    Ref fcmp(FPred pred, IrType type, Ref a, Ref b) override;
+    Ref binary(BinOp op, IrType type, Ref a, Ref b) override;
+    Ref fneg(IrType type, Ref a) override;
+    Ref cast(CastOp op, IrType from, Ref value, IrType to) override;
+    Ref extract(IrType aggregate, Ref value, const std::vector<size_t>& path) override;
+    Ref insert(IrType aggregate, Ref value, IrType element_type, Ref element,
+               size_t index) override;
+    Ref phi(IrType type, const std::vector<std::pair<Ref, std::string>>& incoming) override;
+    Ref call(const Callee& callee, const std::vector<Ref>& arguments, Ref sret) override;
+    void br(const std::string& target) override;
+    void cond_br(Ref condition, const std::string& yes, const std::string& no) override;
+    void switch_(IrType type, Ref value, const std::string& otherwise,
+                 const std::vector<std::pair<Ref, std::string>>& cases) override;
+    void ret(IrType type, Ref value) override;
+    void ret_void() override;
+    void unreachable() override;
+
+  private:
+    // The spelling a Ref points at; a default Ref is a lowering bug.
+    const std::string& spelling(Ref ref) const;
+    Ref make(std::string operand);
+    // `  %vN = <instruction_text>`; the new temporary.
+    Ref instruction(const std::string& instruction_text);
+    void line(const std::string& instruction_text);
+    void frame_line(const std::string& instruction_text);
+    IrTypes& types;
+    std::string datalayout, triple;
+    std::ostringstream globals, declarations, code, frame, body;
+    // Every operand's spelling; a deque keeps the addresses Refs hold.
+    std::deque<std::string> strings;
+    std::unordered_map<std::string, Ref> interned;
+    // 64-bit: temporaries number per function, but a function may be any size.
+    uint64_t temporary = 0;
+};
+} // namespace crux::lowering

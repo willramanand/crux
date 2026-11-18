@@ -84,18 +84,18 @@ Addr Backend::spare_slot(IrType type) {
     if (spare.empty()) {
         return fn.stack_slot("%agg" + std::to_string(scratch_id++), type);
     }
-    auto slot = fn.stack_slot(spare.back(), type);
+    auto slot = spare.back();
     spare.pop_back();
     return slot;
 }
 Addr Backend::scratch(const Type& type) {
     auto slot = spare_slot(ir(type));
-    taken_scratch.emplace_back(slot.pointee, slot.ptr);
+    taken_scratch.push_back(slot);
     return slot;
 }
 void Backend::release_scratch(size_t mark) {
     for (size_t i = mark; i < taken_scratch.size(); ++i) {
-        spare_scratch[taken_scratch[i].first].push_back(std::move(taken_scratch[i].second));
+        spare_scratch[taken_scratch[i].pointee].push_back(taken_scratch[i]);
     }
     taken_scratch.resize(mark);
 }
@@ -121,7 +121,7 @@ void Backend::release_statement_slots(size_t mark) {
         if (held) {
             throw std::logic_error("internal error: statement slot released with a pending drop");
         }
-        spare_scratch[slot.pointee].push_back(slot.ptr);
+        spare_scratch[slot.pointee].push_back(slot);
     }
     statement_slots.resize(mark);
 }
