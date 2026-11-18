@@ -197,6 +197,7 @@ void goldens() {
             auto& t = f.types;
             auto v = f.fn.integer(t.i32(), "7");
             std::vector<std::pair<Value, std::string>> cases;
+            cases.reserve(5);
             for (int i = 0; i < 5; ++i) {
                 cases.emplace_back(f.fn.integer(t.i32(), std::to_string(i)), "entry");
             }

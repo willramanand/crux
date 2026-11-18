@@ -71,10 +71,14 @@ void run() {
             require(traced == (i % 2 == 1), label + ": resource tracing variant mismatch");
             // runtime/panic.c records the optimization level clang actually used and the
             // tracing switch: catches O0/O2 (or trace) objects embedded under the wrong slot.
-            const std::string marker = std::string("crux-runtime-variant opt=") +
-                                       (i >= 2 ? "O2" : "O0") + " trace=" + (i % 2 ? "1" : "0");
-            require(variants[i].find(marker) != std::string_view::npos,
-                    label + ": missing variant marker '" + marker + "'");
+            std::string marker = "crux-runtime-variant opt=";
+            marker += (i >= 2 ? "O2" : "O0");
+            marker += " trace=";
+            marker += (i % 2 ? "1" : "0");
+            std::string missing = label + ": missing variant marker '";
+            missing += marker;
+            missing += '\'';
+            require(variants[i].find(marker) != std::string_view::npos, missing);
             for (size_t j = 0; j < i; ++j) {
                 require(variants[i] != variants[j],
                         label + " and " + labels[j] + ": variants must differ");
