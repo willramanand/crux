@@ -84,6 +84,8 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
 - [ ] P1e O2 + link + sign-off (0.3.15): O2 strategy A/B (cold <= clang -O2 on C twin), O1-class fast-dev profile
   (step 20b), link scaling / in-process lld decision (steps 20-22)
 - [ ] Sign-off: user edits a 100k-line generated project; one-body edit rebuild feels instant (<= 150 ms)
+- [ ] Per-target `Backend::direct_result_leaves` (today 3 = x86-64 integer case; AArch64 returns up to 8 leaves in
+      x0-x7, float leaves in XMM / v registers) before arm64 codegen (fast-builds.md step 6 notes)
 
 ## R2 Bounded text slice (allocation-free)
 
@@ -179,6 +181,8 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
 - [ ] Error-return traces (spec §8): per-thread buffer on try/err paths, on in debug/fast-dev, printed by
       `crux test` + `std::debug::error_trace()`
 - [ ] Lock entries validated (reachable) before loading (audit #13)
+- [ ] extern C bool round-trip tests C->Crux and Crux->C, both triples (Crux args `i8 zeroext` / results
+      `zeroext i1`, step 6b; MSVC dirty-upper-bit exposure)
 - [ ] C ABI imports/exports (M3), `std::io` errors, `std::fs::file_size_utf8` + conformance + fault injection
 - [ ] Path/PathView, files, buffered I/O, env, args, time
 
