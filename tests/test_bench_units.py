@@ -1,14 +1,21 @@
-"""scripts/benchmark_builds.py pure functions: --update merge, A/B ratios, contention, per-sample
-flags, /proc/stat busy %, build-tool process matching. Usage: test_bench_units.py [unittest args]"""
+"""scripts/benchmark_builds.py units: --update merge, A/B ratios, contention, per-sample flags,
+/proc/stat busy %, build-tool process matching, lease keeping (temp lease file), default owner.
+Usage: test_bench_units.py [unittest args]"""
 import contextlib
 import io
+import os
 from pathlib import Path
 import sys
+import tempfile
+import threading
+import time
+import types
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import benchmark_builds as bench  # noqa: E402
+import host_lease  # noqa: E402
 
 
 def row(tool, scenario="cold", status="ok", samples=(100.0, 110.0, 120.0), cpu=None, contended=False, size="10k",
@@ -150,6 +157,87 @@ class ContentionTests(unittest.TestCase):
                  (22, 21, "clang-23")]
         self.assertEqual(bench.busy_processes(table, 11), {"ctest": 1, "ninja": 1, "clang": 1})
         self.assertEqual(bench.busy_processes([(5, 5, "make")], 5), {}, "self-parent loop ends")
+
+
+class LeaseKeepingTests(unittest.TestCase):
+    """Bench.keep_lease / check_lapse against a real lease file (scripts/host_lease.py)."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        work = Path(self.temp.name)
+        self.args = types.SimpleNamespace(work=work, lease=work / "host-lease.json", lease_owner="crux-test",
+                                          lease_minutes=30, lease_poll=0.05, lease_margin=10, timeout=60)
+        self.bench = bench.Bench(self.args, {})
+        self.out = contextlib.redirect_stdout(io.StringIO())
+        self.out.__enter__()
+        self.bench.take_lease("bench")
+
+    def tearDown(self):
+        self.bench.drop_lease()
+        self.out.__exit__(None, None, None)
+        self.temp.cleanup()
+
+    def events(self):
+        return [event["event"] for event in self.bench.lease_events]
+
+    def test_far_from_expiry_no_renew(self):
+        self.bench.keep_lease(boundary=False)
+        self.assertEqual(self.events(), ["acquired"])
+
+    def test_renews_within_margin(self):
+        self.args.lease_margin = 31  # 30 min lease: always within the margin
+        old_until = self.bench.lease["until"]
+        self.bench.keep_lease(boundary=False)
+        self.assertEqual(self.events(), ["acquired", "renewed"])
+        self.assertGreaterEqual(host_lease.parse(self.bench.lease["until"]), host_lease.parse(old_until))
+        self.assertFalse(self.bench.lapsed)
+
+    def test_lapse_is_recorded_once_and_flags(self):
+        self.bench.lease = dict(self.bench.lease, until=host_lease.stamp(host_lease.now()))
+        self.bench.keep_lease(boundary=False)  # lapsed -> recorded, then renewed
+        self.bench.check_lapse()
+        self.assertEqual(self.events(), ["acquired", "lapsed", "renewed"])
+        self.assertTrue(self.bench.lapsed)
+
+    def test_every_build_keeps_the_lease(self):
+        calls = []
+        self.bench.keep_lease = lambda boundary: calls.append(boundary)
+        tool = types.SimpleNamespace(before=lambda: None, command=lambda: [sys.executable, "-c", "pass"],
+                                     cwd=lambda: self.args.work, env=lambda: None, rebuilt=lambda marker, run: 0)
+        self.bench.run(tool, "t")
+        self.assertEqual(calls, [False], "renewal checked before the build; never a yield mid-sample")
+
+    def test_yields_only_at_boundary(self):
+        got = {}
+
+        def waiter():
+            got["record"] = host_lease.acquire(self.args.lease, "vortex", 5, "build", poll=0.05, max_wait=10,
+                                               log=lambda _m: None)
+            time.sleep(0.2)
+            host_lease.release(self.args.lease, "vortex", log=lambda _m: None)
+        thread = threading.Thread(target=waiter)
+        thread.start()
+        wait = host_lease.wait_path(self.args.lease)
+        deadline = time.monotonic() + 5
+        while not wait.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.args.lease_margin = 31
+        self.bench.keep_lease(boundary=False)
+        self.assertEqual(self.events(), ["acquired"], "mid-sample: refused renew, no yield")
+        self.bench.keep_lease(boundary=True)
+        thread.join()
+        self.assertIsNotNone(got["record"], "the waiter got the host")
+        self.assertEqual(self.events(), ["acquired", "yielded", "acquired"])
+        self.assertEqual(self.bench.lease["owner"], "crux-test")
+
+
+class OwnerTests(unittest.TestCase):
+    def test_default_owner_is_unique_and_crux_side(self):
+        owner = bench.default_owner()
+        self.assertRegex(owner, r"^crux-[A-Za-z0-9_.]+-[A-Za-z0-9_.]+-\d+$")
+        self.assertEqual(host_lease.side(owner), "crux")
+        self.assertTrue(owner.endswith(f"-{os.getpid()}"))
+        self.assertIn(f"-{sys.platform}-", owner, "a Windows run and a WSL run differ")
 
 
 if __name__ == "__main__":
