@@ -398,17 +398,28 @@ def main():
                         if stage.get("cache_hit"):
                             raise RuntimeError(f"unexpected cache hit: {sample_dir}")
                         sample["milliseconds"] = stage["milliseconds"]
-                        ir = next(sample_dir.glob("cache/cache/*/module.ll"))
-                        sample["ir_bytes"] = ir.stat().st_size
+                        # module.ll exists only under --emit-llvm (P1b D21): timed builds skip it.
+                        ir = next(sample_dir.glob("cache/cache/*/module.ll"), None)
+                        if ir is not None:
+                            sample["ir_bytes"] = ir.stat().st_size
                         run = subprocess.run([str(binary)], capture_output=True, timeout=60)
                         sample["run_exit"] = run.returncode
                         sample["run_correct"] = run.returncode == expected
                         if index == 0 and not args.no_frames:
                             triple = json.loads(next(sample_dir.glob("cache/cache/*/metadata.json"))
                                                 .read_text())["target"]
+                            # An untimed --emit-llvm rebuild supplies the module the frame probe reads.
+                            ir_cache = sample_dir / "ir-cache"
+                            subprocess.run([str(compiler), "build", str(source), "-o", str(binary), "--format",
+                                            "json", "--cache-root", str(ir_cache), "--emit-llvm",
+                                            *(["--release"] if level == "O2" else [])],
+                                           cwd=sample_dir, env=env, capture_output=True, timeout=args.timeout)
+                            ir = next(ir_cache.glob("cache/*/module.ll"))
+                            sample["ir_bytes"] = ir.stat().st_size
                             entry["frames"] = frames(clang, ir, "-" + level, triple, sample_dir, env,
                                                      args.timeout)
                         shutil.rmtree(sample_dir / "cache", ignore_errors=True)
+                        shutil.rmtree(sample_dir / "ir-cache", ignore_errors=True)
                         binary.unlink(missing_ok=True)
                     else:
                         sample["output_tail"] = ((out or "")[-1500:], (err or "")[-1500:])
@@ -417,7 +428,7 @@ def main():
                     print(f"{shape:13} {kib:5}KiB {level} s{index}: {kind:12} {seconds:8.2f}s"
                           + (f" llvm_ir={sample['milliseconds'].get('llvm_ir', 0):.0f}ms"
                              f" obj={sample['milliseconds'].get('object_generation', 0):.0f}ms"
-                             f" ir={sample['ir_bytes']}B" if kind == "ok" else
+                             f" ir={sample.get('ir_bytes', '-')}B" if kind == "ok" else
                              f" {detail['code'] if detail else ''}"), flush=True)
                     save()
                     if kind != "ok":
@@ -433,7 +444,7 @@ def main():
                         "median_llvm_ir_ms": statistics.median(s["milliseconds"].get("llvm_ir", 0) for s in ok),
                         "median_object_ms": statistics.median(
                             s["milliseconds"].get("object_generation", 0) for s in ok),
-                        "ir_bytes": ok[0]["ir_bytes"], "run_correct": all(s["run_correct"] for s in ok)}
+                        "ir_bytes": ok[0].get("ir_bytes"), "run_correct": all(s["run_correct"] for s in ok)}
                 if entry["exit_kind"] in FAILED and not args.no_skip:
                     failed_at = entry["exit_kind"]
                 save()

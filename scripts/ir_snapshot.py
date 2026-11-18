@@ -48,7 +48,7 @@ def build(compiler, corpus, out, folder, mode):
     work.mkdir(parents=True, exist_ok=True)
     binary = work / ("program.exe" if os.name == "nt" else "program")
     command = [str(compiler), "build", str(folder / "main.cx"), "-o", str(binary), "--format", "json",
-               "--cache-root", str(work / "cache"), *MODES[mode]]
+               "--cache-root", str(work / "cache"), "--emit-llvm", *MODES[mode]]
     try:
         run = subprocess.run(command, cwd=folder, capture_output=True, text=True, encoding="utf-8",
                              errors="replace", timeout=120)

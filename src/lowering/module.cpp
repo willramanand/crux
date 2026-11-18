@@ -143,9 +143,19 @@ void Backend::run() {
         auto type = drop_types[i];
         emit_drop(type);
     }
+    if (options.verify_fault) {
+        // Fault injection: a definition whose entry block never ends; only the LLVM verifier
+        // can reject it (the builder takes it as already terminated).
+        module.declare({"crux.fault", types.void_type(), {}, {}, {}});
+        fn.define("internal", module.callee("crux.fault"), {}, {});
+        fn.set_ended(true);
+        close_function();
+    }
 }
-void lower(const Program& program, const LoweringOptions& options, IrTypes& types, Sink& sink) {
-    Backend(program, options, types, sink).run();
+IrCounts lower(const Program& program, const LoweringOptions& options, IrTypes& types, Sink& sink) {
+    Backend backend(program, options, types, sink);
+    backend.run();
+    return backend.counts();
 }
 } // namespace crux::lowering
 

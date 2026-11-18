@@ -836,6 +836,9 @@ struct LoweringOptions {
     // Fault injection: an integer constant is produced at i64 whatever its type, which the
     // producer check in expression() must reject.
     bool width_fault = false;
+    // Fault injection: lowering adds `@crux.fault` with an unterminated entry block, which the
+    // LLVM verifier must reject (CRUX_INTERNAL_IR_FAULT=ir-verify).
+    bool verify_fault = false;
 };
 std::string llvm_ir(const Program& program, const LoweringOptions& options = {});
 // Internal fault injection (src/ir_failure.cpp): CRUX_INTERNAL_IR_FAULT makes the driver hand

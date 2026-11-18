@@ -18,6 +18,13 @@
 #include <vector>
 
 namespace crux::lowering {
+// What lowering emitted, counted by the IR builder as it hands instructions to the sink: the
+// `define`s (helpers and the entry point included) and the instruction lines inside them, as the
+// perf gate's functions_lowered / ir_instructions counters (equal to counting TextSink lines).
+struct IrCounts {
+    uint64_t functions = 0;
+    uint64_t instructions = 0;
+};
 struct IrTypeNode;
 
 // An interned IR type. Two types are equal when their spellings are: `{T}` and `{ T }` differ,
@@ -284,9 +291,15 @@ class ModuleBuilder {
     const Callee& callee(const std::string& name) const;
     // Records an LLVM intrinsic and declares it to the sink on first use.
     const Callee& intrinsic(const Callee& callee);
+    // What this module emitted so far (the perf gate counters, crux::IrCounts): FunctionBuilder
+    // counts each definition and each instruction it hands the sink.
+    const IrCounts& counts() const {
+        return counted;
+    }
 
   private:
     friend class FunctionBuilder;
+    IrCounts counted;
     Sink& sink;
     std::map<std::string, Callee> callees;
 };
@@ -450,6 +463,11 @@ class FunctionBuilder {
     [[noreturn]] void mismatch(const std::string& op, IrType expected, IrType got) const;
     [[noreturn]] void mismatch(const std::string& op, const std::string& expected,
                                IrType got) const;
+    // The sink, for one instruction line (counted, ModuleBuilder::counts).
+    Sink& emit() {
+        ++module.counted.instructions;
+        return sink;
+    }
     // `op` is a literal, so a passing check builds no text.
     void expect(const char* op, IrType expected, IrType got) const;
     IrTypes& types;

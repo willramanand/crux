@@ -171,6 +171,6 @@ class TextSink final : public Sink {
 };
 
 // Lowers `program` into `sink` (crux::llvm_ir passes a TextSink, lower_to_llvm an LlvmSink);
-// `types` owns every IR type the sink sees.
-void lower(const Program& program, const LoweringOptions& options, IrTypes& types, Sink& sink);
+// `types` owns every IR type the sink sees. Returns what was emitted (IrCounts).
+IrCounts lower(const Program& program, const LoweringOptions& options, IrTypes& types, Sink& sink);
 } // namespace crux::lowering

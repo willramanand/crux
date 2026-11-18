@@ -214,5 +214,8 @@ class Backend {
   public:
     Backend(const Program& program, const LoweringOptions& options, IrTypes& types, Sink& sink);
     void run();
+    const IrCounts& counts() const {
+        return module.counts();
+    }
 };
 } // namespace crux::lowering

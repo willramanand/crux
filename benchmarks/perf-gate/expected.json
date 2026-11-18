@@ -22,8 +22,8 @@
      "ir_instructions": 102260,
      "cgus_built": 1,
      "cgus_reused": 0,
-     "processes_spawned": 2,
-     "bytes_hashed": 5107743
+     "processes_spawned": 1,
+     "bytes_hashed": 375684
     },
     "noop": {
      "functions_lowered": 0,
@@ -31,19 +31,19 @@
      "cgus_built": 0,
      "cgus_reused": 1,
      "processes_spawned": 0,
-     "bytes_hashed": 5107743
+     "bytes_hashed": 375684
     },
     "one-body": {
      "functions_lowered": 362,
      "ir_instructions": 102266,
      "cgus_built": 1,
      "cgus_reused": 0,
-     "processes_spawned": 2,
-     "bytes_hashed": 5108058
+     "processes_spawned": 1,
+     "bytes_hashed": 375688
     }
    },
-   "recorded_utc": "2026-11-18T19:08:35+00:00",
-   "reason": "P1b 10a-1 D26: nested Direct results return flat leaf structs (copied leaf by leaf via %retflat); +340 IR instructions (+0.33%), smaller IR text hashed",
+   "recorded_utc": "2026-11-18T21:59:38+00:00",
+   "reason": "P1b 11a in-process codegen",
    "crux_version": "crux 0.3.11-prototype"
   },
   "windows-amd64": {
@@ -57,8 +57,8 @@
      "ir_instructions": 102260,
      "cgus_built": 1,
      "cgus_reused": 0,
-     "processes_spawned": 2,
-     "bytes_hashed": 5097994
+     "processes_spawned": 1,
+     "bytes_hashed": 375684
     },
     "noop": {
      "functions_lowered": 0,
@@ -66,19 +66,19 @@
      "cgus_built": 0,
      "cgus_reused": 1,
      "processes_spawned": 0,
-     "bytes_hashed": 5097994
+     "bytes_hashed": 375684
     },
     "one-body": {
      "functions_lowered": 362,
      "ir_instructions": 102266,
      "cgus_built": 1,
      "cgus_reused": 0,
-     "processes_spawned": 2,
-     "bytes_hashed": 5098309
+     "processes_spawned": 1,
+     "bytes_hashed": 375688
     }
    },
-   "recorded_utc": "2026-11-18T19:05:04+00:00",
-   "reason": "P1b 10a-1 D26: nested Direct results return flat leaf structs (copied leaf by leaf via %retflat); +340 IR instructions (+0.33%), smaller IR text hashed",
+   "recorded_utc": "2026-11-18T21:59:29+00:00",
+   "reason": "P1b 11a in-process codegen",
    "crux_version": "crux 0.3.11-prototype"
   }
  },
@@ -122,6 +122,16 @@
    "platform": "linux-x86_64",
    "recorded_utc": "2026-11-18T19:08:35+00:00",
    "reason": "P1b 10a-1 D26: nested Direct results return flat leaf structs (copied leaf by leaf via %retflat); +340 IR instructions (+0.33%), smaller IR text hashed"
+  },
+  {
+   "platform": "windows-amd64",
+   "recorded_utc": "2026-11-18T21:59:29+00:00",
+   "reason": "P1b 11a in-process codegen"
+  },
+  {
+   "platform": "linux-x86_64",
+   "recorded_utc": "2026-11-18T21:59:38+00:00",
+   "reason": "P1b 11a in-process codegen"
   }
  ]
 }

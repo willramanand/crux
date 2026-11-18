@@ -655,10 +655,13 @@ void LlvmSink::unreachable() {
 }
 
 LLVMModuleRef lower_to_llvm(const Program& program, const LoweringOptions& options,
-                            LLVMContextRef context, bool keep_names) {
+                            LLVMContextRef context, bool keep_names, lowering::IrCounts* counts) {
     lowering::IrTypes types;
     LlvmSink sink(llvm_api(), context, "crux", *program.target, keep_names);
-    lowering::lower(program, options, types, sink);
+    const auto emitted = lowering::lower(program, options, types, sink);
+    if (counts) {
+        *counts = emitted;
+    }
     return sink.take();
 }
 } // namespace crux

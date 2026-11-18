@@ -1,6 +1,8 @@
 #include "build_id.hpp"
+#include "codegen/emit.hpp"
 #include "codegen/link.hpp"
 #include "codegen/llvm_api.hpp"
+#include "codegen/llvm_sink.hpp"
 #include "codegen/sink_check.hpp"
 #include "config.hpp"
 #include "crux.hpp"
@@ -30,7 +32,8 @@ void help() {
                  "Options: --module-root DIRECTORY or --source-plan INPUTS.toml, --cache-root "
                  "DIRECTORY, --target "
               << host
-              << ", --timings PATH.json, --trace-resources, --error-limit N (per-file parser "
+              << ", --timings PATH.json, --trace-resources, --emit-llvm (keep the cache slot's "
+                 "module.ll), --error-limit N (per-file parser "
                  "errors, default "
               << default_error_limit << ", 0 = unlimited)\n";
 }
@@ -91,7 +94,7 @@ void capabilities(const TargetDescription& selected) {
            "\"symbol_import_aliases\",\"target_conditions\",\"conditional_imports\",\"cross_target_"
            "checking\",\"fixed_arrays\",\"array_literals\",\"checked_indexing\","
            "\"shared_slices\",\"repeat_literals\",\"constant_lengths\",\"mutable_slices\","
-           "\"subslicing\",\"type_aliases\"],"
+           "\"subslicing\",\"type_aliases\",\"inprocess_llvm\"],"
            "\"supported_seed_cases\":[\"scalar_arithmetic\",\"constant_overflow\",\"runtime_"
            "overflow\",\"contextual_struct_literal\",\"missing_field\",\"null_requires_optional\","
            "\"optional_default\",\"exclusive_borrow\",\"conflicting_borrows\",\"borrowed_return_"
@@ -179,6 +182,43 @@ struct RemoveOnExit {
     RemoveOnExit(const RemoveOnExit&) = delete;
     RemoveOnExit& operator=(const RemoveOnExit&) = delete;
 };
+// One LLVM context and the module built in it (in-process codegen, P1b 11a): the module is
+// disposed before its context, on every path.
+struct LlvmModule {
+    explicit LlvmModule(const LlvmApi& llvm) : api(llvm), context(llvm.LLVMContextCreate()) {}
+    ~LlvmModule() {
+        if (module) {
+            api.LLVMDisposeModule(module);
+        }
+        api.LLVMContextDispose(context);
+    }
+    LlvmModule(const LlvmModule&) = delete;
+    LlvmModule& operator=(const LlvmModule&) = delete;
+    const LlvmApi& api;
+    LLVMContextRef context;
+    LLVMModuleRef module = nullptr;
+};
+// A copy of `text` as an LLVM memory buffer named `name` (diagnostics cite it), freed on exit.
+struct LlvmBuffer {
+    LlvmBuffer(const LlvmApi& llvm, const std::string& text, const std::string& name)
+        : api(llvm), buffer(llvm.LLVMCreateMemoryBufferWithMemoryRangeCopy(text.data(), text.size(),
+                                                                           name.c_str())) {}
+    ~LlvmBuffer() {
+        api.LLVMDisposeMemoryBuffer(buffer);
+    }
+    LlvmBuffer(const LlvmBuffer&) = delete;
+    LlvmBuffer& operator=(const LlvmBuffer&) = delete;
+    const LlvmApi& api;
+    LLVMMemoryBufferRef buffer;
+};
+// Takes an LLVM-allocated message (LLVMDisposeMessage).
+std::string take_llvm_message(const LlvmApi& api, char* message) {
+    std::string text = message ? message : "no diagnostic";
+    if (message) {
+        api.LLVMDisposeMessage(message);
+    }
+    return text;
+}
 // Deterministic work counters for the perf gate (scripts/perf_gate.py): equal inputs and cache
 // state give equal values on every run, machine and checkout directory.
 struct Counters {
@@ -187,7 +227,8 @@ struct Counters {
     uint64_t cgus_built = 0;        // codegen units lowered + compiled this build
     uint64_t cgus_reused = 0;       // codegen units taken from the cache
     uint64_t processes_spawned = 0; // child processes started (not the program `run` executes)
-    // Bytes of compiler-determined content fingerprinted: module sources, interfaces and IR.
+    // Bytes of compiler-determined content fingerprinted: module sources, interfaces and (under
+    // --emit-llvm) IR.
     // Native artifacts (object, executable, runtime: host toolchain + SDK) and key strings
     // (paths, environment) are hashed too but vary per host / directory, so are not counted.
     uint64_t bytes_hashed = 0;
@@ -275,7 +316,7 @@ struct Timings {
 
 } // namespace
 static int run_compiler(int argc, char** argv) {
-    bool json = false, release = false, trace_resources = false;
+    bool json = false, release = false, trace_resources = false, emit_llvm = false;
     std::string command = argc > 1 ? argv[1] : "help", target = host;
     fs::path input, output, timings_path, module_root, source_plan_path;
     fs::path cache_root = fs::path(".crux") / "compiler";
@@ -315,6 +356,8 @@ static int run_compiler(int argc, char** argv) {
                 release = true;
             } else if (arg == "--trace-resources") {
                 trace_resources = true;
+            } else if (arg == "--emit-llvm") {
+                emit_llvm = true;
             } else if (arg == "-o" || arg == "--output") {
                 output = value();
             } else if (arg == "--timings") {
@@ -495,18 +538,27 @@ static int run_compiler(int argc, char** argv) {
             fs::create_directories(output.parent_path());
         }
         std::string option = release ? "-O2" : "-O0";
-        fs::path clang_path = CRUX_CLANG_PATH;
-        if (!fs::exists(clang_path)) {
-            source.fail("E9000",
-                        "pinned Clang is missing; reconfigure Crux with LLVM " CRUX_LLVM_VERSION,
-                        {0, 0});
+        // Code generation runs in process (fast-builds P1b 11a): the configured LLVM library is
+        // the code generator. Its path, size and mtime identify it without loading it (a cache
+        // hit never maps LLVM, D19), so the key names the configured version, not
+        // LLVMGetVersion; a loaded library of another major version fails on first use.
+        const fs::path llvm_library = CRUX_LLVM_LIBRARY;
+        std::error_code unreadable;
+        const auto llvm_size = fs::file_size(llvm_library, unreadable);
+        const auto llvm_time =
+            unreadable ? fs::file_time_type{} : fs::last_write_time(llvm_library, unreadable);
+        if (unreadable) {
+            source.fail(
+                "E9000",
+                "configured LLVM library is missing; reconfigure Crux with LLVM " CRUX_LLVM_VERSION,
+                {0, 0});
         }
         // Build-time hash of the compiler sources and build settings (see scripts/build_id.cmake).
         const std::string compiler_identity = CRUX_BUILD_ID;
-        std::string toolchain =
-            std::string(CRUX_LLVM_VERSION) + "\n" + clang_path.string() + "\n" +
-            std::to_string(fs::last_write_time(clang_path).time_since_epoch().count()) + "\n" +
-            compiler_identity;
+        std::string toolchain = std::string(CRUX_LLVM_VERSION) + "\n" + llvm_library.string() +
+                                "\n" + std::to_string(llvm_size) + "\n" +
+                                std::to_string(llvm_time.time_since_epoch().count()) + "\n" +
+                                compiler_identity;
         std::string environment;
         for (const auto* name :
              {"CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH", "COMPILER_PATH",
@@ -526,10 +578,13 @@ static int run_compiler(int argc, char** argv) {
         // The panic runtime is precompiled into this compiler (runtime_embed.hpp); its bytes are
         // keyed by content, so no runtime cache slot exists (crux-runtime-3 slots are ignored).
         const std::string runtime_context = "crux-runtime-4\n" + fingerprint(runtime_bytes);
-        std::string key = "crux-cache-3\n" + toolchain + "\n" + triple + "\n" + option + "\n" +
+        // crux-cache-4: objects come from the in-process pipeline, and module.ll exists only for
+        // --emit-llvm builds (D21), whose key says so.
+        std::string key = "crux-cache-4\n" + toolchain + "\n" + triple + "\n" + option + "\n" +
                           fs::canonical(module_root).string() + "\n" + output.string() + "\n" +
                           program_inputs(program) + "\n" + runtime_context +
-                          "\ntrace=" + (trace_resources ? "1" : "0");
+                          "\ntrace=" + (trace_resources ? "1" : "0") +
+                          (emit_llvm ? "\nemit_llvm=1" : "");
         // Concurrency protocol: every build writing `output` holds that output's lock while it
         // validates, builds and publishes, so its per-output cache directories are never shared
         // with a concurrent writer. The output lock lives beside the output, not under the cache
@@ -574,8 +629,12 @@ static int run_compiler(int argc, char** argv) {
         // Streamed: artifacts have no size limit (a large executable must not fail every build).
         // The runtime object is not re-read: the key holds its content fingerprint.
         auto artifacts = [&] {
-            timings.counters.bytes_hashed += fs::file_size(ir);
-            return file_fingerprint(output) + file_fingerprint(object) + file_fingerprint(ir);
+            auto recorded = file_fingerprint(output) + file_fingerprint(object);
+            if (emit_llvm) {
+                timings.counters.bytes_hashed += fs::file_size(ir);
+                recorded += file_fingerprint(ir);
+            }
+            return recorded;
         };
         // A fault-injected build always regenerates, so a cached success can never hide it.
         const auto fault = ir_fault(environment_value("CRUX_INTERNAL_IR_FAULT"));
@@ -586,7 +645,7 @@ static int run_compiler(int argc, char** argv) {
                 return fs::is_regular_file(fs::symlink_status(file));
             };
             if (fault != IrFault::None || !plain(key_file) || !plain(artifact_file) ||
-                !fs::is_regular_file(output) || !plain(object) || !plain(ir)) {
+                !fs::is_regular_file(output) || !plain(object) || (emit_llvm && !plain(ir))) {
                 return false;
             }
             // The key embeds every source byte, so it is as large as the program: read at most
@@ -610,28 +669,93 @@ static int run_compiler(int argc, char** argv) {
                                               unique_suffix() + output.extension().string()));
             ++timings.counters.cgus_built;
             const LoweringOptions lowering_options{trace_resources, fault == IrFault::Type,
-                                                   fault == IrFault::Width};
+                                                   fault == IrFault::Width,
+                                                   fault == IrFault::Verify};
             const bool check_sinks_enabled =
                 environment_value("CRUX_INTERNAL_SINK_CHECK") == std::optional<std::string>("1");
-            std::string checked_text;
-            timings.measure("llvm_ir", [&] {
-                auto ir_text = llvm_ir(program, lowering_options);
-                spin_for(slow_llvm_ir_ms());
-                if (check_sinks_enabled) {
-                    // Before fault injection: the check compares the sinks, not the fault.
-                    checked_text = ir_text;
-                    inject_sink_fault(checked_text, fault);
+            // A module LLVM rejects is a compiler bug (E9000): reported with a bounded excerpt,
+            // its text (TextSink: the built module discards local names) kept, bounded, as the
+            // slot's one failed-module.ll.
+            const auto reject = [&](const std::string& diagnostic, const std::string& text) {
+                const auto dump = failed_ir_path(cache);
+                std::string saved;
+                try {
+                    write_file(staged_ir, text);
+                    save_failed_ir(staged_ir, dump);
+                    saved = "; IR saved to " + dump.string();
+                } catch (const std::exception& error) {
+                    saved = std::string("; IR not saved: ") + error.what();
                 }
-                inject_ir_fault(ir_text, fault);
-                timings.counters.count_ir(ir_text);
-                write_file(staged_ir, ir_text);
+                const auto excerpt =
+                    ir_error_excerpt(diagnostic, staged_ir.string(), dump.filename().string());
+                source.fail("E9000",
+                            "internal compiler error: LLVM rejected the generated IR: " +
+                                (excerpt.empty() ? std::string("no diagnostic") : excerpt) + saved +
+                                "; please report",
+                            {0, 0});
+            };
+            std::optional<LlvmModule> built;
+            lowering::IrCounts counts;
+            std::string parse_error, verify_error, faulted_text;
+            timings.measure("llvm_ir", [&] {
+                built.emplace(llvm_api());
+                const auto& api = built->api;
+                if (fault == IrFault::Text) {
+                    // ir-text: the TextSink text with a parse error appended goes through
+                    // LLVM's IR parser under the staged module's name, in a context that keeps
+                    // names (the parser refuses one that discards them).
+                    faulted_text = llvm_ir(program, lowering_options);
+                    inject_ir_fault(faulted_text, fault);
+                    const LlvmBuffer buffer(api, faulted_text, staged_ir.string());
+                    char* message = nullptr;
+                    if (api.LLVMParseIRInContext2(built->context, buffer.buffer, &built->module,
+                                                  &message)) {
+                        parse_error = take_llvm_message(api, message);
+                    }
+                } else {
+                    built->module =
+                        lower_to_llvm(program, lowering_options, built->context, false, &counts);
+                }
+                spin_for(slow_llvm_ir_ms());
+                if (built->module) {
+                    char* message = nullptr;
+                    if (api.LLVMVerifyModule(built->module, LLVMReturnStatusAction, &message)) {
+                        verify_error = take_llvm_message(api, message);
+                    } else if (message) {
+                        api.LLVMDisposeMessage(message);
+                    }
+                }
+                if (emit_llvm && parse_error.empty() && verify_error.empty()) {
+                    write_file(staged_ir, llvm_ir(program, lowering_options));
+                }
             });
+            timings.counters.functions_lowered += counts.functions;
+            timings.counters.ir_instructions += counts.instructions;
+            if (!parse_error.empty()) {
+                reject(parse_error, faulted_text);
+            }
+            if (!verify_error.empty()) {
+                reject("error: " + verify_error, llvm_ir(program, lowering_options));
+            }
             if (check_sinks_enabled) {
                 // Test-only (ctest ir-sink-equivalence, D22): the LlvmSink must build what the
-                // TextSink printed. A disagreement is a compiler bug whatever its class; a class
-                // the audit already knows is named so it never reads as a new one.
+                // TextSink prints, and the builder must count what the text holds. A
+                // disagreement is a compiler bug whatever its class; a class the audit already
+                // knows is named so it never reads as a new one.
                 const auto mismatch = timings.measure("sink_check", [&] {
-                    return check_sinks(program, lowering_options, checked_text);
+                    auto text = llvm_ir(program, lowering_options);
+                    Counters printed;
+                    printed.count_ir(text);
+                    if (printed.functions_lowered != counts.functions ||
+                        printed.ir_instructions != counts.instructions) {
+                        return "IR counts differ: text " +
+                               std::to_string(printed.functions_lowered) + " defines, " +
+                               std::to_string(printed.ir_instructions) +
+                               " instructions vs builder " + std::to_string(counts.functions) +
+                               ", " + std::to_string(counts.instructions);
+                    }
+                    inject_sink_fault(text, fault);
+                    return check_sinks(program, lowering_options, text);
                 });
                 if (!mismatch.empty()) {
                     const auto known = known_sink_difference(mismatch);
@@ -642,56 +766,16 @@ static int run_compiler(int argc, char** argv) {
                                 {0, 0});
                 }
             }
-            ++timings.counters.processes_spawned;
-            status = timings.measure("object_generation", [&] {
-                return process({clang_path.string(), "-Wno-override-module", "-target", triple,
-                                option, "-x", "ir", "-c", staged_ir.string(), "-o",
-                                staged_object.string()});
+            const auto emit_error = timings.measure("object_generation", [&] {
+                const auto emitted = emit_object(built->module, {triple, release, true});
+                if (emitted.error.empty()) {
+                    write_file(staged_object, emitted.object);
+                }
+                return emitted.error;
             });
-            if (status) {
-                // Classify by a verify-only re-run: an LLVM rejection of the module is a
-                // compiler bug (E9000), anything else a toolchain failure (E9001). Either way
-                // the module is kept, bounded, as the slot's one failed-module.ll.
-                const auto dump = failed_ir_path(cache);
-                bool rejected = false;
-                std::string excerpt;
-                try {
-                    // Output goes to the null device: a write that can fail would turn valid
-                    // IR into an error exit.
-#ifdef _WIN32
-                    const std::string null_device = "NUL";
-#else
-                    const std::string null_device = "/dev/null";
-#endif
-                    ++timings.counters.processes_spawned;
-                    const auto verify = capture_process(
-                        {clang_path.string(), "-Wno-override-module", "-target", triple, "-x", "ir",
-                         "-S", "-emit-llvm", staged_ir.string(), "-o", null_device},
-                        size_t{64} * 1024);
-                    rejected = llvm_rejected_ir(verify);
-                    excerpt =
-                        ir_error_excerpt(verify.err, staged_ir.string(), dump.filename().string());
-                } catch (const std::exception&) {
-                    // A verify run that cannot start gives no verdict: a toolchain failure.
-                    rejected = false;
-                }
-                std::string saved;
-                try {
-                    save_failed_ir(staged_ir, dump);
-                    saved = "; IR saved to " + dump.string();
-                } catch (const std::exception& error) {
-                    saved = std::string("; IR not saved: ") + error.what();
-                }
-                if (rejected) {
-                    source.fail("E9000",
-                                "internal compiler error: LLVM rejected the generated IR: " +
-                                    (excerpt.empty() ? std::string("no diagnostic") : excerpt) +
-                                    saved + "; please report",
-                                {0, 0});
-                }
-                source.fail("E9001",
-                            "LLVM object generation failed; see toolchain diagnostics" + saved,
-                            {0, 0});
+            built.reset();
+            if (!emit_error.empty()) {
+                source.fail("E9001", "LLVM object generation failed: " + emit_error, {0, 0});
             }
             checks[active] = "passed";
             active = "link";
@@ -712,17 +796,24 @@ static int run_compiler(int argc, char** argv) {
             }
             // Record what this build produced, fingerprinted before publication: re-reading the
             // published paths afterwards could fingerprint another writer's file.
-            timings.counters.bytes_hashed += fs::file_size(staged_ir);
-            const auto produced = file_fingerprint(staged_output.path) +
-                                  file_fingerprint(staged_object) + file_fingerprint(staged_ir);
-            publish_file(staged_ir, ir);
+            auto produced = file_fingerprint(staged_output.path) + file_fingerprint(staged_object);
+            if (emit_llvm) {
+                timings.counters.bytes_hashed += fs::file_size(staged_ir);
+                produced += file_fingerprint(staged_ir);
+            }
+            std::error_code ignored;
+            if (emit_llvm) {
+                publish_file(staged_ir, ir);
+            } else {
+                // No module.ll unless asked for: an older one would describe another build.
+                fs::remove(ir, ignored);
+            }
             publish_file(staged_object, object);
             // Kept beside module.o (unrecorded: the key vouches for it) for link-only experiments.
             publish_file(staged_runtime, runtime_object);
             publish_file(staged_output.path, output);
             replace_file(artifact_file, produced);
             // A good build retires the slot's earlier failed module.
-            std::error_code ignored;
             fs::remove(failed_ir_path(cache), ignored);
         } else {
             timings.hit = true;

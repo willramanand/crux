@@ -137,8 +137,10 @@ class LlvmSink final : public lowering::Sink {
     std::string name_buffer;
 };
 
-// Lowers `program` into a new module of `context` through an LlvmSink (`keep_names`: as above).
-// Declared here, not in crux.hpp, which does not see the LLVM C API types.
+// Lowers `program` into a new module of `context` through an LlvmSink (`keep_names`: as above);
+// `counts`, when given, receives what lowering emitted. Declared here, not in crux.hpp, which
+// does not see the LLVM C API types.
 LLVMModuleRef lower_to_llvm(const Program& program, const LoweringOptions& options,
-                            LLVMContextRef context, bool keep_names);
+                            LLVMContextRef context, bool keep_names,
+                            lowering::IrCounts* counts = nullptr);
 } // namespace crux

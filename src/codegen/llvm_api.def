@@ -121,5 +121,7 @@ CRUX_LLVM_FN(LLVMVerifyModule)
 CRUX_LLVM_FN(LLVMConstFPFromBits)
 // tests/llvm_sink.cpp: never-begun labels adopted by their function.
 CRUX_LLVM_FN(LLVMCountBasicBlocks)
+// Driver (11a): the ir-text fault parses the faulted text (buffer kept by the caller).
+CRUX_LLVM_FN(LLVMParseIRInContext2)
 #undef CRUX_LLVM_FN
 #undef CRUX_LLVM_INIT

@@ -641,7 +641,7 @@ class CompilerTests(unittest.TestCase):
         # The public API borrows private payloads internally; callers use its ordinary contract.
         for mode in ("debug", "release"):
             executable = source.parent / (mode + (".exe" if os.name == "nt" else ""))
-            args = ["build", source, "-o", executable, "--format", "json"]
+            args = ["build", source, "-o", executable, "--format", "json", "--emit-llvm"]
             if mode == "release":
                 args.append("--release")
             result = self.invoke(*args)
@@ -1337,8 +1337,8 @@ class CompilerTests(unittest.TestCase):
             return sorted(cache_root.rglob("failed-module.ll"))
         # A cached success must not hide the fault: the hook forces a rebuild.
         self.assertEqual(build().returncode, 0)
-        for fault, line in (("ir-text", "crux_internal_ir_fault ir-text"),
-                            ("ir-verify", "define internal void @crux.fault()")):
+        for fault, line, reason in (("ir-text", "crux_internal_ir_fault ir-text", "expected top-level entity"),
+                                    ("ir-verify", "define internal void @crux.fault()", "does not have terminator")):
             with self.subTest(fault=fault):
                 for attempt in range(2):
                     result = build(fault)
@@ -1351,6 +1351,7 @@ class CompilerTests(unittest.TestCase):
                     excerpt = message.split("generated IR: ", 1)[1].rsplit("; IR saved to ", 1)[0]
                     self.assertLessEqual(len(excerpt.encode()), 512)
                     self.assertIn("error:", excerpt)
+                    self.assertIn(reason, excerpt)
                     dump = Path(message.rsplit("; IR saved to ", 1)[1].rsplit("; please report", 1)[0])
                     self.assertTrue(dump.is_file(), dump)
                     self.assertTrue(dump.resolve().is_relative_to(cache_root.resolve()), dump)
@@ -2385,6 +2386,31 @@ fn main():i32{
             self.assertEqual(hashlib.sha256(raw).hexdigest(),entry["sha256"])
         self.assertEqual(SCHEMA["$id"],"urn:crux:diagnostics:1.0")
 
+    def test_emit_llvm_cache_slot(self):
+        # D21: module.ll exists only for --emit-llvm builds, whose cache key says so; a default build
+        # after one misses the cache and removes the stale IR.
+        source=self.fixture("module emitslot; fn main():i32{return 7;}","emit slot")
+        output=source.parent/"emit slot.exe"
+        cache=source.parent/"cache"
+        timing=source.parent/"timings.json"
+        def build(*flags):
+            self.envelope(self.invoke("build",source,"-o",output,"--cache-root",cache,"--timings",timing,"--format","json",*flags))
+            return json.loads(timing.read_text())["cache_hit"]
+        def slot_ir():
+            return sorted((cache/"cache").glob("*/module.ll"))
+        def artifacts():
+            return next((cache/"cache").glob("*/artifacts")).read_bytes()
+        self.assertFalse(build()); self.assertEqual(slot_ir(),[])
+        plain=artifacts()
+        self.assertFalse(build("--emit-llvm")); self.assertEqual(len(slot_ir()),1)
+        self.assertGreater(len(artifacts()),len(plain))  # the IR's fingerprint is recorded
+        self.assertIn("define",slot_ir()[0].read_text())
+        self.assertTrue(build("--emit-llvm")); self.assertEqual(len(slot_ir()),1)
+        self.assertFalse(build()); self.assertEqual(slot_ir(),[])
+        self.assertEqual(len(artifacts()),len(plain))  # no IR fingerprint (the linked image's hash may differ)
+        self.assertTrue(build()); self.assertEqual(slot_ir(),[])
+        self.assertEqual(subprocess.run([str(output)]).returncode,7)
+
     def test_cache_invalidation(self):
         source=self.fixture("module cache; pub fn f():i32{return 1;} fn main():i32{return f();}","cache with spaces & characters")
         output=source.parent/"program with spaces.exe"
@@ -2402,8 +2428,8 @@ fn main():i32{
                                                        "ir_instructions","processes_spawned"])
         built,reused=first["counters"],second["counters"]
         self.assertEqual((built["cgus_built"],built["cgus_reused"],reused["cgus_built"],reused["cgus_reused"]),(1,0,0,1))
-        # Object generation + link; the panic runtime is embedded, never compiled per build.
-        self.assertEqual(built["processes_spawned"],2)
+        # Link only: code generation runs in process, the panic runtime is embedded.
+        self.assertEqual(built["processes_spawned"],1)
         self.assertEqual(reused["processes_spawned"],0)
         self.assertEqual((reused["functions_lowered"],reused["ir_instructions"]),(0,0))
         self.assertGreaterEqual(built["functions_lowered"],2)  # f, main (+ the entry point)
@@ -2448,6 +2474,8 @@ fn main():i32{
             return json.loads(timing.read_text())
         first,second=build(),build()
         self.assertIn("llvm_loaded",first)
+        # The cold build generates code in process (P1b 11a): it maps the library.
+        self.assertTrue(first["llvm_loaded"])
         self.assertIn("llvm_loaded",second)
         self.assertTrue(second["cache_hit"])
         self.assertFalse(second["llvm_loaded"])
@@ -2659,7 +2687,7 @@ fn main():i32{
             return data
         cold=build()
         self.assertFalse(cold["cache_hit"])
-        self.assertEqual(cold["counters"]["processes_spawned"],2)  # object generation + link only
+        self.assertEqual(cold["counters"]["processes_spawned"],1)  # link only (in-process codegen)
         self.assertIn("link",cold["milliseconds"])
         self.assertTrue(build()["cache_hit"])
         self.assertEqual((stale/"panic.o").read_bytes(),b"damaged runtime")
@@ -3322,7 +3350,7 @@ fn main():i32{
         native='windows' if os.name=='nt' else 'linux';other='linux' if native=='windows' else 'windows'
         source=self.fixture(f'module metadata;@target::os("{other}") fn unused():Missing{{return bad;}}fn main():i32{{return 42;}}')
         cache=source.parent/'cache';output=source.parent/('target.exe' if os.name=='nt' else 'target')
-        data=self.envelope(self.invoke('build',source,'-o',output,'--cache-root',cache,'--format','json'))
+        data=self.envelope(self.invoke('build',source,'-o',output,'--cache-root',cache,'--format','json','--emit-llvm'))
         self.assertEqual(data['status'],'success',data)
         path=next((cache/'cache').glob('*/metadata.json'));metadata=json.loads(path.read_text())
         self.assertEqual(metadata['target_model']['os'],native)
@@ -3705,7 +3733,7 @@ fn main(): i32 {
         caps = json.loads(self.invoke("capabilities", "--format", "json").stdout)
         for feature in ("fixed_arrays", "array_literals", "checked_indexing", "shared_slices",
                         "repeat_literals", "constant_lengths", "mutable_slices", "subslicing",
-                        "type_aliases"):
+                        "type_aliases", "inprocess_llvm"):
             self.assertIn(feature, caps["features"])
         for mode in ("debug", "release"):
             with self.subTest(mode=mode):
@@ -3798,7 +3826,7 @@ fn main(): i32 {
     def generated_ir(self, text):
         source = self.fixture(text)
         executable = source.parent / ("program.exe" if os.name == "nt" else "program")
-        result = self.invoke("build", source, "-o", executable, "--format", "json")
+        result = self.invoke("build", source, "-o", executable, "--format", "json", "--emit-llvm")
         self.assertEqual(result.returncode, 0, self.envelope(result))
         records = [path for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
                    if json.loads(path.read_text())["output"] == str(executable)]

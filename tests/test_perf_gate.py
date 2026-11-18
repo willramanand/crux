@@ -118,7 +118,7 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual((cold["cgus_built"], cold["cgus_reused"], noop["cgus_built"], noop["cgus_reused"]),
                          (1, 0, 0, 1))
         self.assertEqual((cold["processes_spawned"], noop["processes_spawned"], edit["processes_spawned"]),
-                         (2, 0, 2))  # object + link (runtime embedded); nothing; object + link
+                         (1, 0, 1))  # link (in-process codegen, runtime embedded); nothing; link
         self.assertGreater(cold["functions_lowered"], 0)
         self.assertGreater(cold["ir_instructions"], cold["functions_lowered"])
         self.assertEqual(noop["ir_instructions"], 0)

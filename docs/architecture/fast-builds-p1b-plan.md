@@ -65,6 +65,11 @@ Line numbers outside `builder.hpp` are from 13b7069 and may be off by up to 5: l
     O2 folds it (`objdump -d` old vs new diff 0, 10a-1 notes). Undo = re-freeze G5 + re-record G7. Rejected:
     option A -> +1 FastISel miss per fn + BOUNDARY_EXTRACT; insertvalue pack of the flat result -> needs a gate
     exemption, G7 moves anyway.
+29. D29 (11a, builder): cache key names the LLVM library by path + size + mtime + configured `CRUX_LLVM_VERSION`,
+    not `LLVMGetVersion` (plan 11a "Key"). Why: the key is computed before the hit check, so calling into the
+    library would map it on every no-op build (D19; `test_noop_build_does_not_load_llvm`). Path + size + mtime
+    pin the binary; a library of another major fails `check_llvm_version` on first use (E9000). Alt: key the
+    version from a sidecar read without loading (none ships).
 
 ## File map
 - New: `src/codegen/{llvm_api.def,llvm_api.hpp,llvm_api.cpp,emit.hpp,emit.cpp,link.hpp,link.cpp,llvm_sink.hpp,

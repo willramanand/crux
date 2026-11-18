@@ -467,6 +467,9 @@ void ModuleBuilder::entry_point(const Callee& main) {
         type_mismatch("entry point @" + main.name, "() -> void or i32",
                       main.result ? main.result.text() : "nothing", "main");
     }
+    // `define i32 @main()`: the call and the `ret`.
+    ++counted.functions;
+    counted.instructions += 2;
     sink.entry_point(main);
 }
 void ModuleBuilder::define_type(IrType named, IrType body) {
@@ -532,6 +535,7 @@ void FunctionBuilder::define(const std::string& linkage, const Callee& callee,
     for (size_t i = 0; i < parameters.size(); ++i) {
         parameter_types[parameters[i].name] = callee.params[i];
     }
+    ++module.counted.functions;
     sink.define(linkage, callee, parameters, attributes);
     open(callee.name, callee.result);
 }
@@ -558,7 +562,7 @@ void FunctionBuilder::begin(const std::string& target) {
 }
 void FunctionBuilder::jump(const std::string& target) {
     if (!terminated) {
-        sink.br(target);
+        emit().br(target);
         terminated = true;
     }
 }
@@ -566,22 +570,22 @@ void FunctionBuilder::jump(const std::string& target) {
 Addr FunctionBuilder::stack_slot(const std::string& slot, IrType type) {
     auto found = slots.find(slot);
     if (found == slots.end()) {
-        found = slots.emplace(slot, sink.frame_alloca(slot, type)).first;
+        found = slots.emplace(slot, emit().frame_alloca(slot, type)).first;
     }
     return {found->second, type, found->second};
 }
 Addr FunctionBuilder::flag(const std::string& slot) {
     auto found = slots.find(slot);
     if (found == slots.end()) {
-        const auto ref = sink.frame_alloca(slot, types.i1());
-        sink.frame_store(sink.boolean(false), types.i1(), ref);
+        const auto ref = emit().frame_alloca(slot, types.i1());
+        emit().frame_store(sink.boolean(false), types.i1(), ref);
         found = slots.emplace(slot, ref).first;
     }
     return {found->second, types.i1(), found->second};
 }
 void FunctionBuilder::frame_store(const Value& value, const Addr& dest) {
     expect("store", dest.pointee, value.type);
-    sink.frame_store(value.ref, value.type, dest.ptr);
+    emit().frame_store(value.ref, value.type, dest.ptr);
 }
 Addr FunctionBuilder::parameter(const std::string& parameter_name, IrType pointee) {
     const auto ref = sink.parameter(parameter_name);
@@ -599,11 +603,11 @@ Value FunctionBuilder::load(const Addr& from) {
     if (from.pointee->kind == IrTypeNode::Void) {
         mismatch("load", "a sized type", from.pointee);
     }
-    return {from.pointee, sink.load(from.pointee, from.ptr)};
+    return {from.pointee, emit().load(from.pointee, from.ptr)};
 }
 void FunctionBuilder::store(const Value& value, const Addr& dest) {
     expect("store", dest.pointee, value.type);
-    sink.store(value.type, value.ref, dest.ptr);
+    emit().store(value.type, value.ref, dest.ptr);
 }
 void FunctionBuilder::memcpy(const Addr& dest, const Addr& from) {
     expect("memcpy", dest.pointee, from.pointee);
@@ -653,7 +657,7 @@ Addr FunctionBuilder::field(const Addr& base, size_t index, std::optional<size_t
         target = (*fields)[*inner];
         indices.emplace_back(types.i32(), sink.integer(types.i32(), std::to_string(*inner)));
     }
-    return {sink.gep(base.pointee, base.ptr, indices, false), target, base.root};
+    return {emit().gep(base.pointee, base.ptr, indices, false), target, base.root};
 }
 Addr FunctionBuilder::at(const Addr& base, const std::vector<size_t>& path) {
     auto target = base.pointee;
@@ -666,7 +670,7 @@ Addr FunctionBuilder::at(const Addr& base, const std::vector<size_t>& path) {
         target = (*fields)[index];
         indices.emplace_back(types.i32(), sink.integer(types.i32(), std::to_string(index)));
     }
-    return {sink.gep(base.pointee, base.ptr, indices, false), target, base.root};
+    return {emit().gep(base.pointee, base.ptr, indices, false), target, base.root};
 }
 void FunctionBuilder::store_leaves(const Value& flat, const Addr& dest) {
     expect("store_leaves", types.flat(dest.pointee), flat.type);
@@ -690,13 +694,13 @@ Addr FunctionBuilder::element(const Addr& array, const Value& index, bool inboun
     expect("element index", types.i64(), index.type);
     const std::vector<std::pair<IrType, Ref>> indices{{types.i64(), sink.integer(types.i64(), "0")},
                                                       {types.i64(), index.ref}};
-    return {sink.gep(array.pointee, array.ptr, indices, inbounds), array.pointee->element,
+    return {emit().gep(array.pointee, array.ptr, indices, inbounds), array.pointee->element,
             array.root};
 }
 Addr FunctionBuilder::offset(const Addr& base, const Value& index) {
     expect("offset index", types.i64(), index.type);
     const std::vector<std::pair<IrType, Ref>> indices{{types.i64(), index.ref}};
-    return {sink.gep(base.pointee, base.ptr, indices, true), base.pointee, base.root};
+    return {emit().gep(base.pointee, base.ptr, indices, true), base.pointee, base.root};
 }
 
 Value FunctionBuilder::integer(IrType type, const std::string& digits) {
@@ -732,14 +736,14 @@ Value FunctionBuilder::icmp(Pred pred, const Value& a, const Value& b) {
         mismatch("icmp", "an integer or ptr", a.type);
     }
     expect("icmp", a.type, b.type);
-    return {types.i1(), sink.icmp(pred, a.type, a.ref, b.ref)};
+    return {types.i1(), emit().icmp(pred, a.type, a.ref, b.ref)};
 }
 Value FunctionBuilder::fcmp(FPred pred, const Value& a, const Value& b) {
     if (!floating(a.type)) {
         mismatch("fcmp", "a floating type", a.type);
     }
     expect("fcmp", a.type, b.type);
-    return {types.i1(), sink.fcmp(pred, a.type, a.ref, b.ref)};
+    return {types.i1(), emit().fcmp(pred, a.type, a.ref, b.ref)};
 }
 Value FunctionBuilder::binary(BinOp op, const Value& a, const Value& b) {
     bool fp = op == BinOp::FAdd || op == BinOp::FSub || op == BinOp::FMul || op == BinOp::FDiv;
@@ -747,13 +751,13 @@ Value FunctionBuilder::binary(BinOp op, const Value& a, const Value& b) {
         mismatch(text(op), fp ? "a floating type" : "an integer type", a.type);
     }
     expect(text(op), a.type, b.type);
-    return {a.type, sink.binary(op, a.type, a.ref, b.ref)};
+    return {a.type, emit().binary(op, a.type, a.ref, b.ref)};
 }
 Value FunctionBuilder::fneg(const Value& a) {
     if (!floating(a.type)) {
         mismatch("fneg", "a floating type", a.type);
     }
-    return {a.type, sink.fneg(a.type, a.ref)};
+    return {a.type, emit().fneg(a.type, a.ref)};
 }
 Value FunctionBuilder::cast(CastOp op, const Value& value, IrType to) {
     auto from = value.type;
@@ -784,7 +788,7 @@ Value FunctionBuilder::cast(CastOp op, const Value& value, IrType to) {
     if (!ok) {
         mismatch(std::string(text(op)) + " to " + to.text(), "a convertible type", from);
     }
-    return {to, sink.cast(op, from, value.ref, to)};
+    return {to, emit().cast(op, from, value.ref, to)};
 }
 Value FunctionBuilder::extract(const Value& aggregate, size_t index) {
     const auto* fields = types.fields(aggregate.type);
@@ -792,7 +796,7 @@ Value FunctionBuilder::extract(const Value& aggregate, size_t index) {
         mismatch("extractvalue " + std::to_string(index), "a struct with that field",
                  aggregate.type);
     }
-    return {(*fields)[index], sink.extract(aggregate.type, aggregate.ref, index)};
+    return {(*fields)[index], emit().extract(aggregate.type, aggregate.ref, index)};
 }
 Value FunctionBuilder::insert(const Value& aggregate, const Value& value, size_t index) {
     const auto* fields = types.fields(aggregate.type);
@@ -802,7 +806,7 @@ Value FunctionBuilder::insert(const Value& aggregate, const Value& value, size_t
     }
     expect("insertvalue", (*fields)[index], value.type);
     return {aggregate.type,
-            sink.insert(aggregate.type, aggregate.ref, value.type, value.ref, index)};
+            emit().insert(aggregate.type, aggregate.ref, value.type, value.ref, index)};
 }
 Value FunctionBuilder::overflow(Overflow op, const Value& a, const Value& b) {
     if (!lowering::integer(a.type)) {
@@ -834,12 +838,12 @@ Value FunctionBuilder::phi(IrType type,
         }
         edges.emplace_back(value.ref, from);
     }
-    return {type, sink.phi(type, edges)};
+    return {type, emit().phi(type, edges)};
 }
 
 void FunctionBuilder::br(const Value& condition, const std::string& yes, const std::string& no) {
     expect("br", types.i1(), condition.type);
-    sink.cond_br(condition.ref, yes, no);
+    emit().cond_br(condition.ref, yes, no);
     terminated = true;
 }
 void FunctionBuilder::switch_(const Value& value, const std::string& otherwise,
@@ -876,21 +880,21 @@ void FunctionBuilder::switch_(const Value& value, const std::string& otherwise,
         expect("switch case", value.type, match.type);
         targets.emplace_back(match.ref, target);
     }
-    sink.switch_(value.type, value.ref, otherwise, targets);
+    emit().switch_(value.type, value.ref, otherwise, targets);
     terminated = true;
 }
 void FunctionBuilder::ret() {
     expect("ret", result, types.void_type());
-    sink.ret_void();
+    emit().ret_void();
     terminated = true;
 }
 void FunctionBuilder::ret(const Value& value) {
     expect("ret", result, value.type);
-    sink.ret(value.type, value.ref);
+    emit().ret(value.type, value.ref);
     terminated = true;
 }
 void FunctionBuilder::unreachable() {
-    sink.unreachable();
+    emit().unreachable();
     terminated = true;
 }
 void FunctionBuilder::guard(const Value& failure, const Addr& message, const Addr& source,
@@ -959,7 +963,7 @@ std::optional<Value> FunctionBuilder::call(const Callee& callee, const std::vect
         }
         operands.push_back(arg.value.ref);
     }
-    const auto ref = sink.call(callee, operands, sret_pointer);
+    const auto ref = emit().call(callee, operands, sret_pointer);
     if (callee.result == types.void_type()) {
         return std::nullopt;
     }
