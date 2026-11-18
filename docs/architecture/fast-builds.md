@@ -92,10 +92,12 @@ Re-fit at step 2 (baselines `benchmarks/performance/2026-11-17/{windows,linux}-b
 quiet): budget tightened to the smallest of 1 / 1.5 / 2 / 2.5 / 3 / 4 / 5 / 6 / 7 / 8 x 10^k at or above the
 clang++ twin median (max of Win, Linux) wherever the old budget was looser; never loosened. Every O0 one-body /
 public / cold budget was already at or below clang++ -> unchanged. No-op exempt: its reference is Go (whole-project
-staleness check, 100k 179 ms), budget already below it; ninja / cargo no-op only stats a prebuilt graph (1-46 ms).
+staleness check, 100k 179 ms), budget already below it; ninja / cargo no-op only stats a prebuilt graph (10k / 100k
+1-46 ms, 1M cargo 149-155 ms) (lead decision: exemption accepted).
 p = provisional: 1M = 1 sample, Windows only (WSL 1M deferred to the P1a phase end); p cells are re-fitted at the
-P1a end from multi-sample Win + Linux data and may move either way without counting as loosening. Open (user): link-only 30 / 60 ms sits below the C twin's own link (clang driver + lld: Win 65 / 88,
-Linux 70-81 ms); keep as a stretch target for direct lld (step 5) or loosen. Crux today (whole program, one
+P1a end from multi-sample Win + Linux data and may move either way without counting as loosening (lead decision:
+accepted). Link-only 30 / 60 ms sits below the C twin's own link (clang driver + lld: Win 65-67 / 88-91, Linux
+70-81 ms) -> lead decision: kept as the stretch target for direct lld (step 5). Crux today (whole program, one
 codegen unit, rebuilt every time except no-op): 100k O0 one-body 3.7 s Win / 4.0 s Linux, O2 19.7 / 27.6 s; no-op
 745 / 546 ms -> every row misses, as expected before P1.
 
@@ -111,7 +113,8 @@ References:
   Target: one-body at 100k <= 0.2x clang++ and <= 0.1x rustc incremental, no-op <= Go.
   Win quiet medians, 100k O0 (ms): one-body C 117, C++ 321, Rust 866, Go 706, c3c 638 (always full); no-op Go 179.
   -> 0.2x clang++ = 64 ms, 0.1x rustc = 87 ms, both under the 150 ms budget and under the C twin's own link
-  (88 ms) -> open (user): keep 150 (ratio targets need step 5 direct lld + P2 incremental link) or tighten.
+  (88 ms) -> lead decision: keep 150; ratio targets stay aspirational (they need step 5 direct lld + P2
+  incremental link).
   No-op <= Go already holds in the budget (40 vs 179).
 - Unsourced claims, to be verified by web-reader before any external quote:
   - Jai: "~1M lines/s" goal (Blow streams);
@@ -528,18 +531,37 @@ Step 2 (twins + benchmark): `scripts/gen_project.py` emits C++ / Rust / Go / c3c
   Child-tree CPU ms per build (Win job object, CREATE_SUSPENDED then assign; POSIX RUSAGE_CHILDREN) -> `cpu_ms`,
   A/B `cpu_ratio_median`. Final baselines: 0 contended rows.
 - Host lease (cross-session, cross-OS: WSL cannot see Windows processes): `host-lease.json` {owner, purpose,
-  start, until}; waiter writes `<stem>.wait.json`; acquire = O_EXCL temp + link (free) / replace (expired or
-  corrupt) + read-back; corrupt / missing = free, logged; Windows sharing violations retried, never read as free;
-  max 60 min, renew only if nobody waits, else yield; POSIX SIGTERM -> SystemExit so the lease drops (a hard
-  kill, incl. Windows TerminateProcess, leaks it until `until`). Normal builds and
-  tests take no lease (ctest uses a private lease file).
+  start, until}; waiter writes `<stem>.wait.json` (re-asserted each poll while missing; another waiter's file is
+  never overwritten); acquire = O_EXCL temp + exclusive link (free) / rename of our own active lease (renew) /
+  stale (expired, corrupt, `until` past start + 60 min = capped) -> rename to a unique tombstone, bytes must equal
+  the stale record read, else put back -> link; read-back. Release uses the same tombstone check (never deletes
+  a takeover). Corrupt / missing = free, logged; Windows sharing violations retried, never read as free. Renew
+  only if nobody waits, else yield: release, then back off while the lease is free but another owner's wait
+  file is up, until it holds the lease or withdraws (max 2 polls + 15 s, then presumed gone). Owner default
+  `crux-<platform>-<host>-<pid>` (unique per run; every other owner, crux siblings included, is a separate
+  party). The bench renews before every build (margin 10 min >= 1.5x the longest build, 1M O2 ~5.2 min) and
+  yields only at sample boundaries; a lease that lapsed mid-sample is logged (`lease_events` "lapsed") and
+  flags that sample contended. POSIX SIGTERM -> SystemExit so the lease drops (a hard kill, incl. Windows
+  TerminateProcess, leaks it until `until`); a killed bench takes its build tree with it (POSIX process group,
+  Windows job with KILL_ON_JOB_CLOSE). Normal builds and tests take no lease (ctest uses a private lease file).
+- Build-tool detection: names lowercased, `.exe` and version suffix stripped (`clang++-23` -> `clang++`),
+  `cc` / `c++` included; our own ancestors (ctest, the shell) never count. Pure functions (merge, ratios,
+  contention, /proc/stat, process matching) covered by ctest `bench-units` (`fast`).
+- `harness_sha256` = sha256 of `scripts/benchmark_builds.py` at run start (each `--update` rerun records its
+  own). `--update` refuses another seed / generator format, keeps an ok row over an unavailable / skipped one
+  (`--allow-downgrade` overrides), records the rerun's `tools`, marks A/B pairs `stale` when crux is re-timed
+  without `--baseline-crux`.
 - Baselines (32-thread i9-13900K, 64 GB, WSL2 VM 32 GB; Win 11 clang 23.1.1 / Rust 1.99.1 / Go 1.26.5 / c3c 0.7.10; WSL2 Ubuntu
   clang 23.1.6 / Rust 1.94.1, no Go / c3c): 10k + 100k x 5 samples, 1M x 1 sample (Win only). Median wall ms,
   100k O0: one-body Crux 3668 / C 117 / C++ 321 / Rust 866 / Go 706 / c3c 638; cold 3855 / 901 / 3695 / 4050 /
   1456 / 657. 1M O0 one-body Crux 36.8 s / C 347 / C++ 568 / Rust 3714 / Go 1159 / c3c 4895; 1M O2 one-body
   Crux 304 s. Linux 100k O0 one-body Crux 3959 / C 103 / C++ 197 / Rust 548; O2 Crux 27.6 s vs Win 19.7 s. Rust
   link-only ~= no-op on both hosts: cargo re-copies the deleted exe from `deps/`, no relink -> not a link time.
-- Deferred: WSL 1M (host never quiet long enough; runs at the P1a phase end); Go + c3c on WSL (not installed).
+  Provenance: both Windows baselines predate the host lease (`settings.lease` null, no lease events; quiet
+  windows checked by load reads only); `cpu_ms` is null in all Windows 10k / 100k rows and in the 1M O2 public /
+  cold / link-only rows. Linux rows were taken under the lease, with `cpu_ms`. Not re-timed after the lease / merge fixes (harness hash in those files = the script as it was then).
+- Deferred: WSL 1M (host never quiet long enough; runs at the P1a phase end); Go + c3c + rustup on WSL (not
+  installed; lead decision: deferred to the user).
 - WSL run: `wsl -e` is a non-login shell -> `~/.cargo/bin` not on PATH -> Rust silently "unavailable". Invocation
   used: `PATH=~/.cargo/bin:$PATH python3 -I scripts/benchmark_builds.py --crux build-linux-release/crux
   --clang /usr/bin/clang-23 --sizes 10k,100k --wait-idle 25 --max-wait 600 --lease /mnt/c/repos/tmp/host-lease.json
