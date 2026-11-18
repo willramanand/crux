@@ -198,6 +198,19 @@ Doc check: G5 diff 0 (plain + trace); `ir-builder` ctest; G6 not raised.
 - Check: G5 diff 0 (plain + trace); ir-builder; G6 equal to 9a.
 - Stop if: a primitive emits > 1 instruction and is not a listed composite, or a snapshot diff cannot be fixed by a
   verbatim move.
+- Done (notes): `Ref` defined in builder.hpp (Value / Addr need it there); `Sink` + `TextSink` in sink.hpp,
+  TextSink in text_sink.cpp (escapes EXEMPT; MAXIMUM unchanged). `Sink::declare` is only the intrinsic declaration
+  (`ModuleBuilder::intrinsic` on first use); the module's own and the runtime's signatures never reach the sink.
+  `TextSink(IrTypes&, datalayout, triple)`: `finish()` assembles header, globals, the 4 runtime declares,
+  declarations, code. Temporaries number inside the sink (`open` resets) so `restart_temps` is gone. TextSink interns
+  named operands and constants by spelling (one spelling = one Ref, so `Ref ==` is the old string compare); instruction
+  results get a fresh Ref. `check_init` (validate) + `init_text` (render) split so the sink never re-checks.
+  Scratch / statement pools hold `Addr` (keyed by `IrType`), not slot names. `memcpy` / `memset0` / `overflow` are
+  `call`s of the registered intrinsic; `Value` / `Addr` are trivially copyable, so `std::move` of them went (clang-tidy
+  `performance-move-const-arg`), and `Backend::ResourceSlot` has a NOLINT for `bugprone-exception-escape` (its implicit
+  copy assignment turned noexcept, `Type::operator=(Type)` copies by value). Extra test sites beyond the plan:
+  `Addr{"@.msg0", ...}` guard sites (`sink.named`), `narrow` / `wide` argument asserts, `@a` / `@b` Values,
+  Fixture holds a `TextSink`. G5 2362/2362 identical, plain + trace; ir-builder goldens untouched.
 
 ## Step 10: LlvmSink
 Doc check: ctest `ir-sink-equivalence` (D22) over whole corpus, Win + Linux.
