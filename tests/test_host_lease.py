@@ -202,6 +202,7 @@ class LeaseTests(unittest.TestCase):
 
     def test_backoff_for_a_silent_waiter_is_bounded(self):
         self.waiting("vortex", 0.1)
+        silent = self.wait.read_bytes()
         logged = []
         begin = time.monotonic()
         record = host_lease.acquire(self.path, "crux-a", 5, "bench", poll=0.1, slack=0.1, log=logged.append)
@@ -211,6 +212,7 @@ class LeaseTests(unittest.TestCase):
         self.assertLess(elapsed, 5)
         self.assertTrue(any("presumed gone" in line for line in logged), logged)
         host_lease.release(self.path, "crux-a", log=quiet)
+        self.wait.write_bytes(silent)  # the same stale record shows up again (e.g. removal raced)
         logged.clear()
         host_lease.acquire(self.path, "crux-a", 5, "bench", poll=0.1, slack=0.1, log=logged.append)
         self.assertFalse(any("letting it go first" in line for line in logged),
