@@ -137,6 +137,8 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
       with its own OpenSSL/curl, no clashes; C over C++ deps (no C++ runtime/exceptions in std)
 - [ ] `P0007 stack overflow` runtime handler (Windows vectored handler, Linux sigaltstack), best-effort location;
       executables only, opt-in; never installed by a library
+- [ ] Error-return traces (spec §8): per-thread buffer on try/err paths, on in debug/fast-dev, printed by
+      `crux test` + `std::debug::error_trace()`
 - [ ] Lock entries validated (reachable) before loading (audit #13)
 - [ ] C ABI imports/exports (M3), `std::io` errors, `std::fs::file_size_utf8` + conformance + fault injection
 - [ ] Path/PathView, files, buffered I/O, env, args, time

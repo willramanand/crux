@@ -305,6 +305,8 @@ fn load_profile(path: StringView): Profile fails LoadError {
 - `match` handles errors locally. There is no catch stack, implicit exception propagation, or hidden cross-function unwinding.
 - Destructors and deferred actions cannot return an error to a scope that is already exiting. Fallible finishing operations are separate explicit calls.
 
+Error-return traces are a tooling aid, not semantics. When enabled, each failing `try` and each `return err(...)` records its return address in a per-thread buffer, reset when a new error starts; success paths pay nothing. Enabled by default in debug and fast-dev profiles, disabled by default in O2 release (opt-in flag). Buffer size is a build setting (default 32 most recent frames). `crux test` failures and, later, fallible `main` print the trace with source locations from debug info; `std::debug::error_trace()` exposes it. Enabling or disabling traces never changes program behavior.
+
 Panics represent violated runtime safety checks or unrecoverable programmer errors. Default behavior records location and aborts without unwinding. Freestanding targets supply the required panic hook, which cannot return normally. No safe API may turn a panic hook into resumption past a failed safety check. Stack traces are best-effort tooling, not guaranteed portable semantics.
 
 Allocation follows an explicit library contract: ordinary allocating operations abort on OOM through the configured handler; `try_` allocation/reservation APIs return `AllocError`. OOM handlers do not resume failed allocations. APIs promising recovery specify transactional state on failure. This choice must be documented rather than suggesting all allocations participate in `fails` automatically.
