@@ -1811,7 +1811,49 @@ class CompilerTests(unittest.TestCase):
             ("fn f(x:i32):u8{return x as u8;} fn main(){let x=f(256);}", "P0004"),
             ("fn f(x:i32):u32{return x as u32;} fn main(){let x=f(-1);}", "P0004"),
             ("fn f(x:u64):i64{return x as i64;} fn main(){let x=f(18446744073709551615);}", "P0004"),
+            # Range checks compare in the source type (fast-builds step 6): the first value past
+            # each bound panics.
+            ("fn f(x:u64):i64{return x as i64;} fn main(){let x=f(9223372036854775808);}", "P0004"),
+            ("fn f(x:i8):u8{return x as u8;} fn main(){let x=f(-128);}", "P0004"),
+            ("fn f(x:i8):u8{return x as u8;} fn main(){let x=f(-1);}", "P0004"),
+            ("fn f(x:u8):i8{return x as i8;} fn main(){let x=f(128);}", "P0004"),
+            ("fn f(x:i64):i32{return x as i32;} fn main(){let x=f(2147483648);}", "P0004"),
+            ("fn f(x:i64):i32{return x as i32;} fn main(){let x=f(-2147483649);}", "P0004"),
+            ("fn f(x:isize):u64{return x as u64;} fn main(){let x=f(-1);}", "P0004"),
+            ("fn f(x:i64):u32{return x as u32;} fn main(){let x=f(4294967296);}", "P0004"),
+            ("fn f(x:u64):u32{return x as u32;} fn main(){let x=f(4294967296);}", "P0004"),
+            ("fn f(x:u32):i16{return x as i16;} fn main(){let x=f(32768);}", "P0004"),
+            ("fn f(x:f64):i32{return x as i32;} fn main(){let x=f(2147483648.0);}", "P0004"),
+            ("fn f(x:f64):i32{return x as i32;} fn main(){let x=f(-2147483649.0);}", "P0004"),
+            ("fn f(x:f64):u8{return x as u8;} fn main(){let x=f(-1.0);}", "P0004"),
+            ("fn f(x:f64):u8{return x as u8;} fn main(){let x=f(256.0);}", "P0004"),
+            ("fn n(x:f64):f64{return x/x;} fn f(x:f64):i64{return x as i64;} "
+             "fn main(){let x=f(n(0.0));}", "P0004"),
         ]
+        # Every bound itself converts.
+        edges = """module tests::edges;
+fn a(x:u64):i64{return x as i64;} fn b(x:i8):u8{return x as u8;} fn c(x:u8):i8{return x as i8;}
+fn d(x:i64):i32{return x as i32;} fn e(x:isize):u64{return x as u64;}
+fn g(x:i64):u32{return x as u32;} fn h(x:u64):u32{return x as u32;} fn k(x:u32):i16{return x as i16;}
+fn m(x:f64):i32{return x as i32;} fn p(x:f64):u8{return x as u8;} fn q(x:u32):i64{return x as i64;}
+fn main():i32{
+    if (a(9223372036854775807) != 9223372036854775807 || a(0) != 0) { return 1; }
+    if (b(127) != 127 || b(0) != 0) { return 2; }
+    if (c(127) != 127 || c(0) != 0) { return 3; }
+    if (d(2147483647) != 2147483647 || d(-2147483648) != -2147483648) { return 4; }
+    if (e(9223372036854775807) != 9223372036854775807 || e(0) != 0) { return 5; }
+    if (g(4294967295) != 4294967295 || g(0) != 0) { return 6; }
+    if (h(4294967295) != 4294967295) { return 7; }
+    if (k(32767) != 32767 || k(0) != 0) { return 8; }
+    if (m(2147483647.0) != 2147483647 || m(-2147483648.0) != -2147483648) { return 9; }
+    if (m(-2147483648.5) != -2147483648 || p(255.5) != 255 || p(-0.5) != 0) { return 10; }
+    if (q(4294967295) != 4294967295) { return 11; }
+    return 42;
+}
+"""
+        for mode in ("debug", "release"):
+            with self.subTest(edges=True, mode=mode):
+                self.native(edges, 42, mode=mode)
         for body, panic in bodies:
             for mode in ("debug", "release"):
                 with self.subTest(body=body, mode=mode):
