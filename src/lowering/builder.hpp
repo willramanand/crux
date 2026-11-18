@@ -392,7 +392,7 @@ class FunctionBuilder {
     std::string name, block;
     IrType result;
     // The parameters define() named -> their signature types (argument()).
-    std::map<std::string, IrType> arguments;
+    std::map<std::string, IrType> parameter_types;
     // 64-bit: labels and counters number across the whole program's module, so a 32-bit counter
     // would be a program-size cap (and signed overflow undefined).
     uint64_t temporary = 0, label_id = 0, counter_id = 0;

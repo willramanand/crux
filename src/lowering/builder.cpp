@@ -428,9 +428,9 @@ void FunctionBuilder::define(const std::string& linkage, const Callee& callee,
         type_mismatch("define @" + callee.name, "its registered signature", "a different one",
                       callee.name);
     }
-    arguments.clear();
+    parameter_types.clear();
     for (size_t i = 0; i < parameters.size(); ++i) {
-        arguments[parameters[i].name] = callee.params[i];
+        parameter_types[parameters[i].name] = callee.params[i];
     }
     auto& out = module.code;
     out << "define " << linkage << ' ' << result_text(callee) << " @" << callee.name << '(';
@@ -466,7 +466,7 @@ void FunctionBuilder::close() {
     frame.str("");
     body.str("");
     slots.clear();
-    arguments.clear();
+    parameter_types.clear();
     chain_successors.clear();
 }
 std::string FunctionBuilder::temp() {
@@ -533,8 +533,8 @@ Addr FunctionBuilder::parameter(const std::string& parameter_name, IrType pointe
     return {parameter_name, pointee, parameter_name};
 }
 Value FunctionBuilder::argument(const std::string& argument_name) const {
-    auto found = arguments.find(argument_name);
-    if (found == arguments.end()) {
+    auto found = parameter_types.find(argument_name);
+    if (found == parameter_types.end()) {
         type_mismatch("argument", "a parameter of @" + name, argument_name, name);
     }
     return {found->second, argument_name};
