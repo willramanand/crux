@@ -83,6 +83,23 @@ void types() {
         threw = true;
     }
     require(threw, "a different second body throws");
+    // Layout (checked against llc on the suite corpus, fast-builds.md step 6 notes).
+    require(t.alloc_size(p) == 16 && t.alignment(p) == 8, "named struct layout");
+    require(t.alloc_size(t.literal({t.i1(), p}, true)) == 24, "optional layout");
+    require(t.alloc_size(result) == 24, "result layout");
+    require(t.alloc_size(t.literal({}, false)) == 0, "empty struct layout");
+    require(t.alloc_size(t.literal({t.i32(), t.i8()}, false)) == 8, "tail padding");
+    require(t.alloc_size(t.array(3, t.literal({t.i64(), t.i1()}, false))) == 48, "array stride");
+    require(t.alloc_size(t.integer(128)) == 16 && t.alignment(t.integer(128)) == 16, "i128");
+    require(t.alloc_size(t.literal({t.i8(), t.integer(16), t.f32(), t.f64(), t.ptr()}, false)) == 24,
+            "mixed scalars");
+    threw = false;
+    try {
+        t.alloc_size(t.named("crux_user_Opaque"));
+    } catch (const std::logic_error&) {
+        threw = true;
+    }
+    require(threw, "no layout without a body");
 }
 
 void goldens() {
@@ -111,10 +128,8 @@ void goldens() {
             f.fn.unreachable();
         },
         head + "  %agg0 = alloca %crux_user_P\n  %agg1 = alloca %crux_user_P\n"
-               "  call void @llvm.memcpy.p0.p0.i64(ptr %agg0, ptr %agg1, i64 ptrtoint (ptr "
-               "getelementptr (%crux_user_P, ptr null, i32 1) to i64), i1 false)\n"
-               "  call void @llvm.memset.p0.i64(ptr %agg1, i8 0, i64 ptrtoint (ptr getelementptr "
-               "(%crux_user_P, ptr null, i32 1) to i64), i1 false)\n"
+               "  call void @llvm.memcpy.p0.p0.i64(ptr %agg0, ptr %agg1, i64 24, i1 false)\n"
+               "  call void @llvm.memset.p0.i64(ptr %agg1, i8 0, i64 24, i1 false)\n"
                "  %v0 = getelementptr %crux_user_P, ptr %agg0, i32 0, i32 1, i32 0\n  "
                "unreachable\n}\n\n",
         "memcpy/memset/field");

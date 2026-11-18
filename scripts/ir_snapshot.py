@@ -10,7 +10,7 @@ corpus. --normalize-prologue compares each function's entry-block alloca prologu
 multiset, renumbers %otN/%matchN/%deferN by first use in the body and drops allocas the body
 never references (reported); everything after the prologue must match exactly.
 --normalize-host compares snapshots taken on different hosts (Windows vs Linux): the embedded
-source path globals, the target triple and the non-Windows "probe-stack" attribute are masked.
+source path globals, the target datalayout + triple and the non-Windows "probe-stack" attribute are masked.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -153,11 +153,13 @@ def normalize(text, stats):
 
 HOST_SOURCE = re.compile(r'^(@\.source\.\d+) = private unnamed_addr constant \[\d+ x i8\] c".*"$', re.M)
 HOST_TRIPLE = re.compile(r'^target triple = ".*"$', re.M)
+HOST_LAYOUT = re.compile(r'^target datalayout = ".*"$', re.M)
 
 
 def normalize_host(text):
     text = HOST_SOURCE.sub(r"\1 = <source path>", text)
     text = HOST_TRIPLE.sub("target triple = <host>", text)
+    text = HOST_LAYOUT.sub("target datalayout = <host>", text)
     return text.replace(' "probe-stack"="inline-asm"', "")
 
 

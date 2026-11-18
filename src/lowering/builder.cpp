@@ -225,6 +225,60 @@ const std::vector<IrType>* IrTypes::fields(IrType type) const {
     }
     return &type->fields;
 }
+uint64_t IrTypes::alignment(IrType type) const {
+    switch (type->kind) {
+    case IrTypeNode::Int:
+        if (type->bits <= 8) {
+            return 1;
+        }
+        if (type->bits == 16 || type->bits == 32 || type->bits == 64 || type->bits == 128) {
+            return type->bits / 8;
+        }
+        break;
+    case IrTypeNode::Float:
+        return 4;
+    case IrTypeNode::Double:
+    case IrTypeNode::Ptr:
+        return 8;
+    case IrTypeNode::Array:
+        return alignment(type->element);
+    case IrTypeNode::Struct: {
+        const auto* body = fields(type);
+        if (!body) {
+            break;
+        }
+        uint64_t align = 1;
+        for (auto field : *body) {
+            align = std::max(align, alignment(field));
+        }
+        return align;
+    }
+    case IrTypeNode::Void:
+        break;
+    }
+    throw std::logic_error("internal error: IR type mismatch: no layout for " + type.text());
+}
+uint64_t IrTypes::alloc_size(IrType type) const {
+    const auto round_up = [](uint64_t size, uint64_t align) { return (size + align - 1) / align * align; };
+    switch (type->kind) {
+    case IrTypeNode::Array:
+        return type->length * alloc_size(type->element);
+    case IrTypeNode::Struct: {
+        const auto* body = fields(type);
+        if (!body) {
+            break;
+        }
+        uint64_t size = 0;
+        for (auto field : *body) {
+            size = round_up(size, alignment(field)) + alloc_size(field);
+        }
+        return round_up(size, alignment(type));
+    }
+    default:
+        return alignment(type);
+    }
+    throw std::logic_error("internal error: IR type mismatch: no layout for " + type.text());
+}
 
 Addr Addr::assume(const Value& pointer, IrType pointee) {
     if (pointer.type->kind != IrTypeNode::Ptr) {
@@ -519,8 +573,7 @@ Value FunctionBuilder::poison(IrType type) const {
     return {type, "poison"};
 }
 Value FunctionBuilder::size_of(IrType type) const {
-    return {types.i64(),
-            "ptrtoint (ptr getelementptr (" + type.text() + ", ptr null, i32 1) to i64)"};
+    return {types.i64(), std::to_string(types.alloc_size(type))};
 }
 Value FunctionBuilder::constant(IrType type, const std::string& text) const {
     return {type, text};

@@ -102,6 +102,10 @@ class IrTypes {
     void set_body(IrType named, const std::vector<IrType>& fields);
     // The fields of a literal struct or of a named struct with a body; nullptr otherwise.
     const std::vector<IrType>* fields(IrType type) const;
+    // LLVM's alloc size and ABI alignment of `type` in bytes under every datalayout of
+    // target.cpp (all share it: ptr / i64 / double 8, i128 16, natural C struct layout).
+    uint64_t alloc_size(IrType type) const;
+    uint64_t alignment(IrType type) const;
 
   private:
     IrType intern(IrTypeNode node);
@@ -287,7 +291,7 @@ class FunctionBuilder {
     Value floating_constant(IrType type, const std::string& bits) const;
     Value boolean(bool value) const;
     Value poison(IrType type) const;
-    // `ptrtoint (ptr getelementptr (T, ptr null, i32 1) to i64)`.
+    // The alloc size of `type` as an i64 literal (IrTypes::alloc_size).
     Value size_of(IrType type) const;
     // Escape hatch (counted): constant text the builder cannot check, such as floating bits,
     // zeroinitializer and array literals.

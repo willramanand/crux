@@ -13,6 +13,8 @@ struct TargetDescription {
     const char* environment;
     const char* llvm_triple;
     unsigned pointer_bits;
+    // clang's `target datalayout` for the triple; lowering sizes follow it.
+    const char* llvm_datalayout = "";
     bool family(std::string_view family_name) const;
 };
 std::span<const TargetDescription> target_descriptions();

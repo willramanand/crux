@@ -137,6 +137,9 @@ std::string Backend::run() {
         emit_drop(type);
     }
     return "; Crux typed value lowering; runtime checks precede optimization\n" +
+           (*program.target->llvm_datalayout
+                ? std::string("target datalayout = \"") + program.target->llvm_datalayout + "\"\n"
+                : std::string()) +
            std::string("target triple = \"") + program.target->llvm_triple + "\"\n" +
            module.globals_text() + "\ndeclare void @crux_panic(ptr, ptr, i32, i32) noreturn\n" +
            "declare ptr @crux_allocate(i64, ptr, ptr, i32, i32)\n"
