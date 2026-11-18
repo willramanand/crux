@@ -841,8 +841,9 @@ def merge(old, new):
     merged["generator"] = old["generator"] | new["generator"]
     merged["tools"] = old["tools"] | new["tools"]
     keys = {(r["size"], r["opt"], r["scenario"]) for r in results}
-    merged["ab"] = [r for r in old["ab"] if (r["size"], r["opt"], r["scenario"]) not in
-                    {(k[0], k[1], k[2]) for k in replaced}] + new["ab"]
+    # Old A/B pairs go only where the new run measured pairs (a run without crux keeps them).
+    paired = {(r["size"], r["opt"], r["scenario"]) for r in new["ab"]}
+    merged["ab"] = [r for r in old["ab"] if (r["size"], r["opt"], r["scenario"]) not in paired] + new["ab"]
     merged["ab"] = [r for r in merged["ab"] if (r["size"], r["opt"], r["scenario"]) in keys]
     merged["reruns"] = old.get("reruns", []) + [
         {name: new[name] for name in ("invocation", "started_utc", "finished_utc", "harness_sha256", "load",
