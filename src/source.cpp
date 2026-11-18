@@ -461,11 +461,14 @@ namespace {
 // children) instead of spelling the name once more. Resolved types reach here with shared
 // names (alias expansions, nominal types, canonical primitives), so each use of a long alias
 // costs O(1); only a new distinct type spells a new name, and those bytes are counted.
+// The parts' alias spellings are part of the key: the stored Type keeps its parts, and a
+// diagnostic about `B?` must name `B`, not the alias of whichever use built it first.
 struct TypeKey {
     Type::Form form;
     const std::string* element;
     const std::string* error;
     uint64_t length;
+    std::string element_spelling, error_spelling;
     bool operator==(const TypeKey&) const = default;
 };
 struct TypeKeyHash {
@@ -473,6 +476,8 @@ struct TypeKeyHash {
         size_t h = std::hash<const void*>{}(key.element);
         h = h * 1000003u ^ std::hash<const void*>{}(key.error);
         h = h * 1000003u ^ std::hash<uint64_t>{}(key.length);
+        h = h * 1000003u ^ std::hash<std::string>{}(key.element_spelling);
+        h = h * 1000003u ^ std::hash<std::string>{}(key.error_spelling);
         return h * 1000003u ^ static_cast<size_t>(key.form);
     }
 };
@@ -528,19 +533,20 @@ Type canonical_type(const TypeName& name) {
     return found->second;
 }
 Type Type::result(Type value, Type error) {
-    return interned({Result, value.name.identity(), error.name.identity(), 0},
-                    [&] { return make_result(std::move(value), std::move(error)); });
+    return interned(
+        {Result, value.name.identity(), error.name.identity(), 0, value.spelling, error.spelling},
+        [&] { return make_result(std::move(value), std::move(error)); });
 }
 Type Type::array(Type element, uint64_t length, std::string length_text) {
     if (!length_text.empty()) {
         // Unresolved parser spelling: carries its own length expression, never shared.
         return make_array(std::move(element), length, std::move(length_text));
     }
-    return interned({Array, element.name.identity(), nullptr, length},
+    return interned({Array, element.name.identity(), nullptr, length, element.spelling, {}},
                     [&] { return make_array(std::move(element), length, {}); });
 }
 Type Type::compose(Form form, Type element) {
-    return interned({form, element.name.identity(), nullptr, 0},
+    return interned({form, element.name.identity(), nullptr, 0, element.spelling, {}},
                     [&] { return make_composite(form, std::move(element)); });
 }
 Type Type::make_result(Type value, Type error) {

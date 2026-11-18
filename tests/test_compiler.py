@@ -4541,6 +4541,11 @@ fn main(): i32 {
         data = self.reject("module main; type Bytes = u8[4]; fn f(x: Bytes): u8[3] { return x; } "
                            "fn main() {}", "E0102")
         self.assertIn("expected u8[3], found Bytes (= u8[4])", data["diagnostics"][0]["message"])
+        # Review finding: composites are interned, and an alias spelling of a part must not leak
+        # from the first use that built `A?` into a later `B?` of the same underlying type.
+        data = self.reject("module main; type A = u8[2]; type B = u8[2]; fn f(x: A?) {} "
+                           "fn g(y: B?) { if let v = y { let z: i32 = v; } } fn main() {}", "E0102")
+        self.assertIn("found B (= u8[2])", data["diagnostics"][0]["message"])
         # Modules: pub aliases import like other items; private ones do not.
         files = {
             "main.cx": "module app; import data; import data::Word; "
