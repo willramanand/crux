@@ -285,18 +285,23 @@ Allocation follows an explicit library contract: ordinary allocating operations 
 
 Factories are named functions. Each field is initialized before publication. If evaluation fails during construction, initialized fields are cleaned up in reverse initialization order. No destructor runs on an incomplete outer object; initialized fields remain independently owned until construction completes.
 
+A field may declare a default: `struct Config { retries: u32 = 3; }`. The default is a constant expression (section 13 rules; no runtime calls, allocation, or side effects). An initializer may omit defaulted fields; every field without a default must be given. Private fields and their defaults stay governed by the defining module: an initializer outside it cannot name private fields, so a type with private fields is still built by its factories.
+
 Compiler-recognized destructor syntax:
 
 ```c
-drop fn File(self: &mut File) {
-    // Release this type's foreign handle through an audited wrapper.
-    // Owned fields are destroyed automatically after this body.
+drop File {
+    // `self: File` is the owned, fully initialized object.
+    close_handle(self.handle);       // audited wrapper
+    pool.give_back(move self.buffer); // fields may be moved out
+    // Fields not moved out are destroyed after this body.
 }
 ```
 
-- There is at most one destructor per type, declared in its defining module. It is not an ordinary callable method.
-- The destructor cannot declare `fails`, suspend, resurrect the object, move fields out of the object, or publish a reference to it.
-- After the destructor body, owned fields are destroyed in reverse declaration order. Ordinary aggregates need no custom destructor.
+- There is at most one destructor per type, declared in its defining module. It is not an ordinary callable method and cannot be invoked by name; it runs only through ownership cleanup.
+- `self` is implicitly declared as the owned object (`self: T`). Passing is by address in the ABI; no copy is made.
+- The body may move or destructure fields out of `self`. It cannot move, store, or return `self` as a whole, publish a reference to `self` or its remaining fields beyond the body, declare `fails`, or suspend. The object's own destructor never runs again (no resurrection).
+- After the body, fields still owned by `self` are destroyed in reverse declaration order. Ordinary aggregates need no custom destructor.
 - Safe destruction runs once on ordinary exit, early return, error propagation, reassignment, and completed cancellation. Moving ownership transfers cleanup responsibility.
 - A moved-from field makes its aggregate unusable until reinitialized. Partial moves are forbidden for types with custom destructors and may initially be rejected for all aggregates with an explicit limitation diagnostic.
 - Destructors are not guaranteed after abort, process kill, or power loss. Deterministic cleanup is not a promise that destructor bodies never block.
@@ -312,6 +317,22 @@ try run_interaction();
 Cleanup uses one reverse-registration sequence for initialized locals and deferred actions: an initialized local registers destruction; a defer registers its call. A move disarms the old local's cleanup. This ordering ensures later deferred actions run before earlier-owned locals they borrow. The compiler checks captures rather than relying only on ordering.
 
 Do not manually close a resource with `defer` when its owner already guarantees the same close. Use explicit `finish`, `flush`, or `commit` calls returning `fails` when successful completion matters, leaving destruction to release resources.
+
+`errdefer call_expression;` follows the `defer` rules but runs only when the block is left through an error exit: a failing `try`, or a `return` of an `err(...)` result. It shares the same reverse-registration sequence. It lets a factory undo earlier setup steps whose results are not yet owned fields.
+
+### Linear types (must finish)
+
+```c
+linear struct BufferedWriter { file: File; buffer: u8[4096]; used: usize; }
+
+fn BufferedWriter.finish(self: BufferedWriter) fails IoError { ... }
+```
+
+- A `linear` type's value must be consumed before every success exit of its scope: moved into a function or field that takes it by value, returned, or moved into another linear owner. Letting it fall out of scope on a normal exit, overwriting it by reassignment, or `discard`-ing it is a compile error naming the consuming functions.
+- On an error exit (failing `try`, `return err(...)`) a live linear value is cleaned up normally: its destructor if declared, then its fields. Panics abort (section 8), as for every type.
+- An aggregate or array with a linear field or element is linear. Generic containers of linear values are specified with generics (section 11).
+- Linear types are never copyable. A `c struct` cannot be linear.
+- Use linear types where silently skipping a fallible finishing step loses data (buffered writers, transactions, commit protocols). Ordinary resources keep a plain destructor.
 
 ## 10. Text, bytes, arrays, and paths
 
@@ -694,9 +715,9 @@ function    = modifiers "fn" [ identifier "." ] identifier
 parameter   = [ "var" ] identifier ":" type ;
 binding     = ( "let" | "var" ) identifier [ ":" type ] "=" expression ";" ;
 constant    = [ "pub" ] "const" identifier ":" type "=" const_expr ";" ;
-struct      = [ "pub" ] [ "c" | "reflect" ] "struct" identifier [ generic_params ]
-              "{" { [ "pub" ] identifier ":" type ";" } "}" ;
-destructor  = "drop" "fn" identifier "(" "self" ":" "&mut" identifier ")" block ;
+struct      = [ "pub" ] [ "c" | "reflect" | "linear" ] "struct" identifier [ generic_params ]
+              "{" { [ "pub" ] identifier ":" type [ "=" const_expr ] ";" } "}" ;
+destructor  = "drop" identifier block ;
 target_annotation = "@" "target" "::" ( "os" | "arch" | "family" ) "(" string_literal ")" ;
 type        = prefix_type [ "?" ] ;
 prefix_type = "own" prefix_type | "&" [ "mut" ] prefix_type | postfix_type ;
@@ -705,7 +726,7 @@ atom_type   = module_path [ "<" type { "," type } ">" ] | "(" type ")"
             | "extern" "C" "fn" "(" [ type_list ] ")" [ ":" type ] ;
 initializer = [ module_path [ "." identifier ] ] "{" [ field_init { "," field_init } [ "," ] ] "}" ;
 field_init  = identifier ":" expression ;
-defer_stmt  = "defer" call_expression ";" ;
+defer_stmt  = ( "defer" | "errdefer" ) call_expression ";" ;
 try_expr    = "try" unary_expression ;
 move_expr   = "move" place_expression ;
 task_scope  = "tasks" block ;

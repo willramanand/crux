@@ -103,6 +103,8 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
 
 - [ ] General generics (monomorphized structs/functions), needed by `Array<T>`, `Map`, `Slice<T>` APIs
 - [ ] Remaining M2: optional matching, partial moves, result obligations through owners/refs
+- [ ] Destruction redesign (spec §9, user 2026-11-18): `drop T { }` with owned `self` (fields may move out),
+      field defaults (const), `errdefer`, `linear struct` must-finish types; replace `drop fn` (no compat)
 - [ ] CFG worklist borrow/liveness (linear in loop nesting) + E0202/E0902 split (audit #4, #7)
 - [ ] Reject private types in `pub` interfaces (audit #10, spec clarified); iterative operator chains (#12)
 - [ ] `unsafe` boundary + raw pointers `T*` (spec section on unsafe), needed for audited primitives
