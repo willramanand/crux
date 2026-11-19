@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <exception>
+#include <vector>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -54,15 +55,15 @@ size_t calling_thread_stack() noexcept {
 thread_local size_t stack_budget = calling_thread_stack();
 
 struct Task {
-    const std::function<int()>* body;
+    const std::function<void(size_t)>* body;
+    size_t index;
     size_t budget;
-    int result = 1;
     std::exception_ptr error;
 };
 void run_task(Task& task) {
     stack_budget = task.budget;
     try {
-        task.result = (*task.body)();
+        (*task.body)(task.index);
     } catch (...) {
         task.error = std::current_exception();
     }
@@ -90,47 +91,69 @@ bool thread_start_fault() {
     const auto value = environment_value("CRUX_INTERNAL_STACK_THREAD");
     return value && *value == "fail";
 }
-bool start_and_join(Task& task) {
-    if (thread_start_fault()) {
-        return false;
-    }
 #ifdef _WIN32
-    HANDLE thread = CreateThread(nullptr, task.budget, thread_entry, &task,
-                                 STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
-    if (!thread) {
-        return false;
-    }
-    WaitForSingleObject(thread, INFINITE);
-    CloseHandle(thread);
+using Thread = HANDLE;
+#else
+using Thread = pthread_t;
+#endif
+bool start(Task& task, Thread& thread) {
+#ifdef _WIN32
+    thread = CreateThread(nullptr, task.budget, thread_entry, &task,
+                          STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
+    return thread != nullptr;
 #else
     pthread_attr_t attributes;
     if (pthread_attr_init(&attributes) != 0) {
         return false;
     }
-    pthread_t thread;
     const bool started = pthread_attr_setstacksize(&attributes, task.budget) == 0 &&
                          pthread_create(&thread, &attributes, thread_entry, &task) == 0;
     pthread_attr_destroy(&attributes);
-    if (!started) {
-        return false;
-    }
+    return started;
+#endif
+}
+void join(Thread thread) {
+#ifdef _WIN32
+    WaitForSingleObject(thread, INFINITE);
+    CloseHandle(thread);
+#else
     pthread_join(thread, nullptr);
 #endif
-    return true;
 }
 } // namespace
+size_t run_on_frontend_threads(size_t count, const std::function<void(size_t)>& body) {
+    if (count == 0 || thread_start_fault()) {
+        return 0;
+    }
+    std::vector<Task> tasks(count, Task{&body, 0, frontend_stack(), {}});
+    std::vector<Thread> threads(count);
+    size_t started = 0;
+    for (; started < count; ++started) {
+        tasks[started].index = started;
+        if (!start(tasks[started], threads[started])) {
+            break;
+        }
+    }
+    for (size_t i = 0; i < started; ++i) {
+        join(threads[i]);
+    }
+    for (size_t i = 0; i < started; ++i) {
+        if (tasks[i].error) {
+            std::rethrow_exception(tasks[i].error);
+        }
+    }
+    return started;
+}
 int run_on_frontend_stack(const std::function<int()>& body) {
-    Task task{&body, frontend_stack(), 1, {}};
-    if (!start_and_join(task)) {
+    int result = 1;
+    const std::function<void(size_t)> task = [&](size_t) { result = body(); };
+    if (run_on_frontend_threads(1, task) == 0) {
         // No address space or thread for the big stack (a constrained host): compile on the
         // calling thread instead. Its budget (calling_thread_stack) stays in force, so the
         // depth guards shrink to fit it and deep sources get E0002 rather than a crash.
         return body();
     }
-    if (task.error) {
-        std::rethrow_exception(task.error);
-    }
-    return task.result;
+    return result;
 }
 size_t current_stack_budget() {
     return stack_budget;

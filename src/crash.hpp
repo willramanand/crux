@@ -33,7 +33,11 @@ constexpr int fatal_exit_code = 1;
 // SIGSEGV / SIGBUS / SIGILL / SIGFPE / SIGABRT, handled on an alternate signal stack) writes
 // `envelope.crash` and exits with crash_exit_code. crash_fatal_error writes the fatal envelope.
 // Flushes stdout / stderr on entry; restores the previous handlers (and alternate stack) on exit.
-// One guard at a time per process.
+// One guard at a time per process. Only threads inside the guard are covered: the thread that
+// constructed it and threads inside a ThreadScope. A fault on any other thread takes the
+// default action (POSIX: the signal's default; Windows: the next exception filter). The first
+// fault of the process reports and exits; a fault racing it on another thread parks that
+// thread until the process ends, so exactly one report is written.
 class CrashGuard {
   public:
     explicit CrashGuard(CrashEnvelope envelope);
@@ -42,6 +46,27 @@ class CrashGuard {
     CrashGuard& operator=(const CrashGuard&) = delete;
     CrashGuard(CrashGuard&&) = delete;
     CrashGuard& operator=(CrashGuard&&) = delete;
+
+    // RAII, on a worker thread while a CrashGuard is active on another thread (P1c 13): puts
+    // the calling thread under the guard. POSIX: installs a per-thread alternate signal stack
+    // (signal stacks are per thread, handlers per process), restored on exit.
+    class ThreadScope {
+      public:
+        ThreadScope();
+        ~ThreadScope();
+        ThreadScope(const ThreadScope&) = delete;
+        ThreadScope& operator=(const ThreadScope&) = delete;
+        ThreadScope(ThreadScope&&) = delete;
+        ThreadScope& operator=(ThreadScope&&) = delete;
+
+      private:
+#ifdef _WIN32
+        bool previous = false;
+#else
+        struct Stack;
+        std::unique_ptr<Stack> stack;
+#endif
+    };
 
   private:
     CrashEnvelope envelope;

@@ -22,6 +22,12 @@ constexpr size_t main_thread_stack_size = size_t{8} * 1024 * 1024;
 // started, `body` runs on the calling thread under its own budget (below), so the depth guards
 // shrink instead of the invocation failing.
 int run_on_frontend_stack(const std::function<int()>& body);
+// Starts up to `count` threads with run_on_frontend_stack's reservation and budget, runs
+// body(i) on the i-th (i = 0 .. started - 1), joins them all and returns how many started.
+// Starting stops at the first thread that cannot be started (0: none, the caller runs the work
+// itself); CRUX_INTERNAL_STACK_THREAD=fail makes every start fail. After the join, the lowest
+// started thread's escaped exception (if any) is rethrown on the calling thread.
+size_t run_on_frontend_threads(size_t count, const std::function<void(size_t)>& body);
 // Stack budget of the calling thread: its run_on_frontend_stack reservation, else
 // main_thread_stack_size (on POSIX lowered to the RLIMIT_STACK soft limit, `ulimit -s`).
 size_t current_stack_budget();

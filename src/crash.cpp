@@ -28,6 +28,19 @@ namespace {
 std::atomic<const CrashEnvelope*> active{nullptr};
 static_assert(std::atomic<const CrashEnvelope*>::is_always_lock_free,
               "the crash handlers read the active envelope from a signal handler");
+// Set once by the first fault (crash or LLVM fatal error) of the process: that thread writes the
+// report and ends the process; any later one parks (P1c 13: CGUs fault on worker threads).
+std::atomic<bool> claimed{false};
+static_assert(std::atomic<bool>::is_always_lock_free,
+              "the crash handlers claim the report from a signal handler");
+// Whether the calling thread is under the active guard (its constructor's thread, or inside a
+// ThreadScope). Read by the handlers: static TLS on POSIX (initial-exec, no lazy allocation in a
+// signal handler).
+#ifdef _WIN32
+thread_local bool guarded = false;
+#else
+[[gnu::tls_model("initial-exec")]] thread_local bool guarded = false;
+#endif
 
 // Writes all of `size` bytes to `fd`, ignoring failure (nothing better can be done). Async-signal
 // safe: WriteFile / write only.
@@ -68,7 +81,22 @@ void write_to_fd(void* fd, const char* data, size_t size) {
 #endif
     _exit(status);
 }
+// The first caller returns and writes the report; every later one waits here for the first to
+// end the process. Async-signal safe: one lock-free exchange, then pause / Sleep.
+void claim_report() {
+    if (!claimed.exchange(true)) {
+        return;
+    }
+    for (;;) {
+#ifdef _WIN32
+        Sleep(INFINITE);
+#else
+        pause();
+#endif
+    }
+}
 void write_crash() {
+    claim_report();
     if (const auto* envelope = active.load()) {
         write_all(envelope->fd, envelope->crash.data(), envelope->crash.size());
     } else {
@@ -79,12 +107,19 @@ void write_crash() {
 
 #ifdef _WIN32
 LONG WINAPI on_unhandled_exception(EXCEPTION_POINTERS* /*exception*/) {
+    if (!guarded) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
     write_crash();
     end_process(crash_exit_code);
 }
 // abort() in cruxc's own CRT (std::terminate, a CRT check, a failed assert) raises SIGABRT before
-// it fast-fails; the fast fail itself bypasses every exception filter.
+// it fast-fails; the fast fail itself bypasses every exception filter. Outside the guard the
+// handler returns and abort() goes on to end the process (status 3).
 void on_abort(int /*signal*/) {
+    if (!guarded) {
+        return;
+    }
     write_crash();
     end_process(crash_exit_code);
 }
@@ -95,15 +130,35 @@ constexpr size_t crash_signal_count = sizeof crash_signals / sizeof crash_signal
 // Room for the handler (write + _exit) even after a stack overflow; MINSIGSTKSZ is not a
 // constant on every libc.
 constexpr size_t alternate_stack_size = size_t{64} * 1024;
-void on_signal(int /*signal*/) {
+// Outside the guard: the default action, re-raised (pending while the handler runs, delivered on
+// return; a hardware fault re-executes and takes it at once).
+void on_signal(int signal) {
+    if (!guarded) {
+        struct sigaction fallback{};
+        fallback.sa_handler = SIG_DFL;
+        sigemptyset(&fallback.sa_mask);
+        sigaction(signal, &fallback, nullptr);
+        raise(signal);
+        return;
+    }
     write_crash();
     end_process(crash_exit_code);
+}
+// The calling thread's alternate signal stack (room for the handlers after a stack overflow):
+// `memory` holds it, `old_stack` gets the previous one. False if sigaltstack refused it.
+bool install_alternate_stack(std::vector<char>& memory, stack_t& old_stack) {
+    memory.resize(alternate_stack_size);
+    stack_t stack{};
+    stack.ss_sp = memory.data();
+    stack.ss_size = memory.size();
+    return sigaltstack(&stack, &old_stack) == 0;
 }
 #endif
 } // namespace
 
 struct CrashGuard::Saved {
     const CrashEnvelope* previous = nullptr;
+    bool guarded = false;
 #ifdef _WIN32
     LPTOP_LEVEL_EXCEPTION_FILTER filter = nullptr;
     _crt_signal_t abort_handler = SIG_DFL;
@@ -130,11 +185,7 @@ CrashGuard::CrashGuard(CrashEnvelope envelope)
     // No "abort() has been called" report (a dialog in Debug builds) before the handler runs.
     saved->abort_behavior = _set_abort_behavior(0, abort_behavior_mask);
 #else
-    saved->stack.resize(alternate_stack_size);
-    stack_t stack{};
-    stack.ss_sp = saved->stack.data();
-    stack.ss_size = saved->stack.size();
-    saved->stack_set = sigaltstack(&stack, &saved->old_stack) == 0;
+    saved->stack_set = install_alternate_stack(saved->stack, saved->old_stack);
     struct sigaction action{};
     action.sa_handler = on_signal;
     sigemptyset(&action.sa_mask);
@@ -143,8 +194,11 @@ CrashGuard::CrashGuard(CrashEnvelope envelope)
         sigaction(crash_signals[i], &action, &saved->old_actions[i]);
     }
 #endif
+    saved->guarded = guarded;
+    guarded = true;
 }
 CrashGuard::~CrashGuard() {
+    guarded = saved->guarded;
 #ifdef _WIN32
     _set_abort_behavior(saved->abort_behavior, abort_behavior_mask);
     std::signal(SIGABRT, saved->abort_handler == SIG_ERR ? SIG_DFL : saved->abort_handler);
@@ -159,6 +213,35 @@ CrashGuard::~CrashGuard() {
 #endif
     active.store(saved->previous);
 }
+
+#ifndef _WIN32
+struct CrashGuard::ThreadScope::Stack {
+    std::vector<char> memory;
+    stack_t old_stack{};
+    bool set = false;
+    bool guarded = false;
+};
+CrashGuard::ThreadScope::ThreadScope() : stack(std::make_unique<Stack>()) {
+    stack->set = install_alternate_stack(stack->memory, stack->old_stack);
+    stack->guarded = guarded;
+    guarded = true;
+}
+CrashGuard::ThreadScope::~ThreadScope() {
+    guarded = stack->guarded;
+    if (stack->set) {
+        sigaltstack(&stack->old_stack, nullptr);
+    }
+}
+#else
+// Windows: the unhandled-exception filter and the SIGABRT handler already run on the faulting
+// thread's own stack; only the thread's membership changes.
+CrashGuard::ThreadScope::ThreadScope() : previous(guarded) {
+    guarded = true;
+}
+CrashGuard::ThreadScope::~ThreadScope() {
+    guarded = previous;
+}
+#endif
 
 void escape_fatal_reason(const char* reason, bool json, FatalReasonWriter write, void* context) {
     // Fixed buffer, flushed when full: no allocation, so an LLVM fatal error raised while the
@@ -207,6 +290,8 @@ void escape_fatal_reason(const char* reason, bool json, FatalReasonWriter write,
 void crash_fatal_error(const char* reason) noexcept {
     // Called from report_fatal_error in ordinary context, but LLVM may hold its own locks or have
     // run out of memory: nothing here allocates; the envelope was formatted before the guard.
+    // A fault already reporting on another thread wins (this thread parks).
+    claim_report();
     const auto* envelope = active.load();
     int fd = envelope ? envelope->fd : 2;
     if (envelope) {
