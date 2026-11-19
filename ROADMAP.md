@@ -120,7 +120,7 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
 - [ ] Per-target `Backend::direct_result_leaves` (today 3 = x86-64 integer case; AArch64 returns up to 8 leaves in
       x0-x7, float leaves in XMM / v registers) before arm64 codegen (fast-builds.md step 6 notes)
 
-## H1 Debug info + sanitizers (after P1c + stopgap, before R1d) — design: `docs/architecture/debug-info.md`, spec: amendment §4
+## H1 Debug info + sanitizers (after P1c + stopgap, before R1d) — design: `docs/architecture/debug-sanitizers.md` (D74-D86), spec: amendment §4
 
 Why here: every later lowering feature ships its debug info from day one (rule above); R2 std fuzzing needs
 `--sanitize=fuzzer`; the debug-info budget row is set right after P1 so P1c caching is proven with debug on.
