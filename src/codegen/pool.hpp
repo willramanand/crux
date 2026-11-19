@@ -17,6 +17,9 @@ namespace crux {
 // must hold a CrashGuard when the tasks may fault; the workers join it for their lifetime.
 std::vector<std::exception_ptr> run_pool(size_t workers, size_t count,
                                          const std::function<bool(size_t)>& task);
-// Worker count when the user gives none: one per hardware thread (at least 1), at most `count`.
+// Logical CPUs this process may run on: its CPU affinity (taskset, cpusets, start /affinity) where
+// the OS reports one, else std::thread::hardware_concurrency(); at least 1.
+size_t available_cpus();
+// Worker count when the user gives none: one per available CPU (at least 1), at most `count`.
 size_t default_workers(size_t count);
 } // namespace crux

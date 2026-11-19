@@ -15,6 +15,7 @@
 #include "hash.hpp"
 
 #include "build_cache.hpp"
+#include "codegen/pool.hpp"
 #include "crux.hpp"
 
 #include <chrono>
@@ -40,6 +41,9 @@
 #include <aclapi.h>
 #else
 #include <sys/stat.h>
+#endif
+#ifdef __linux__
+#include <sched.h>
 #endif
 
 namespace {
@@ -938,12 +942,42 @@ int deep(const fs::path& entry_path) {
     require(source.diagnostics.empty(), "deep: diagnostics reported");
     return 0;
 }
+// default_workers follows the process CPU affinity (taskset / start /affinity), not just the
+// hardware thread count: pinned to one CPU, the default is one worker.
+int workers(const fs::path& /*unused*/) {
+    require(crux::available_cpus() >= 1, "workers: available_cpus() is 0");
+    require(crux::default_workers(1u << 20) == crux::available_cpus(),
+            "workers: default_workers(huge) != available_cpus()");
+    require(crux::default_workers(0) == 1, "workers: default_workers(0) != 1");
+#ifdef _WIN32
+    require(SetProcessAffinityMask(GetCurrentProcess(), 1) != 0, "workers: SetProcessAffinityMask");
+#elif defined(__linux__)
+    cpu_set_t one;
+    CPU_ZERO(&one);
+    cpu_set_t current;
+    require(sched_getaffinity(0, sizeof current, &current) == 0, "workers: sched_getaffinity");
+    for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
+        if (CPU_ISSET(cpu, &current)) {
+            CPU_SET(cpu, &one);
+            break;
+        }
+    }
+    require(sched_setaffinity(0, sizeof one, &one) == 0, "workers: sched_setaffinity");
+#else
+    std::printf("ok workers (no affinity API checked)\n");
+    return 0;
+#endif
+    require(crux::available_cpus() == 1, "workers: pinned to one CPU, available_cpus() != 1");
+    require(crux::default_workers(64) == 1, "workers: pinned to one CPU, default_workers(64) != 1");
+    std::printf("ok workers\n");
+    return 0;
+}
 } // namespace
 
 int main(int argc, char** argv) {
     try {
         require(argc == 3,
-                "usage: crux-hash-tests vectors|stream|secret|refused|deep|manifest <path>");
+                "usage: crux-hash-tests vectors|stream|secret|refused|deep|manifest|workers <path>");
         const std::string mode = argv[1];
         const fs::path path = argv[2];
         if (mode == "vectors") {
@@ -963,6 +997,9 @@ int main(int argc, char** argv) {
         }
         if (mode == "manifest") {
             return manifest(path);
+        }
+        if (mode == "workers") {
+            return workers(path);
         }
         require(false, "unknown mode " + mode);
     } catch (const std::exception& error) {

@@ -5,8 +5,20 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cstdint>
 #include <thread>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#elif defined(__linux__)
+#include <sched.h>
+#endif
 
 namespace crux {
 std::vector<std::exception_ptr> run_pool(size_t workers, size_t count,
@@ -54,8 +66,32 @@ std::vector<std::exception_ptr> run_pool(size_t workers, size_t count,
     }
     return errors;
 }
-size_t default_workers(size_t count) {
+size_t available_cpus() {
     const size_t hardware = std::max<size_t>(1, std::thread::hardware_concurrency());
-    return std::max<size_t>(1, std::min(hardware, count));
+#ifdef _WIN32
+    // One processor group: the process mask is the whole answer. Several groups (> 64 logical
+    // CPUs): the mask covers one group only, so the hardware count stands.
+    DWORD_PTR process = 0;
+    DWORD_PTR system = 0;
+    if (GetActiveProcessorGroupCount() == 1 &&
+        GetProcessAffinityMask(GetCurrentProcess(), &process, &system) && process != 0) {
+        return std::min(hardware, static_cast<size_t>(std::popcount(static_cast<uint64_t>(process))));
+    }
+#elif defined(__linux__)
+    // taskset / cgroup cpusets; hardware_concurrency (get_nprocs) ignores them. More CPUs than
+    // a cpu_set_t holds -> EINVAL -> the hardware count.
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    if (sched_getaffinity(0, sizeof set, &set) == 0) {
+        const int allowed = CPU_COUNT(&set);
+        if (allowed > 0) {
+            return std::min(hardware, static_cast<size_t>(allowed));
+        }
+    }
+#endif
+    return hardware;
+}
+size_t default_workers(size_t count) {
+    return std::max<size_t>(1, std::min(available_cpus(), count));
 }
 } // namespace crux
