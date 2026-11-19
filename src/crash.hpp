@@ -21,6 +21,9 @@ struct CrashEnvelope {
     // The reason is written as the body of a JSON string (escaped), else with bytes outside
     // printable ASCII replaced by '?'.
     bool json = false;
+    // Test-only (CRUX_INTERNAL_IR_FAULT=llvm-fatal-refault): crash_fatal_error faults after its
+    // prefix, as if writing the report crashed.
+    bool refault_for_test = false;
 };
 // Exit status after a crash report (EX_SOFTWARE): an ordinary exit, never an exception or signal
 // status, so callers and test harnesses see a failed compile, not a crashed host.
@@ -37,7 +40,8 @@ constexpr int fatal_exit_code = 1;
 // constructed it and threads inside a ThreadScope. A fault on any other thread takes the
 // default action (POSIX: the signal's default; Windows: the next exception filter). The first
 // fault of the process reports and exits; a fault racing it on another thread parks that
-// thread until the process ends, so exactly one report is written.
+// thread until the process ends, so exactly one report is written. A fault on the reporting
+// thread itself (the report crashed) ends the process at once with crash_exit_code.
 class CrashGuard {
   public:
     explicit CrashGuard(CrashEnvelope envelope);

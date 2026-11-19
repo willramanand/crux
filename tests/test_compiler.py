@@ -1459,6 +1459,15 @@ class CompilerTests(unittest.TestCase):
                 result = build()
                 self.assertEqual(result.returncode, 0, result.stdout)
                 self.assertEqual(subprocess.run([str(output)]).returncode, 42)
+        # A fault while the fatal report is written (the report itself crashed) ends the process
+        # with the crash status, the report as far as it got; it never parks the reporting
+        # thread waiting for itself (old: hung until the 60 s timeout).
+        for json_format in (True, False):
+            with self.subTest(fault="llvm-fatal-refault", json_format=json_format):
+                result = build("llvm-fatal-refault", json_format)
+                self.assertEqual(result.returncode, 70, (result.returncode, result.stdout, result.stderr))
+                self.assertIn("cruxc: internal compiler error: crashed while reporting", result.stderr)
+                self.assertEqual(build().returncode, 0)
 
     # P1c 13 (D37): a program of several CGUs, each module calling the next.
     PARALLEL_MODULES = {"main.cx": "module app; import m1; fn main():i32{return m1::f(0);}"}

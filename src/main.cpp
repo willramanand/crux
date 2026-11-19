@@ -681,7 +681,7 @@ static int run_compiler(int argc, char** argv) {
                                               unique_suffix() + output.extension().string()));
             const LoweringOptions lowering_options{
                 trace_resources, fault == IrFault::Type, fault == IrFault::Width,
-                fault == IrFault::Verify, fault == IrFault::LlvmFatal};
+                fault == IrFault::Verify, llvm_fatal_fault(fault)};
             const bool check_sinks_enabled =
                 environment_value("CRUX_INTERNAL_SINK_CHECK") == std::optional<std::string>("1");
             // A module LLVM rejects is a compiler bug (E9000): reported with a bounded excerpt,
@@ -719,6 +719,7 @@ static int run_compiler(int argc, char** argv) {
             CrashEnvelope envelope;
             envelope.fd = json ? 1 : 2;
             envelope.json = json;
+            envelope.refault_for_test = fault == IrFault::LlvmFatalRefault;
             envelope.crash = report_text(
                 "internal compiler error: compiler crashed during code generation; please report");
             const std::string reason_mark = "@crux-llvm-reason@";
@@ -769,7 +770,7 @@ static int run_compiler(int argc, char** argv) {
             std::vector<CguOutcome> outcomes(cgu_count);
             const auto options_for = [&](size_t cgu) {
                 auto options = lowering_options;
-                options.fatal_fault = fault == IrFault::LlvmFatal && cgu == fatal_cgu;
+                options.fatal_fault = llvm_fatal_fault(fault) && cgu == fatal_cgu;
                 return options;
             };
             const auto elapsed_ms = [](std::chrono::steady_clock::time_point since) {

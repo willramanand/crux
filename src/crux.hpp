@@ -875,7 +875,8 @@ std::string llvm_ir(const Program& program, const Partition& partition, size_t c
 // a mistyped instruction (type_fault), ir-width a producer return a value of the wrong width
 // (width_fault); llvm-fatal makes LLVM report a fatal error (fatal_fault), llvm-crash makes the
 // driver fault inside the crash guard (raise_crash_for_test, crash.hpp), llvm-abort makes it call
-// abort() there (abort_for_test). Any other value (or none) injects nothing.
+// abort() there (abort_for_test); llvm-fatal-refault is llvm-fatal whose report then faults
+// (CrashEnvelope::refault_for_test). Any other value (or none) injects nothing.
 enum class IrFault {
     None,
     Text,
@@ -884,10 +885,15 @@ enum class IrFault {
     Width,
     SinkMismatch,
     LlvmFatal,
+    LlvmFatalRefault,
     LlvmCrash,
     LlvmAbort
 };
 IrFault ir_fault(const std::optional<std::string>& value);
+// llvm-fatal or llvm-fatal-refault: LLVM reports a fatal error.
+inline bool llvm_fatal_fault(IrFault fault) {
+    return fault == IrFault::LlvmFatal || fault == IrFault::LlvmFatalRefault;
+}
 void inject_ir_fault(std::string& ir, IrFault fault);
 // `sink-mismatch`: makes the TextSink text the sink check compares differ from the LlvmSink
 // module, so the check's fail path can be tested. The written IR is untouched.

@@ -52,6 +52,9 @@ IrFault ir_fault(const std::optional<std::string>& value) {
     if (value == "llvm-fatal") {
         return IrFault::LlvmFatal;
     }
+    if (value == "llvm-fatal-refault") {
+        return IrFault::LlvmFatalRefault;
+    }
     if (value == "llvm-crash") {
         return IrFault::LlvmCrash;
     }

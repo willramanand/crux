@@ -41,6 +41,13 @@ thread_local bool guarded = false;
 #else
 [[gnu::tls_model("initial-exec")]] thread_local bool guarded = false;
 #endif
+// Whether the calling thread claimed the report (claim_report): a fault while it writes the
+// report re-enters a handler on this thread, which must end the process, not park.
+#ifdef _WIN32
+thread_local bool reporting = false;
+#else
+[[gnu::tls_model("initial-exec")]] thread_local bool reporting = false;
+#endif
 
 // Writes all of `size` bytes to `fd`, ignoring failure (nothing better can be done). Async-signal
 // safe: WriteFile / write only.
@@ -81,10 +88,18 @@ void write_to_fd(void* fd, const char* data, size_t size) {
 #endif
     _exit(status);
 }
-// The first caller returns and writes the report; every later one waits here for the first to
-// end the process. Async-signal safe: one lock-free exchange, then pause / Sleep.
+// The first caller returns and writes the report; every later one on another thread waits here
+// for the first to end the process. A later one on the reporting thread (the report itself
+// faulted) would wait for itself forever: it ends the process instead, the report as far as it
+// got. Async-signal safe: one lock-free exchange, then pause / Sleep.
 void claim_report() {
+    if (reporting) {
+        static const char note[] = "\ncruxc: internal compiler error: crashed while reporting\n";
+        write_all(2, note, sizeof note - 1);
+        end_process(crash_exit_code);
+    }
     if (!claimed.exchange(true)) {
+        reporting = true;
         return;
     }
     for (;;) {
@@ -296,6 +311,9 @@ void crash_fatal_error(const char* reason) noexcept {
     int fd = envelope ? envelope->fd : 2;
     if (envelope) {
         write_all(fd, envelope->fatal_prefix.data(), envelope->fatal_prefix.size());
+        if (envelope->refault_for_test) {
+            raise_crash_for_test();
+        }
     } else {
         static const char prefix[] = "cruxc: LLVM fatal error: ";
         write_all(fd, prefix, sizeof prefix - 1);
