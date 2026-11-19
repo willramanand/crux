@@ -14,7 +14,7 @@ Debug-info rule (from H1): every new lowering feature emits debug info + a scrip
 
 **Order (user 2026-11-19, critical path to self-hosting + Rhift; supersedes older order notes):**
 - Lane A: stopgap S1 -> T1 -> stopgap S2 -> R4 -> R5 -> R6a -> S1 `crux fmt` in Crux -> H2 -> H3 -> H4 -> H7 ->
-  H9 -> G1 Rhift via C ABI -> S2.. / G2.. -> rest.
+  H9 -> G0 + G1 Rhift rewrite (direct Vulkan / D3D12 triangle) -> S2.. / G2.. -> rest.
 - Lane B (parallel, disjoint code): R3 editors (review + merge existing worktrees first) -> H1 -> R1d -> R2 -> M.
 - Later: H5, H6, P2, R6b, H8, R7-R9. Lane B items that touch lowering rebase on lane A per step.
 - R6a = minimum for fmt + compiler: files, dirs, args, env, process spawn / exit codes, C interop M3a-c. R6b = rest.
@@ -442,7 +442,7 @@ proposed language/std change); reviewed per phase end -> spec amendments or std 
 
 ## G Games + graphics track: Rhift flagship (after R6 C interop + H9; design doc first)
 
-Rhift (`C:/repos/rhift`, C3 GPU layer D3D12 + Vulkan, C ABI, hosts Ptah + ProjectVortex) stays C3 until ported.
+Rhift (`C:/repos/rhift`, C3 GPU layer D3D12 + Vulkan, C ABI, hosts Ptah + ProjectVortex): rewritten in Crux (below).
 Ships as standalone first-party Crux package, not in std.
 Paused (user 2026-11-18): Rhift + Ptah (UI toolkit, GPUI fork, future bundled first-party package on Rhift)
 development frozen until Crux is ready: R4 generics, H2 unsafe, H4 atomics, H7 SIMD, R5 allocators, R6 C interop, H9 COM, R8 concurrency, closures.
@@ -451,11 +451,16 @@ Readiness check at every milestone end -> tell user when met:
 - Rhift: R4 generics + H2 `unsafe`/raw ptrs, R6 C interop + header import (D3D12/Vulkan), H9 COM, H7 SIMD + H4 atomics, H3 `hlsl_cbuffer`/std430 checks, R5 allocators.
 - Ptah (after Rhift usable): + closures/callbacks, traits, R8 concurrency, text/Unicode std, owned String.
 - [ ] Math lib (vec/mat/quat on `Simd<T, N>` from H7), float semantics + fast-math stance per spec
-- [ ] G1 Crux uses C3 Rhift via `rhift.h` + header import tool: window + triangle sample, Windows + Linux
-- [ ] G2 Rhift generators (bindings D3D12/DXGI/Vulkan, shader-tool host code) gain Crux output
-- [ ] G3 Port Rhift module by module behind same C ABI (needs H2 unsafe, R4 generics, H4 atomics); Rhift tests run vs
-      both builds; perf vs C3 build; Ptah/Vortex unchanged
-- [ ] G4 Publish Rhift Crux package + native Crux API next to C ABI
+Takeover (user 2026-11-19): Crux owns the Rhift repo (`C:/repos/rhift`). Rewrite in Crux there; C3 tree = reference
+only (goals, roadmap, design, test scenarios, sample output, perf baseline), never linked. G step 0: back up C3 state
+(push its unpushed commits / tag `c3-final`), move C3 tree to `reference/c3/`, new Crux project layout + design doc.
+- [ ] G0 Rhift design doc (in rhift repo): native Crux API on paper first (device, queues, swapchain, resources,
+      descriptors, frame graph, shaders); what C3 Rhift taught (its docs/architecture, ROADMAP); no C3 API copy
+- [ ] G1 Crux calls Vulkan + D3D12 directly (header import + H9 COM): window + triangle, Windows + Linux
+- [ ] G2 Rhift core in Crux (device, swapchain, resources, frame graph) with generated D3D12/DXGI/Vulkan bindings
+- [ ] G3 Parity with C3 Rhift samples: frame-image compare + behavior tests ported from C3 scenarios; frame / CPU time
+      vs C3 build
+- [ ] G4 C ABI export (Ptah / Vortex hosts) + publish Rhift Crux package
 - [ ] Small game loop demo on Rhift (input, timing, arena/frame allocators); perf vs C on game-like workload
 - [ ] Hot reload of game module (shared library swap via `std::dylib`, H9) for fast iteration
 
