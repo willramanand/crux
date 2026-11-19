@@ -688,7 +688,9 @@ Mapping:
 - H8 = §1
 - H9 = §8.2-8.5
 
-## Calls (default taken; user may overrule)
+## Calls (approved)
+
+User approved every gap section and SH1-SH36 unchanged in a per-gap walkthrough, 19 November 2026.
 
 - SH1 Built-in annotations in six fixed namespaces carry all directives; no new modifier keywords.
 - SH2 `never` is a result-type-only marker, not a first-class bottom type.
