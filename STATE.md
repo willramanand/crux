@@ -13,7 +13,7 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
 ## Next
 0. Autorun (memory `autorun-active`, target R6) paused at clean point for /clear; resume `/autorun through R6`.
 1. NOW: P1c 15 done, branch `p1c-15-input-manifest` (D64-D70; audit rows 19-27; notes `### 15 (branch`; G9
-   noop 23 / 43 ms vs 20 / 40 budget MISSED (D70); cold 977 ms, margin 23). 12a..15 unpushed. NEXT: P1c 16 phase
+   noop 23 / 43 ms vs 20 / 40 budget MISSED (D70, open call for lead / user); cold 977 ms, margin 23). 12a..15 unpushed. NEXT: P1c 16 phase
    end (fast-builds-p1c-plan.md `### 16`). Carry to 16: no-op budget miss (D70: two process starts; no-op in
    crux.exe?); `--timings` no-op `protects()` = `same_path` per recorded file (~20 ms at 100k); cgu.cpp:41-42
    formula, :63-65 erase; gates.ps1 `-GateEnv` help vs G4 l.8-10 + l.108; crash.cpp:84-97/:290-293 re-fault parks;
@@ -29,7 +29,7 @@ D30 (fatal 1, crash 70), D31 (Win LLVM-C.dll abort / OOM uncontained), D32 (`tes
 rejected), D57 (BLAKE3-256), D58 (key 0600 / DACL), D59 (--emit-llvm bypasses store), D60 (retention), D61
 (manifest bound), D62 (key/dir owner+mode; drvfs -> XDG_CACHE_HOME), D63 (key regen race: 1 rebuild), D64-D69
 (input manifest: bound, request slot, context, reads via units, skip cases, plan before entry), D70 (no-op budget
-miss accepted, 3 ms); D44-D54.
+miss 3 ms: OPEN call, lead / user); D44-D54.
 Cleanup (user OK needed): `C:\r1c2`, `C:\v1c`, `C:\vrn`, `C:\p1`; WSL `~/crux-rename*`; `build-step9/`.
 ## Gotchas
 - Crew: max 2 builders; agents never run `build/cruxc.exe`; scratch only `C:\repos\tmp\<short>\`. Tiers: `test-tiers`.

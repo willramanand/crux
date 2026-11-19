@@ -122,8 +122,10 @@ commit). Seams cite main @5e4e7da; locate by symbol if off.
     could not use the resolved plan).
 70. D70 (15): G9 no-op budgets 20 / 40 ms (`crux build`, Win Release) missed by 3 ms: 23 / 43 ms medians (vs
     85 / 651 on main). Inside cruxc the 10k hit is ~4 ms and the 100k hit ~17 ms (parallel checks, aa9c60c);
-    the rest is two process starts (crux.exe -> cruxc.exe, ~11 ms each at 10k). Accepted for P1c; carry to 16 /
-    P2: run the no-op check in crux.exe (no cruxc spawn on a hit) or cut process start cost. Alt: block P1c on it.
+    the rest is two process starts (crux.exe -> cruxc.exe, ~11 ms each at 10k). OPEN CALL for lead / user (D43:
+    a budget miss is never loosened by the builder): options (a) run the no-op check in crux.exe (no cruxc spawn
+    on a hit), (b) cut process start cost, (c) keep 20 / 40 ms and block P1c, (d) move the budget (user only).
+    Carried to 16 with this data; step 15 tick and budget wording left to the lead.
 
 ## File map
 - New: `src/codegen/{cgu,pool}.{hpp,cpp}`, `src/{hash,build_cache}.{hpp,cpp}`, `third_party/blake3/**`,
