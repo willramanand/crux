@@ -9,6 +9,8 @@ Manual rule (from M step 1): every user-visible language / tool feature updates 
 are doc-tested (compile + run + expected output), so the manual cannot rot.
 Std quality bar (every std module): `docs/architecture/std-standards.md` - RFC/standard compliance with
 conformance vectors, safe API (untrusted input -> errors, bounded), fuzzing, perf parity vs best C/Rust, gated.
+Systems/hardware spec: `docs/Crux_Systems_Hardware_Amendment.md` (phases H1-H9, calls SH1-SH36).
+Debug-info rule (from H1): every new lowering feature emits debug info + a scripted debugger test.
 
 ## R0 Baseline (done before 2026-11-16)
 
@@ -102,7 +104,32 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
 - [ ] Per-target `Backend::direct_result_leaves` (today 3 = x86-64 integer case; AArch64 returns up to 8 leaves in
       x0-x7, float leaves in XMM / v registers) before arm64 codegen (fast-builds.md step 6 notes)
 
-## R1d 128-bit integers (user 2026-11-18, after P1, before R2) — spec §5
+## H1 Debug info + sanitizers (after P1c + stopgap, before R1d) — design: `docs/architecture/debug-info.md`, spec: amendment §4
+
+Why here: every later lowering feature ships its debug info from day one (rule above); R2 std fuzzing needs
+`--sanitize=fuzzer`; the debug-info budget row is set right after P1 so P1c caching is proven with debug on.
+- [ ] H1.0 [O] Design doc + feasibility audit (walls rule): each need -> LLVM-C `DebugInfo.h` call (append to
+      `src/codegen/llvm_api.def`), CodeView module flag, lld-link `/DEBUG` + GHASH, DWARF 5, ASan / libFuzzer
+      runtimes in the LLVM supply (Win + Linux); debug-off baselines. Check: audit lists every gap, none open
+- [ ] H1.1 [O] Line tables + scopes: compile unit / file per module, subprogram per fn, `!dbg` on every instruction
+      incl. checks, cleanup, panic calls; `--remap-path-prefix`. Check: G5 IR snapshot unchanged with debug off;
+      `.text` identical debug on / off O0 + O2; scripted lldb + gdb (Linux), cdb (Win) break by file:line
+- [ ] H1.2 [O] Types + variables (scalars, structs, enums, optionals, results, arrays, views, `own T`, refs,
+      aliases), params + locals. Check: scripted debugger prints each kind = expected text, Win + Linux
+- [ ] H1.3 [O] Output + config: PDB / DWARF 5, `debug = none|lines|full` (manifest + `--debug`), cache key bump,
+      `crux.natvis` + LLDB / GDB formatters. Check: cache invalidation tests; formatter output tests
+- [ ] H1.4 [S] Budgets (SH17): `benchmark_builds.py` debug rows (cold, one-body edit, link), byte-identical
+      rebuild with debug, perf-gate counters. Check: A/B in `docs/PERFORMANCE.md` "H1"; met or named cause
+- [ ] H1.5 [O] Sanitizers: `--sanitize=address|fuzzer` for Crux programs + runtime variant, `crux fuzz`.
+      Check: planted overflow (C twin writing into a Crux array) reported with Crux source line; fuzzer finds a
+      planted bug in a Crux function; Win + Linux
+- [ ] H1.6 [O] Traces: programs emit raw frames + build id; out-of-process symbolization (`crux run|test|symbolize`);
+      security review `docs/audits/<date>-h1-security.md` (debug-format parsing = untrusted input). Check: nested
+      panic prints symbolized frames; symbolizer fuzz run or delegation test
+- [ ] H1.7 [O] Phase end: gates Win + Linux, reviewer high. Sign-off: user steps through an `examples/` program in
+      VS / VS Code (Win) and lldb (Linux), locals + slices shown
+
+## R1d 128-bit integers (user 2026-11-18, after P1 + H1, before R2) — spec §5
 
 - [ ] `i128` / `u128` end to end: lexer/literals (full u128 range), checker, constant folding (today
       `Wide = __int128` in `src/crux.hpp:463` cannot hold u128 max or detect i128 overflow -> overflow builtins
@@ -113,14 +140,15 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
 - [ ] Runtime helpers: 128-bit div / rem / mul-overflow / float conversion (`__divti3`, `__udivti3`, `__muloti4`,
       `__floattidf`, ...) link on Windows (no libgcc: ship or embed compiler-rt builtins) + Linux; test each
 - [ ] Tests: boundary values (min / max / -1 / 2^64 edges) O0 + O2, Win + Linux; traps P0001-class per op;
-      constant-fold errors; perf gate untouched for programs without 128-bit types
+      constant-fold errors; perf gate untouched for programs without 128-bit types; DI type + debugger print (H1)
 
 ## R2 Bounded text slice (allocation-free)
 
 - [ ] String literal -> static `StringView` (no allocation), `.bytes(): Slice<u8>`, `.byte_len()`
 - [ ] `stdlib/` package (`std`), `std::string::utf8` in Crux: validate, decode-next, encode, scalar count
 - [ ] Shared oracle vectors -> generated Crux fixtures, O0/O2, Windows + Linux
-- [ ] Minimal `unsafe fn` + one reviewed retype primitive -> `std::string::utf8::view(Slice<u8>): StringView fails Utf8Error`
+- [ ] Minimal `unsafe fn` + one reviewed retype primitive -> `std::string::utf8::view(Slice<u8>): StringView fails
+      Utf8Error` (general unsafe + raw memory: H2)
 - [ ] `StringView`/`String` names need explicit import; literals typed without import
 - [ ] Owned `String` + lossy replacement NOT in R2 (allocator, R5)
 
@@ -186,12 +214,110 @@ workspace symbols), incremental frontend for per-keystroke latency, measured lat
       result budget ~20 s Debug / 2 s Release per 1-2 KB, long `::` type path quadratic (400k segments 15-28 s);
       gate: each case linear-time test; remove the P1 stopgap bound if no longer needed
 - [ ] Reject private types in `pub` interfaces (audit #10, spec clarified); iterative operator chains (#12)
-- [ ] `unsafe` boundary + raw pointers `T*` (spec section on unsafe), needed for audited primitives
+- [ ] Operator interfaces (§11 table + amendment §5 rule 10: `BitAnd` `BitOr` `BitXor` `Shl` `Shr` `BitNot`), with
+      generics; tests per operator incl. trap behaviour
+- [ ] `unsafe` boundary + raw pointers -> H2 (amendment §3), right after R4
 
-## P2 Fast builds II (after generics)
+## H2 Raw memory + unsafe (right after R4) — design: `docs/architecture/raw-memory.md`, spec: amendment §0 + §3
+
+- [ ] H2.0 [O] Design doc: provenance lowering (`with_addr` -> GEP, expose -> ptrtoint), attribute audit vs
+      IMPLEMENTATION.md:96, unsafe-checks list, adversarial catalogue (Rust UCG / Miri cases). Check: doc reviewed
+- [ ] H2.1 [O] General `unsafe fn` / `unsafe {}`, `T*` / `const T*` / `T*?`, `&raw [mut]`, `*p` places, `never`
+      (E0815), E0830 / E0836. Check: rejection test per op outside `unsafe`; never-reachability tests
+- [ ] H2.2 [O] Pointer methods (add / offset / wrapping / diff / addr / with_addr / expose, read / write, unaligned,
+      volatile, copy, set_bytes, drop_in_place). Check: IR shape (`inbounds` only on add / offset, `volatile`,
+      `align 1`); O0 + O2 vs C twin; objdump: volatile accesses not merged
+- [ ] H2.3 [O] `size_of` / `align_of` / `offset_of`, `static_assert` (E0835), `Plain`, `bitcast` / `transmute` /
+      `bytes_of` / `zeroed` / `read_from`, `Uninit<T>`. Check: values = clang `sizeof` / `offsetof` twins on all 6
+      profiles (analysis) + Win / Linux runs; E0831-E0834 tests
+- [ ] H2.4 [O] Unsafe checks (P0008): alignment, address overflow, overlap, zero address; dev on, release opt-in.
+      Check: each check fires O0 + O2; release IR has none; fail-on-old shown
+- [ ] H2.5 [S] R2 retype primitive moved onto general unsafe; formatter + grammars; manual chapter "Unsafe and raw
+      memory" (doc-tested). Check: manual-doctest + R2 utf8 tests green
+- [ ] H2.6 [O] Phase end: security review (unsafe boundary) + reviewer high + gates
+
+## H3 Layout control (after H2) — design: `docs/architecture/layout-control.md`, spec: amendment §0 annotations + §6
+
+- [ ] H3.0 [O] Design doc: built-in annotation framework (generalize `src/parser.cpp:278-310`, E0801-E0803,
+      `capabilities` list `src/main.cpp:138`), clang record-layout oracle (`-fdump-record-layouts`) per profile
+- [ ] H3.1 [O] Annotation framework + `@layout::align` (struct / field / static), `distinct` = repr ABI.
+      Check: oracle vs `_Alignas` twins, 6 profiles; E0801-E0803 tests
+- [ ] H3.2 [O] `@layout::packed[(N)]` native + `c struct`, by-value unaligned access, E0833.
+      Check: oracle vs `packed` / `#pragma pack` twins; C round trip Win + Linux; rejection tests
+- [ ] H3.3 [O] Bitfields `@layout::bits(W)` (`c struct` = target C rule, MSVC + Itanium), P0004 writes, E0842.
+      Check: C twin read / write both directions, Win + Linux
+- [ ] H3.4 [O] `@layout::gpu(...)` checker (std140, std430, scalar, hlsl_cbuffer), E0841. Check: Vulkan spec
+      offset / stride cases + DXC cbuffer reflection fixtures (generated offline, committed)
+- [ ] H3.5 [S] Interface hash includes layout directives; formatter + grammars + LSP; manual chapter "Layout".
+      Check: interface-change cache test; manual-doctest
+- [ ] H3.6 [O] Phase end: reviewer high (ABI) + gates
+
+## H4 Atomics + memory model + statics (after H3; before P2, R5, R8, G) — design: `docs/architecture/memory-model.md` (spec §12 gate), spec: amendment §7
+
+- [ ] H4.0 [O] Memory-model gate doc (spec §12 l.512-514): C11 / C++20 model via LLVM, orderings, mixed-size,
+      C `_Atomic` interop, ISR / signal use, lock-free table per profile, litmus plan
+- [ ] H4.1 [O] `InteriorMut<T>`, `Share` / `Transfer` inference + `unsafe impl` (E0863); no `readonly` / `noalias`
+      through InteriorMut. Check: IR scan test; rejection tests
+- [ ] H4.2 [O] `Atomic<T>` ops + `_explicit` orders + `fence` / `compiler_fence`, E0860 / E0861. Check: IR per
+      op x order; x86-64 + aarch64 asm spot checks (`lock`, `ldar` / `stlr`); C `_Atomic` twin
+- [ ] H4.3 [O] `static` items (spec §4): const init, Share check (E0862), `@layout::align`, per-CGU emission.
+      Check: multi-module statics; no `.init_array` / `.CRT$XC*` entries; P1c cache tests
+- [ ] H4.4 [O] Litmus suite (MP, SB, LB, IRIW, CoRR) on real threads via a C-twin thread harness, Win + Linux;
+      aarch64 rows open until an ARM host runs them. Check: forbidden outcomes 0 in 10^6 runs
+- [ ] H4.5 [S] CI:23 / CI:83 C atomics import note, R8 pointer, manual chapter "Atomics and statics"
+- [ ] H4.6 [O] Phase end: reviewer high (memory model = soundness) + gates
+
+## H5 Conditions + build configuration (after H4) — design: `docs/architecture/build-config.md`, spec: amendment §8.1 + §1 rule 2
+
+- [ ] H5.0 [O] Design doc: grammar, evaluation in `select_target` (`src/target.cpp:103-115`), predicate values
+      (`src/target.cpp:90-101`), project-tool feature resolution, lock + cache bumps, LSP inactive spans
+- [ ] H5.1 [O] `@target::any/all/not` + `abi` / `env` / `endian` / `pointer_width` + new `os` / `arch` / `family`
+      values. Check: target-validation fixtures per profile (TARGETS.md "Lightweight selector validation")
+- [ ] H5.2 [O] Profile `cpu` / `features` keys (replace hard-coded `src/codegen/emit.cpp:65-66`), `@target::feature`.
+      Check: IR `target-cpu` / `target-features`; avx2 branch selected with `cpu = "x86-64-v3"`; cache key test
+- [ ] H5.3 [O] `@build::profile` / `@build::feature`, manifest `[features]`, unification, lock record, E0804, bounded
+      parsing. Check: 2-package graph tests; lock diff; cache invalidation
+- [ ] H5.4 [O] Conditions on block statements. Check: inactive block's missing SDK import never opened; E0122 tests
+- [ ] H5.5 [O] Phase end: security review (manifest parsing) + formatter / grammars / LSP + gates
+
+## H6 Codegen control (after H5, before R6 C interop) — design: `docs/architecture/codegen-control.md`, spec: amendment §2
+
+- [ ] H6.0 [O] Design doc + feasibility audit: LLVM-C calls (call conv, section, linkage, visibility, inline asm
+      dialect, naked attr, `!srcloc` + diagnostic handler), lld options per object format
+- [ ] H6.1 [O] ABI names `extern <abi> fn` (decl, body, type): C, sysv64, win64, efiapi, vectorcall; E0608.
+      Check: C twin calls both ways per convention, incl. win64 on Linux + sysv64 on Windows
+- [ ] H6.2 [O] `@link::section/weak/visibility/name/used`, weak import as optional fn pointer, E0825.
+      Check: `llvm-readobj` section / symbol tests ELF + COFF; weak-absent call path test
+- [ ] H6.3 [O] Inline asm (statement + module level), operands / classes / options, E0821 / E0822 incl. assembler
+      errors via `!srcloc`. Check: rdtsc / cpuid run (x86-64); aarch64 IR + object; error tests
+- [ ] H6.4 [O] `@codegen::naked`, `interrupt` convention (E0823 / E0824). Check: naked trampoline executes;
+      `x86_intrcc` IR + objdump `iretq`; QEMU run in H8
+- [ ] H6.5 [O] `linker_script` + root-only `link_args` (PKG0011). Check: section at scripted address (readelf);
+      dependency attempt rejected
+- [ ] H6.6 [O] Phase end: security review (linker inputs) + reviewer high + gates
+
+## H7 SIMD + numeric hardware (after H6; before P2, R5) — design: `docs/architecture/simd.md`, spec: amendment §5
+
+- [ ] H7.0 [O] Design doc: lane semantics, vector ABI per target (`__m128` passing, vectorcall), `std::arch`
+      generator inputs (Intel intrinsics data, Arm ACLE data), conformance + perf plan
+- [ ] H7.1 [O] Bit intrinsics + endian / byte methods on integers. Check: exhaustive u8 / u16, random u32-u128 vs
+      C builtins; constant-fold tests
+- [ ] H7.2 [O] `f16` / `bf16`: literals, arithmetic, casts, C ABI, runtime helpers. Check: all 2^16 values
+      convert = reference vectors; ops = f32-rounded oracle; C twin ABI
+- [ ] H7.3 [O] `Simd<T, N>` + aliases: ops (checked / wrapping), lane masks, select, shuffle (E0852), reductions,
+      conversions, slice load / store. Check: per-op vs scalar reference, N incl. non-power-of-two, O0 + O2
+- [ ] H7.4 [O] `@codegen::target_feature`, `arch::has_feature` guard (E0851), runtime detection (lazy atomic cache).
+      Check: dispatch takes fast path on host and fallback under test override; rejection tests
+- [ ] H7.5 [O] Generated `std::arch::x86_64` (SSE-AVX-512) + `aarch64` (NEON). Check: differential vs clang
+      `immintrin.h` / `arm_neon.h` twins on random inputs (aarch64 analysis-only until an ARM host)
+- [ ] H7.6 [O] Phase end: kernels (dot, saxpy, utf8 validate, 4x4 matmul) vs C intrinsics twin within perf band
+      (`docs/PERFORMANCE.md` "H7"); gates
+
+## P2 Fast builds II (after generics + H2-H7: own backend must know the full lowering surface)
 
 - [ ] Generic instantiation cost: dedupe identical instantiations, cache across modules, budget per gate
-- [ ] Fast debug backend for O0 (own x86-64/ARM64 codegen, LLVM only for release), A/B vs P1 numbers first
+- [ ] Fast debug backend for O0 (own x86-64/ARM64 codegen, LLVM only for release), A/B vs P1 numbers first;
+      emits debug info (H1) and covers or per-CGU falls back to LLVM for asm, atomics, SIMD, conventions (H2-H7)
 - [ ] Function-level incremental (query-based frontend, per-function objects, hot relink)
 - [ ] Frontend scale (old P1d, fast-builds.md steps 17-19): throughput >= 20 MB/s/thread, parallel frontend, body
       skip only on budget miss; measured on real generic-heavy code
@@ -210,7 +336,8 @@ workspace symbols), incremental frontend for per-keystroke latency, measured lat
       Rhift + C3 stdlib: load-time dbghelp, process-wide crash hooks, two stdlib copies in one host):
       std layered internally per spec §16 (one public `std` root; allocation-free parts pull in no
       allocator/OS); no global side effects in library code (no static ctors,
-      no handlers); panic/alloc/log as host hooks; static/dynamic lib for C hosts with hidden std symbols (no
+      no handlers); panic/alloc/log as host hooks (`crux_rt_*` C symbols, amendment §1 rule 4; H8 reuses them);
+      static/dynamic lib for C hosts with hidden std symbols (`@link::visibility`, H6) (no
       clashes between two Crux libs + Crux host); Crux-to-Crux = one std copy at final link; gate links 2 libs +
       host into C and Crux programs, checks imports, symbols, handlers untouched
 - [ ] Vendored C library pipeline (for wrapped std engines, `docs/architecture/std-standards.md`): pinned
@@ -220,14 +347,47 @@ workspace symbols), incremental frontend for per-keystroke latency, measured lat
 - [ ] `P0007 stack overflow` runtime handler (Windows vectored handler, Linux sigaltstack), best-effort location;
       executables only, opt-in; never installed by a library
 - [ ] Error-return traces (spec §8): per-thread buffer on try/err paths, on in debug/fast-dev, printed by
-      `crux test` + `std::debug::error_trace()`
+      `crux test` + `std::debug::error_trace()`; symbolized out of process (H1.6)
 - [ ] Lock entries validated (reachable) before loading (audit #13)
 - [ ] extern C bool round-trip tests C->Crux and Crux->C, both triples (Crux args `i8 zeroext` / results
       `zeroext i1`, step 6b; MSVC dirty-upper-bit exposure)
 - [ ] C ABI imports/exports (M3), `std::io` errors, `std::fs::file_size_utf8` + conformance + fault injection
 - [ ] Path/PathView, files, buffered I/O, env, args, time
 
-- [ ] C header import tool (SDL3, Vulkan, OpenGL, platform APIs), C callbacks, explicit struct layout/alignment
+- [ ] C header import tool (SDL3, Vulkan, OpenGL, platform APIs), C callbacks; imports keep calling conventions (H6),
+      packed / aligned / bitfield records (H3), `_Atomic` as `Atomic<T>` (H4); generated headers + ABI manifest
+      emit layout attrs + `_Static_assert(offsetof ...)` (amendment §6 rule 7)
+
+## H8 Freestanding + bare metal (after R6, before H9 / G) — design: `docs/architecture/freestanding.md`, spec: amendment §1
+
+- [ ] H8.0 [O] Design doc + feasibility audit: triples, lld ELF / PE32+ EFI, QEMU + OVMF on Win + Linux,
+      compiler-rt builtins per target (soft float), std layering from the R6 embeddable step
+- [ ] H8.1 [O] Profiles `none-x64`, `none-arm64` + knobs (`red_zone`, `float`, `code_model`, `relocation`;
+      `src/codegen/emit.cpp:65-70` + `emit.hpp:14` profile-driven), `family("freestanding")`, E0813 / E0816.
+      Check: TM attrs per knob; objdump: no red-zone use, no SSE in soft-float build
+- [ ] H8.2 [O] Runtime hooks `@runtime::entry/panic/allocate/deallocate/reallocate`, hosted panic override, library
+      rejection (E0810-E0814), freestanding runtime variant (split `runtime/panic.c`). Check: override test;
+      test per error code
+- [ ] H8.3 [O] QEMU harness (ctest label `freestanding`; QEMU absent -> skip with reason, skip != pass): x86-64
+      serial via port-I/O asm, aarch64 virt PL011 via volatile; exit via isa-debug-exit / semihosting
+- [ ] H8.4 [O] `uefi-x64`: PE32+ EFI app, `efiapi`, ConOut hello under OVMF. Check: QEMU output
+- [ ] H8.5 [O] `none-riscv64` (rv64gc; per-target `direct_result_leaves`, P1 line). Check: QEMU virt UART run
+- [ ] H8.6 [O] Spec M7 freestanding example: small kernel (IDT + `interrupt` timer, atomics in ISR, bump allocator
+      via hooks, `new`); manual chapter "Bare metal" doc-tested under QEMU; security review (hooks); phase end
+
+## H9 Native-app interop (after H8, before G) — design: `docs/architecture/native-interop.md`, spec: amendment §8.2-8.5
+
+- [ ] H9.0 [O] Design doc: varargs ABI per target, dylib API, COM + ObjC binding-tool modes, Block ABI
+- [ ] H9.1 [O] C variadic imports (E0870 / E0871). Check: printf / snprintf twins Win (UCRT) + Linux (glibc)
+- [ ] H9.2 [O] `std::dylib` (unsafe open / symbol, loans, safe search, E0872). Check: symbol outliving library
+      rejected; load / call / close; no current-directory search
+- [ ] H9.3 [O] COM: binding-tool COM mode, `Com<T>`, HRESULT -> `fails`, Crux-implemented interfaces. Check (Win):
+      WIC decodes a PNG via `CoCreateInstance`; WIC consumes a Crux `IStream`
+- [ ] H9.4 [O] Objective-C runtime, generated sends, `Id<T>`. Check (macOS host): NSString round trip, Crux
+      subclass method called by Foundation; stays open (never claimed) until a macOS host runs it
+- [ ] H9.5 [O] Blocks ABI (stack / global / heap from `own Fn`). Check (macOS): `dispatch_sync` + NSArray
+      enumerate with captured state
+- [ ] H9.6 [O] Phase end: security review (dylib search, binding inputs) + reviewer high + gates
 
 ## S Self-hosting (formatter first, then compiler; parallel lane to G; design doc first)
 
@@ -243,24 +403,24 @@ proposed language/std change); reviewed per phase end -> spec amendments or std 
 - [ ] S5 Perf: self-hosted compiler meets P1 budgets, faster than C++ compiler on the large-project generator
 - [ ] S6 LSP + project CLI in Crux; C++ tree retired to bootstrap-only (or removed per seed policy)
 
-## G Games + graphics track: Rhift flagship (after R6 C interop; design doc first)
+## G Games + graphics track: Rhift flagship (after R6 C interop + H9; design doc first)
 
 Rhift (`C:/repos/rhift`, C3 GPU layer D3D12 + Vulkan, C ABI, hosts Ptah + ProjectVortex) stays C3 until ported.
 Ships as standalone first-party Crux package, not in std.
 Paused (user 2026-11-18): Rhift + Ptah (UI toolkit, GPUI fork, future bundled first-party package on Rhift)
-development frozen until Crux is ready: R4 generics/unsafe, R5 allocators, R6 C interop, R8 concurrency, closures.
+development frozen until Crux is ready: R4 generics, H2 unsafe, H4 atomics, H7 SIMD, R5 allocators, R6 C interop, H9 COM, R8 concurrency, closures.
 Decided: native Crux rewrite, C3 code = reference only, use Crux features to improve the libraries.
 Readiness check at every milestone end -> tell user when met:
-- Rhift: R4 generics + `unsafe`/raw ptrs, R6 C interop + header import (D3D12/Vulkan), SIMD + atomics, R5 allocators.
+- Rhift: R4 generics + H2 `unsafe`/raw ptrs, R6 C interop + header import (D3D12/Vulkan), H9 COM, H7 SIMD + H4 atomics, H3 `hlsl_cbuffer`/std430 checks, R5 allocators.
 - Ptah (after Rhift usable): + closures/callbacks, traits, R8 concurrency, text/Unicode std, owned String.
-- [ ] SIMD vector types (`f32x4` etc.), math lib (vec/mat/quat), float semantics + fast-math stance per spec
+- [ ] Math lib (vec/mat/quat on `Simd<T, N>` from H7), float semantics + fast-math stance per spec
 - [ ] G1 Crux uses C3 Rhift via `rhift.h` + header import tool: window + triangle sample, Windows + Linux
 - [ ] G2 Rhift generators (bindings D3D12/DXGI/Vulkan, shader-tool host code) gain Crux output
-- [ ] G3 Port Rhift module by module behind same C ABI (needs R4 unsafe/generics + atomics); Rhift tests run vs
+- [ ] G3 Port Rhift module by module behind same C ABI (needs H2 unsafe, R4 generics, H4 atomics); Rhift tests run vs
       both builds; perf vs C3 build; Ptah/Vortex unchanged
 - [ ] G4 Publish Rhift Crux package + native Crux API next to C ABI
 - [ ] Small game loop demo on Rhift (input, timing, arena/frame allocators); perf vs C on game-like workload
-- [ ] Hot reload of game module (shared library swap) for fast iteration
+- [ ] Hot reload of game module (shared library swap via `std::dylib`, H9) for fast iteration
 
 ## R7 Applications
 
@@ -269,9 +429,10 @@ Readiness check at every milestone end -> tell user when met:
 
 ## R8 Concurrency I: threads + jobs (spec §12 staging, user 2026-11-18)
 
-- [ ] Memory model gate + atomics with explicit ordering (needed by Rhift rewrite)
+- [ ] Threads build on H4 (memory model, `Atomic<T>`, `static`, `Share` / `Transfer`): thread join / exit
+      happens-before edges, litmus suite on Crux threads, TSan (`--sanitize=thread`, H1 plumbing)
 - [ ] OS threads, scoped worker jobs (structured join, borrows into scoped jobs), mutex, channels, transfer/share
-- [ ] Globals (spec §4): `static` share-safe const-init, `Once<T>`, `MainThread<T>`, `thread_local static`
+- [ ] Globals (spec §4; `static` itself = H4): `Once<T>`, `MainThread<T>`, `thread_local static`
 
 ## R9 Concurrency II: async + networking (own design gate)
 
