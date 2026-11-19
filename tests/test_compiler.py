@@ -2669,7 +2669,7 @@ fn main():i32{
         self.assertFalse(build()["cache_hit"])
         metadata_path=next(p for p in (WORK/".crux/compiler/cache").glob("*/metadata.json")
                            if json.loads(p.read_text())["output"]==str(output))
-        manifest=json.loads(metadata_path.read_text())
+        metadata=json.loads(metadata_path.read_text())
         slot=metadata_path.parent
         recorded=(slot/"manifest").read_bytes()
         for damaged in (recorded+b"x",recorded[:-1]):
@@ -2679,7 +2679,7 @@ fn main():i32{
             self.assertTrue(build()["cache_hit"])
         # A damaged store object (bytes appended, truncated, one byte flipped) is refused by its
         # size or keyed digest: that CGU alone is rebuilt and the store entry replaced.
-        store=slot.parent.parent/"objects"/(manifest["cgus"][0]["key"]+".o")
+        store=slot.parent.parent/"objects"/(metadata["cgus"][0]["key"]+".o")
         good=store.read_bytes()
         # P1c 15 (D42): a no-op never reads the store (the executable it vouches for is
         # re-hashed instead), so a damaged object surfaces only when a CGU path build needs it:

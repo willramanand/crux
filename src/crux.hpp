@@ -786,7 +786,6 @@ struct Program {
     std::unique_ptr<std::map<std::string, Structure*>> structures;
     std::unique_ptr<std::map<std::string, Enumeration*>> enumerations;
     std::vector<std::unique_ptr<Enumeration>> result_shapes;
-    std::string input_identity;
     // P1c 15: every file-system probe the loader made (path, result), replayed by the no-op
     // fast path (D42): a probe whose answer changes would resolve the build differently.
     std::vector<InputProbe> inputs_log;
@@ -846,7 +845,6 @@ void select_target(Source& source, Module& module, const TargetDescription& targ
                    std::vector<Span>& inactive_spans);
 void check(Program& program, bool executable);
 void check_borrows(Program& program);
-std::string program_inputs(const Program& program);
 struct LoweringOptions {
     bool trace_resources = false;
     // Fault injection: lowering emits one mistyped store, which the IR builder must reject.

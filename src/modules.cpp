@@ -395,7 +395,6 @@ class Loader {
             unit->package_id = source_plan->entry_package;
             unit->module.name = unit->package_id + '.' + unit->module.name;
             names[unit->package_id + "#entry"] = 0;
-            program.input_identity = source_plan->identity;
         }
         names[unit->module.name] = 0;
         program.units.push_back(std::move(unit));
@@ -453,14 +452,5 @@ class Loader {
 Program load_program(Source& entry, Module module, const fs::path& root,
                      const SourcePlan* source_plan, const TargetDescription& target) {
     return Loader(entry, std::move(module), root, source_plan, target).run();
-}
-std::string program_inputs(const Program& program) {
-    std::ostringstream out;
-    out << program.input_identity << '\n' << target_description_json(*program.target) << '\n';
-    for (const auto& unit : program.units) {
-        const auto& source = *unit->source;
-        out << source.path.size() << ':' << source.path << source.text.size() << ':' << source.text;
-    }
-    return out.str();
 }
 } // namespace crux
