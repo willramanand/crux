@@ -3,6 +3,12 @@ Compact gate runner (dev tooling, never ships). One summary line per gate on std
 
   pwsh -NoProfile -File scripts/gates.ps1 [-Gates G1,G8,G2,G7] [-Worktree <path>] [-BuildDir <dir>]
                                            [-LogDir <dir>] [-SnapshotRef <dir>] [-TimeoutMin <n>]
+                                           [-GateEnv G5:CRUX_INTERNAL_SINK_CHECK=1,NAME=VALUE]
+
+Needs PowerShell 7+ (`pwsh`); Windows PowerShell 5 exits 2 with a message.
+-GateEnv: environment for the gate processes only (never this shell). `G<n>:NAME=VALUE` applies to that gate,
+`NAME=VALUE` to every gate; comma-separated under -File (so values cannot hold commas). Example: the G5
+snapshot with the sink + count check: -Gates G5 -GateEnv G5:CRUX_INTERNAL_SINK_CHECK=1.
 
 Gates (commands as in docs/architecture/fast-builds-p1b-plan.md "Gates" and .githooks/pre-push):
   G1 build             scripts/build.ps1 -SkipTests (Win Debug configure + build)
@@ -23,9 +29,16 @@ param(
     [string]$BuildDir,
     [string]$LogDir,
     [string]$SnapshotRef,
-    [int]$TimeoutMin = 60
+    [int]$TimeoutMin = 60,
+    [string[]]$GateEnv = @()
 )
 $ErrorActionPreference = 'Stop'
+# Invoke-Step needs .NET Core (ProcessStartInfo.ArgumentList, Process.Kill(bool)); under Windows PowerShell 5
+# those fail mid-gate with an unrelated-looking error, so refuse up front.
+if ($PSVersionTable.PSVersion.Major -lt 7) {
+    [Console]::Error.WriteLine("gates: needs PowerShell 7+ (pwsh), this is $($PSVersionTable.PSEdition) $($PSVersionTable.PSVersion); run: pwsh -NoProfile -File scripts/gates.ps1 ...")
+    exit 2
+}
 
 # `-File gates.ps1 -Gates G1,G2` passes one string "G1,G2"; split every element.
 $requested = @($Gates | ForEach-Object { $_ -split '[,\s]+' } | Where-Object { $_ } | ForEach-Object { $_.ToUpperInvariant() })
@@ -36,6 +49,19 @@ foreach ($gate in $requested) {
 }
 if (!$requested) { [Console]::Error.WriteLine('gates: no gates requested'); exit 2 }
 $selected = @($order | Where-Object { $requested -contains $_ })
+
+# -GateEnv -> @{ '*' or 'G<n>' = ordered @{ NAME = VALUE } }.
+$gateEnvironment = @{}
+foreach ($entry in @($GateEnv | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
+    if ($entry -notmatch '^(?:(G\d+):)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$') {
+        [Console]::Error.WriteLine("gates: bad -GateEnv entry '$entry' (want [G<n>:]NAME=VALUE)"); exit 2
+    }
+    $scope = if ($Matches[1]) { $Matches[1].ToUpperInvariant() } else { '*' }
+    if ($scope -ne '*' -and $order -notcontains $scope) { [Console]::Error.WriteLine("gates: -GateEnv names unknown gate '$scope'"); exit 2 }
+    if (!$gateEnvironment.ContainsKey($scope)) { $gateEnvironment[$scope] = [ordered]@{} }
+    $gateEnvironment[$scope][$Matches[2]] = $Matches[3]
+}
+$script:stepEnvironment = [ordered]@{}   # set per gate in the main loop, read by Invoke-Step
 
 if (!$Worktree) { $Worktree = Split-Path -Parent $PSScriptRoot }
 $Worktree = [IO.Path]::GetFullPath($Worktree).TrimEnd('\', '/')
@@ -79,6 +105,7 @@ function Invoke-Step([string]$Exe, [string[]]$ArgList, [string]$Log, [string]$Wo
     $start = [Diagnostics.ProcessStartInfo]::new($Exe)
     foreach ($argument in $ArgList) { $start.ArgumentList.Add($argument) }
     $start.WorkingDirectory = $WorkDir
+    foreach ($name in $script:stepEnvironment.Keys) { $start.Environment[$name] = $script:stepEnvironment[$name] }
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
     $start.RedirectStandardInput = $true
@@ -202,6 +229,14 @@ foreach ($gate in $selected) {
     }
     $log = Join-Path $LogDir "$gate-$($names[$gate]).log"
     if (Test-Path -LiteralPath $log) { Remove-Item -LiteralPath $log -Force }
+    $script:stepEnvironment = [ordered]@{}
+    foreach ($scope in @('*', $gate)) {
+        if ($gateEnvironment.ContainsKey($scope)) { foreach ($name in $gateEnvironment[$scope].Keys) { $script:stepEnvironment[$name] = $gateEnvironment[$scope][$name] } }
+    }
+    if ($script:stepEnvironment.Count) {
+        $shown = ($script:stepEnvironment.Keys | ForEach-Object { "$_=$($script:stepEnvironment[$_])" }) -join ' '
+        [IO.File]::AppendAllText($log, "env: $shown`n", [Text.UTF8Encoding]::new($false))
+    }
     $watch = [Diagnostics.Stopwatch]::StartNew()
     try { $result = Invoke-Gate $gate $log }
     catch {

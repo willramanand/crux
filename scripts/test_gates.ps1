@@ -83,6 +83,35 @@ Assert-That ($r.Rc -eq 2) "unknown gate: rc 2 (got $($r.Rc))"
 $r = Invoke-Gates @('-Gates', 'G5', '-Worktree', $root, '-BuildDir', (Join-Path $projPass 'build'), '-LogDir', (Join-Path $root 'logs-g5'))
 Assert-That ($r.Rc -ne 0 -and $r.Out -match 'G5 ir-snapshot: FAIL needs -SnapshotRef') "G5 needs ref: $($r.Out)"
 
+# 6. -GateEnv reaches only the named gate's processes; unscoped reaches all; malformed / unknown gate -> rc 2
+$projEnv = Join-Path $root 'envp'
+[void](New-Item -ItemType Directory -Force -Path $projEnv)
+Set-Content -LiteralPath (Join-Path $projEnv 'probe.cmake') -Value 'if(NOT "$ENV{GT_PROBE}" STREQUAL "yes=1")
+  message(FATAL_ERROR "GT_PROBE=[$ENV{GT_PROBE}]")
+endif()'
+New-CtestProject $projEnv @'
+add_test(NAME e COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_SOURCE_DIR}/probe.cmake)
+set_tests_properties(e PROPERTIES LABELS "fast;perf-gate")
+'@
+$envBuild = Join-Path $projEnv 'build'
+$r = Invoke-Gates @('-Gates', 'G2,G7', '-Worktree', $root, '-BuildDir', $envBuild, '-LogDir', (Join-Path $root 'logs-env1'), '-GateEnv', 'G2:GT_PROBE=yes=1')
+Assert-That ($r.Out -match 'G2 fast-ctest: PASS 1/1' -and $r.Out -match 'G7 perf-gate: FAIL' -and $r.Rc -ne 0) "env scoped to G2: $($r.Out)"
+Assert-That ((Get-Content -Raw -LiteralPath (Join-Path $root 'logs-env1\G2-fast-ctest.log')) -match '(?m)^env: GT_PROBE=yes=1$') 'env: logged in the gate log'
+$r = Invoke-Gates @('-Gates', 'G2,G7', '-Worktree', $root, '-BuildDir', $envBuild, '-LogDir', (Join-Path $root 'logs-env2'), '-GateEnv', 'GT_PROBE=yes=1')
+Assert-That ($r.Rc -eq 0 -and $r.Out -match '(?m)^ALL PASS$') "env unscoped: $($r.Out)"
+Assert-That ([string]::IsNullOrEmpty($env:GT_PROBE)) 'env: caller shell untouched'
+$r = Invoke-Gates @('-Gates', 'G2', '-Worktree', $root, '-BuildDir', $envBuild, '-LogDir', (Join-Path $root 'logs-env3'), '-GateEnv', 'bogus')
+Assert-That ($r.Rc -eq 2 -and $r.Out -match "bad -GateEnv entry 'bogus'") "env malformed: $($r.Out)"
+$r = Invoke-Gates @('-Gates', 'G2', '-Worktree', $root, '-BuildDir', $envBuild, '-LogDir', (Join-Path $root 'logs-env3'), '-GateEnv', 'G12:A=1')
+Assert-That ($r.Rc -eq 2 -and $r.Out -match "unknown gate 'G12'") "env unknown gate: $($r.Out)"
+
+# 7. Windows PowerShell 5 -> rc 2 with a pwsh hint (not a mid-gate .NET error)
+$legacy = Get-Command powershell -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($legacy) {
+    $lines = & $legacy.Source -NoProfile -ExecutionPolicy Bypass -File $gates -Gates G2 -Worktree $root -BuildDir (Join-Path $projPass 'build') -LogDir (Join-Path $root 'logs-ps5') 2>&1 | ForEach-Object { "$_" }
+    Assert-That ($LASTEXITCODE -eq 2 -and ($lines -join "`n") -match 'needs PowerShell 7\+ \(pwsh\)') "ps5: rc $LASTEXITCODE $($lines -join ' ')"
+}
+
 Remove-Item -LiteralPath $root -Recurse -Force
 if ($problems) {
     $problems | ForEach-Object { Write-Output "FAIL: $_" }
