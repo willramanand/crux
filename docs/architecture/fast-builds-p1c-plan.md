@@ -134,6 +134,13 @@ commit). Seams cite main @5e4e7da; locate by symbol if off.
     one-body 418-428 ms of ~510 (load_modules ~215, typecheck ~111, reference_loans ~94); codegen + cache 34 +
     link 37 = ~72 ms, inside the sign-off's 150 ms codegen + link part. Default: budgets kept (never loosened),
     totals re-gated when the P2 frontend steps land; P1c passes on D43's O0 cold + no-op rule (met).
+73. D73 (16, per D38 / the 1.10 CPU gate): Windows serial (`-j 1`) cold 10k carries ~6-9% wall over 0.3.12
+    (325 vs 297 ms, 321 vs 298; Linux 0.95x). The timed gate failed at 5 samples (cold CPU 1.111 > 1.10; 15.6 ms
+    ticks: 20 vs 18) and passed at 9 (1.00): tick quantization, but the margin to the bound is thin. Cause NOT
+    measured; suspects: 21 objects instead of 1, per-CGU cache store, input manifest written, each also paid
+    at -j 1. Default: accepted for 0.3.13 (the default build is parallel, cold wins on wall), measure first
+    thing in P2 / the next perf step (per-phase `--timings` A/B at -j 1, 15+ samples, A/A) and fix or let the
+    user accept it; ROADMAP P1 hardening-debt row. Kept in STATE User review.
 
 ## File map
 - New: `src/codegen/{cgu,pool}.{hpp,cpp}`, `src/{hash,build_cache}.{hpp,cpp}`, `third_party/blake3/**`,

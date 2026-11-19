@@ -113,6 +113,10 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
       -> option: cap the no-op check pool at ~8 (CPU -35%, wall +1.5 ms; D38 records -jN CPU, does not gate it);
       `hash.cpp` `check_key_owner` other-owner case (uid / SID) untested: needs root / admin (chown,
       SeRestorePrivilege) -> privileged CI lane or a test-only owner seam
+- [ ] Hardening debt (P1c phase end, D73): Windows serial (`-j 1`) cold 10k ~6-9% wall over 0.3.12 (325 vs 297,
+      321 vs 298 ms; Linux 0.95x); timed gate cold CPU 1.111 > 1.10 at 5 samples (15.6 ms ticks), 1.00 at 9;
+      cause unmeasured (suspects: 21 objects, per-CGU cache store, input manifest write) -> per-phase `--timings`
+      A/B at `-j 1`, 15+ samples with A/A, then fix or user accepts (compile speed = core goal)
 - [ ] Per-target `Backend::direct_result_leaves` (today 3 = x86-64 integer case; AArch64 returns up to 8 leaves in
       x0-x7, float leaves in XMM / v registers) before arm64 codegen (fast-builds.md step 6 notes)
 

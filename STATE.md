@@ -27,7 +27,8 @@ rejected), D57 (BLAKE3-256), D58 (key 0600 / DACL), D59 (--emit-llvm bypasses st
 (manifest bound), D62 (key/dir owner+mode; drvfs -> XDG_CACHE_HOME), D63 (key regen race: 1 rebuild), D64-D69
 (input manifest: bound, request slot, context, reads via units, skip cases, plan before entry), D70 (resolved a:
 no-op check in crux.exe, cruxc spawned on miss), D71 (context names cruxc by path/size/mtime), D72 (one-body /
-public totals missed at 100k, frontend; budgets kept); D44-D54.
+public totals missed at 100k, frontend; budgets kept), D73 (Win serial cold +6-9% wall, cause unmeasured, accepted
+for 0.3.13, measure next); D44-D54.
 Cleanup (user OK needed): `C:\r1c2`, `C:\v1c`, `C:\vrn`, `C:\p1`; WSL `~/crux-rename*`; `build-step9/`.
 ## Gotchas
 - Crew: max 2 builders; agents never run `build/cruxc.exe`; scratch only `C:\repos\tmp\<short>\`. Tiers: `test-tiers`.
