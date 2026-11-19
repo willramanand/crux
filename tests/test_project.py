@@ -107,6 +107,19 @@ class ProjectTests(unittest.TestCase):
         env=dict(os.environ);env['CRUX_INTERNAL_METADATA_LIMIT']=str(limit)
         return env
 
+    def test_jobs_takes_a_positive_decimal_count(self):
+        # D56: `-j 0` and non-digits are refused by crux itself (PKG0001) before cruxc starts;
+        # a positive count builds.
+        project=self.new('jobs-arg')
+        manifest=project/'crux.toml'
+        for value in ('0','x','-1','1.5','2x',' 2'):
+            with self.subTest(value=value):
+                failed=self.invoke('build','--manifest-path',manifest,'--offline','-j',value,expected=1)
+                self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
+                self.assertEqual(failed['diagnostics'][0]['message'],'-j takes a positive decimal thread count')
+                self.assertNotIn('compiler',failed,failed)
+        self.invoke('build','--manifest-path',manifest,'--offline','-j','2')
+
     def test_metadata_bound_holds_on_read_and_write(self):
         # Manifest, lock and compiler source plan share one metadata bound (256 MiB; lowered here by
         # the test-only override). crux writes the lock and plan itself, so it checks them before
