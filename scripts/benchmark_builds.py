@@ -333,7 +333,11 @@ class Crux(Tool):
         found = {}
         for entry in cache.iterdir() if cache.is_dir() else ():
             metadata = entry / "metadata.json"
-            stamps = tuple(cgu["key"] for cgu in json.loads(metadata.read_text())["cgus"]) if metadata.is_file() else ()
+            cgus = json.loads(metadata.read_text()).get("cgus") if metadata.is_file() else None
+            if cgus is not None:
+                stamps = tuple(cgu["key"] for cgu in cgus)
+            else:  # metadata 0.1 (a pre-14b baseline): objects in the entry, rewritten on a recompile
+                stamps = tuple(sorted((obj.name, obj.stat().st_mtime_ns) for obj in entry.glob("cgu-*.o")))
             found[entry.name] = stamps or None
         return found
 
