@@ -400,7 +400,8 @@ Phase P1e: O2, link, sign-off:
   mitigation has a test. Poisoned contents count: a cloned tree may ship real `.crux/compiler/cache/<fp>` +
   `.crux/build` dirs with a forged `module.o` / executable + matching `inputs` / `artifacts`. Today only the
   unkeyed key (host paths, linker mtime: guessable on a known setup) stands between that and a cache hit that
-  runs the forged program -> the keyed MAC (Calls 7) must reject foreign entries.
+  runs the forged program -> the keyed MAC (Calls 7) must reject foreign entries. Done (P1c 14c):
+  `docs/audits/2026-11-19-p1c-cache-security.md`.
 - Step 21 (if in-process lld): argument construction never takes paths from cache records.
 
 ## Calls (planner defaults; user may overrule)

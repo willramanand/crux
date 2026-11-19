@@ -12,26 +12,26 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
   54c0b72) unreviewed. Merge: `Program` + `resolutions`, `traits_final`; `display_type` Array; IMPL.md l.45 + 336.
 ## Next
 0. Autorun (memory `autorun-active`, target R6) paused at clean point for /clear; resume `/autorun through R6`.
-1. NOW: P1c 14b done, branch `p1c-14b-cgu-cache` (`src/build_cache.*` keys / manifest v4 / store; notes
-   `### 14b (branch`; G9 -jN 993 ms, margin 7). 12a..14b unpushed. NEXT: P1c 14c security review: fast-builds-p1c-plan.md
-   `### 14c` + fast-builds.md "Security review points" step 14 + Into 14c (14a review, unfixed): hash.cpp:383-415 /
-   :417-430 key file / `crux` dir reused w/o mode/owner check (0644 / 0755 accepted); :523-526 + :616-617 Win
-   ERROR_ACCESS_DENIED (MoveFileExW) = lost race, lasting denial loops 16x; ObjectStore::put rename-fail path. Then
-   15 -> 16. Carry to 16: 12b nits cgu.cpp:41-42 formula, :63-65 erase; gates.ps1 `-GateEnv` help vs G4 (WSLENV)
-   l.8-10 + Invoke-Step l.108; 13 nits: crash.cpp:84-97/:290-293 re-fault while reporter parks forever;
-   build-linux.sh:51-56 grep on missing LastTest.log passes; project_main.cpp:231-236 `-j 0|x` PKG0001 untested; pool.cpp:57-60 default workers ignore affinity/cgroup quota.
-2. After P1c: `borrow-stopgap.md` (D52-D54) -> H1 debug + sanitizers (amendment §4) -> R1d `int128.md` -> R2 -> R3
-   (rename script first; `r3-best-editor`) -> R4 -> H2 raw mem -> H3 layout -> H4 atomics -> H5 conditions -> H6
-   codegen -> H7 SIMD -> P2 -> R5 -> R6 (autorun end) -> H8 freestanding -> H9 native interop -> G / S.
+1. NOW: P1c 14c done, branch `p1c-14c-security` (audit `docs/audits/2026-11-19-p1c-cache-security.md`; D61, D62;
+   fuzz 0 findings; notes `### 14c (branch`; G9 976 ms, margin 24). 12a..14c unpushed. NEXT: P1c 15 no-op input manifest
+   (fast-builds-p1c-plan.md `### 15`) -> 16 phase end. Carry to 16: cgu.cpp:41-42 formula, :63-65 erase; gates.ps1
+   `-GateEnv` help vs G4 l.8-10 + l.108; crash.cpp:84-97/:290-293 re-fault parks; build-linux.sh:51-56 no
+   LastTest.log passes; project_main.cpp:231-236 `-j 0|x` untested; pool.cpp:57-60 affinity; `program_inputs` dead
+   (modules.cpp:418-426, crux.hpp:843); crux.hpp:786 `input_identity`; test_compiler.py:2658 `manifest` naming;
+   hash.cpp `check_key_owner` uid / SID untested w/o root / admin.
+2. After P1c: `borrow-stopgap.md` (D52-D54) -> H1 debug+san (amend §4) -> R1d `int128.md` -> R2 -> R3 (rename 1st;
+   `r3-best-editor`) -> R4 -> H2-H7 (rawmem layout atomics cond codegen SIMD) -> P2 -> R5 -> R6 -> H8 -> H9 -> G/S.
 User review: D14 (fast-builds.md "Calls" 14: speed claims quote `c_byptr`, `c` = band reference); D15 (Calls 15:
 timings JSON drops runtime cache stages, schema 0.2); D17 (Calls 17: link guard refuses name-surrogate reparse
 points only); D18 (Calls 18: step 7 `llvm_ir` 0.83-0.84x, target 0.70 missed -> steps 8-10); p1b-plan "Calls":
 D19-D21 (runtime function table, vendored headers, no module.ll by default), D25 (no `.llvm_addrsig`), D26 (flat
 leaf struct results), D29 (cache key = LLVM lib path + size + mtime + version), D30 (fatal exits 1, crash 70),
 D31 (Win LLVM-C.dll abort / OOM uncontained), D32 (`test_type_aliases` best of 3, bound kept: fails under sustained
-> 1.6x CPU load; scale-invariant bound?); D27 + D28 (capi-audit doc: literal-flag Refs, structured attrs); p1c-plan: D33-D43, D55 (O2 CGU all internal, empty-module CGUs kept), D56 (crash containment per thread,
-`-j 1` on calling thread, `-j 0` / non-digits rejected, no -j cap), D57 (fingerprint = BLAKE3-256, 64 hex), D58
-(cache key owner-only: 0600 / protected DACL), D59 (--emit-llvm builds bypass store), D60 (manifest retention); D44-D51 (int128.md), D52-D54 (borrow-stopgap.md).
+> 1.6x CPU load; scale-invariant bound?); D27 + D28 (capi-audit: literal-flag Refs, structured attrs); p1c-plan:
+D33-D43, D55 (O2 CGU all internal, empty-module CGUs kept), D56 (crash per thread, `-j 1` calling thread, `-j 0`
+rejected, no cap), D57 (BLAKE3-256), D58 (key 0600 / protected DACL), D59 (--emit-llvm bypasses store), D60
+(retention), D61 (manifest read bound min(2^20, max(2 x CGUs, 100000)) entries; > 2^20 CGUs no manifest), D62 (key
+/ dir owner + mode refused with error, never regenerated; drvfs home -> XDG_CACHE_HOME); D44-D51 int128, D52-D54.
 Cleanup (user OK needed): `C:\r1c2`, `C:\v1c`, `C:\vrn`, `C:\p1`; WSL `~/crux-rename*`; `build-step9/`.
 ## Gotchas
 - Crew: max 2 builders; agents never run `build/cruxc.exe`; scratch only `C:\repos\tmp\<short>\`. Tiers: `test-tiers`.

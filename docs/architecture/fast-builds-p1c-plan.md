@@ -77,6 +77,17 @@ commit). Seams cite main @5e4e7da; locate by symbol if off.
 60. D60 (14b, builder default): manifest retention: current CGU entries, then the previous manifest's other
     entries (most recent first) up to `min(100000, max(4096, 4 x CGUs))`, so reverting an edit reuses the earlier
     objects (every one still re-verified). Store unbounded (GC = P2). Alt: current entries only (revert rebuilds).
+61. D61 (14c, builder default): manifest read bound scales with the build: entries = min(2^20, max(2 x CGUs,
+    100000 = D60 ceiling)), bytes = 158 + 148 x entries (<= 14.8 MB < 16 MiB for any program of <= 100000 CGUs,
+    proportional above). A slot whose program shrank by more than half (and is > 100000 CGUs) gets a full miss +
+    rewrite once. > 2^20 CGUs: no manifest written (stale one removed), stderr note, every build rebuilds.
+    Alt: fixed 16 MiB (= ~113k entries: caching would stop for larger programs, an arbitrary cap).
+62. D62 (14c, builder default): cache key reuse checks: POSIX key owned by euid, mode & 077 == 0; key dir `crux`
+    owned by euid, not group / world writable (0755 ok); Windows key owner == token user (dir ACL inherited, not
+    checked). Mismatch -> error naming the fix (remove / chmod), never silent regenerate (a drvfs / FAT home where
+    modes cannot hold errors every build: set `XDG_CACHE_HOME` to a native fs). Win denied replace
+    (ACCESS_DENIED / SHARING_VIOLATION) = race if the next read finds a valid key; 2 consecutive denials -> error
+    "access denied". Alt: regenerate a too-open key (silent cache loss), error on the first denial.
 
 ## File map
 - New: `src/codegen/{cgu,pool}.{hpp,cpp}`, `src/{hash,build_cache}.{hpp,cpp}`, `third_party/blake3/**`,
@@ -393,3 +404,27 @@ at 12a, 14b, 15. Snapshot re-freeze 12a only. Diagnostics unchanged.
 - G9 re-check (Win Release, 100k cold O0 default -jN, 7 paired samples vs main 68d006a, uncontended, shared lease):
   wall 993 vs 955 ms medians, paired ratio 1.002, CPU ratio 0.95. Budget 1000 ms MET, margin 7 ms (14a: 26; the
   baseline median ran 17 ms faster than in 14a: host noise; keys now hash each source once more).
+
+### 14c (branch `p1c-14c-security`)
+- Audit: `docs/audits/2026-11-19-p1c-cache-security.md`, 18 rows (manifest bound / MAC / entries / grammar /
+  failure mode / write, store names / dir / entry type / content / put, foreign cache, forged exe, interrupted
+  write, link argv, key reuse, Win key publish, fuzz); each row's test shown failing with its check disabled
+  (batches A-F Win, D62 modes on Linux). Not RED-able: byte bound (an over-bound manifest also fails MAC /
+  grammar: resource-only, inspection), key owner checks (need root / elevation: tests run only then).
+- Fixes: D61 manifest read bound per build (`manifest_read_entries`, `manifest_size_bound`), `format_manifest`
+  -> nothing over 2^20 entries (driver removes the stale manifest + stderr note); D62 key / key-dir owner + mode
+  checks (`check_key_directory`, `check_key_owner`), Win denied replace told apart from a lost race (2
+  consecutive denials -> "access denied").
+- Tests: `hash manifest` entry-bound cases + not-written case + store symlink-at-name; `hash secret` reuse
+  checks; conformance `test_cache_security_audit` (foreign secret, forged exe, `CRUX_INTERNAL_CACHE_FAULT=
+  before-manifest` -> rc 75, manifest unchanged, next build 1 built / 1 reused + correct exit, link.rsp inputs =
+  cache root + 64-hex store names / staging) + `.crux/compiler/objects` case in `test_cache_links_are_refused`;
+  `tests/fuzz/fuzz_manifest.cpp` (libFuzzer: raw + re-MAC'd, two bounds, canonical round trip, foreign secret
+  refused) + ctest `fuzz-replay-manifest` (fast) over 19 seeds in `tests/fuzz/manifest/` (`-text`).
+- Fuzz (WSL, 10 min): 3254802 runs, 5415/s, corpus 19 -> 145, 0 artifacts.
+- Gates: G1, G3 36/36 (Win), G4 Linux 34/35 + perf-gate-timed skipped: project-tool
+  `test_migrate_refuses_directories_it_cannot_inspect` = known drvfs issue (pre-existing). D62 Linux RED: key
+  mode check off -> `key mode 420 must be refused`; dir mode check off -> `directory mode 504 must be refused`.
+- G9 re-check (Win Release, 100k cold O0 default -jN, 7 paired samples vs main 663e09b, uncontended, shared lease):
+  wall 976 vs 963 ms medians, paired ratio 1.014, CPU ratio 1.00. Budget 1000 ms MET, margin 24 ms (14b: 7; host
+  noise; per build 14c adds a key owner query + key dir lstat only).
