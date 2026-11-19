@@ -120,12 +120,15 @@ commit). Seams cite main @5e4e7da; locate by symbol if off.
 69. D69 (15): diagnostic order: the source plan is read (and fails, E0005) before the entry source is read;
     missing LLVM / linker still reported after the frontend, as before. Alt: keep plan after entry (fast path
     could not use the resolved plan).
-70. D70 (15): G9 no-op budgets 20 / 40 ms (`crux build`, Win Release) missed by 3 ms: 23 / 43 ms medians (vs
-    85 / 651 on main). Inside cruxc the 10k hit is ~4 ms and the 100k hit ~17 ms (parallel checks, aa9c60c);
-    the rest is two process starts (crux.exe -> cruxc.exe, ~11 ms each at 10k). OPEN CALL for lead / user (D43:
-    a budget miss is never loosened by the builder): options (a) run the no-op check in crux.exe (no cruxc spawn
-    on a hit), (b) cut process start cost, (c) keep 20 / 40 ms and block P1c, (d) move the budget (user only).
-    Carried to 16 with this data; step 15 tick and budget wording left to the lead.
+70. D70 (15, resolved by lead: option a): the no-op check runs inside crux.exe; cruxc is spawned only on a miss
+    (or when crux cannot decide). Why: the first G9 run missed 20 / 40 ms by 3 ms (23 / 43 medians vs 85 / 651
+    on main) while cruxc's own hit was ~4 / ~17 ms: the rest was two process starts (crux.exe -> cruxc.exe,
+    ~11 ms each at 10k). (a) removes one start and keeps the budget (D43, never loosened); (b) start cost is
+    mostly the OS loader, (c) blocks P1c, (d) is user only. Exactly one implementation: `src/noop.*` (static lib
+    `crux_noop`, no LLVM) used by both; parity test per no-op case. Kept in STATE User review.
+71. D71 (15b): the input-manifest context names cruxc by its file (absolute path, size, mtime), like LLVM (D19),
+    instead of `CRUX_BUILD_ID` + the embedded runtime digest: crux cannot read those without running cruxc, and
+    the file covers both. A rebuilt cruxc = one miss. Alt: hash the cruxc bytes (~5 MB per no-op, ms).
 
 ## File map
 - New: `src/codegen/{cgu,pool}.{hpp,cpp}`, `src/{hash,build_cache}.{hpp,cpp}`, `third_party/blake3/**`,
@@ -505,3 +508,25 @@ at 12a, 14b, 15. Snapshot re-freeze 12a only. Diagnostics unchanged.
 - Gates: G1, G8 (after 76bdd18: format drift + `evaluate_probe` exception returned `"!"` = a recordable error
   result -> `"#"`), G2 29/29, G7, G3 36/36 (Win); G4 Linux 33/35: perf-gate before its Linux record (862a7c5,
   then matches), project-tool = known drvfs issue, perf-gate-timed skipped.
+
+### 15b (branch `p1c-15b-inproc-noop`, D70 option a, D71)
+- `src/noop.*`, static lib `crux_noop` (no LLVM; with `codegen/pool.cpp`): `Counters`, `Timings` (json takes
+  `llvm_loaded`), `llvm_library_mapped`, `noop_toolchain`, `cache_slot`, `check_cache_links`,
+  `noop_context_fields` (`crux-input-2`), `noop_allowed`, `check_noop` (stage `input_manifest`, lock local),
+  `noop_hit_report`. cruxc's fast path + manifest writer call them; `llvm_loaded()` = `llvm_library_mapped()`.
+- crux (`project_main.cpp` `noop_in_process`): request as cruxc derives it (entry abs, module root = entry dir,
+  `-o` abs, cache root, timings, target, -j, `noop_toolchain(<exe dir>/cruxc)`); plan = `cp::source_plan`
+  text parsed by `read_source_plan(.., &text)` (temp plan file written only on a miss). Hit -> timings file,
+  report = `noop_hit_report` (CRLF on Win = cruxc text-mode stdout), phase `input_manifest` (cache_hit true),
+  then `run` / `test` execute. Any exception -> spawn. Test-only `CRUX_INTERNAL_NOOP=spawn`.
+- Nits: `CRUX_INTERNAL_STACK_SIZE` / `_STACK_THREAD` in context (RED: `True is not false`); `run` case asserts
+  stages == {input_manifest}; `CRUX_INTERNAL_MISSING_TOOL=llvm|linker` (can only fail a build) -> both E9000
+  messages tested (`test_missing_toolchain_is_reported_after_the_frontend`); `--timings` protects: same_path
+  only for recorded files whose size == timings file size (was per file).
+- Parity: `test_project.py` `test_noop_build_runs_in_crux` (crux decision == cruxc decision per case, same
+  report / stderr, LLVM not mapped, processes_spawned 0). RED probes skipped in shared check: `0 != 1` (E0115).
+  Audit row 28.
+- G9 (Win Release, O0 default -jN, 7 paired samples vs main a9355ab, lease, no contended): noop 10k 14 vs 23 ms
+  (0.63), 100k 33 vs 42 ms (0.77): budgets 20 / 40 MET. Cold 10k 183 vs 182, 100k 985 vs 992 ms (0.989):
+  budget 1000 MET, margin 15 ms. CPU medians (child tree, 15.6 ms ticks): noop 10k 16 vs 31, 100k 172 vs 47
+  (3.67: pool threads now in crux; Win tick accounting noisy, direct probe 31-109 ms kernel; carry 16).
