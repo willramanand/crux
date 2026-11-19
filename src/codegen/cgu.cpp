@@ -38,8 +38,8 @@ Partition partition(const Program& program, bool optimize) {
         // D36: a unit over bucket_bytes splits into K = ceil(bytes / bucket_bytes) buckets, a
         // function going to fnv_pair(link_name).first % K (a partition parameter, not security).
         const size_t bytes = unit.source->text.size();
-        const size_t buckets =
-            bytes > bucket_bytes ? bytes / bucket_bytes + (bytes % bucket_bytes != 0 ? 1 : 0) : 1;
+        const size_t buckets = std::max<size_t>(
+            1, bytes / bucket_bytes + (bytes % bucket_bytes != 0 && bytes > bucket_bytes ? 1 : 0));
         const size_t first = result.cgus.size();
         for (size_t bucket = 0; bucket < buckets; ++bucket) {
             Cgu cgu;
@@ -49,8 +49,7 @@ Partition partition(const Program& program, bool optimize) {
             result.cgus.push_back(std::move(cgu));
         }
         for (const auto& f : functions) {
-            const size_t bucket =
-                buckets == 1 ? 0 : static_cast<size_t>(fnv_pair(f.link_name).first % buckets);
+            const size_t bucket = static_cast<size_t>(fnv_pair(f.link_name).first % buckets);
             result.cgus[first + bucket].fns.push_back({index, &f});
         }
         if (buckets > 1) {
