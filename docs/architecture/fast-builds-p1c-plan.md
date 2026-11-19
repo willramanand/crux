@@ -207,3 +207,26 @@ at 12a, 14b, 15. Snapshot re-freeze 12a only. Diagnostics unchanged.
   the line = old behaviour) + threshold 0 / 1e6 through paths with spaces (POSIX: also `"`, `\`, `'`).
   Suite with threshold 0: Win full ctest 34/34; Linux Debug ctest green except (`perf-gate-timed` skipped as
   usual) `project-tool` `test_migrate_refuses_directories_it_cannot_inspect` failed (known WSL drvfs gotcha, unrelated).
+
+### 12b (branch `p1c-12b-buckets`)
+- `partition` (cgu.cpp): bytes = `unit.source->text.size()`; > 65536 -> K = ceil(bytes / 65536); fn bucket =
+  `fnv_pair(link_name).first % K` (`fnv_pair` moved out of source.cpp's anonymous namespace, declared in crux.hpp).
+  Empty buckets dropped; a bucketed unit with no functions keeps bucket 0 (every unit has a CGU). `Cgu::bucket`
+  keeps its original number (may skip). Slots `cgu-<i>.o` unchanged (i = position in `cgus`).
+- Linkage: `Backend::linkage` -> `hidden` for every fn when `cgu.buckets > 1` (private fns are called across
+  buckets; resolved through `partition.functions` -> `declare hidden`). Constants / `@.source` / drop helpers: as
+  12a (private per CGU / linkonce_odr comdat), so each bucket carries its unit's private constant copies.
+- Entry point + fault hooks: new `Cgu::entry` (whole-program CGU, else the first CGU of unit 0) replaces
+  `unit == 0 && bucket == 0` (bucket 0 may be dropped).
+- Test `test_buckets_large_module`: 200000-byte module, 3000 private fns calling `g(i/2)` across buckets -> O0
+  `cgus_built` 5 (= 2 modules + 3), O2 1, both exit codes == expected.
+- G5 vs `snap-12a` (sink check on): the corpus has > 64 KB modules (the 4038-fixture runs `fe1g11hz`, `5zf57swf`
+  ...), so 76 of 2362 IR files differ + index (compiler path only; status identical for all 4038). Classes,
+  checked by `C:\repos\tmp\b12\classify2.py` (scratch): same define set + bodies per function; linkage
+  `internal` -> `hidden`; decls (`declare hidden`, headers, `@.source`, named types) of the extra CGUs; per-CGU
+  counters (`@.resource_type.N` renumbered per bucket). Re-frozen `p6-snap/snap-12b` (the G5 ref from here on).
+- `test_aggregate_scratch_reuse` (+ 3 sibling sites) found a function by `ir.index("@name(")`: a bucketed module
+  declares a callee in an earlier CGU than its definition -> `function_body()` matches the `define` line.
+- 12a review nits folded in: comments 12b -> 12a; `link_response_threshold` rejects a non-digit first char
+  (strtoull skipped spaces, " -1" wrapped); 301-module test proves the response file was needed (Windows: same
+  build with threshold 1e6 fails E9000; POSIX has no 32767 limit, so no such proof there).
