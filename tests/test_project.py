@@ -54,7 +54,8 @@ class ProjectTests(unittest.TestCase):
             self.assertEqual(len(built['packages']),2)
             self.assertIn('execution',[phase['name'] for phase in built['phases']])
             self.assertFalse(built['program_output_truncated'])
-        objects=lambda: {str(p):p.stat().st_mtime_ns for p in (app/'.crux/compiler/cache').glob('*/cgu-*.o')}
+        # P1c 14b: objects live in the shared store, named by CGU key; an edit adds a new key.
+        objects=lambda: {str(p):p.stat().st_mtime_ns for p in (app/'.crux/compiler/objects').glob('*.o')}
         initial_objects=objects()
         # Two modules: the debug build has one CGU per module, the release build one (P1c D33).
         self.assertEqual(len(initial_objects),3)

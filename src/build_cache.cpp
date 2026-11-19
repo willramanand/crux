@@ -1,0 +1,352 @@
+#include "build_cache.hpp"
+
+#include "codegen/cgu.hpp"
+#include "crux.hpp"
+
+#include <algorithm>
+#include <array>
+#include <fstream>
+#include <map>
+#include <string>
+#include <system_error>
+
+namespace crux {
+namespace fs = std::filesystem;
+namespace {
+// Length-prefixed field: "<decimal size>:<bytes>", so concatenated fields stay unambiguous.
+void field(Hasher& hasher, std::string_view bytes) {
+    hasher.update(std::to_string(bytes.size()) + ':').update(bytes);
+}
+void field(Hasher& hasher, const Digest& digest) {
+    field(hasher, std::string_view(reinterpret_cast<const char*>(digest.data()), digest.size()));
+}
+constexpr std::string_view manifest_header = "crux-cgu-manifest 4\n";
+constexpr std::string_view manifest_mac_domain = "crux-cgu-manifest-mac-1\n";
+constexpr size_t hex_size = 2 * hash_size;
+
+Digest manifest_mac(const Digest& secret, std::string_view body) {
+    Hasher hasher(secret);
+    hasher.update(manifest_mac_domain).update(body);
+    return hasher.digest();
+}
+// Exactly 64 lower-case hex digits.
+std::optional<Digest> parse_hex(std::string_view text) {
+    if (text.size() != hex_size) {
+        return std::nullopt;
+    }
+    Digest digest{};
+    for (size_t i = 0; i < hash_size; ++i) {
+        unsigned value = 0;
+        for (size_t j = 0; j < 2; ++j) {
+            const char c = text[2 * i + j];
+            unsigned nibble = 0;
+            if (c >= '0' && c <= '9') {
+                nibble = static_cast<unsigned>(c - '0');
+            } else if (c >= 'a' && c <= 'f') {
+                nibble = static_cast<unsigned>(c - 'a' + 10);
+            } else {
+                return std::nullopt;
+            }
+            value = value * 16 + nibble;
+        }
+        digest[i] = static_cast<unsigned char>(value);
+    }
+    return digest;
+}
+// Decimal, no sign, no leading zero (except "0" itself), <= object_size_limit.
+std::optional<uint64_t> parse_size(std::string_view text) {
+    if (text.empty() || text.size() > 13 || (text.size() > 1 && text[0] == '0')) {
+        return std::nullopt;
+    }
+    uint64_t value = 0;
+    for (char c : text) {
+        if (c < '0' || c > '9') {
+            return std::nullopt;
+        }
+        value = value * 10 + static_cast<uint64_t>(c - '0');
+    }
+    if (value > object_size_limit) {
+        return std::nullopt;
+    }
+    return value;
+}
+struct Streamed {
+    uint64_t size = 0; // bytes hashed (at most the limit)
+    bool more = false; // the file holds bytes past the limit
+};
+// Streams the first `limit` bytes of a regular file (checked without following a link) into
+// `hasher`; nothing when the file is not regular or unreadable. Never reads more than limit + 1.
+std::optional<Streamed> stream_file(Hasher& hasher, const fs::path& file, uint64_t limit) {
+    std::error_code error;
+    if (!fs::is_regular_file(fs::symlink_status(file, error)) || error) {
+        return std::nullopt;
+    }
+    std::ifstream in(file, std::ios::binary);
+    if (!in) {
+        return std::nullopt;
+    }
+    std::array<char, 65536> buffer{};
+    Streamed streamed;
+    while (in && streamed.size < limit) {
+        const auto want = std::min<uint64_t>(buffer.size(), limit - streamed.size);
+        in.read(buffer.data(), static_cast<std::streamsize>(want));
+        const auto got = static_cast<uint64_t>(in.gcount());
+        if (got == 0) {
+            break;
+        }
+        streamed.size += got;
+        hasher.update(buffer.data(), static_cast<size_t>(got));
+    }
+    if (in.bad()) {
+        return std::nullopt;
+    }
+    if (in && streamed.size == limit) {
+        char extra = 0;
+        streamed.more = static_cast<bool>(in.read(&extra, 1)) && in.gcount() == 1;
+    }
+    return streamed;
+}
+} // namespace
+
+std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
+                             const Program& program, const Partition& cgus,
+                             uint64_t* source_bytes_hashed) {
+    // Per unit: plain BLAKE3 of its source (hashed once, shared by its bucket CGUs) and the
+    // module name, package id and deep hash of each direct import in deep_import_order.
+    std::vector<std::optional<std::string>> unit_inputs(program.units.size());
+    const auto unit_input = [&](size_t index) -> const std::string& {
+        auto& slot = unit_inputs.at(index);
+        if (!slot) {
+            const auto& unit = *program.units[index];
+            const auto& text = unit.source->text;
+            if (source_bytes_hashed) {
+                *source_bytes_hashed += text.size();
+            }
+            Hasher hasher;
+            hasher.update("crux-cgu-unit-1\n");
+            field(hasher, unit.source->path);
+            field(hasher, unit.package_id);
+            field(hasher, unit.runtime_path);
+            field(hasher, unit.module.name);
+            field(hasher, hash_bytes(text));
+            const auto imports = deep_import_order(program, index);
+            field(hasher, std::to_string(imports.size()));
+            for (auto import : imports) {
+                const auto& imported = *program.units[import];
+                field(hasher, imported.module.name);
+                field(hasher, imported.package_id);
+                field(hasher, deep_interface_hash(program, import));
+            }
+            const auto digest = hasher.digest();
+            slot.emplace(reinterpret_cast<const char*>(digest.data()), digest.size());
+        }
+        return *slot;
+    };
+    Hasher base(secret);
+    base.update("crux-cgu-1\n");
+    field(base, context.build_id);
+    field(base, context.llvm_identity);
+    field(base, context.target_json);
+    field(base, context.triple);
+    field(base, context.optimize ? "O2" : "O0");
+    field(base, context.trace_resources ? "trace=1" : "trace=0");
+    field(base, context.emit_llvm ? "emit_llvm=1" : "emit_llvm=0");
+    std::vector<Digest> keys;
+    keys.reserve(cgus.cgus.size());
+    for (const auto& cgu : cgus.cgus) {
+        Hasher hasher = base;
+        if (cgu.whole_program) {
+            field(hasher, "whole_program");
+            field(hasher, std::to_string(program.order.size()));
+            for (auto index : program.order) {
+                field(hasher, unit_input(index));
+            }
+        } else {
+            field(hasher, "unit");
+            field(hasher, unit_input(cgu.unit));
+        }
+        field(hasher, cgu.entry ? "entry=1" : "entry=0");
+        field(hasher, std::to_string(cgu.bucket) + '/' + std::to_string(cgu.buckets));
+        keys.push_back(hasher.digest());
+    }
+    return keys;
+}
+
+Digest product_digest(const Digest& secret, std::string_view bytes) {
+    Hasher hasher(secret);
+    hasher.update("crux-file-1\n").update(bytes);
+    return hasher.digest();
+}
+std::optional<FileDigest> file_product_digest(const Digest& secret, const fs::path& file,
+                                              uint64_t limit) {
+    Hasher hasher(secret);
+    hasher.update("crux-file-1\n");
+    const auto streamed = stream_file(hasher, file, limit);
+    if (!streamed || streamed->more) {
+        return std::nullopt;
+    }
+    return FileDigest{hasher.digest(), streamed->size};
+}
+std::optional<Digest> executable_record(const Digest& secret, std::string_view link_identity,
+                                        const std::vector<Digest>& keys,
+                                        const fs::path& executable) {
+    Hasher hasher(secret);
+    hasher.update("crux-exe-1\n");
+    field(hasher, link_identity);
+    field(hasher, std::to_string(keys.size()));
+    for (const auto& key : keys) {
+        field(hasher, key);
+    }
+    // No size limit: a large executable must not fail every build.
+    if (!stream_file(hasher, executable, UINT64_MAX)) {
+        return std::nullopt;
+    }
+    return hasher.digest();
+}
+bool digest_equal(const Digest& a, const Digest& b) {
+    unsigned char difference = 0;
+    for (size_t i = 0; i < hash_size; ++i) {
+        difference = static_cast<unsigned char>(difference | (a[i] ^ b[i]));
+    }
+    return difference == 0;
+}
+
+std::string format_manifest(const Digest& secret, const Manifest& manifest) {
+    std::string body;
+    body.reserve(manifest.cgus.size() * (4 + 2 * hex_size + 16) + 4 + hex_size + 1);
+    for (const auto& entry : manifest.cgus) {
+        body += "cgu " + to_hex(entry.key) + ' ' + to_hex(entry.digest) + ' ' +
+                std::to_string(entry.size) + '\n';
+    }
+    body += "exe " + to_hex(manifest.executable) + '\n';
+    return std::string(manifest_header) + "mac " + to_hex(manifest_mac(secret, body)) + '\n' + body;
+}
+size_t manifest_retention(size_t cgus) {
+    constexpr size_t floor = 4096, ceiling = 100000;
+    return std::min(ceiling, std::max(floor, cgus > ceiling ? ceiling : 4 * cgus));
+}
+Manifest next_manifest(const std::vector<ManifestEntry>& current, const Digest& executable,
+                       const Manifest* previous) {
+    Manifest next;
+    next.executable = executable;
+    // Keys are distinct per CGU (the unit path is keyed); a repeat would make the manifest
+    // unreadable (parse_manifest refuses duplicates), so only the first is kept.
+    std::map<Digest, bool> kept;
+    for (const auto& entry : current) {
+        if (kept.emplace(entry.key, true).second) {
+            next.cgus.push_back(entry);
+        }
+    }
+    if (previous) {
+        const size_t retention = manifest_retention(next.cgus.size());
+        for (const auto& entry : previous->cgus) {
+            if (next.cgus.size() >= retention) {
+                break;
+            }
+            if (kept.emplace(entry.key, true).second) {
+                next.cgus.push_back(entry);
+            }
+        }
+    }
+    return next;
+}
+std::optional<Manifest> parse_manifest(const Digest& secret, std::string_view bytes) {
+    if (bytes.size() > manifest_size_limit || !bytes.starts_with(manifest_header)) {
+        return std::nullopt;
+    }
+    bytes.remove_prefix(manifest_header.size());
+    constexpr std::string_view mac_tag = "mac ";
+    if (bytes.size() < mac_tag.size() + hex_size + 1 || !bytes.starts_with(mac_tag) ||
+        bytes[mac_tag.size() + hex_size] != '\n') {
+        return std::nullopt;
+    }
+    const auto recorded = parse_hex(bytes.substr(mac_tag.size(), hex_size));
+    if (!recorded) {
+        return std::nullopt;
+    }
+    bytes.remove_prefix(mac_tag.size() + hex_size + 1);
+    // Authenticate before parsing: an unauthenticated body is never interpreted.
+    if (!digest_equal(*recorded, manifest_mac(secret, bytes))) {
+        return std::nullopt;
+    }
+    Manifest manifest;
+    std::map<Digest, bool> seen;
+    while (true) {
+        const auto end = bytes.find('\n');
+        if (end == std::string_view::npos) {
+            return std::nullopt;
+        }
+        const auto line = bytes.substr(0, end);
+        bytes.remove_prefix(end + 1);
+        if (line.starts_with("exe ")) {
+            const auto executable = parse_hex(line.substr(4));
+            if (!executable || !bytes.empty()) {
+                return std::nullopt;
+            }
+            manifest.executable = *executable;
+            return manifest;
+        }
+        // "cgu " + key + ' ' + digest + ' ' + size
+        constexpr size_t fixed = 4 + hex_size + 1 + hex_size + 1;
+        if (!line.starts_with("cgu ") || line.size() <= fixed || line[4 + hex_size] != ' ' ||
+            line[fixed - 1] != ' ' || manifest.cgus.size() >= manifest_entry_limit) {
+            return std::nullopt;
+        }
+        const auto key = parse_hex(line.substr(4, hex_size));
+        const auto digest = parse_hex(line.substr(4 + hex_size + 1, hex_size));
+        const auto size = parse_size(line.substr(fixed));
+        if (!key || !digest || !size || !seen.emplace(*key, true).second) {
+            return std::nullopt;
+        }
+        manifest.cgus.push_back({*key, *digest, *size});
+    }
+}
+std::optional<Manifest> read_manifest(const Digest& secret, const fs::path& file) {
+    try {
+        const auto read = read_bounded(file, manifest_size_limit);
+        if (read.status != BoundedRead::Ok) {
+            return std::nullopt;
+        }
+        return parse_manifest(secret, read.text);
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
+}
+
+ObjectStore::ObjectStore(fs::path directory, const Digest& secret)
+    : directory_(std::move(directory)), secret_(secret) {}
+fs::path ObjectStore::path(const Digest& key) const {
+    return directory_ / (to_hex(key) + ".o");
+}
+bool ObjectStore::get(const Digest& key, const Digest& digest, uint64_t size) const {
+    std::error_code error;
+    const auto file = path(key);
+    if (!fs::is_regular_file(fs::symlink_status(file, error)) || error) {
+        return false;
+    }
+    // Size guard: the recorded size, before reading and while reading (the first `size` bytes
+    // are hashed and nothing may follow them), so a grown, truncated or swapped file is refused
+    // and at most size + 1 bytes are ever read.
+    if (fs::file_size(file, error) != size || error) {
+        return false;
+    }
+    Hasher hasher(secret_);
+    hasher.update("crux-file-1\n");
+    const auto streamed = stream_file(hasher, file, size);
+    if (!streamed || streamed->size != size || streamed->more) {
+        return false;
+    }
+    // Digest guard: the content is the one the MAC'd manifest recorded (no mtime trust).
+    return digest_equal(hasher.digest(), digest);
+}
+fs::path ObjectStore::put(const Digest& key, const fs::path& staged, const Digest& digest,
+                          uint64_t size) const {
+    if (get(key, digest, size)) {
+        return staged;
+    }
+    std::error_code error;
+    const auto destination = path(key);
+    fs::rename(staged, destination, error);
+    return error ? staged : destination;
+}
+} // namespace crux

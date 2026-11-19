@@ -7,10 +7,14 @@
 //                                 point; file_fingerprint == fingerprint
 //   secret <scratch dir>          create / reuse / regenerate / refusals / concurrent creation
 //   refused <key file>            cache_secret must refuse the (linked) location
-//   deep <entry.cx>               one line per unit: `<module> <deep hash> <import>,...`
+//   deep <entry.cx>               one line per unit: `<module> <deep hash> <import>,...`; then
+//                                 index independence + cycle refusal (`ok ...` lines)
+//   manifest <scratch dir>        D40 manifest format / bounds / MAC, retention (D60), object
+//                                 store get / put guards (P1c 14b)
 // Prints "ok ..." and exits 0, or prints the failure and exits 1.
 #include "hash.hpp"
 
+#include "build_cache.hpp"
 #include "crux.hpp"
 
 #include <cstdio>
@@ -18,6 +22,7 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <set>
 #include <stdexcept>
@@ -364,6 +369,235 @@ int refused(const fs::path& key_file) {
     return 0;
 }
 
+std::map<std::string, std::string> deep_by_name(const Program& program) {
+    program.deep_interface_hashes.reset();
+    std::map<std::string, std::string> hashes;
+    for (size_t i = 0; i < program.units.size(); ++i) {
+        hashes[program.units[i]->module.name] = deep_interface_hash(program, i);
+    }
+    return hashes;
+}
+// Unit indices are load order: adding or removing an unrelated module shifts them. Swapping two
+// imports of one unit (indices remapped everywhere) must keep every deep hash (P1c 14b: imports
+// fold in module order, not index order).
+void index_independent(Program& program) {
+    const auto before = deep_by_name(program);
+    size_t importer = program.units.size();
+    for (size_t i = 0; i < program.units.size() && importer == program.units.size(); ++i) {
+        if (deep_import_order(program, i).size() >= 2) {
+            importer = i;
+        }
+    }
+    require(importer < program.units.size(), "index: no unit with two imports");
+    const auto imports = deep_import_order(program, importer);
+    const size_t a = std::min(imports[0], imports[1]), b = std::max(imports[0], imports[1]);
+    std::swap(program.units[a], program.units[b]);
+    const auto remap = [&](size_t index) { return index == a ? b : index == b ? a : index; };
+    for (auto& unit : program.units) {
+        for (auto& [name, index] : unit->imports) {
+            (void)name;
+            index = remap(index);
+        }
+        for (auto& [name, index] : unit->import_paths) {
+            (void)name;
+            index = remap(index);
+        }
+    }
+    require(deep_by_name(program) == before, "deep hashes must not depend on unit indices");
+    std::cout << "ok deep index: swapped units " << a << " / " << b << ", " << before.size()
+              << " hashes kept\n";
+}
+// A cycle (load_program rejects them before any hash) throws instead of looping forever.
+void cycle_refused(Program& program) {
+    for (size_t i = 0; i < program.units.size(); ++i) {
+        const auto imports = deep_import_order(program, i);
+        if (imports.empty()) {
+            continue;
+        }
+        program.units[imports[0]]->imports["crux_cycle_test"] = i;
+        program.deep_interface_hashes.reset();
+        bool refused = false;
+        try {
+            (void)deep_interface_hash(program, i);
+        } catch (const std::logic_error& error) {
+            refused = std::string(error.what()).find("import cycle") != std::string::npos;
+        }
+        require(refused, "an import cycle must throw");
+        program.units[imports[0]]->imports.erase("crux_cycle_test");
+        program.deep_interface_hashes.reset();
+        std::cout << "ok deep cycle refused\n";
+        return;
+    }
+    require(false, "cycle: no unit with an import");
+}
+
+// D40 manifest + object store (P1c 14b). 14c widens these into the audit's per-row tests.
+Digest test_key(unsigned char seed) {
+    Digest key{};
+    for (size_t i = 0; i < key.size(); ++i) {
+        key[i] = static_cast<unsigned char>(seed + i * 7);
+    }
+    return key;
+}
+// A body MAC'd under `secret` exactly as format_manifest does, so grammar checks run past the MAC.
+std::string signed_manifest(const Digest& secret, const std::string& body) {
+    Hasher mac(secret);
+    mac.update("crux-cgu-manifest-mac-1\n").update(body);
+    return "crux-cgu-manifest 4\nmac " + mac.hex_digest() + '\n' + body;
+}
+void manifest_format(const Digest& secret) {
+    Manifest written;
+    for (unsigned char i = 0; i < 3; ++i) {
+        written.cgus.push_back(
+            {test_key(i), test_key(static_cast<unsigned char>(100 + i)), uint64_t{1000} + i});
+    }
+    written.cgus.push_back({test_key(50), test_key(51), object_size_limit});
+    written.cgus.push_back({test_key(60), test_key(61), 0});
+    written.executable = test_key(200);
+    const auto text = format_manifest(secret, written);
+    const auto read = parse_manifest(secret, text);
+    require(read && read->cgus.size() == written.cgus.size(), "manifest round trip");
+    for (size_t i = 0; i < written.cgus.size(); ++i) {
+        require(read->cgus[i].key == written.cgus[i].key &&
+                    read->cgus[i].digest == written.cgus[i].digest &&
+                    read->cgus[i].size == written.cgus[i].size,
+                "manifest entry round trip");
+    }
+    require(read->executable == written.executable, "manifest exe round trip");
+    require(parse_manifest(secret, signed_manifest(secret, "exe " + to_hex(test_key(9)) + "\n"))
+                .has_value(),
+            "a manifest without CGUs is valid");
+    require(!parse_manifest(test_key(77), text), "another secret's manifest must be refused");
+    // Every single-byte change (MAC, header or body) is refused.
+    for (size_t at = 0; at < text.size(); ++at) {
+        auto damaged = text;
+        damaged[at] = static_cast<char>(damaged[at] ^ 0x01);
+        require(!parse_manifest(secret, damaged), "flipped byte " + std::to_string(at));
+    }
+    require(!parse_manifest(secret, text + "x"), "trailing byte");
+    require(!parse_manifest(secret, text.substr(0, text.size() - 1)), "truncated");
+    require(!parse_manifest(secret, ""), "empty");
+    const auto key = to_hex(test_key(1)), digest = to_hex(test_key(2));
+    const auto exe = "exe " + to_hex(test_key(3)) + "\n";
+    const auto line = [&](const std::string& k, const std::string& d, const std::string& size) {
+        return "cgu " + k + ' ' + d + ' ' + size + '\n';
+    };
+    std::string upper = key;
+    upper[0] = 'A';
+    // Correctly MAC'd, grammatically wrong: refused after authentication.
+    const std::vector<std::pair<std::string, std::string>> grammar{
+        {"upper-case hex", line(upper, digest, "1") + exe},
+        {"short key", line(key.substr(1), digest, "1") + exe},
+        {"leading zero", line(key, digest, "01") + exe},
+        {"size over 2^40", line(key, digest, std::to_string(object_size_limit + 1)) + exe},
+        {"negative size", line(key, digest, "-1") + exe},
+        {"empty size", line(key, digest, "") + exe},
+        {"duplicate key", line(key, digest, "1") + line(key, to_hex(test_key(4)), "2") + exe},
+        {"missing exe", line(key, digest, "1")},
+        {"cgu after exe", exe + line(key, digest, "1")},
+        {"path in a field", line("../" + key.substr(3), digest, "1") + exe},
+        {"blank line", line(key, digest, "1") + "\n" + exe},
+        {"carriage return", "cgu " + key + ' ' + digest + " 1\r\n" + exe},
+        {"unknown record", "obj " + key + "\n" + exe},
+        {"no final newline", exe.substr(0, exe.size() - 1)},
+    };
+    for (const auto& [name, body] : grammar) {
+        require(!parse_manifest(secret, signed_manifest(secret, body)), "grammar: " + name);
+    }
+    // Over the read bound: refused before the MAC is computed.
+    std::string padded = text;
+    padded.resize(manifest_size_limit + 1, 'x');
+    require(!parse_manifest(secret, padded), "oversized manifest");
+    std::cout << "ok manifest format: " << text.size() << " bytes, " << grammar.size()
+              << " grammar cases\n";
+}
+void manifest_retention_order() {
+    Manifest previous;
+    for (unsigned char i = 0; i < 6; ++i) {
+        previous.cgus.push_back({test_key(i), test_key(i), i});
+    }
+    // Current: key 3 (also in previous) and a new key 9.
+    const std::vector<ManifestEntry> current{{test_key(3), test_key(33), 3}, {test_key(9), {}, 9}};
+    const auto next = next_manifest(current, test_key(99), &previous);
+    std::vector<Digest> order;
+    order.reserve(next.cgus.size());
+    for (const auto& entry : next.cgus) {
+        order.push_back(entry.key);
+    }
+    const std::vector<Digest> expected{test_key(3), test_key(9), test_key(0), test_key(1),
+                                       test_key(2), test_key(4), test_key(5)};
+    require(order == expected, "retention: current first, then earlier entries in order");
+    require(next.cgus[0].digest == test_key(33), "retention: the current entry wins");
+    Manifest many;
+    for (size_t i = 0; i < 10000; ++i) {
+        Digest k{};
+        k[0] = static_cast<unsigned char>(i & 0xff);
+        k[1] = static_cast<unsigned char>(i >> 8);
+        k[2] = 1;
+        many.cgus.push_back({k, k, 1});
+    }
+    const auto capped = next_manifest(current, test_key(99), &many);
+    require(capped.cgus.size() == manifest_retention(2) && manifest_retention(2) == 4096,
+            "retention: capped at 4096 for a small build");
+    require(manifest_retention(30000) == 100000 && manifest_retention(size_t{1} << 40) == 100000,
+            "retention ceiling");
+    require(next_manifest({{test_key(1), {}, 1}, {test_key(1), {}, 2}}, {}, nullptr).cgus.size() ==
+                1,
+            "retention: a repeated current key is written once");
+    std::cout << "ok manifest retention\n";
+}
+void object_store(const fs::path& directory, const Digest& secret) {
+    fs::remove_all(directory);
+    fs::create_directories(directory / "objects");
+    fs::create_directories(directory / "staging");
+    const ObjectStore store(directory / "objects", secret);
+    const std::string object(5000, 'o');
+    const auto digest = product_digest(secret, object);
+    const auto key = test_key(42);
+    const auto staged = directory / "staging" / "cgu-0.o";
+    write_bytes(staged, object);
+    require(!store.get(key, digest, object.size()), "store: empty store misses");
+    require(store.put(key, staged, digest, object.size()) == store.path(key) && !fs::exists(staged),
+            "store: put renames the staged object into the store");
+    require(store.get(key, digest, object.size()), "store: get after put");
+    require(store.path(key).filename() == to_hex(key) + ".o", "store: name = key hex");
+    // Size guard: a grown or truncated object is refused, even when its first `size` bytes are
+    // intact (an appended tail would otherwise be linked).
+    write_bytes(store.path(key), object + "tail");
+    require(!store.get(key, digest, object.size()), "store: appended bytes must be refused");
+    write_bytes(store.path(key), object.substr(0, object.size() - 1));
+    require(!store.get(key, digest, object.size()), "store: truncated object must be refused");
+    // Digest guard: same size, one byte changed.
+    auto flipped = object;
+    flipped[2500] = 'x';
+    write_bytes(store.path(key), flipped);
+    require(!store.get(key, digest, object.size()), "store: changed content must be refused");
+    require(!store.get(key, digest, object.size() + 1), "store: wrong recorded size");
+    // A damaged entry is replaced by put; a verified one is kept (staged stays in place).
+    write_bytes(staged, object);
+    require(store.put(key, staged, digest, object.size()) == store.path(key),
+            "store: put replaces a damaged entry");
+    require(store.get(key, digest, object.size()), "store: replaced entry verifies");
+    write_bytes(staged, object);
+    require(store.put(key, staged, digest, object.size()) == staged && fs::exists(staged),
+            "store: put keeps a verified entry");
+    // Not a regular file at the name: a miss, never read through.
+    fs::remove(store.path(key));
+    fs::create_directories(store.path(key));
+    require(!store.get(key, digest, object.size()), "store: a directory at the name misses");
+    require(store.put(key, staged, digest, object.size()) == staged,
+            "store: put over a directory leaves the object staged");
+    fs::remove_all(directory);
+    std::cout << "ok object store\n";
+}
+int manifest(const fs::path& directory) {
+    const auto secret = test_key(11);
+    manifest_format(secret);
+    manifest_retention_order();
+    object_store(directory, secret);
+    return 0;
+}
+
 int deep(const fs::path& entry_path) {
     Source source;
     source.path = entry_path.string();
@@ -392,6 +626,8 @@ int deep(const fs::path& entry_path) {
         // Memoized: the same reference, unchanged.
         const auto* before = &deep_interface_hash(program, 0);
         require(before == &deep_interface_hash(program, 0), "deep hash must be memoized");
+        index_independent(program);
+        cycle_refused(program);
     } catch (const Stop&) {
         for (const auto& diagnostic : source.diagnostics) {
             std::cout << diagnostic.code << ": " << diagnostic.message << '\n';
@@ -405,7 +641,8 @@ int deep(const fs::path& entry_path) {
 
 int main(int argc, char** argv) {
     try {
-        require(argc == 3, "usage: crux-hash-tests vectors|stream|secret|refused|deep <path>");
+        require(argc == 3,
+                "usage: crux-hash-tests vectors|stream|secret|refused|deep|manifest <path>");
         const std::string mode = argv[1];
         const fs::path path = argv[2];
         if (mode == "vectors") {
@@ -422,6 +659,9 @@ int main(int argc, char** argv) {
         }
         if (mode == "deep") {
             return deep(path);
+        }
+        if (mode == "manifest") {
+            return manifest(path);
         }
         require(false, "unknown mode " + mode);
     } catch (const std::exception& error) {

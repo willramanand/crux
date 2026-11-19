@@ -268,7 +268,8 @@ class GeneratorTests(unittest.TestCase):
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             counters = json.loads(timings.read_text())["counters"]
             self.assertEqual((counters["cgus_built"], counters["cgus_reused"]), (modules, 0))
-            objects = sorted((app / ".crux" / "compiler" / "cache").glob("*/cgu-*.o"))
+            # P1c 14b: the shared store, one object per CGU named by its key (D40).
+            objects = sorted((app / ".crux" / "compiler" / "objects").glob("*.o"))
             self.assertEqual(len(objects), modules)
             digests.append({**{p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in objects},
                             "exe": hashlib.sha256(exe.read_bytes()).hexdigest()})
@@ -276,6 +277,92 @@ class GeneratorTests(unittest.TestCase):
         self.assertEqual(modules, 21)
         for build, digest_set in enumerate(digests[1:], 2):
             self.assertEqual(digest_set, digests[0], f"cold build {build} differs from build 1")
+
+    def test_cgu_incremental(self):
+        # P1c 14b (D40/D41): one CGU per module at O0; an edit rebuilds exactly the CGUs whose key
+        # moves (the edited module, plus every transitive importer when its interface changes), the
+        # rest are reused from the store, and the result equals a clean build's bytes.
+        project = fresh("cgu-incremental")
+        generate(project, "--size", "10k", "--seed", "1")
+        app = project / "crux" / "app"
+        exe = app / ".crux" / "build" / "dev" / ("app" + EXE)
+        compiler = app / ".crux" / "compiler"
+        timings = project / "timings.json"
+        modules = sorted(p.stem for p in (app / "src").glob("*.cx"))
+        self.assertEqual(len(modules), 21)
+
+        def build():
+            run = subprocess.run([str(TOOL), "build", "--manifest-path", str(app / "crux.toml"), "--offline",
+                                  "--timings", str(timings)], capture_output=True, text=True, timeout=600)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            data = json.loads(timings.read_text())
+            slots = list((compiler / "cache").glob("*/metadata.json"))
+            self.assertEqual(len(slots), 1, slots)
+            cgus = json.loads(slots[0].read_text())["cgus"]
+            # Project builds qualify module names by package (`p_<id>.unit3`).
+            name = lambda cgu: cgu["name"].rsplit(".", 1)[-1]
+            self.assertEqual(sorted(map(name, cgus)), modules)
+            built = {name(c) for c in cgus if not c["reused"]}
+            counters = data["counters"]
+            self.assertEqual((counters["cgus_built"], counters["cgus_reused"]), (len(built), 21 - len(built)))
+            expected = json.loads((project / "project.json").read_text())["expected_exit"]
+            self.assertEqual(subprocess.run([str(exe)], timeout=60).returncode, expected)
+            return built, data
+
+        def image():
+            return hashlib.sha256(exe.read_bytes()).hexdigest()
+
+        def clean_image():
+            # The same tree built from an empty cache (the incremental result must match it).
+            aside = app / ".crux" / "compiler-aside"
+            compiler.rename(aside)
+            try:
+                built, _ = build()
+                self.assertEqual(len(built), 21)
+                return image()
+            finally:
+                shutil.rmtree(compiler)
+                aside.rename(compiler)
+
+        def importers_of(module):
+            # Transitive importers, from the `import <module>;` lines of every source.
+            imports = {m: set(re.findall(r"^import (\w+);", (app / "src" / f"{m}.cx").read_text(), re.M))
+                       for m in modules}
+            found, frontier = set(), {module}
+            while frontier:
+                frontier = {m for m in modules if imports[m] & frontier} - found
+                found |= frontier
+            return found
+
+        built, _ = build()
+        self.assertEqual(len(built), 21)
+        base = image()
+        built, data = build()
+        self.assertEqual(built, set())
+        self.assertTrue(data["cache_hit"])
+        for op in ("body", "public", "layout"):
+            with self.subTest(op=op):
+                target = generate(project, "--size", "10k", "--seed", "1", edit=op)["edit_target"]["module"]
+                built, _ = build()
+                self.assertEqual(image(), clean_image(), f"{op}: incremental image differs from a clean build")
+                if op == "body":
+                    self.assertEqual(built, {target})
+                else:
+                    expected = {target} | importers_of(target)
+                    self.assertGreater(len(expected), 1)
+                    self.assertEqual(built, expected)
+                # Revert: every object is still in the store (D60 keeps the earlier entries).
+                generate(project, "--size", "10k", "--seed", "1")
+                built, data = build()
+                self.assertEqual(built, set())
+                self.assertEqual(image(), base)
+        # Executable deleted: every object reused, one link.
+        exe.unlink()
+        built, data = build()
+        self.assertEqual(built, set())
+        self.assertFalse(data["cache_hit"])
+        self.assertEqual(data["counters"]["processes_spawned"], 1)
+        self.assertEqual(image(), base)
 
     def test_seed_sweep(self):
         # In process (no builds): full coverage, live edits and no u64 overflow across seeds.

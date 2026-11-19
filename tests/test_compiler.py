@@ -1492,7 +1492,7 @@ class CompilerTests(unittest.TestCase):
             self.assertEqual(data["schema_version"], "0.2")
             self.assertIn("cgu_codegen", data["milliseconds"])
             counters[jobs] = data["counters"]
-            objects = sorted((source.parent / ("cache-j" + jobs)).rglob("cgu-*.o"))
+            objects = sorted((source.parent / ("cache-j" + jobs) / "objects").glob("*.o"))
             self.assertEqual(len(objects), 8)
             digests[jobs] = {**{p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in objects},
                              "exe": hashlib.sha256(output.read_bytes()).hexdigest()}
@@ -1505,7 +1505,7 @@ class CompilerTests(unittest.TestCase):
         env = dict(os.environ, CRUX_INTERNAL_STACK_THREAD="fail")
         result, output, _ = self.parallel_build(source, "nothreads", "-j", "8", env=env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        objects = sorted((source.parent / "cache-nothreads").rglob("cgu-*.o"))
+        objects = sorted((source.parent / "cache-nothreads" / "objects").glob("*.o"))
         self.assertEqual({p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in objects},
                          {k: v for k, v in digests["1"].items() if k != "exe"})
         for bad in ("0", "x", "-1"):
@@ -1595,8 +1595,8 @@ class CompilerTests(unittest.TestCase):
                     if link.exists() or link.is_symlink():
                         link.unlink()
                     os.link(victim, link) if kind == "hardlink" else os.symlink(victim, link)
-                    # A miss: the key is gone, so the IR is written again.
-                    (slot / "inputs").unlink(missing_ok=True)
+                    # --emit-llvm and fault builds never reuse the store (P1c D59): the IR is
+                    # written again on every such build.
                     result = build(fault, *extra)
                     self.assertEqual(result.returncode, 1 if fault else 0, result.stdout)
                     self.assertEqual(victim.read_bytes(), b"victim")
@@ -2596,8 +2596,8 @@ fn main():i32{
         self.assertEqual(SCHEMA["$id"],"urn:crux:diagnostics:1.0")
 
     def test_emit_llvm_cache_slot(self):
-        # D21: ir/<cgu>.ll exist only for --emit-llvm builds, whose cache key says so; a default
-        # build after one misses the cache and removes the stale IR.
+        # D21: ir/<cgu>.ll exist only for --emit-llvm builds; those never reuse the store (P1c D59),
+        # and a default build after one (hit or miss) removes the stale IR.
         source=self.fixture("module emitslot; fn main():i32{return 7;}","emit slot")
         output=source.parent/"emit slot.exe"
         cache=source.parent/"cache"
@@ -2607,16 +2607,15 @@ fn main():i32{
             return json.loads(timing.read_text())["cache_hit"]
         def slot_ir():
             return sorted((cache/"cache").glob("*/ir/*.ll"))
-        def artifacts():
-            return next((cache/"cache").glob("*/artifacts")).read_bytes()
+        def manifest():
+            return next((cache/"cache").glob("*/manifest")).read_bytes()
         self.assertFalse(build()); self.assertEqual(slot_ir(),[])
-        plain=artifacts()
+        plain=manifest()
         self.assertFalse(build("--emit-llvm")); self.assertEqual(len(slot_ir()),1)
-        self.assertGreater(len(artifacts()),len(plain))  # the IR's fingerprint is recorded
         self.assertIn("define",slot_ir()[0].read_text())
-        self.assertTrue(build("--emit-llvm")); self.assertEqual(len(slot_ir()),1)
-        self.assertFalse(build()); self.assertEqual(slot_ir(),[])
-        self.assertEqual(len(artifacts()),len(plain))  # no IR fingerprint (the linked image's hash may differ)
+        self.assertFalse(build("--emit-llvm")); self.assertEqual(len(slot_ir()),1)
+        self.assertEqual(manifest(),plain)  # --emit-llvm builds never write the manifest
+        build(); self.assertEqual(slot_ir(),[])
         self.assertTrue(build()); self.assertEqual(slot_ir(),[])
         self.assertEqual(subprocess.run([str(output)]).returncode,7)
 
@@ -2652,19 +2651,30 @@ fn main():i32{
         self.assertFalse(build()["cache_hit"])
         self.assertEqual(subprocess.run([str(output)]).returncode,2)
         self.assertTrue(build()["cache_hit"])
-        # The recorded key is read only up to the expected key's size: a record one byte longer or
-        # shorter is a miss that rebuilds and rewrites it, and the next build hits again.
+        # P1c 14b (D40): a manifest one byte longer or shorter fails its MAC: a miss that rebuilds
+        # and rewrites it, and the next build hits again.
         source.write_text(source.read_text().replace("return 2;","return 3;"))
         self.assertFalse(build()["cache_hit"])
-        # The key embeds every source byte: find this build's by its edited source.
-        marker=source.read_bytes()
-        keys=[p for p in (WORK/".crux").rglob("inputs") if p.is_file() and marker in p.read_bytes()]
-        self.assertEqual(len(keys),1,keys)
-        key=keys[0];recorded=key.read_bytes()
+        metadata_path=next(p for p in (WORK/".crux/compiler/cache").glob("*/metadata.json")
+                           if json.loads(p.read_text())["output"]==str(output))
+        manifest=json.loads(metadata_path.read_text())
+        slot=metadata_path.parent
+        recorded=(slot/"manifest").read_bytes()
         for damaged in (recorded+b"x",recorded[:-1]):
-            key.write_bytes(damaged)
+            (slot/"manifest").write_bytes(damaged)
             self.assertFalse(build()["cache_hit"])
-            self.assertEqual(key.read_bytes(),recorded)
+            self.assertEqual(subprocess.run([str(output)]).returncode,3)
+            self.assertTrue(build()["cache_hit"])
+        # A damaged store object (bytes appended, truncated, one byte flipped) is refused by its
+        # size or keyed digest: that CGU alone is rebuilt and the store entry replaced.
+        store=slot.parent.parent/"objects"/(manifest["cgus"][0]["key"]+".o")
+        good=store.read_bytes()
+        for damaged in (good+b"x",good[:-1],good[:-1]+bytes([good[-1]^1])):
+            store.write_bytes(damaged)
+            data=build()
+            self.assertFalse(data["cache_hit"])
+            self.assertEqual((data["counters"]["cgus_built"],data["counters"]["cgus_reused"]),(1,0))
+            self.assertEqual(store.read_bytes(),good)
             self.assertEqual(subprocess.run([str(output)]).returncode,3)
             self.assertTrue(build()["cache_hit"])
         # check performs no build and does not execute project code.
@@ -2816,19 +2826,19 @@ fn main():i32{
         with self.subTest(link="entries inside the slot",kind=kinds[0]):
             tree,fp,victim=setup("inner_entries")
             slot=tree/".crux/compiler/cache"/fp
-            (slot/"inputs").unlink()
+            (slot/"manifest").unlink()
             try:
-                os.symlink(victim/"s",slot/"inputs")
+                os.symlink(victim/"s",slot/"manifest")
             except OSError:
                 if os.name!="nt":
                     raise
-                (slot/"inputs").write_bytes(b"stale")  # no file symlink without the privilege
+                (slot/"manifest").write_bytes(b"stale")  # no file symlink without the privilege
             (slot/"staging").mkdir(exist_ok=True);plant(slot/"staging"/"escape",victim,kinds[0])
             before=files(victim)
             code,data=build(tree,"-o","out"+exe)
             self.assertEqual(files(victim),before)
             self.assertEqual(code,0,data)
-            self.assertFalse((slot/"inputs").is_symlink())
+            self.assertFalse((slot/"manifest").is_symlink())
             self.assertFalse((slot/"staging").exists())
         # File links at the predictable sibling names the slot writes (`<record>.staged`) and at
         # the output lock: never written through, and a dangling lock link creates nothing at its
@@ -2839,7 +2849,7 @@ fn main():i32{
             source=tree/"main.cx";source.write_text(text.replace("return 0","return 3"))  # force a rebuild
             lock=tree/(".out"+exe+".crux-lock");lock.unlink()
             try:
-                for record in ("inputs","artifacts","metadata.json"):
+                for record in ("manifest","metadata.json"):
                     os.symlink(victim/"s",slot/(record+".staged"))
                 os.symlink(victim/"lock target",lock)
             except OSError as error:
@@ -2852,7 +2862,7 @@ fn main():i32{
             self.assertFalse(os.path.lexists(victim/"lock target"))
             if os.name=="nt":
                 self.assertEqual(code,0,data)
-                for record in ("inputs","artifacts","metadata.json"):
+                for record in ("manifest","metadata.json"):
                     self.assertFalse((slot/record).is_symlink())
                     self.assertFalse(os.path.lexists(slot/(record+".staged")))
             else:
@@ -2862,7 +2872,7 @@ fn main():i32{
                 code,data=build(tree,"-o","out"+exe)
                 self.assertEqual(files(victim),before)
                 self.assertEqual(code,0,data)
-                for record in ("inputs","artifacts","metadata.json"):
+                for record in ("manifest","metadata.json"):
                     self.assertFalse((slot/record).is_symlink())
                     self.assertFalse(os.path.lexists(slot/(record+".staged")))
 
@@ -3449,7 +3459,7 @@ fn main():i32{
                 self.assertEqual(data["status"],"success",data)
                 self.assertEqual(subprocess.run([str(executable)],timeout=10).returncode,42)
                 # Staging (and the response file in it) is gone after the build.
-                self.assertTrue(list(cache.glob("*/*/cgu-0.o")))
+                self.assertTrue(list(cache.glob("objects/*.o")))
                 self.assertEqual(list(cache.glob("*/*/staging")),[])
         # Non-ASCII path: Windows hands the compiler narrow ANSI-code-page arguments, lld-link reads
         # a response file as UTF-8, so the file must be transcoded (a cp1252 byte for "e acute"
@@ -3502,7 +3512,7 @@ fn main():i32{
         for jobs in ("1","8"):
             result,_,_=self.parallel_build(source,"bucket-j"+jobs,"-j",jobs)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-            objects[jobs]={p.name:p.read_bytes() for p in (source.parent/("cache-bucket-j"+jobs)).rglob("cgu-*.o")}
+            objects[jobs]={p.name:p.read_bytes() for p in (source.parent/("cache-bucket-j"+jobs)/"objects").glob("*.o")}
         self.assertEqual(len(objects["1"]),5)
         self.assertEqual(objects["8"],objects["1"])
 

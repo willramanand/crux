@@ -513,7 +513,8 @@ def main():
                 if language == "crux":
                     metadata = next(path for path in (work / ".crux/compiler/cache").glob("*/metadata.json") if json.loads(path.read_text())["output"] == str(binary))
                     # --release: one whole-program CGU (P1c D33).
-                    shutil.copyfile(metadata.parent / "cgu-0.o", obj)
+                    cgu = json.loads(metadata.read_text())["cgus"][0]
+                    shutil.copyfile(metadata.parent.parent.parent / "objects" / (cgu["key"] + ".o"), obj)
                 evidence = retained_kernel(objdump, obj, folder, env)
                 if kind == "struct_step":
                     evidence["call_site"] = call_site_evidence((folder / "assembly.txt").read_text(encoding="utf-8"), count)

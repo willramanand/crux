@@ -1,3 +1,4 @@
+#include "build_cache.hpp"
 #include "build_id.hpp"
 #include "codegen/cgu.hpp"
 #include "codegen/emit.hpp"
@@ -93,7 +94,8 @@ void capabilities(const TargetDescription& selected) {
            "functions\",\"integer_types\",\"floating_types\",\"pointer_width_integers\",\"inline_"
            "hints\",\"bool\",\"locals\",\"scalar_constants\",\"if\",\"while\",\"for\",\"break_"
            "continue\",\"checked_arithmetic\",\"checked_numeric_casts\",\"json_diagnostics\","
-           "\"object_generation\",\"native_linking\",\"whole_source_cache\",\"value_structs\","
+           "\"object_generation\",\"native_linking\",\"module_incremental_cache\",\"value_"
+           "structs\","
            "\"contextual_initializers\",\"field_privacy\",\"copyable_aggregates\",\"optional_"
            "values\","
            "\"optional_default\",\"optional_if_let\",\"optional_null_comparison\",\"type_"
@@ -583,10 +585,12 @@ static int run_compiler(int argc, char** argv) {
         }
         // Build-time hash of the compiler sources and build settings (see scripts/build_id.cmake).
         const std::string compiler_identity = CRUX_BUILD_ID;
-        std::string toolchain = std::string(CRUX_LLVM_VERSION) + "\n" + llvm_library.string() +
-                                "\n" + std::to_string(llvm_size) + "\n" +
-                                std::to_string(llvm_time.time_since_epoch().count()) + "\n" +
-                                compiler_identity;
+        // D41: the code generator's identity keys every CGU object; the link-side toolchain
+        // below (environment, linker, runtime) only the executable record.
+        const std::string llvm_identity =
+            std::string(CRUX_LLVM_VERSION) + "\n" + llvm_library.string() + "\n" +
+            std::to_string(llvm_size) + "\n" + std::to_string(llvm_time.time_since_epoch().count());
+        std::string toolchain = llvm_identity + "\n" + compiler_identity;
         std::string environment;
         for (const auto* name :
              {"CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH", "COMPILER_PATH",
@@ -606,40 +610,39 @@ static int run_compiler(int argc, char** argv) {
         // The panic runtime is precompiled into this compiler (runtime_embed.hpp); its bytes are
         // keyed by content, so no runtime cache slot exists (crux-runtime-3 slots are ignored).
         const std::string runtime_context = "crux-runtime-4\n" + fingerprint(runtime_bytes);
-        // crux-cache-4: objects come from the in-process pipeline (one cgu-<i>.o per CGU, D33),
-        // and ir/<i>.ll exist only for --emit-llvm builds (D21), whose key says so.
-        std::string key = "crux-cache-4\n" + toolchain + "\n" + triple + "\n" + option + "\n" +
-                          fs::canonical(module_root).string() + "\n" + output.string() + "\n" +
-                          program_inputs(program) + "\n" + runtime_context +
-                          "\ntrace=" + (trace_resources ? "1" : "0") +
-                          (emit_llvm ? "\nemit_llvm=1" : "");
+        // What the executable is linked with besides the CGU objects (D40 executable record).
+        const std::string link_identity =
+            "crux-link-1\n" + toolchain + "\n" + triple + "\n" + option + "\n" + runtime_context;
         // Concurrency protocol: every build writing `output` holds that output's lock while it
         // validates, builds and publishes, so its per-output cache directories are never shared
         // with a concurrent writer. The output lock lives beside the output, not under the cache
         // root: builds with different --cache-root values (or working directories) that write
         // the same output must still serialize.
-        const auto slot =
-            fs::path("cache") / fingerprint(source.path + '\n' + output.string() + '\n' + option +
-                                            "\ntrace=" + (trace_resources ? "1" : "0"));
+        // crux-cache-5 (P1c 14b): the slot holds the CGU manifest (D40), metadata.json, ir/ and
+        // staging; objects live in the shared store `objects/`. Slots of crux-cache-4 (one
+        // whole-program key, cgu-<i>.o per slot) are orphaned by the new name.
+        const auto slot = fs::path("cache") /
+                          fingerprint("crux-cache-5\n" + source.path + '\n' + output.string() +
+                                      '\n' + option + "\ntrace=" + (trace_resources ? "1" : "0"));
         // The default cache root is relative to the working directory, possibly an untrusted
         // checkout that ships `.crux` (or anything below it) as a link: staging is emptied with
         // remove_all and artifacts are renamed into the slot, so a link anywhere on the way
         // would delete or write outside the tree, and a linked slot would be read as a cache.
         // Refuse before anything is created, read or removed there. A relative root is checked
         // from its first component; an absolute (user-chosen) root from its own last component.
-        // The slot's ir/ directory (--emit-llvm, D35) is written through the same way.
-        for (const char* leaf : {"staging", "ir"}) {
+        // The slot's ir/ directory (--emit-llvm, D35) and the object store `objects/` (D40) are
+        // written through the same way.
+        for (const auto& leaf : {slot / "staging", slot / "ir", fs::path("objects")}) {
             auto root = cache_root.lexically_normal();
             if (!root.has_filename() && root.has_relative_path()) {
                 root = root.parent_path(); // "dir/" -> "dir"
             }
             if (root.is_relative()) {
-                require_no_links({}, root / slot / leaf, "cache directory");
+                require_no_links({}, root / leaf, "cache directory");
             } else if (root.has_relative_path()) {
-                require_no_links(root.parent_path(), root.filename() / slot / leaf,
-                                 "cache directory");
+                require_no_links(root.parent_path(), root.filename() / leaf, "cache directory");
             } else {
-                require_no_links(root, slot / leaf, "cache directory");
+                require_no_links(root, leaf, "cache directory");
             }
         }
         std::optional<FileLock> output_lock;
@@ -647,64 +650,76 @@ static int run_compiler(int argc, char** argv) {
                             ("." + output.filename().string() + ".crux-lock"));
         auto cache = fs::absolute(cache_root / slot);
         fs::create_directories(cache);
-        // D33: one object per CGU (`cgu-<i>.o`), and under --emit-llvm one `ir/<i>.ll` each (D35).
+        const auto object_directory = fs::absolute(cache_root / "objects");
+        fs::create_directories(object_directory);
+        // D33: one object per CGU, and under --emit-llvm one `ir/<i>.ll` each (D35).
         const auto cgus = partition(program, release);
         const size_t cgu_count = cgus.cgus.size();
         const auto object_name = [](size_t i) { return "cgu-" + std::to_string(i) + ".o"; };
         const auto ir_name = [](size_t i) { return std::to_string(i) + ".ll"; };
-        auto ir_directory = cache / "ir", key_file = cache / "inputs",
-             artifact_file = cache / "artifacts", runtime_object = cache / "panic.o";
+        auto ir_directory = cache / "ir", manifest_file = cache / "manifest",
+             runtime_object = cache / "panic.o";
         // Per-run scratch space: everything is produced here (or beside the output) and renamed
         // into place, so an interrupted build leaves no partially written artifact behind.
         std::optional<ScratchDirectory> staging_scope;
         staging_scope.emplace(cache / "staging");
         const auto& staging = *staging_scope;
         int status = 0;
-        // Streamed: artifacts have no size limit (a large executable must not fail every build).
-        // The runtime object is not re-read: the key holds its content fingerprint.
-        // `objects` / `irs`: the directories holding cgu-<i>.o and <i>.ll (slot or staging).
-        auto artifacts = [&](const fs::path& exe, const fs::path& objects, const fs::path& irs) {
-            auto recorded = file_fingerprint(exe);
-            for (size_t i = 0; i < cgu_count; ++i) {
-                recorded += file_fingerprint(objects / object_name(i));
+        // D41: fault-injected builds never read or write the store (a cached success can never
+        // hide a fault). D59: --emit-llvm builds neither: the IR text comes from lowering, so
+        // every CGU is rebuilt.
+        const auto fault = ir_fault(environment_value("CRUX_INTERNAL_IR_FAULT"));
+        const bool use_store = fault == IrFault::None && !emit_llvm;
+        const auto secret = cache_secret();
+        const ObjectStore store(object_directory, secret);
+        std::vector<Digest> keys, digests(cgu_count);
+        std::vector<uint64_t> sizes(cgu_count, 0);
+        // Where each CGU's object is for the link: the store (reused) or staging (built).
+        std::vector<fs::path> objects(cgu_count);
+        std::vector<bool> reused(cgu_count, false);
+        std::vector<size_t> misses;
+        // The slot's previous manifest (verified), if any: its earlier entries are carried into
+        // the new one (D60), so reverting an edit reuses the objects built before it.
+        std::optional<Manifest> manifest;
+        const bool hit = timings.measure("artifact_validation", [&] {
+            keys = cgu_keys(secret,
+                            {compiler_identity, llvm_identity, target_description_json(*selected),
+                             triple, release, trace_resources, emit_llvm},
+                            program, cgus, &timings.counters.bytes_hashed);
+            if (use_store) {
+                manifest = read_manifest(secret, manifest_file);
             }
-            if (emit_llvm) {
-                for (size_t i = 0; i < cgu_count; ++i) {
-                    timings.counters.bytes_hashed += fs::file_size(irs / ir_name(i));
-                    recorded += file_fingerprint(irs / ir_name(i));
+            std::map<Digest, const ManifestEntry*> recorded;
+            if (manifest) {
+                for (const auto& entry : manifest->cgus) {
+                    recorded.emplace(entry.key, &entry);
                 }
             }
-            return recorded;
-        };
-        // A fault-injected build always regenerates, so a cached success can never hide it.
-        const auto fault = ir_fault(environment_value("CRUX_INTERNAL_IR_FAULT"));
-        const bool hit = timings.measure("artifact_validation", [&] {
-            // Cache entries count only as regular files themselves: a planted link is a miss
-            // (never read through) and the rebuild renames real files over it.
-            const auto plain = [](const fs::path& file) {
-                return fs::is_regular_file(fs::symlink_status(file));
-            };
-            if (fault != IrFault::None || !plain(key_file) || !plain(artifact_file) ||
-                !fs::is_regular_file(output)) {
+            // Every reused object is re-hashed against its MAC'd record (no mtime trust).
+            for (size_t i = 0; i < cgu_count; ++i) {
+                const auto found = recorded.find(keys[i]);
+                if (found != recorded.end() &&
+                    store.get(keys[i], found->second->digest, found->second->size)) {
+                    reused[i] = true;
+                    digests[i] = found->second->digest;
+                    sizes[i] = found->second->size;
+                    objects[i] = store.path(keys[i]);
+                } else {
+                    misses.push_back(i);
+                }
+            }
+            if (!misses.empty() || !manifest) {
                 return false;
             }
-            for (size_t i = 0; i < cgu_count; ++i) {
-                if (!plain(cache / object_name(i)) ||
-                    (emit_llvm && !plain(ir_directory / ir_name(i)))) {
-                    return false;
-                }
-            }
-            // The key embeds every source byte, so it is as large as the program: read at most
-            // its own size (a longer record is a miss), never a fixed cap that large programs
-            // would exceed.
-            const auto recorded = read_bounded(key_file, key.size());
-            return recorded.status == BoundedRead::Ok && recorded.text == key &&
-                   read_file(artifact_file) == artifacts(output, cache, ir_directory);
+            // Every object reused: the executable is current only if its record (link
+            // identity, these keys in link order, its bytes) is the one the manifest vouches for.
+            const auto record = executable_record(secret, link_identity, keys, output);
+            return record && digest_equal(*record, manifest->executable);
         });
+        // The record of the executable this build linked (none on a hit).
+        std::optional<Digest> linked;
         if (!hit) {
             active = "code_generation";
-            // Invalidate the key before touching anything it vouches for; it is written last.
-            fs::remove(key_file);
             // staged_ir: scratch for a rejected CGU's text (reject); the --emit-llvm texts go
             // to staging/ir/<i>.ll, the objects to staging/cgu-<i>.o.
             const auto staged_ir = staging.path / "module.ll", staged_irs = staging.path / "ir",
@@ -765,21 +780,24 @@ static int run_compiler(int argc, char** argv) {
             const auto reason_at = fatal.find(reason_mark);
             envelope.fatal_prefix = fatal.substr(0, reason_at);
             envelope.fatal_suffix = fatal.substr(reason_at + reason_mark.size());
+            // Nothing to build (every object reused, the executable stale or missing): link
+            // only, without loading LLVM.
             std::optional<CrashGuard> crash_guard;
-            crash_guard.emplace(std::move(envelope));
-            // One fatal-error scope over every CGU (LLVM keeps one handler per process).
             std::optional<LlvmFatalScope> fatal_scope;
-            fatal_scope.emplace(llvm_api());
-            std::vector<std::string> link_inputs;
-            link_inputs.reserve(cgu_count + 1);
-            // P1c 13 (D37): the CGUs lowered, verified and emitted on a pool, one LLVM context,
-            // module and target machine per CGU. Before it starts, everything the workers share
-            // is settled here: the Program's lowering memos, LLVM's target registry, the fatal
-            // handler and the crash guard (each worker joins it). Results are taken in CGU order
-            // after the join, so the first error reported is the lowest CGU's, and stage times
-            // (summed per CGU) and counters do not depend on the thread count.
-            settle_lowering_memos(program);
-            initialize_llvm_target(triple);
+            if (!misses.empty()) {
+                crash_guard.emplace(std::move(envelope));
+                // One fatal-error scope over every CGU (LLVM keeps one handler per process).
+                fatal_scope.emplace(llvm_api());
+                // P1c 13 (D37): the missed CGUs lowered, verified and emitted on a pool, one
+                // LLVM context, module and target machine per CGU. Before it starts, everything
+                // the workers share is settled here: the Program's lowering memos, LLVM's target
+                // registry, the fatal handler and the crash guard (each worker joins it).
+                // Results are taken in CGU order after the join, so the first error reported is
+                // the lowest CGU's, and stage times (summed per CGU) and counters do not depend
+                // on the thread count.
+                settle_lowering_memos(program);
+                initialize_llvm_target(triple);
+            }
             // Test-only: CRUX_INTERNAL_IR_FAULT_CGU=k moves the llvm-fatal / llvm-crash /
             // llvm-abort fault into CGU k (an index past the last injects nothing). Default:
             // llvm-fatal in the entry CGU, crash and abort in CGU 0.
@@ -798,6 +816,8 @@ static int run_compiler(int argc, char** argv) {
                 lowering::IrCounts counts;
                 std::string parse_error, verify_error, faulted_text, sink_mismatch, emit_error;
                 double llvm_ir_ms = 0, sink_check_ms = 0, object_generation_ms = 0;
+                Digest digest{};
+                uint64_t size = 0;
             };
             std::vector<CguOutcome> outcomes(cgu_count);
             const auto options_for = [&](size_t cgu) {
@@ -837,7 +857,8 @@ static int run_compiler(int argc, char** argv) {
                         built->module = lower_to_llvm(program, cgus, cgu, options, built->context,
                                                       false, &outcome.counts);
                     }
-                    if (cgu == 0) {
+                    // Once per build: in the first CGU it rebuilds (reused ones never lower).
+                    if (cgu == misses.front()) {
                         spin_for(slow_llvm_ir_ms());
                     }
                     if (built->module) {
@@ -889,67 +910,90 @@ static int run_compiler(int argc, char** argv) {
                 const auto emitted = emit_object(built->module, {triple, release, true});
                 if (emitted.error.empty()) {
                     write_file(staging.path / object_name(cgu), emitted.object);
+                    outcome.digest = product_digest(secret, emitted.object);
+                    outcome.size = emitted.object.size();
                 }
                 outcome.emit_error = emitted.error;
                 built.reset();
                 outcome.object_generation_ms = elapsed_ms(started);
                 return outcome.emit_error.empty();
             };
-            const size_t workers = jobs ? std::min(jobs, cgu_count) : default_workers(cgu_count);
-            std::vector<std::exception_ptr> escaped;
-            timings.measure("cgu_codegen",
-                            [&] { escaped = run_pool(workers, cgu_count, build_cgu); });
-            for (size_t cgu = 0; cgu < cgu_count; ++cgu) {
-                const auto& outcome = outcomes[cgu];
-                timings.stages["llvm_ir"] += outcome.llvm_ir_ms;
-                timings.stages["object_generation"] += outcome.object_generation_ms;
-                if (check_sinks_enabled) {
-                    timings.stages["sink_check"] += outcome.sink_check_ms;
-                }
-                if (escaped[cgu]) {
-                    std::rethrow_exception(escaped[cgu]);
-                }
-                timings.counters.functions_lowered += outcome.counts.functions;
-                timings.counters.ir_instructions += outcome.counts.instructions;
-                if (!outcome.parse_error.empty()) {
-                    reject(outcome.parse_error, outcome.faulted_text);
-                }
-                if (!outcome.verify_error.empty()) {
-                    reject("error: " + outcome.verify_error,
-                           llvm_ir(program, cgus, cgu, options_for(cgu)));
-                }
-                if (!outcome.sink_mismatch.empty()) {
-                    // A disagreement is a compiler bug whatever its class; a class the audit
-                    // already knows is named so it never reads as a new one.
-                    const auto known = known_sink_difference(outcome.sink_mismatch);
-                    std::string message = "internal compiler error: IR sinks disagree: ";
-                    if (!known.empty()) {
-                        message += "known " + known + ": ";
+            if (!misses.empty()) {
+                const size_t workers =
+                    jobs ? std::min(jobs, misses.size()) : default_workers(misses.size());
+                std::vector<std::exception_ptr> escaped;
+                timings.measure("cgu_codegen", [&] {
+                    escaped = run_pool(workers, misses.size(),
+                                       [&](size_t miss) { return build_cgu(misses[miss]); });
+                });
+                for (size_t miss = 0; miss < misses.size(); ++miss) {
+                    const size_t cgu = misses[miss];
+                    const auto& outcome = outcomes[cgu];
+                    timings.stages["llvm_ir"] += outcome.llvm_ir_ms;
+                    timings.stages["object_generation"] += outcome.object_generation_ms;
+                    if (check_sinks_enabled) {
+                        timings.stages["sink_check"] += outcome.sink_check_ms;
                     }
-                    message += outcome.sink_mismatch;
-                    message += "; please report";
-                    source.fail("E9000", message, {0, 0});
+                    if (escaped[miss]) {
+                        std::rethrow_exception(escaped[miss]);
+                    }
+                    timings.counters.functions_lowered += outcome.counts.functions;
+                    timings.counters.ir_instructions += outcome.counts.instructions;
+                    if (!outcome.parse_error.empty()) {
+                        reject(outcome.parse_error, outcome.faulted_text);
+                    }
+                    if (!outcome.verify_error.empty()) {
+                        reject("error: " + outcome.verify_error,
+                               llvm_ir(program, cgus, cgu, options_for(cgu)));
+                    }
+                    if (!outcome.sink_mismatch.empty()) {
+                        // A disagreement is a compiler bug whatever its class; a class the audit
+                        // already knows is named so it never reads as a new one.
+                        const auto known = known_sink_difference(outcome.sink_mismatch);
+                        std::string message = "internal compiler error: IR sinks disagree: ";
+                        if (!known.empty()) {
+                            message += "known " + known + ": ";
+                        }
+                        message += outcome.sink_mismatch;
+                        message += "; please report";
+                        source.fail("E9000", message, {0, 0});
+                    }
+                    if (!outcome.emit_error.empty()) {
+                        fatal_scope.reset();
+                        crash_guard.reset();
+                        source.fail("E9001", "LLVM object generation failed: " + outcome.emit_error,
+                                    {0, 0});
+                    }
+                    if (!outcome.ran) {
+                        // Unreachable: a CGU is skipped only above a failed one, reported above.
+                        source.fail("E9000",
+                                    "internal compiler error: CGU " + std::to_string(cgu) +
+                                        " was not built; please report",
+                                    {0, 0});
+                    }
+                    digests[cgu] = outcome.digest;
+                    sizes[cgu] = outcome.size;
+                    objects[cgu] = staging.path / object_name(cgu);
+                    ++timings.counters.cgus_built;
                 }
-                if (!outcome.emit_error.empty()) {
-                    fatal_scope.reset();
-                    crash_guard.reset();
-                    source.fail("E9001", "LLVM object generation failed: " + outcome.emit_error,
-                                {0, 0});
-                }
-                if (!outcome.ran) {
-                    // Unreachable: a CGU is skipped only above a failed one, reported above.
-                    source.fail("E9000",
-                                "internal compiler error: CGU " + std::to_string(cgu) +
-                                    " was not built; please report",
-                                {0, 0});
-                }
-                link_inputs.push_back((staging.path / object_name(cgu)).string());
-                ++timings.counters.cgus_built;
             }
             fatal_scope.reset();
             crash_guard.reset();
+            // Built objects go to the store (D40) before the link; one that cannot be stored
+            // is linked from staging.
+            if (use_store) {
+                for (const size_t cgu : misses) {
+                    objects[cgu] = store.put(keys[cgu], objects[cgu], digests[cgu], sizes[cgu]);
+                }
+            }
+            timings.counters.cgus_reused += cgu_count - misses.size();
             checks[active] = "passed";
             active = "link";
+            std::vector<std::string> link_inputs;
+            link_inputs.reserve(cgu_count + 1);
+            for (const auto& object : objects) {
+                link_inputs.push_back(object.string());
+            }
             // The embedded runtime goes to the private staging directory: no shared slot, so no
             // lock, and nothing another process can swap or damage between write and link.
             write_file(staged_runtime, runtime_bytes);
@@ -968,13 +1012,14 @@ static int run_compiler(int argc, char** argv) {
                     "C SDK or toolchain update, reconfigure and rebuild the compiler",
                     {0, 0});
             }
-            // Record what this build produced, fingerprinted before publication: re-reading the
-            // published paths afterwards could fingerprint another writer's file.
-            auto produced = artifacts(staged_output.path, staging.path, staged_irs);
+            // The executable record, taken before publication: re-reading the published path
+            // afterwards could hash another writer's file.
+            linked = executable_record(secret, link_identity, keys, staged_output.path);
+            if (!linked) {
+                throw std::runtime_error("cannot read the linked executable " +
+                                         staged_output.path.string());
+            }
             std::error_code ignored;
-            // A slot written before CGUs (P1c 12a) held one module.ll / module.o.
-            fs::remove(cache / "module.ll", ignored);
-            fs::remove(cache / "module.o", ignored);
             // Files of a CGU index this build does not have (an earlier build of the slot had
             // more CGUs): `<prefix><n><suffix>` with n >= cgu_count.
             const auto remove_stale = [&](const fs::path& directory, const std::string& prefix,
@@ -1008,20 +1053,19 @@ static int run_compiler(int argc, char** argv) {
                 // No ir/ unless asked for: an older one would describe another build.
                 fs::remove_all(ir_directory, ignored);
             }
-            for (size_t i = 0; i < cgu_count; ++i) {
-                publish_file(staging.path / object_name(i), cache / object_name(i));
-            }
-            remove_stale(cache, "cgu-", ".o");
-            // Kept beside the objects (unrecorded: the key vouches for it) for link-only
-            // experiments.
+            // Kept in the slot (unrecorded: the executable record covers its content) for
+            // link-only experiments.
             publish_file(staged_runtime, runtime_object);
             publish_file(staged_output.path, output);
-            replace_file(artifact_file, produced);
             // A good build retires the slot's earlier failed module.
             fs::remove(failed_ir_path(cache), ignored);
         } else {
             timings.hit = true;
             timings.counters.cgus_reused += cgu_count;
+            // A hit is never an --emit-llvm build (D59): IR an earlier one left describes
+            // another build.
+            std::error_code stale_ir;
+            fs::remove_all(ir_directory, stale_ir);
         }
         checks["code_generation"] = "passed";
         checks["link"] = "passed";
@@ -1032,7 +1076,7 @@ static int run_compiler(int argc, char** argv) {
             return fingerprint(text);
         };
         std::ostringstream metadata;
-        metadata << "{\"schema_version\":\"0.1\",\"source_fingerprint\":"
+        metadata << "{\"schema_version\":\"0.2\",\"source_fingerprint\":"
                  << json_string(content_fingerprint(source.text))
                  << ",\"public_interface_fingerprint\":"
                  << json_string(content_fingerprint(interface_text(entry_module)))
@@ -1055,10 +1099,34 @@ static int run_compiler(int argc, char** argv) {
             }
             metadata << "]}";
         }
+        // 0.2 (P1c 14b): per CGU, in CGU order: name (module, `#<bucket>` when split, D36;
+        // `<program>` for the whole-program CGU), store key, object digest, whether reused.
+        metadata << "],\"cgus\":[";
+        for (size_t i = 0; i < cgu_count; ++i) {
+            const auto& cgu = cgus.cgus[i];
+            std::string name =
+                cgu.whole_program ? std::string("<program>") : program.units[cgu.unit]->module.name;
+            if (cgu.buckets > 1) {
+                name += '#' + std::to_string(cgu.bucket);
+            }
+            metadata << (i ? "," : "") << "{\"name\":" << json_string(name) << ",\"key\":\""
+                     << to_hex(keys[i]) << "\",\"digest\":\"" << to_hex(digests[i])
+                     << "\",\"reused\":" << (reused[i] ? "true" : "false") << '}';
+        }
         metadata << "]}\n";
         replace_file(cache / "metadata.json", metadata.str());
-        if (!hit) {
-            replace_file(key_file, key);
+        if (linked && use_store) {
+            // Written last (D40): it vouches only for objects already in the store and the
+            // executable already published; an interrupted build leaves the old manifest, whose
+            // records then fail verification and only cause rebuilds.
+            std::vector<ManifestEntry> current;
+            current.reserve(cgu_count);
+            for (size_t i = 0; i < cgu_count; ++i) {
+                current.push_back({keys[i], digests[i], sizes[i]});
+            }
+            replace_file(manifest_file,
+                         format_manifest(secret, next_manifest(current, *linked,
+                                                               manifest ? &*manifest : nullptr)));
         }
         // Scratch space belongs to the lock holder: remove it before releasing the lock.
         staging_scope.reset();

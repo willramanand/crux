@@ -109,6 +109,9 @@ def deep_hashes(project, edit):
     check(code == 0, f"deep ({edit}): {out.strip()[-500:]}")
     hashes, imports = {}, {}
     for line in out.splitlines():
+        if line.startswith("ok "):
+            print(line)
+            continue
         parts = line.split(" ")
         name, digest = parts[0], parts[1]
         hashes[name] = digest
@@ -156,7 +159,7 @@ def main():
     secret_root = Path(tempfile.mkdtemp(prefix="crux-hash-")) if os.name != "nt" else WORK
     try:
         for mode, argument in (("vectors", VENDOR / "test_vectors.json"), ("stream", WORK / "stream"),
-                               ("secret", secret_root / "secret")):
+                               ("secret", secret_root / "secret"), ("manifest", WORK / "manifest")):
             code, out = run(mode, argument)
             print(out.strip())
             check(code == 0, f"{mode} failed")

@@ -327,12 +327,13 @@ class Crux(Tool):
         remove(self.app() / ".crux")
 
     def entries(self):
-        """Cache entry -> its cgu-<i>.o mtimes (entries are keyed per build output, so a recompile
-        rewrites an existing entry's objects rather than adding a directory)."""
+        """Cache entry -> its CGU keys from metadata.json (entries are keyed per build output; P1c 14b:
+        objects live in the shared store, so an edit shows as a changed key, not a rewritten file)."""
         cache = self.app() / ".crux" / "compiler" / "cache"
         found = {}
         for entry in cache.iterdir() if cache.is_dir() else ():
-            stamps = tuple(sorted((obj.name, obj.stat().st_mtime_ns) for obj in entry.glob("cgu-*.o")))
+            metadata = entry / "metadata.json"
+            stamps = tuple(cgu["key"] for cgu in json.loads(metadata.read_text())["cgus"]) if metadata.is_file() else ()
             found[entry.name] = stamps or None
         return found
 
@@ -866,6 +867,9 @@ def run_block(bench, size, opt, base, base_info, dirs, rng, results, samples):
     for tool in live:
         tool.setup(dirs[tool.name], args.work / size / "build" / f"{tool.name}-{opt}", opt)
         try:
+            # A content-keyed store (Crux P1c 14b) outlives a run in the same --work: a cold warm-up
+            # keeps a salted edit from hitting objects an earlier run built for the same salt.
+            tool.clean()
             bench.run(tool, f"{tool.name} {size} {opt} warm-up")
             bench.verify(tool, base_info["expected_exit"], f"{tool.name} {size} {opt} warm-up")
         except Failure as error:

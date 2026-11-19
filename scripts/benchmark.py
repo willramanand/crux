@@ -83,10 +83,11 @@ def main():
         metadata_path = next(p for p in (work/".crux/compiler/cache").glob("*/metadata.json") if json.loads(p.read_text())["output"] == str(output))
         cache = metadata_path.parent
         # Use the configured pinned backend, without assuming clang is on PATH.
-        toolchain = (cache/"inputs").read_text().splitlines()
-        clang = toolchain[2]
-        # One object per CGU (P1c D33), in CGU order.
-        cgu_objects = sorted(cache.glob("cgu-*.o"), key=lambda p: int(p.stem.removeprefix("cgu-")))
+        config_text = (compiler.parent/"generated"/"config.hpp").read_text()
+        clang = re.search(r'#define CRUX_CLANG_PATH R"\((.*)\)"', config_text).group(1)
+        # One object per CGU (P1c D33), in CGU order, from the shared store (P1c 14b, D40).
+        store = cache.parent.parent/"objects"
+        cgu_objects = [store/(cgu["key"]+".o") for cgu in json.loads(metadata_path.read_text())["cgus"]]
         objects = [*map(str, cgu_objects), str(cache/"panic.o")]
         link_output = str(folder/("link-only.exe" if os.name=="nt" else "link-only"))
         if args.legacy_link:

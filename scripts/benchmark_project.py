@@ -74,7 +74,9 @@ def main():
                 command.append("--release")
 
             def objects():
-                return {p: p.stat().st_mtime_ns for p in (app / ".crux/compiler/cache").glob("*/cgu-*.o")}
+                # P1c 14b: the CGU keys each slot's metadata.json records (objects sit in the shared store).
+                return {p: tuple(c["key"] for c in json.loads(p.read_text())["cgus"])
+                        for p in (app / ".crux/compiler/cache").glob("*/metadata.json")}
 
             def build(case):
                 start = time.perf_counter()
