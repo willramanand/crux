@@ -86,8 +86,19 @@ commit). Seams cite main @5e4e7da; locate by symbol if off.
     owned by euid, not group / world writable (0755 ok); Windows key owner == token user (dir ACL inherited, not
     checked). Mismatch -> error naming the fix (remove / chmod), never silent regenerate (a drvfs / FAT home where
     modes cannot hold errors every build: set `XDG_CACHE_HOME` to a native fs). Win denied replace
-    (ACCESS_DENIED / SHARING_VIOLATION) = race if the next read finds a valid key; 2 consecutive denials -> error
-    "access denied". Alt: regenerate a too-open key (silent cache loss), error on the first denial.
+    (ACCESS_DENIED / SHARING_VIOLATION) = lost race, retried within the 16 rounds (a concurrent reader holding the
+    wrong-size key open, no FILE_SHARE_DELETE, also fails a replace); only a denial on the last round -> error
+    "access denied" (~80 ms for a read-only key). Alt: regenerate a too-open key (silent cache loss), error on the
+    first / second denial (rejected: 14c review, breaks the concurrent-regenerate race). Another user's key / dir
+    while euid 0 (sudo keeping HOME): message says leave it, give root its own cache (`XDG_CACHE_HOME`, `sudo -H`),
+    never "remove it" (would wipe / take over the invoking user's cache).
+63. D63 (14c, lead): concurrent regeneration of a wrong-size key may diverge: replace is not compare-and-swap (Win
+    `MoveFileExW` REPLACE_EXISTING, POSIX `rename`), so racers A + B both read WrongSize, A publishes KA + returns
+    it, B overwrites with KB. A builds with KA, disk holds KB -> A's manifest / objects fail MAC on the next build
+    -> at most one extra full rebuild per divergent racer; no security effect (both keys secret, owner-only). Every
+    later call returns the on-disk key. A key the reader cannot open (Win: replace in flight) = retried, error only
+    if it lasts all 16 rounds. Missing-key creation stays create-new (all racers agree). Alt: lockfile / handle CAS
+    (rejected: machinery for a one-time cache loss on a rare path).
 
 ## File map
 - New: `src/codegen/{cgu,pool}.{hpp,cpp}`, `src/{hash,build_cache}.{hpp,cpp}`, `third_party/blake3/**`,
@@ -413,8 +424,13 @@ at 12a, 14b, 15. Snapshot re-freeze 12a only. Diagnostics unchanged.
   grammar: resource-only, inspection), key owner checks (need root / elevation: tests run only then).
 - Fixes: D61 manifest read bound per build (`manifest_read_entries`, `manifest_size_bound`), `format_manifest`
   -> nothing over 2^20 entries (driver removes the stale manifest + stderr note); D62 key / key-dir owner + mode
-  checks (`check_key_directory`, `check_key_owner`), Win denied replace told apart from a lost race (2
-  consecutive denials -> "access denied").
+  checks (`check_key_directory`, `check_key_owner`), Win denied replace told apart from a lost race (denied
+  on the last of 16 rounds -> "access denied"; earlier = retried).
+- Review round (D63): wrong-size-key regenerate race may diverge (accepted, one rebuild); `read_key` -> `Busy`
+  when an existing key cannot be opened (Win open during a concurrent `MoveFileExW` replace threw "cannot read
+  cache key" in 8 of 20 runs of the new 8-thread test) -> retried, error only on the last round;
+  `check_key_owner` (Win) takes the token user before `GetNamedSecurityInfoW` (a throw leaked the descriptor);
+  euid-0 foreign-owner message -> own cache (`foreign_owner_fix`). `hash` ctest 60/60 runs after.
 - Tests: `hash manifest` entry-bound cases + not-written case + store symlink-at-name; `hash secret` reuse
   checks; conformance `test_cache_security_audit` (foreign secret, forged exe, `CRUX_INTERNAL_CACHE_FAULT=
   before-manifest` -> rc 75, manifest unchanged, next build 1 built / 1 reused + correct exit, link.rsp inputs =

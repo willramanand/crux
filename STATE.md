@@ -12,7 +12,7 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
   54c0b72) unreviewed. Merge: `Program` + `resolutions`, `traits_final`; `display_type` Array; IMPL.md l.45 + 336.
 ## Next
 0. Autorun (memory `autorun-active`, target R6) paused at clean point for /clear; resume `/autorun through R6`.
-1. NOW: P1c 14c done, branch `p1c-14c-security` (audit `docs/audits/2026-11-19-p1c-cache-security.md`; D61, D62;
+1. NOW: P1c 14c done, branch `p1c-14c-security` (audit `docs/audits/2026-11-19-p1c-cache-security.md`; D61-D63;
    fuzz 0 findings; notes `### 14c (branch`; G9 976 ms, margin 24). 12a..14c unpushed. NEXT: P1c 15 no-op input manifest
    (fast-builds-p1c-plan.md `### 15`) -> 16 phase end. Carry to 16: cgu.cpp:41-42 formula, :63-65 erase; gates.ps1
    `-GateEnv` help vs G4 l.8-10 + l.108; crash.cpp:84-97/:290-293 re-fault parks; build-linux.sh:51-56 no
@@ -30,8 +30,8 @@ D31 (Win LLVM-C.dll abort / OOM uncontained), D32 (`test_type_aliases` best of 3
 > 1.6x CPU load; scale-invariant bound?); D27 + D28 (capi-audit: literal-flag Refs, structured attrs); p1c-plan:
 D33-D43, D55 (O2 CGU all internal, empty-module CGUs kept), D56 (crash per thread, `-j 1` calling thread, `-j 0`
 rejected, no cap), D57 (BLAKE3-256), D58 (key 0600 / protected DACL), D59 (--emit-llvm bypasses store), D60
-(retention), D61 (manifest read bound min(2^20, max(2 x CGUs, 100000)) entries; > 2^20 CGUs no manifest), D62 (key
-/ dir owner + mode refused with error, never regenerated; drvfs home -> XDG_CACHE_HOME); D44-D51 int128, D52-D54.
+(retention), D61 (manifest bound min(2^20, max(2 x CGUs, 1e5))), D62 (key/dir owner+mode errors; drvfs ->
+XDG_CACHE_HOME; root -> own cache), D63 (racing wrong-size key regen may diverge: 1 rebuild); D44-D54.
 Cleanup (user OK needed): `C:\r1c2`, `C:\v1c`, `C:\vrn`, `C:\p1`; WSL `~/crux-rename*`; `build-step9/`.
 ## Gotchas
 - Crew: max 2 builders; agents never run `build/cruxc.exe`; scratch only `C:\repos\tmp\<short>\`. Tiers: `test-tiers`.
