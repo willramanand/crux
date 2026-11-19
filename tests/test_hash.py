@@ -16,6 +16,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 TOOL = Path(sys.argv[1]).resolve()
@@ -150,11 +151,18 @@ def main():
     shutil.rmtree(WORK, ignore_errors=True)
     WORK.mkdir(parents=True)
     manifest()
-    for mode, argument in (("vectors", VENDOR / "test_vectors.json"), ("stream", WORK / "stream"),
-                           ("secret", WORK / "secret")):
-        code, out = run(mode, argument)
-        print(out.strip())
-        check(code == 0, f"{mode} failed")
+    # POSIX: the secret checks file modes (0600 / 0700), which a build tree on a WSL /mnt drive
+    # (drvfs) does not keep: run them in the system temp directory, a native file system.
+    secret_root = Path(tempfile.mkdtemp(prefix="crux-hash-")) if os.name != "nt" else WORK
+    try:
+        for mode, argument in (("vectors", VENDOR / "test_vectors.json"), ("stream", WORK / "stream"),
+                               ("secret", secret_root / "secret")):
+            code, out = run(mode, argument)
+            print(out.strip())
+            check(code == 0, f"{mode} failed")
+    finally:
+        if secret_root != WORK:
+            shutil.rmtree(secret_root, ignore_errors=True)
     links()
     deep()
     if failures:

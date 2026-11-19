@@ -271,7 +271,8 @@ void require_owner_only(const fs::path& path, const std::string& what) {
     require((ace->Header.AceFlags & INHERITED_ACE) == 0, what + ": ACE must not be inherited");
     require(EqualSid(const_cast<DWORD*>(&ace->SidStart), user),
             what + ": ACE must be for the current user");
-    require((ace->Mask & FILE_ALL_ACCESS) == FILE_ALL_ACCESS, what + ": ACE must grant full access");
+    require((ace->Mask & FILE_ALL_ACCESS) == FILE_ALL_ACCESS,
+            what + ": ACE must grant full access");
 }
 #endif
 
