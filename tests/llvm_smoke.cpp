@@ -87,7 +87,8 @@ void emit_link_run(const crux::LlvmApi& api, bool optimize) {
     const std::filesystem::path program = directory / ("main-" + level + executable_suffix);
     std::filesystem::remove(program);
     crux::write_file(object, emitted.object);
-    const int linked = crux::process(crux::link_command({object.string()}, program));
+    const int linked = crux::process(
+        crux::link_command({object.string()}, program, directory / ("link-" + level + ".rsp")));
     require(linked == 0, level + " link exit " + std::to_string(linked));
     const int status = crux::process({program.string()});
     require(status == 42, level + " program exit " + std::to_string(status) + ", want 42");

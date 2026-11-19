@@ -858,7 +858,10 @@ static int run_compiler(int argc, char** argv) {
             // lock, and nothing another process can swap or damage between write and link.
             write_file(staged_runtime, runtime_bytes);
             link_inputs.push_back(staged_runtime.string());
-            const auto link_args = link_command(link_inputs, staged_output.path);
+            // Over ~300 objects the line can pass Windows' 32767-character limit: link_command
+            // then moves it to a response file in staging (link-checked, under the output lock).
+            const auto link_args =
+                link_command(link_inputs, staged_output.path, staging.path / "link.rsp");
             ++timings.counters.processes_spawned;
             status = timings.measure("link", [&] { return process(link_args); });
             if (status) {

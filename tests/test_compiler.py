@@ -1,6 +1,7 @@
 import copy
 import hashlib
 import json
+import locale
 import os
 from pathlib import Path
 import random
@@ -3310,6 +3311,66 @@ fn main():i32{
         source=self.module_fixture({"main.cx":"module app; import big; fn main(){}\n"+big,
                                     "big.cx":"module big;\n"+big})
         self.assertEqual(self.envelope(self.invoke("check",source,"--format","json"))["status"],"success")
+
+    def test_link_response_file(self):
+        """fast-builds P1c 12b: one object per module made the link line of a ~300-module O0
+        build under a deep cache path pass Windows' 32767-character command-line limit (E9000
+        "cannot launch"); a line over 30000 characters goes to staging/link.rsp instead."""
+        # 301 modules: 302 objects under a cache root deep enough that the plain line would not fit.
+        files={"main.cx":"module app;\n"+"".join("import m%d;\n"%i for i in range(301))+
+               "fn main():i32{return "+"+".join("m%d::v()"%i for i in range(301))+";}"}
+        files.update({"m%d.cx"%i:"module m%d; pub fn v():i32{return %d;}"%(i,i%2) for i in range(301)})
+        source=self.module_fixture(files)
+        cache=source.parent/"cache-root-deep-enough-for-a-long-link-line"/"another-level-of-depth"
+        executable=source.parent/("program.exe" if os.name=="nt" else "program")
+        self.assertGreater(302*len(str(cache/"cache"/("0"*64)/"staging"/"cgu-300.o")),32767)
+        env={k:v for k,v in os.environ.items() if k!="CRUX_INTERNAL_LINK_RSP_THRESHOLD"}
+        result=subprocess.run([str(COMPILER),"build",str(source),"-o",str(executable),"--cache-root",str(cache),
+                               "--format","json"],cwd=WORK,env=env,capture_output=True,text=True,timeout=120)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertEqual(subprocess.run([str(executable)],timeout=10).returncode,150)
+        # Forced (threshold 0) through paths the response-file tokenizer must read back intact:
+        # spaces everywhere; on POSIX also a double quote, a backslash and a single quote.
+        odd="dir with spaces"+("" if os.name=="nt" else " q\"uote back\\slash it's")
+        source=self.module_fixture({"main.cx":"module app; import dep; fn main():i32{return dep::v();}",
+                                    "dep.cx":"module dep; pub fn v():i32{return 42;}"})
+        folder=source.parent/odd
+        folder.mkdir()
+        executable=folder/("out program.exe" if os.name=="nt" else "out program")
+        for threshold in ("0","1000000"):
+            with self.subTest(threshold=threshold):
+                if executable.exists():
+                    executable.unlink()
+                # A cache root per threshold: a hit would skip the link under test.
+                cache=folder/("cache "+threshold)
+                data=self.envelope(self.invoke("build",source,"-o",executable,"--cache-root",cache,
+                                               "--format","json",env={"CRUX_INTERNAL_LINK_RSP_THRESHOLD":threshold}))
+                self.assertEqual(data["status"],"success",data)
+                self.assertEqual(subprocess.run([str(executable)],timeout=10).returncode,42)
+                # Staging (and the response file in it) is gone after the build.
+                self.assertTrue(list(cache.glob("*/*/cgu-0.o")))
+                self.assertEqual(list(cache.glob("*/*/staging")),[])
+        # Non-ASCII path: Windows hands the compiler narrow ANSI-code-page arguments, lld-link reads
+        # a response file as UTF-8, so the file must be transcoded (a cp1252 byte for "e acute"
+        # read as UTF-8 failed the link: "No mapping for the Unicode character exists").
+        name="café"
+        try:
+            name.encode(locale.getpreferredencoding(False))
+        except UnicodeError:
+            return
+        source=self.module_fixture({"main.cx":"module app; import dep; fn main():i32{return dep::v();}",
+                                    "dep.cx":"module dep; pub fn v():i32{return 42;}"})
+        folder=source.parent/name
+        folder.mkdir()
+        executable=folder/("out.exe" if os.name=="nt" else "out")
+        for threshold in ("0","1000000"):
+            with self.subTest(threshold=threshold,folder=name):
+                if executable.exists():
+                    executable.unlink()
+                data=self.envelope(self.invoke("build",source,"-o",executable,"--cache-root",folder/("cache "+threshold),
+                                               "--format","json",env={"CRUX_INTERNAL_LINK_RSP_THRESHOLD":threshold}))
+                self.assertEqual(data["status"],"success",data)
+                self.assertEqual(subprocess.run([str(executable)],timeout=10).returncode,42)
 
     @unittest.skipIf(os.name=="nt","POSIX FIFO regression")
     def test_fifo_sources_do_not_block(self):
