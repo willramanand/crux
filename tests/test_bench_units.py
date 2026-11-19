@@ -367,6 +367,24 @@ class CruxEnvTests(unittest.TestCase):
         self.assertEqual(candidate.describe()["extra_env"], {"CRUX_INTERNAL_SLOW_LLVM_IR_MS": "5"})
         self.assertNotIn("extra_env", baseline.describe())
 
+    def test_pre_cgu_baseline_object_rewrite_counts_as_rebuilt(self):
+        # A 0.3.12 baseline keeps one module.o in a metadata 0.1 entry; without it an edit read as
+        # "rebuilt nothing" and the whole baseline column was skipped as a stale cache hit.
+        with tempfile.TemporaryDirectory() as work:
+            baseline = bench.Crux("crux-baseline", "missing-crux")
+            baseline.project = Path(work)
+            entry = baseline.app() / ".crux" / "compiler" / "cache" / "4fb2"
+            entry.mkdir(parents=True)
+            (entry / "metadata.json").write_text('{"schema_version": "0.1"}')
+            (entry / "module.o").write_bytes(b"old")
+            os.utime(entry / "module.o", ns=(1_000_000_000, 1_000_000_000))
+            marker = baseline.before()
+            self.assertIsNotNone(marker["4fb2"], "module.o stamps the entry")
+            self.assertEqual(baseline.rebuilt(marker, None), 0, "untouched entry")
+            (entry / "module.o").write_bytes(b"new")
+            os.utime(entry / "module.o", ns=(2_000_000_000, 2_000_000_000))
+            self.assertEqual(baseline.rebuilt(marker, None), 1, "rewritten module.o")
+
     def test_extra_args_reach_the_candidate_only(self):
         # P1c 13: `--crux-arg -j --crux-arg 1` (D38's -j1 row) goes to the candidate's command.
         candidate = bench.Crux("crux", "missing-crux", None, ["-j", "1"])

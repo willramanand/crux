@@ -337,7 +337,9 @@ class Crux(Tool):
             if cgus is not None:
                 stamps = tuple(cgu["key"] for cgu in cgus)
             else:  # metadata 0.1 (a pre-14b baseline): objects in the entry, rewritten on a recompile
-                stamps = tuple(sorted((obj.name, obj.stat().st_mtime_ns) for obj in entry.glob("cgu-*.o")))
+                # (12a-14a: cgu-*.o; 0.3.12 and older: one module.o)
+                objects = [*entry.glob("cgu-*.o"), *entry.glob("module.o")]
+                stamps = tuple(sorted((obj.name, obj.stat().st_mtime_ns) for obj in objects))
             found[entry.name] = stamps or None
         return found
 
