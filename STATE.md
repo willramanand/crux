@@ -13,11 +13,10 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
   `display_type`; IMPLEMENTATION.md "no LSP" l.45 + 336.
 ## Next
 0. Autorun (memory `autorun-active`, target R6) paused at clean point for /clear; resume `/autorun through R6`.
-1. NOW: P1c 13 parallel merged on main (98173f4; crash ThreadScope + N threads, pool + driver, TSan G10 + bench
-   args, perf-gate -j1 fix, docs). G9 `-j1` CPU 1.072 PASS; `-jN` wall 976 <= 1000 ms after `_Exit` teardown fix
-   (notes `### 13 (branch`; margin 24 ms, re-check at 14a). 12a + 12b + 13 unpushed.
-   NEXT: P1c 14a BLAKE3 + keyed MAC + deep interface hash: fast-builds-p1c-plan.md `### 14a` (l.109-120) + Calls
-   D39; then 14b -> 14c -> 15 -> 16. Carry to 16: 12b nits cgu.cpp:41-42 formula, :63-65 erase; gates.ps1
+1. NOW: P1c 14a done, branch `p1c-14a-blake3` (BLAKE3 1.8.7, `src/hash.*`, `cache_secret`, `deep_interface_hash`
+   in checker.cpp, ctest `hash`; notes `### 14a (branch`; G9 -jN 974 ms, margin 26). 12a..14a unpushed.
+   NEXT: P1c 14b per-CGU cache + manifest v4: fast-builds-p1c-plan.md `### 14b` + Calls D40 / D41 (grep); uses
+   `hash.hpp` (`Hasher`, `keyed_hash`, `cache_secret`) + `deep_interface_hash`; then 14c -> 15 -> 16. Carry to 16: 12b nits cgu.cpp:41-42 formula, :63-65 erase; gates.ps1
    `-GateEnv` help vs G4 (WSLENV) l.8-10 + Invoke-Step l.108; 13 nits: crash.cpp:84-97/:290-293 re-fault while
    reporter parks forever; build-linux.sh:51-56 grep on missing LastTest.log passes silently; project_main.cpp:
    231-236 `crux build -j 0|x` PKG0001 untested; pool.cpp:57-60 default workers ignore affinity/cgroup quota.
@@ -31,7 +30,8 @@ D19-D21 (runtime function table, vendored headers, no module.ll by default), D25
 leaf struct results), D29 (cache key = LLVM lib path + size + mtime + version), D30 (fatal exits 1, crash 70),
 D31 (Win LLVM-C.dll abort / OOM uncontained), D32 (`test_type_aliases` best of 3, bound kept: fails under sustained
 > 1.6x CPU load; scale-invariant bound?); D27 + D28 (capi-audit doc: literal-flag Refs, structured attrs); p1c-plan: D33-D43, D55 (O2 CGU all internal, empty-module CGUs kept), D56 (crash containment per thread,
-`-j 1` on calling thread, `-j 0` / non-digits rejected, no -j cap); D44-D51 (int128.md), D52-D54 (borrow-stopgap.md).
+`-j 1` on calling thread, `-j 0` / non-digits rejected, no -j cap), D57 (fingerprint = BLAKE3-256, 64 hex), D58
+(cache key owner-only: 0600 / protected DACL); D44-D51 (int128.md), D52-D54 (borrow-stopgap.md).
 Cleanup (user OK needed): `C:\r1c2`, `C:\v1c`, `C:\vrn`, `C:\p1`; WSL `~/crux-rename*`; `build-step9/`.
 ## Gotchas
 - Crew: max 2 builders; agents never run `build/cruxc.exe`; scratch only `C:\repos\tmp\<short>\`. Tiers: `test-tiers`.

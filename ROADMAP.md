@@ -81,7 +81,7 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
         [x] 9a no text reads outside builder.cpp; [x] 9b structured inits; [x] 9c `Ref` + TextSink; [x] 10a-1 D26 flat Direct results; [x] 10a-2 LlvmSink; [x] 10b sink hook; [x] 11a switch; [x] 11b fatal + crash; [x] 11c audit (`docs/audits/2026-11-18-p1b-security.md`); [x] 11d phase end (`fast-builds-p1b-plan.md`)
 - [ ] P1c parallel + incremental codegen (0.3.13): CGUs, parallel codegen, per-CGU cache (keyed BLAKE3, deep
       interface hash, security review), no-op manifest, differential fuzz (steps 12-16)
-      - [x] 12a per-module CGUs + link response file; [x] 12b buckets (D36); [x] 13 parallel (D37, D38, D56; G9 -jN wall 976 ms <= 1000, margin 24 ms); [ ] 14a BLAKE3;
+      - [x] 12a per-module CGUs + link response file; [x] 12b buckets (D36); [x] 13 parallel (D37, D38, D56; G9 -jN wall 976 ms <= 1000, margin 24 ms); [x] 14a BLAKE3 (D57, D58; G9 -jN 974 ms, margin 26);
         [ ] 14b per-CGU cache; [ ] 14c security review; [ ] 15 no-op manifest; [ ] 16 phase end
 - [ ] Stopgap (after P1c, user 2026-11-18): bounded borrow-check work per body -> clear error, no hang on the
       pathological cases below (real fix = R4 CFG worklist)

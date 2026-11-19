@@ -62,6 +62,15 @@ commit). Seams cite main @5e4e7da; locate by symbol if off.
     Windows next filter). `-j 1` (or one CGU) runs on the calling thread, no pool thread. `-j 0` / non-digits ->
     E0005 (crux: PKG0001); no upper cap (workers = min(N, CGUs); threads that cannot start -> fewer).
     Alt: process-wide containment (any thread), always pool threads.
+57. D57 (14a, builder default): `fingerprint` / `file_fingerprint` = full BLAKE3-256, 64 hex digits (was 2 x 16
+    FNV hex). Whole-program cache slot names (main.cpp:622) grow 32 -> 64 chars; old slots orphaned (14b replaces
+    them). Alt: 128-bit truncation, 32 hex.
+58. D58 (14a, builder default): cache-key file mode = owner only: POSIX 0600 (dir `crux` 0700); Windows protected
+    DACL `O:<user sid>D:P(A;;FA;;;<user sid>)`, SID read from the process token (TokenUser): owner + one full-access
+    ACE for the user, nothing inherited, no SYSTEM / Administrators ACE. Not `OW` (OWNER RIGHTS): an elevated admin
+    token owns new files as BUILTIN\Administrators, so a later non-elevated run of the same user could not read the
+    key. Test reads owner + DACL back (protected, 1 allow ACE, user SID). A non-regular file at the key path -> error
+    (not replaced). Alt: inherit the `%LOCALAPPDATA%` ACL.
 
 ## File map
 - New: `src/codegen/{cgu,pool}.{hpp,cpp}`, `src/{hash,build_cache}.{hpp,cpp}`, `third_party/blake3/**`,
@@ -287,3 +296,44 @@ at 12a, 14b, 15. Snapshot re-freeze 12a only. Diagnostics unchanged.
   Fix round 2: `_Exit` skips sanitizer finalizers (TSan exit 66, ASan/LSan leak check), so sanitized builds (clang
   `__has_feature`, gcc `__SANITIZE_*`) return normally instead; `build-linux.sh --tsan` also greps the ctest log
   for `WARNING: ThreadSanitizer`.
+
+### 14a (branch `p1c-14a-blake3`)
+- Vendor: `third_party/blake3` = upstream tag 1.8.7 (f3149ec5) files per plan + MANIFEST (`sha256  name`, then
+  `source BLAKE3-team/BLAKE3 1.8.7 <commit>`), `.gitattributes -text`. Checked by ctest `hash` (no separate
+  vendor script: files are copied verbatim, no closure). Install ships LICENSE_A2 as `LICENSE-BLAKE3.txt`.
+- CMake: `enable_language(C)` (C compiler defaults to `CRUX_CLANG` unless CC / CMAKE_C_COMPILER set), lib
+  `crux_blake3` linked PUBLIC by `crux_frontend` (+ `crux-type-tests`, which compiles source.cpp directly);
+  x86-64: sse2 / sse41 / avx2 / avx512 sources with upstream x86-intrinsics flags (`-msse2`, `-msse4.1`, `-mavx2`,
+  `-mavx512f -mavx512vl`; MSVC frontend: none / none / `/arch:AVX2` / `/arch:AVX512`); other arches portable only
+  (`BLAKE3_NO_*`). Windows links bcrypt + advapi32.
+- `hash.{hpp,cpp}`: `Digest` (32 bytes), `Hasher` (plain / keyed; `digest()` non-consuming), `hash_bytes`,
+  `keyed_hash`, `to_hex`, `hash_hex`, `cache_secret_path`, `cache_secret`. source.cpp `fingerprint` =
+  `hash_hex`, `file_fingerprint` streams 64 KiB into a `Hasher` (D57); `fnv_pair` (D36 buckets) and
+  `lock_fingerprint` (crux.lock) stay FNV.
+- `cache_secret()`: location = override (`CRUX_INTERNAL_CACHE_SECRET_FILE`, absolute; trusted base = its
+  grandparent) / `%LOCALAPPDATA%` (UTF-16 env read) / absolute `$XDG_CACHE_HOME` else `$HOME/.cache`, + `crux/
+  cache-key`. Loop <= 16 rounds: `require_no_links(base, crux/cache-key)` -> read (symlink_status regular, read
+  33 bytes, exactly 32 = key) -> missing: create base + owner-only dir; missing / wrong size: 32 CSPRNG bytes
+  (BCryptGenRandom / getrandom, getentropy elsewhere) -> `<key>.tmp-<pid>-<16 hex>` (CREATE_NEW + D58 DACL /
+  O_EXCL|O_NOFOLLOW 0600, flushed) -> publish: new key no-replace (MoveFileExW w/o REPLACE / POSIX `link()`;
+  exists = race lost), wrong size replaces (rename / MOVEFILE_REPLACE_EXISTING); Windows access / sharing
+  denied = lost; temp removed -> re-read (every racer returns the key on disk). POSIX fs without hard links
+  falls back to rename (last writer wins, all re-read).
+- `deep_interface_hash(program, unit)` (checker.cpp, beside `interface_text`): BLAKE3("crux-deep-1\n" +
+  decimal byte count of interface_text + "\n" + interface_text + deep hex of each distinct direct import in
+  unit index order). The length prefix keeps interface text and the import hex run unambiguous. Iterative
+  post-order walk (no recursion depth limit); memo `Program::deep_interface_hashes` (mutable, one thread).
+- Tests (`ctest hash`, fast; `tests/hash.cpp` + `tests/test_hash.py`): MANIFEST; 35 upstream vectors x hash /
+  keyed / derive (extended output via C API; 32-byte API one-shot + 5 chunkings); 6158 split / byte-wise
+  stream checks at 1023 / 1024 / 1025; `file_fingerprint` == `fingerprint` across 64 KiB buffers; secret
+  create (0600 / 0700 on POSIX, run in system temp: drvfs keeps no modes), reuse (mtime kept), regenerate at
+  0 / 31 / 33 / 4096 bytes, directory at key path refused, relative override refused, 8-thread race -> one
+  key; junction (Win) / dir symlink on the chain refused + target empty; symlinked key file refused + victim
+  intact; gen 10k `--edit layout` (unit12): changed = unit12 + its 8 transitive importers (9/21, max import
+  distance 4), `--edit body` 0 changed, `--edit none` restores.
+  RED (Win): link guard removed -> 3 failures (dir link followed, key created in target); size check removed
+  -> `regenerate: file must hold the new key (size 0)`.
+- Gates: G1, G8 48 files, G2 28/28, G7 perf-gate 1/1 (counters unchanged: `bytes_hashed` counts bytes, not
+  algorithm), G3 35/35, G4 Linux: hash pass (after native-fs fix), project-tool
+  `test_migrate_refuses_directories_it_cannot_inspect` fails = known drvfs issue (STATE gotchas), pre-existing.
+- G9 re-check (Win Release, 100k cold O0 default -jN, 7 paired samples vs main c31a7ff, uncontended, shared lease): wall 974 vs 972 ms (ratio 1.003), CPU ratio 0.99. Budget 1000 ms MET, margin 26 ms (step 13: 24). BLAKE3 neutral end to end (SIMD hash vs FNV byte loop; key + fingerprints are a small share).
