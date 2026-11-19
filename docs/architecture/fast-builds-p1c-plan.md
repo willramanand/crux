@@ -99,6 +99,31 @@ commit). Seams cite main @5e4e7da; locate by symbol if off.
     later call returns the on-disk key. A key the reader cannot open (Win: replace in flight) = retried, error only
     if it lasts all 16 rounds. Missing-key creation stays create-new (all racers agree). Alt: lockfile / handle CAS
     (rejected: machinery for a one-time cache loss on a rare path).
+64. D64 (15): input manifest = slot file `input-manifest`, own MAC domain, length-prefixed fields, strict canonical
+    grammar; read bound = `metadata_size_limit()` (256 MiB; a 1M-line project's records stay far below). Alt: bound
+    from the recorded file count (unknown before reading).
+65. D65 (15): request slot = CGU slot keyed by the requested output: with `-o` the same dir; default output (no
+    `-o`) = slot keyed by "" + working directory in the context; the resolved output is recorded in the manifest
+    (it is named after the entry module, whose bytes are checked). Alt: resolve the entry module name before the
+    fast path (needs a parse).
+66. D66 (15): context = keyed digest of toolchain + linker env, runtime, target, options, trace, source path,
+    absolute module root / output / cache root, `CRUX_INTERNAL_*` limits, and the source plan as resolved (plan
+    re-read on the fast path; identity + packages + roots + entries + deps), not the plan path (`crux build` writes
+    a fresh temp path each build).
+67. D67 (15): reads logged implicitly: every loader read becomes a unit, the driver records units (path, size,
+    keyed digest of the compiled bytes); probes logged explicitly (`Program::inputs_log`: exists / regular /
+    canonical / weakly-canonical / equivalent, negative answers too) and replayed by value.
+68. D68 (15): the fast path is skipped for `check`, `--emit-llvm`, fault-injection envs, missing LLVM / linker; it
+    verifies exe + CGU manifest digests, never the object store (a damaged object surfaces on the next CGU-path
+    build). Any exception or mismatch = miss into the unchanged slow path; manifest written last under the output
+    lock, removed when the build bypassed the store.
+69. D69 (15): diagnostic order: the source plan is read (and fails, E0005) before the entry source is read;
+    missing LLVM / linker still reported after the frontend, as before. Alt: keep plan after entry (fast path
+    could not use the resolved plan).
+70. D70 (15): G9 no-op budgets 20 / 40 ms (`crux build`, Win Release) missed by 3 ms: 23 / 43 ms medians (vs
+    85 / 651 on main). Inside cruxc the 10k hit is ~4 ms and the 100k hit ~17 ms (parallel checks, aa9c60c);
+    the rest is two process starts (crux.exe -> cruxc.exe, ~11 ms each at 10k). Accepted for P1c; carry to 16 /
+    P2: run the no-op check in crux.exe (no cruxc spawn on a hit) or cut process start cost. Alt: block P1c on it.
 
 ## File map
 - New: `src/codegen/{cgu,pool}.{hpp,cpp}`, `src/{hash,build_cache}.{hpp,cpp}`, `third_party/blake3/**`,
@@ -444,3 +469,37 @@ at 12a, 14b, 15. Snapshot re-freeze 12a only. Diagnostics unchanged.
 - G9 re-check (Win Release, 100k cold O0 default -jN, 7 paired samples vs main 663e09b, uncontended, shared lease):
   wall 976 vs 963 ms medians, paired ratio 1.014, CPU ratio 1.00. Budget 1000 ms MET, margin 24 ms (14b: 7; host
   noise; per build 14c adds a key owner query + key dir lstat only).
+
+### 15 (branch `p1c-15-input-manifest`)
+- 14c nits first (7a2feb2): `ObjectStore::put` rename retried 8 x 5 ms on Win (`hash` flake = on-access scanner
+  holding the staged file -> MoveFileExW ERROR_ACCESS_DENIED, instrumented; 50/50 after); `check_key_owner` ->
+  `OwnerCheck::Busy` on ACCESS_DENIED / SHARING_VIOLATION (not RED-able); always-true size check -> zero-digest
+  check; D61 not-written branch tested via test-only `CRUX_INTERNAL_MANIFEST_ENTRY_LIMIT`.
+- Loader (modules.cpp): `note()` logs probes into `Program::inputs_log` (exists in `probe()`, regular + canonical in
+  `load`, root canonical, entry counterpart exists, package entry regular / equivalent, weakly-canonical in
+  `runtime_path`). Reads: implicit via units (D67).
+- Format (build_cache.*, D64): `crux-input-manifest 1`, MAC line, context, output, cgus digest + count, exe, `file`
+  records, `probe` records, `end`. `evaluate_probe` replays. Context fields in main.cpp `input_context_fields` (D66).
+- Driver (main.cpp): plan read + toolchain identity moved before the entry read (D69); `slot_for` /
+  `check_cache_links` lambdas; fast path in `timings.measure("input_manifest")` before the frontend; manifest
+  written after the CGU manifest + exe, before staging cleanup (D68). Request slot per D65.
+- Tests: `test_input_manifest_noop`; `test_cache_links_are_refused` no-op cases; `test_cache_invalidation`
+  (no-op bytes_hashed = source bytes, `input-manifest` removed to reach a damaged store object, a no-op with a
+  damaged object hits); `hash manifest` input format cases (19 grammar); fuzz harness drives
+  `parse_input_manifest`, 19 `*-input-*` seeds (38 total). Audit rows 19-27, each RED shown (one guard off per
+  build). RED probes unlogged -> E0115 case `0 != 1` (stale hit).
+- perf (aa9c60c): 100k no-op profile (Release) secret 0.35, manifest 0.8, files 10, probes 39 (2396, 1387
+  distinct), products 6.7 ms -> sources + probes on `run_pool` (-j, stop at first difference), probe records
+  deduplicated at write: stage 78 -> ~17 ms (36 with `--timings`: `protects(timings_path)` = `same_path` per
+  recorded file, ~20 ms at 100k; carry). bytes_hashed counted only on a hit (miss point thread-order dependent).
+- perf-gate (Win) re-recorded twice, bytes_hashed only: cold +356401 (source digests for the manifest), noop
+  732085 -> 356401 (sources only), one-body +589535 (manifest write 356401 + 233134 serial fast-path bytes before
+  the edit), then -233130 after aa9c60c (a miss counts none). Linux record: see gates line.
+- G9 (Win Release, O0 default -jN, 7 paired samples vs main 1b8e07b, uncontended, shared lease): noop 10k 23 vs
+  85 ms (ratio 0.27), 100k 43 vs 651 ms (0.066); budgets 20 / 40 MISSED by 3 ms (D70: crux phase
+  `compiler_build_and_link` 11 / 26 ms of it, the rest crux.exe start + graph check 0.5-1.7 ms). Cold 10k 181 vs
+  177 (1.016), 100k 977 vs 987 ms (0.997): budget 1000 MET, margin 23 ms.
+- Fuzz (WSL, 10 min, 38 seeds incl. 19 input): 1801007 runs, 2996/s, corpus 38 -> 170, 0 artifacts.
+- Gates: G1, G8 (after 76bdd18: format drift + `evaluate_probe` exception returned `"!"` = a recordable error
+  result -> `"#"`), G2 29/29, G7, G3 36/36 (Win); G4 Linux 33/35: perf-gate before its Linux record (862a7c5,
+  then matches), project-tool = known drvfs issue, perf-gate-timed skipped.
