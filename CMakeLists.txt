@@ -442,6 +442,10 @@ if(BUILD_TESTING)
     --replay "${CMAKE_CURRENT_SOURCE_DIR}/tests/fuzz/incremental/regressions.json"
     --sequences 10 --max-ops 4 --lines 1500 --modules 5)
   set_tests_properties(incremental-fuzz-smoke PROPERTIES LABELS fast)
+  # Replay semantics with a stubbed build: a regression replays under its recorded max_ops and ops.
+  add_test(NAME incremental-fuzz-replay COMMAND "${Python3_EXECUTABLE}" -I
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_incremental_fuzz.py" "${CMAKE_CURRENT_BINARY_DIR}/incremental-fuzz-replay-work")
+  set_tests_properties(incremental-fuzz-replay PROPERTIES LABELS fast)
   # The gate's own tests: drift / corrupt fixtures, slow-hook parse, slowed candidate (timed, private
   # lease), clean counter pass. ~1 min. The host-load-sensitive timed clean pass is always skipped
   # here; perf-gate-timed (label perf-timed) runs it only with CRUX_TIMED_TESTS=1 (phase ends),

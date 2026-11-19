@@ -21,8 +21,10 @@ Ops (a sequence starts from a fresh copy of the base project and one cold build)
   drop     one import added by `import` removed again
 Sequence s draws from splitmix64(seed * 1_000_003 + s), so `--seed S --first s --sequences 1`
 replays one sequence exactly. A failing sequence is appended to --regressions (JSON list of
-{seed, sequence, size, lines, modules, ops, failure}); `--replay FILE` runs those first, then the
---sequences new ones (0: replay only). tests/fuzz/incremental/regressions.json is the committed
+{seed, sequence, size, lines, modules, max_ops, ops, failure}); `--replay FILE` runs those first, then
+the --sequences new ones (0: replay only). A replayed entry uses its own recorded max_ops (the op
+count is drawn from it), whatever --max-ops says, and fails when its first ops differ from the
+recorded `ops` (the replay is not the sequence that failed). tests/fuzz/incremental/regressions.json is the committed
 list (ctest incremental-fuzz-smoke replays it).
 
 Exit 0 = every sequence agreed, 1 = a mismatch (details on stderr and in --log), 2 = setup error.
@@ -294,12 +296,12 @@ def main(argv=None):
     work = Path(args.work).resolve()
     work.mkdir(parents=True, exist_ok=True)
     log = open(args.log, "a", encoding="utf-8") if args.log else sys.stdout
-    jobs = []  # (seed, sequence, size, lines, modules, replayed)
+    jobs = []  # (seed, sequence, size, lines, modules, max_ops, recorded ops; None for a new sequence)
     if args.replay:
         for entry in json.loads(Path(args.replay).read_text()):
             jobs.append((entry["seed"], entry["sequence"], entry["size"], entry.get("lines"), entry.get("modules"),
-                         True))
-    jobs += [(args.seed, number, args.size, args.lines, args.modules, False)
+                         entry.get("max_ops", args.max_ops), entry.get("ops", [])))
+    jobs += [(args.seed, number, args.size, args.lines, args.modules, args.max_ops, None)
              for number in range(args.first, args.first + args.sequences)]
     started = time.monotonic()
     log.write(f"incremental_fuzz: crux {crux} seed {args.seed} jobs {len(jobs)} max-ops {args.max_ops} "
@@ -308,7 +310,7 @@ def main(argv=None):
     failures = done = ops_total = 0
     shapes = {}
     try:
-        for seed, number, size, lines, modules, replayed in jobs:
+        for seed, number, size, lines, modules, max_ops, recorded in jobs:
             if args.time_limit and time.monotonic() - started > args.time_limit:
                 log.write("stopped: time limit\n")
                 break
@@ -326,8 +328,10 @@ def main(argv=None):
                     (base_dir / path).write_bytes(data)
                 shapes[shape] = (variants, base_dir)
             variants, base_dir = shapes[shape]
-            sequence_args = argparse.Namespace(**{**vars(args), "seed": seed})
+            sequence_args = argparse.Namespace(**{**vars(args), "seed": seed, "max_ops": max_ops})
             problems, ops_done = run_sequence(sequence_args, crux, work, variants, base_dir, number, log)
+            if recorded is not None and ops_done[:len(recorded)] != recorded:
+                problems.append(f"replay diverged from the recorded ops {recorded}")
             done += 1
             ops_total += len(ops_done)
             if problems:
@@ -335,11 +339,11 @@ def main(argv=None):
                 print(f"incremental_fuzz: seed {seed} sequence {number} FAILED after {ops_done}:", file=sys.stderr)
                 for problem in problems:
                     print(f"  {problem}", file=sys.stderr)
-                if args.regressions and not replayed:
+                if args.regressions and recorded is None:
                     path = Path(args.regressions)
                     saved = json.loads(path.read_text()) if path.exists() else []
                     saved.append({"seed": seed, "sequence": number, "size": size, "lines": lines,
-                                  "modules": modules, "ops": ops_done, "failure": problems[0][:300]})
+                                  "modules": modules, "max_ops": max_ops, "ops": ops_done, "failure": problems[0][:300]})
                     path.write_text(json.dumps(saved, indent=1) + "\n")
     except SetupError as error:
         print(f"incremental_fuzz: setup: {error}", file=sys.stderr)
