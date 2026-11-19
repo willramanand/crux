@@ -317,7 +317,7 @@ Callgrind on the 100k generated project (Linux Release + symbols), Windows A/B. 
 | Linux | 100k | O2 | cold | 29486 | 27713 | 0.94 | 0.94 | 0.93-0.95 | 0 |
 
 - O0 edit / cold: Windows 0.69-0.73x, Linux 0.76-0.80x (smaller Linux gain not profiled). O2: 0.89-0.94x (LLVM O2 passes dominate; P2). No-op: 0.88-0.91x on both hosts (no `module.ll` written or hashed, D21). O2 no-op rows (0.87-0.91) are in the raw JSON.
-- Since P1a end (0.3.10 -> 0.3.12): Windows 100k O0 cold 4288 -> 2401 ms (0.56x), Linux 4596 -> 2683 ms (0.58x); paired runs in different sessions, so this is indicative only.
+- Since before P1a (0.3.10 -> 0.3.12): Windows 100k O0 cold 4288 -> 2401 ms (0.56x), Linux 4596 -> 2683 ms (0.58x); paired runs in different sessions, so this is indicative only.
 - D23 (`fast-builds-p1b-plan.md` Calls 23), Windows Release, `lowering_mix` 64 KiB O0, 15 paired interleaved rounds vs main before 8a (080eb07), host lease, 0 contended: base `llvm_ir` 60.5 + `object_generation` 272.9 ms; new 77.0 + 108.6 = 185.6 ms (0.56x; A/A 1.01x). P (clang `-x ir -c` on an empty module, spawn + exit) = 28.2 ms, T = 0.80 -> bound 60.5 + 272.9 - 48.4 - 28.2 = 256.8 ms: met (185.6 <= 256.8). `llvm_ir` grew (C API build + verify replace text printing) while object generation lost clang's parse + process.
 - Timed perf gate (`perf_gate.py --timed`, 10k, CPU ratio <= 1.10) vs 0.3.11 Release: Windows noop 0.80 / one-body 0.71 / cold 0.70; Linux 0.90 / 0.80 / 0.81: pass.
 - Raw: [Windows](../benchmarks/performance/2026-11-18/windows-builds-p1b.json), [Linux](../benchmarks/performance/2026-11-18/linux-builds-p1b.json), [D23](../benchmarks/performance/2026-11-18/windows-d23-p1b.json). 1M rows still deferred (ROADMAP P1 hardening debt).

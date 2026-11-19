@@ -16,19 +16,19 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
   `display_type`; IMPLEMENTATION.md "no LSP" l.45 + 336.
 
 ## Next
-1. P1c parallel + incremental codegen (0.3.13): ROADMAP P1 "P1c" line; fast-builds.md "Steps" 12-16 (Phase P1c).
-   Step 0 = design doc `docs/architecture/fast-builds-p1c-plan.md` (planner; copy p1b-plan shape: Calls, File map,
-   Gates, sub-steps [S]/[O], format-bump plan; feasibility audit first for external APIs per brief.md "Walls").
-   Main local, unpushed since 080eb07; push after P1b merge (pre-push hook).
-2. After P1c: borrow-check stopgap (ROADMAP P1 "Stopgap") -> R1d i128/u128 (ROADMAP R1d) -> R2 text (std bar)
-   -> R3 step 0 + review / merge editors / LSP (rename script first) -> R4 -> P2.
+1. P1c 12a "Per-module CGUs, serial": `docs/architecture/fast-builds-p1c-plan.md` `### 12a` + Calls D33-D35;
+   order 12a -> 12b -> 13 -> 14a -> 14b -> 14c -> 15 -> 16. Pushed at P1b end (0.3.12).
+   Carry to 16: gates.ps1 `-GateEnv` help vs G4 (wsl.exe needs WSLENV) l.8-10 + Invoke-Step l.108.
+2. After P1c: stopgap `docs/architecture/borrow-stopgap.md` (S1-S2, D52-D54) -> R1d `docs/architecture/int128.md`
+   (D44-D51) -> R2 text (std bar) -> R3 step 0 + review / merge editors / LSP (rename script first) -> R4 -> P2.
 User review: D14 (fast-builds.md "Calls" 14: speed claims quote `c_byptr`, `c` = band reference); D15 (Calls 15:
 timings JSON drops runtime cache stages, schema 0.2); D17 (Calls 17: link guard refuses name-surrogate reparse
 points only); D18 (Calls 18: step 7 `llvm_ir` 0.83-0.84x, target 0.70 missed -> steps 8-10); p1b-plan "Calls":
 D19-D21 (runtime function table, vendored headers, no module.ll by default), D25 (no `.llvm_addrsig`), D26 (flat
 leaf struct results), D29 (cache key = LLVM lib path + size + mtime + version), D30 (fatal exits 1, crash 70),
 D31 (Win LLVM-C.dll abort / OOM uncontained), D32 (`test_type_aliases` best of 3, bound kept: fails under
-sustained > 1.6x CPU load; scale-invariant bound?); D27 + D28 (capi-audit doc: literal-flag Refs, structured attrs).
+sustained > 1.6x CPU load; scale-invariant bound?); D27 + D28 (capi-audit doc: literal-flag Refs, structured attrs); planner defaults D33-D43 (p1c-plan),
+D44-D51 (int128.md), D52-D54 (borrow-stopgap.md).
 Cleanup (user OK needed, top-level dirs): `C:\r1c2`, `C:\v1c`, `C:\vrn`, `C:\p1`; WSL `~/crux-rename*`; `build-step9/`.
 ## Gotchas
 - Crew: max 2 builders; agents never run `build/cruxc.exe`; scratch only `C:\repos\tmp\<short>\`. Tiers: `test-tiers`.

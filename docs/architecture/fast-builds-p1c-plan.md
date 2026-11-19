@@ -1,0 +1,166 @@
+# Fast builds P1c plan: steps 12-16 (parallel + incremental codegen)
+
+Builder-ready breakdown of `fast-builds.md` steps 12-16 (ROADMAP.md:78, 0.3.13). Parent doc wins on goals; this doc
+wins on sub-steps, seams, tests, calls D33-D43. Starts after P1b 11d (0.3.12). One builder per sub-step (= one
+commit). Seams cite main @5e4e7da; locate by symbol if off.
+
+## Problem
+- One LLVM module per program: `lower()` module.cpp:167 runs `Backend::run` :97-158 over every unit into one sink;
+  driver main.cpp:726-808 = one context, one module, one `module.o`, one thread.
+- Program-wide names: `@.source.<index>` module.cpp:111, `crux_user_drop_<N>` types.cpp:64, `@.resource_type.<N>`
+  types.cpp:52, labels / counters never reset (builder.hpp:482, builder.cpp:556, :915). All fns `internal`
+  (abi.cpp:98, module.cpp:6). Every signature + every type of every unit declared eagerly (module.cpp:102,
+  types.cpp:72-95).
+- Key = every source byte (`program_inputs` modules.cpp:418, key main.cpp:584-588) -> any edit = full rebuild.
+  No-op still runs the whole frontend (main.cpp:444-507) before the key check (:642-658).
+- FNV fingerprints (source.cpp:402-443) are forgeable. Default cache root sits inside the project
+  (`.crux/compiler`, main.cpp:323, project_main.cpp:341-349) -> a cloned tree can ship a poisoned cache.
+
+## Approach
+12a: CGU = module, per-CGU names + linkage, serial loop over CGUs. 12b: buckets for > 64 KB + link rsp.
+13: worker pool. 14a: BLAKE3 + keyed MAC + deep interface hash. 14b: per-CGU store + manifest v4.
+14c: security review. 15: no-op input manifest. 16: differential fuzz + phase end.
+
+## Calls (planner defaults; user may overrule)
+33. D33 (12a): CGU = one module, O0 only. O2 stays one whole-program CGU (cached as one) until P2 step 20 data;
+    keeps kernels + cross-module inlining. Alt: per-module O2 CGUs now (parent Calls 8 provisional).
+34. D34 (12a): linkage. `pub` fns + destructors `external hidden`; other fns `internal`; drop helpers
+    `crux_drop$<type name>` `linkonce_odr hidden` + comdat any (full type name: no collisions). Data (panic text,
+    type labels, constants of imported units as private copies, `@.source`) `private` per CGU -> no COMDAT data, so
+    D25 stays inert. C API has no dso_local setter; hidden implies it (GlobalValue::isImplicitDSOLocal).
+    Alt: helpers `internal` per CGU (duplicate code, no comdat header).
+35. D35 (12a): `--emit-llvm` writes `ir/<cgu-index>.ll` per CGU; `ir_snapshot.py` concatenates them in CGU order.
+    Failed dump = failing CGU's text under the existing fixed name. Alt: one merged `.ll` via `llvm-link`.
+36. D36 (12b): bucket rule: source bytes > 65536 -> K = ceil(bytes / 65536); fn -> `fnv_pair(link_name).first % K`
+    (source.cpp:410; partition parameter, not security). All fns of a bucketed module `external hidden`.
+37. D37 (13): `-j N` on cruxc + `crux build` pass-through; default min(hardware_concurrency, CGUs). One
+    LLVMContext + module + TargetMachine per CGU task (memory freed per CGU, deterministic). Workers reserve
+    `frontend_stack_size` (stack.hpp). Stages `llvm_ir` / `object_generation` = summed per-CGU ms, new
+    `cgu_codegen` = pool wall; timings stays 0.2 (additive). Alt: context per worker.
+38. D38 (13): perf gate: `-j1` paired CPU ratio <= 1.10 vs base (Calls 1 unchanged); `-jN` judged on wall vs
+    budget (uncontended rows); `-jN` CPU recorded, not gated (parallel overhead expected).
+39. D39 (14a): BLAKE3 vendored C (latest 1.x tag, sha256 MANIFEST). `fingerprint` / `file_fingerprint` -> BLAKE3;
+    `lock_fingerprint` stays FNV (persisted in crux.lock). Secret = 32 bytes per user; wrong size -> regenerated
+    (old caches miss). Test-only `CRUX_INTERNAL_CACHE_SECRET_FILE` (absolute path).
+40. D40 (14b): store `<cache_root>/objects/<hex64>.o`, shared by slots; manifest per slot:
+    `crux-cgu-manifest 4\nmac <hex64>\n` + `cgu <key hex64> <digest hex64> <size>\n`* + `exe <hex64>\n`; MAC =
+    keyed BLAKE3 of the bytes after the mac line. Reused objects re-hashed every build (no mtime trust). No GC in
+    P1c (store grows) -> ROADMAP P2 item "cache GC". Alt: per-slot store.
+41. D41 (14b): CGU key = keyed BLAKE3("crux-cgu-1", build id main.cpp:558, LLVM identity :546-562, target JSON,
+    opt, trace, emit_llvm, unit path + package_id + runtime_path + module name, source bytes, entry flag, bucket +
+    K, deep hash of each direct import). Fault-injected builds never read / write the store.
+42. D42 (15): no-op manifest records every file read and every probe (negative lookups too); hit -> checks
+    reported `passed`, metadata.json untouched, LLVM not loaded (no warnings exist to replay: errors only).
+43. D43 (16): phase passes on O0 cold + no-op budgets (10k / 100k) + exact CGU reuse counts. One-body / public
+    rows recorded; misses -> call with data (frontend scale moved to P2); never loosened without user.
+
+## File map
+- New: `src/codegen/{cgu,pool}.{hpp,cpp}`, `src/{hash,build_cache}.{hpp,cpp}`, `third_party/blake3/**`,
+  `tests/{hash.cpp,fuzz/fuzz_manifest.cpp,fuzz/manifest/}`, `scripts/incremental_fuzz.py`,
+  `docs/audits/<date>-p1c-security.md`.
+- Changed: src/lowering/{module,types,abi,builder,text_sink}.cpp, src/codegen/{llvm_sink.cpp,llvm_api.def,emit.cpp,
+  link.cpp}, src/{main,stack,crash,source,modules,project_main}.cpp, CMakeLists.txt, scripts/{vendor_llvm_headers.py:25,
+  ir_snapshot.py}, tests/test_compiler.py, benchmarks/perf-gate/expected.json.
+
+## Gates
+G1-G9 as P1b plan "Gates" (G5 ref becomes `snap-12a` after 12a). G10 Linux TSan suite (`CRUX_SANITIZE_THREAD`).
+Every sub-step: G1 G2 G7 G8; tip G3; codegen / link / thread touch + G4. Plan gap -> stop + report.
+
+### 12a [O] Per-module CGUs, serial
+- `cgu.{hpp,cpp}`: `Cgu{unit, bucket, buckets, fns}`; `partition(program, opt)` in `program.order` (D33).
+- `lower(program, cgu, ...)` (module.cpp:167): only `cgu.fns`; signatures declared on first `module.callee` miss
+  through a program-wide `link_name -> Function*` index built once (replaces :101-105); named types on first use
+  (types.cpp:72); imported constants copied per D34 (types.cpp:97-104); `emit_entry_point` (abi.cpp:231) only in
+  unit 0's CGU; drop queue per CGU (module.cpp:141).
+- Names: `@.source` (module.cpp:111); `define` resets label / counter ids (builder.cpp:522); labels + helpers D34.
+- Sinks take `linkonce_odr`, visibility, comdat: TextSink :94, LlvmSink llvm_sink.cpp:422-431 (+ `LLVMSetVisibility`,
+  `LLVMGetOrInsertComdat`, `LLVMSetComdat` in llvm_api.def; `llvm-c/Comdat.h` added to vendor ROOTS + MANIFEST).
+- Driver main.cpp:726-808 loops CGUs: verify + emit each -> `staging/cgu-<i>.o`; link all; lld-link `/Brepro`.
+  Sink check per CGU (:767-795). Counters summed; re-record expected.json "P1c 12a per-module CGUs".
+- Check: suite O0 + O2; G5 re-freeze (diff vs `snap-10a-d26` = names / linkage / decls only); test
+  `test_cgu_objects_deterministic` (10k: cgus_built 20; 5 cold builds -> all objects + exe sha256 equal);
+  `objdump -dr`: no GOT-indirect cross-CGU call or load.
+- Stop if: per-thread interning (crux.hpp:382-385) makes output depend on lowering order; a cross-unit fact
+  lowering reads is absent from `interface_text` (checker.cpp:3093) -> list it for 14a.
+
+### 12b [S] Buckets + link response file
+- `partition`: D36; empty buckets dropped; order (program.order position, bucket).
+- `link_command` (link.cpp): joined argv > 30000 chars -> `staging/link.rsp` (one quoted arg per line), argv =
+  linker + `@rsp`. Test-only `CRUX_INTERNAL_LINK_RSP_THRESHOLD=N` forces it.
+- Check: generated 200 KB module -> cgus_built == modules + 3, exit == O2 build; full suite with threshold 0 green.
+
+### 13 [O] Parallel lowering + codegen (gating)
+- `pool.{hpp,cpp}`: generalize `start_and_join` (stack.cpp:93-120) to start N workers with `frontend_stack_size`.
+- On main before the pool: `initialize_target` (emit.cpp:36), `LlvmFatalScope` once. Per worker: new
+  `CrashGuard::ThreadScope` (POSIX sigaltstack per thread, crash.cpp:137); first fault wins (atomic), others park.
+- Results by CGU index; first error = lowest index; counters summed after join. Capability `parallel_codegen`.
+- Audit Program writes during lowering (memo maps crux.hpp:786-789, interning): precompute serially or per-worker.
+- CMake `CRUX_SANITIZE_THREAD` (Linux Clang, excludes CRUX_SANITIZE), LLVM-C suppressions file if needed.
+- Check: `-j1` vs `-j8` objects + exe byte-identical (10k + conformance sample); G10 clean; fault `llvm-crash` /
+  `llvm-fatal` in CGU k at `-j4` -> E9001, exit 70 / 1, 2nd build ok. RED: POSIX worker without ThreadScope ->
+  signal exit. G9 vs main-before-12a on 100k cold O0 per D38 (budget 1000 ms).
+
+### 14a [S] BLAKE3 + keyed MAC + deep interface hash
+- Vendor blake3.{c,h}, blake3_{dispatch,portable,sse2,sse41,avx2,avx512}.c, blake3_impl.h, LICENSE_A2 / _CC0,
+  test_vectors.json, MANIFEST; `enable_language(C)`, lib `crux_blake3`, per-file SIMD flags as upstream CMake.
+- `hash.{hpp,cpp}`: one-shot + streaming `Hasher`, keyed, hex; source.cpp:421-443 switch per D39.
+- `cache_secret()`: `%LOCALAPPDATA%\crux\cache-key` / `$XDG_CACHE_HOME` (else `~/.cache`)`/crux/cache-key`; exact
+  32 bytes; else BCryptGenRandom / getrandom -> unique temp (0600, CREATE_NEW / O_EXCL) -> rename; race loser re-reads;
+  `require_no_links` on the directory chain.
+- `deep_interface_hash(program, unit)` = BLAKE3("crux-deep-1\n" + interface_text + deep hex of each import by unit
+  index), memoized. Not wired into the cache yet.
+- Check: ctest `hash`: all vendored vectors (hash + keyed); streaming == one-shot at 1023 / 1024 / 1025 bytes;
+  secret create / reuse / regenerate / link refused; gen `--edit layout` 2 imports deep changes importer hash,
+  `--edit body` does not. G4; G7 unchanged.
+
+### 14b [O] Per-CGU cache + manifest v4
+- `build_cache.{hpp,cpp}`: key (D41), manifest read / write (D40), store get (regular file, size == record, keyed
+  hash == digest) / put (unique staging + rename; existing name kept).
+- Driver: frontend -> partition -> keys -> reuse verified objects -> pool builds misses -> put -> link when any CGU
+  rebuilt or exe digest differs -> manifest replaced last under the output lock (main.cpp:617-619).
+- Remove whole-program key :584-588, `inputs` / `artifacts` (:622-658, :834-850); metadata.json 0.2 (CGU name, key,
+  digest, reused) :865-890; `crux-cache-5`; capabilities + `module_incremental_cache`, - `whole_source_cache` (:78).
+- Check: 10k body edit -> built 1, reused 19; public / layout -> built == self + transitive importers (from
+  project.json); revert -> all reused; exe deleted -> link only. RED: shallow hash (interface_text only) -> layout
+  test exe differs from clean build. G3 G4; G7 re-record.
+
+### 14c [O] Security review (cache = untrusted input)
+- Audit doc, one test per row, each shown failing with its check disabled:
+  - manifest: `read_bounded` 16 MiB; MAC compared constant-time before parsing; <= 2^20 entries; exact grammar
+    (hex only, size <= 2^40, no paths); any failure -> full miss + rewrite, never crash.
+  - store: names hex digests only; `require_no_links` covers `objects/` (extend main.cpp:603-616); `symlink_status`
+    regular file; streamed hash.
+  - foreign cache (tree copied between two secrets) -> 0 reused; forged exe beside valid manifest -> relinked.
+  - interrupted write (`CRUX_INTERNAL_CACHE_FAULT=before-manifest`) -> next build correct.
+  - link argv built from cache root + hex only. Same-user swap between verify and link: out of scope (parent Risks).
+- `fuzz_manifest.cpp`: libFuzzer (Linux) + ctest `fuzz-replay-manifest` over `tests/fuzz/manifest/` (valid,
+  truncated, oversized, bad MAC, duplicate keys, non-hex). 10 min Linux run; findings -> regressions.
+- Check: G3 G4 + fuzz log.
+
+### 15 [O] No-op input manifest (gating)
+- Loader logs reads (modules.cpp:152) + probes (:102-108, :134, :200, :344, :356) into `Program::inputs_log`.
+- Slot `input-manifest` (MAC'd, 14c bounds code): toolchain + env (main.cpp:546-578), options, source plan bytes,
+  canonical module_root, files (path, size, keyed hash), probes (path, result), exe digest, CGU manifest digest.
+- Fast path before main.cpp:444: all equal -> D42, stage `input_manifest`. IR off by default: done (D21).
+- Check: no-op counters (functions_lowered 0); edit + mtime restored -> rebuild; touch-only -> no frontend stage;
+  new `.crn` counterpart -> E0115; new file shadowing a symbol import -> rebuild. RED: probes unlogged -> stale hit.
+  `test_noop_build_does_not_load_llvm` kept. G7 re-record; G9 no-op 10k / 100k vs 20 / 40 ms (`crux build`).
+
+### 16 [O] Phase end: differential fuzz
+- `incremental_fuzz.py`: seeded, 500 sequences x 1-6 ops (gen body / public / layout / leaf, revert, touch,
+  mtime-kept edit, add / drop import) on 10k; each op: incremental vs clean (fresh `--cache-root`) -> exit +
+  stdout, objects, exe equal; failure -> seed saved as regression. ctest `incremental-fuzz-smoke` (10, fast).
+- G9 `benchmark_builds.py` Win + Linux vs 0.3.12, 10k / 100k / 1M, O0 + O2; perf-gate-timed; budgets per D43.
+- CMakeLists:2 -> 0.3.13; PERFORMANCE, TOOLCHAIN.md:81, ROADMAP P1c, parent notes + Calls 11 -> D33 / D36.
+- Check: G3 G4 G10, Release suite O0 + O2, fuzz log committed.
+
+## Format-bump plan
+0.3.12 -> 0.3.13 at 16. `crux-cache-4` -> `crux-cache-5` at 14b (12a / 13 slot changes covered by build id).
+metadata.json 0.1 -> 0.2 at 14b. Timings stays 0.2 (`cgu_codegen` 13, `input_manifest` 15). Capabilities:
++ `parallel_codegen` (13), + `module_incremental_cache` / - `whole_source_cache` (14b). expected.json re-recorded
+at 12a, 14b, 15. Snapshot re-freeze 12a only. Diagnostics unchanged.
+
+## Builders + order
+- Opus `builder`: 12a, 13, 14b, 14c, 15, 16. Sonnet: 12b, 14a. Reviewer high: all except 12b / 14a (medium).
+- Order: 12a -> 12b -> 13 -> 14a -> 14b -> 14c -> 15 -> 16. 14a may run beside 12b-13 when parallel lanes are on
+  (disjoint files except CMakeLists).
