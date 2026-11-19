@@ -5385,8 +5385,13 @@ fn main(): i32 {
                         + "".join(f"fn g{j}(x: A{depth}) {{}} " for j in range(uses))
                         + "fn main() {}")
             return self.last_cpu
-        both = alias_uses(4000, 3000)
-        apart = alias_uses(4000, 1) + alias_uses(1, 3000)
+        # Host load only ever inflates CPU seconds (SMT / cache contention), and unevenly: one 1.6 s
+        # run can take 3x while its 0.3 s partners do not (Linux Debug under a loaded host: 5.3 vs
+        # 0.54 s, quiet ~1.6 vs 0.33 s). Best of 3 interleaved rounds per figure estimates the
+        # intrinsic cost; the bounds below are unchanged and a real D x U regression inflates
+        # every round.
+        rounds = [(alias_uses(4000, 3000), alias_uses(4000, 1) + alias_uses(1, 3000)) for _ in range(3)]
+        both, apart = min(r[0] for r in rounds), min(r[1] for r in rounds)
         self.assertLess(both, 3 * apart + 1, (both, apart))
         self.assertLess(both, 5)
         # Alias targets are not charged (only final uses expand): 1600 aliases of 2047-position
