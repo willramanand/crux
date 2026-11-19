@@ -13,6 +13,11 @@
 // it a replay main runs every file of the given directories (ctest fuzz-replay-manifest over
 // tests/fuzz/manifest/): files named accept-* must parse as raw bytes, refuse-* must not.
 // `crux-fuzz-manifest --write-seeds <dir>` regenerates the seed corpus.
+//
+// P1c 15: every input also goes through parse_input_manifest (the no-op input manifest, same
+// directory, same trust) with the same contract: raw and MAC'd under the harness secret, under a
+// small byte bound and the real one; accepted means canonical and refused by a foreign secret.
+// Seeds named accept-input-* / refuse-input-* are checked against the raw input-manifest parse.
 
 #include "build_cache.hpp"
 #include "crux.hpp"
@@ -73,13 +78,44 @@ bool exercise(std::string_view bytes) {
     return accepted_small;
 }
 
-std::optional<bool> raw_outcome; // the replay main reads the last raw result
+// Input manifest (P1c 15): small enough for an over-bound corpus file.
+constexpr size_t small_input_bound = 1024;
+
+std::string sign_input(const Digest& key, std::string_view body) {
+    crux::Hasher mac(key);
+    mac.update("crux-input-manifest-mac-1\n").update(body);
+    return "crux-input-manifest 1\nmac " + mac.hex_digest() + '\n' + std::string(body);
+}
+
+bool exercise_input(std::string_view bytes) {
+    bool accepted_small = false;
+    for (const size_t bound : {small_input_bound, crux::input_manifest_size_bound()}) {
+        const auto parsed = crux::parse_input_manifest(secret, bytes, bound);
+        if (!parsed) {
+            continue;
+        }
+        require(bytes.size() <= bound, "input: accepted more bytes than the bound");
+        require(!parsed->files.empty() && parsed->cgu_count <= crux::manifest_entry_limit,
+                "input: accepted an unwritable manifest");
+        const auto text = crux::format_input_manifest(secret, *parsed, bound);
+        require(text && *text == bytes, "input: accepted bytes are not the canonical encoding");
+        require(!crux::parse_input_manifest(foreign, bytes, bound),
+                "input: a foreign secret accepted it");
+        accepted_small = accepted_small || bound == small_input_bound;
+    }
+    return accepted_small;
+}
+
+std::optional<bool> raw_outcome;       // the replay main reads the last raw result
+std::optional<bool> raw_input_outcome; // ... and the last raw input-manifest result
 } // namespace
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     const std::string_view bytes(reinterpret_cast<const char*>(data), size);
     raw_outcome = exercise(bytes);
     (void)exercise(sign(secret, bytes));
+    raw_input_outcome = exercise_input(bytes);
+    (void)exercise_input(sign_input(secret, bytes));
     return 0;
 }
 
@@ -87,6 +123,56 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
 namespace {
 std::string line(const Digest& key, const Digest& digest, std::string_view size) {
     return "cgu " + crux::to_hex(key) + ' ' + crux::to_hex(digest) + ' ' + std::string(size) + '\n';
+}
+template <class Put>
+void write_input_seeds(const Put& put) {
+    crux::InputManifest valid;
+    valid.context = make_key(60);
+    valid.output = "out/app.exe";
+    valid.cgu_manifest = make_key(61);
+    valid.cgu_count = 3;
+    valid.executable = make_key(62);
+    valid.files.push_back({"main.cx", 42, make_key(63)});
+    valid.files.push_back({"dep 1:\n.cx", crux::object_size_limit, make_key(64)});
+    valid.probes.push_back({crux::InputProbe::Exists, "dep.crn", "", "0"});
+    valid.probes.push_back({crux::InputProbe::Equivalent, "a", "b", "1"});
+    const auto text = crux::format_input_manifest(secret, valid, small_input_bound).value();
+    const auto head = "context " + crux::to_hex(make_key(60)) + "\noutput 0:\ncgus " +
+                      crux::to_hex(make_key(61)) + " 0\nexe " + crux::to_hex(make_key(62)) + '\n';
+    const auto file = "file " + crux::to_hex(make_key(63)) + " 1 7:main.cx\n";
+    put("accept-input-valid", text);
+    put("accept-input-minimal", sign_input(secret, head + file + "end\n"));
+    put("refuse-input-truncated", text.substr(0, text.size() - 1));
+    put("refuse-input-empty", "");
+    put("refuse-input-header-only", "crux-input-manifest 1\n");
+    auto bad_mac = text;
+    bad_mac[26] = bad_mac[26] == '0' ? '1' : '0';
+    put("refuse-input-bad-mac", bad_mac);
+    put("refuse-input-foreign-secret",
+        crux::format_input_manifest(foreign, valid, small_input_bound).value());
+    put("refuse-input-cgu-mac", sign(secret, head + file + "end\n"));
+    auto padded = text;
+    padded.resize(small_input_bound + 1, '\n');
+    put("refuse-input-oversized", padded);
+    put("refuse-input-no-files", sign_input(secret, head + "end\n"));
+    put("refuse-input-no-end", sign_input(secret, head + file));
+    put("refuse-input-field-overrun",
+        sign_input(secret, head + "file " + crux::to_hex(make_key(63)) + " 1 99:main.cx\nend\n"));
+    put("refuse-input-size-over-limit",
+        sign_input(secret, head + "file " + crux::to_hex(make_key(63)) + ' ' +
+                               std::to_string(crux::object_size_limit + 1) + " 7:main.cx\nend\n"));
+    put("refuse-input-leading-zero",
+        sign_input(secret, head + "file " + crux::to_hex(make_key(63)) + " 01 7:main.cx\nend\n"));
+    put("refuse-input-probe-kind", sign_input(secret, head + file + "probe z 1:a 0: 1:0\nend\n"));
+    put("refuse-input-probe-first", sign_input(secret, head + "probe e 1:a 0: 1:0\n" + file + "end\n"));
+    put("refuse-input-crlf", sign_input(secret, head + "file " + crux::to_hex(make_key(63)) +
+                                                    " 1 7:main.cx\r\nend\n"));
+    put("refuse-input-trailing-bytes", sign_input(secret, head + file + "end\nx"));
+    put("refuse-input-cgu-count",
+        sign_input(secret, "context " + crux::to_hex(make_key(60)) + "\noutput 0:\ncgus " +
+                               crux::to_hex(make_key(61)) + ' ' +
+                               std::to_string(crux::manifest_entry_limit + 1) + "\nexe " +
+                               crux::to_hex(make_key(62)) + '\n' + file + "end\n"));
 }
 int write_seeds(const std::filesystem::path& directory) {
     namespace fs = std::filesystem;
@@ -141,6 +227,7 @@ int write_seeds(const std::filesystem::path& directory) {
     put("refuse-missing-exe", sign(secret, line(key, digest, "1")));
     put("refuse-trailing-bytes", sign(secret, exe + "x"));
     put("refuse-crlf", sign(secret, "cgu " + hex + ' ' + crux::to_hex(digest) + " 1\r\n" + exe));
+    write_input_seeds(put);
     std::printf("wrote seeds to %s\n", directory.string().c_str());
     return 0;
 }
@@ -154,15 +241,17 @@ int main(int argc, char** argv) {
         LLVMFuzzerTestOneInput(reinterpret_cast<const uint8_t*>(text.data()), text.size());
         ++inputs;
         const auto name = path.filename().string();
+        const auto& outcome = name.find("-input-") != std::string::npos ? raw_input_outcome
+                                                                          : raw_outcome;
         if (name.starts_with("accept-")) {
             ++accepted;
-            if (!raw_outcome.value_or(false)) {
+            if (!outcome.value_or(false)) {
                 std::fprintf(stderr, "%s: must parse\n", path.string().c_str());
                 std::exit(1);
             }
         } else if (name.starts_with("refuse-")) {
             ++refused;
-            if (raw_outcome.value_or(true)) {
+            if (outcome.value_or(true)) {
                 std::fprintf(stderr, "%s: must be refused\n", path.string().c_str());
                 std::exit(1);
             }

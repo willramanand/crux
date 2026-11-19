@@ -745,10 +745,154 @@ void object_store(const fs::path& directory, const Digest& secret) {
     fs::remove_all(directory);
     std::cout << "ok object store\n";
 }
+// P1c 15: the input manifest MAC'd under `secret` exactly as format_input_manifest does.
+std::string signed_input(const Digest& secret, const std::string& body) {
+    Hasher mac(secret);
+    mac.update("crux-input-manifest-mac-1\n").update(body);
+    return "crux-input-manifest 1\nmac " + mac.hex_digest() + '\n' + body;
+}
+InputManifest sample_input() {
+    InputManifest m;
+    m.context = test_key(1);
+    m.output = "C:/out dir/app.exe";
+    m.cgu_manifest = test_key(2);
+    m.cgu_count = 7;
+    m.executable = test_key(3);
+    m.files.push_back({"main.cx", 120, test_key(4)});
+    m.files.push_back({std::string("dir/with\nnewline 3:x.cx"), 0, test_key(5)});
+    m.files.push_back({"big.cx", object_size_limit, test_key(6)});
+    m.probes.push_back({InputProbe::Exists, "dep.crn", "", "0"});
+    m.probes.push_back({InputProbe::Canonical, "a/../b.cx", "", "C:/b.cx"});
+    m.probes.push_back({InputProbe::Equivalent, "x", "y", "1"});
+    m.probes.push_back({InputProbe::WeaklyCanonical, "", "", "!"});
+    return m;
+}
+void input_manifest_format(const Digest& secret, const fs::path& directory) {
+    const auto written = sample_input();
+    const auto bound = input_manifest_size_bound();
+    const auto text = format_input_manifest(secret, written, bound).value();
+    const auto read = parse_input_manifest(secret, text, bound);
+    require(read && read->context == written.context && read->output == written.output &&
+                read->cgu_manifest == written.cgu_manifest &&
+                read->cgu_count == written.cgu_count && read->executable == written.executable,
+            "input manifest header round trip");
+    require(read->files.size() == written.files.size() && read->probes == written.probes,
+            "input manifest records round trip");
+    for (size_t i = 0; i < written.files.size(); ++i) {
+        require(read->files[i].path == written.files[i].path &&
+                    read->files[i].size == written.files[i].size &&
+                    read->files[i].digest == written.files[i].digest,
+                "input file round trip (length-prefixed paths carry any byte)");
+    }
+    require(!parse_input_manifest(test_key(77), text, bound),
+            "another secret's input manifest must be refused");
+    for (size_t at = 0; at < text.size(); ++at) {
+        auto damaged = text;
+        damaged[at] = static_cast<char>(damaged[at] ^ 0x01);
+        require(!parse_input_manifest(secret, damaged, bound),
+                "input manifest flipped byte " + std::to_string(at));
+    }
+    require(!parse_input_manifest(secret, text + "x", bound), "input: trailing byte");
+    require(!parse_input_manifest(secret, text.substr(0, text.size() - 1), bound),
+            "input: truncated");
+    require(!parse_input_manifest(secret, "", bound), "input: empty");
+    // The CGU manifest's MAC domain must not authenticate an input manifest body.
+    const auto body = text.substr(text.find('\n', 22) + 1);
+    {
+        Hasher mac(secret);
+        mac.update("crux-cgu-manifest-mac-1\n").update(body);
+        require(!parse_input_manifest(
+                    secret, "crux-input-manifest 1\nmac " + mac.hex_digest() + '\n' + body, bound),
+                "input: a CGU-manifest MAC does not authenticate an input manifest");
+    }
+    // Correctly MAC'd, grammatically wrong.
+    const auto hex = [](unsigned char i) { return to_hex(test_key(i)); };
+    const std::string head = "context " + hex(1) + "\noutput 3:abc\ncgus " + hex(2) + " 1\nexe " +
+                             hex(3) + '\n';
+    const std::string file = "file " + hex(4) + " 5 7:main.cx\n";
+    std::string upper = hex(4);
+    upper[0] = 'A';
+    const std::vector<std::pair<std::string, std::string>> grammar{
+        {"no files", head + "end\n"},
+        {"no end", head + file},
+        {"end twice", head + file + "end\nend\n"},
+        {"field longer than the rest", head + "file " + hex(4) + " 5 999:main.cx\nend\n"},
+        {"field shorter than its bytes", head + "file " + hex(4) + " 5 6:main.cx\nend\n"},
+        {"leading zero size", head + "file " + hex(4) + " 05 7:main.cx\nend\n"},
+        {"negative size", head + "file " + hex(4) + " -5 7:main.cx\nend\n"},
+        {"size over 2^40",
+         head + "file " + hex(4) + ' ' + std::to_string(object_size_limit + 1) + " 7:main.cx\nend\n"},
+        {"field length over 2^40",
+         head + "file " + hex(4) + " 5 " + std::to_string(object_size_limit + 1) + ":x\nend\n"},
+        {"upper-case hex", head + "file " + upper + " 5 7:main.cx\nend\n"},
+        {"cgu count over the entry limit",
+         "context " + hex(1) + "\noutput 0:\ncgus " + hex(2) + ' ' +
+             std::to_string(manifest_entry_limit + 1) + "\nexe " + hex(3) + '\n' + file + "end\n"},
+        {"probe before file", head + "probe e 1:a 0: 1:0\n" + file + "end\n"},
+        {"file after probe", head + file + "probe e 1:a 0: 1:0\n" + file + "end\n"},
+        {"unknown probe kind", head + file + "probe z 1:a 0: 1:0\nend\n"},
+        {"probe missing field", head + file + "probe e 1:a 0:\nend\n"},
+        {"carriage return", head + "file " + hex(4) + " 5 7:main.cx\r\nend\n"},
+        {"unknown record", head + file + "obj 1:a\nend\n"},
+        {"missing exe", "context " + hex(1) + "\noutput 0:\ncgus " + hex(2) + " 1\n" + file + "end\n"},
+        {"output unprefixed", "context " + hex(1) + "\noutput abc\ncgus " + hex(2) + " 1\nexe " +
+                                  hex(3) + '\n' + file + "end\n"},
+    };
+    require(parse_input_manifest(secret, signed_input(secret, head + file + "end\n"), bound)
+                .has_value(),
+            "the grammar baseline parses");
+    for (const auto& [name, case_body] : grammar) {
+        require(!parse_input_manifest(secret, signed_input(secret, case_body), bound),
+                "input grammar: " + name);
+    }
+    // Bounds: refused before the MAC over max_bytes; nothing over the bound is written.
+    require(!parse_input_manifest(secret, text, text.size() - 1) &&
+                parse_input_manifest(secret, text, text.size()),
+            "input: the byte bound is exact");
+    require(!format_input_manifest(secret, written, text.size() - 1) &&
+                format_input_manifest(secret, written, text.size()),
+            "input: nothing over the bound is formatted");
+    auto unwritable = written;
+    unwritable.files.clear();
+    require(!format_input_manifest(secret, unwritable, bound), "input: no files, not written");
+    unwritable = written;
+    unwritable.files[0].size = object_size_limit + 1;
+    require(!format_input_manifest(secret, unwritable, bound), "input: file over 2^40, not written");
+    unwritable = written;
+    unwritable.cgu_count = manifest_entry_limit + 1;
+    require(!format_input_manifest(secret, unwritable, bound),
+            "input: CGU count over the entry limit, not written");
+    // read_input_manifest: bounded, regular files only, never throws.
+    fs::remove_all(directory);
+    fs::create_directories(directory / "dir");
+    const auto file_path = directory / "input-manifest";
+    write_bytes(file_path, text);
+    require(read_input_manifest(secret, file_path, bound).has_value(), "input: read back");
+    require(!read_input_manifest(secret, file_path, text.size() - 1), "input: read over bound");
+    require(!read_input_manifest(secret, directory / "dir", bound), "input: directory refused");
+    require(!read_input_manifest(secret, directory / "missing", bound), "input: missing");
+    // Probe replay answers what the loader recorded.
+    write_bytes(directory / "a.cx", "x");
+    const auto bytes = [](const fs::path& p) { return probe_path_bytes(p); };
+    require(evaluate_probe({InputProbe::Exists, bytes(directory / "a.cx"), "", ""}) == "1" &&
+                evaluate_probe({InputProbe::Exists, bytes(directory / "b.cx"), "", ""}) == "0" &&
+                evaluate_probe({InputProbe::Regular, bytes(directory / "dir"), "", ""}) == "0" &&
+                evaluate_probe({InputProbe::Directory, bytes(directory / "dir"), "", ""}) == "1" &&
+                evaluate_probe({InputProbe::Equivalent, bytes(directory / "a.cx"),
+                                bytes(directory / "dir/../a.cx"), ""}) == "1" &&
+                evaluate_probe({InputProbe::Canonical, bytes(directory / "dir/../a.cx"), "", ""}) ==
+                    bytes(fs::canonical(directory / "a.cx")) &&
+                evaluate_probe({InputProbe::Canonical, bytes(directory / "b.cx"), "", ""}) == "!",
+            "probe replay");
+    fs::remove_all(directory);
+    std::cout << "ok input manifest format: " << text.size() << " bytes, " << grammar.size()
+              << " grammar cases\n";
+}
 int manifest(const fs::path& directory) {
     const auto secret = test_key(11);
     manifest_format(secret);
     manifest_retention_order();
+    input_manifest_format(secret, directory / "input");
     object_store(directory, secret);
     return 0;
 }

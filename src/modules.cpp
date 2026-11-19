@@ -79,6 +79,17 @@ class Loader {
                                   : result.module_root;
         return result;
     }
+    // Logged is_regular_file / equivalent (they throw on failure, like the unlogged calls did).
+    bool entry_file(const fs::path& path) {
+        const bool result = fs::is_regular_file(path);
+        note(InputProbe::Regular, path, result);
+        return result;
+    }
+    bool equivalent(const fs::path& a, const fs::path& b) {
+        const bool result = fs::equivalent(a, b);
+        note(InputProbe::Equivalent, a, result, b);
+        return result;
+    }
     fs::path counterpart(const fs::path& path) const {
         auto result = path;
         result.replace_extension(extension == ".crn" ? ".cx" : ".crn");
@@ -99,15 +110,28 @@ class Loader {
                               "': " + error.message(),
                           import.span);
     }
-    static bool probe(Unit& unit, const Import& import, const fs::path& path) {
+    // P1c 15 (D42): every filesystem answer the program depends on goes to
+    // Program::inputs_log, negative ones included, so the no-op fast path can replay it.
+    void note(InputProbe::Kind kind, const fs::path& path, std::string result,
+              const fs::path& other = {}) {
+        program.inputs_log.push_back(
+            {kind, probe_path_bytes(path), other.empty() ? std::string() : probe_path_bytes(other),
+             std::move(result)});
+    }
+    void note(InputProbe::Kind kind, const fs::path& path, bool result,
+              const fs::path& other = {}) {
+        note(kind, path, std::string(result ? "1" : "0"), other);
+    }
+    bool probe(Unit& unit, const Import& import, const fs::path& path) {
         std::error_code error;
         const bool found = fs::exists(path, error);
         if (error) {
             unusable(unit, import, error);
         }
+        note(InputProbe::Exists, path, found);
         return found;
     }
-    bool available(Unit& unit, const Import& import, const Request& requested) const {
+    bool available(Unit& unit, const Import& import, const Request& requested) {
         return names.contains(requested.key) ||
                (!requested.path.empty() && (probe(unit, import, requested.path) ||
                                             probe(unit, import, counterpart(requested.path))));
@@ -131,7 +155,11 @@ class Loader {
                               import.span);
         }
         std::error_code error;
-        if (!probe(unit, import, path) || !fs::is_regular_file(path, error)) {
+        const bool regular = probe(unit, import, path) && fs::is_regular_file(path, error);
+        if (!error) {
+            note(InputProbe::Regular, path, regular);
+        }
+        if (!regular) {
             if (error) {
                 unusable(unit, import, error);
             }
@@ -141,10 +169,12 @@ class Loader {
                                   requested.module_root.string(),
                               import.span);
         }
+        const auto requested_path = path;
         path = fs::canonical(path, error);
         if (error) {
             unusable(unit, import, error);
         }
+        note(InputProbe::Canonical, requested_path, probe_path_bytes(path));
         if (!within_root(path, requested.allowed_root)) {
             unit.source->fail("E0114", "module resolves outside the declared module root",
                               import.span);
@@ -197,8 +227,8 @@ class Loader {
         names[target.module.name] = dependency;
         if (source_plan) {
             const auto& package = source_plan->packages.at(requested.package_id);
-            if (!package.entry.empty() && fs::is_regular_file(package.entry) &&
-                fs::equivalent(path, package.entry)) {
+            if (!package.entry.empty() && entry_file(package.entry) &&
+                equivalent(path, package.entry)) {
                 names[requested.package_id + "#entry"] = dependency;
             }
         }
@@ -339,9 +369,12 @@ class Loader {
         : entry(entry), root(fs::canonical(root)), source_plan(plan),
           extension(fs::path(entry.path).extension() == ".crn" ? ".crn" : ".cx") {
         program.target = &target;
+        note(InputProbe::Canonical, root, probe_path_bytes(this->root));
         auto counterpart = fs::path(entry.path);
         counterpart.replace_extension(extension == ".crn" ? ".cx" : ".crn");
-        if (fs::exists(counterpart) && counterpart != fs::path(entry.path)) {
+        const bool duplicate = fs::exists(counterpart);
+        note(InputProbe::Exists, counterpart, duplicate);
+        if (duplicate && counterpart != fs::path(entry.path)) {
             entry.fail(
                 "E0115",
                 "both legacy and Crux entry sources exist; resolve the duplicate before migration",
@@ -353,8 +386,8 @@ class Loader {
         select_target(entry, unit->module, target, unit->inactive_spans);
         if (source_plan) {
             const auto& package = source_plan->packages.at(source_plan->entry_package);
-            if (package.entry.empty() || !fs::is_regular_file(package.entry) ||
-                !fs::equivalent(package.entry, fs::path(entry.path))) {
+            if (package.entry.empty() || !entry_file(package.entry) ||
+                !equivalent(package.entry, fs::path(entry.path))) {
                 entry.fail("E0005",
                            "source input does not match the explicitly resolved entry package",
                            {0, 0});
@@ -371,7 +404,12 @@ class Loader {
     // binary does not embed the build machine's directories. Units of another package are
     // `<package label>/<path>` (name, name@version or identity). A source outside its root (a
     // package entry file) keeps its name.
-    std::string runtime_path(const Unit& unit) const {
+    fs::path weakly_canonical(const fs::path& path, std::error_code& error) {
+        auto result = fs::weakly_canonical(path, error);
+        note(InputProbe::WeaklyCanonical, path, error ? std::string("!") : probe_path_bytes(result));
+        return result;
+    }
+    std::string runtime_path(const Unit& unit) {
         fs::path base = root;
         std::string prefix;
         if (source_plan) {
@@ -381,10 +419,10 @@ class Loader {
             }
         }
         std::error_code error;
-        const auto path = fs::weakly_canonical(fs::path(unit.source->path), error);
+        const auto path = weakly_canonical(fs::path(unit.source->path), error);
         fs::path relative;
         if (!error) {
-            relative = path.lexically_relative(fs::weakly_canonical(base, error));
+            relative = path.lexically_relative(weakly_canonical(base, error));
         }
         if (error || relative.empty() || *relative.begin() == "..") {
             relative = fs::path(unit.source->path).filename();

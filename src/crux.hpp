@@ -1,4 +1,5 @@
 #pragma once
+#include "build_cache.hpp"
 #include "target.hpp"
 
 #include <algorithm>
@@ -784,6 +785,9 @@ struct Program {
     std::unique_ptr<std::map<std::string, Enumeration*>> enumerations;
     std::vector<std::unique_ptr<Enumeration>> result_shapes;
     std::string input_identity;
+    // P1c 15: every file-system probe the loader made (path, result), replayed by the no-op
+    // fast path (D42): a probe whose answer changes would resolve the build differently.
+    std::vector<InputProbe> inputs_log;
     // Nominal copy/cleanup/result traits are settled; trait-dependent type checks may run.
     bool traits_final = false;
     // Per nominal type: exact storage, filled by the checker's layout pass before traits_final,
