@@ -75,6 +75,12 @@ Line numbers outside `builder.hpp` are from 13b7069 and may be off by up to 5: l
     calls `abort()` after a returning handler -> Win 0xC0000409 / POSIX SIGABRT. Crash -> status 70, message
     "internal compiler error: compiler crashed during code generation; please report". Both E9001, checks
     `code_generation: failed`. Alt: return + let SIGABRT reach the crash handler (POSIX only; Win abort bypasses).
+31. D31 (11c, builder): Windows `abort()` inside LLVM-C.dll stays uncontained (accepted). The DLL links its own
+    static CRT, so its SIGABRT table is out of cruxc's reach and its abort fast-fails (0xC0000409, no E9001).
+    Release LLVM: assertions off, fatal errors reach our handler (D30); left = LLVM out-of-memory
+    (`report_bad_alloc_error`, no C-API hook). cruxc's own CRT abort is contained (SIGABRT handler + abort
+    behavior cleared in the guard). Alt: codegen in a child process (loses 11a's in-process win), or an LLVM
+    build with the shared CRT (/MD; vendored toolchain, P1e+).
 
 ## File map
 - New: `src/codegen/{llvm_api.def,llvm_api.hpp,llvm_api.cpp,emit.hpp,emit.cpp,link.hpp,link.cpp,llvm_sink.hpp,
@@ -347,10 +353,15 @@ Doc check: suite O0 + O2; `ir-failure` + ICE e2e (fail-on-old shown); A/B per D2
   SDAG "Cannot select: intrinsic %llvm.aarch64.irg". Exit policy: D30. RED: guard off -> `llvm-crash` exit
   0xC0000005, empty stdout. Test `test_llvm_fatal_and_crash_are_internal_errors` (json + human, 2nd build ok).
 
-### 11c [O] Security audit `docs/audits/<date>-p1b-security.md`
+### 11c [O] Security audit `docs/audits/<date>-p1b-security.md` (done)
 One test per mitigation: absolute-path load + version check; verify always before codegen (Release too); parse path
 only under `CRUX_INTERNAL_IR_FAULT`; handlers write only preformatted buffer; dump fixed name, under output lock,
 through `require_no_links`; `--emit-llvm` path refuses links. Fix doc:385-386 (32 MiB cap dropped in step 1c).
+- Notes (done): `docs/audits/2026-11-18-p1b-security.md` (11 rows). Fixed: loader refuses non-absolute paths (Win
+  bare `LLVM-C.dll` bound the loaded module); fatal handler allocation-free (`escape_fatal_reason`, fixed 256-byte
+  buffer, JSON bytes > 0x7e -> `?`); Win guard SIGABRT handler + `_set_abort_behavior` off (old: Debug abort dialog
+  hung the build); `active` = lock-free atomic. Fault `llvm-abort`. D31: LLVM-C.dll's own abort (static CRT)
+  uncontained. Debt: Win stack overflow inside the guard untested (ROADMAP P1 hardening debt).
 
 ### 11d [S] Phase end
 CMakeLists:2 -> 0.3.12; G9 per D23 (`benchmark_builds` Win + Linux vs 0.3.11; perf-gate-timed); update PERFORMANCE /

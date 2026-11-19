@@ -386,8 +386,8 @@ Phase P1e: O2, link, sign-off:
 
 ## Security review points
 
-- Step 11: in-process ICE path. Verify before codegen; fatal handler; dump bounds (32 MiB cap, fixed name, under
-  the output lock) unchanged.
+- Step 11: in-process ICE path. Verify before codegen; fatal handler; dump bounds (kept whole and published by
+  rename since step 1c, fixed name, under the output lock) unchanged. Done: `docs/audits/2026-11-18-p1b-security.md`.
 - P1a (done, `docs/audits/2026-11-18-p1a-security.md`): input caps + depth guards, `@LIST` / `fmt DIR`, link argv,
   embedded runtime staging, timings paths. Fixes: POSIX fallback stack budget follows `RLIMIT_STACK`; cache root /
   staging / `.crux/build` reached through a link refused (`require_no_links`, `test_cache_links_are_refused`,
