@@ -2753,6 +2753,44 @@ fn main():i32{
         self.assertEqual(built(),(False,1,1)); self.assertEqual(run(),21)
         self.assertEqual(built(),(True,0,2)); self.assertFalse((slot/"staging").exists())
 
+    def test_manifest_over_entry_limit_is_not_written(self):
+        """D61: a program of more CGUs than the manifest bound writes no manifest, removes the stale
+        one and says so; every build then rebuilds. CRUX_INTERNAL_MANIFEST_ENTRY_LIMIT (test-only,
+        lowers the 2^20 bound) puts a 2-CGU program over it."""
+        source=self.module_fixture({"main.cx":"module app; import dep; fn main():i32{return dep::v()+1;}",
+                                    "dep.cx":"module dep; pub fn v():i32{return 10;}"})
+        folder=source.parent
+        output=folder/("limit"+(".exe" if os.name=="nt" else ""))
+        cache=folder/"cache"
+        timing=folder/"timings.json"
+        def build(limit=None):
+            env=dict(os.environ)
+            env.pop("CRUX_INTERNAL_MANIFEST_ENTRY_LIMIT",None)
+            if limit is not None:
+                env["CRUX_INTERNAL_MANIFEST_ENTRY_LIMIT"]=limit
+            result=subprocess.run([str(COMPILER),"build",str(source),"-o",str(output),"--cache-root",str(cache),
+                                   "--timings",str(timing),"--format","json"],cwd=WORK,env=env,
+                                  capture_output=True,text=True,encoding="utf-8",timeout=120)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            data=json.loads(timing.read_text())
+            return result.stderr,(data["cache_hit"],data["counters"]["cgus_built"],data["counters"]["cgus_reused"])
+        self.assertEqual(build()[1],(False,2,0))
+        manifests=list((cache/"cache").glob("*/manifest"))
+        self.assertEqual(len(manifests),1)
+        # Over the bound, after an edit (a relink writes the manifest): the build succeeds, the
+        # stale manifest is gone, the note names the bound.
+        folder.joinpath("dep.cx").write_text("module dep; pub fn v():i32{return 10+0;}",encoding="utf-8")
+        stderr,counts=build("1")
+        self.assertEqual(counts,(False,1,1))  # main's object still verifies against the old manifest...
+        self.assertFalse(manifests[0].exists())
+        self.assertIn("exceed the build cache manifest limit (1)",stderr)
+        # ...but with no manifest left, every later build rebuilds every CGU.
+        stderr,counts=build("1")
+        self.assertEqual(counts,(False,2,0))
+        self.assertIn("exceed the build cache manifest limit (1)",stderr)
+        self.assertFalse(manifests[0].exists())
+        self.assertEqual(subprocess.run([str(output)],timeout=10).returncode,11)
+
     def test_noop_build_does_not_load_llvm(self):
         """A cache hit never maps the LLVM library (fast-builds P1b D19); timings report it."""
         source=self.fixture("module noload; fn main():i32{return 3;}","noload")

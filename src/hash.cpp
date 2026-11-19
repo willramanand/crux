@@ -162,8 +162,10 @@ void random_bytes(unsigned char* out, size_t size) {
 }
 
 void check_key_directory(const fs::path& directory);
-// False when the key vanished (replaced concurrently: the caller re-reads).
-bool check_key_owner(const fs::path& key);
+// Missing when the key vanished (replaced concurrently: the caller re-reads); Busy when it
+// cannot be inspected right now (Windows: a concurrent replace is in flight; retried, D63).
+enum class OwnerCheck { Missing, Busy, Mine };
+OwnerCheck check_key_owner(const fs::path& key);
 
 // Busy = the key exists but cannot be opened right now (Windows: a concurrent replace of it is in
 // flight); the caller retries, and reports it only if it lasts (D63).
@@ -183,8 +185,13 @@ KeyState read_key(const fs::path& path, Digest& out) {
         throw std::runtime_error("refusing to use cache key " + path.string() +
                                  ": not a regular file; remove it so a new key can be created");
     }
-    if (!check_key_owner(path)) {
+    switch (check_key_owner(path)) {
+    case OwnerCheck::Missing:
         return KeyState::Missing;
+    case OwnerCheck::Busy:
+        return KeyState::Busy;
+    case OwnerCheck::Mine:
+        break;
     }
     std::ifstream in(path, std::ios::binary);
     if (!in) {
@@ -287,7 +294,7 @@ void check_key_directory([[maybe_unused]] const fs::path& directory) {
     }
 #endif
 }
-bool check_key_owner(const fs::path& key) {
+OwnerCheck check_key_owner(const fs::path& key) {
 #ifdef _WIN32
     // Before GetNamedSecurityInfoW: token_user() may throw, which must not leak `descriptor`.
     auto user = token_user();
@@ -297,7 +304,12 @@ bool check_key_owner(const fs::path& key) {
         GetNamedSecurityInfoW(key.c_str(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &owner,
                               nullptr, nullptr, nullptr, &descriptor);
     if (status == ERROR_FILE_NOT_FOUND) {
-        return false;
+        return OwnerCheck::Missing;
+    }
+    // Like the read in read_key: a key being replaced (delete pending, or held without
+    // FILE_SHARE_DELETE by the replacing process) cannot be opened for a moment.
+    if (status == ERROR_ACCESS_DENIED || status == ERROR_SHARING_VIOLATION) {
+        return OwnerCheck::Busy;
     }
     if (status != ERROR_SUCCESS) {
         throw std::runtime_error("cannot read the owner of cache key " + key.string() + " (error " +
@@ -310,12 +322,12 @@ bool check_key_owner(const fs::path& key) {
                                  ": owned by another account; remove it so a new key can be "
                                  "created");
     }
-    return true;
+    return OwnerCheck::Mine;
 #else
     struct stat info{};
     if (::lstat(key.c_str(), &info) != 0) {
         if (errno == ENOENT) {
-            return false;
+            return OwnerCheck::Missing;
         }
         throw std::runtime_error("cannot inspect cache key " + key.string() + ": " +
                                  std::strerror(errno));
@@ -330,7 +342,7 @@ bool check_key_owner(const fs::path& key) {
                                  octal_mode(info.st_mode) +
                                  "); remove it so a new key can be created");
     }
-    return true;
+    return OwnerCheck::Mine;
 #endif
 }
 

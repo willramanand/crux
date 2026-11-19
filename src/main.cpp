@@ -1129,8 +1129,15 @@ static int run_compiler(int argc, char** argv) {
             for (size_t i = 0; i < cgu_count; ++i) {
                 current.push_back({keys[i], digests[i], sizes[i]});
             }
-            const auto text = format_manifest(
-                secret, next_manifest(current, *linked, manifest ? &*manifest : nullptr));
+            // The test-only CRUX_INTERNAL_MANIFEST_ENTRY_LIMIT lowers the bound, so the
+            // not-written branch below runs on a small program.
+            static const size_t entry_limit = internal_lowered_limit(
+                "CRUX_INTERNAL_MANIFEST_ENTRY_LIMIT", manifest_entry_limit);
+            const auto text =
+                cgu_count > entry_limit
+                    ? std::nullopt
+                    : format_manifest(secret, next_manifest(current, *linked,
+                                                            manifest ? &*manifest : nullptr));
             if (text) {
                 replace_file(manifest_file, *text);
             } else {
@@ -1141,7 +1148,7 @@ static int run_compiler(int argc, char** argv) {
                 std::fprintf(stderr,
                              "cruxc: note: %zu code generation units exceed the build cache "
                              "manifest limit (%zu); no objects are reused for this program\n",
-                             cgu_count, manifest_entry_limit);
+                             cgu_count, entry_limit);
             }
         }
         // Scratch space belongs to the lock holder: remove it before releasing the lock.

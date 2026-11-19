@@ -5,10 +5,12 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <fstream>
 #include <map>
 #include <string>
 #include <system_error>
+#include <thread>
 
 namespace crux {
 namespace fs = std::filesystem;
@@ -353,7 +355,21 @@ fs::path ObjectStore::put(const Digest& key, const fs::path& staged, const Diges
     }
     std::error_code error;
     const auto destination = path(key);
-    fs::rename(staged, destination, error);
+    // Windows: replacing a file another process holds open (an on-access scanner reading a just
+    // written entry, or a concurrent build linking from it) fails with ERROR_ACCESS_DENIED for as
+    // long as the handle lives. Scanner handles are short-lived, so a few short retries replace a
+    // damaged entry; a lasting holder still leaves the object in staging (best effort, no error).
+    for (int attempt = 0;; ++attempt) {
+        fs::rename(staged, destination, error);
+        if (!error || attempt == 7) {
+            break;
+        }
+#ifdef _WIN32
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+#else
+        break;
+#endif
+    }
     return error ? staged : destination;
 }
 } // namespace crux

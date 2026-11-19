@@ -466,7 +466,9 @@ int secret(const fs::path& scratch) {
     require(on_disk.size() == 32, "race from a wrong-size key: a 32-byte key on disk");
     bool returned = false;
     for (const auto& result : results) {
-        require(result.size() == 32, "race from a wrong-size key: 32-byte keys");
+        // Digest is a fixed-size array: what can go wrong is a racer returning the zero digest
+        // its slot starts with (no key read or generated), never a short key.
+        require(result != Digest{}, "race from a wrong-size key: every racer returns a key");
         returned = returned || as_bytes(result) == on_disk;
     }
     require(returned, "race from a wrong-size key: the key on disk is one a racer returned");
