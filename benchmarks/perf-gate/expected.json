@@ -20,7 +20,7 @@
     "cold": {
      "functions_lowered": 362,
      "ir_instructions": 102260,
-     "cgus_built": 1,
+     "cgus_built": 21,
      "cgus_reused": 0,
      "processes_spawned": 1,
      "bytes_hashed": 375684
@@ -29,22 +29,22 @@
      "functions_lowered": 0,
      "ir_instructions": 0,
      "cgus_built": 0,
-     "cgus_reused": 1,
+     "cgus_reused": 21,
      "processes_spawned": 0,
      "bytes_hashed": 375684
     },
     "one-body": {
      "functions_lowered": 362,
      "ir_instructions": 102266,
-     "cgus_built": 1,
+     "cgus_built": 21,
      "cgus_reused": 0,
      "processes_spawned": 1,
      "bytes_hashed": 375688
     }
    },
-   "recorded_utc": "2026-11-18T21:59:38+00:00",
-   "reason": "P1b 11a in-process codegen",
-   "crux_version": "crux 0.3.11-prototype"
+   "recorded_utc": "2026-11-19T03:10:20+00:00",
+   "reason": "P1c 12a per-module CGUs",
+   "crux_version": "crux 0.3.12-prototype"
   },
   "windows-amd64": {
    "project": {
@@ -55,7 +55,7 @@
     "cold": {
      "functions_lowered": 362,
      "ir_instructions": 102260,
-     "cgus_built": 1,
+     "cgus_built": 21,
      "cgus_reused": 0,
      "processes_spawned": 1,
      "bytes_hashed": 375684
@@ -64,22 +64,22 @@
      "functions_lowered": 0,
      "ir_instructions": 0,
      "cgus_built": 0,
-     "cgus_reused": 1,
+     "cgus_reused": 21,
      "processes_spawned": 0,
      "bytes_hashed": 375684
     },
     "one-body": {
      "functions_lowered": 362,
      "ir_instructions": 102266,
-     "cgus_built": 1,
+     "cgus_built": 21,
      "cgus_reused": 0,
      "processes_spawned": 1,
      "bytes_hashed": 375688
     }
    },
-   "recorded_utc": "2026-11-18T21:59:29+00:00",
-   "reason": "P1b 11a in-process codegen",
-   "crux_version": "crux 0.3.11-prototype"
+   "recorded_utc": "2026-11-19T02:36:03+00:00",
+   "reason": "P1c 12a per-module CGUs",
+   "crux_version": "crux 0.3.12-prototype"
   }
  },
  "history": [
@@ -132,6 +132,16 @@
    "platform": "linux-x86_64",
    "recorded_utc": "2026-11-18T21:59:38+00:00",
    "reason": "P1b 11a in-process codegen"
+  },
+  {
+   "platform": "windows-amd64",
+   "recorded_utc": "2026-11-19T02:36:03+00:00",
+   "reason": "P1c 12a per-module CGUs"
+  },
+  {
+   "platform": "linux-x86_64",
+   "recorded_utc": "2026-11-19T03:10:20+00:00",
+   "reason": "P1c 12a per-module CGUs"
   }
  ]
 }

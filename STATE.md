@@ -16,8 +16,10 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
   `display_type`; IMPLEMENTATION.md "no LSP" l.45 + 336.
 
 ## Next
-1. P1c 12a "Per-module CGUs, serial": `docs/architecture/fast-builds-p1c-plan.md` `### 12a` + Calls D33-D35;
-   order 12a -> 12b -> 13 -> 14a -> 14b -> 14c -> 15 -> 16. Pushed at P1b end (0.3.12).
+1. P1c 12a built on `p1c-12a-cgu` (plan "Implementation notes" 12a), NOT merged: alone, link argv > 32767 chars
+   (~300+ modules, deep cache path; G5 `run-c5wldbwe/case_1`) -> E9000 "cannot launch". Merge with / after 12b
+   `link.rsp` (lead call). G5 ref after merge = `p6-snap/snap-12a`.
+   NEXT: P1c 12b buckets + link rsp: `fast-builds-p1c-plan.md` `### 12b` + D36; then 13 -> 14a -> 14b -> 14c -> 15 -> 16.
    Carry to 16: gates.ps1 `-GateEnv` help vs G4 (wsl.exe needs WSLENV) l.8-10 + Invoke-Step l.108.
 2. After P1c: stopgap `docs/architecture/borrow-stopgap.md` (S1-S2, D52-D54) -> R1d `docs/architecture/int128.md`
    (D44-D51) -> R2 text (std bar) -> R3 step 0 + review / merge editors / LSP (rename script first) -> R4 -> P2.
@@ -27,7 +29,7 @@ points only); D18 (Calls 18: step 7 `llvm_ir` 0.83-0.84x, target 0.70 missed -> 
 D19-D21 (runtime function table, vendored headers, no module.ll by default), D25 (no `.llvm_addrsig`), D26 (flat
 leaf struct results), D29 (cache key = LLVM lib path + size + mtime + version), D30 (fatal exits 1, crash 70),
 D31 (Win LLVM-C.dll abort / OOM uncontained), D32 (`test_type_aliases` best of 3, bound kept: fails under
-sustained > 1.6x CPU load; scale-invariant bound?); D27 + D28 (capi-audit doc: literal-flag Refs, structured attrs); planner defaults D33-D43 (p1c-plan),
+sustained > 1.6x CPU load; scale-invariant bound?); D27 + D28 (capi-audit doc: literal-flag Refs, structured attrs); planner defaults D33-D43 (p1c-plan), D55 (p1c-plan: O2 CGU all internal, empty-module CGUs kept),
 D44-D51 (int128.md), D52-D54 (borrow-stopgap.md).
 Cleanup (user OK needed, top-level dirs): `C:\r1c2`, `C:\v1c`, `C:\vrn`, `C:\p1`; WSL `~/crux-rename*`; `build-step9/`.
 ## Gotchas
