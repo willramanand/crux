@@ -218,7 +218,7 @@ target_include_directories(crux_frontend SYSTEM PRIVATE third_party/tomlplusplus
 target_compile_options(crux_frontend PRIVATE -Wall -Wextra -Wconversion -Wshadow)
 # The no-op build check (P1c 15, D70): shared by cruxc and crux, no LLVM; the worker pool with it.
 add_library(crux_noop STATIC src/noop.cpp src/codegen/pool.cpp)
-target_link_libraries(crux_noop PUBLIC crux_frontend)
+target_link_libraries(crux_noop PUBLIC crux_frontend ${CMAKE_DL_LIBS})
 target_compile_options(crux_noop PRIVATE -Wall -Wextra -Wconversion -Wshadow)
 # In-process LLVM (fast-builds P1b): headers vendored in third_party/llvm, library loaded at run time.
 add_library(crux_codegen STATIC src/codegen/llvm_api.cpp src/codegen/link.cpp src/codegen/emit.cpp src/codegen/llvm_sink.cpp src/codegen/sink_check.cpp src/codegen/cgu.cpp)
