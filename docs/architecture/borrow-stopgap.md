@@ -32,6 +32,11 @@ touched: State copy (sum of locals' facts + held + deferred), `unite(State)` / `
     `--borrow-work-scale 0`; legit stress tests (test_compiler.py:1837-1850, :5344-5365) pass at default. Alt: raise
     F above the chain (40-`while` class then stays slow).
 
+87. D87 (S1 data -> S2): S2's "E0002 in <= 3 s Debug" conflicts with D52's F: a refusal costs F / Debug rate
+    = 1.5-7.3 s Debug (rates below; Debug 10-35x slower than Release). Default: keep F (Release 0.5 s, all hosts
+    same verdict); S2 asserts refusal CPU <= 10 s Debug (Debug measured, Release ~0.5 s). Alt: F from Debug rate x
+    0.5 s (Release refuses after ~20 ms of work -> legit bodies near the floor refused).
+
 E0002 text: "borrow analysis of 'g' exceeds its work budget (<units> > <budget> for <n> source bytes); split the
 function or pass --borrow-work-scale 0".
 
@@ -57,4 +62,37 @@ schema, cache key, capabilities unchanged. Security: untrusted source -> DoS bou
 (reviewer high); fuzz replay (borrow stage) must stay green.
 
 ## Notes (filled per step)
-- S1: calibration table, F, k.
+### S1 (branch stopgap-s1-meter)
+Meter: `borrow_work()` + `charge()` beside `liveness_loops()` (thread-local, saturating); `run()` resets it,
+`check_borrows` returns the sum -> `Counters::borrow_work` -> timings `counters.borrow_work`. Sites: State copy ctor
+(`facts(State)`: per local 1 + value facts + pending results, + held + deferred args), `unite(Value)` (b's facts),
+`unite(State)` (b's locals / held / deferred counts + a's held (dedupe scan) + facts of locals only in b),
+`State::operator==` (other's facts), `unknown()` (value facts + words of its result paths: deep L16 paths are built
+word by word; counting paths alone left `discard mk()` 10x cheaper per second than the rest), 1 per `statement` /
+`evaluate`, |head| per liveness loop round. Value facts: 1 + refs (1 + permits + at) + absences + moves + results +
+tags (1 + path + tags). No extra sites needed (spread in limits).
+
+Calibration (Win, Debug `build/` + Release scratch, `cruxc check`, child CPU via job object; shared host, rates =
+units / CPU s; probe sources = `C:\repos\tmp\stopgap\calibrate.py`, removed after):
+
+| probe (shape) | Release n: units, CPU | Release units/s | Debug n: units, CPU | Debug units/s |
+|---|---|---|---|---|
+| whiles: N `while (c) {}`, `x: L16` live | 10/20/40: 12.4M/23.5M/45.8M, 1.1/2.3/4.3 s | 1.04-1.10e7 | 5/10/20: 6.8M/12.4M/23.5M, 4.3/8.1/15.9 s | 1.48-1.59e6 |
+| seqloops: N `var aI; while (c) { aI += 1; }` | 1000/2000/4000: 10.1M/40.1M/160M, 0.3/1.1/4.7 s | 3.38-3.56e7 | 250/500/1000: 0.64M/2.5M/10.1M, 0.66/2.5/9.7 s | 0.97-1.03e6 |
+| nloops2: d nested loops, 2 locals + borrow per level | 64/128/256: 0.13M/0.50M/1.99M, 16/47/125 ms | 1.07-1.59e7 | 32/64/128: 33k/128k/502k, 47/172/594 ms | 0.71-0.85e6 |
+| nloops3: d nested loops, loan chain across levels | 32/64/128: 1.1M/8.3M/64.1M, 47 ms/0.27/2.6 s | 2.49-3.12e7 | 32/64: 1.1M/8.3M, 1.0/7.6 s | 1.09e6 |
+| discards: N `discard mk();` of L16 | 15/30/60: 19.9M/38.6M/76.0M, 0.47/0.91/1.75 s | 4.25-4.34e7 | 8/15/30: 11.2M/19.9M/38.6M, 3.1/5.6/10.9 s | 3.55-3.57e6 |
+| chain: N-link loan chain loop | 80/160/260: 2.8M/20.6M/85.8M, 0.11/0.64/2.75 s | 2.52-3.21e7 | 40/80/160: 0.40M/2.8M/20.6M, 0.34/1.9/13.6 s | 1.15-1.51e6 |
+
+Spread (>= 100 ms CPU): Release 4.2x (whiles 1.04e7 .. discards 4.34e7), Debug 5.0x (nloops2 0.71e6 .. discards
+3.57e6): <= 10x. Units scale with the known cost shapes (seqloops 4x per 2x n, chain ~cubic, nloops3 ~cubic).
+This nloops2 shape is quadratic, not the ~d^4 of fast-builds.md (that source was not kept); nloops3 covers deep
+nesting. Legit corpus (Release): examples/*.cx, `lowering_mix` 100 KB / 1 MB, `gen_project.py` 100k (`crux build`,
+3.63 MB, 1.95M units): max 0.537 units/byte (gen_project 100k; mix 0.45-0.46, examples <= 0.45). Conformance
+cases are old syntax (not accepted by `cruxc check`), skipped. Perf-gate 10k: cold 191574 units, noop 0.
+
+- F = 1.04e7 units/s (whiles, slowest Release) x 0.5 s = **5.2e6 units**; k = 16 x 0.537 = 8.6 -> **k = 9**.
+- At F: whiles over from ~5 `while`s (~1.1M units each over L16; refused after ~0.5 s Release / ~3.5 s Debug), 260-chain (85.8M) over budget (D54: run
+  it with `--borrow-work-scale 0`; chain fits up to ~100 links), 60 discards over. Refusal Debug CPU 1.5-7.3 s (D87).
+- Meter cost: computing facts walks what the copy / join walks (same order); perf gate counters unchanged except
+  the new one; not a perf step (no A/B).

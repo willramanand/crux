@@ -16,8 +16,8 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
   54c0b72) unreviewed. Merge: `Program` + `resolutions`, `traits_final`; `display_type` Array; IMPL.md l.45 + 336.
 ## Next
 Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 2 lanes, order = ROADMAP "Order" block.
-**NEXT A:** stopgap S1 built (`stopgap-s1-meter`, fdcb76b b48d82a) in review -> T1 (ROADMAP l.104) -> stopgap S2
-  (`borrow-stopgap.md` `### S2`).
+**NEXT A:** stopgap S1 DONE (`borrow_work` meter, F 5.2e6 / k 9, doc `## Notes` `### S1`) -> T1 (ROADMAP T1 row,
+  plan `docs/architecture/gate-speed-t1.md` pending) -> stopgap S2 (`borrow-stopgap.md` `### S2`, D52-D54, D87).
 **NEXT B:** R3a merge-prep in flight (`r3a-editors-lsp`: editors ported, LSP cherry-pick series mid-way) -> review
   -> H1 (`docs/architecture/debug-sanitizers.md`).
 Old list (superseded by Order block): H1 debug+san (amend §4) -> R1d `int128.md` -> R2 -> R3 (rename 1st; `r3-best-editor`) -> R4 -> H2-H7
@@ -31,7 +31,7 @@ rejected), D57 (BLAKE3-256), D58 (key 0600 / DACL), D59 (--emit-llvm bypasses st
 (input manifest: bound, request slot, context, reads via units, skip cases, plan before entry), D70 (resolved a:
 no-op check in crux.exe, cruxc spawned on miss), D71 (context names cruxc by path/size/mtime), D72 (one-body /
 public totals missed at 100k, frontend; budgets kept), D73 (Win serial cold +6-9% wall, cause unmeasured, accepted
-for 0.3.13, measure next); D44-D54.
+for 0.3.13, measure next); D44-D54; D87 (stopgap: refusal <= 10 s Debug CPU, not 3 s).
 Cleanup (user OK needed): `C:\r1c2`, `C:\v1c`, `C:\vrn`, `C:\p1`; WSL `~/crux-rename*`; `build-step9/`.
 ## Gotchas
 - Crew: max 2 builders; agents never run `build/cruxc.exe`; scratch only `C:\repos\tmp\<short>\`. Tiers: `test-tiers`.
