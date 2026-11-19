@@ -263,6 +263,18 @@ if(BUILD_TESTING OR CRUX_FUZZ)
     endif()
     math(EXPR CRUX_FUZZ_STAGE_INDEX "${CRUX_FUZZ_STAGE_INDEX} + 1")
   endforeach()
+  # Build cache manifest parser (P1c 14c): the manifest is untrusted input from the cache dir.
+  add_executable(crux-fuzz-manifest tests/fuzz/fuzz_manifest.cpp)
+  target_link_libraries(crux-fuzz-manifest PRIVATE crux_frontend)
+  target_compile_options(crux-fuzz-manifest PRIVATE -Wall -Wextra -Wconversion -Wshadow)
+  if(CRUX_FUZZ)
+    target_compile_definitions(crux-fuzz-manifest PRIVATE CRUX_LIBFUZZER)
+    target_link_options(crux-fuzz-manifest PRIVATE -fsanitize=fuzzer)
+  elseif(BUILD_TESTING)
+    add_test(NAME fuzz-replay-manifest COMMAND crux-fuzz-manifest
+             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fuzz/manifest")
+    set_tests_properties(fuzz-replay-manifest PROPERTIES LABELS fast)
+  endif()
   if(BUILD_TESTING AND NOT CRUX_FUZZ)
     # Harness self-test: a formatter self-check failure (E0902) must fail the replay.
     add_executable(crux-fuzz-formatter-inject tests/fuzz/fuzz_frontend.cpp)

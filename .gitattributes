@@ -28,3 +28,5 @@ docs/Crux_Target_Platform_Requirements.md -text
 third_party/llvm/** -text
 # Vendored BLAKE3 C sources: bytes must match MANIFEST (fast-builds P1c 14a, D39).
 third_party/blake3/** -text
+# Manifest fuzz seeds (P1c 14c): MAC'd bytes, CR / CRLF cases included; never rewrite them.
+tests/fuzz/manifest/** -text
