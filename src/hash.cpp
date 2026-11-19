@@ -165,7 +165,9 @@ void check_key_directory(const fs::path& directory);
 // False when the key vanished (replaced concurrently: the caller re-reads).
 bool check_key_owner(const fs::path& key);
 
-enum class KeyState { Missing, WrongSize, Valid };
+// Busy = the key exists but cannot be opened right now (Windows: a concurrent replace of it is in
+// flight); the caller retries, and reports it only if it lasts (D63).
+enum class KeyState { Missing, WrongSize, Valid, Busy };
 KeyState read_key(const fs::path& path, Digest& out) {
     check_key_directory(path.parent_path());
     std::error_code error;
@@ -189,7 +191,7 @@ KeyState read_key(const fs::path& path, Digest& out) {
         if (fs::symlink_status(path, error).type() == fs::file_type::not_found) {
             return KeyState::Missing; // replaced concurrently: retry
         }
-        throw std::runtime_error("cannot read cache key " + path.string());
+        return KeyState::Busy;
     }
     // One byte past the key size tells an exact key from a longer file.
     std::array<char, hash_size + 1> buffer{};
@@ -246,6 +248,16 @@ std::string octal_mode(mode_t mode) {
     std::snprintf(text, sizeof(text), "%04o", static_cast<unsigned>(mode & 07777));
     return text;
 }
+
+// How to recover from a key / key directory another user owns. Root (sudo keeping HOME) must not
+// remove or take over the invoking user's cache: it gets a cache of its own instead (D62).
+std::string foreign_owner_fix(const char* what) {
+    if (::geteuid() == 0) {
+        return std::string("; running as root: leave it in place and give root its own cache "
+                           "(set XDG_CACHE_HOME, or sudo -H)");
+    }
+    return std::string("; remove it so a new ") + what + " can be created";
+}
 #endif
 
 // D62: a key read back from disk must be the current user's alone. Another account's file, or
@@ -264,18 +276,21 @@ void check_key_directory([[maybe_unused]] const fs::path& directory) {
         throw std::runtime_error("cannot inspect cache key directory " + directory.string() + ": " +
                                  std::strerror(errno));
     }
-    if (info.st_uid != ::geteuid() || (info.st_mode & 022) != 0) {
-        throw std::runtime_error(
-            "refusing to use cache key directory " + directory.string() + ": " +
-            (info.st_uid != ::geteuid()
-                 ? std::string("owned by another user")
-                 : "writable by other users (mode " + octal_mode(info.st_mode) + ")") +
-            "; make it owner-only (chmod 700) or remove it");
+    if (info.st_uid != ::geteuid()) {
+        throw std::runtime_error("refusing to use cache key directory " + directory.string() +
+                                 ": owned by another user" + foreign_owner_fix("directory"));
+    }
+    if ((info.st_mode & 022) != 0) {
+        throw std::runtime_error("refusing to use cache key directory " + directory.string() +
+                                 ": writable by other users (mode " + octal_mode(info.st_mode) +
+                                 "); make it owner-only (chmod 700) or remove it");
     }
 #endif
 }
 bool check_key_owner(const fs::path& key) {
 #ifdef _WIN32
+    // Before GetNamedSecurityInfoW: token_user() may throw, which must not leak `descriptor`.
+    auto user = token_user();
     PSID owner = nullptr;
     PSECURITY_DESCRIPTOR descriptor = nullptr;
     const DWORD status =
@@ -288,7 +303,6 @@ bool check_key_owner(const fs::path& key) {
         throw std::runtime_error("cannot read the owner of cache key " + key.string() + " (error " +
                                  std::to_string(status) + ")");
     }
-    auto user = token_user();
     const bool mine = owner != nullptr && EqualSid(owner, user_sid(user));
     LocalFree(descriptor);
     if (!mine) {
@@ -308,7 +322,7 @@ bool check_key_owner(const fs::path& key) {
     }
     if (info.st_uid != ::geteuid()) {
         throw std::runtime_error("refusing to use cache key " + key.string() +
-                                 ": owned by another user; remove it so a new key can be created");
+                                 ": owned by another user" + foreign_owner_fix("key"));
     }
     if ((info.st_mode & 077) != 0) {
         throw std::runtime_error("refusing to use cache key " + key.string() +
@@ -392,7 +406,8 @@ enum class Published { Done, Lost, Denied };
 // Moves `temp` to `target`. `replace` = overwrite an existing (wrong-size) file; otherwise an
 // existing target means another process published first (Lost). Windows refuses to replace a file
 // another process has open, but also one it may never replace (read-only, denied by its ACL):
-// Denied (error in `denied`); the caller re-reads, and a denial that repeats is lasting (D62).
+// Denied (error in `denied`); the caller re-reads and retries; only a denial that lasts to its
+// last round is an error (D62).
 Published publish(const fs::path& temp, const fs::path& target, bool replace,
                   [[maybe_unused]] unsigned long& denied) {
 #ifdef _WIN32
@@ -460,7 +475,8 @@ Digest cache_secret() {
     // Bounded: each round either returns or publishes / loses to another creator; only a
     // pathological stream of concurrent rewrites exhausts it.
     constexpr int attempts = 16;
-    int denials = 0; // consecutive denied replaces (D62)
+    unsigned long denied = 0; // error of the last round's denied replace, 0 = not denied (D62)
+    bool busy = false;        // the last round could not open the key (D63)
     for (int attempt = 0; attempt < attempts; ++attempt) {
         // Checked every round: a link planted between rounds is refused, not followed.
         require_no_links(location.base, location.relative, "cache key");
@@ -468,6 +484,12 @@ Digest cache_secret() {
         const auto state = read_key(path, key);
         if (state == KeyState::Valid) {
             return key;
+        }
+        busy = state == KeyState::Busy;
+        if (busy) {
+            denied = 0;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            continue;
         }
         if (state == KeyState::Missing) {
             std::error_code error;
@@ -485,7 +507,7 @@ Digest cache_secret() {
         auto temp = path;
         temp += temp_suffix();
         Published result = Published::Lost;
-        unsigned long denied = 0;
+        denied = 0;
         try {
             write_new_key_file(temp, key);
             result = publish(temp, path, state == KeyState::WrongSize, denied);
@@ -496,21 +518,21 @@ Digest cache_secret() {
         }
         std::error_code ignored;
         fs::remove(temp, ignored); // still there after link() or a lost race
-        // D62: a denied replace is a lost race when the re-read (next round) finds a valid key
-        // another process published; denied again with no valid key in between = lasting
-        // (read-only file, ACL): an error now, not 16 rounds of retries.
-        if (result == Published::Denied && ++denials >= 2) {
-            throw std::runtime_error("cannot replace cache key " + path.string() +
-                                     ": access denied (error " + std::to_string(denied) +
-                                     "); remove it so a new key can be created");
-        }
-        if (result != Published::Denied) {
-            denials = 0;
-        }
+        // D62: a denied replace is a lost race (a reader holds the old key open without
+        // FILE_SHARE_DELETE, or another process is publishing): retried like any lost race. Only
+        // a denial that lasts to the last round is reported as one (read-only file, ACL).
         if (result != Published::Done) {
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
         // Re-read: the key every process continues with is the one on disk.
+    }
+    if (busy) {
+        throw std::runtime_error("cannot read cache key " + path.string());
+    }
+    if (denied != 0) {
+        throw std::runtime_error("cannot replace cache key " + path.string() +
+                                 ": access denied (error " + std::to_string(denied) +
+                                 "); remove it so a new key can be created");
     }
     throw std::runtime_error("cannot create cache key " + path.string() +
                              ": it keeps changing (concurrent writers?)");

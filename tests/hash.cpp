@@ -321,6 +321,16 @@ int secret_reuse_checks(const fs::path& scratch) {
         set_secret_file(key_file);
         require(::chown(key_file.c_str(), 1, 1) == 0, "chown key");
         require(refuses("owned by another user"), "a key owned by another user must be refused");
+        // sudo keeping HOME: root must not be told to remove the user's key (D62).
+        std::string message;
+        try {
+            (void)cache_secret();
+        } catch (const std::runtime_error& error) {
+            message = error.what();
+        }
+        require(message.find("XDG_CACHE_HOME") != std::string::npos &&
+                    message.find("remove it") == std::string::npos,
+                "root is pointed at a cache of its own, not at removing the key: " + message);
         require(::chown(key_file.c_str(), 0, 0) == 0, "chown key back");
         ++checks;
     }
@@ -411,32 +421,57 @@ int secret(const fs::path& scratch) {
     // The override must be absolute.
     set_secret_file("relative/cache-key");
     require(refuses("absolute"), "a relative override must be refused");
-    // Concurrent creators all end up with the key on disk.
+    // 8 threads racing for the key; returns each thread's key.
+    const auto run_race = [](const fs::path& race, const std::string& label) {
+        set_secret_file(race);
+        std::vector<Digest> results(8);
+        std::vector<std::string> errors(results.size());
+        {
+            std::vector<std::thread> threads;
+            threads.reserve(results.size());
+            for (size_t i = 0; i < results.size(); ++i) {
+                threads.emplace_back([&, i] {
+                    try {
+                        results[i] = cache_secret();
+                    } catch (const std::exception& error) {
+                        errors[i] = error.what();
+                    }
+                });
+            }
+            for (auto& thread : threads) {
+                thread.join();
+            }
+        }
+        for (const auto& error : errors) {
+            require(error.empty(), std::string(label).append(": ").append(error));
+        }
+        return results;
+    };
+    // Missing key: creation is create-new (first publisher wins), so every creator returns the
+    // key on disk.
     const auto race = scratch / "race" / "cache-key";
-    set_secret_file(race);
-    std::vector<Digest> results(8);
-    std::vector<std::string> errors(results.size());
-    {
-        std::vector<std::thread> threads;
-        threads.reserve(results.size());
-        for (size_t i = 0; i < results.size(); ++i) {
-            threads.emplace_back([&, i] {
-                try {
-                    results[i] = cache_secret();
-                } catch (const std::exception& error) {
-                    errors[i] = error.what();
-                }
-            });
-        }
-        for (auto& thread : threads) {
-            thread.join();
-        }
-    }
-    for (size_t i = 0; i < results.size(); ++i) {
-        require(errors[i].empty(), "race: " + errors[i]);
-        require(as_bytes(results[i]) == file_bytes(race),
+    for (const auto& result : run_race(race, "race")) {
+        require(as_bytes(result) == file_bytes(race),
                 "race: every creator returns the key on disk");
     }
+    // Wrong-size key: a replace is not compare-and-swap (D63), so racers may return different
+    // keys (a divergent one costs one rebuild: its MACs fail later). Concurrent readers can also
+    // make a Windows replace fail for a moment: a lost race, never "access denied" (D62).
+    const auto wrong_race = scratch / "race-wrong" / "cache-key";
+    set_secret_file(wrong_race);
+    (void)cache_secret(); // creates the owner-only directory and a key
+    write_bytes(wrong_race, "short");
+    const auto results = run_race(wrong_race, "race from a wrong-size key");
+    const auto on_disk = file_bytes(wrong_race);
+    require(on_disk.size() == 32, "race from a wrong-size key: a 32-byte key on disk");
+    bool returned = false;
+    for (const auto& result : results) {
+        require(result.size() == 32, "race from a wrong-size key: 32-byte keys");
+        returned = returned || as_bytes(result) == on_disk;
+    }
+    require(returned, "race from a wrong-size key: the key on disk is one a racer returned");
+    require(as_bytes(cache_secret()) == on_disk && as_bytes(cache_secret()) == on_disk,
+            "race from a wrong-size key: later calls return the key on disk");
     std::cout << "ok secret create/reuse/regenerate/refuse/race\n";
     return secret_reuse_checks(scratch);
 }
