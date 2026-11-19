@@ -492,15 +492,16 @@ static int run_compiler(int argc, char** argv) {
         bool llvm_missing = false, linker_missing = false;
         if (command != "check") {
             if (llvm_missing) {
-            source.fail(
-                "E9000",
-                "configured LLVM library is missing; reconfigure Crux with LLVM " CRUX_LLVM_VERSION,
-                {0, 0});
-        }
-        if (linker_missing) {
-            source.fail("E9000", "configured linker is missing; reconfigure the compiler", {0, 0});
-        }
-        // Code generation runs in process (fast-builds P1b 11a): the configured LLVM library is
+                source.fail("E9000",
+                            "configured LLVM library is missing; reconfigure Crux with "
+                            "LLVM " CRUX_LLVM_VERSION,
+                            {0, 0});
+            }
+            if (linker_missing) {
+                source.fail("E9000", "configured linker is missing; reconfigure the compiler",
+                            {0, 0});
+            }
+            // Code generation runs in process (fast-builds P1b 11a): the configured LLVM library is
             // the code generator. Its path, size and mtime identify it without loading it (a cache
             // hit never maps LLVM, D19), so the key names the configured version, not
             // LLVMGetVersion; a loaded library of another major version fails on first use.
@@ -510,39 +511,43 @@ static int run_compiler(int argc, char** argv) {
             const auto llvm_time =
                 unreadable ? fs::file_time_type{} : fs::last_write_time(llvm_library, unreadable);
             llvm_missing = static_cast<bool>(unreadable);
-                // D41: the code generator's identity keys every CGU object; the link-side toolchain
+            // D41: the code generator's identity keys every CGU object; the link-side toolchain
             // below (environment, linker, runtime) only the executable record.
-            llvm_identity =
-                std::string(CRUX_LLVM_VERSION) + "\n" + llvm_library.string() + "\n" +
-                std::to_string(llvm_size) + "\n" + std::to_string(llvm_time.time_since_epoch().count());
+            llvm_identity = std::string(CRUX_LLVM_VERSION) + "\n" + llvm_library.string() + "\n" +
+                            std::to_string(llvm_size) + "\n" +
+                            std::to_string(llvm_time.time_since_epoch().count());
             toolchain = llvm_identity + "\n" + compiler_identity;
             std::string environment;
             for (const auto* name :
-                 {"CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH", "COMPILER_PATH",
-                  "GCC_EXEC_PREFIX", "LIBRARY_PATH", "LIB", "LIBPATH", "INCLUDE", "CL", "_CL_",
+                 {"CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH",
+                  "COMPILER_PATH", "GCC_EXEC_PREFIX", "LIBRARY_PATH", "LIB", "LIBPATH", "INCLUDE",
+                  "CL", "_CL_",
                   // lld-link reads extra options from these, like cl.exe from CL / _CL_.
                   "LINK", "_LINK_"}) {
                 auto value = environment_value(name);
-                environment += std::string(name) + '=' + (value ? fingerprint(*value) : "unset") + '\n';
+                environment +=
+                    std::string(name) + '=' + (value ? fingerprint(*value) : "unset") + '\n';
             }
             toolchain += "\nenvironment=" + fingerprint(environment);
             const fs::path linker_path = CRUX_LINKER_PATH;
             linker_missing = !fs::is_regular_file(linker_path);
             if (!linker_missing) {
-                toolchain += "\nlinker=" + linker_path.string() + '\n' +
-                             std::to_string(fs::last_write_time(linker_path).time_since_epoch().count());
+                toolchain +=
+                    "\nlinker=" + linker_path.string() + '\n' +
+                    std::to_string(fs::last_write_time(linker_path).time_since_epoch().count());
             }
-            // The panic runtime is precompiled into this compiler (runtime_embed.hpp); its bytes are
-            // keyed by content, so no runtime cache slot exists (crux-runtime-3 slots are ignored).
+            // The panic runtime is precompiled into this compiler (runtime_embed.hpp); its bytes
+            // are keyed by content, so no runtime cache slot exists (crux-runtime-3 slots are
+            // ignored).
             runtime_context = "crux-runtime-4\n" + fingerprint(runtime_bytes);
             // What the executable is linked with besides the CGU objects (D40 executable record).
-            link_identity =
-                "crux-link-1\n" + toolchain + "\n" + triple + "\n" + option + "\n" + runtime_context;
+            link_identity = "crux-link-1\n" + toolchain + "\n" + triple + "\n" + option + "\n" +
+                            runtime_context;
         }
         const auto slot_for = [&](const fs::path& destination) {
             return fs::path("cache") /
-                   fingerprint("crux-cache-5\n" + source.path + '\n' + destination.string() +
-                                      '\n' + option + "\ntrace=" + (trace_resources ? "1" : "0"));
+                   fingerprint("crux-cache-5\n" + source.path + '\n' + destination.string() + '\n' +
+                               option + "\ntrace=" + (trace_resources ? "1" : "0"));
         };
         // The default cache root is relative to the working directory, possibly an untrusted
         // checkout that ships `.crux` (or anything below it) as a link: staging is emptied with
@@ -553,19 +558,19 @@ static int run_compiler(int argc, char** argv) {
         // The slot's ir/ directory (--emit-llvm, D35) and the object store `objects/` (D40) are
         // written through the same way.
         const auto check_cache_links = [&](const fs::path& slot) {
-        for (const auto& leaf : {slot / "staging", slot / "ir", fs::path("objects")}) {
-            auto root = cache_root.lexically_normal();
-            if (!root.has_filename() && root.has_relative_path()) {
-                root = root.parent_path(); // "dir/" -> "dir"
+            for (const auto& leaf : {slot / "staging", slot / "ir", fs::path("objects")}) {
+                auto root = cache_root.lexically_normal();
+                if (!root.has_filename() && root.has_relative_path()) {
+                    root = root.parent_path(); // "dir/" -> "dir"
+                }
+                if (root.is_relative()) {
+                    require_no_links({}, root / leaf, "cache directory");
+                } else if (root.has_relative_path()) {
+                    require_no_links(root.parent_path(), root.filename() / leaf, "cache directory");
+                } else {
+                    require_no_links(root, leaf, "cache directory");
+                }
             }
-            if (root.is_relative()) {
-                require_no_links({}, root / leaf, "cache directory");
-            } else if (root.has_relative_path()) {
-                require_no_links(root.parent_path(), root.filename() / leaf, "cache directory");
-            } else {
-                require_no_links(root, leaf, "cache directory");
-            }
-        }
         };
         std::optional<FileLock> output_lock;
         std::optional<Digest> secret_value;
@@ -606,7 +611,10 @@ static int run_compiler(int argc, char** argv) {
                     fields.push_back(package.entry.string());
                     fields.push_back(package.label);
                     for (const auto& [alias, target_id] : package.dependencies) {
-                        fields.push_back(alias + '=' + target_id);
+                        std::string dependency = alias;
+                        dependency += '=';
+                        dependency += target_id;
+                        fields.push_back(std::move(dependency));
                     }
                     fields.push_back("\x01end");
                 }
@@ -619,10 +627,10 @@ static int run_compiler(int argc, char** argv) {
         fs::path hit_output;
         uint64_t hit_cgus = 0;
         // Fault-injected and --emit-llvm builds never use the store (D41, D59), nor this.
-        const bool input_fast_path =
-            command != "check" && !emit_llvm && fault == IrFault::None &&
-            !environment_value("CRUX_INTERNAL_IR_FAULT_CGU") &&
-            !environment_value("CRUX_INTERNAL_CACHE_FAULT") && !llvm_missing && !linker_missing;
+        const bool input_fast_path = command != "check" && !emit_llvm && fault == IrFault::None &&
+                                     !environment_value("CRUX_INTERNAL_IR_FAULT_CGU") &&
+                                     !environment_value("CRUX_INTERNAL_CACHE_FAULT") &&
+                                     !llvm_missing && !linker_missing;
         const bool input_hit = input_fast_path && timings.measure("input_manifest", [&] {
             try {
                 secret_value = cache_secret();
@@ -630,8 +638,8 @@ static int run_compiler(int argc, char** argv) {
                 check_cache_links(request_slot);
                 const auto recorded =
                     read_input_manifest(secret, input_manifest_file, input_manifest_size_bound());
-                if (!recorded ||
-                    !digest_equal(recorded->context, input_context(secret, input_context_fields()))) {
+                if (!recorded || !digest_equal(recorded->context,
+                                               input_context(secret, input_context_fields()))) {
                     return false;
                 }
                 const fs::path recorded_output(recorded->output);
@@ -717,9 +725,9 @@ static int run_compiler(int argc, char** argv) {
                 }
                 const auto slot_now = slot_for(recorded_output);
                 check_cache_links(slot_now);
-                const auto cgu_manifest = read_bounded(
-                    fs::absolute(cache_root / slot_now / "manifest"),
-                    manifest_size_bound(manifest_read_entries(recorded->cgu_count)));
+                const auto cgu_manifest =
+                    read_bounded(fs::absolute(cache_root / slot_now / "manifest"),
+                                 manifest_size_bound(manifest_read_entries(recorded->cgu_count)));
                 if (cgu_manifest.status != BoundedRead::Ok ||
                     !digest_equal(product_digest(secret, cgu_manifest.text),
                                   recorded->cgu_manifest)) {
@@ -1343,13 +1351,13 @@ static int run_compiler(int argc, char** argv) {
             }
             // The test-only CRUX_INTERNAL_MANIFEST_ENTRY_LIMIT lowers the bound, so the
             // not-written branch below runs on a small program.
-            static const size_t entry_limit = internal_lowered_limit(
-                "CRUX_INTERNAL_MANIFEST_ENTRY_LIMIT", manifest_entry_limit);
+            static const size_t entry_limit =
+                internal_lowered_limit("CRUX_INTERNAL_MANIFEST_ENTRY_LIMIT", manifest_entry_limit);
             const auto text =
                 cgu_count > entry_limit
                     ? std::nullopt
-                    : format_manifest(secret, next_manifest(current, *linked,
-                                                            manifest ? &*manifest : nullptr));
+                    : format_manifest(
+                          secret, next_manifest(current, *linked, manifest ? &*manifest : nullptr));
             if (text) {
                 replace_file(manifest_file, *text);
             } else {
@@ -1370,8 +1378,8 @@ static int run_compiler(int argc, char** argv) {
                 check_cache_links(request_slot);
             }
             std::optional<std::string> text;
-            const auto cgu_manifest = read_bounded(
-                manifest_file, manifest_size_bound(manifest_read_entries(cgu_count)));
+            const auto cgu_manifest =
+                read_bounded(manifest_file, manifest_size_bound(manifest_read_entries(cgu_count)));
             const auto executable = file_product_digest(secret, output, UINT64_MAX);
             if (use_store && cgu_manifest.status == BoundedRead::Ok && executable) {
                 InputManifest record;

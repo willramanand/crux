@@ -328,8 +328,8 @@ std::string probe_path_bytes(const fs::path& path) {
 }
 std::string evaluate_probe(const InputProbe& probe) {
     try {
-        const fs::path path(std::u8string(reinterpret_cast<const char8_t*>(probe.path.data()),
-                                          probe.path.size()));
+        const fs::path path(
+            std::u8string(reinterpret_cast<const char8_t*>(probe.path.data()), probe.path.size()));
         std::error_code error;
         const auto flag = [&](bool value) { return error ? std::string("!") : value ? "1" : "0"; };
         switch (probe.kind) {
@@ -354,14 +354,16 @@ std::string evaluate_probe(const InputProbe& probe) {
             return error ? "!" : probe_path_bytes(value);
         }
         case InputProbe::Equivalent: {
-            const fs::path other(std::u8string(
-                reinterpret_cast<const char8_t*>(probe.other.data()), probe.other.size()));
+            const fs::path other(std::u8string(reinterpret_cast<const char8_t*>(probe.other.data()),
+                                               probe.other.size()));
             const bool value = fs::equivalent(path, other, error);
             return flag(value);
         }
         }
     } catch (const std::exception&) {
-        // A path the host cannot represent: never equal to a recorded result.
+        // A path the host cannot represent: never equal to a recorded result ("0", "1", "!" or
+        // an absolute path).
+        return "#";
     }
     return "!";
 }

@@ -163,9 +163,9 @@ struct InputManifest {
     std::string output;    // the executable the build wrote
     Digest cgu_manifest{}; // product_digest of the slot's CGU manifest bytes
     uint64_t cgu_count = 0;
-    Digest executable{};             // product_digest of the executable
-    std::vector<InputFile> files;    // every source read, the entry first
-    std::vector<InputProbe> probes;  // in the order the frontend made them
+    Digest executable{};            // product_digest of the executable
+    std::vector<InputFile> files;   // every source read, the entry first
+    std::vector<InputProbe> probes; // in the order the frontend made them
     bool operator==(const InputManifest&) const = default;
 };
 // D64: the input manifest read / write bound: the metadata limit (256 MiB; the test-only
@@ -183,9 +183,8 @@ std::optional<std::string> format_input_manifest(const Digest& secret,
 std::optional<InputManifest> parse_input_manifest(const Digest& secret, std::string_view bytes,
                                                   size_t max_bytes);
 // parse_input_manifest of a regular file read with read_bounded(max_bytes); nothing on any failure.
-std::optional<InputManifest> read_input_manifest(const Digest& secret,
-                                                 const std::filesystem::path& file,
-                                                 size_t max_bytes);
+std::optional<InputManifest>
+read_input_manifest(const Digest& secret, const std::filesystem::path& file, size_t max_bytes);
 
 // The shared object store, `<cache root>/objects`. Names are key hex digits only.
 class ObjectStore {

@@ -114,9 +114,9 @@ class Loader {
     // Program::inputs_log, negative ones included, so the no-op fast path can replay it.
     void note(InputProbe::Kind kind, const fs::path& path, std::string result,
               const fs::path& other = {}) {
-        program.inputs_log.push_back(
-            {kind, probe_path_bytes(path), other.empty() ? std::string() : probe_path_bytes(other),
-             std::move(result)});
+        program.inputs_log.push_back({kind, probe_path_bytes(path),
+                                      other.empty() ? std::string() : probe_path_bytes(other),
+                                      std::move(result)});
     }
     void note(InputProbe::Kind kind, const fs::path& path, bool result,
               const fs::path& other = {}) {
@@ -406,7 +406,8 @@ class Loader {
     // package entry file) keeps its name.
     fs::path weakly_canonical(const fs::path& path, std::error_code& error) {
         auto result = fs::weakly_canonical(path, error);
-        note(InputProbe::WeaklyCanonical, path, error ? std::string("!") : probe_path_bytes(result));
+        note(InputProbe::WeaklyCanonical, path,
+             error ? std::string("!") : probe_path_bytes(result));
         return result;
     }
     std::string runtime_path(const Unit& unit) {
