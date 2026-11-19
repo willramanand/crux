@@ -16,14 +16,18 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
   `display_type`; IMPLEMENTATION.md "no LSP" l.45 + 336.
 
 ## Next
-1. NOW: P1c 12a done on `p1c-12a-cgu` (873c21b CGUs, 95328f8 perf-gate re-record, + link response file
+0. Autorun (memory `autorun-active`, target R6) paused at clean point for /clear; resume `/autorun through R6`.
+1. NOW: P1c 12a merged on main 419f57b, unpushed (873c21b CGUs, 95328f8 perf-gate re-record, + link response file
    `staging/link.rsp` > 30000 chars, pulled from 12b; plan "Implementation notes" 12a). G5 ref = `p6-snap/snap-12a`
    (complete, 2362 files).
    NEXT: P1c 12b buckets (D36 only; rsp done in 12a): `fast-builds-p1c-plan.md` `### 12b` + "Calls" D36;
-   then 13 -> 14a -> 14b -> 14c -> 15 -> 16.
+   then 13 -> 14a -> 14b -> 14c -> 15 -> 16. Into 12b brief (12a review nits): `link.hpp:15` + test_compiler.py:3316
+   docstring say "12b" -> 12a; `link.cpp:70-73` strtoull skips spaces (" -1" wraps) -> reject non-digit first char;
+   test_compiler.py:3326-3331 301-module case: assert rsp actually used (not only length estimate).
    Carry to 16: gates.ps1 `-GateEnv` help vs G4 (wsl.exe needs WSLENV) l.8-10 + Invoke-Step l.108.
 2. After P1c: stopgap `docs/architecture/borrow-stopgap.md` (S1-S2, D52-D54) -> R1d `docs/architecture/int128.md`
-   (D44-D51) -> R2 text (std bar) -> R3 step 0 + review / merge editors / LSP (rename script first) -> R4 -> P2.
+   (D44-D51) -> R2 text (std bar) -> R3 step 0 + review / merge editors / LSP (rename script first; bar = best editor experience possible,
+   memory `r3-best-editor`) -> R4 -> P2.
 User review: D14 (fast-builds.md "Calls" 14: speed claims quote `c_byptr`, `c` = band reference); D15 (Calls 15:
 timings JSON drops runtime cache stages, schema 0.2); D17 (Calls 17: link guard refuses name-surrogate reparse
 points only); D18 (Calls 18: step 7 `llvm_ir` 0.83-0.84x, target 0.70 missed -> steps 8-10); p1b-plan "Calls":

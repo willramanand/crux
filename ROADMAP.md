@@ -126,6 +126,10 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
 
 ## R3 Editor tooling E0/E1 (LSP + Zed + VS Code) — main focus after R2
 
+Bar (user 2026-11-18): best editor experience possible (rust-analyzer / clangd class). Step 0 doc plans E2/E3 as R3
+sub-phases (completion, signature help, references, rename, semantic tokens, inlay hints, code actions, hierarchy,
+workspace symbols), incremental frontend for per-keystroke latency, measured latency budgets.
+
 - [ ] E1a grammars: Tree-sitter + Zed extension, TextMate + VS Code extension
 - [ ] R1c syntax in grammars + LSP (`r1c-array-view.md` R3 merge checklist)
 - [ ] Source-provider/overlay boundary in frontend (unsaved buffers, no disk reads for open docs)
