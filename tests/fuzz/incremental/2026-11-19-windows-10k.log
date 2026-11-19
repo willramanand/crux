@@ -1,0 +1,502 @@
+incremental_fuzz: crux C:\repos\cairn\.claude\worktrees\p1c-16-phase-end\build-release\crux.exe seed 1 jobs 500 max-ops 6 size 10k lines None modules None
+seq 0 ok: cold built 21; import unit0 in app/src/unit15.cx: built 3 reused 18; drop unit0 in app/src/unit15.cx: built 0 reused 21; gen leaf 8 (1 files): built 1 reused 20; revert (1 files): built 0 reused 21; keep leaf 4 (1 files, mtimes kept): built 1 reused 20
+seq 1 ok: cold built 21; revert (0 files): built 0 reused 21; import unit2 in app/src/unit3.cx: built 17 reused 4; gen layout 1 (1 files): built 9 reused 12; import unit1 in app/src/unit18.cx: built 2 reused 19
+seq 2 ok: cold built 21; gen public 4 (2 files): built 7 reused 14; keep leaf 7 (3 files, mtimes kept): built 1 reused 20; revert (3 files): built 0 reused 21; import unit0 in app/src/unit15.cx: built 3 reused 18
+seq 3 ok: cold built 21; gen leaf 8 (1 files): built 1 reused 20
+seq 4 ok: cold built 21; gen body 6 (1 files): built 1 reused 20; gen layout 8 (2 files): built 9 reused 12
+seq 5 ok: cold built 21; gen public 7 (2 files): built 7 reused 14; revert (2 files): built 0 reused 21; touch app/src/unit9.cx: built 0 reused 21; import unit2 in app/src/unit8.cx: built 12 reused 9; gen body 5 (1 files): built 1 reused 20; revert (1 files): built 0 reused 21
+seq 6 ok: cold built 21; revert (0 files): built 0 reused 21
+seq 7 ok: cold built 21; touch app/src/unit7.cx: built 0 reused 21; import unit0 in app/src/unit12.cx: built 9 reused 12; import unit2 in app/src/unit14.cx: built 4 reused 17; import unit2 in app/src/unit8.cx: built 12 reused 9; revert (1 files): built 0 reused 21; drop unit0 in app/src/unit12.cx: built 4 reused 17
+seq 8 ok: cold built 21; gen body 6 (1 files): built 1 reused 20; revert (1 files): built 0 reused 21; touch app/src/unit17.cx: built 0 reused 21; import unit0 in app/src/main.cx: built 1 reused 20; drop unit0 in app/src/main.cx: built 0 reused 21; keep leaf 4 (1 files, mtimes kept): built 1 reused 20
+seq 9 ok: cold built 21; import unit2 in app/src/unit8.cx: built 12 reused 9; import unit2 in app/src/unit17.cx: built 3 reused 18; gen public 4 (2 files): built 7 reused 14; gen body 7 (3 files): built 1 reused 20; gen leaf 2 (2 files): built 1 reused 20; touch app/src/unit3.cx: built 0 reused 21
+seq 10 ok: cold built 21; keep body 4 (1 files, mtimes kept): built 1 reused 20; touch app/src/unit16.cx: built 0 reused 21
+seq 11 ok: cold built 21; revert (0 files): built 0 reused 21; gen leaf 3 (1 files): built 1 reused 20; revert (1 files): built 0 reused 21; gen public 4 (2 files): built 7 reused 14; revert (2 files): built 0 reused 21
+seq 12 ok: cold built 21; gen body 8 (1 files): built 1 reused 20
+seq 13 ok: cold built 21; touch app/src/unit19.cx: built 0 reused 21; revert (0 files): built 0 reused 21
+seq 14 ok: cold built 21; gen public 3 (2 files): built 7 reused 14; keep body 2 (3 files, mtimes kept): built 1 reused 20; gen leaf 8 (2 files): built 1 reused 20; revert (2 files): built 0 reused 21; import unit1 in app/src/unit5.cx: built 14 reused 7; gen body 7 (1 files): built 1 reused 20
+seq 15 ok: cold built 21; gen leaf 9 (1 files): built 1 reused 20; touch app/src/unit19.cx: built 0 reused 21; touch app/src/unit2.cx: built 0 reused 21; keep body 6 (2 files, mtimes kept): built 1 reused 20
+seq 16 ok: cold built 21; import unit0 in app/src/unit14.cx: built 4 reused 17; keep leaf 9 (1 files, mtimes kept): built 1 reused 20; drop unit0 in app/src/unit14.cx: built 0 reused 21; import unit2 in app/src/unit16.cx: built 3 reused 18; revert (1 files): built 0 reused 21; touch app/src/unit19.cx: built 0 reused 21
+seq 17 ok: cold built 21; touch app/src/unit11.cx: built 0 reused 21; import unit2 in app/src/unit19.cx: built 2 reused 19; drop unit2 in app/src/unit19.cx: built 0 reused 21; keep leaf 6 (1 files, mtimes kept): built 1 reused 20; revert (1 files): built 0 reused 21; gen leaf 3 (1 files): built 1 reused 20
+seq 18 ok: cold built 21; keep body 6 (1 files, mtimes kept): built 1 reused 20; touch app/src/unit18.cx: built 0 reused 21; keep body 3 (1 files, mtimes kept): built 1 reused 20; gen body 4 (1 files): built 1 reused 20; gen leaf 5 (2 files): built 1 reused 20; gen public 6 (3 files): built 7 reused 14
+seq 19 ok: cold built 21; touch app/src/unit17.cx: built 0 reused 21; gen body 3 (1 files): built 1 reused 20; keep body 7 (1 files, mtimes kept): built 1 reused 20; touch app/src/unit7.cx: built 0 reused 21
+seq 20 ok: cold built 21; touch app/src/unit6.cx: built 0 reused 21; keep body 3 (1 files, mtimes kept): built 1 reused 20; import unit0 in app/src/main.cx: built 1 reused 20
+seq 21 ok: cold built 21; import unit0 in app/src/unit14.cx: built 4 reused 17; drop unit0 in app/src/unit14.cx: built 0 reused 21
+seq 22 ok: cold built 21; revert (0 files): built 0 reused 21; touch app/src/unit7.cx: built 0 reused 21; import unit0 in app/src/main.cx: built 1 reused 20; gen layout 4 (1 files): built 9 reused 12; drop unit0 in app/src/main.cx: built 1 reused 20
+seq 23 ok: cold built 21; touch app/src/unit10.cx: built 0 reused 21; touch app/src/unit18.cx: built 0 reused 21; touch app/src/unit12.cx: built 0 reused 21; gen leaf 9 (1 files): built 1 reused 20; gen layout 3 (2 files): built 9 reused 12
+seq 24 ok: cold built 21; touch app/src/unit4.cx: built 0 reused 21; gen public 9 (2 files): built 7 reused 14; keep body 5 (3 files, mtimes kept): built 1 reused 20; revert (3 files): built 0 reused 21
+seq 25 ok: cold built 21; gen layout 3 (1 files): built 9 reused 12; touch app/src/unit5.cx: built 0 reused 21; gen public 1 (3 files): built 7 reused 14
+seq 26 ok: cold built 21; revert (0 files): built 0 reused 21
+seq 27 ok: cold built 21; import unit2 in app/src/unit18.cx: built 2 reused 19; keep leaf 6 (1 files, mtimes kept): built 1 reused 20; gen layout 3 (2 files): built 9 reused 12; gen leaf 7 (2 files): built 1 reused 20; revert (2 files): built 0 reused 21
+seq 28 ok: cold built 21; import unit0 in app/src/unit13.cx: built 7 reused 14
+seq 29 ok: cold built 21; keep body 7 (1 files, mtimes kept): built 1 reused 20; revert (1 files): built 0 reused 21; touch app/src/unit3.cx: built 0 reused 21; gen public 5 (2 files): built 7 reused 14; revert (2 files): built 0 reused 21
+seq 30 ok: cold built 21; revert (0 files): built 0 reused 21; revert (0 files): built 0 reused 21; touch app/src/unit0.cx: built 0 reused 21; revert (0 files): built 0 reused 21
+seq 31 ok: cold built 21; revert (0 files): built 0 reused 21
+seq 32 ok: cold built 21; import unit0 in app/src/unit16.cx: built 3 reused 18
+seq 33 ok: cold built 21; revert (0 files): built 0 reused 21
+seq 34 ok: cold built 21; keep leaf 2 (1 files, mtimes kept): built 1 reused 20; touch app/src/unit18.cx: built 0 reused 21; touch app/src/main.cx: built 0 reused 21; import unit0 in app/src/unit10.cx: built 5 reused 16; touch app/src/unit3.cx: built 0 reused 21
+seq 35 ok: cold built 21; import unit1 in app/src/unit6.cx: built 13 reused 8; import unit1 in app/src/main.cx: built 1 reused 20; import unit0 in app/src/unit19.cx: built 2 reused 19; keep leaf 8 (1 files, mtimes kept): built 1 reused 20
+seq 36 ok: cold built 21; gen public 8 (2 files): built 7 reused 14; import unit1 in app/src/unit9.cx: built 6 reused 15; keep leaf 2 (3 files, mtimes kept): built 7 reused 14
+seq 37 ok: cold built 21; import unit0 in app/src/main.cx: built 1 reused 20; drop unit0 in app/src/main.cx: built 0 reused 21; gen body 5 (1 files): built 1 reused 20; touch app/src/unit2.cx: built 0 reused 21
+seq 38 ok: cold built 21; touch app/src/unit18.cx: built 0 reused 21; revert (0 files): built 0 reused 21
+seq 39 ok: cold built 21; import unit2 in app/src/unit3.cx: built 17 reused 4; revert (1 files): built 0 reused 21; keep leaf 9 (1 files, mtimes kept): built 1 reused 20; revert (1 files): built 0 reused 21; import unit2 in app/src/unit13.cx: built 7 reused 14; drop unit2 in app/src/unit13.cx: built 0 reused 21
+seq 40 ok: cold built 21; gen public 2 (2 files): built 7 reused 14
+seq 41 ok: cold built 21; revert (0 files): built 0 reused 21; gen leaf 7 (1 files): built 1 reused 20; import unit1 in app/src/unit6.cx: built 13 reused 8
+seq 42 ok: cold built 21; keep leaf 6 (1 files, mtimes kept): built 1 reused 20; revert (1 files): built 0 reused 21
+seq 43 ok: cold built 21; touch app/src/unit2.cx: built 0 reused 21; gen public 9 (2 files): built 7 reused 14; gen body 8 (3 files): built 1 reused 20; touch app/src/unit2.cx: built 0 reused 21; gen layout 6 (2 files): built 9 reused 12
+seq 44 ok: cold built 21; touch app/src/unit10.cx: built 0 reused 21
+seq 45 ok: cold built 21; touch app/src/unit18.cx: built 0 reused 21; import unit2 in app/src/unit11.cx: built 5 reused 16; revert (1 files): built 0 reused 21; gen public 1 (2 files): built 7 reused 14
+seq 46 ok: cold built 21; touch app/src/unit5.cx: built 0 reused 21; touch app/src/unit17.cx: built 0 reused 21; revert (0 files): built 0 reused 21; keep body 7 (1 files, mtimes kept): built 1 reused 20; import unit1 in app/src/unit9.cx: built 6 reused 15
+seq 47 ok: cold built 21; gen layout 2 (1 files): built 9 reused 12; keep leaf 8 (2 files, mtimes kept): built 1 reused 20; revert (2 files): built 0 reused 21; revert (1 files): built 0 reused 21
+seq 48 ok: cold built 21; touch app/src/unit6.cx: built 0 reused 21; gen layout 3 (1 files): built 9 reused 12; touch app/src/unit1.cx: built 0 reused 21
+seq 49 ok: cold built 21; revert (0 files): built 0 reused 21; import unit1 in app/src/main.cx: built 1 reused 20; import unit1 in app/src/unit9.cx: built 6 reused 15; import unit2 in app/src/unit3.cx: built 17 reused 4; import unit2 in app/src/unit11.cx: built 5 reused 16
+seq 50 ok: cold built 21; gen body 9 (1 files): built 1 reused 20; keep body 5 (1 files, mtimes kept): built 1 reused 20
+seq 51 ok: cold built 21; revert (0 files): built 0 reused 21; keep leaf 2 (1 files, mtimes kept): built 1 reused 20; import unit2 in app/src/unit3.cx: built 17 reused 4; drop unit2 in app/src/unit3.cx: built 0 reused 21
+seq 52 ok: cold built 21; gen body 2 (1 files): built 1 reused 20; import unit2 in app/src/unit3.cx: built 17 reused 4
+seq 53 ok: cold built 21; touch app/src/unit8.cx: built 0 reused 21; import unit1 in app/src/unit15.cx: built 3 reused 18; drop unit1 in app/src/unit15.cx: built 0 reused 21
+seq 54 ok: cold built 21; gen public 5 (2 files): built 7 reused 14; revert (2 files): built 0 reused 21; revert (0 files): built 0 reused 21; import unit0 in app/src/unit15.cx: built 3 reused 18
+seq 55 ok: cold built 21; import unit1 in app/src/unit6.cx: built 13 reused 8; gen body 1 (1 files): built 1 reused 20; gen layout 3 (2 files): built 9 reused 12
+seq 56 ok: cold built 21; keep leaf 2 (1 files, mtimes kept): built 1 reused 20; keep leaf 4 (1 files, mtimes kept): built 1 reused 20; keep leaf 1 (1 files, mtimes kept): built 1 reused 20; touch app/src/unit17.cx: built 0 reused 21; import unit0 in app/src/unit9.cx: built 6 reused 15
+seq 57 ok: cold built 21; keep body 6 (1 files, mtimes kept): built 1 reused 20
+seq 58 ok: cold built 21; revert (0 files): built 0 reused 21; import unit1 in app/src/unit7.cx: built 7 reused 14; gen leaf 4 (1 files): built 1 reused 20
+seq 59 ok: cold built 21; import unit0 in app/src/unit19.cx: built 2 reused 19; keep body 3 (1 files, mtimes kept): built 1 reused 20; import unit2 in app/src/main.cx: built 1 reused 20
+seq 60 ok: cold built 21; revert (0 files): built 0 reused 21; touch app/src/unit17.cx: built 0 reused 21; touch app/src/unit1.cx: built 0 reused 21; touch app/src/unit12.cx: built 0 reused 21
+seq 61 ok: cold built 21; import unit2 in app/src/unit19.cx: built 2 reused 19; keep body 3 (1 files, mtimes kept): built 1 reused 20
+seq 62 ok: cold built 21; revert (0 files): built 0 reused 21; keep body 9 (1 files, mtimes kept): built 1 reused 20; import unit0 in app/src/unit16.cx: built 3 reused 18; keep leaf 6 (2 files, mtimes kept): built 1 reused 20; keep leaf 8 (1 files, mtimes kept): built 1 reused 20; import unit2 in app/src/unit10.cx: built 5 reused 16
+seq 63 ok: cold built 21; touch app/src/unit4.cx: built 0 reused 21; touch app/src/unit14.cx: built 0 reused 21; revert (0 files): built 0 reused 21; gen body 7 (1 files): built 1 reused 20
+seq 64 ok: cold built 21; revert (0 files): built 0 reused 21; gen body 4 (1 files): built 1 reused 20; keep body 1 (1 files, mtimes kept): built 1 reused 20; gen layout 5 (2 files): built 9 reused 12; revert (2 files): built 0 reused 21
+seq 65 ok: cold built 21; touch app/src/unit10.cx: built 0 reused 21; keep leaf 7 (1 files, mtimes kept): built 1 reused 20
+seq 66 ok: cold built 21; import unit2 in app/src/unit3.cx: built 17 reused 4; keep leaf 9 (1 files, mtimes kept): built 1 reused 20; keep leaf 5 (1 files, mtimes kept): built 1 reused 20; drop unit2 in app/src/unit3.cx: built 0 reused 21
+seq 67 ok: cold built 21; revert (0 files): built 0 reused 21; revert (0 files): built 0 reused 21; revert (0 files): built 0 reused 21; gen body 3 (1 files): built 1 reused 20
+seq 68 ok: cold built 21; import unit1 in app/src/unit18.cx: built 2 reused 19; import unit0 in app/src/unit14.cx: built 4 reused 17; import unit2 in app/src/unit15.cx: built 3 reused 18
+seq 69 ok: cold built 21; import unit2 in app/src/unit14.cx: built 4 reused 17; gen public 2 (2 files): built 7 reused 14; revert (2 files): built 0 reused 21; gen body 8 (1 files): built 1 reused 20
+seq 70 ok: cold built 21; revert (0 files): built 0 reused 21; touch app/src/unit4.cx: built 0 reused 21
+seq 71 ok: cold built 21; keep leaf 2 (1 files, mtimes kept): built 1 reused 20; keep body 9 (2 files, mtimes kept): built 1 reused 20; revert (2 files): built 0 reused 21; import unit0 in app/src/unit14.cx: built 4 reused 17
+seq 72 ok: cold built 21; gen body 8 (1 files): built 1 reused 20; touch app/src/unit1.cx: built 0 reused 21; keep leaf 4 (2 files, mtimes kept): built 1 reused 20; import unit0 in app/src/unit7.cx: built 7 reused 14; import unit1 in app/src/unit7.cx: built 7 reused 14; gen public 4 (3 files): built 7 reused 14
+seq 73 ok: cold built 21; keep leaf 4 (1 files, mtimes kept): built 1 reused 20; revert (1 files): built 0 reused 21
+seq 74 ok: cold built 21; revert (0 files): built 0 reused 21; revert (0 files): built 0 reused 21; gen leaf 4 (1 files): built 1 reused 20; import unit2 in app/src/unit19.cx: built 2 reused 19
+seq 75 ok: cold built 21; touch app/src/unit10.cx: built 0 reused 21; keep body 9 (1 files, mtimes kept): built 1 reused 20; gen public 5 (3 files): built 7 reused 14; import unit1 in app/src/unit6.cx: built 13 reused 8; keep body 2 (3 files, mtimes kept): built 6 reused 15; drop unit1 in app/src/unit6.cx: built 1 reused 20
+seq 76 ok: cold built 21; gen leaf 1 (1 files): built 1 reused 20; touch app/src/unit2.cx: built 0 reused 21; gen layout 6 (2 files): built 9 reused 12; import unit1 in app/src/unit6.cx: built 13 reused 8; keep body 2 (2 files, mtimes kept): built 10 reused 11
+seq 77 ok: cold built 21; keep body 2 (1 files, mtimes kept): built 1 reused 20; keep leaf 2 (2 files, mtimes kept): built 1 reused 20; revert (2 files): built 0 reused 21
+seq 78 ok: cold built 21; keep body 9 (1 files, mtimes kept): built 1 reused 20; touch app/src/unit18.cx: built 0 reused 21; revert (1 files): built 0 reused 21; gen body 2 (1 files): built 1 reused 20; import unit0 in app/src/unit18.cx: built 2 reused 19
+seq 79 ok: cold built 21; touch app/src/unit8.cx: built 0 reused 21; keep body 8 (1 files, mtimes kept): built 1 reused 20; keep leaf 7 (2 files, mtimes kept): built 1 reused 20
+seq 80 ok: cold built 21; import unit2 in app/src/unit17.cx: built 3 reused 18; keep body 3 (1 files, mtimes kept): built 1 reused 20; gen public 4 (3 files): built 7 reused 14; drop unit2 in app/src/unit17.cx: built 1 reused 20; revert (1 files): built 0 reused 21
+seq 81 ok: cold built 21; import unit2 in app/src/unit19.cx: built 2 reused 19; keep body 6 (1 files, mtimes kept): built 1 reused 20; import unit1 in app/src/unit12.cx: built 9 reused 12; import unit0 in app/src/unit10.cx: built 5 reused 16; gen layout 2 (2 files): built 10 reused 11
+seq 82 ok: cold built 21; revert (0 files): built 0 reused 21; gen leaf 8 (1 files): built 1 reused 20; touch app/src/unit4.cx: built 0 reused 21; revert (1 files): built 0 reused 21; gen body 5 (1 files): built 1 reused 20; gen leaf 3 (2 files): built 1 reused 20
+seq 83 ok: cold built 21; import unit0 in app/src/unit15.cx: built 3 reused 18; import unit0 in app/src/unit19.cx: built 2 reused 19
+seq 84 ok: cold built 21; import unit0 in app/src/main.cx: built 1 reused 20
+seq 85 ok: cold built 21; touch app/src/unit3.cx: built 0 reused 21; keep body 7 (1 files, mtimes kept): built 1 reused 20; import unit0 in app/src/unit11.cx: built 5 reused 16; keep body 8 (1 files, mtimes kept): built 1 reused 20
+seq 86 ok: cold built 21; keep body 8 (1 files, mtimes kept): built 1 reused 20; revert (1 files): built 0 reused 21
+seq 87 ok: cold built 21; keep body 4 (1 files, mtimes kept): built 1 reused 20; gen layout 9 (2 files): built 9 reused 12; revert (2 files): built 0 reused 21; gen layout 6 (2 files): built 0 reused 21
+seq 88 ok: cold built 21; gen public 3 (2 files): built 7 reused 14; keep body 6 (3 files, mtimes kept): built 1 reused 20; import unit2 in app/src/unit16.cx: built 3 reused 18; touch app/src/unit2.cx: built 0 reused 21; drop unit2 in app/src/unit16.cx: built 0 reused 21; revert (1 files): built 0 reused 21
+seq 89 ok: cold built 21; keep leaf 3 (1 files, mtimes kept): built 1 reused 20; touch app/src/unit17.cx: built 0 reused 21; gen public 7 (3 files): built 7 reused 14
+seq 90 ok: cold built 21; keep leaf 2 (1 files, mtimes kept): built 1 reused 20; keep body 5 (2 files, mtimes kept): built 1 reused 20; gen body 8 (1 files): built 1 reused 20
+seq 91 ok: cold built 21; import unit2 in app/src/main.cx: built 1 reused 20; drop unit2 in app/src/main.cx: built 0 reused 21; keep leaf 8 (1 files, mtimes kept): built 1 reused 20
+seq 92 ok: cold built 21; gen public 4 (2 files): built 7 reused 14; keep body 5 (3 files, mtimes kept): built 1 reused 20; touch app/src/unit17.cx: built 0 reused 21; touch app/src/unit13.cx: built 0 reused 21; keep body 7 (1 files, mtimes kept): built 1 reused 20; gen layout 3 (2 files): built 9 reused 12
+seq 93 ok: cold built 21; import unit2 in app/src/unit3.cx: built 17 reused 4; touch app/src/unit4.cx: built 0 reused 21; gen leaf 8 (1 files): built 1 reused 20; gen layout 3 (2 files): built 9 reused 12; gen leaf 4 (2 files): built 1 reused 20; keep leaf 7 (1 files, mtimes kept): built 1 reused 20
+seq 94 ok: cold built 21; keep body 8 (1 files, mtimes kept): built 1 reused 20; import unit0 in app/src/unit15.cx: built 3 reused 18; keep body 2 (1 files, mtimes kept): built 1 reused 20; gen leaf 4 (2 files): built 1 reused 20
+seq 95 ok: cold built 21; import unit2 in app/src/unit10.cx: built 5 reused 16; gen body 5 (1 files): built 1 reused 20
+seq 96 ok: cold built 21; import unit2 in app/src/unit7.cx: built 7 reused 14; import unit0 in app/src/unit19.cx: built 2 reused 19; gen body 4 (1 files): built 1 reused 20; revert (1 files): built 0 reused 21; touch app/src/unit7.cx: built 0 reused 21; revert (1 files): built 0 reused 21
+seq 97 ok: cold built 21; revert (0 files): built 0 reused 21; revert (0 files): built 0 reused 21
+seq 98 ok: cold built 21; gen body 2 (1 files): built 1 reused 20; keep leaf 7 (2 files, mtimes kept): built 1 reused 20; keep leaf 3 (1 files, mtimes kept): built 1 reused 20; import unit1 in app/src/unit12.cx: built 9 reused 12
+seq 99 ok: cold built 21; gen layout 7 (1 files): built 9 reused 12; gen public 2 (3 files): built 7 reused 14; gen layout 6 (3 files): built 0 reused 21
+seq 100 ok: cold built 21; keep leaf 7 (1 files, mtimes kept): built 1 reused 20; revert (1 files): built 0 reused 21; touch app/src/unit7.cx: built 0 reused 21; keep leaf 4 (1 files, mtimes kept): built 1 reused 20; gen layout 4 (2 files): built 9 reused 12
+seq 101 ok: cold built 21; touch app/src/unit17.cx: built 0 reused 21; keep leaf 2 (1 files, mtimes kept): built 1 reused 20; keep body 9 (2 files, mtimes kept): built 1 reused 20; keep body 8 (1 files, mtimes kept): built 1 reused 20
+seq 102 ok: cold built 21; revert (0 files): built 0 reused 21; keep leaf 2 (1 files, mtimes kept): built 1 reused 20; import unit0 in app/src/unit14.cx: built 4 reused 17; revert (1 files): built 0 reused 21
+seq 103 ok: cold built 21; gen leaf 8 (1 files): built 1 reused 20; revert (1 files): built 0 reused 21; touch app/src/unit10.cx: built 0 reused 21; revert (0 files): built 0 reused 21
+seq 104 ok: cold built 21; revert (0 files): built 0 reused 21; touch app/src/unit13.cx: built 0 reused 21; import unit0 in app/src/unit13.cx: built 7 reused 14; keep body 3 (1 files, mtimes kept): built 1 reused 20; drop unit0 in app/src/unit13.cx: built 0 reused 21
+seq 105 ok: cold built 21; gen layout 8 (1 files): built 9 reused 12; import unit2 in app/src/unit14.cx: built 4 reused 17; touch app/src/unit10.cx: built 0 reused 21; gen leaf 3 (2 files): built 5 reused 16; touch app/src/unit2.cx: built 0 reused 21
+seq 106 ok: cold built 21; touch app/src/unit6.cx: built 0 reused 21
+seq 107 ok: cold built 21; import unit2 in app/src/unit8.cx: built 12 reused 9; gen layout 6 (1 files): built 9 reused 12; keep leaf 8 (2 files, mtimes kept): built 1 reused 20
+seq 108 ok: cold built 21; touch app/src/unit8.cx: built 0 reused 21; gen public 5 (2 files): built 7 reused 14; gen public 1 (2 files): built 2 reused 19; import unit1 in app/src/unit6.cx: built 13 reused 8
+seq 109 ok: cold built 21; keep body 7 (1 files, mtimes kept): built 1 reused 20; keep leaf 9 (2 files, mtimes kept): built 1 reused 20; touch app/src/unit14.cx: built 0 reused 21; revert (2 files): built 0 reused 21; gen body 6 (1 files): built 1 reused 20; gen public 5 (3 files): built 7 reused 14
+seq 110 ok: cold built 21; touch app/src/unit4.cx: built 0 reused 21; import unit1 in app/src/unit10.cx: built 5 reused 16
+seq 111 ok: cold built 21; touch app/src/unit7.cx: built 0 reused 21; gen body 1 (1 files): built 1 reused 20; revert (1 files): built 0 reused 21
+seq 112 ok: cold built 21; keep leaf 8 (1 files, mtimes kept): built 1 reused 20; gen body 2 (2 files): built 1 reused 20
+seq 113 ok: cold built 21; touch app/src/unit18.cx: built 0 reused 21; keep leaf 2 (1 files, mtimes kept): built 1 reused 20; revert (1 files): built 0 reused 21; import unit0 in app/src/unit15.cx: built 3 reused 18
+seq 114 ok: cold built 21; revert (0 files): built 0 reused 21; import unit2 in app/src/unit15.cx: built 3 reused 18; gen leaf 8 (1 files): built 1 reused 20; keep leaf 1 (1 files, mtimes kept): built 1 reused 20; drop unit2 in app/src/unit15.cx: built 0 reused 21
+seq 115 ok: cold built 21; gen public 6 (2 files): built 7 reused 14; revert (2 files): built 0 reused 21; import unit1 in app/src/unit18.cx: built 2 reused 19; keep leaf 4 (1 files, mtimes kept): built 1 reused 20; import unit2 in app/src/unit9.cx: built 6 reused 15; touch app/src/unit10.cx: built 0 reused 21
+seq 116 ok: cold built 21; touch app/src/unit9.cx: built 0 reused 21; keep body 3 (1 files, mtimes kept): built 1 reused 20; gen layout 9 (2 files): built 9 reused 12; touch app/src/unit14.cx: built 0 reused 21; gen leaf 1 (2 files): built 1 reused 20; keep body 8 (2 files, mtimes kept): built 1 reused 20
+seq 117 ok: cold built 21; revert (0 files): built 0 reused 21
+seq 118 ok: cold built 21; import unit2 in app/src/unit17.cx: built 3 reused 18; keep leaf 4 (1 files, mtimes kept): built 1 reused 20; touch app/src/unit0.cx: built 0 reused 21; revert (1 files): built 0 reused 21; gen leaf 4 (1 files): built 0 reused 21
+seq 119 ok: cold built 21; gen layout 7 (1 files): built 9 reused 12; gen body 8 (2 files): built 1 reused 20; keep leaf 9 (2 files, mtimes kept): built 1 reused 20; gen body 6 (2 files): built 1 reused 20; gen public 9 (3 files): built 7 reused 14
+seq 120 ok: cold built 21; import unit1 in app/src/unit12.cx: built 9 reused 12; gen body 8 (1 files): built 1 reused 20; touch app/src/unit5.cx: built 0 reused 21; gen leaf 9 (2 files): built 1 reused 20; touch app/src/unit19.cx: built 0 reused 21; keep body 2 (2 files, mtimes kept): built 1 reused 20
+seq 121 ok: cold built 21; gen public 4 (2 files): built 7 reused 14; gen layout 3 (3 files): built 9 reused 12; import unit0 in app/src/unit11.cx: built 5 reused 16; touch app/src/unit15.cx: built 0 reused 21; gen body 3 (2 files): built 5 reused 16; keep leaf 4 (2 files, mtimes kept): built 1 reused 20
+seq 122 ok: cold built 21; touch app/src/unit12.cx: built 0 reused 21; keep body 2 (1 files, mtimes kept): built 1 reused 20; revert (1 files): built 0 reused 21
+seq 123 ok: cold built 21; import unit0 in app/src/unit16.cx: built 3 reused 18
+seq 124 ok: cold built 21; touch app/src/unit1.cx: built 0 reused 21; revert (0 files): built 0 reused 21
+seq 125 ok: cold built 21; gen leaf 6 (1 files): built 1 reused 20; keep leaf 3 (1 files, mtimes kept): built 1 reused 20; import unit1 in app/src/unit6.cx: built 13 reused 8; import unit0 in app/src/unit18.cx: built 2 reused 19
+seq 126 ok: cold built 21; gen body 8 (1 files): built 1 reused 20; import unit2 in app/src/unit19.cx: built 2 reused 19; revert (1 files): built 0 reused 21
+seq 127 ok: cold built 21; import unit2 in app/src/unit10.cx: built 5 reused 16; import unit1 in app/src/unit6.cx: built 13 reused 8; drop unit1 in app/src/unit6.cx: built 0 reused 21; import unit0 in app/src/unit8.cx: built 12 reused 9; keep leaf 2 (1 files, mtimes kept): built 1 reused 20; import unit1 in app/src/unit15.cx: built 3 reused 18
+seq 128 ok: cold built 21; keep body 9 (1 files, mtimes kept): built 1 reused 20; touch app/src/unit7.cx: built 0 reused 21
+seq 129 ok: cold built 21; import unit1 in app/src/unit6.cx: built 13 reused 8; revert (1 files): built 0 reused 21; touch app/src/unit3.cx: built 0 reused 21; gen public 2 (2 files): built 7 reused 14
+seq 130 ok: cold built 21; import unit1 in app/src/unit12.cx: built 9 reused 12; keep leaf 5 (1 files, mtimes kept): built 1 reused 20; drop unit1 in app/src/unit12.cx: built 0 reused 21
+seq 131 ok: cold built 21; revert (0 files): built 0 reused 21; gen leaf 6 (1 files): built 1 reused 20
+seq 132 ok: cold built 21; revert (0 files): built 0 reused 21
+seq 133 ok: cold built 21; revert (0 files): built 0 reused 21; keep leaf 7 (1 files, mtimes kept): built 1 reused 20; import unit1 in app/src/unit6.cx: built 13 reused 8
+seq 134 ok: cold built 21; import unit1 in app/src/unit6.cx: built 13 reused 8; revert (1 files): built 0 reused 21; gen body 7 (1 files): built 1 reused 20
+seq 135 ok: cold built 21; touch app/src/unit4.cx: built 0 reused 21; revert (0 files): built 0 reused 21
+seq 136 ok: cold built 21; gen layout 2 (1 files): built 9 reused 12; keep body 6 (2 files, mtimes kept): built 1 reused 20; touch app/src/unit5.cx: built 0 reused 21
+seq 137 ok: cold built 21; gen leaf 3 (1 files): built 1 reused 20
+seq 138 ok: cold built 21; touch app/src/unit9.cx: built 0 reused 21; touch app/src/unit3.cx: built 0 reused 21
+seq 139 ok: cold built 21; revert (0 files): built 0 reused 21; import unit0 in app/src/unit13.cx: built 7 reused 14; drop unit0 in app/src/unit13.cx: built 0 reused 21
+seq 140 ok: cold built 21; revert (0 files): built 0 reused 21; keep leaf 5 (1 files, mtimes kept): built 1 reused 20; import unit0 in app/src/unit13.cx: built 7 reused 14; gen body 3 (2 files): built 1 reused 20; touch app/src/unit17.cx: built 0 reused 21; gen body 7 (1 files): built 1 reused 20
+seq 141 ok: cold built 21; touch app/src/main.cx: built 0 reused 21; revert (0 files): built 0 reused 21
+seq 142 ok: cold built 21; keep leaf 8 (1 files, mtimes kept): built 1 reused 20; revert (1 files): built 0 reused 21; revert (0 files): built 0 reused 21; touch app/src/unit10.cx: built 0 reused 21
+seq 143 ok: cold built 21; import unit0 in app/src/unit7.cx: built 7 reused 14; drop unit0 in app/src/unit7.cx: built 0 reused 21; touch app/src/main.cx: built 0 reused 21; revert (1 files): built 0 reused 21; touch app/src/unit11.cx: built 0 reused 21
+seq 144 ok: cold built 21; revert (0 files): built 0 reused 21; touch app/src/unit12.cx: built 0 reused 21; keep body 3 (1 files, mtimes kept): built 1 reused 20; touch app/src/unit4.cx: built 0 reused 21; import unit0 in app/src/unit13.cx: built 7 reused 14
+seq 145 ok: cold built 21; touch app/src/unit8.cx: built 0 reused 21; keep leaf 5 (1 files, mtimes kept): built 1 reused 20; import unit0 in app/src/unit11.cx: built 5 reused 16; import unit1 in app/src/unit6.cx: built 13 reused 8; gen body 9 (2 files): built 1 reused 20; gen layout 7 (2 files): built 9 reused 12
+seq 146 ok: cold built 21; touch app/src/unit16.cx: built 0 reused 21; touch app/src/unit3.cx: built 0 reused 21; gen layout 1 (1 files): built 9 reused 12
+seq 147 ok: cold built 21; touch app/src/unit6.cx: built 0 reused 21; revert (0 files): built 0 reused 21
+seq 148 ok: cold built 21; keep leaf 8 (1 files, mtimes kept): built 1 reused 20; touch app/src/unit11.cx: built 0 reused 21
+seq 149 ok: cold built 21; revert (0 files): built 0 reused 21; touch app/src/unit13.cx: built 0 reused 21; import unit0 in app/src/unit14.cx: built 4 reused 17; revert (1 files): built 0 reused 21; revert (0 files): built 0 reused 21
+seq 150 ok: cold built 21; revert (0 files): built 0 reused 21; keep leaf 2 (1 files, mtimes kept): built 1 reused 20; revert (1 files): built 0 reused 21; import unit1 in app/src/unit9.cx: built 6 reused 15
+seq 151 ok: cold built 21; revert (0 files): built 0 reused 21; gen leaf 4 (1 files): built 1 reused 20; import unit2 in app/src/unit14.cx: built 4 reused 17; drop unit2 in app/src/unit14.cx: built 0 reused 21; import unit0 in app/src/unit13.cx: built 7 reused 14; revert (1 files): built 0 reused 21
+seq 152 ok: cold built 21; gen layout 7 (1 files): built 9 reused 12; touch app/src/unit16.cx: built 0 reused 21; touch app/src/unit5.cx: built 0 reused 21; keep leaf 9 (2 files, mtimes kept): built 1 reused 20; import unit0 in app/src/unit11.cx: built 5 reused 16; gen layout 3 (2 files): built 4 reused 17
+seq 153 ok: cold built 21; import unit2 in app/src/main.cx: built 1 reused 20; gen body 9 (1 files): built 1 reused 20; touch app/src/unit9.cx: built 0 reused 21; touch app/src/unit19.cx: built 0 reused 21; keep leaf 8 (2 files, mtimes kept): built 1 reused 20; revert (2 files): built 0 reused 21
+seq 154 ok: cold built 21; revert (0 files): built 0 reused 21
+seq 155 ok: cold built 21; keep body 3 (1 files, mtimes kept): built 1 reused 20; touch app/src/unit13.cx: built 0 reused 21; keep leaf 8 (2 files, mtimes kept): built 1 reused 20; import unit2 in app/src/unit17.cx: built 3 reused 18; drop unit2 in app/src/unit17.cx: built 0 reused 21
+seq 156 ok: cold built 21; revert (0 files): built 0 reused 21
+seq 157 ok: cold built 21; touch app/src/unit8.cx: built 0 reused 21; gen body 8 (1 files): built 1 reused 20; revert (1 files): built 0 reused 21; touch app/src/unit18.cx: built 0 reused 21
+seq 158 ok: cold built 21; keep leaf 4 (1 files, mtimes kept): built 1 reused 20; keep body 4 (2 files, mtimes kept): built 1 reused 20
+seq 159 ok: cold built 21; gen body 8 (1 files): built 1 reused 20; import unit0 in app/src/unit16.cx: built 3 reused 18; touch app/src/unit6.cx: built 0 reused 21
+seq 160 ok: cold built 21; revert (0 files): built 0 reused 21; keep body 5 (1 files, mtimes kept): built 1 reused 20
+seq 161 ok: cold built 21; keep body 5 (1 files, mtimes kept): built 1 reused 20; keep leaf 4 (2 files, mtimes kept): built 1 reused 20
+seq 162 ok: cold built 21; revert (0 files): built 0 reused 21
+seq 163 ok: cold built 21; keep leaf 9 (1 files, mtimes kept): built 1 reused 20; revert (1 files): built 0 reused 21; import unit2 in app/src/unit3.cx: built 17 reused 4; import unit2 in app/src/unit8.cx: built 12 reused 9; gen layout 2 (1 files): built 9 reused 12
+seq 164 ok: cold built 21; gen leaf 3 (1 files): built 1 reused 20; revert (1 files): built 0 reused 21; gen public 7 (2 files): built 7 reused 14; touch app/src/unit11.cx: built 0 reused 21
+seq 165 ok: cold built 21; keep body 4 (1 files, mtimes kept): built 1 reused 20; touch app/src/unit8.cx: built 0 reused 21; revert (1 files): built 0 reused 21
+seq 166 ok: cold built 21; gen layout 9 (1 files): built 9 reused 12; revert (1 files): built 0 reused 21; gen body 4 (1 files): built 1 reused 20; touch app/src/unit15.cx: built 0 reused 21; revert (1 files): built 0 reused 21
+seq 167 ok: cold built 21; gen public 7 (2 files): built 7 reused 14
+seq 168 ok: cold built 21; touch app/src/unit0.cx: built 0 reused 21; gen leaf 4 (1 files): built 1 reused 20; keep body 8 (2 files, mtimes kept): built 1 reused 20; touch app/src/unit14.cx: built 0 reused 21; touch app/src/unit8.cx: built 0 reused 21
+seq 169 ok: cold built 21; touch app/src/unit3.cx: built 0 reused 21; keep body 2 (1 files, mtimes kept): built 1 reused 20; touch app/src/main.cx: built 0 reused 21; touch app/src/unit2.cx: built 0 reused 21
+seq 170 ok: cold built 21; touch app/src/unit14.cx: built 0 reused 21
+seq 171 ok: cold built 21; touch app/src/unit4.cx: built 0 reused 21; touch app/src/unit3.cx: built 0 reused 21; import unit1 in app/src/unit12.cx: built 9 reused 12; gen body 6 (1 files): built 1 reused 20
+seq 172 ok: cold built 21; import unit2 in app/src/unit8.cx: built 12 reused 9; revert (1 files): built 0 reused 21; gen leaf 5 (1 files): built 1 reused 20; revert (1 files): built 0 reused 21
+seq 173 ok: cold built 21; gen public 5 (2 files): built 7 reused 14; revert (2 files): built 0 reused 21; keep leaf 2 (1 files, mtimes kept): built 1 reused 20; gen leaf 7 (1 files): built 1 reused 20
+seq 174 ok: cold built 21; import unit2 in app/src/unit13.cx: built 7 reused 14; keep leaf 6 (1 files, mtimes kept): built 1 reused 20; touch app/src/unit16.cx: built 0 reused 21
+seq 175 ok: cold built 21; import unit0 in app/src/unit7.cx: built 7 reused 14
+seq 176 ok: cold built 21; keep leaf 8 (1 files, mtimes kept): built 1 reused 20; touch app/src/unit5.cx: built 0 reused 21; keep body 6 (2 files, mtimes kept): built 1 reused 20; gen public 4 (3 files): built 7 reused 14; revert (3 files): built 0 reused 21
+seq 177 ok: cold built 21; gen layout 5 (1 files): built 9 reused 12
+seq 178 ok: cold built 21; revert (0 files): built 0 reused 21; touch app/src/unit11.cx: built 0 reused 21; gen body 1 (1 files): built 1 reused 20
+seq 179 ok: cold built 21; keep leaf 3 (1 files, mtimes kept): built 1 reused 20; import unit1 in app/src/unit10.cx: built 5 reused 16; touch app/src/unit9.cx: built 0 reused 21
+seq 180 ok: cold built 21; revert (0 files): built 0 reused 21; gen leaf 9 (1 files): built 1 reused 20
+seq 181 ok: cold built 21; revert (0 files): built 0 reused 21; import unit2 in app/src/unit3.cx: built 17 reused 4; touch app/src/unit13.cx: built 0 reused 21; touch app/src/unit9.cx: built 0 reused 21
+seq 182 ok: cold built 21; gen layout 9 (1 files): built 9 reused 12; import unit0 in app/src/unit5.cx: built 14 reused 7; touch app/src/unit2.cx: built 0 reused 21
+seq 183 ok: cold built 21; revert (0 files): built 0 reused 21; gen layout 7 (1 files): built 9 reused 12; import unit2 in app/src/unit3.cx: built 17 reused 4
+seq 184 ok: cold built 21; touch app/src/unit15.cx: built 0 reused 21; keep leaf 5 (1 files, mtimes kept): built 1 reused 20; gen leaf 6 (1 files): built 1 reused 20
+seq 185 ok: cold built 21; gen public 7 (2 files): built 7 reused 14
+seq 186 ok: cold built 21; gen public 1 (2 files): built 7 reused 14; revert (2 files): built 0 reused 21
+seq 187 ok: cold built 21; touch app/src/unit9.cx: built 0 reused 21; import unit0 in app/src/unit19.cx: built 2 reused 19; drop unit0 in app/src/unit19.cx: built 0 reused 21; revert (1 files): built 0 reused 21; touch app/src/unit7.cx: built 0 reused 21; revert (1 files): built 0 reused 21
+seq 188 ok: cold built 21; keep leaf 7 (1 files, mtimes kept): built 1 reused 20; import unit0 in app/src/unit13.cx: built 7 reused 14; revert (1 files): built 0 reused 21
+seq 189 ok: cold built 21; import unit0 in app/src/unit9.cx: built 6 reused 15; import unit1 in app/src/unit12.cx: built 9 reused 12; drop unit1 in app/src/unit12.cx: built 0 reused 21; drop unit0 in app/src/unit9.cx: built 0 reused 21; gen layout 8 (1 files): built 9 reused 12
+seq 190 ok: cold built 21; import unit2 in app/src/unit8.cx: built 12 reused 9; drop unit2 in app/src/unit8.cx: built 0 reused 21; gen layout 6 (1 files): built 9 reused 12; import unit1 in app/src/unit10.cx: built 5 reused 16; keep body 9 (2 files, mtimes kept): built 5 reused 16
+seq 191 ok: cold built 21; touch app/src/unit19.cx: built 0 reused 21
+seq 192 ok: cold built 21; touch app/src/unit4.cx: built 0 reused 21; import unit2 in app/src/unit3.cx: built 17 reused 4; gen body 9 (1 files): built 1 reused 20
+seq 193 ok: cold built 21; keep leaf 3 (1 files, mtimes kept): built 1 reused 20
+seq 194 ok: cold built 21; revert (0 files): built 0 reused 21; import unit2 in app/src/unit7.cx: built 7 reused 14; gen layout 5 (1 files): built 9 reused 12
+seq 195 ok: cold built 21; gen layout 1 (1 files): built 9 reused 12; gen layout 4 (0 files): built 0 reused 21; gen leaf 1 (2 files): built 1 reused 20; keep body 6 (2 files, mtimes kept): built 1 reused 20; revert (2 files): built 0 reused 21; keep leaf 3 (1 files, mtimes kept): built 1 reused 20
+seq 196 ok: cold built 21; gen leaf 8 (1 files): built 1 reused 20; keep body 2 (2 files, mtimes kept): built 1 reused 20
+seq 197 ok: cold built 21; revert (0 files): built 0 reused 21; gen leaf 9 (1 files): built 1 reused 20; touch app/src/unit0.cx: built 0 reused 21; keep body 7 (2 files, mtimes kept): built 1 reused 20; touch app/src/unit0.cx: built 0 reused 21; revert (2 files): built 0 reused 21
+seq 198 ok: cold built 21; touch app/src/unit0.cx: built 0 reused 21
+seq 199 ok: cold built 21; touch app/src/unit18.cx: built 0 reused 21; import unit2 in app/src/unit10.cx: built 5 reused 16; drop unit2 in app/src/unit10.cx: built 0 reused 21
+seq 200 ok: cold built 21; import unit0 in app/src/unit16.cx: built 3 reused 18
+seq 201 ok: cold built 21; gen leaf 2 (1 files): built 1 reused 20
+seq 202 ok: cold built 21; revert (0 files): built 0 reused 21; touch app/src/unit1.cx: built 0 reused 21
+seq 203 ok: cold built 21; gen leaf 2 (1 files): built 1 reused 20; touch app/src/unit6.cx: built 0 reused 21
+seq 204 ok: cold built 21; touch app/src/unit6.cx: built 0 reused 21; touch app/src/main.cx: built 0 reused 21; import unit2 in app/src/unit11.cx: built 5 reused 16
+seq 205 ok: cold built 21; touch app/src/unit17.cx: built 0 reused 21; import unit0 in app/src/unit16.cx: built 3 reused 18; gen public 1 (2 files): built 7 reused 14; revert (2 files): built 0 reused 21; drop unit0 in app/src/unit16.cx: built 0 reused 21
+seq 206 ok: cold built 21; gen leaf 3 (1 files): built 1 reused 20; touch app/src/unit6.cx: built 0 reused 21; keep leaf 2 (1 files, mtimes kept): built 1 reused 20
+seq 207 ok: cold built 21; revert (0 files): built 0 reused 21; keep leaf 2 (1 files, mtimes kept): built 1 reused 20; touch app/src/unit10.cx: built 0 reused 21; import unit1 in app/src/unit10.cx: built 5 reused 16
+seq 208 ok: cold built 21; import unit2 in app/src/main.cx: built 1 reused 20; gen layout 9 (1 files): built 9 reused 12; touch app/src/unit18.cx: built 0 reused 21; gen leaf 4 (2 files): built 1 reused 20; keep body 5 (2 files, mtimes kept): built 1 reused 20
+seq 209 ok: cold built 21; gen public 7 (2 files): built 7 reused 14; gen public 5 (2 files): built 2 reused 19; import unit0 in app/src/unit16.cx: built 3 reused 18; keep leaf 8 (3 files, mtimes kept): built 2 reused 19
+seq 210 ok: cold built 21; revert (0 files): built 0 reused 21; revert (0 files): built 0 reused 21
+seq 211 ok: cold built 21; import unit1 in app/src/unit5.cx: built 14 reused 7; drop unit1 in app/src/unit5.cx: built 0 reused 21; touch app/src/unit12.cx: built 0 reused 21; keep body 7 (1 files, mtimes kept): built 1 reused 20; import unit1 in app/src/unit5.cx: built 1 reused 20; gen public 5 (3 files): built 7 reused 14
+seq 212 ok: cold built 21; revert (0 files): built 0 reused 21; import unit0 in app/src/unit16.cx: built 3 reused 18; keep leaf 4 (1 files, mtimes kept): built 1 reused 20; keep body 2 (2 files, mtimes kept): built 1 reused 20
+seq 213 ok: cold built 21; import unit2 in app/src/unit5.cx: built 14 reused 7; revert (1 files): built 0 reused 21; gen layout 8 (1 files): built 9 reused 12
+seq 214 ok: cold built 21; touch app/src/unit8.cx: built 0 reused 21; revert (0 files): built 0 reused 21; revert (0 files): built 0 reused 21; revert (0 files): built 0 reused 21
+seq 215 ok: cold built 21; import unit0 in app/src/unit9.cx: built 6 reused 15; drop unit0 in app/src/unit9.cx: built 0 reused 21; revert (1 files): built 0 reused 21; drop unit0 in app/src/unit9.cx: built 0 reused 21; gen layout 8 (1 files): built 9 reused 12; touch app/src/unit12.cx: built 0 reused 21
+seq 216 ok: cold built 21; revert (0 files): built 0 reused 21; revert (0 files): built 0 reused 21; revert (0 files): built 0 reused 21; keep body 4 (1 files, mtimes kept): built 1 reused 20; keep body 2 (1 files, mtimes kept): built 1 reused 20; touch app/src/unit14.cx: built 0 reused 21
+seq 217 ok: cold built 21; gen body 3 (1 files): built 1 reused 20; touch app/src/unit9.cx: built 0 reused 21; keep body 7 (1 files, mtimes kept): built 1 reused 20
+seq 218 ok: cold built 21; revert (0 files): built 0 reused 21
+seq 219 ok: cold built 21; keep body 8 (1 files, mtimes kept): built 1 reused 20; touch app/src/main.cx: built 0 reused 21; revert (1 files): built 0 reused 21; import unit0 in app/src/unit11.cx: built 5 reused 16; gen body 2 (1 files): built 1 reused 20; gen body 6 (1 files): built 1 reused 20
+seq 220 ok: cold built 21; import unit2 in app/src/unit17.cx: built 3 reused 18; touch app/src/unit1.cx: built 0 reused 21; revert (1 files): built 0 reused 21; import unit1 in app/src/unit6.cx: built 13 reused 8; drop unit1 in app/src/unit6.cx: built 0 reused 21
+seq 221 ok: cold built 21; revert (0 files): built 0 reused 21; revert (0 files): built 0 reused 21; gen public 9 (2 files): built 7 reused 14; keep leaf 6 (3 files, mtimes kept): built 1 reused 20; revert (3 files): built 0 reused 21; revert (2 files): built 0 reused 21
+seq 222 ok: cold built 21; revert (0 files): built 0 reused 21; touch app/src/unit11.cx: built 0 reused 21
+seq 223 ok: cold built 21; gen layout 3 (1 files): built 9 reused 12; import unit0 in app/src/main.cx: built 1 reused 20; keep leaf 7 (2 files, mtimes kept): built 2 reused 19
+seq 224 ok: cold built 21; revert (0 files): built 0 reused 21
+seq 225 ok: cold built 21; revert (0 files): built 0 reused 21; gen public 7 (2 files): built 7 reused 14; touch app/src/unit19.cx: built 0 reused 21
+seq 226 ok: cold built 21; keep body 6 (1 files, mtimes kept): built 1 reused 20
+seq 227 ok: cold built 21; keep leaf 3 (1 files, mtimes kept): built 1 reused 20; keep body 4 (2 files, mtimes kept): built 1 reused 20; revert (2 files): built 0 reused 21; revert (1 files): built 0 reused 21; keep leaf 8 (1 files, mtimes kept): built 1 reused 20
+seq 228 ok: cold built 21; keep leaf 3 (1 files, mtimes kept): built 1 reused 20; touch app/src/unit17.cx: built 0 reused 21; import unit0 in app/src/unit14.cx: built 4 reused 17; drop unit0 in app/src/unit14.cx: built 0 reused 21; revert (1 files): built 0 reused 21
+seq 229 ok: cold built 21; import unit0 in app/src/unit12.cx: built 9 reused 12; revert (1 files): built 0 reused 21; import unit2 in app/src/unit15.cx: built 3 reused 18; drop unit2 in app/src/unit15.cx: built 0 reused 21; keep body 3 (1 files, mtimes kept): built 1 reused 20
+seq 230 ok: cold built 21; import unit1 in app/src/unit10.cx: built 5 reused 16; touch app/src/unit3.cx: built 0 reused 21; import unit0 in app/src/unit10.cx: built 5 reused 16; keep leaf 3 (1 files, mtimes kept): built 1 reused 20; keep leaf 1 (1 files, mtimes kept): built 1 reused 20; touch app/src/unit4.cx: built 0 reused 21
+seq 231 ok: cold built 21; revert (0 files): built 0 reused 21; revert (0 files): built 0 reused 21
+seq 232 ok: cold built 21; revert (0 files): built 0 reused 21; gen body 4 (1 files): built 1 reused 20; touch app/src/unit13.cx: built 0 reused 21
+seq 233 ok: cold built 21; import unit1 in app/src/unit6.cx: built 13 reused 8; drop unit1 in app/src/unit6.cx: built 0 reused 21
+seq 234 ok: cold built 21; touch app/src/unit5.cx: built 0 reused 21; keep leaf 3 (1 files, mtimes kept): built 1 reused 20; import unit2 in app/src/unit14.cx: built 4 reused 17
+seq 235 ok: cold built 21; revert (0 files): built 0 reused 21; touch app/src/unit5.cx: built 0 reused 21
+seq 236 ok: cold built 21; keep body 8 (1 files, mtimes kept): built 1 reused 20; revert (1 files): built 0 reused 21
+seq 237 ok: cold built 21; revert (0 files): built 0 reused 21; revert (0 files): built 0 reused 21; gen body 7 (1 files): built 1 reused 20; revert (1 files): built 0 reused 21; keep leaf 6 (1 files, mtimes kept): built 1 reused 20; import unit0 in app/src/unit18.cx: built 2 reused 19
+seq 238 ok: cold built 21; revert (0 files): built 0 reused 21; revert (0 files): built 0 reused 21; keep leaf 7 (1 files, mtimes kept): built 1 reused 20; keep body 4 (2 files, mtimes kept): built 1 reused 20; keep leaf 6 (2 files, mtimes kept): built 1 reused 20
+seq 239 ok: cold built 21; keep leaf 9 (1 files, mtimes kept): built 1 reused 20; touch app/src/unit5.cx: built 0 reused 21; revert (1 files): built 0 reused 21; touch app/src/unit12.cx: built 0 reused 21; touch app/src/unit8.cx: built 0 reused 21
+seq 240 ok: cold built 21; keep body 9 (1 files, mtimes kept): built 1 reused 20; import unit2 in app/src/unit9.cx: built 6 reused 15
+seq 241 ok: cold built 21; import unit2 in app/src/unit17.cx: built 3 reused 18; import unit0 in app/src/unit11.cx: built 5 reused 16; gen layout 2 (1 files): built 9 reused 12; revert (1 files): built 0 reused 21
+seq 242 ok: cold built 21; import unit2 in app/src/unit14.cx: built 4 reused 17
+seq 243 ok: cold built 21; import unit0 in app/src/unit12.cx: built 9 reused 12
+seq 244 ok: cold built 21; touch app/src/main.cx: built 0 reused 21; import unit1 in app/src/unit12.cx: built 9 reused 12
+seq 245 ok: cold built 21; revert (0 files): built 0 reused 21
+seq 246 ok: cold built 21; keep body 2 (1 files, mtimes kept): built 1 reused 20
+seq 247 ok: cold built 21; touch app/src/unit10.cx: built 0 reused 21; revert (0 files): built 0 reused 21; touch app/src/unit4.cx: built 0 reused 21; keep body 5 (1 files, mtimes kept): built 1 reused 20
+seq 248 ok: cold built 21; revert (0 files): built 0 reused 21; keep leaf 5 (1 files, mtimes kept): built 1 reused 20; revert (1 files): built 0 reused 21; touch app/src/unit2.cx: built 0 reused 21; gen body 7 (1 files): built 1 reused 20
+seq 249 ok: cold built 21; touch app/src/unit2.cx: built 0 reused 21; gen leaf 1 (1 files): built 1 reused 20; import unit1 in app/src/unit10.cx: built 5 reused 16; revert (1 files): built 0 reused 21; import unit0 in app/src/unit14.cx: built 4 reused 17; touch app/src/unit7.cx: built 0 reused 21
+seq 250 ok: cold built 21; import unit2 in app/src/unit19.cx: built 2 reused 19; touch app/src/unit3.cx: built 0 reused 21; revert (1 files): built 0 reused 21; keep leaf 3 (1 files, mtimes kept): built 1 reused 20; gen public 1 (3 files): built 7 reused 14; touch app/src/unit18.cx: built 0 reused 21
+seq 251 ok: cold built 21; import unit1 in app/src/unit6.cx: built 13 reused 8; gen body 5 (1 files): built 1 reused 20; gen body 1 (1 files): built 1 reused 20; gen public 3 (3 files): built 7 reused 14; revert (3 files): built 0 reused 21
+seq 252 ok: cold built 21; import unit0 in app/src/unit8.cx: built 12 reused 9; revert (1 files): built 0 reused 21; keep body 7 (1 files, mtimes kept): built 1 reused 20; gen leaf 8 (2 files): built 1 reused 20; revert (2 files): built 0 reused 21
+seq 253 ok: cold built 21; touch app/src/unit11.cx: built 0 reused 21; touch app/src/unit6.cx: built 0 reused 21; revert (0 files): built 0 reused 21; gen layout 9 (1 files): built 9 reused 12; gen layout 5 (0 files): built 0 reused 21
+seq 254 ok: cold built 21; touch app/src/unit4.cx: built 0 reused 21; import unit0 in app/src/unit10.cx: built 5 reused 16; keep body 8 (1 files, mtimes kept): built 1 reused 20; drop unit0 in app/src/unit10.cx: built 1 reused 20
+seq 255 ok: cold built 21; gen body 1 (1 files): built 1 reused 20; gen body 4 (1 files): built 1 reused 20; gen layout 3 (2 files): built 9 reused 12; import unit0 in app/src/unit8.cx: built 12 reused 9
+seq 256 ok: cold built 21; gen public 9 (2 files): built 7 reused 14; import unit1 in app/src/unit6.cx: built 13 reused 8
+seq 257 ok: cold built 21; keep leaf 5 (1 files, mtimes kept): built 1 reused 20; touch app/src/unit0.cx: built 0 reused 21; gen body 5 (2 files): built 1 reused 20; gen leaf 8 (2 files): built 1 reused 20
+seq 258 ok: cold built 21; gen public 3 (2 files): built 7 reused 14; import unit2 in app/src/unit3.cx: built 17 reused 4
+seq 259 ok: cold built 21; keep leaf 9 (1 files, mtimes kept): built 1 reused 20; keep leaf 4 (1 files, mtimes kept): built 1 reused 20
+seq 260 ok: cold built 21; keep body 2 (1 files, mtimes kept): built 1 reused 20; keep body 9 (1 files, mtimes kept): built 1 reused 20; keep leaf 4 (2 files, mtimes kept): built 1 reused 20; keep body 7 (2 files, mtimes kept): built 1 reused 20; revert (2 files): built 0 reused 21; import unit1 in app/src/unit12.cx: built 9 reused 12
+seq 261 ok: cold built 21; import unit1 in app/src/main.cx: built 1 reused 20; keep leaf 8 (1 files, mtimes kept): built 1 reused 20
+seq 262 ok: cold built 21; gen body 9 (1 files): built 1 reused 20; gen layout 6 (2 files): built 9 reused 12; revert (2 files): built 0 reused 21; gen leaf 9 (2 files): built 1 reused 20; keep body 3 (2 files, mtimes kept): built 1 reused 20; revert (2 files): built 0 reused 21
+seq 263 ok: cold built 21; touch app/src/unit5.cx: built 0 reused 21
+seq 264 ok: cold built 21; keep body 8 (1 files, mtimes kept): built 1 reused 20; import unit2 in app/src/unit14.cx: built 4 reused 17; import unit2 in app/src/unit8.cx: built 12 reused 9; gen leaf 2 (2 files): built 2 reused 19; touch app/src/unit18.cx: built 0 reused 21; revert (2 files): built 0 reused 21
+seq 265 ok: cold built 21; revert (0 files): built 0 reused 21; revert (0 files): built 0 reused 21; import unit2 in app/src/unit13.cx: built 7 reused 14; touch app/src/unit12.cx: built 0 reused 21
+seq 266 ok: cold built 21; import unit0 in app/src/unit12.cx: built 9 reused 12; gen layout 8 (1 files): built 9 reused 12; touch app/src/unit16.cx: built 0 reused 21; import unit2 in app/src/unit3.cx: built 17 reused 4; gen public 3 (3 files): built 12 reused 9
+seq 267 ok: cold built 21; revert (0 files): built 0 reused 21; gen layout 3 (1 files): built 9 reused 12
+seq 268 ok: cold built 21; touch app/src/unit10.cx: built 0 reused 21
+seq 269 ok: cold built 21; revert (0 files): built 0 reused 21; keep body 9 (1 files, mtimes kept): built 1 reused 20
+seq 270 ok: cold built 21; import unit0 in app/src/unit7.cx: built 7 reused 14
+seq 271 ok: cold built 21; touch app/src/unit8.cx: built 0 reused 21; import unit1 in app/src/unit9.cx: built 6 reused 15; revert (1 files): built 0 reused 21; import unit2 in app/src/unit17.cx: built 3 reused 18; keep leaf 2 (1 files, mtimes kept): built 1 reused 20
+seq 272 ok: cold built 21; keep body 4 (1 files, mtimes kept): built 1 reused 20; revert (1 files): built 0 reused 21; gen layout 1 (1 files): built 9 reused 12; import unit1 in app/src/unit18.cx: built 2 reused 19; touch app/src/main.cx: built 0 reused 21; revert (1 files): built 0 reused 21
+seq 273 ok: cold built 21; gen public 9 (2 files): built 7 reused 14; revert (2 files): built 0 reused 21
+seq 274 ok: cold built 21; revert (0 files): built 0 reused 21; revert (0 files): built 0 reused 21; keep leaf 5 (1 files, mtimes kept): built 1 reused 20; touch app/src/unit15.cx: built 0 reused 21
+seq 275 ok: cold built 21; keep body 8 (1 files, mtimes kept): built 1 reused 20
+seq 276 ok: cold built 21; import unit0 in app/src/unit18.cx: built 2 reused 19; revert (1 files): built 0 reused 21
+seq 277 ok: cold built 21; touch app/src/unit18.cx: built 0 reused 21
+seq 278 ok: cold built 21; keep body 3 (1 files, mtimes kept): built 1 reused 20
+seq 279 ok: cold built 21; revert (0 files): built 0 reused 21; revert (0 files): built 0 reused 21
+seq 280 ok: cold built 21; revert (0 files): built 0 reused 21; touch app/src/unit14.cx: built 0 reused 21
+seq 281 ok: cold built 21; touch app/src/unit10.cx: built 0 reused 21
+seq 282 ok: cold built 21; gen public 2 (2 files): built 7 reused 14; gen layout 2 (3 files): built 9 reused 12; import unit2 in app/src/unit11.cx: built 5 reused 16; gen layout 6 (0 files): built 0 reused 21
+seq 283 ok: cold built 21; import unit2 in app/src/unit17.cx: built 3 reused 18; revert (1 files): built 0 reused 21; gen body 2 (1 files): built 1 reused 20
+seq 284 ok: cold built 21; keep body 4 (1 files, mtimes kept): built 1 reused 20; revert (1 files): built 0 reused 21
+seq 285 ok: cold built 21; touch app/src/unit7.cx: built 0 reused 21; touch app/src/unit7.cx: built 0 reused 21; keep body 8 (1 files, mtimes kept): built 1 reused 20; import unit0 in app/src/unit12.cx: built 9 reused 12; gen public 2 (3 files): built 7 reused 14; keep leaf 2 (3 files, mtimes kept): built 1 reused 20
+seq 286 ok: cold built 21; import unit2 in app/src/unit19.cx: built 2 reused 19; revert (1 files): built 0 reused 21; gen public 6 (2 files): built 7 reused 14; gen public 4 (2 files): built 2 reused 19
+seq 287 ok: cold built 21; touch app/src/unit11.cx: built 0 reused 21; import unit2 in app/src/unit3.cx: built 17 reused 4; drop unit2 in app/src/unit3.cx: built 0 reused 21; keep body 4 (1 files, mtimes kept): built 1 reused 20; revert (1 files): built 0 reused 21
+seq 288 ok: cold built 21; gen body 8 (1 files): built 1 reused 20; import unit1 in app/src/main.cx: built 1 reused 20; gen layout 8 (2 files): built 9 reused 12; touch app/src/unit16.cx: built 0 reused 21; touch app/src/unit14.cx: built 0 reused 21; gen public 4 (3 files): built 7 reused 14
+seq 289 ok: cold built 21; revert (0 files): built 0 reused 21; touch app/src/unit7.cx: built 0 reused 21; keep body 4 (1 files, mtimes kept): built 1 reused 20; import unit0 in app/src/unit18.cx: built 2 reused 19; keep body 7 (1 files, mtimes kept): built 1 reused 20
+seq 290 ok: cold built 21; import unit0 in app/src/unit8.cx: built 12 reused 9
+seq 291 ok: cold built 21; keep leaf 8 (1 files, mtimes kept): built 1 reused 20; gen body 8 (2 files): built 1 reused 20
+seq 292 ok: cold built 21; keep body 6 (1 files, mtimes kept): built 1 reused 20; revert (1 files): built 0 reused 21
+seq 293 ok: cold built 21; import unit0 in app/src/unit13.cx: built 7 reused 14; gen leaf 7 (1 files): built 1 reused 20; import unit2 in app/src/unit16.cx: built 3 reused 18; keep body 2 (2 files, mtimes kept): built 1 reused 20; keep body 5 (1 files, mtimes kept): built 1 reused 20
+seq 294 ok: cold built 21; gen body 9 (1 files): built 1 reused 20
+seq 295 ok: cold built 21; touch app/src/unit8.cx: built 0 reused 21; import unit2 in app/src/unit19.cx: built 2 reused 19; import unit0 in app/src/main.cx: built 1 reused 20; touch app/src/unit1.cx: built 0 reused 21; revert (1 files): built 0 reused 21; touch app/src/unit4.cx: built 0 reused 21
+seq 296 ok: cold built 21; keep body 8 (1 files, mtimes kept): built 1 reused 20; import unit1 in app/src/unit7.cx: built 7 reused 14; keep body 3 (1 files, mtimes kept): built 1 reused 20; gen public 8 (3 files): built 7 reused 14
+seq 297 ok: cold built 21; touch app/src/unit2.cx: built 0 reused 21; gen layout 1 (1 files): built 9 reused 12; import unit2 in app/src/unit14.cx: built 4 reused 17
+seq 298 ok: cold built 21; gen public 4 (2 files): built 7 reused 14
+seq 299 ok: cold built 21; keep body 7 (1 files, mtimes kept): built 1 reused 20; gen leaf 4 (2 files): built 1 reused 20; keep leaf 2 (1 files, mtimes kept): built 1 reused 20; touch app/src/unit12.cx: built 0 reused 21; touch app/src/unit5.cx: built 0 reused 21; keep leaf 7 (1 files, mtimes kept): built 1 reused 20
+seq 300 ok: cold built 21; gen layout 7 (1 files): built 9 reused 12; keep leaf 2 (2 files, mtimes kept): built 1 reused 20
+seq 301 ok: cold built 21; import unit1 in app/src/unit15.cx: built 3 reused 18; gen layout 1 (1 files): built 9 reused 12; revert (1 files): built 0 reused 21; gen body 5 (1 files): built 1 reused 20; drop unit1 in app/src/unit15.cx: built 0 reused 21
+seq 302 ok: cold built 21; gen body 9 (1 files): built 1 reused 20; gen layout 7 (2 files): built 9 reused 12; touch app/src/unit19.cx: built 0 reused 21; gen public 8 (3 files): built 7 reused 14
+seq 303 ok: cold built 21; import unit0 in app/src/unit14.cx: built 4 reused 17; drop unit0 in app/src/unit14.cx: built 0 reused 21
+seq 304 ok: cold built 21; import unit2 in app/src/unit3.cx: built 17 reused 4; touch app/src/main.cx: built 0 reused 21
+seq 305 ok: cold built 21; revert (0 files): built 0 reused 21; gen public 1 (2 files): built 7 reused 14; touch app/src/unit15.cx: built 0 reused 21; revert (2 files): built 0 reused 21; touch app/src/unit3.cx: built 0 reused 21; keep leaf 8 (1 files, mtimes kept): built 1 reused 20
+seq 306 ok: cold built 21; revert (0 files): built 0 reused 21; revert (0 files): built 0 reused 21; touch app/src/unit19.cx: built 0 reused 21; gen body 7 (1 files): built 1 reused 20; gen body 8 (1 files): built 1 reused 20
+seq 307 ok: cold built 21; revert (0 files): built 0 reused 21; keep leaf 5 (1 files, mtimes kept): built 1 reused 20; gen leaf 2 (1 files): built 1 reused 20; import unit2 in app/src/unit13.cx: built 7 reused 14; revert (1 files): built 0 reused 21
+seq 308 ok: cold built 21; gen body 2 (1 files): built 1 reused 20; gen layout 1 (2 files): built 9 reused 12; import unit2 in app/src/unit3.cx: built 17 reused 4; keep body 7 (2 files, mtimes kept): built 10 reused 11
+seq 309 ok: cold built 21; touch app/src/unit7.cx: built 0 reused 21; import unit2 in app/src/unit8.cx: built 12 reused 9
+seq 310 ok: cold built 21; revert (0 files): built 0 reused 21
+seq 311 ok: cold built 21; revert (0 files): built 0 reused 21; touch app/src/unit10.cx: built 0 reused 21; touch app/src/unit4.cx: built 0 reused 21; keep body 7 (1 files, mtimes kept): built 1 reused 20; revert (1 files): built 0 reused 21; import unit2 in app/src/unit8.cx: built 12 reused 9
+seq 312 ok: cold built 21; keep body 2 (1 files, mtimes kept): built 1 reused 20
+seq 313 ok: cold built 21; gen leaf 5 (1 files): built 1 reused 20; import unit1 in app/src/unit7.cx: built 7 reused 14; touch app/src/unit17.cx: built 0 reused 21
+seq 314 ok: cold built 21; revert (0 files): built 0 reused 21
+seq 315 ok: cold built 21; touch app/src/unit3.cx: built 0 reused 21; keep leaf 7 (1 files, mtimes kept): built 1 reused 20
+seq 316 ok: cold built 21; import unit0 in app/src/unit12.cx: built 9 reused 12; keep body 7 (1 files, mtimes kept): built 1 reused 20; revert (1 files): built 0 reused 21
+seq 317 ok: cold built 21; revert (0 files): built 0 reused 21
+seq 318 ok: cold built 21; revert (0 files): built 0 reused 21; keep body 7 (1 files, mtimes kept): built 1 reused 20; touch app/src/unit10.cx: built 0 reused 21; import unit1 in app/src/unit10.cx: built 5 reused 16
+seq 319 ok: cold built 21; keep body 5 (1 files, mtimes kept): built 1 reused 20; import unit2 in app/src/unit15.cx: built 3 reused 18; touch app/src/unit1.cx: built 0 reused 21; drop unit2 in app/src/unit15.cx: built 0 reused 21
+seq 320 ok: cold built 21; gen leaf 4 (1 files): built 1 reused 20; revert (1 files): built 0 reused 21
+seq 321 ok: cold built 21; import unit0 in app/src/unit14.cx: built 4 reused 17; gen public 6 (2 files): built 7 reused 14; keep body 4 (3 files, mtimes kept): built 1 reused 20; revert (3 files): built 0 reused 21
+seq 322 ok: cold built 21; keep body 4 (1 files, mtimes kept): built 1 reused 20; revert (1 files): built 0 reused 21; touch app/src/unit5.cx: built 0 reused 21; revert (0 files): built 0 reused 21
+seq 323 ok: cold built 21; import unit0 in app/src/unit8.cx: built 12 reused 9
+seq 324 ok: cold built 21; touch app/src/unit9.cx: built 0 reused 21; keep body 7 (1 files, mtimes kept): built 1 reused 20; gen public 8 (3 files): built 7 reused 14; revert (3 files): built 0 reused 21; gen leaf 5 (2 files): built 1 reused 20; keep leaf 3 (1 files, mtimes kept): built 1 reused 20
+seq 325 ok: cold built 21; import unit1 in app/src/unit7.cx: built 7 reused 14; keep body 6 (1 files, mtimes kept): built 1 reused 20
+seq 326 ok: cold built 21; import unit2 in app/src/unit15.cx: built 3 reused 18; revert (1 files): built 0 reused 21; keep leaf 6 (1 files, mtimes kept): built 1 reused 20; revert (1 files): built 0 reused 21; import unit2 in app/src/unit13.cx: built 7 reused 14; touch app/src/unit3.cx: built 0 reused 21
+seq 327 ok: cold built 21; import unit0 in app/src/unit11.cx: built 5 reused 16; drop unit0 in app/src/unit11.cx: built 0 reused 21
+seq 328 ok: cold built 21; keep body 2 (1 files, mtimes kept): built 1 reused 20; touch app/src/unit9.cx: built 0 reused 21; import unit0 in app/src/unit11.cx: built 5 reused 16; touch app/src/unit13.cx: built 0 reused 21
+seq 329 ok: cold built 21; import unit0 in app/src/unit14.cx: built 4 reused 17; drop unit0 in app/src/unit14.cx: built 0 reused 21; revert (1 files): built 0 reused 21; revert (1 files): built 0 reused 21; gen public 1 (2 files): built 7 reused 14; import unit1 in app/src/unit6.cx: built 13 reused 8
+seq 330 ok: cold built 21; gen layout 1 (1 files): built 9 reused 12; touch app/src/unit4.cx: built 0 reused 21; revert (1 files): built 0 reused 21; revert (0 files): built 0 reused 21; keep body 7 (1 files, mtimes kept): built 1 reused 20; gen body 3 (1 files): built 1 reused 20
+seq 331 ok: cold built 21; keep body 9 (1 files, mtimes kept): built 1 reused 20; import unit1 in app/src/unit9.cx: built 6 reused 15; revert (1 files): built 0 reused 21
+seq 332 ok: cold built 21; revert (0 files): built 0 reused 21; gen public 5 (2 files): built 7 reused 14; touch app/src/unit10.cx: built 0 reused 21; gen public 3 (2 files): built 2 reused 19
+seq 333 ok: cold built 21; touch app/src/unit15.cx: built 0 reused 21; import unit0 in app/src/unit12.cx: built 9 reused 12; keep leaf 5 (1 files, mtimes kept): built 1 reused 20; gen leaf 4 (1 files): built 1 reused 20; revert (1 files): built 0 reused 21; import unit2 in app/src/unit14.cx: built 4 reused 17
+seq 334 ok: cold built 21; gen leaf 2 (1 files): built 1 reused 20; import unit0 in app/src/main.cx: built 1 reused 20
+seq 335 ok: cold built 21; import unit2 in app/src/unit16.cx: built 3 reused 18; drop unit2 in app/src/unit16.cx: built 0 reused 21; gen leaf 3 (1 files): built 1 reused 20; keep leaf 9 (1 files, mtimes kept): built 1 reused 20; import unit2 in app/src/unit19.cx: built 2 reused 19; keep body 9 (2 files, mtimes kept): built 1 reused 20
+seq 336 ok: cold built 21; gen layout 6 (1 files): built 9 reused 12; revert (1 files): built 0 reused 21; gen leaf 4 (1 files): built 1 reused 20; touch app/src/main.cx: built 0 reused 21; revert (1 files): built 0 reused 21; revert (0 files): built 0 reused 21
+seq 337 ok: cold built 21; touch app/src/unit8.cx: built 0 reused 21; keep leaf 7 (1 files, mtimes kept): built 1 reused 20
+seq 338 ok: cold built 21; gen layout 5 (1 files): built 9 reused 12; touch app/src/unit5.cx: built 0 reused 21; touch app/src/unit17.cx: built 0 reused 21; touch app/src/unit6.cx: built 0 reused 21; keep body 4 (2 files, mtimes kept): built 1 reused 20; import unit2 in app/src/unit9.cx: built 6 reused 15
+seq 339 ok: cold built 21; revert (0 files): built 0 reused 21; keep body 2 (1 files, mtimes kept): built 1 reused 20; keep leaf 2 (2 files, mtimes kept): built 1 reused 20; keep leaf 7 (1 files, mtimes kept): built 1 reused 20; keep body 2 (2 files, mtimes kept): built 0 reused 21; keep body 7 (1 files, mtimes kept): built 1 reused 20
+seq 340 ok: cold built 21; touch app/src/unit14.cx: built 0 reused 21
+seq 341 ok: cold built 21; touch app/src/unit15.cx: built 0 reused 21; touch app/src/unit13.cx: built 0 reused 21; touch app/src/unit19.cx: built 0 reused 21; import unit2 in app/src/unit3.cx: built 17 reused 4
+seq 342 ok: cold built 21; import unit2 in app/src/unit15.cx: built 3 reused 18
+seq 343 ok: cold built 21; revert (0 files): built 0 reused 21; keep leaf 5 (1 files, mtimes kept): built 1 reused 20; gen layout 4 (2 files): built 9 reused 12
+seq 344 ok: cold built 21; touch app/src/unit1.cx: built 0 reused 21; gen public 1 (2 files): built 7 reused 14; gen public 8 (2 files): built 2 reused 19; keep leaf 2 (3 files, mtimes kept): built 1 reused 20; import unit2 in app/src/unit17.cx: built 3 reused 18
+seq 345 ok: cold built 21; import unit1 in app/src/unit7.cx: built 7 reused 14; keep leaf 6 (1 files, mtimes kept): built 1 reused 20; drop unit1 in app/src/unit7.cx: built 0 reused 21
+seq 346 ok: cold built 21; keep body 4 (1 files, mtimes kept): built 1 reused 20; import unit2 in app/src/unit5.cx: built 14 reused 7; revert (1 files): built 0 reused 21; gen body 5 (1 files): built 1 reused 20
+seq 347 ok: cold built 21; revert (0 files): built 0 reused 21; keep leaf 3 (1 files, mtimes kept): built 1 reused 20; gen layout 6 (2 files): built 9 reused 12; gen public 3 (3 files): built 7 reused 14
+seq 348 ok: cold built 21; import unit2 in app/src/unit17.cx: built 3 reused 18; drop unit2 in app/src/unit17.cx: built 0 reused 21; gen public 6 (2 files): built 7 reused 14; import unit2 in app/src/unit3.cx: built 17 reused 4
+seq 349 ok: cold built 21; revert (0 files): built 0 reused 21
+seq 350 ok: cold built 21; touch app/src/unit9.cx: built 0 reused 21; import unit1 in app/src/unit18.cx: built 2 reused 19; gen leaf 3 (1 files): built 1 reused 20
+seq 351 ok: cold built 21; gen body 4 (1 files): built 1 reused 20; gen public 1 (3 files): built 7 reused 14; revert (3 files): built 0 reused 21
+seq 352 ok: cold built 21; revert (0 files): built 0 reused 21; gen layout 4 (1 files): built 9 reused 12
+seq 353 ok: cold built 21; gen layout 2 (1 files): built 9 reused 12; keep body 8 (2 files, mtimes kept): built 1 reused 20
+seq 354 ok: cold built 21; gen leaf 9 (1 files): built 1 reused 20; revert (1 files): built 0 reused 21; touch app/src/unit3.cx: built 0 reused 21; touch app/src/unit18.cx: built 0 reused 21; gen layout 6 (1 files): built 9 reused 12; gen body 7 (2 files): built 1 reused 20
+seq 355 ok: cold built 21; keep leaf 2 (1 files, mtimes kept): built 1 reused 20; keep leaf 9 (1 files, mtimes kept): built 1 reused 20; keep leaf 6 (1 files, mtimes kept): built 1 reused 20; revert (1 files): built 0 reused 21
+seq 356 ok: cold built 21; gen leaf 2 (1 files): built 1 reused 20; keep body 7 (2 files, mtimes kept): built 1 reused 20; gen layout 6 (2 files): built 9 reused 12; touch app/src/unit1.cx: built 0 reused 21
+seq 357 ok: cold built 21; gen body 5 (1 files): built 1 reused 20; gen public 1 (3 files): built 7 reused 14
+seq 358 ok: cold built 21; revert (0 files): built 0 reused 21; import unit2 in app/src/unit13.cx: built 7 reused 14; drop unit2 in app/src/unit13.cx: built 0 reused 21; keep body 4 (1 files, mtimes kept): built 1 reused 20
+seq 359 ok: cold built 21; revert (0 files): built 0 reused 21; revert (0 files): built 0 reused 21
+seq 360 ok: cold built 21; revert (0 files): built 0 reused 21; gen body 7 (1 files): built 1 reused 20; gen body 2 (1 files): built 1 reused 20
+seq 361 ok: cold built 21; revert (0 files): built 0 reused 21; keep leaf 9 (1 files, mtimes kept): built 1 reused 20; revert (1 files): built 0 reused 21; revert (0 files): built 0 reused 21; keep leaf 5 (1 files, mtimes kept): built 1 reused 20; gen leaf 8 (1 files): built 1 reused 20
+seq 362 ok: cold built 21; keep body 4 (1 files, mtimes kept): built 1 reused 20
+seq 363 ok: cold built 21; keep leaf 6 (1 files, mtimes kept): built 1 reused 20
+seq 364 ok: cold built 21; import unit2 in app/src/unit9.cx: built 6 reused 15; drop unit2 in app/src/unit9.cx: built 0 reused 21
+seq 365 ok: cold built 21; revert (0 files): built 0 reused 21; touch app/src/unit1.cx: built 0 reused 21
+seq 366 ok: cold built 21; keep body 4 (1 files, mtimes kept): built 1 reused 20; keep leaf 2 (2 files, mtimes kept): built 1 reused 20; keep leaf 4 (1 files, mtimes kept): built 1 reused 20; revert (1 files): built 0 reused 21
+seq 367 ok: cold built 21; import unit2 in app/src/unit10.cx: built 5 reused 16; keep body 4 (1 files, mtimes kept): built 1 reused 20
+seq 368 ok: cold built 21; revert (0 files): built 0 reused 21
+seq 369 ok: cold built 21; gen public 5 (2 files): built 7 reused 14
+seq 370 ok: cold built 21; gen body 8 (1 files): built 1 reused 20; import unit1 in app/src/unit6.cx: built 13 reused 8; revert (1 files): built 0 reused 21
+seq 371 ok: cold built 21; touch app/src/unit12.cx: built 0 reused 21; revert (0 files): built 0 reused 21
+seq 372 ok: cold built 21; gen leaf 2 (1 files): built 1 reused 20; import unit0 in app/src/unit13.cx: built 7 reused 14; gen body 7 (2 files): built 1 reused 20
+seq 373 ok: cold built 21; import unit2 in app/src/unit3.cx: built 17 reused 4; revert (1 files): built 0 reused 21; keep leaf 7 (1 files, mtimes kept): built 1 reused 20
+seq 374 ok: cold built 21; import unit2 in app/src/unit16.cx: built 3 reused 18; drop unit2 in app/src/unit16.cx: built 0 reused 21; touch app/src/unit1.cx: built 0 reused 21
+seq 375 ok: cold built 21; revert (0 files): built 0 reused 21; gen layout 9 (1 files): built 9 reused 12; gen public 6 (3 files): built 7 reused 14; import unit0 in app/src/unit19.cx: built 2 reused 19; drop unit0 in app/src/unit19.cx: built 0 reused 21; gen leaf 6 (3 files): built 1 reused 20
+seq 376 ok: cold built 21; revert (0 files): built 0 reused 21; keep leaf 9 (1 files, mtimes kept): built 1 reused 20; touch app/src/unit19.cx: built 0 reused 21; touch app/src/unit2.cx: built 0 reused 21; import unit2 in app/src/unit17.cx: built 3 reused 18; revert (1 files): built 0 reused 21
+seq 377 ok: cold built 21; keep leaf 8 (1 files, mtimes kept): built 1 reused 20; import unit0 in app/src/unit11.cx: built 5 reused 16
+seq 378 ok: cold built 21; keep body 7 (1 files, mtimes kept): built 1 reused 20; keep leaf 3 (2 files, mtimes kept): built 1 reused 20
+seq 379 ok: cold built 21; import unit1 in app/src/unit6.cx: built 13 reused 8; keep body 9 (1 files, mtimes kept): built 1 reused 20
+seq 380 ok: cold built 21; revert (0 files): built 0 reused 21; import unit1 in app/src/unit12.cx: built 9 reused 12; gen public 2 (2 files): built 7 reused 14; keep body 8 (3 files, mtimes kept): built 1 reused 20; gen layout 9 (2 files): built 9 reused 12
+seq 381 ok: cold built 21; import unit0 in app/src/unit19.cx: built 2 reused 19; import unit2 in app/src/unit16.cx: built 3 reused 18; drop unit0 in app/src/unit19.cx: built 2 reused 19; drop unit2 in app/src/unit16.cx: built 0 reused 21
+seq 382 ok: cold built 21; import unit0 in app/src/unit19.cx: built 2 reused 19; keep body 6 (1 files, mtimes kept): built 1 reused 20; touch app/src/unit16.cx: built 0 reused 21
+seq 383 ok: cold built 21; revert (0 files): built 0 reused 21; keep leaf 6 (1 files, mtimes kept): built 1 reused 20; gen body 1 (2 files): built 1 reused 20; keep body 2 (1 files, mtimes kept): built 1 reused 20
+seq 384 ok: cold built 21; import unit0 in app/src/unit15.cx: built 3 reused 18; keep body 6 (1 files, mtimes kept): built 1 reused 20; drop unit0 in app/src/unit15.cx: built 0 reused 21; revert (1 files): built 0 reused 21; revert (1 files): built 0 reused 21
+seq 385 ok: cold built 21; revert (0 files): built 0 reused 21; touch app/src/unit16.cx: built 0 reused 21
+seq 386 ok: cold built 21; gen body 2 (1 files): built 1 reused 20
+seq 387 ok: cold built 21; keep leaf 3 (1 files, mtimes kept): built 1 reused 20
+seq 388 ok: cold built 21; import unit0 in app/src/unit14.cx: built 4 reused 17; gen body 8 (1 files): built 1 reused 20; drop unit0 in app/src/unit14.cx: built 0 reused 21; gen public 4 (3 files): built 7 reused 14
+seq 389 ok: cold built 21; import unit1 in app/src/unit10.cx: built 5 reused 16; touch app/src/main.cx: built 0 reused 21; gen layout 2 (1 files): built 9 reused 12; touch app/src/unit13.cx: built 0 reused 21; drop unit1 in app/src/unit10.cx: built 4 reused 17
+seq 390 ok: cold built 21; gen leaf 1 (1 files): built 1 reused 20; gen public 6 (3 files): built 7 reused 14
+seq 391 ok: cold built 21; import unit2 in app/src/unit8.cx: built 12 reused 9; gen leaf 4 (1 files): built 1 reused 20; import unit0 in app/src/unit8.cx: built 12 reused 9; revert (1 files): built 0 reused 21
+seq 392 ok: cold built 21; keep leaf 6 (1 files, mtimes kept): built 1 reused 20; revert (1 files): built 0 reused 21; touch app/src/unit18.cx: built 0 reused 21; import unit2 in app/src/unit17.cx: built 3 reused 18
+seq 393 ok: cold built 21; touch app/src/unit3.cx: built 0 reused 21; revert (0 files): built 0 reused 21; keep body 9 (1 files, mtimes kept): built 1 reused 20; gen public 5 (3 files): built 7 reused 14; import unit1 in app/src/unit12.cx: built 9 reused 12; keep body 4 (3 files, mtimes kept): built 5 reused 16
+seq 394 ok: cold built 21; revert (0 files): built 0 reused 21; keep leaf 2 (1 files, mtimes kept): built 1 reused 20
+seq 395 ok: cold built 21; gen body 7 (1 files): built 1 reused 20
+seq 396 ok: cold built 21; keep leaf 8 (1 files, mtimes kept): built 1 reused 20; touch app/src/unit3.cx: built 0 reused 21; keep leaf 9 (1 files, mtimes kept): built 1 reused 20; touch app/src/unit15.cx: built 0 reused 21; touch app/src/unit9.cx: built 0 reused 21; import unit0 in app/src/unit13.cx: built 7 reused 14
+seq 397 ok: cold built 21; import unit2 in app/src/unit9.cx: built 6 reused 15; import unit1 in app/src/unit7.cx: built 7 reused 14; drop unit1 in app/src/unit7.cx: built 0 reused 21; keep body 9 (1 files, mtimes kept): built 1 reused 20
+seq 398 ok: cold built 21; gen leaf 9 (1 files): built 1 reused 20; keep body 9 (2 files, mtimes kept): built 1 reused 20; keep body 5 (1 files, mtimes kept): built 1 reused 20
+seq 399 ok: cold built 21; gen leaf 6 (1 files): built 1 reused 20; keep leaf 8 (1 files, mtimes kept): built 1 reused 20
+seq 400 ok: cold built 21; import unit2 in app/src/unit10.cx: built 5 reused 16; gen body 6 (1 files): built 1 reused 20
+seq 401 ok: cold built 21; gen body 7 (1 files): built 1 reused 20; import unit2 in app/src/unit16.cx: built 3 reused 18; gen body 9 (1 files): built 1 reused 20; import unit0 in app/src/unit19.cx: built 2 reused 19
+seq 402 ok: cold built 21; revert (0 files): built 0 reused 21; import unit2 in app/src/unit13.cx: built 7 reused 14; import unit1 in app/src/unit9.cx: built 6 reused 15; drop unit2 in app/src/unit13.cx: built 3 reused 18; revert (1 files): built 0 reused 21; touch app/src/unit17.cx: built 0 reused 21
+seq 403 ok: cold built 21; keep leaf 3 (1 files, mtimes kept): built 1 reused 20; import unit2 in app/src/unit18.cx: built 2 reused 19; revert (1 files): built 0 reused 21; import unit0 in app/src/unit11.cx: built 5 reused 16; revert (1 files): built 0 reused 21
+seq 404 ok: cold built 21; gen public 4 (2 files): built 7 reused 14
+seq 405 ok: cold built 21; gen layout 4 (1 files): built 9 reused 12; revert (1 files): built 0 reused 21; import unit0 in app/src/unit14.cx: built 4 reused 17; import unit1 in app/src/unit9.cx: built 6 reused 15
+seq 406 ok: cold built 21; keep body 4 (1 files, mtimes kept): built 1 reused 20; revert (1 files): built 0 reused 21; gen layout 1 (1 files): built 9 reused 12; gen layout 7 (0 files): built 0 reused 21; keep leaf 3 (2 files, mtimes kept): built 1 reused 20
+seq 407 ok: cold built 21; touch app/src/unit19.cx: built 0 reused 21; import unit2 in app/src/unit18.cx: built 2 reused 19; gen public 4 (2 files): built 7 reused 14; import unit0 in app/src/unit9.cx: built 6 reused 15
+seq 408 ok: cold built 21; gen leaf 4 (1 files): built 1 reused 20; import unit2 in app/src/unit3.cx: built 17 reused 4; drop unit2 in app/src/unit3.cx: built 0 reused 21; keep leaf 2 (1 files, mtimes kept): built 1 reused 20
+seq 409 ok: cold built 21; revert (0 files): built 0 reused 21; gen leaf 6 (1 files): built 1 reused 20; import unit2 in app/src/unit16.cx: built 3 reused 18; keep leaf 2 (1 files, mtimes kept): built 1 reused 20; keep leaf 8 (1 files, mtimes kept): built 1 reused 20; revert (1 files): built 0 reused 21
+seq 410 ok: cold built 21; import unit2 in app/src/unit19.cx: built 2 reused 19
+seq 411 ok: cold built 21; keep leaf 9 (1 files, mtimes kept): built 1 reused 20
+seq 412 ok: cold built 21; touch app/src/unit16.cx: built 0 reused 21; keep body 3 (1 files, mtimes kept): built 1 reused 20; revert (1 files): built 0 reused 21
+seq 413 ok: cold built 21; keep body 8 (1 files, mtimes kept): built 1 reused 20; import unit0 in app/src/main.cx: built 1 reused 20; keep leaf 7 (2 files, mtimes kept): built 1 reused 20; keep body 9 (2 files, mtimes kept): built 1 reused 20; revert (2 files): built 0 reused 21
+seq 414 ok: cold built 21; import unit0 in app/src/unit12.cx: built 9 reused 12; drop unit0 in app/src/unit12.cx: built 0 reused 21; gen leaf 8 (1 files): built 1 reused 20; revert (1 files): built 0 reused 21; touch app/src/unit13.cx: built 0 reused 21; revert (1 files): built 0 reused 21
+seq 415 ok: cold built 21; gen public 1 (2 files): built 7 reused 14; revert (2 files): built 0 reused 21; gen leaf 7 (1 files): built 1 reused 20; revert (1 files): built 0 reused 21
+seq 416 ok: cold built 21; revert (0 files): built 0 reused 21; revert (0 files): built 0 reused 21; keep body 5 (1 files, mtimes kept): built 1 reused 20; keep leaf 6 (2 files, mtimes kept): built 1 reused 20
+seq 417 ok: cold built 21; import unit0 in app/src/unit18.cx: built 2 reused 19; touch app/src/unit4.cx: built 0 reused 21; gen layout 4 (1 files): built 9 reused 12; import unit1 in app/src/unit9.cx: built 6 reused 15
+seq 418 ok: cold built 21; touch app/src/unit6.cx: built 0 reused 21; touch app/src/unit12.cx: built 0 reused 21
+seq 419 ok: cold built 21; touch app/src/unit8.cx: built 0 reused 21; revert (0 files): built 0 reused 21; import unit2 in app/src/unit15.cx: built 3 reused 18
+seq 420 ok: cold built 21; keep leaf 2 (1 files, mtimes kept): built 1 reused 20; keep body 3 (2 files, mtimes kept): built 1 reused 20; import unit2 in app/src/unit11.cx: built 5 reused 16
+seq 421 ok: cold built 21; touch app/src/unit2.cx: built 0 reused 21
+seq 422 ok: cold built 21; keep body 6 (1 files, mtimes kept): built 1 reused 20; revert (1 files): built 0 reused 21; keep leaf 8 (1 files, mtimes kept): built 1 reused 20; import unit1 in app/src/main.cx: built 1 reused 20; import unit2 in app/src/unit3.cx: built 17 reused 4
+seq 423 ok: cold built 21; gen layout 6 (1 files): built 9 reused 12; keep leaf 8 (2 files, mtimes kept): built 1 reused 20; gen public 9 (3 files): built 7 reused 14; import unit1 in app/src/unit9.cx: built 6 reused 15; gen layout 9 (3 files): built 6 reused 15
+seq 424 ok: cold built 21; keep body 4 (1 files, mtimes kept): built 1 reused 20; import unit1 in app/src/unit6.cx: built 13 reused 8; gen leaf 4 (2 files): built 2 reused 19; keep leaf 1 (1 files, mtimes kept): built 1 reused 20
+seq 425 ok: cold built 21; import unit1 in app/src/main.cx: built 1 reused 20; touch app/src/unit9.cx: built 0 reused 21; keep leaf 7 (1 files, mtimes kept): built 1 reused 20; touch app/src/unit13.cx: built 0 reused 21
+seq 426 ok: cold built 21; revert (0 files): built 0 reused 21; import unit2 in app/src/unit17.cx: built 3 reused 18
+seq 427 ok: cold built 21; import unit1 in app/src/unit10.cx: built 5 reused 16; touch app/src/unit15.cx: built 0 reused 21; revert (1 files): built 0 reused 21; touch app/src/unit9.cx: built 0 reused 21
+seq 428 ok: cold built 21; import unit0 in app/src/unit9.cx: built 6 reused 15; drop unit0 in app/src/unit9.cx: built 0 reused 21
+seq 429 ok: cold built 21; import unit1 in app/src/unit12.cx: built 9 reused 12; revert (1 files): built 0 reused 21; revert (0 files): built 0 reused 21; touch app/src/unit11.cx: built 0 reused 21
+seq 430 ok: cold built 21; gen body 4 (1 files): built 1 reused 20; keep leaf 6 (2 files, mtimes kept): built 1 reused 20; revert (2 files): built 0 reused 21
+seq 431 ok: cold built 21; revert (0 files): built 0 reused 21
+seq 432 ok: cold built 21; revert (0 files): built 0 reused 21; keep body 6 (1 files, mtimes kept): built 1 reused 20; gen public 3 (3 files): built 7 reused 14; gen public 8 (2 files): built 2 reused 19; revert (2 files): built 0 reused 21; touch app/src/unit18.cx: built 0 reused 21
+seq 433 ok: cold built 21; keep body 3 (1 files, mtimes kept): built 1 reused 20
+seq 434 ok: cold built 21; revert (0 files): built 0 reused 21; import unit0 in app/src/unit12.cx: built 9 reused 12; revert (1 files): built 0 reused 21; import unit2 in app/src/unit11.cx: built 5 reused 16; gen layout 3 (1 files): built 9 reused 12
+seq 435 ok: cold built 21; import unit1 in app/src/unit6.cx: built 13 reused 8; keep leaf 7 (1 files, mtimes kept): built 1 reused 20; drop unit1 in app/src/unit6.cx: built 0 reused 21
+seq 436 ok: cold built 21; keep body 4 (1 files, mtimes kept): built 1 reused 20; keep leaf 7 (2 files, mtimes kept): built 1 reused 20; keep leaf 9 (1 files, mtimes kept): built 1 reused 20; gen body 4 (2 files): built 0 reused 21; revert (2 files): built 0 reused 21
+seq 437 ok: cold built 21; import unit0 in app/src/unit8.cx: built 12 reused 9; gen public 5 (2 files): built 7 reused 14; import unit0 in app/src/unit12.cx: built 9 reused 12
+seq 438 ok: cold built 21; gen body 9 (1 files): built 1 reused 20
+seq 439 ok: cold built 21; import unit2 in app/src/unit7.cx: built 7 reused 14; gen body 2 (1 files): built 1 reused 20
+seq 440 ok: cold built 21; gen body 8 (1 files): built 1 reused 20; gen leaf 9 (2 files): built 1 reused 20
+seq 441 ok: cold built 21; revert (0 files): built 0 reused 21; gen layout 6 (1 files): built 9 reused 12; touch app/src/unit9.cx: built 0 reused 21; import unit2 in app/src/unit13.cx: built 7 reused 14
+seq 442 ok: cold built 21; keep leaf 6 (1 files, mtimes kept): built 1 reused 20; keep body 6 (2 files, mtimes kept): built 1 reused 20; import unit0 in app/src/unit10.cx: built 5 reused 16
+seq 443 ok: cold built 21; touch app/src/unit14.cx: built 0 reused 21; gen layout 7 (1 files): built 9 reused 12; revert (1 files): built 0 reused 21; keep leaf 6 (1 files, mtimes kept): built 1 reused 20; touch app/src/unit7.cx: built 0 reused 21
+seq 444 ok: cold built 21; import unit2 in app/src/unit17.cx: built 3 reused 18; import unit1 in app/src/unit6.cx: built 13 reused 8; drop unit1 in app/src/unit6.cx: built 0 reused 21; gen body 2 (1 files): built 1 reused 20; gen public 7 (3 files): built 7 reused 14
+seq 445 ok: cold built 21; import unit1 in app/src/unit12.cx: built 9 reused 12; keep body 5 (1 files, mtimes kept): built 1 reused 20; keep leaf 7 (2 files, mtimes kept): built 1 reused 20; revert (2 files): built 0 reused 21; drop unit1 in app/src/unit12.cx: built 0 reused 21
+seq 446 ok: cold built 21; revert (0 files): built 0 reused 21; revert (0 files): built 0 reused 21
+seq 447 ok: cold built 21; touch app/src/unit19.cx: built 0 reused 21
+seq 448 ok: cold built 21; revert (0 files): built 0 reused 21; touch app/src/unit4.cx: built 0 reused 21
+seq 449 ok: cold built 21; gen body 7 (1 files): built 1 reused 20
+seq 450 ok: cold built 21; touch app/src/unit16.cx: built 0 reused 21; touch app/src/unit4.cx: built 0 reused 21
+seq 451 ok: cold built 21; revert (0 files): built 0 reused 21; gen body 9 (1 files): built 1 reused 20; touch app/src/unit0.cx: built 0 reused 21
+seq 452 ok: cold built 21; touch app/src/unit13.cx: built 0 reused 21; revert (0 files): built 0 reused 21; import unit2 in app/src/unit13.cx: built 7 reused 14; import unit0 in app/src/unit9.cx: built 6 reused 15
+seq 453 ok: cold built 21; touch app/src/main.cx: built 0 reused 21; touch app/src/unit9.cx: built 0 reused 21; touch app/src/unit17.cx: built 0 reused 21; import unit2 in app/src/unit8.cx: built 12 reused 9; gen leaf 3 (1 files): built 1 reused 20; revert (1 files): built 0 reused 21
+seq 454 ok: cold built 21; touch app/src/unit2.cx: built 0 reused 21; gen body 9 (1 files): built 1 reused 20; touch app/src/unit4.cx: built 0 reused 21
+seq 455 ok: cold built 21; revert (0 files): built 0 reused 21; touch app/src/unit8.cx: built 0 reused 21; revert (0 files): built 0 reused 21; keep leaf 7 (1 files, mtimes kept): built 1 reused 20; keep leaf 9 (1 files, mtimes kept): built 1 reused 20
+seq 456 ok: cold built 21; gen public 8 (2 files): built 7 reused 14; gen layout 7 (3 files): built 9 reused 12; import unit1 in app/src/unit7.cx: built 7 reused 14; touch app/src/unit6.cx: built 0 reused 21; import unit0 in app/src/unit9.cx: built 6 reused 15
+seq 457 ok: cold built 21; keep leaf 8 (1 files, mtimes kept): built 1 reused 20
+seq 458 ok: cold built 21; touch app/src/unit1.cx: built 0 reused 21; import unit1 in app/src/unit10.cx: built 5 reused 16
+seq 459 ok: cold built 21; revert (0 files): built 0 reused 21; import unit0 in app/src/unit16.cx: built 3 reused 18; revert (1 files): built 0 reused 21; keep body 6 (1 files, mtimes kept): built 1 reused 20
+seq 460 ok: cold built 21; revert (0 files): built 0 reused 21; keep leaf 5 (1 files, mtimes kept): built 1 reused 20
+seq 461 ok: cold built 21; touch app/src/unit12.cx: built 0 reused 21; revert (0 files): built 0 reused 21; keep body 3 (1 files, mtimes kept): built 1 reused 20; touch app/src/unit2.cx: built 0 reused 21; touch app/src/unit11.cx: built 0 reused 21
+seq 462 ok: cold built 21; revert (0 files): built 0 reused 21; touch app/src/unit16.cx: built 0 reused 21; import unit2 in app/src/unit3.cx: built 17 reused 4; import unit0 in app/src/main.cx: built 1 reused 20
+seq 463 ok: cold built 21; revert (0 files): built 0 reused 21; keep body 8 (1 files, mtimes kept): built 1 reused 20
+seq 464 ok: cold built 21; keep body 3 (1 files, mtimes kept): built 1 reused 20; touch app/src/unit2.cx: built 0 reused 21; gen leaf 6 (2 files): built 1 reused 20
+seq 465 ok: cold built 21; keep body 6 (1 files, mtimes kept): built 1 reused 20; revert (1 files): built 0 reused 21
+seq 466 ok: cold built 21; gen leaf 2 (1 files): built 1 reused 20; gen body 5 (2 files): built 1 reused 20; revert (2 files): built 0 reused 21
+seq 467 ok: cold built 21; import unit0 in app/src/unit5.cx: built 14 reused 7; keep leaf 9 (1 files, mtimes kept): built 1 reused 20
+seq 468 ok: cold built 21; revert (0 files): built 0 reused 21; touch app/src/unit2.cx: built 0 reused 21; touch app/src/unit13.cx: built 0 reused 21; gen body 6 (1 files): built 1 reused 20; gen body 3 (1 files): built 1 reused 20
+seq 469 ok: cold built 21; keep body 6 (1 files, mtimes kept): built 1 reused 20; touch app/src/unit15.cx: built 0 reused 21; import unit2 in app/src/unit11.cx: built 5 reused 16; drop unit2 in app/src/unit11.cx: built 0 reused 21; import unit0 in app/src/unit7.cx: built 7 reused 14
+seq 470 ok: cold built 21; gen public 8 (2 files): built 7 reused 14
+seq 471 ok: cold built 21; keep body 2 (1 files, mtimes kept): built 1 reused 20; import unit0 in app/src/unit11.cx: built 5 reused 16; touch app/src/unit10.cx: built 0 reused 21; gen body 3 (1 files): built 1 reused 20; keep leaf 7 (2 files, mtimes kept): built 1 reused 20; touch app/src/unit10.cx: built 0 reused 21
+seq 472 ok: cold built 21; gen body 8 (1 files): built 1 reused 20
+seq 473 ok: cold built 21; touch app/src/unit12.cx: built 0 reused 21; revert (0 files): built 0 reused 21
+seq 474 ok: cold built 21; keep leaf 2 (1 files, mtimes kept): built 1 reused 20
+seq 475 ok: cold built 21; gen public 6 (2 files): built 7 reused 14; revert (2 files): built 0 reused 21
+seq 476 ok: cold built 21; keep leaf 9 (1 files, mtimes kept): built 1 reused 20; revert (1 files): built 0 reused 21
+seq 477 ok: cold built 21; keep leaf 8 (1 files, mtimes kept): built 1 reused 20; touch app/src/main.cx: built 0 reused 21; import unit0 in app/src/unit13.cx: built 7 reused 14; import unit2 in app/src/unit14.cx: built 4 reused 17; gen layout 1 (2 files): built 9 reused 12
+seq 478 ok: cold built 21; import unit1 in app/src/unit12.cx: built 9 reused 12
+seq 479 ok: cold built 21; gen leaf 7 (1 files): built 1 reused 20; import unit2 in app/src/main.cx: built 1 reused 20
+seq 480 ok: cold built 21; keep body 5 (1 files, mtimes kept): built 1 reused 20; keep leaf 7 (2 files, mtimes kept): built 1 reused 20; import unit0 in app/src/unit10.cx: built 5 reused 16; revert (1 files): built 0 reused 21; revert (2 files): built 0 reused 21
+seq 481 ok: cold built 21; gen public 3 (2 files): built 7 reused 14; gen public 5 (2 files): built 2 reused 19; gen leaf 9 (3 files): built 1 reused 20; revert (3 files): built 0 reused 21; touch app/src/unit5.cx: built 0 reused 21; revert (2 files): built 0 reused 21
+seq 482 ok: cold built 21; revert (0 files): built 0 reused 21; keep body 4 (1 files, mtimes kept): built 1 reused 20; keep body 9 (1 files, mtimes kept): built 1 reused 20
+seq 483 ok: cold built 21; touch app/src/unit13.cx: built 0 reused 21; touch app/src/unit14.cx: built 0 reused 21; revert (0 files): built 0 reused 21; touch app/src/unit18.cx: built 0 reused 21; gen leaf 2 (1 files): built 1 reused 20
+seq 484 ok: cold built 21; import unit1 in app/src/unit7.cx: built 7 reused 14; revert (1 files): built 0 reused 21; gen layout 1 (1 files): built 9 reused 12
+seq 485 ok: cold built 21; revert (0 files): built 0 reused 21; import unit0 in app/src/unit13.cx: built 7 reused 14; keep body 8 (1 files, mtimes kept): built 1 reused 20; gen public 9 (3 files): built 7 reused 14; drop unit0 in app/src/unit13.cx: built 3 reused 18
+seq 486 ok: cold built 21; gen layout 6 (1 files): built 9 reused 12; touch app/src/unit1.cx: built 0 reused 21; revert (1 files): built 0 reused 21; import unit2 in app/src/unit3.cx: built 17 reused 4; keep leaf 8 (1 files, mtimes kept): built 1 reused 20; drop unit2 in app/src/unit3.cx: built 0 reused 21
+seq 487 ok: cold built 21; import unit0 in app/src/unit7.cx: built 7 reused 14; touch app/src/unit15.cx: built 0 reused 21; touch app/src/unit5.cx: built 0 reused 21
+seq 488 ok: cold built 21; import unit0 in app/src/unit11.cx: built 5 reused 16; drop unit0 in app/src/unit11.cx: built 0 reused 21; revert (1 files): built 0 reused 21; revert (1 files): built 0 reused 21; keep body 2 (1 files, mtimes kept): built 1 reused 20; gen body 7 (1 files): built 1 reused 20
+seq 489 ok: cold built 21; gen body 2 (1 files): built 1 reused 20; revert (1 files): built 0 reused 21
+seq 490 ok: cold built 21; import unit0 in app/src/unit11.cx: built 5 reused 16; touch app/src/main.cx: built 0 reused 21; revert (1 files): built 0 reused 21; import unit2 in app/src/unit5.cx: built 14 reused 7
+seq 491 ok: cold built 21; gen body 5 (1 files): built 1 reused 20; import unit1 in app/src/unit6.cx: built 13 reused 8; keep body 7 (1 files, mtimes kept): built 1 reused 20; keep leaf 3 (2 files, mtimes kept): built 2 reused 19; import unit2 in app/src/unit14.cx: built 4 reused 17; drop unit1 in app/src/unit6.cx: built 4 reused 17
+seq 492 ok: cold built 21; import unit2 in app/src/unit14.cx: built 4 reused 17; import unit0 in app/src/unit14.cx: built 4 reused 17; touch app/src/unit11.cx: built 0 reused 21; gen leaf 2 (1 files): built 1 reused 20
+seq 493 ok: cold built 21; touch app/src/unit12.cx: built 0 reused 21; keep leaf 9 (1 files, mtimes kept): built 1 reused 20; import unit2 in app/src/unit13.cx: built 7 reused 14; drop unit2 in app/src/unit13.cx: built 0 reused 21; revert (1 files): built 0 reused 21
+seq 494 ok: cold built 21; keep body 7 (1 files, mtimes kept): built 1 reused 20; revert (1 files): built 0 reused 21; gen layout 3 (1 files): built 9 reused 12
+seq 495 ok: cold built 21; touch app/src/unit7.cx: built 0 reused 21
+seq 496 ok: cold built 21; keep leaf 8 (1 files, mtimes kept): built 1 reused 20; revert (1 files): built 0 reused 21; touch app/src/unit16.cx: built 0 reused 21; revert (0 files): built 0 reused 21
+seq 497 ok: cold built 21; import unit1 in app/src/unit7.cx: built 7 reused 14; import unit0 in app/src/unit14.cx: built 4 reused 17; drop unit0 in app/src/unit14.cx: built 0 reused 21; keep leaf 2 (1 files, mtimes kept): built 1 reused 20; drop unit1 in app/src/unit7.cx: built 0 reused 21
+seq 498 ok: cold built 21; revert (0 files): built 0 reused 21
+seq 499 ok: cold built 21; revert (0 files): built 0 reused 21; gen public 8 (2 files): built 7 reused 14; revert (2 files): built 0 reused 21
+incremental_fuzz: 500 sequences, 1717 ops, 0 failed, 800 s
