@@ -215,11 +215,23 @@ def compare(incremental, clean, expected):
     return problems
 
 
+def retried(action, *paths):
+    """Windows: an on-access scanner (or the program just run) can hold a file of the tree for a
+    moment, failing a rename / delete with ACCESS_DENIED; retried for up to 10 s."""
+    for attempt in range(100):
+        try:
+            return action(*paths)
+        except PermissionError:
+            if attempt == 99:
+                raise
+            time.sleep(0.1)
+
+
 def run_sequence(args, crux, work, variants, base_dir, number, log):
     rng = Rng(args.seed * 1_000_003 + number)
     app_root = work / "run"
     if app_root.exists():
-        shutil.rmtree(app_root)
+        retried(shutil.rmtree, app_root)
     shutil.copytree(base_dir, app_root)
     project = Project(app_root, variants)
     app = app_root / "app"
@@ -238,12 +250,13 @@ def run_sequence(args, crux, work, variants, base_dir, number, log):
         ops_done.append(what)
         incremental = build(crux, app, timings)
         aside = app / ".crux-incremental"
-        os.replace(app / ".crux", aside)
+        retried(os.replace, app / ".crux", aside)
         try:
             clean = build(crux, app, timings)
         finally:
-            shutil.rmtree(app / ".crux", ignore_errors=True)
-            os.replace(aside, app / ".crux")
+            if (app / ".crux").exists():
+                retried(shutil.rmtree, app / ".crux")
+            retried(os.replace, aside, app / ".crux")
         _, expected = project.desired()
         problems = compare(incremental, clean, expected)
         steps.append(f"{what}: built {incremental.get('built')} reused {incremental.get('reused')}")
