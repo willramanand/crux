@@ -78,8 +78,8 @@ Line numbers outside `builder.hpp` are from 13b7069 and may be off by up to 5: l
 31. D31 (11c, builder): Windows `abort()` inside LLVM-C.dll stays uncontained (accepted). The DLL links its own
     static CRT, so its SIGABRT table is out of cruxc's reach and its abort fast-fails (0xC0000409, no E9001).
     Release LLVM: assertions off, fatal errors reach our handler (D30); left = LLVM out-of-memory
-    (`report_bad_alloc_error`, no C-API hook). cruxc's own CRT abort is contained (SIGABRT handler + abort
-    behavior cleared in the guard). Alt: codegen in a child process (loses 11a's in-process win), or an LLVM
+    (`report_bad_alloc_error`, no C-API hook). cruxc's own CRT `abort()` paths are contained (SIGABRT handler + abort
+    behavior cleared in the guard); UCRT invalid-parameter fast-fail + Debug `_CrtDbgReport` dialogs are not (accepted). Alt: codegen in a child process (loses 11a's in-process win), or an LLVM
     build with the shared CRT (/MD; vendored toolchain, P1e+).
 
 ## File map
