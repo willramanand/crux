@@ -19,7 +19,8 @@ Gates (commands as in docs/architecture/fast-builds-p1b-plan.md "Gates" and .git
   G6 lowering-escapes  scripts/check_lowering_escapes.py
   G7 perf-gate         ctest -C Fast -L ^perf-gate$ --no-tests=error
   G8 check-cpp         scripts/check-cpp.ps1 -RequireCommitted (format + tidy)
-Default = exit gate: G1 G8 G2 G7. G3 G4 G5 G6 only when asked. Gates run in the fixed order G1 G8 G2 G7 G3 G6 G4 G5;
+  G10 tsan             wsl bash scripts/build-linux.sh --tsan (Linux TSan build + whole ctest suite)
+Default = exit gate: G1 G8 G2 G7. G3 G4 G5 G6 G10 only when asked. Gates run in the fixed order G1 G8 G2 G7 G3 G6 G4 G10 G5;
 a failed G1 skips the rest. Each command runs in its own process (killed on -TimeoutMin, only the process started
 here); no prompts. Exit code 0 only if every requested gate passed.
 #>
@@ -42,10 +43,10 @@ if ($PSVersionTable.PSVersion.Major -lt 7) {
 
 # `-File gates.ps1 -Gates G1,G2` passes one string "G1,G2"; split every element.
 $requested = @($Gates | ForEach-Object { $_ -split '[,\s]+' } | Where-Object { $_ } | ForEach-Object { $_.ToUpperInvariant() })
-$order = @('G1', 'G8', 'G2', 'G7', 'G3', 'G6', 'G4', 'G5')
-$names = @{ G1 = 'build'; G2 = 'fast-ctest'; G3 = 'full-ctest'; G4 = 'linux'; G5 = 'ir-snapshot'; G6 = 'lowering-escapes'; G7 = 'perf-gate'; G8 = 'check-cpp' }
+$order = @('G1', 'G8', 'G2', 'G7', 'G3', 'G6', 'G4', 'G10', 'G5')
+$names = @{ G1 = 'build'; G2 = 'fast-ctest'; G3 = 'full-ctest'; G4 = 'linux'; G5 = 'ir-snapshot'; G6 = 'lowering-escapes'; G7 = 'perf-gate'; G8 = 'check-cpp'; G10 = 'tsan' }
 foreach ($gate in $requested) {
-    if ($order -notcontains $gate) { [Console]::Error.WriteLine("gates: unknown gate '$gate' (known: G1..G8)"); exit 2 }
+    if ($order -notcontains $gate) { [Console]::Error.WriteLine("gates: unknown gate '$gate' (known: G1..G8, G10)"); exit 2 }
 }
 if (!$requested) { [Console]::Error.WriteLine('gates: no gates requested'); exit 2 }
 $selected = @($order | Where-Object { $requested -contains $_ })
@@ -189,6 +190,10 @@ function Invoke-Gate([string]$Gate, [string]$log) {
         }
         'G4' {
             $step = Invoke-Step (Get-ToolPath 'wsl') @('-e', 'bash', ((Get-WslPath $scripts) + '/build-linux.sh')) $log $Worktree
+            return @{ Ok = ($step.Rc -eq 0); Counts = (Get-CtestCounts $step) }
+        }
+        'G10' {
+            $step = Invoke-Step (Get-ToolPath 'wsl') @('-e', 'bash', ((Get-WslPath $scripts) + '/build-linux.sh'), '--tsan') $log $Worktree
             return @{ Ok = ($step.Rc -eq 0); Counts = (Get-CtestCounts $step) }
         }
         'G6' {

@@ -297,9 +297,10 @@ class Tool:
 class Crux(Tool):
     twin = "crux"
 
-    def __init__(self, name, crux, extra_env=None):
+    def __init__(self, name, crux, extra_env=None, extra_args=None):
         super().__init__(name)
         self.extra_env = dict(extra_env or {})  # --crux-env: this tool only (A/B test hook)
+        self.extra_args = list(extra_args or [])  # --crux-arg: this tool only (e.g. -j 1)
         self.crux = Path(crux).resolve()
         self.cruxc = self.crux.with_name("cruxc" + EXE)
         if not self.crux.is_file() or not self.cruxc.is_file():
@@ -315,7 +316,7 @@ class Crux(Tool):
 
     def command(self):
         command = [str(self.crux), "build", "--manifest-path", str(self.app() / "crux.toml"), "--offline"]
-        return command + (["--release"] if self.opt == "O2" else [])
+        return command + (["--release"] if self.opt == "O2" else []) + self.extra_args
 
     def exe(self):
         return self.app() / ".crux" / "build" / ("release" if self.opt == "O2" else "dev") / ("app" + EXE)
@@ -343,6 +344,8 @@ class Crux(Tool):
         info = super().describe()
         if self.extra_env:
             info["extra_env"] = self.extra_env
+        if self.extra_args:
+            info["extra_args"] = self.extra_args
         if self.status != "unavailable":
             info |= {"paths": {"crux": str(self.crux), "cruxc": str(self.cruxc)},
                      "sha256": {"crux": sha256(self.crux), "cruxc": sha256(self.cruxc)}}
@@ -1094,6 +1097,9 @@ def main(argv=None):
     parser.add_argument("--crux-env", action="append", default=[], metavar="NAME=VALUE",
                         help="environment for --crux builds only, not the baseline (test hook, e.g. "
                              "CRUX_INTERNAL_SLOW_LLVM_IR_MS; recorded in tools.crux.extra_env)")
+    parser.add_argument("--crux-arg", action="append", default=[], metavar="ARG",
+                        help="extra `crux build` argument for --crux builds only, not the baseline "
+                             "(repeatable, e.g. --crux-arg=-j --crux-arg=1)")
     parser.add_argument("--work", type=Path, required=True, help="scratch directory (projects, build dirs)")
     parser.add_argument("--out", type=Path, help="result JSON (default benchmarks/performance/<date>/...)")
     parser.add_argument("--label", default="baseline")
@@ -1173,7 +1179,7 @@ def main(argv=None):
     ninja = find_ninja(args.ninja)
     include, lib = paths_arg(args.include), paths_arg(args.lib)
     makers = {
-        "crux": lambda: [Crux("crux", args.crux, crux_env)] + ([Crux("crux-baseline", args.baseline_crux)]
+        "crux": lambda: [Crux("crux", args.crux, crux_env, args.crux_arg)] + ([Crux("crux-baseline", args.baseline_crux)]
                                                        if args.baseline_crux else []),
         "c": lambda: [Ninja("c", clang, ninja, "c11", include, lib)],
         "cpp": lambda: [Ninja("cpp", cxx_for(clang), ninja, "c++20", include, lib)],

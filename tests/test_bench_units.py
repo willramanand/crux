@@ -367,6 +367,17 @@ class CruxEnvTests(unittest.TestCase):
         self.assertEqual(candidate.describe()["extra_env"], {"CRUX_INTERNAL_SLOW_LLVM_IR_MS": "5"})
         self.assertNotIn("extra_env", baseline.describe())
 
+    def test_extra_args_reach_the_candidate_only(self):
+        # P1c 13: `--crux-arg -j --crux-arg 1` (D38's -j1 row) goes to the candidate's command.
+        candidate = bench.Crux("crux", "missing-crux", None, ["-j", "1"])
+        baseline = bench.Crux("crux-baseline", "missing-crux")
+        candidate.opt = baseline.opt = "O0"
+        candidate.project = baseline.project = Path("p")
+        self.assertEqual(candidate.command()[-2:], ["-j", "1"])
+        self.assertNotIn("-j", baseline.command())
+        self.assertEqual(candidate.describe()["extra_args"], ["-j", "1"])
+        self.assertNotIn("extra_args", baseline.describe())
+
     def test_crux_env_needs_name_and_value(self):
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
             bench.main(["--crux", "x", "--work", tempfile.gettempdir(), "--crux-env", "NOVALUE"])

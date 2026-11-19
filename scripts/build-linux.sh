@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 repo_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-usage='Usage: build-linux.sh [--sanitize|--fuzz] [--skip-tests] [Debug|Release]'
+usage='Usage: build-linux.sh [--sanitize|--tsan|--fuzz] [--skip-tests] [Debug|Release]'
 variant=""
 configuration="Debug"
 run_tests=1
 for argument in "$@"; do
   case "$argument" in
     --sanitize) variant="asan" ;;
+    --tsan) variant="tsan" ;;
     --fuzz) variant="fuzz" ;;
     --skip-tests) run_tests=0 ;;
     Debug|Release) configuration="$argument" ;;
@@ -22,6 +23,9 @@ options=()
 case "$variant" in
   # ASan + UBSan over the compiler and its unit tests; ctest runs the whole suite under them.
   asan) build_dir="$repo_dir/build-linux-asan"; options+=(-DCRUX_SANITIZE=ON) ;;
+  # ThreadSanitizer (P1c 13, G10): the whole suite, races in the parallel codegen pool fail it
+  # (a report makes the process exit 66).
+  tsan) build_dir="$repo_dir/build-linux-tsan"; options+=(-DCRUX_SANITIZE_THREAD=ON) ;;
   # libFuzzer harnesses (bin: crux-fuzz-<stage>); no tests, fuzz runs are started by hand.
   fuzz) build_dir="$repo_dir/build-linux-fuzz"; options+=(-DCRUX_FUZZ=ON -DBUILD_TESTING=OFF) ;;
 esac
@@ -42,4 +46,11 @@ cmake -S "$repo_dir" -B "$build_dir" -G Ninja \
 cmake --build "$build_dir" --parallel "$jobs"
 if [[ "$variant" != "fuzz" && "$run_tests" == 1 ]]; then
   ctest --test-dir "$build_dir" --output-on-failure
+fi
+# Second TSan check: a report printed by a test that tolerates stderr noise (exit 0) must still fail G10.
+if [[ "$variant" == "tsan" && "$run_tests" == 1 ]]; then
+  if grep -q 'WARNING: ThreadSanitizer' "$build_dir/Testing/Temporary/LastTest.log"; then
+    printf '%s\n' 'build-linux: ThreadSanitizer reported in the ctest log' >&2
+    exit 1
+  fi
 fi
