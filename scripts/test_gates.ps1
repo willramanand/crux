@@ -88,6 +88,10 @@ $projEnv = Join-Path $root 'envp'
 [void](New-Item -ItemType Directory -Force -Path $projEnv)
 Set-Content -LiteralPath (Join-Path $projEnv 'probe.cmake') -Value 'if(NOT "$ENV{GT_PROBE}" STREQUAL "yes=1")
   message(FATAL_ERROR "GT_PROBE=[$ENV{GT_PROBE}]")
+endif()
+# Named in WSLENV too, so the WSL gates (G4, G10) would see it inside Linux.
+if(NOT "$ENV{WSLENV}" MATCHES "(^|:)GT_PROBE(/[a-zA-Z]*)?(:|$)")
+  message(FATAL_ERROR "WSLENV=[$ENV{WSLENV}] lacks GT_PROBE")
 endif()'
 New-CtestProject $projEnv @'
 add_test(NAME e COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_SOURCE_DIR}/probe.cmake)

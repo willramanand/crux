@@ -7,8 +7,9 @@ Compact gate runner (dev tooling, never ships). One summary line per gate on std
 
 Needs PowerShell 7+ (`pwsh`); Windows PowerShell 5 exits 2 with a message.
 -GateEnv: environment for the gate processes only (never this shell). `G<n>:NAME=VALUE` applies to that gate,
-`NAME=VALUE` to every gate; comma-separated under -File (so values cannot hold commas). Example: the G5
-snapshot with the sink + count check: -Gates G5 -GateEnv G5:CRUX_INTERNAL_SINK_CHECK=1.
+`NAME=VALUE` to every gate; comma-separated under -File (so values cannot hold commas). The names are also
+appended to WSLENV, so the WSL gates (G4, G10) see them inside Linux too. Example: the G5 snapshot with the
+sink + count check: -Gates G5 -GateEnv G5:CRUX_INTERNAL_SINK_CHECK=1.
 
 Gates (commands as in docs/architecture/fast-builds-p1b-plan.md "Gates" and .githooks/pre-push):
   G1 build             scripts/build.ps1 -SkipTests (Win Debug configure + build)
@@ -107,6 +108,11 @@ function Invoke-Step([string]$Exe, [string[]]$ArgList, [string]$Log, [string]$Wo
     foreach ($argument in $ArgList) { $start.ArgumentList.Add($argument) }
     $start.WorkingDirectory = $WorkDir
     foreach ($name in $script:stepEnvironment.Keys) { $start.Environment[$name] = $script:stepEnvironment[$name] }
+    # wsl.exe passes a Windows variable into Linux only when WSLENV names it (G4, G10).
+    if ($script:stepEnvironment.Count) {
+        $shared = @(@($start.Environment['WSLENV']) + @($script:stepEnvironment.Keys) | Where-Object { $_ })
+        $start.Environment['WSLENV'] = $shared -join ':'
+    }
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
     $start.RedirectStandardInput = $true
