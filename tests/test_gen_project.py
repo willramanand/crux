@@ -303,6 +303,10 @@ class GeneratorTests(unittest.TestCase):
             name = lambda cgu: cgu["name"].rsplit(".", 1)[-1]
             self.assertEqual(sorted(map(name, cgus)), modules)
             built = {name(c) for c in cgus if not c["reused"]}
+            if set(data["milliseconds"]) == {"input_manifest"}:
+                # P1c 15 (D42): a no-op hit skips the frontend and leaves metadata.json (the
+                # previous build's per-CGU record) untouched: nothing was built.
+                built = set()
             counters = data["counters"]
             self.assertEqual((counters["cgus_built"], counters["cgus_reused"]), (len(built), 21 - len(built)))
             expected = json.loads((project / "project.json").read_text())["expected_exit"]
