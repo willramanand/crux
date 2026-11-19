@@ -153,9 +153,9 @@ struct ProcessOutput {
 // the children are the compiler (diagnostic JSON grows with the project, and a cut envelope is
 // unparseable) and the user's own program. Callers that excerpt output pass a limit.
 ProcessOutput capture_process(const std::vector<std::string>& arguments, size_t limit = SIZE_MAX);
-// The two FNV-1a lanes behind fingerprint(): a deterministic partition / cache parameter, not a
-// security hash.
+// Two FNV-1a lanes: a deterministic partition parameter (CGU buckets, D36), not a security hash.
 std::pair<uint64_t, uint64_t> fnv_pair(std::string_view text);
+// BLAKE3 of `text` as 64 lower-case hex digits (hash.hpp, D39): content identity for caches.
 std::string fingerprint(std::string_view text);
 // fingerprint() of a file's bytes, streamed (no size limit); throws if it cannot be read.
 std::string file_fingerprint(const std::filesystem::path& path);
@@ -819,6 +819,9 @@ struct Program {
         result_position_memo;
     // Per distinct type, after traits_final (a memo: filled through const Program&).
     mutable std::unique_ptr<std::unordered_map<const std::string*, TypeFacts>> type_facts;
+    // deep_interface_hash memo by unit index ("" = not yet computed); filled through
+    // const Program&, so call it on one thread (before any worker pool starts).
+    mutable std::unique_ptr<std::vector<std::string>> deep_interface_hashes;
 };
 // Natural storage of a checked value type, as lowering lays it out (64-bit targets). Sizes
 // saturate just above `storage_limit`, so oversized nested arrays cannot overflow.
@@ -893,4 +896,10 @@ std::string ir_error_excerpt(const std::string& diagnostics, const std::string& 
 std::filesystem::path failed_ir_path(const std::filesystem::path& slot);
 void save_failed_ir(const std::filesystem::path& staged, const std::filesystem::path& dump);
 std::string interface_text(const Module& module);
+// The unit's public interface folded with those of everything it imports, transitively (P1c 14a):
+// BLAKE3("crux-deep-1\n" + <interface_text byte count> + "\n" + interface_text + the deep hash
+// of each direct import, in unit index order), 64 hex digits. Equal deep hashes = the unit's own
+// interface and every interface it can observe are unchanged, so dependents need no rebuild.
+// Valid after check(); memoized in program.deep_interface_hashes (not thread-safe).
+const std::string& deep_interface_hash(const Program& program, size_t unit);
 } // namespace crux

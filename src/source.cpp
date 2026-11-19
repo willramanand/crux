@@ -1,5 +1,6 @@
 #include "config.hpp"
 #include "crux.hpp"
+#include "hash.hpp"
 #include "utf8.h"
 
 #include <algorithm>
@@ -413,18 +414,10 @@ std::pair<uint64_t, uint64_t> fnv_pair(std::string_view text) {
     fnv_update(a, b, text.data(), text.size());
     return {a, b};
 }
-namespace {
-std::string fixed_width(uint64_t a, uint64_t b) {
-    std::ostringstream s;
-    s << std::hex << std::setfill('0') << std::setw(16) << a << std::setw(16) << b;
-    return s.str();
-}
-} // namespace
 std::string fingerprint(std::string_view text) {
-    // Deterministic non-cryptographic cache fingerprint, not a fix-edit content hash.
-    // Fixed width (2 x 16 hex digits): concatenated fingerprints stay unambiguous.
-    const auto [a, b] = fnv_pair(text);
-    return fixed_width(a, b);
+    // BLAKE3 content fingerprint (D39): 64 lower-case hex digits, fixed width, so concatenated
+    // fingerprints stay unambiguous.
+    return hash_hex(text);
 }
 std::string file_fingerprint(const std::filesystem::path& path) {
     // Streams the file, so artifacts of any size (large executables) can be fingerprinted
@@ -433,16 +426,16 @@ std::string file_fingerprint(const std::filesystem::path& path) {
     if (!in) {
         throw std::runtime_error("cannot read " + path.string());
     }
-    uint64_t a = fnv_seed_a, b = fnv_seed_b;
+    Hasher hasher;
     std::vector<char> buffer(size_t{1} << 16);
     while (in) {
         in.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
-        fnv_update(a, b, buffer.data(), static_cast<size_t>(in.gcount()));
+        hasher.update(buffer.data(), static_cast<size_t>(in.gcount()));
     }
     if (in.bad()) {
         throw std::runtime_error("cannot read " + path.string());
     }
-    return fixed_width(a, b);
+    return hasher.hex_digest();
 }
 std::string lock_fingerprint(const std::string& text) {
     // Unpadded legacy spelling, frozen by crux.lock format_version 1 package ids/declarations.

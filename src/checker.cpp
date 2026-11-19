@@ -1,4 +1,5 @@
 #include "crux.hpp"
+#include "hash.hpp"
 #include "stack.hpp"
 
 #include <cctype>
@@ -6,6 +7,7 @@
 #include <cmath>
 #include <limits>
 #include <utility>
+#include <vector>
 
 namespace crux {
 namespace {
@@ -3189,5 +3191,57 @@ std::string interface_text(const Module& module) {
         }
     }
     return out.str();
+}
+const std::string& deep_interface_hash(const Program& program, size_t unit) {
+    if (unit >= program.units.size()) {
+        throw std::logic_error("deep_interface_hash: unit index out of range");
+    }
+    if (!program.deep_interface_hashes) {
+        program.deep_interface_hashes =
+            std::make_unique<std::vector<std::string>>(program.units.size());
+    }
+    auto& memo = *program.deep_interface_hashes;
+    memo.resize(program.units.size());
+    auto direct_imports = [&](size_t at) {
+        std::vector<size_t> imports;
+        for (const auto& [name, index] : program.units[at]->imports) {
+            (void)name;
+            imports.push_back(index);
+        }
+        std::sort(imports.begin(), imports.end());
+        imports.erase(std::unique(imports.begin(), imports.end()), imports.end());
+        return imports;
+    };
+    // Iterative post-order walk: import chains may be arbitrarily deep (no recursion limit).
+    std::vector<std::pair<size_t, bool>> pending{{unit, false}};
+    while (!pending.empty()) {
+        const auto [at, imports_done] = pending.back();
+        pending.pop_back();
+        if (!memo[at].empty()) {
+            continue;
+        }
+        const auto imports = direct_imports(at);
+        if (!imports_done) {
+            pending.emplace_back(at, true);
+            for (auto import : imports) {
+                if (memo[import].empty()) {
+                    pending.emplace_back(import, false);
+                }
+            }
+            continue;
+        }
+        const auto text = interface_text(program.units[at]->module);
+        Hasher hasher;
+        hasher.update("crux-deep-1\n").update(std::to_string(text.size()) + '\n').update(text);
+        for (auto import : imports) {
+            if (memo[import].empty()) {
+                // load_program rejects cyclic imports, so every import is hashed first.
+                throw std::logic_error("deep_interface_hash: import cycle");
+            }
+            hasher.update(memo[import]);
+        }
+        memo[at] = hasher.hex_digest();
+    }
+    return memo[unit];
 }
 } // namespace crux
