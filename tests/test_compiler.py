@@ -1414,7 +1414,10 @@ class CompilerTests(unittest.TestCase):
         self.assertEqual(build().returncode, 0)
         for fault, status, message in (
                 ("llvm-fatal", 1, "internal compiler error: LLVM failed: Cannot select: intrinsic %llvm.aarch64.irg; please report"),
-                ("llvm-crash", 70, "internal compiler error: compiler crashed during code generation; please report")):
+                ("llvm-crash", 70, "internal compiler error: compiler crashed during code generation; please report"),
+                # abort() (std::terminate, a CRT check): Windows SIGABRT handler + no fast-fail
+                # report inside the guard, POSIX SIGABRT.
+                ("llvm-abort", 70, "internal compiler error: compiler crashed during code generation; please report")):
             with self.subTest(fault=fault):
                 result = build(fault)
                 # An ordinary exit: no Windows exception status (>= 0x80000000), no POSIX signal (< 0).

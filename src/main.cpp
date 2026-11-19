@@ -797,6 +797,9 @@ static int run_compiler(int argc, char** argv) {
                 if (fault == IrFault::LlvmCrash) {
                     raise_crash_for_test();
                 }
+                if (fault == IrFault::LlvmAbort) {
+                    abort_for_test();
+                }
                 const auto emitted = emit_object(built->module, {triple, release, true});
                 if (emitted.error.empty()) {
                     write_file(staged_object, emitted.object);

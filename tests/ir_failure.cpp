@@ -1,4 +1,5 @@
 // Unit tests for the rejected-IR report (src/ir_failure.cpp): excerpt, bounded dump, fault kinds.
+#include "crash.hpp"
 #include "crux.hpp"
 
 #include <cstdio>
@@ -85,6 +86,42 @@ void dump(const fs::path& root) {
     fs::remove_all(root);
 }
 
+// The LLVM fatal handler's reason escaping (crash.cpp): allocation-free, chunked through a fixed
+// buffer, JSON body or plain text, always printable ASCII.
+std::string escaped(const char* reason, bool json, size_t* largest = nullptr) {
+    struct Collect {
+        std::string text;
+        size_t largest = 0;
+    } collect;
+    crux::escape_fatal_reason(
+        reason, json,
+        [](void* context, const char* data, size_t size) {
+            auto& into = *static_cast<Collect*>(context);
+            into.text.append(data, size);
+            into.largest = size > into.largest ? size : into.largest;
+        },
+        &collect);
+    if (largest) {
+        *largest = collect.largest;
+    }
+    return collect.text;
+}
+void fatal_reason() {
+    const char* reason = "a\"b\\c\n\r\t\x01\x7f\xc3\xa9 z";
+    require(escaped(reason, true) == "a\\\"b\\\\c\\n\\r\\t\\u0001??? z",
+            "json reason: " + escaped(reason, true));
+    require(escaped(reason, false) == "a\"b\\c??????? z",
+            "plain reason: " + escaped(reason, false));
+    require(escaped(nullptr, true).empty() && escaped("", false).empty(), "empty reason");
+    // Longer than the buffer: whole, in chunks no larger than it.
+    const std::string long_reason(1000, '"');
+    size_t largest = 0;
+    const auto long_text = escaped(long_reason.c_str(), true, &largest);
+    require(long_text.size() == 2000 && long_text.find_first_not_of("\\\"") == std::string::npos,
+            "long reason kept whole");
+    require(largest > 0 && largest <= 256, "chunks bounded by the fixed buffer");
+}
+
 void fault_kinds() {
     using crux::IrFault;
     require(crux::ir_fault(std::string("ir-text")) == IrFault::Text, "ir-text");
@@ -94,6 +131,7 @@ void fault_kinds() {
     require(crux::ir_fault(std::string("sink-mismatch")) == IrFault::SinkMismatch, "sink-mismatch");
     require(crux::ir_fault(std::string("llvm-fatal")) == IrFault::LlvmFatal, "llvm-fatal");
     require(crux::ir_fault(std::string("llvm-crash")) == IrFault::LlvmCrash, "llvm-crash");
+    require(crux::ir_fault(std::string("llvm-abort")) == IrFault::LlvmAbort, "llvm-abort");
     require(crux::ir_fault(std::nullopt) == IrFault::None, "unset");
     require(crux::ir_fault(std::string("IR-TEXT")) == IrFault::None, "exact spelling only");
     std::string ir = "; module\n";
@@ -118,6 +156,7 @@ int main(int argc, char** argv) {
         excerpt();
         dump(fs::path(argv[1]));
         fault_kinds();
+        fatal_reason();
     } catch (const std::exception& error) {
         std::fprintf(stderr, "ir-failure: %s\n", error.what());
         return 1;

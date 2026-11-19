@@ -1,7 +1,6 @@
 #include "crash.hpp"
 
-#include "crux.hpp"
-
+#include <atomic>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -23,8 +22,12 @@
 
 namespace crux {
 namespace {
-// The active guard's envelope; read by the handlers only.
-const CrashEnvelope* active = nullptr;
+// The active guard's envelope; read by the handlers only. Atomic (lock-free, so a signal handler
+// may load it) so a handler never sees a torn or reordered pointer while a guard is entered or
+// left.
+std::atomic<const CrashEnvelope*> active{nullptr};
+static_assert(std::atomic<const CrashEnvelope*>::is_always_lock_free,
+              "the crash handlers read the active envelope from a signal handler");
 
 // Writes all of `size` bytes to `fd`, ignoring failure (nothing better can be done). Async-signal
 // safe: WriteFile / write only.
@@ -55,6 +58,9 @@ void write_all(int fd, const char* data, size_t size) {
     }
 #endif
 }
+void write_to_fd(void* fd, const char* data, size_t size) {
+    write_all(*static_cast<const int*>(fd), data, size);
+}
 [[noreturn]] void end_process(int status) {
 #ifdef _WIN32
     // No DLL detach or CRT teardown: the process state is not trusted after a fault.
@@ -63,8 +69,8 @@ void write_all(int fd, const char* data, size_t size) {
     _exit(status);
 }
 void write_crash() {
-    if (active) {
-        write_all(active->fd, active->crash.data(), active->crash.size());
+    if (const auto* envelope = active.load()) {
+        write_all(envelope->fd, envelope->crash.data(), envelope->crash.size());
     } else {
         static const char fallback[] = "cruxc: internal compiler error: compiler crashed\n";
         write_all(2, fallback, sizeof fallback - 1);
@@ -76,6 +82,13 @@ LONG WINAPI on_unhandled_exception(EXCEPTION_POINTERS* /*exception*/) {
     write_crash();
     end_process(crash_exit_code);
 }
+// abort() in cruxc's own CRT (std::terminate, a CRT check, a failed assert) raises SIGABRT before
+// it fast-fails; the fast fail itself bypasses every exception filter.
+void on_abort(int /*signal*/) {
+    write_crash();
+    end_process(crash_exit_code);
+}
+constexpr unsigned abort_behavior_mask = _WRITE_ABORT_MSG | _CALL_REPORTFAULT;
 #else
 constexpr int crash_signals[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT};
 constexpr size_t crash_signal_count = sizeof crash_signals / sizeof crash_signals[0];
@@ -93,6 +106,8 @@ struct CrashGuard::Saved {
     const CrashEnvelope* previous = nullptr;
 #ifdef _WIN32
     LPTOP_LEVEL_EXCEPTION_FILTER filter = nullptr;
+    _crt_signal_t abort_handler = SIG_DFL;
+    unsigned abort_behavior = 0;
 #else
     std::vector<char> stack;
     stack_t old_stack{};
@@ -108,10 +123,12 @@ CrashGuard::CrashGuard(CrashEnvelope envelope)
     std::cerr.flush();
     std::fflush(stdout);
     std::fflush(stderr);
-    saved->previous = active;
-    active = &this->envelope;
+    saved->previous = active.exchange(&this->envelope);
 #ifdef _WIN32
     saved->filter = SetUnhandledExceptionFilter(on_unhandled_exception);
+    saved->abort_handler = std::signal(SIGABRT, on_abort);
+    // No "abort() has been called" report (a dialog in Debug builds) before the handler runs.
+    saved->abort_behavior = _set_abort_behavior(0, abort_behavior_mask);
 #else
     saved->stack.resize(alternate_stack_size);
     stack_t stack{};
@@ -129,6 +146,8 @@ CrashGuard::CrashGuard(CrashEnvelope envelope)
 }
 CrashGuard::~CrashGuard() {
 #ifdef _WIN32
+    _set_abort_behavior(saved->abort_behavior, abort_behavior_mask);
+    std::signal(SIGABRT, saved->abort_handler == SIG_ERR ? SIG_DFL : saved->abort_handler);
     SetUnhandledExceptionFilter(saved->filter);
 #else
     for (size_t i = 0; i < crash_signal_count; ++i) {
@@ -138,29 +157,69 @@ CrashGuard::~CrashGuard() {
         sigaltstack(&saved->old_stack, nullptr);
     }
 #endif
-    active = saved->previous;
+    active.store(saved->previous);
 }
 
-void crash_fatal_error(const char* reason) {
-    // An ordinary call from report_fatal_error, not a signal: formatting the reason is safe.
-    std::string text = reason ? reason : "";
-    if (active && active->json) {
-        text = json_string(text);
-        text = text.substr(1, text.size() - 2);
-    } else {
-        for (auto& c : text) {
-            const auto byte = static_cast<unsigned char>(c);
-            if (byte < 0x20 || byte > 0x7e) {
-                c = '?';
-            }
+void escape_fatal_reason(const char* reason, bool json, FatalReasonWriter write, void* context) {
+    // Fixed buffer, flushed when full: no allocation, so an LLVM fatal error raised while the
+    // heap is unusable still gets its report.
+    char buffer[256];
+    size_t used = 0;
+    const auto put = [&](const char* data, size_t size) {
+        if (used + size > sizeof buffer) {
+            write(context, buffer, used);
+            used = 0;
+        }
+        for (size_t i = 0; i < size; ++i) {
+            buffer[used++] = data[i];
+        }
+    };
+    static const char hex[] = "0123456789abcdef";
+    for (const char* at = reason ? reason : ""; *at; ++at) {
+        const auto byte = static_cast<unsigned char>(*at);
+        if (byte > 0x7e) {
+            // Not printable ASCII: JSON output stays valid UTF-8 whatever LLVM wrote.
+            put("?", 1);
+        } else if (!json) {
+            put(byte < 0x20 ? "?" : at, 1);
+        } else if (byte == '"') {
+            put("\\\"", 2);
+        } else if (byte == '\\') {
+            put("\\\\", 2);
+        } else if (byte == '\n') {
+            put("\\n", 2);
+        } else if (byte == '\r') {
+            put("\\r", 2);
+        } else if (byte == '\t') {
+            put("\\t", 2);
+        } else if (byte < 0x20) {
+            const char escaped[] = {'\\', 'u', '0', '0', hex[byte >> 4], hex[byte & 15]};
+            put(escaped, sizeof escaped);
+        } else {
+            put(at, 1);
         }
     }
-    if (active) {
-        text = active->fatal_prefix + text + active->fatal_suffix;
-        write_all(active->fd, text.data(), text.size());
+    if (used > 0) {
+        write(context, buffer, used);
+    }
+}
+
+void crash_fatal_error(const char* reason) noexcept {
+    // Called from report_fatal_error in ordinary context, but LLVM may hold its own locks or have
+    // run out of memory: nothing here allocates; the envelope was formatted before the guard.
+    const auto* envelope = active.load();
+    int fd = envelope ? envelope->fd : 2;
+    if (envelope) {
+        write_all(fd, envelope->fatal_prefix.data(), envelope->fatal_prefix.size());
     } else {
-        text = "cruxc: LLVM fatal error: " + text + "\n";
-        write_all(2, text.data(), text.size());
+        static const char prefix[] = "cruxc: LLVM fatal error: ";
+        write_all(fd, prefix, sizeof prefix - 1);
+    }
+    escape_fatal_reason(reason, envelope && envelope->json, write_to_fd, &fd);
+    if (envelope) {
+        write_all(fd, envelope->fatal_suffix.data(), envelope->fatal_suffix.size());
+    } else {
+        write_all(fd, "\n", 1);
     }
     end_process(fatal_exit_code);
 }
@@ -171,5 +230,8 @@ void raise_crash_for_test() {
 #else
     std::raise(SIGSEGV);
 #endif
+}
+void abort_for_test() {
+    std::abort();
 }
 } // namespace crux

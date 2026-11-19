@@ -5,6 +5,7 @@
 // guarded region started, so the handlers do no formatting, allocation or locking of their own.
 #pragma once
 
+#include <cstddef>
 #include <memory>
 #include <string>
 
@@ -27,8 +28,9 @@ constexpr int crash_exit_code = 70;
 // Exit status after an LLVM fatal-error report (LLVM's own fatal exit status).
 constexpr int fatal_exit_code = 1;
 
-// RAII: from construction to destruction a hardware fault (Windows: an unhandled SEH exception;
-// POSIX: SIGSEGV / SIGBUS / SIGILL / SIGFPE / SIGABRT, handled on an alternate signal stack) writes
+// RAII: from construction to destruction a hardware fault or abort() (Windows: an unhandled SEH
+// exception or SIGABRT from cruxc's CRT, with the abort message / fault report switched off; POSIX:
+// SIGSEGV / SIGBUS / SIGILL / SIGFPE / SIGABRT, handled on an alternate signal stack) writes
 // `envelope.crash` and exits with crash_exit_code. crash_fatal_error writes the fatal envelope.
 // Flushes stdout / stderr on entry; restores the previous handlers (and alternate stack) on exit.
 // One guard at a time per process.
@@ -49,9 +51,16 @@ class CrashGuard {
 // LLVMFatalErrorHandler (installed by LlvmFatalScope, codegen/emit.hpp): writes the active
 // guard's fatal envelope around `reason` and exits with fatal_exit_code. Without a guard it
 // writes "cruxc: LLVM fatal error: <reason>" to stderr. Never returns: LLVM would abort() after
-// a returning handler.
-[[noreturn]] void crash_fatal_error(const char* reason);
+// a returning handler. Allocation-free: the reason is escaped through a fixed buffer.
+[[noreturn]] void crash_fatal_error(const char* reason) noexcept;
+// Writes `reason` (null = empty) as the body of a JSON string (`json`: quote, backslash and
+// control bytes escaped) or plain (control bytes -> '?'); bytes above 0x7e become '?' in both.
+// Calls `write` with chunks of at most 256 bytes; allocates nothing.
+using FatalReasonWriter = void (*)(void* context, const char* data, std::size_t size);
+void escape_fatal_reason(const char* reason, bool json, FatalReasonWriter write, void* context);
 // Test-only fault (CRUX_INTERNAL_IR_FAULT=llvm-crash): Windows RaiseException(ACCESS_VIOLATION),
 // POSIX raise(SIGSEGV). Returns only if no handler ends the process.
 void raise_crash_for_test();
+// Test-only abort (CRUX_INTERNAL_IR_FAULT=llvm-abort): std::abort() inside the guard.
+[[noreturn]] void abort_for_test();
 } // namespace crux

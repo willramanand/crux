@@ -55,6 +55,9 @@ IrFault ir_fault(const std::optional<std::string>& value) {
     if (value == "llvm-crash") {
         return IrFault::LlvmCrash;
     }
+    if (value == "llvm-abort") {
+        return IrFault::LlvmAbort;
+    }
     return IrFault::None;
 }
 void inject_sink_fault(std::string& checked_text, IrFault fault) {
