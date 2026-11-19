@@ -284,3 +284,6 @@ at 12a, 14b, 15. Snapshot re-freeze 12a only. Diagnostics unchanged.
   (lock released, files published; skips destroying program / token / module tables). Paired A/B, 7 samples,
   100k cold O0 `-jN`, uncontended, shared lease, same host: 976 ms vs 1015 ms (0.968, pre-fix tip 994a36f).
   Budget 1000 ms MET, margin 24 ms. Thin: re-check at 14a (BLAKE3 replaces the 49 ms FNV key).
+  Fix round 2: `_Exit` skips sanitizer finalizers (TSan exit 66, ASan/LSan leak check), so sanitized builds (clang
+  `__has_feature`, gcc `__SANITIZE_*`) return normally instead; `build-linux.sh --tsan` also greps the ctest log
+  for `WARNING: ThreadSanitizer`.
