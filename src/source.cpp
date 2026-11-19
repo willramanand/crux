@@ -450,7 +450,11 @@ std::filesystem::path executable_path() {
     if (_get_pgmptr(&path) || !path) {
         throw std::runtime_error("cannot locate compiler executable");
     }
-    return std::filesystem::absolute(path);
+    // The path the process was started by, which may be a symlink: resolved, so tools beside
+    // the executable (crux -> cruxc) are found beside the real file, as /proc/self/exe does.
+    std::error_code error;
+    auto resolved = std::filesystem::canonical(path, error);
+    return error ? std::filesystem::absolute(path) : resolved;
 #else
     return std::filesystem::read_symlink("/proc/self/exe");
 #endif

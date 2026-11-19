@@ -110,8 +110,14 @@ NoopToolchain noop_toolchain(const fs::path& compiler) {
     }
     // D71: cruxc identified by its file (like LLVM, D19): it embeds the panic runtime and the
     // compiler build id, which crux cannot read without running it.
+    // The resolved file: a symlinked cruxc retargeted to another build must not keep the old
+    // identity just because the link path stayed.
     std::error_code compiler_error;
-    const auto path = fs::absolute(compiler, compiler_error).lexically_normal();
+    auto path = fs::canonical(compiler, compiler_error);
+    if (compiler_error) {
+        compiler_error.clear();
+        path = fs::absolute(compiler, compiler_error).lexically_normal();
+    }
     const auto size = compiler_error ? 0 : fs::file_size(path, compiler_error);
     const auto time =
         compiler_error ? fs::file_time_type{} : fs::last_write_time(path, compiler_error);

@@ -107,6 +107,24 @@ class ProjectTests(unittest.TestCase):
         env=dict(os.environ);env['CRUX_INTERNAL_METADATA_LIMIT']=str(limit)
         return env
 
+    def test_symlinked_crux_finds_cruxc_beside_the_real_file(self):
+        # crux started through a symlink in another directory looks for cruxc beside the
+        # resolved executable (Windows: _get_pgmptr is the link path; old: PKG0002 cruxc missing).
+        project=self.new('symlinked-crux')
+        links=self.root/'symlinked-crux-bin'
+        links.mkdir()
+        link=links/TOOL.name
+        try:
+            os.symlink(TOOL,link)
+        except OSError as error:
+            self.skipTest('cannot create a symlink here: %s'%error)
+        manifest=project/'crux.toml'
+        built=self.invoke('build','--manifest-path',manifest,'--offline',tool=link)
+        self.assertEqual(built['status'],'success',built)
+        # The no-op check in crux (D70) names cruxc by its resolved file too: a hit.
+        again=self.invoke('build','--manifest-path',manifest,'--offline',tool=link)
+        self.assertTrue(any(p['name']=='input_manifest' and p.get('cache_hit') for p in again['phases']),again['phases'])
+
     def test_jobs_takes_a_positive_decimal_count(self):
         # D56: `-j 0` and non-digits are refused by crux itself (PKG0001) before cruxc starts;
         # a positive count builds.
