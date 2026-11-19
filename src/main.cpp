@@ -1,4 +1,5 @@
 #include "build_id.hpp"
+#include "codegen/cgu.hpp"
 #include "codegen/emit.hpp"
 #include "codegen/link.hpp"
 #include "codegen/llvm_api.hpp"
@@ -34,7 +35,7 @@ void help() {
                  "DIRECTORY, --target "
               << host
               << ", --timings PATH.json, --trace-resources, --emit-llvm (keep the cache slot's "
-                 "module.ll), --error-limit N (per-file parser "
+                 "ir/<cgu>.ll), --error-limit N (per-file parser "
                  "errors, default "
               << default_error_limit << ", 0 = unlimited)\n";
 }
@@ -282,16 +283,17 @@ struct Timings {
     std::map<std::string, double> stages;
     Counters counters;
     bool hit = false;
+    // A stage measured more than once (llvm_ir / object_generation once per CGU) sums its runs.
     template <class F> auto measure(const std::string& name, F action) {
         auto before = std::chrono::steady_clock::now();
         if constexpr (std::is_void_v<decltype(action())>) {
             action();
-            stages[name] =
+            stages[name] +=
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - before)
                     .count();
         } else {
             auto result = action();
-            stages[name] =
+            stages[name] +=
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - before)
                     .count();
             return result;
@@ -579,8 +581,8 @@ static int run_compiler(int argc, char** argv) {
         // The panic runtime is precompiled into this compiler (runtime_embed.hpp); its bytes are
         // keyed by content, so no runtime cache slot exists (crux-runtime-3 slots are ignored).
         const std::string runtime_context = "crux-runtime-4\n" + fingerprint(runtime_bytes);
-        // crux-cache-4: objects come from the in-process pipeline, and module.ll exists only for
-        // --emit-llvm builds (D21), whose key says so.
+        // crux-cache-4: objects come from the in-process pipeline (one cgu-<i>.o per CGU, D33),
+        // and ir/<i>.ll exist only for --emit-llvm builds (D21), whose key says so.
         std::string key = "crux-cache-4\n" + toolchain + "\n" + triple + "\n" + option + "\n" +
                           fs::canonical(module_root).string() + "\n" + output.string() + "\n" +
                           program_inputs(program) + "\n" + runtime_context +
@@ -600,18 +602,19 @@ static int run_compiler(int argc, char** argv) {
         // would delete or write outside the tree, and a linked slot would be read as a cache.
         // Refuse before anything is created, read or removed there. A relative root is checked
         // from its first component; an absolute (user-chosen) root from its own last component.
-        {
+        // The slot's ir/ directory (--emit-llvm, D35) is written through the same way.
+        for (const char* leaf : {"staging", "ir"}) {
             auto root = cache_root.lexically_normal();
             if (!root.has_filename() && root.has_relative_path()) {
                 root = root.parent_path(); // "dir/" -> "dir"
             }
             if (root.is_relative()) {
-                require_no_links({}, root / slot / "staging", "cache directory");
+                require_no_links({}, root / slot / leaf, "cache directory");
             } else if (root.has_relative_path()) {
-                require_no_links(root.parent_path(), root.filename() / slot / "staging",
+                require_no_links(root.parent_path(), root.filename() / slot / leaf,
                                  "cache directory");
             } else {
-                require_no_links(root, slot / "staging", "cache directory");
+                require_no_links(root, slot / leaf, "cache directory");
             }
         }
         std::optional<FileLock> output_lock;
@@ -619,7 +622,12 @@ static int run_compiler(int argc, char** argv) {
                             ("." + output.filename().string() + ".crux-lock"));
         auto cache = fs::absolute(cache_root / slot);
         fs::create_directories(cache);
-        auto ir = cache / "module.ll", object = cache / "module.o", key_file = cache / "inputs",
+        // D33: one object per CGU (`cgu-<i>.o`), and under --emit-llvm one `ir/<i>.ll` each (D35).
+        const auto cgus = partition(program, release);
+        const size_t cgu_count = cgus.cgus.size();
+        const auto object_name = [](size_t i) { return "cgu-" + std::to_string(i) + ".o"; };
+        const auto ir_name = [](size_t i) { return std::to_string(i) + ".ll"; };
+        auto ir_directory = cache / "ir", key_file = cache / "inputs",
              artifact_file = cache / "artifacts", runtime_object = cache / "panic.o";
         // Per-run scratch space: everything is produced here (or beside the output) and renamed
         // into place, so an interrupted build leaves no partially written artifact behind.
@@ -629,11 +637,17 @@ static int run_compiler(int argc, char** argv) {
         int status = 0;
         // Streamed: artifacts have no size limit (a large executable must not fail every build).
         // The runtime object is not re-read: the key holds its content fingerprint.
-        auto artifacts = [&] {
-            auto recorded = file_fingerprint(output) + file_fingerprint(object);
+        // `objects` / `irs`: the directories holding cgu-<i>.o and <i>.ll (slot or staging).
+        auto artifacts = [&](const fs::path& exe, const fs::path& objects, const fs::path& irs) {
+            auto recorded = file_fingerprint(exe);
+            for (size_t i = 0; i < cgu_count; ++i) {
+                recorded += file_fingerprint(objects / object_name(i));
+            }
             if (emit_llvm) {
-                timings.counters.bytes_hashed += fs::file_size(ir);
-                recorded += file_fingerprint(ir);
+                for (size_t i = 0; i < cgu_count; ++i) {
+                    timings.counters.bytes_hashed += fs::file_size(irs / ir_name(i));
+                    recorded += file_fingerprint(irs / ir_name(i));
+                }
             }
             return recorded;
         };
@@ -646,29 +660,38 @@ static int run_compiler(int argc, char** argv) {
                 return fs::is_regular_file(fs::symlink_status(file));
             };
             if (fault != IrFault::None || !plain(key_file) || !plain(artifact_file) ||
-                !fs::is_regular_file(output) || !plain(object) || (emit_llvm && !plain(ir))) {
+                !fs::is_regular_file(output)) {
                 return false;
+            }
+            for (size_t i = 0; i < cgu_count; ++i) {
+                if (!plain(cache / object_name(i)) ||
+                    (emit_llvm && !plain(ir_directory / ir_name(i)))) {
+                    return false;
+                }
             }
             // The key embeds every source byte, so it is as large as the program: read at most
             // its own size (a longer record is a miss), never a fixed cap that large programs
             // would exceed.
             const auto recorded = read_bounded(key_file, key.size());
             return recorded.status == BoundedRead::Ok && recorded.text == key &&
-                   read_file(artifact_file) == artifacts();
+                   read_file(artifact_file) == artifacts(output, cache, ir_directory);
         });
         if (!hit) {
             active = "code_generation";
             // Invalidate the key before touching anything it vouches for; it is written last.
             fs::remove(key_file);
-            const auto staged_ir = staging.path / "module.ll",
-                       staged_object = staging.path / "module.o",
+            // staged_ir: scratch for a rejected CGU's text (reject); the --emit-llvm texts go
+            // to staging/ir/<i>.ll, the objects to staging/cgu-<i>.o.
+            const auto staged_ir = staging.path / "module.ll", staged_irs = staging.path / "ir",
                        staged_runtime = staging.path / "panic.o";
+            if (emit_llvm) {
+                fs::create_directories(staged_irs);
+            }
             // Linked beside the output so the final rename stays on one volume. The name is
             // unique per process and build, so no other writer (or a leftover entry) can collide.
             const RemoveOnExit staged_output(output.parent_path() /
                                              ("." + output.stem().string() + ".crux-staged-" +
                                               unique_suffix() + output.extension().string()));
-            ++timings.counters.cgus_built;
             const LoweringOptions lowering_options{
                 trace_resources, fault == IrFault::Type, fault == IrFault::Width,
                 fault == IrFault::Verify, fault == IrFault::LlvmFatal};
@@ -719,106 +742,123 @@ static int run_compiler(int argc, char** argv) {
             envelope.fatal_suffix = fatal.substr(reason_at + reason_mark.size());
             std::optional<CrashGuard> crash_guard;
             crash_guard.emplace(std::move(envelope));
+            // One fatal-error scope over every CGU (LLVM keeps one handler per process).
             std::optional<LlvmFatalScope> fatal_scope;
-            std::optional<LlvmModule> built;
-            lowering::IrCounts counts;
-            std::string parse_error, verify_error, faulted_text;
-            timings.measure("llvm_ir", [&] {
-                built.emplace(llvm_api());
-                const auto& api = built->api;
-                fatal_scope.emplace(api);
-                if (fault == IrFault::Text) {
-                    // ir-text: the TextSink text with a parse error appended goes through
-                    // LLVM's IR parser under the staged module's name, in a context that keeps
-                    // names (the parser refuses one that discards them).
-                    faulted_text = llvm_ir(program, lowering_options);
-                    inject_ir_fault(faulted_text, fault);
-                    const LlvmBuffer buffer(api, faulted_text, staged_ir.string());
-                    char* message = nullptr;
-                    if (api.LLVMParseIRInContext2(built->context, buffer.buffer, &built->module,
-                                                  &message)) {
-                        parse_error = take_llvm_message(api, message);
+            fatal_scope.emplace(llvm_api());
+            std::vector<std::string> link_inputs;
+            link_inputs.reserve(cgu_count + 1);
+            // D33: the CGUs in build order, each lowered, verified and emitted alone (serial; step
+            // 13 runs them on a pool). Stage times and counters sum over the CGUs.
+            for (size_t cgu = 0; cgu < cgu_count; ++cgu) {
+                std::optional<LlvmModule> built;
+                lowering::IrCounts counts;
+                std::string parse_error, verify_error, faulted_text;
+                timings.measure("llvm_ir", [&] {
+                    built.emplace(llvm_api());
+                    const auto& api = built->api;
+                    if (fault == IrFault::Text && cgu == 0) {
+                        // ir-text: the first CGU's TextSink text with a parse error appended goes
+                        // through LLVM's IR parser under the staged module's name, in a context
+                        // that keeps names (the parser refuses one that discards them).
+                        faulted_text = llvm_ir(program, cgus, cgu, lowering_options);
+                        inject_ir_fault(faulted_text, fault);
+                        const LlvmBuffer buffer(api, faulted_text, staged_ir.string());
+                        char* message = nullptr;
+                        if (api.LLVMParseIRInContext2(built->context, buffer.buffer, &built->module,
+                                                      &message)) {
+                            parse_error = take_llvm_message(api, message);
+                        }
+                    } else {
+                        built->module = lower_to_llvm(program, cgus, cgu, lowering_options,
+                                                      built->context, false, &counts);
                     }
-                } else {
-                    built->module =
-                        lower_to_llvm(program, lowering_options, built->context, false, &counts);
-                }
-                spin_for(slow_llvm_ir_ms());
-                if (built->module) {
-                    char* message = nullptr;
-                    if (api.LLVMVerifyModule(built->module, LLVMReturnStatusAction, &message)) {
-                        verify_error = take_llvm_message(api, message);
-                    } else if (message) {
-                        api.LLVMDisposeMessage(message);
+                    if (cgu == 0) {
+                        spin_for(slow_llvm_ir_ms());
                     }
-                }
-                if (emit_llvm && parse_error.empty() && verify_error.empty()) {
-                    write_file(staged_ir, llvm_ir(program, lowering_options));
-                }
-            });
-            timings.counters.functions_lowered += counts.functions;
-            timings.counters.ir_instructions += counts.instructions;
-            if (!parse_error.empty()) {
-                reject(parse_error, faulted_text);
-            }
-            if (!verify_error.empty()) {
-                reject("error: " + verify_error, llvm_ir(program, lowering_options));
-            }
-            if (check_sinks_enabled) {
-                // Test-only (ctest ir-sink-equivalence, D22): the LlvmSink must build what the
-                // TextSink prints, and the builder must count what the text holds. A
-                // disagreement is a compiler bug whatever its class; a class the audit already
-                // knows is named so it never reads as a new one.
-                const auto mismatch = timings.measure("sink_check", [&] {
-                    auto text = llvm_ir(program, lowering_options);
-                    Counters printed;
-                    printed.count_ir(text);
-                    if (printed.functions_lowered != counts.functions ||
-                        printed.ir_instructions != counts.instructions) {
-                        return "IR counts differ: text " +
-                               std::to_string(printed.functions_lowered) + " defines, " +
-                               std::to_string(printed.ir_instructions) +
-                               " instructions vs builder " + std::to_string(counts.functions) +
-                               ", " + std::to_string(counts.instructions);
+                    if (built->module) {
+                        char* message = nullptr;
+                        if (api.LLVMVerifyModule(built->module, LLVMReturnStatusAction, &message)) {
+                            verify_error = take_llvm_message(api, message);
+                        } else if (message) {
+                            api.LLVMDisposeMessage(message);
+                        }
                     }
-                    inject_sink_fault(text, fault);
-                    return check_sinks(program, lowering_options, text);
+                    if (emit_llvm && parse_error.empty() && verify_error.empty()) {
+                        write_file(staged_irs / ir_name(cgu),
+                                   llvm_ir(program, cgus, cgu, lowering_options));
+                    }
                 });
-                if (!mismatch.empty()) {
-                    const auto known = known_sink_difference(mismatch);
-                    source.fail("E9000",
-                                "internal compiler error: IR sinks disagree: " +
-                                    (known.empty() ? std::string() : "known " + known + ": ") +
-                                    mismatch + "; please report",
-                                {0, 0});
+                timings.counters.functions_lowered += counts.functions;
+                timings.counters.ir_instructions += counts.instructions;
+                if (!parse_error.empty()) {
+                    reject(parse_error, faulted_text);
                 }
+                if (!verify_error.empty()) {
+                    reject("error: " + verify_error, llvm_ir(program, cgus, cgu, lowering_options));
+                }
+                if (check_sinks_enabled) {
+                    // Test-only (ctest ir-sink-equivalence, D22): the LlvmSink must build what
+                    // the TextSink prints, and the builder must count what the text holds. A
+                    // disagreement is a compiler bug whatever its class; a class the audit
+                    // already knows is named so it never reads as a new one.
+                    const auto mismatch = timings.measure("sink_check", [&] {
+                        auto text = llvm_ir(program, cgus, cgu, lowering_options);
+                        Counters printed;
+                        printed.count_ir(text);
+                        if (printed.functions_lowered != counts.functions ||
+                            printed.ir_instructions != counts.instructions) {
+                            return "IR counts differ: text " +
+                                   std::to_string(printed.functions_lowered) + " defines, " +
+                                   std::to_string(printed.ir_instructions) +
+                                   " instructions vs builder " + std::to_string(counts.functions) +
+                                   ", " + std::to_string(counts.instructions);
+                        }
+                        inject_sink_fault(text, fault);
+                        return check_sinks(program, cgus, cgu, lowering_options, text);
+                    });
+                    if (!mismatch.empty()) {
+                        const auto known = known_sink_difference(mismatch);
+                        std::string message = "internal compiler error: IR sinks disagree: ";
+                        if (!known.empty()) {
+                            message += "known " + known + ": ";
+                        }
+                        message += mismatch;
+                        message += "; please report";
+                        source.fail("E9000", message, {0, 0});
+                    }
+                }
+                const auto staged_object = staging.path / object_name(cgu);
+                const auto emit_error = timings.measure("object_generation", [&] {
+                    if (fault == IrFault::LlvmCrash && cgu == 0) {
+                        raise_crash_for_test();
+                    }
+                    if (fault == IrFault::LlvmAbort && cgu == 0) {
+                        abort_for_test();
+                    }
+                    const auto emitted = emit_object(built->module, {triple, release, true});
+                    if (emitted.error.empty()) {
+                        write_file(staged_object, emitted.object);
+                    }
+                    return emitted.error;
+                });
+                built.reset();
+                if (!emit_error.empty()) {
+                    fatal_scope.reset();
+                    crash_guard.reset();
+                    source.fail("E9001", "LLVM object generation failed: " + emit_error, {0, 0});
+                }
+                link_inputs.push_back(staged_object.string());
+                ++timings.counters.cgus_built;
             }
-            const auto emit_error = timings.measure("object_generation", [&] {
-                if (fault == IrFault::LlvmCrash) {
-                    raise_crash_for_test();
-                }
-                if (fault == IrFault::LlvmAbort) {
-                    abort_for_test();
-                }
-                const auto emitted = emit_object(built->module, {triple, release, true});
-                if (emitted.error.empty()) {
-                    write_file(staged_object, emitted.object);
-                }
-                return emitted.error;
-            });
-            built.reset();
             fatal_scope.reset();
             crash_guard.reset();
-            if (!emit_error.empty()) {
-                source.fail("E9001", "LLVM object generation failed: " + emit_error, {0, 0});
-            }
             checks[active] = "passed";
             active = "link";
             // The embedded runtime goes to the private staging directory: no shared slot, so no
             // lock, and nothing another process can swap or damage between write and link.
             write_file(staged_runtime, runtime_bytes);
-            const auto link_args =
-                link_command({staged_object.string(), staged_runtime.string()}, staged_output.path);
+            link_inputs.push_back(staged_runtime.string());
+            const auto link_args = link_command(link_inputs, staged_output.path);
             ++timings.counters.processes_spawned;
             status = timings.measure("link", [&] { return process(link_args); });
             if (status) {
@@ -831,20 +871,50 @@ static int run_compiler(int argc, char** argv) {
             }
             // Record what this build produced, fingerprinted before publication: re-reading the
             // published paths afterwards could fingerprint another writer's file.
-            auto produced = file_fingerprint(staged_output.path) + file_fingerprint(staged_object);
-            if (emit_llvm) {
-                timings.counters.bytes_hashed += fs::file_size(staged_ir);
-                produced += file_fingerprint(staged_ir);
-            }
+            auto produced = artifacts(staged_output.path, staging.path, staged_irs);
             std::error_code ignored;
+            // A slot written before CGUs (P1c 12a) held one module.ll / module.o.
+            fs::remove(cache / "module.ll", ignored);
+            fs::remove(cache / "module.o", ignored);
+            // Files of a CGU index this build does not have (an earlier build of the slot had
+            // more CGUs): `<prefix><n><suffix>` with n >= cgu_count.
+            const auto remove_stale = [&](const fs::path& directory, const std::string& prefix,
+                                          const std::string& suffix) {
+                std::vector<fs::path> stale;
+                for (const auto& entry : fs::directory_iterator(directory, ignored)) {
+                    const auto name = entry.path().filename().string();
+                    if (name.size() <= prefix.size() + suffix.size() || !name.starts_with(prefix) ||
+                        !name.ends_with(suffix)) {
+                        continue;
+                    }
+                    const auto digits =
+                        name.substr(prefix.size(), name.size() - prefix.size() - suffix.size());
+                    if (!std::all_of(digits.begin(), digits.end(),
+                                     [](char c) { return c >= '0' && c <= '9'; }) ||
+                        digits.size() > 18 || std::stoull(digits) >= cgu_count) {
+                        stale.push_back(entry.path());
+                    }
+                }
+                for (const auto& file : stale) {
+                    fs::remove(file, ignored);
+                }
+            };
             if (emit_llvm) {
-                publish_file(staged_ir, ir);
+                fs::create_directories(ir_directory);
+                for (size_t i = 0; i < cgu_count; ++i) {
+                    publish_file(staged_irs / ir_name(i), ir_directory / ir_name(i));
+                }
+                remove_stale(ir_directory, "", ".ll");
             } else {
-                // No module.ll unless asked for: an older one would describe another build.
-                fs::remove(ir, ignored);
+                // No ir/ unless asked for: an older one would describe another build.
+                fs::remove_all(ir_directory, ignored);
             }
-            publish_file(staged_object, object);
-            // Kept beside module.o (unrecorded: the key vouches for it) for link-only experiments.
+            for (size_t i = 0; i < cgu_count; ++i) {
+                publish_file(staging.path / object_name(i), cache / object_name(i));
+            }
+            remove_stale(cache, "cgu-", ".o");
+            // Kept beside the objects (unrecorded: the key vouches for it) for link-only
+            // experiments.
             publish_file(staged_runtime, runtime_object);
             publish_file(staged_output.path, output);
             replace_file(artifact_file, produced);
@@ -852,7 +922,7 @@ static int run_compiler(int argc, char** argv) {
             fs::remove(failed_ir_path(cache), ignored);
         } else {
             timings.hit = true;
-            ++timings.counters.cgus_reused;
+            timings.counters.cgus_reused += cgu_count;
         }
         checks["code_generation"] = "passed";
         checks["link"] = "passed";

@@ -405,6 +405,10 @@ LLVMValueRef LlvmSink::function(const lowering::Callee& callee) {
 void LlvmSink::declare(const lowering::Callee& callee) {
     function(callee);
 }
+void LlvmSink::declare_external(const lowering::Callee& callee) {
+    // Hidden implies dso_local (GlobalValue::isImplicitDSOLocal): a direct call, never the GOT.
+    api.LLVMSetVisibility(function(callee), LLVMHiddenVisibility);
+}
 void LlvmSink::entry_point(const lowering::Callee& main) {
     auto* i32 = api.LLVMIntTypeInContext(context, 32);
     auto* entry_function =
@@ -427,6 +431,14 @@ void LlvmSink::define(const std::string& linkage, const lowering::Callee& callee
         api.LLVMSetLinkage(current, LLVMInternalLinkage);
     } else if (linkage == "private") {
         api.LLVMSetLinkage(current, LLVMPrivateLinkage);
+    } else if (linkage == "hidden") {
+        // A function other CGUs call (D34): external linkage (the default), hidden visibility.
+        api.LLVMSetVisibility(current, LLVMHiddenVisibility);
+    } else if (linkage == "linkonce_odr hidden") {
+        // A drop helper every CGU that needs it defines (D34): the linker keeps one copy.
+        api.LLVMSetLinkage(current, LLVMLinkOnceODRLinkage);
+        api.LLVMSetVisibility(current, LLVMHiddenVisibility);
+        api.LLVMSetComdat(current, api.LLVMGetOrInsertComdat(module, callee.name.c_str()));
     } else {
         internal("define @" + callee.name + " linkage " + linkage);
     }
@@ -654,11 +666,12 @@ void LlvmSink::unreachable() {
     api.LLVMBuildUnreachable(builder);
 }
 
-LLVMModuleRef lower_to_llvm(const Program& program, const LoweringOptions& options,
-                            LLVMContextRef context, bool keep_names, lowering::IrCounts* counts) {
+LLVMModuleRef lower_to_llvm(const Program& program, const Partition& partition, size_t cgu,
+                            const LoweringOptions& options, LLVMContextRef context, bool keep_names,
+                            lowering::IrCounts* counts) {
     lowering::IrTypes types;
     LlvmSink sink(llvm_api(), context, "crux", *program.target, keep_names);
-    const auto emitted = lowering::lower(program, options, types, sink);
+    const auto emitted = lowering::lower(program, partition, cgu, options, types, sink);
     if (counts) {
         *counts = emitted;
     }

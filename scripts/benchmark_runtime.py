@@ -512,7 +512,8 @@ def main():
                 logs = [execute(command, work, env) for command in commands]
                 if language == "crux":
                     metadata = next(path for path in (work / ".crux/compiler/cache").glob("*/metadata.json") if json.loads(path.read_text())["output"] == str(binary))
-                    shutil.copyfile(metadata.parent / "module.o", obj)
+                    # --release: one whole-program CGU (P1c D33).
+                    shutil.copyfile(metadata.parent / "cgu-0.o", obj)
                 evidence = retained_kernel(objdump, obj, folder, env)
                 if kind == "struct_step":
                     evidence["call_site"] = call_site_evidence((folder / "assembly.txt").read_text(encoding="utf-8"), count)

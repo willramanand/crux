@@ -28,6 +28,12 @@ WORK.mkdir(parents=True, exist_ok=True)
 INVOKE_LOCK = threading.Lock()
 
 
+def slot_ir(slot):
+    """A cache slot's --emit-llvm text: ir/<cgu>.ll concatenated in CGU order (P1c D35)."""
+    files = sorted((slot / "ir").glob("*.ll"), key=lambda path: int(path.stem))
+    return "".join(path.read_text() for path in files)
+
+
 def children_cpu_seconds():
     """User + system CPU seconds of all reaped POSIX children so far."""
     import resource
@@ -651,7 +657,7 @@ class CompilerTests(unittest.TestCase):
                        if json.loads(path.read_text())["output"] == str(executable)]
             self.assertTrue(records, "the lowering assertion must inspect a generated artifact")
             for path in records:
-                ir = (path.parent / "module.ll").read_text()
+                ir = slot_ir(path.parent)
                 self.assertNotIn("%match", ir, "borrowed matching must not allocate an enum copy")
         source.write_text("module main;import data;fn main(){let e=data::make();match &e{.data{n}=>{let value=*n;}}}")
         failure = self.envelope(self.invoke("check", source, "--format", "json"))
@@ -1456,15 +1462,16 @@ class CompilerTests(unittest.TestCase):
         self.assertEqual([(path, ) for path, _, _ in calls], [("src/main.cpp", )], calls)
         _, number, lines = calls[0]
         guards = [line.strip() for line in lines[max(0, number - 12):number] if line.strip().startswith("if (")]
-        self.assertEqual(guards, ["if (fault == IrFault::Text) {"], guards)
+        # P1c 12a: the ir-text fault replaces the first CGU only.
+        self.assertEqual(guards, ["if (fault == IrFault::Text && cgu == 0) {"], guards)
         # The hook value comes from the internal variable only; every other spelling is no fault
         # (tests/ir_failure.cpp fault_kinds).
         self.assertIn('ir_fault(environment_value("CRUX_INTERNAL_IR_FAULT"))',
                       (ROOT / "src/main.cpp").read_text(encoding="utf-8"))
 
-    # P1b 11c: module.ll (--emit-llvm) and failed-module.ll are published by rename at fixed
-    # names inside the checked cache slot: a link planted at either name is replaced as an entry,
-    # never written through.
+    # P1b 11c: ir/<cgu>.ll (--emit-llvm, P1c D35) and failed-module.ll are published by rename at
+    # fixed names inside the checked cache slot: a link planted at either name is replaced as an
+    # entry, never written through.
     def test_ir_outputs_replace_planted_links(self):
         source = self.fixture("module main; fn main():i32{return 42;}", "ir output links")
         output = source.parent / ("program.exe" if os.name == "nt" else "program")
@@ -1478,7 +1485,7 @@ class CompilerTests(unittest.TestCase):
                                    str(cache_root), "--format", "json", *extra], cwd=WORK, env=env,
                                   capture_output=True, text=True, timeout=60)
         self.assertEqual(build(None, "--emit-llvm").returncode, 0)
-        slots = [ir.parent for ir in cache_root.rglob("module.ll")]
+        slots = [ir.parent.parent for ir in cache_root.rglob("ir/0.ll")]
         self.assertEqual(len(slots), 1, slots)
         slot = slots[0]
         kinds = ["hardlink"]
@@ -1489,7 +1496,7 @@ class CompilerTests(unittest.TestCase):
         except OSError:
             if os.name != "nt":
                 raise
-        for name, fault, extra in (("module.ll", None, ("--emit-llvm",)), ("failed-module.ll", "ir-verify", ())):
+        for name, fault, extra in (("ir/0.ll", None, ("--emit-llvm",)), ("failed-module.ll", "ir-verify", ())):
             for kind in kinds:
                 with self.subTest(name=name, kind=kind):
                     victim.write_bytes(b"victim")
@@ -2498,8 +2505,8 @@ fn main():i32{
         self.assertEqual(SCHEMA["$id"],"urn:crux:diagnostics:1.0")
 
     def test_emit_llvm_cache_slot(self):
-        # D21: module.ll exists only for --emit-llvm builds, whose cache key says so; a default build
-        # after one misses the cache and removes the stale IR.
+        # D21: ir/<cgu>.ll exist only for --emit-llvm builds, whose cache key says so; a default
+        # build after one misses the cache and removes the stale IR.
         source=self.fixture("module emitslot; fn main():i32{return 7;}","emit slot")
         output=source.parent/"emit slot.exe"
         cache=source.parent/"cache"
@@ -2508,7 +2515,7 @@ fn main():i32{
             self.envelope(self.invoke("build",source,"-o",output,"--cache-root",cache,"--timings",timing,"--format","json",*flags))
             return json.loads(timing.read_text())["cache_hit"]
         def slot_ir():
-            return sorted((cache/"cache").glob("*/module.ll"))
+            return sorted((cache/"cache").glob("*/ir/*.ll"))
         def artifacts():
             return next((cache/"cache").glob("*/artifacts")).read_bytes()
         self.assertFalse(build()); self.assertEqual(slot_ir(),[])
@@ -3465,7 +3472,7 @@ fn main():i32{
         self.assertEqual(data['status'],'success',data)
         path=next((cache/'cache').glob('*/metadata.json'));metadata=json.loads(path.read_text())
         self.assertEqual(metadata['target_model']['os'],native)
-        self.assertIn(f'target triple = "{metadata["target_model"]["llvm_triple"]}"',(path.parent/'module.ll').read_text())
+        self.assertIn(f'target triple = "{metadata["target_model"]["llvm_triple"]}"',slot_ir(path.parent))
         spans=metadata['modules'][0]['inactive_spans'];self.assertEqual(len(spans),1)
         self.assertEqual(source.read_bytes()[spans[0]['start_byte']:spans[0]['end_byte']],f'@target::os("{other}") fn unused():Missing{{return bad;}}'.encode())
         caps=json.loads(self.invoke('capabilities','--target','macos-arm64').stdout)
@@ -3942,7 +3949,7 @@ fn main(): i32 {
         records = [path for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
                    if json.loads(path.read_text())["output"] == str(executable)]
         self.assertTrue(records, "the lowering assertion must inspect a generated artifact")
-        return [(path.parent / "module.ll").read_text() for path in records]
+        return [slot_ir(path.parent) for path in records]
 
     # Struct, enum, array, optional and result types; slices `{ ptr, i64 }` and overflow pairs
     # `{ iN, i1 }` stay first-class. `{ i32, i32` is the flat leaf literal of a nested Direct

@@ -54,9 +54,10 @@ class ProjectTests(unittest.TestCase):
             self.assertEqual(len(built['packages']),2)
             self.assertIn('execution',[phase['name'] for phase in built['phases']])
             self.assertFalse(built['program_output_truncated'])
-        objects=lambda: {str(p):p.stat().st_mtime_ns for p in (app/'.crux/compiler/cache').glob('*/module.o')}
+        objects=lambda: {str(p):p.stat().st_mtime_ns for p in (app/'.crux/compiler/cache').glob('*/cgu-*.o')}
         initial_objects=objects()
-        self.assertEqual(len(initial_objects),2)
+        # Two modules: the debug build has one CGU per module, the release build one (P1c D33).
+        self.assertEqual(len(initial_objects),3)
         noop=self.invoke('run','--manifest-path',app/'crux.toml','--offline','--locked')
         self.assertTrue(noop['phases'][0]['cache_hit'])
         self.assertEqual(objects(),initial_objects,'no-op must reuse compiler objects')

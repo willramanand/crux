@@ -846,7 +846,11 @@ struct LoweringOptions {
     // error ("Cannot select"; CRUX_INTERNAL_IR_FAULT=llvm-fatal, D24).
     bool fatal_fault = false;
 };
-std::string llvm_ir(const Program& program, const LoweringOptions& options = {});
+struct Partition;
+// The textual IR of CGU `cgu` of `partition` (codegen/cgu.hpp): what --emit-llvm writes as
+// `ir/<cgu>.ll` and the sink check compares with the module LLVM built.
+std::string llvm_ir(const Program& program, const Partition& partition, size_t cgu,
+                    const LoweringOptions& options = {});
 // Internal fault injection (src/ir_failure.cpp): CRUX_INTERNAL_IR_FAULT makes code generation
 // fail on purpose, so every internal-error path is testable in every build type. ir-text
 // appends a parse error to the text LLVM parses (inject_ir_fault); ir-verify makes lowering add a

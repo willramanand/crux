@@ -1,5 +1,7 @@
 #include "lowering/sink.hpp"
 
+#include <algorithm>
+#include <cctype>
 #include <stdexcept>
 
 namespace crux::lowering {
@@ -16,6 +18,32 @@ std::string result_text(const Callee& callee) {
     return callee.result_attributes.empty()
                ? callee.result.text()
                : attributes_text(callee.result_attributes) + ' ' + callee.result.text();
+}
+// `@name`, or `@"name"` when the name holds a character an unquoted LLVM identifier cannot
+// (a drop helper names its type: `crux_drop$Owner<main.Node>`); `"`, `\` and control bytes are
+// escaped as `\XX`, as LLVM prints them.
+std::string function_name(const std::string& name) {
+    const auto plain = [](unsigned char c) {
+        return std::isalnum(c) != 0 || c == '-' || c == '$' || c == '.' || c == '_';
+    };
+    if (!name.empty() && std::isdigit(static_cast<unsigned char>(name[0])) == 0 &&
+        std::all_of(name.begin(), name.end(),
+                    [&](char c) { return plain(static_cast<unsigned char>(c)); })) {
+        return '@' + name;
+    }
+    static constexpr char digits[] = "0123456789ABCDEF";
+    std::string out = "@\"";
+    for (const char c : name) {
+        const auto byte = static_cast<unsigned char>(c);
+        if (byte < 0x20 || byte >= 0x7F || c == '"' || c == '\\') {
+            out += '\\';
+            out += digits[byte >> 4];
+            out += digits[byte & 15];
+        } else {
+            out += c;
+        }
+    }
+    return out + '"';
 }
 } // namespace
 
@@ -77,23 +105,42 @@ Ref TextSink::global(const std::string& name, const std::string& linkage, IrType
     return named(name);
 }
 void TextSink::declare(const Callee& callee) {
-    declarations << "declare " << callee.result.text() << " @" << callee.name << '('
+    declarations << "declare " << callee.result.text() << ' ' << function_name(callee.name) << '('
                  << join(callee.params) << ")\n";
+}
+void TextSink::declare_external(const Callee& callee) {
+    declarations << "declare hidden " << result_text(callee) << ' ' << function_name(callee.name)
+                 << '(';
+    const char* separator = "";
+    if (callee.sret) {
+        declarations << "ptr noalias sret(" << callee.sret.text() << ')';
+        separator = ", ";
+    }
+    for (size_t i = 0; i < callee.params.size(); ++i) {
+        declarations << separator << param_text(callee, i);
+        separator = ", ";
+    }
+    declarations << ")\n";
 }
 void TextSink::entry_point(const Callee& main) {
     const bool returns_status = main.result == types.i32();
     code << "define i32 @main() {\nentry:\n";
     if (returns_status) {
-        code << "  %status = call i32 @" << main.name << "()\n  ret i32 %status\n";
+        code << "  %status = call i32 " << function_name(main.name) << "()\n  ret i32 %status\n";
     } else {
-        code << "  call void @" << main.name << "()\n  ret i32 0\n";
+        code << "  call void " << function_name(main.name) << "()\n  ret i32 0\n";
     }
     code << "}\n";
 }
 
 void TextSink::define(const std::string& linkage, const Callee& callee,
                       const std::vector<Parameter>& parameters, const Attributes& attributes) {
-    code << "define " << linkage << ' ' << result_text(callee) << " @" << callee.name << '(';
+    const auto name = function_name(callee.name);
+    const bool comdat = linkage.starts_with("linkonce_odr");
+    if (comdat) {
+        declarations << '$' << name.substr(1) << " = comdat any\n";
+    }
+    code << "define " << linkage << ' ' << result_text(callee) << ' ' << name << '(';
     const char* separator = "";
     if (callee.sret) {
         code << "ptr noalias sret(" << callee.sret.text() << ") %ret";
@@ -111,7 +158,7 @@ void TextSink::define(const std::string& linkage, const Callee& callee,
     if (!attributes.empty()) {
         code << ' ' << attributes_text(attributes);
     }
-    code << " {\n";
+    code << (comdat ? " comdat {\n" : " {\n");
 }
 void TextSink::open(const std::string&, IrType) {
     code << "entry:\n";
@@ -224,7 +271,8 @@ Ref TextSink::call(const Callee& callee, const std::vector<Ref>& arguments, Ref 
             .append(" ")
             .append(spelling(arguments[i]));
     }
-    auto instruction_text = "call " + result_text(callee) + " @" + callee.name + "(" + args + ")";
+    auto instruction_text =
+        "call " + result_text(callee) + ' ' + function_name(callee.name) + "(" + args + ")";
     if (callee.result == types.void_type()) {
         line(instruction_text);
         return {};

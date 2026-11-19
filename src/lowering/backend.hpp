@@ -1,6 +1,7 @@
 #pragma once
 
 // Internal to src/lowering: the typed LLVM IR emitter behind crux::llvm_ir().
+#include "codegen/cgu.hpp"
 #include "lowering/builder.hpp"
 #include "lowering/ir.hpp"
 #include "lowering/sink.hpp"
@@ -12,9 +13,13 @@ namespace crux::lowering {
 // The IR type of a Crux type, interned in `types`.
 IrType ir_type(IrTypes& types, const Type& t);
 
+// Lowers one CGU (codegen/cgu.hpp): its functions, the drop helpers they need, the named types,
+// constants and external declarations they touch, and the entry point when the CGU holds unit 0.
 class Backend {
     Source* source = nullptr;
     const Program& program;
+    const Partition& partition;
+    const Cgu& cgu;
     Type current_result;
     LoweringOptions options;
     // The current unit's path, for panics.
@@ -83,7 +88,8 @@ class Backend {
     std::vector<Addr> statement_slots;
     // Constant array literals by type + value text, each emitted once per module.
     std::map<std::string, Addr> array_constants;
-    // Module constants by link name.
+    // Module constants by link name: the CGU's own units' (internal), then imported ones copied
+    // on first use (private, D34).
     std::map<std::string, Addr> constants;
 
     // ir.cpp: function framing, labels, runtime guards, memory helpers. All IR goes through `fn`
@@ -114,8 +120,16 @@ class Backend {
     // types.cpp: the IR type of a Crux type and its spelling.
     IrType ir(const Type& t);
     std::string ty(const Type& t);
-    void declare_types();
+    // IrTypes::on_named: registers and declares the body of a struct or enum the CGU touches
+    // (an enum is `{ i32, {variant 0 fields}, ... }`, a struct `{field, ...}`).
+    void define_named(IrType named);
     void declare_constants(const Unit& unit);
+    // The global of the module constant `link_name`; an imported one is copied into this CGU
+    // as a `private constant` on first use.
+    const Addr& constant(const std::string& link_name);
+    // D34: `hidden` (external) for a function other CGUs may call (`pub` or a destructor), else
+    // `internal`; everything is `internal` in the whole-program CGU.
+    std::string linkage(const Function& f) const;
 
     // abi.cpp: internal calling convention, signatures, prologue, calls, returns, entry point.
     // Scalars pass as SSA values. Memory values without an array inside and at most
@@ -141,7 +155,8 @@ class Backend {
     Addr result_slot;
     // The result goes through the sret pointer `%ret` (result_slot) rather than `%retslot`.
     bool result_indirect = false;
-    // The IR signature of `f`; run() registers every one before any body is lowered.
+    // The IR signature of `f`; run() registers the CGU's own before any body is lowered, and a
+    // call into another CGU registers its callee's on first use (ModuleBuilder::resolve).
     // A bool parameter (a Scalar one or an `i1` leaf of a Direct one) passes as `i8 zeroext`
     // and a bool result returns as `zeroext i1`: the register contract of C `bool` (clang:
     // `i1 zeroext` both ways, Windows and Linux x86-64), but FastISel cannot lower an `i1`
@@ -212,7 +227,11 @@ class Backend {
     void emit_drop(const Type& type);
 
   public:
-    Backend(const Program& program, const LoweringOptions& options, IrTypes& types, Sink& sink);
+    Backend(const Program& program, const Partition& partition, size_t cgu,
+            const LoweringOptions& options, IrTypes& types, Sink& sink);
+    ~Backend();
+    Backend(const Backend&) = delete;
+    Backend& operator=(const Backend&) = delete;
     void run();
     const IrCounts& counts() const {
         return module.counts();

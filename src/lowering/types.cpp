@@ -61,20 +61,28 @@ std::string Backend::drop_name(const Type& type) {
     if (found != drop_names.end()) {
         return found->second;
     }
-    auto name = "crux_user_drop_" + std::to_string(drop_types.size());
+    // Named after the type, not a counter: every CGU that drops the type defines the same
+    // helper, which the linker folds (D34).
+    auto name = "crux_drop$" + type.name;
     drop_names[type.name] = name;
     drop_types.push_back(type);
     module.declare({name, types.void_type(), {types.ptr()}, {ir(type)}, {}});
     return name;
 }
-// Registers every named body, so field access through the builder is checked, and declares it:
-// an enum is `{ i32, {variant 0 fields}, ... }`, a struct `{field, ...}`.
-void Backend::declare_types() {
-    auto declare = [&](const Type& type, IrType body) { module.define_type(ir(type), body); };
-    for (const auto& unit : program.units) {
-        for (const auto& enumeration : unit->module.enumerations) {
+// Registers a named body on first use, so field access through the builder is checked, and
+// declares it. A field's own named type is defined (recursively) while the body is built; a
+// struct reaches itself only through a pointer, which never names the pointee.
+void Backend::define_named(IrType named) {
+    static constexpr std::string_view prefix = "%crux_user_";
+    const auto& spelling = named.text();
+    if (!spelling.starts_with(prefix)) {
+        throw std::logic_error("internal error: IR type mismatch: unknown named type " + spelling);
+    }
+    const auto name = spelling.substr(prefix.size());
+    if (program.enumerations) {
+        if (auto found = program.enumerations->find(name); found != program.enumerations->end()) {
             std::vector<IrType> fields{types.i32()};
-            for (const auto& variant : enumeration.variants) {
+            for (const auto& variant : found->second->variants) {
                 std::vector<IrType> payload;
                 payload.reserve(variant.fields.size());
                 for (const auto& field : variant.fields) {
@@ -82,25 +90,46 @@ void Backend::declare_types() {
                 }
                 fields.push_back(types.literal(payload, false));
             }
-            declare(enumeration.type, types.literal(fields, true));
+            module.define_type(named, types.literal(fields, true));
+            return;
         }
-        for (const auto& structure : unit->module.structures) {
+    }
+    if (program.structures) {
+        if (auto found = program.structures->find(name); found != program.structures->end()) {
             std::vector<IrType> fields;
-            fields.reserve(structure.fields.size());
-            for (const auto& field : structure.fields) {
+            fields.reserve(found->second->fields.size());
+            for (const auto& field : found->second->fields) {
                 fields.push_back(ir(field.type));
             }
-            declare(structure.type, types.literal(fields, false));
+            module.define_type(named, types.literal(fields, false));
+            return;
         }
     }
+    throw std::logic_error("internal error: IR type mismatch: no struct or enum " + name);
 }
+namespace {
+Init constant_value(const Constant& c) {
+    return c.expr->floating_constant ? Init::floating(floating_bits(*c.expr->floating_constant))
+                                     : Init::integer(number(*c.expr->constant));
+}
+} // namespace
 void Backend::declare_constants(const Unit& unit) {
     for (const auto& c : unit.module.constants) {
-        auto value = c.expr->floating_constant
-                         ? Init::floating(floating_bits(*c.expr->floating_constant))
-                         : Init::integer(number(*c.expr->constant));
         constants[c.link_name] =
-            module.global('@' + c.link_name, "internal constant", ir(c.type), value);
+            module.global('@' + c.link_name, "internal constant", ir(c.type), constant_value(c));
     }
+}
+const Addr& Backend::constant(const std::string& link_name) {
+    auto found = constants.find(link_name);
+    if (found != constants.end()) {
+        return found->second;
+    }
+    const auto imported = partition.constants.find(link_name);
+    if (imported == partition.constants.end()) {
+        throw std::logic_error("internal error: IR type mismatch: unknown constant @" + link_name);
+    }
+    const auto& c = *imported->second;
+    return constants[link_name] =
+               module.global('@' + link_name, "private constant", ir(c.type), constant_value(c));
 }
 } // namespace crux::lowering

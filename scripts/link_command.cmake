@@ -20,7 +20,7 @@ if(WIN32)
   set(crux_link_output "crux-link-output.exe")
   # 8 MiB main stack, the Linux/macOS default: values up to the 1 MiB storage limit live in
   # frames. Overflow still faults on the guard page (__chkstk probes).
-  set(crux_link_flags -fuse-ld=lld "-Wl,/OPT:REF" "-Wl,/STACK:8388608")
+  set(crux_link_flags -fuse-ld=lld "-Wl,/OPT:REF" "-Wl,/STACK:8388608" "-Wl,/Brepro")
   foreach(path IN LISTS CRUX_HOST_LIB)
     if(path)
       list(APPEND crux_link_flags "-L${path}")

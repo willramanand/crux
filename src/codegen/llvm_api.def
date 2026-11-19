@@ -126,5 +126,9 @@ CRUX_LLVM_FN(LLVMParseIRInContext2)
 // 11b (D24): LLVM fatal errors end in an E9001 report (crash.hpp).
 CRUX_LLVM_FN(LLVMInstallFatalErrorHandler)
 CRUX_LLVM_FN(LLVMResetFatalErrorHandler)
+// P1c 12a (D34): cross-CGU linkage: hidden visibility, drop helpers in a comdat of their own name.
+CRUX_LLVM_FN(LLVMSetVisibility)
+CRUX_LLVM_FN(LLVMGetOrInsertComdat)
+CRUX_LLVM_FN(LLVMSetComdat)
 #undef CRUX_LLVM_FN
 #undef CRUX_LLVM_INIT

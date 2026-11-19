@@ -95,7 +95,7 @@ void Backend::begin_function(const Function& f) {
         attributes.strings.emplace_back("probe-stack", "inline-asm");
     }
     const auto& callee = module.callee(f.link_name);
-    fn.define("internal", callee, parameters, attributes);
+    fn.define(linkage(f), callee, parameters, attributes);
     result_slot = {};
     result_indirect = result == Passing::Indirect;
     if (result_indirect) {

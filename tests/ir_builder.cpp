@@ -574,6 +574,54 @@ void arguments() {
     require(static_cast<bool>(f.fn.stack_slot("%s0", t.i32())) && static_cast<bool>(wide),
             "a slot and a typed value are true");
 }
+// P1c 12a (D34): linkage spellings, comdat for linkonce_odr, cross-CGU `declare hidden` on a
+// callee miss through ModuleBuilder::resolve, quoted names, and per-function label ids.
+void cgu_linkage() {
+    IrTypes t;
+    TextSink sink{t};
+    ModuleBuilder module{t, sink};
+    FunctionBuilder fn{t, module};
+    const Callee other{"crux_fn_a$b", t.i32(), {t.i8()}, {{}}, {}, {{{Attribute::ZeroExt}}}};
+    int resolved = 0;
+    module.resolve = [&](const std::string& name) -> std::optional<Callee> {
+        ++resolved;
+        return name == other.name ? std::optional<Callee>(other) : std::nullopt;
+    };
+    require(module.callee(other.name) == other && module.callee(other.name) == other &&
+                resolved == 1,
+            "a miss resolves once");
+    bool threw = false;
+    try {
+        module.callee("missing");
+    } catch (const std::logic_error&) {
+        threw = true;
+    }
+    require(threw, "an unresolved callee is an internal error");
+    const Callee helper{"crux_drop$a.T", t.void_type(), {t.ptr()}, {IrType{}}, {}};
+    const Callee spaced{"odd \"name\"", t.void_type(), {}, {}, {}};
+    module.declare(helper);
+    module.declare(spaced);
+    for (const auto* callee : {&helper, &spaced}) {
+        fn.define(callee == &helper ? "linkonce_odr hidden" : "hidden", *callee,
+                  callee == &helper ? std::vector<Parameter>{{{}, "%object"}}
+                                    : std::vector<Parameter>{},
+                  {});
+        const auto next = fn.label();
+        fn.jump(next);
+        fn.begin(next);
+        fn.ret();
+        fn.close();
+    }
+    require(sink.declarations_text() == "declare hidden i32 @crux_fn_a$b(i8 zeroext)\n"
+                                        "$crux_drop$a.T = comdat any\n",
+            "declarations: " + sink.declarations_text());
+    const auto code = sink.take_code();
+    require(code == "define linkonce_odr hidden void @crux_drop$a.T(ptr %object) comdat {\nentry:\n"
+                    "  br label %b0\nb0:\n  ret void\n}\n\n"
+                    "define hidden void @\"odd \\22name\\22\"() {\nentry:\n  br label %b0\nb0:\n"
+                    "  ret void\n}\n\n",
+            "definitions: " + code);
+}
 } // namespace
 
 int main() {
@@ -582,6 +630,7 @@ int main() {
         goldens();
         mismatches();
         arguments();
+        cgu_linkage();
     } catch (const std::exception& error) {
         std::fprintf(stderr, "ir-builder: %s\n", error.what());
         return 1;

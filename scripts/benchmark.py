@@ -85,7 +85,9 @@ def main():
         # Use the configured pinned backend, without assuming clang is on PATH.
         toolchain = (cache/"inputs").read_text().splitlines()
         clang = toolchain[2]
-        objects = [str(cache/"module.o"), str(cache/"panic.o")]
+        # One object per CGU (P1c D33), in CGU order.
+        cgu_objects = sorted(cache.glob("cgu-*.o"), key=lambda p: int(p.stem.removeprefix("cgu-")))
+        objects = [*map(str, cgu_objects), str(cache/"panic.o")]
         link_output = str(folder/("link-only.exe" if os.name=="nt" else "link-only"))
         if args.legacy_link:
             # Control: the clang driver link cruxc used before fast-builds step 5.

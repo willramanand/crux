@@ -1,11 +1,12 @@
 """Snapshot the LLVM IR the compiler emits for a fixture corpus, and diff two snapshots.
 
   freeze SUITE_RUN CORPUS     copy every */main.cx fixture dir left by a test_compiler.py run
-  snapshot COMPILER CORPUS OUT  build each fixture (plain + --trace-resources), keep module.ll
+  snapshot COMPILER CORPUS OUT  build each fixture (plain + --trace-resources), keep its IR
+                                (the ir/<cgu>.ll texts concatenated in CGU order, P1c D35)
   diff A B [--normalize-prologue] [--normalize-host]
   verify SNAPSHOT [--llvm-as PATH]  parse + verify every snapshot .ll with llvm-as
 
-module.ll embeds the absolute source path, so both compilers must snapshot the same frozen
+The IR embeds the absolute source path, so both compilers must snapshot the same frozen
 corpus. --normalize-prologue compares each function's entry-block alloca prologue as a sorted
 multiset, renumbers %otN/%matchN/%deferN by first use in the body and drops allocas the body
 never references (reported); everything after the prologue must match exactly.
@@ -61,16 +62,17 @@ def build(compiler, corpus, out, folder, mode):
             status = diagnostics[0]["code"] if diagnostics else f"exit {run.returncode}"
         except (json.JSONDecodeError, KeyError):
             status = f"exit {run.returncode}"
-    ir = None
+    irs = None
     for metadata in (work / "cache").glob("cache/*/metadata.json"):
         if Path(json.loads(metadata.read_text())["output"]) == binary:
-            ir = metadata.parent / "module.ll"
-    if status == "ok" and ir is None:
+            # One text per CGU (P1c D35), concatenated in CGU order.
+            irs = sorted((metadata.parent / "ir").glob("*.ll"), key=lambda path: int(path.stem))
+    if status == "ok" and not irs:
         status = "no-ir"
-    if ir is not None and ir.is_file():
+    if irs:
         target = out / "ir" / mode / (name + ".ll")
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(ir, target)
+        target.write_bytes(b"".join(path.read_bytes() for path in irs))
     shutil.rmtree(work, ignore_errors=True)
     return name, mode, status
 
@@ -151,7 +153,7 @@ def normalize(text, stats):
     return "\n".join(out) + "\n"
 
 
-HOST_SOURCE = re.compile(r'^(@\.source\.\d+) = private unnamed_addr constant \[\d+ x i8\] c".*"$', re.M)
+HOST_SOURCE = re.compile(r'^(@\.source(?:\.\d+)?) = private unnamed_addr constant \[\d+ x i8\] c".*"$', re.M)
 HOST_TRIPLE = re.compile(r'^target triple = ".*"$', re.M)
 HOST_LAYOUT = re.compile(r'^target datalayout = ".*"$', re.M)
 
@@ -214,9 +216,16 @@ def verify(args):
     files = sorted((snapshot_dir / "ir").rglob("*.ll"))
 
     def check(path):
-        run = subprocess.run([args.llvm_as, str(path), "-o", os.devnull], capture_output=True, text=True,
-                             encoding="utf-8", errors="replace")
-        return path, run.returncode, run.stderr
+        # A snapshot file is the CGU texts concatenated (P1c D35); each CGU is its own module,
+        # starting at the lowering header line.
+        text = path.read_text(encoding="utf-8")
+        parts = re.split(r"(?m)^(?=; Crux typed value lowering)", text)
+        for part in (part for part in parts if part.strip()):
+            run = subprocess.run([args.llvm_as, "-", "-o", os.devnull], input=part, capture_output=True,
+                                 text=True, encoding="utf-8", errors="replace")
+            if run.returncode:
+                return path, run.returncode, run.stderr
+        return path, 0, ""
 
     failures = []
     with ThreadPoolExecutor(args.jobs) as pool:

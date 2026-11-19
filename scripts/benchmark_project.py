@@ -74,7 +74,7 @@ def main():
                 command.append("--release")
 
             def objects():
-                return {p: p.stat().st_mtime_ns for p in (app / ".crux/compiler/cache").glob("*/module.o")}
+                return {p: p.stat().st_mtime_ns for p in (app / ".crux/compiler/cache").glob("*/cgu-*.o")}
 
             def build(case):
                 start = time.perf_counter()

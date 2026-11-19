@@ -180,8 +180,8 @@ std::string sink_mismatch(const LlvmApi& api, const std::string& text, LLVMModul
     return "";
 }
 
-std::string check_sinks(const Program& program, const LoweringOptions& options,
-                        const std::string& text) {
+std::string check_sinks(const Program& program, const Partition& partition, size_t cgu,
+                        const LoweringOptions& options, const std::string& text) {
     const auto& api = llvm_api();
     // Module before context, on every path (a throw from lowering included: the LlvmSink inside
     // lower_to_llvm disposes its own module first).
@@ -201,7 +201,7 @@ std::string check_sinks(const Program& program, const LoweringOptions& options,
         LLVMModuleRef module = nullptr;
     };
     Owned owned(api);
-    owned.module = lower_to_llvm(program, options, owned.context, true);
+    owned.module = lower_to_llvm(program, partition, cgu, options, owned.context, true);
     return sink_mismatch(api, text, owned.module);
 }
 

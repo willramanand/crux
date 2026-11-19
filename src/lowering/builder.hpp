@@ -112,8 +112,12 @@ class IrTypes {
     // `{ a, b }` when spaced, else `{a, b}` (`{}` when empty).
     IrType literal(const std::vector<IrType>& fields, bool spaced);
     IrType array(uint64_t length, IrType element);
-    // `%name`; field access needs set_body first.
+    // `%name`; field access needs set_body first. The first call for a name runs `on_named`.
     IrType named(const std::string& name);
+    // Set by lowering, which defines each named struct on first use (fast-builds-p1c 12a: a CGU
+    // declares only the types it touches). Runs after the node exists, so it may call named()
+    // again, for the same name (returns the node) or for the types of its fields.
+    std::function<void(IrType)> on_named;
     // Registers the fields of a named struct; registering a different body again throws.
     void set_body(IrType named, const std::vector<IrType>& fields);
     // The fields of a literal struct or of a named struct with a body; nullptr otherwise.
@@ -288,7 +292,11 @@ class ModuleBuilder {
     // nothing: a function is declared by its definition, and the runtime's by the sink's own
     // preamble.
     void declare(const Callee& callee);
-    const Callee& callee(const std::string& name) const;
+    // The registered signature of `name`. On a miss, `resolve` (when set) may supply the
+    // signature of a function another CGU defines: it is registered and declared to the sink as
+    // an external function (Sink::declare_external). Otherwise a miss throws.
+    const Callee& callee(const std::string& name);
+    std::function<std::optional<Callee>(const std::string&)> resolve;
     // Records an LLVM intrinsic and declares it to the sink on first use.
     const Callee& intrinsic(const Callee& callee);
     // What this module emitted so far (the perf gate counters, lowering::IrCounts): FunctionBuilder
@@ -477,7 +485,7 @@ class FunctionBuilder {
     IrType result;
     // The parameters define() named -> their signature types (argument()).
     std::map<std::string, IrType> parameter_types;
-    // 64-bit: labels and counters number across the whole program's module, so a 32-bit counter
+    // Per function (reset by define()); 64-bit: a function may be any size, so a 32-bit counter
     // would be a program-size cap (and signed overflow undefined).
     uint64_t label_id = 0, counter_id = 0;
     bool terminated = false;

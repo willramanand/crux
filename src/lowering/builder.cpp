@@ -248,7 +248,12 @@ IrType IrTypes::named(const std::string& name) {
     if (found != nodes.end()) {
         return IrType(found->second.get());
     }
-    return intern({IrTypeNode::Struct, 0, 0, {}, {}, true, false, std::move(spelling)});
+    const auto created =
+        intern({IrTypeNode::Struct, 0, 0, {}, {}, true, false, std::move(spelling)});
+    if (on_named) {
+        on_named(created);
+    }
+    return created;
 }
 void IrTypes::set_body(IrType named_type, const std::vector<IrType>& fields) {
     auto& node = *nodes.at(named_type.text());
@@ -488,10 +493,16 @@ void ModuleBuilder::declare(const Callee& callee) {
                                callee.name);
     }
 }
-const Callee& ModuleBuilder::callee(const std::string& name) const {
+const Callee& ModuleBuilder::callee(const std::string& name) {
     auto found = callees.find(name);
     if (found == callees.end()) {
-        throw std::logic_error("internal error: IR type mismatch: call to undeclared @" + name);
+        auto external = resolve ? resolve(name) : std::nullopt;
+        if (!external) {
+            throw std::logic_error("internal error: IR type mismatch: call to undeclared @" + name);
+        }
+        // resolve() may register further signatures (none under this name): emplace after it.
+        found = callees.emplace(name, std::move(*external)).first;
+        sink.declare_external(found->second);
     }
     return found->second;
 }
@@ -532,6 +543,10 @@ void FunctionBuilder::define(const std::string& linkage, const Callee& callee,
                       callee.name);
     }
     parameter_types.clear();
+    // Labels and counters number per function: a function's text never depends on what the CGU
+    // lowered before it (fast-builds-p1c 12a).
+    label_id = 0;
+    counter_id = 0;
     for (size_t i = 0; i < parameters.size(); ++i) {
         parameter_types[parameters[i].name] = callee.params[i];
     }

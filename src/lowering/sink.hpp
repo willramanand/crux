@@ -14,6 +14,7 @@
 namespace crux {
 struct Program;
 struct LoweringOptions;
+struct Partition;
 } // namespace crux
 
 namespace crux::lowering {
@@ -30,11 +31,16 @@ class Sink {
     // An external function the module calls but does not define: an LLVM intrinsic, declared on
     // first use. The module's own functions and the runtime's are not declared here.
     virtual void declare(const Callee& callee) = 0;
+    // A function another CGU defines (fast-builds-p1c D34): `declare hidden` with the full
+    // signature (sret and parameter attributes), so a call to it binds within the executable.
+    virtual void declare_external(const Callee& callee) = 0;
     // `define i32 @main()` calling the checked `main`.
     virtual void entry_point(const Callee& main) = 0;
 
     // Function. `define` writes the header of a registered signature; `open` starts the body;
-    // `close` ends it. Entry-block slots come before the body, in creation order.
+    // `close` ends it. Entry-block slots come before the body, in creation order. `linkage` is
+    // `internal`, `private`, `hidden` (external, hidden visibility) or `linkonce_odr hidden`
+    // (also placed in a comdat `any` of its own name, D34).
     virtual void define(const std::string& linkage, const Callee& callee,
                         const std::vector<Parameter>& parameters, const Attributes& attributes) = 0;
     virtual void open(const std::string& name, IrType result) = 0;
@@ -116,6 +122,7 @@ class TextSink final : public Sink {
     Ref global(const std::string& name, const std::string& linkage, IrType type,
                const Init& init) override;
     void declare(const Callee& callee) override;
+    void declare_external(const Callee& callee) override;
     void entry_point(const Callee& main) override;
     void define(const std::string& linkage, const Callee& callee,
                 const std::vector<Parameter>& parameters, const Attributes& attributes) override;
@@ -170,7 +177,9 @@ class TextSink final : public Sink {
     uint64_t temporary = 0;
 };
 
-// Lowers `program` into `sink` (crux::llvm_ir passes a TextSink, lower_to_llvm an LlvmSink);
-// `types` owns every IR type the sink sees. Returns what was emitted (IrCounts).
-IrCounts lower(const Program& program, const LoweringOptions& options, IrTypes& types, Sink& sink);
+// Lowers CGU `cgu` of `partition` (codegen/cgu.hpp) into `sink` (crux::llvm_ir passes a
+// TextSink, lower_to_llvm an LlvmSink); `types` (fresh per CGU) owns every IR type the sink
+// sees. Returns what was emitted (IrCounts).
+IrCounts lower(const Program& program, const Partition& partition, size_t cgu,
+               const LoweringOptions& options, IrTypes& types, Sink& sink);
 } // namespace crux::lowering

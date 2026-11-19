@@ -53,6 +53,10 @@ commit). Seams cite main @5e4e7da; locate by symbol if off.
     reported `passed`, metadata.json untouched, LLVM not loaded (no warnings exist to replay: errors only).
 43. D43 (16): phase passes on O0 cold + no-op budgets (10k / 100k) + exact CGU reuse counts. One-body / public
     rows recorded; misses -> call with data (frontend scale moved to P2); never loosened without user.
+55. D55 (12a, builder default): whole-program CGU (O2) keeps every function + drop helper `internal` (no
+    cross-CGU refs -> O2 IR = pre-12a modulo names); `@.source.<i>` there, `@.source` per module CGU. A module
+    with no functions is still a CGU (one object; cgus_built = modules at O0). Entry point + fault injections in
+    unit 0's CGU. Alt: drop empty CGUs (12b drops empty buckets only).
 
 ## File map
 - New: `src/codegen/{cgu,pool}.{hpp,cpp}`, `src/{hash,build_cache}.{hpp,cpp}`, `third_party/blake3/**`,
@@ -164,3 +168,27 @@ at 12a, 14b, 15. Snapshot re-freeze 12a only. Diagnostics unchanged.
 - Opus `builder`: 12a, 13, 14b, 14c, 15, 16. Sonnet: 12b, 14a. Reviewer high: all except 12b / 14a (medium).
 - Order: 12a -> 12b -> 13 -> 14a -> 14b -> 14c -> 15 -> 16. 14a may run beside 12b-13 when parallel lanes are on
   (disjoint files except CMakeLists).
+
+## Implementation notes
+
+### 12a (branch `p1c-12a-cgu`)
+- Slot layout: `cgu-<i>.o` per CGU (i = position in `partition().cgus`), `ir/<i>.ll` under `--emit-llvm`; stale
+  higher indexes + pre-12a `module.o` / `module.ll` removed at publish; `failed-module.ll` = failing CGU's text.
+  Key stays `crux-cache-4` (build id covers it, Format-bump plan). Hit -> `cgus_reused` += CGU count.
+- O0 CGU count = module count incl. main (10k: 20 units + main = 21, not 20 as `### 12a` said); empty modules keep
+  an (empty) object (D55). Entry point + IR fault hooks (ir-text / verify / crash / abort) live in CGU of unit 0 /
+  CGU 0. One `LlvmFatalScope` over the loop; stage times `+=` per CGU.
+- Cross-CGU: callee miss -> `ModuleBuilder::resolve` -> `declare hidden` (full signature + attrs); imported
+  constants -> `private` copy under the same name; named types on first use (`IrTypes::on_named`).
+- `crux_drop$<type>` names hold spaces / parens / `<>` (`own (m.T)`): TextSink quotes `@"..."` (`\XX` for `"`, `\`,
+  controls), comdat `$"..." = comdat any`. Objects: Windows direct `REL32`, Linux `PLT32` / `PC32`; 0 GOT relocs.
+- Stop-if checks clean: interning is name-keyed (output order-independent; 5 cold 10k builds byte-identical incl.
+  exe with `/Brepro`); every cross-unit fact lowering reads (layouts, pub signatures, pub constants, destructor
+  flag -> link name) is in `interface_text`.
+- G5 re-freeze `snap-12a` vs `snap-10a-d26` (sink check on), classifier `C:\repos\tmp\p12a\classify.py` (scratch):
+  2360/2362 files differ, 0 residue after classes: names 2360 (`@.source.<i>` -> `@.source`, drop helpers by
+  body), linkage 2360 (`internal` / `hidden` / `linkonce_odr hidden` + comdat, `private` constant copies),
+  labels 1394 (per-function `%bN` / counter renumbering), decls 570 (`declare hidden`, `$x = comdat any`, named
+  types + `@.source` / constants no function in the CGU uses). 2 files missing: `run-c5wldbwe/case_1` (301
+  modules) -> lld-link argv > 32767 chars at the snapshot's deep paths -> "cannot launch" E9000. Fixed by 12b's
+  `link.rsp`; 12a alone regresses ~300+ module projects (deep cache paths).

@@ -3,7 +3,8 @@
 namespace crux::lowering {
 void Backend::emit_drop(const Type& type) {
     const auto& name = drop_names.at(type.name);
-    fn.define("internal", module.callee(name), {{{}, "%object"}}, {});
+    fn.define(cgu.whole_program ? "internal" : "linkonce_odr hidden", module.callee(name),
+              {{{}, "%object"}}, {});
     const auto object = fn.parameter("%object", ir(type));
     // crux_note_drop(label) under --trace-resources.
     auto note = [&] {
@@ -73,8 +74,10 @@ void Backend::emit_drop(const Type& type) {
     fn.ret();
     close_function();
 }
-Backend::Backend(const Program& program, const LoweringOptions& options, IrTypes& types, Sink& sink)
-    : program(program), options(options), types(types), sink(sink) {
+Backend::Backend(const Program& program, const Partition& partition, size_t cgu,
+                 const LoweringOptions& options, IrTypes& types, Sink& sink)
+    : program(program), partition(partition), cgu(partition.cgus.at(cgu)), options(options),
+      types(types), sink(sink) {
     // memory() runs per expression; one hash probe replaces two ordered-map walks. The keys view
     // the checker's maps, which lowering never changes.
     if (program.structures) {
@@ -87,6 +90,16 @@ Backend::Backend(const Program& program, const LoweringOptions& options, IrTypes
             memory_names.insert(entry.first);
         }
     }
+    // A CGU declares only the named types it touches, each on first use.
+    types.on_named = [this](IrType named) { define_named(named); };
+    // A call into another CGU declares the callee from its signature (fast-builds-p1c 12a).
+    module.resolve = [this](const std::string& name) -> std::optional<Callee> {
+        const auto found = this->partition.functions.find(name);
+        if (found == this->partition.functions.end()) {
+            return std::nullopt;
+        }
+        return signature(*found->second);
+    };
     // The runtime (runtime/panic.c); run() prints these declarations.
     auto ptr = types.ptr(), i32 = types.i32(), none = types.void_type();
     module.declare({"crux_panic", none, {ptr, ptr, i32, i32}, {}, {}});
@@ -94,55 +107,76 @@ Backend::Backend(const Program& program, const LoweringOptions& options, IrTypes
     module.declare({"crux_deallocate", none, {ptr, ptr}, {}, {}});
     module.declare({"crux_note_drop", none, {ptr}, {}, {}});
 }
+Backend::~Backend() {
+    types.on_named = nullptr;
+}
+std::string Backend::linkage(const Function& f) const {
+    return !cgu.whole_program && (f.public_symbol || !f.destructor_target.empty()) ? "hidden"
+                                                                                   : "internal";
+}
 void Backend::run() {
-    declare_types();
-    // Every signature first, so calls and drop helpers find their callee before its definition.
-    for (size_t index : program.order) {
-        for (const auto& f : program.units[index]->module.functions) {
-            module.declare(signature(f));
+    // The CGU's own signatures first, so calls and drop helpers find their callee before its
+    // definition; any other callee is declared on first call (ModuleBuilder::resolve).
+    for (const auto& entry : cgu.fns) {
+        module.declare(signature(*entry.function));
+    }
+    // The constants of the CGU's units (internal); imported ones are copied on first use.
+    for (size_t i = 0; i < cgu.fns.size(); ++i) {
+        if (i == 0 || cgu.fns[i].unit != cgu.fns[i - 1].unit) {
+            declare_constants(*program.units[cgu.fns[i].unit]);
         }
     }
-    for (size_t index : program.order) {
-        const auto& unit = *program.units[index];
-        source = unit.source;
-        declare_constants(unit);
-        const auto& path = unit.runtime_path.empty() ? source->path : unit.runtime_path;
-        source_global =
-            module.global("@.source." + std::to_string(index), "private unnamed_addr constant",
-                          types.array(path.size() + 1, types.i8()), Init::bytes(path));
-        for (const auto& f : unit.module.functions) {
-            current_result = f.result;
-            owned_temporary_id = 0;
-            scratch_id = 0;
-            locals.clear();
-            owned_temporaries.clear();
-            deferred_calls.clear();
-            matches.clear();
-            pending_temporaries.clear();
-            scopes = {{}};
-            begin_function(f);
-            if (options.type_fault) {
-                // Fault injection: an i64 stored through a pointer to i32 must never print.
-                fn.store(fn.integer(types.i64(), "0"), fn.stack_slot("%crux.fault", types.i32()));
-            }
-            statement(*f.body);
-            if (!fn.ended()) {
-                cleanup_from(0);
-                if (f.result.name == "void") {
-                    fn.ret();
-                } else {
-                    fn.unreachable();
-                }
-            }
-            close_function();
+    for (size_t i = 0; i < cgu.fns.size(); ++i) {
+        const auto& [index, function] = cgu.fns[i];
+        const auto& f = *function;
+        if (i == 0 || index != cgu.fns[i - 1].unit) {
+            const auto& unit = *program.units[index];
+            source = unit.source;
+            const auto& path = unit.runtime_path.empty() ? source->path : unit.runtime_path;
+            // One unit per CGU (O0): `@.source`, whatever the unit's index in this program.
+            source_global = module.global(
+                cgu.whole_program ? "@.source." + std::to_string(index) : std::string("@.source"),
+                "private unnamed_addr constant", types.array(path.size() + 1, types.i8()),
+                Init::bytes(path));
         }
+        current_result = f.result;
+        owned_temporary_id = 0;
+        scratch_id = 0;
+        locals.clear();
+        owned_temporaries.clear();
+        deferred_calls.clear();
+        matches.clear();
+        pending_temporaries.clear();
+        scopes = {{}};
+        begin_function(f);
+        if (options.type_fault) {
+            // Fault injection: an i64 stored through a pointer to i32 must never print.
+            fn.store(fn.integer(types.i64(), "0"), fn.stack_slot("%crux.fault", types.i32()));
+        }
+        statement(*f.body);
+        if (!fn.ended()) {
+            cleanup_from(0);
+            if (f.result.name == "void") {
+                fn.ret();
+            } else {
+                fn.unreachable();
+            }
+        }
+        close_function();
     }
-    emit_entry_point();
+    const bool entry = cgu.whole_program || (cgu.unit == 0 && cgu.bucket == 0);
+    if (entry) {
+        emit_entry_point();
+    }
     for (size_t i = 0; i < drop_types.size(); ++i) {
         // Emitting a child helper can grow the queue.
         auto type = drop_types[i];
         emit_drop(type);
     }
+    if (!entry) {
+        return;
+    }
+    // The fault injections go to the entry CGU only.
     if (options.verify_fault) {
         // Fault injection: a definition whose entry block never ends; only the LLVM verifier
         // can reject it (the builder takes it as already terminated).
@@ -164,18 +198,20 @@ void Backend::run() {
         close_function();
     }
 }
-IrCounts lower(const Program& program, const LoweringOptions& options, IrTypes& types, Sink& sink) {
-    Backend backend(program, options, types, sink);
+IrCounts lower(const Program& program, const Partition& partition, size_t cgu,
+               const LoweringOptions& options, IrTypes& types, Sink& sink) {
+    Backend backend(program, partition, cgu, options, types, sink);
     backend.run();
     return backend.counts();
 }
 } // namespace crux::lowering
 
 namespace crux {
-std::string llvm_ir(const Program& program, const LoweringOptions& options) {
+std::string llvm_ir(const Program& program, const Partition& partition, size_t cgu,
+                    const LoweringOptions& options) {
     lowering::IrTypes types;
     lowering::TextSink sink(types, program.target->llvm_datalayout, program.target->llvm_triple);
-    lowering::lower(program, options, types, sink);
+    lowering::lower(program, partition, cgu, options, types, sink);
     return sink.finish();
 }
 } // namespace crux

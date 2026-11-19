@@ -7,7 +7,7 @@ namespace crux::lowering {
 Addr Backend::address(const Expr& e) {
     switch (e.kind) {
     case Expr::Name:
-        return e.link_name.empty() ? place(e.symbol) : constants.at(e.link_name);
+        return e.link_name.empty() ? place(e.symbol) : constant(e.link_name);
     case Expr::Dereference: {
         // A reference erases its referent's type in the IR.
         return Addr::assume(expression(*e.args[0]), ir(e.type));

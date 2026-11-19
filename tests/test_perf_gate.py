@@ -115,8 +115,9 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(entry["reason"], "test fixture")
         self.assertEqual(data["history"][-1]["reason"], "test fixture")
         cold, noop, edit = (entry["counters"][s] for s in ("cold", "noop", "one-body"))
+        # One CGU per module at O0 (P1c D33): the 10k project has 20 units + main.
         self.assertEqual((cold["cgus_built"], cold["cgus_reused"], noop["cgus_built"], noop["cgus_reused"]),
-                         (1, 0, 0, 1))
+                         (21, 0, 0, 21))
         self.assertEqual((cold["processes_spawned"], noop["processes_spawned"], edit["processes_spawned"]),
                          (1, 0, 1))  # link (in-process codegen, runtime embedded); nothing; link
         self.assertGreater(cold["functions_lowered"], 0)

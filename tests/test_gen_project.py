@@ -247,6 +247,35 @@ class GeneratorTests(unittest.TestCase):
                 self.assertEqual(reported["functions_reached"], reported["shape"]["functions"])
         self.build_and_run(project, "tiny-leaf")
 
+    def test_cgu_objects_deterministic(self):
+        # P1c 12a (D33): an O0 build makes one object per module, each from its own module, and
+        # five cold builds of the 10k project write byte-identical objects and executables
+        # (lld-link /Brepro on Windows: no timestamp in the image).
+        project = fresh("cgu-determinism")
+        shutil.copytree(self.base / "crux", project)
+        app = project / "app"
+        expected = json.loads((self.base / "project.json").read_text())["expected_exit"]
+        exe = app / ".crux" / "build" / "dev" / ("app" + EXE)
+        timings = project / "timings.json"
+        modules = len(list((app / "src").glob("*.cx")))
+        self.assertEqual(modules, self.info["shape"]["modules"] + 1)  # the units + main
+        digests = []
+        for build in range(5):
+            shutil.rmtree(app / ".crux", ignore_errors=True)
+            run = subprocess.run([str(TOOL), "build", "--manifest-path", str(app / "crux.toml"), "--offline",
+                                  "--timings", str(timings)], capture_output=True, text=True, timeout=600)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            counters = json.loads(timings.read_text())["counters"]
+            self.assertEqual((counters["cgus_built"], counters["cgus_reused"]), (modules, 0))
+            objects = sorted((app / ".crux" / "compiler" / "cache").glob("*/cgu-*.o"))
+            self.assertEqual(len(objects), modules)
+            digests.append({**{p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in objects},
+                            "exe": hashlib.sha256(exe.read_bytes()).hexdigest()})
+            self.assertEqual(subprocess.run([str(exe)], timeout=60).returncode, expected)
+        self.assertEqual(modules, 21)
+        for build, digest_set in enumerate(digests[1:], 2):
+            self.assertEqual(digest_set, digests[0], f"cold build {build} differs from build 1")
+
     def test_seed_sweep(self):
         # In process (no builds): full coverage, live edits and no u64 overflow across seeds.
         depths = set()

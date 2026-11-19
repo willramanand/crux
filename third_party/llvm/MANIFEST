@@ -1,5 +1,6 @@
 8d85c1057d742e597985c7d4e6320b015a9139385cff4cbae06ffc0ebe89afee  LICENSE.TXT
 b822af9c7ceb7efc92fa5a467e526c18e7a3fce427ec190d1eae906f85a22b50  include/llvm-c/Analysis.h
+21821baaae10c4079a244558d248fd6363c6489d194d63371afd18f815aa9310  include/llvm-c/Comdat.h
 0eaa6a9bf72d28e33590fd217f89f413fb418aed4cba9557177eb5b2388d7a24  include/llvm-c/Core.h
 443a1142ba0ec4bf930b07b593ad95208ae954b7eb936894300ead8729770be7  include/llvm-c/DataTypes.h
 dc0131614ca423510877f1605ae79cc33e3c02bed067e021cf7f46576643c7ae  include/llvm-c/Deprecated.h

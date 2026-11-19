@@ -63,7 +63,7 @@ benchmarks/performance/<UTC date>/<os>-builds-<label>.json:
              object, POSIX RUSAGE_CHILDREN; less sensitive to host contention than wall), cpu_median_ms,
              sample_contended (per sample: load before or after it was contended, or lease lapsed),
              lease_lapsed (per sample),
-             rebuilt (per sample; crux: cache entries whose module.o was rewritten, ninja: compile steps,
+             rebuilt (per sample; crux: cache entries whose objects were rewritten, ninja: compile steps,
              cargo: crates compiled, go: packages built, c3: null = always full), salts, exits, errors,
              load (sampled between builds: before each sample + after the last), contended}]
   ab: [{size, opt, scenario, a, b, pairs, ratio_median (median of per-sample a/b wall),
@@ -324,13 +324,13 @@ class Crux(Tool):
         remove(self.app() / ".crux")
 
     def entries(self):
-        """Cache entry -> module.o mtime (entries are keyed per build output, so a recompile rewrites
-        an existing entry's object rather than adding a directory)."""
+        """Cache entry -> its cgu-<i>.o mtimes (entries are keyed per build output, so a recompile
+        rewrites an existing entry's objects rather than adding a directory)."""
         cache = self.app() / ".crux" / "compiler" / "cache"
         found = {}
         for entry in cache.iterdir() if cache.is_dir() else ():
-            obj = entry / "module.o"
-            found[entry.name] = obj.stat().st_mtime_ns if obj.exists() else None
+            stamps = tuple(sorted((obj.name, obj.stat().st_mtime_ns) for obj in entry.glob("cgu-*.o")))
+            found[entry.name] = stamps or None
         return found
 
     def before(self):

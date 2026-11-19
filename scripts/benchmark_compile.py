@@ -398,10 +398,10 @@ def main():
                         if stage.get("cache_hit"):
                             raise RuntimeError(f"unexpected cache hit: {sample_dir}")
                         sample["milliseconds"] = stage["milliseconds"]
-                        # module.ll exists only under --emit-llvm (P1b D21): timed builds skip it.
-                        ir = next(sample_dir.glob("cache/cache/*/module.ll"), None)
-                        if ir is not None:
-                            sample["ir_bytes"] = ir.stat().st_size
+                        # ir/<cgu>.ll exist only under --emit-llvm (P1b D21): timed builds skip them.
+                        irs = list(sample_dir.glob("cache/cache/*/ir/*.ll"))
+                        if irs:
+                            sample["ir_bytes"] = sum(ir.stat().st_size for ir in irs)
                         run = subprocess.run([str(binary)], capture_output=True, timeout=60)
                         sample["run_exit"] = run.returncode
                         sample["run_correct"] = run.returncode == expected
@@ -418,9 +418,11 @@ def main():
                             if rebuild.returncode != 0:
                                 raise RuntimeError(f"--emit-llvm rebuild failed (rc {rebuild.returncode}): "
                                                    f"{(rebuild.stdout or '')[-800:]}{(rebuild.stderr or '')[-800:]}")
-                            ir = next(ir_cache.glob("cache/*/module.ll"), None)
-                            if ir is None:
-                                raise RuntimeError(f"--emit-llvm rebuild wrote no module.ll under {ir_cache}")
+                            # One source file -> one CGU (P1c D33): ir/0.ll is the whole module.
+                            irs = list(ir_cache.glob("cache/*/ir/*.ll"))
+                            if len(irs) != 1:
+                                raise RuntimeError(f"--emit-llvm rebuild wrote {len(irs)} CGU texts under {ir_cache}, expected 1")
+                            ir = irs[0]
                             sample["ir_bytes"] = ir.stat().st_size
                             entry["frames"] = frames(clang, ir, "-" + level, triple, sample_dir, env,
                                                      args.timeout)
