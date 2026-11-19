@@ -2683,6 +2683,76 @@ fn main():i32{
         after={p:p.stat().st_mtime_ns for p in (WORK/".crux").rglob("*") if p.is_file()}
         self.assertEqual(before,after)
 
+    def test_cache_security_audit(self):
+        """P1c 14c audit (docs/audits/2026-11-19-p1c-cache-security.md): the cache directory is
+        untrusted input. Rows: foreign cache (another secret) -> 0 reused; forged executable beside
+        a valid manifest -> relinked; interrupted write (CRUX_INTERNAL_CACHE_FAULT=before-manifest)
+        -> next build correct; link inputs = cache root + hex names / staging only."""
+        import re, shutil, tempfile
+        source=self.module_fixture({"main.cx":"module app; import dep; fn main():i32{return dep::v()+1;}",
+                                    "dep.cx":"module dep; pub fn v():i32{return 10;}"})
+        folder=source.parent
+        exe=".exe" if os.name=="nt" else ""
+        output=folder/("audit"+exe)
+        cache=folder/"cache root"
+        timing=folder/"timings.json"
+        # Keys live on a native file system (D62 refuses drvfs' 0777 modes under WSL).
+        keys=Path(tempfile.mkdtemp(prefix="crux-audit-"))
+        self.addCleanup(shutil.rmtree,keys,True)
+        def build(secret="a",**extra):
+            env={"CRUX_INTERNAL_CACHE_SECRET_FILE":str(keys/secret/"cache-key"),**extra}
+            return subprocess.run([str(COMPILER),"build",str(source),"-o",str(output),"--cache-root",str(cache),
+                                   "--timings",str(timing),"--format","json"],cwd=WORK,env=dict(os.environ,**env),
+                                  capture_output=True,text=True,encoding="utf-8",timeout=120)
+        def built(secret="a",**extra):
+            result=build(secret,**extra)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            data=json.loads(timing.read_text())
+            return data["cache_hit"],data["counters"]["cgus_built"],data["counters"]["cgus_reused"]
+        def run():
+            return subprocess.run([str(output)],timeout=10).returncode
+        self.assertEqual(built(),(False,2,0)); self.assertEqual(built(),(True,0,2)); self.assertEqual(run(),11)
+        # Foreign cache: the same tree built under another secret reuses nothing (keys and the
+        # manifest MAC are keyed); the cache then belongs to that secret.
+        self.assertEqual(built("b"),(False,2,0)); self.assertEqual(run(),11)
+        self.assertEqual(built("a"),(False,2,0)); self.assertEqual(built("a"),(True,0,2))
+        # Forged executable beside a valid manifest: every object reused, the exe record differs ->
+        # relinked (link only), never run as cached.
+        other=self.fixture("module forged; fn main():i32{return 99;}")
+        forged=other.parent/("forged"+exe)
+        self.envelope(self.invoke("build",other,"-o",forged,"--format","json"))
+        shutil.copyfile(forged,output); self.assertEqual(run(),99)
+        self.assertEqual(built(),(False,0,2)); self.assertEqual(run(),11)
+        self.assertEqual(built(),(True,0,2))
+        # Interrupted write: killed after the executable is published, before the manifest. The
+        # old manifest stays (it vouches for v1 only); the next build is correct and hits after.
+        slot=next(p.parent for p in (cache/"cache").glob("*/manifest"))
+        before=(slot/"manifest").read_bytes()
+        source.parent.joinpath("dep.cx").write_text("module dep; pub fn v():i32{return 20;}",encoding="utf-8")
+        result=build(CRUX_INTERNAL_CACHE_FAULT="before-manifest",CRUX_INTERNAL_LINK_RSP_THRESHOLD="0")
+        self.assertEqual(result.returncode,75,result.stdout+result.stderr)
+        self.assertEqual((slot/"manifest").read_bytes(),before)
+        # Link argv (left in staging by the fault): object inputs are the store's
+        # <cache root>/objects/<64 hex>.o or this build's staging, never a path from a cache record.
+        rsp=(slot/"staging"/"link.rsp").read_text(encoding="utf-8")
+        root=os.path.normcase(str(cache.absolute()))
+        store=os.path.normcase(str((cache/"objects").absolute()))
+        staging=os.path.normcase(str((slot/"staging").absolute()))
+        # Objects under the cache root (system start-up objects such as crt1.o are not).
+        inputs=[t for t in (t.replace('\\\\','\\') for t in re.findall(r'"((?:[^"\\]|\\.)*\.o)"',rsp))
+                if os.path.normcase(t).startswith(root)]
+        self.assertEqual(len(inputs),3,rsp)  # main, dep, panic runtime
+        for path in inputs:
+            folder_of,name=os.path.split(os.path.normcase(path))
+            if folder_of==store:
+                self.assertRegex(name,r"^[0-9a-f]{64}\.o$")
+            else:
+                self.assertEqual(folder_of,staging,path)
+        self.assertEqual(sum(os.path.split(os.path.normcase(p))[0]==store for p in inputs),2,inputs)
+        # dep's new object is in the store but not in the old manifest: rebuilt, main reused.
+        self.assertEqual(built(),(False,1,1)); self.assertEqual(run(),21)
+        self.assertEqual(built(),(True,0,2)); self.assertFalse((slot/"staging").exists())
+
     def test_noop_build_does_not_load_llvm(self):
         """A cache hit never maps the LLVM library (fast-builds P1b D19); timings report it."""
         source=self.fixture("module noload; fn main():i32{return 3;}","noload")
@@ -2798,7 +2868,9 @@ fn main():i32{
                 (victim/rel).parent.mkdir(parents=True,exist_ok=True);(victim/rel).write_bytes(b"victim "+rel.encode())
             return tree,fp,victim
         cases=[(".crux",["-o","out"+exe]),(".crux",[]),(".crux/compiler",["-o","out"+exe]),
-               (".crux/compiler/cache/{fp}",["-o","out"+exe]),(".crux/compiler/cache/{fp}/staging",["-o","out"+exe])]
+               (".crux/compiler/cache/{fp}",["-o","out"+exe]),(".crux/compiler/cache/{fp}/staging",["-o","out"+exe]),
+               # P1c 14b/14c: the shared object store is written (put renames into it) the same way.
+               (".crux/compiler/objects",["-o","out"+exe])]
         for (at,extra),kind in [(case,kind) for case in cases for kind in kinds]:
             with self.subTest(link=at,default_output=not extra,kind=kind):
                 tree,fp,victim=setup(at.replace("/","_").replace("{fp}","fp")+("_default" if not extra else "")+"_"+kind)

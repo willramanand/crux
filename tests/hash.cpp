@@ -686,6 +686,19 @@ void object_store(const fs::path& directory, const Digest& secret) {
     write_bytes(staged, object);
     require(store.put(key, staged, digest, object.size()) == staged && fs::exists(staged),
             "store: put keeps a verified entry");
+    // A link at the name is a miss even when its target is the right object (symlink_status):
+    // a planted link could later be pointed anywhere between verify and link.
+    const auto elsewhere = directory / "elsewhere.o";
+    write_bytes(elsewhere, object);
+    fs::remove(store.path(key));
+    std::error_code link_error;
+    fs::create_symlink(elsewhere, store.path(key), link_error);
+    if (!link_error) {
+        require(!store.get(key, digest, object.size()), "store: a symlink at the name misses");
+        fs::remove(store.path(key));
+    } else {
+        std::cout << "skip store symlink (" << link_error.message() << ")\n";
+    }
     // Not a regular file at the name: a miss, never read through.
     fs::remove(store.path(key));
     fs::create_directories(store.path(key));

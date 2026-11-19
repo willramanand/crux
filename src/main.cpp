@@ -687,8 +687,7 @@ static int run_compiler(int argc, char** argv) {
                              triple, release, trace_resources, emit_llvm},
                             program, cgus, &timings.counters.bytes_hashed);
             if (use_store) {
-                manifest =
-                    read_manifest(secret, manifest_file, manifest_read_entries(cgu_count));
+                manifest = read_manifest(secret, manifest_file, manifest_read_entries(cgu_count));
             }
             std::map<Digest, const ManifestEntry*> recorded;
             if (manifest) {
@@ -1120,6 +1119,11 @@ static int run_compiler(int argc, char** argv) {
             // Written last (D40): it vouches only for objects already in the store and the
             // executable already published; an interrupted build leaves the old manifest, whose
             // records then fail verification and only cause rebuilds.
+            // Test hook (P1c 14c): die here like a killed build, no cleanup (staging stays).
+            if (environment_value("CRUX_INTERNAL_CACHE_FAULT") == "before-manifest") {
+                std::fflush(nullptr);
+                std::_Exit(75);
+            }
             std::vector<ManifestEntry> current;
             current.reserve(cgu_count);
             for (size_t i = 0; i < cgu_count; ++i) {
