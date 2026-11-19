@@ -976,8 +976,9 @@ int workers(const fs::path& /*unused*/) {
 
 int main(int argc, char** argv) {
     try {
-        require(argc == 3,
-                "usage: crux-hash-tests vectors|stream|secret|refused|deep|manifest|workers <path>");
+        require(
+            argc == 3,
+            "usage: crux-hash-tests vectors|stream|secret|refused|deep|manifest|workers <path>");
         const std::string mode = argv[1];
         const fs::path path = argv[2];
         if (mode == "vectors") {

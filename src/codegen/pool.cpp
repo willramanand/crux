@@ -75,7 +75,8 @@ size_t available_cpus() {
     DWORD_PTR system = 0;
     if (GetActiveProcessorGroupCount() == 1 &&
         GetProcessAffinityMask(GetCurrentProcess(), &process, &system) && process != 0) {
-        return std::min(hardware, static_cast<size_t>(std::popcount(static_cast<uint64_t>(process))));
+        return std::min(hardware,
+                        static_cast<size_t>(std::popcount(static_cast<uint64_t>(process))));
     }
 #elif defined(__linux__)
     // taskset / cgroup cpusets; hardware_concurrency (get_nprocs) ignores them. More CPUs than
