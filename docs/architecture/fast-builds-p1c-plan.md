@@ -535,3 +535,30 @@ at 12a, 14b, 15. Snapshot re-freeze 12a only. Diagnostics unchanged.
   (0.63), 100k 33 vs 42 ms (0.77): budgets 20 / 40 MET. Cold 10k 183 vs 182, 100k 985 vs 992 ms (0.989):
   budget 1000 MET, margin 15 ms. CPU medians (child tree, 15.6 ms ticks): noop 10k 16 vs 31, 100k 172 vs 47
   (3.67: pool threads now in crux; Win tick accounting noisy, direct probe 31-109 ms kernel; carry 16).
+### 16 (branch `p1c-16-phase-end`, D72)
+- `scripts/incremental_fuzz.py`: seeded sequences of 1-6 ops on a generated project (gen body / public / layout /
+  leaf, revert, touch, mtime-kept same-size edit, add / drop import of a base leaf); after each op the incremental
+  `crux build` is compared with a clean build (`.crux` moved aside): crux exit, program exit + stdout hash, exe
+  sha256, metadata CGUs (name, key, digest); evaluator's expected exit checked; a touch must rebuild 0. A failing
+  seed goes to `tests/fuzz/incremental/regressions.json` (replayed first); `--time-limit` + `--stop-file`; moves /
+  deletes retry Windows ACCESS_DENIED for 10 s. ctest `incremental-fuzz-smoke` (fast): replay + 10 sequences
+  (`--max-ops 4 --lines 1500 --modules 5`, ~19 s Debug).
+- Run (Win Release, seed 1, 10k): 500 sequences, 1717 ops, 0 failed, 800 s; log
+  `tests/fuzz/incremental/2026-11-19-windows-10k.log`; regressions.json stays `[]`.
+- Carry-to-16 nits, one commit each: cgu.cpp plain ceil + one-pass empty-bucket drop; crash while reporting ends
+  the process (fault `llvm-fatal-refault`, RED = 60 s hang); build-linux.sh fails when TSan `LastTest.log` is
+  missing; `-j 0|x|-1|1.5|2x| 2` -> PKG0001 test; `available_cpus()` (process affinity, Win one group / Linux
+  `sched_getaffinity`) drives the default pool (RED: pinned to 1 CPU, `default_workers(64) != 1`); dead
+  `program_inputs` / `input_identity` removed; `-GateEnv` names appended to WSLENV (test_gates probe, RED shown);
+  crux through a symlink finds cruxc beside the real file (canonical exe path; RED PKG0002). Not fixed -> ROADMAP
+  P1 hardening debt: no-op CPU vs pool width (measured, cause = fan-out), `check_key_owner` other-owner case.
+- Bench fix: a 0.3.12 baseline stamps its metadata 0.1 entry by `module.o` (was `cgu-*.o` only -> every baseline
+  edit read as a stale hit, column skipped); unit test RED shown.
+- G9 + timed gate: `docs/PERFORMANCE.md` "P1c phase end". D43 met (O0 cold Win 182 / 976, Linux 204 / 882 ms;
+  no-op 14 / 34, 4 / 10 ms); one-body / public 100k miss = frontend -> D72. Timed gate Linux pass; Windows 5
+  samples cold CPU 1.111 (15.6 ms ticks) fail, 9-sample rerun 1.00 pass; Windows serial cold ~1.06-1.09x wall.
+- Gates: G3 Win Debug 37/37; Release suite (O0 + `--release` cases in the full ctest) Win 36/36 + perf-gate-timed
+  skipped (needs a baseline), Linux ext4 35/35 + perf-gate-timed skipped; G4 Linux Debug 35/36, G10 TSan 35/36:
+  only project-tool `test_migrate_refuses_directories_it_cannot_inspect` (known drvfs, passes on ext4), 0 TSan
+  reports. libFuzzer manifest 10 min (Linux): 28.2 M runs, 0 findings (audit row 27). Security: no new untrusted
+  input (audit "Phase end (16)").

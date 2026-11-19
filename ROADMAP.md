@@ -79,10 +79,16 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
       switch + ICE rework, security review (steps 7-11)
       - [x] 7 llvm_ir profile; [x] 8a vendor headers + manifest; [x] 8b loader; [x] 8d timings; [x] 8c emit/link;
         [x] 9a no text reads outside builder.cpp; [x] 9b structured inits; [x] 9c `Ref` + TextSink; [x] 10a-1 D26 flat Direct results; [x] 10a-2 LlvmSink; [x] 10b sink hook; [x] 11a switch; [x] 11b fatal + crash; [x] 11c audit (`docs/audits/2026-11-18-p1b-security.md`); [x] 11d phase end (`fast-builds-p1b-plan.md`)
-- [ ] P1c parallel + incremental codegen (0.3.13): CGUs, parallel codegen, per-CGU cache (keyed BLAKE3, deep
+- [x] P1c parallel + incremental codegen (0.3.13): CGUs, parallel codegen, per-CGU cache (keyed BLAKE3, deep
       interface hash, security review), no-op manifest, differential fuzz (steps 12-16)
       - [x] 12a per-module CGUs + link response file; [x] 12b buckets (D36); [x] 13 parallel (D37, D38, D56; G9 -jN wall 976 ms <= 1000, margin 24 ms); [x] 14a BLAKE3 (D57, D58; G9 -jN 974 ms, margin 26);
-        [x] 14b per-CGU cache (D59, D60; one-body 1 of 21 CGUs); [x] 14c security review (D61-D63; audit 2026-11-19, fuzz 0 findings); [x] 15 no-op input manifest (D64-D71; audit rows 19-28; no-op check in crux.exe (D70 a); G9 no-op 14 / 33 ms vs 20 / 40 budget); [ ] 16 phase end
+        [x] 14b per-CGU cache (D59, D60; one-body 1 of 21 CGUs); [x] 14c security review (D61-D63; audit 2026-11-19, fuzz 0 findings); [x] 15 no-op input manifest (D64-D71; audit rows 19-28; no-op check in crux.exe (D70 a); G9 no-op 14 / 33 ms vs 20 / 40 budget); [x] 16 phase end (differential fuzz 500 seq / 1717 ops 0 failures; G9
+        vs 0.3.12 `PERFORMANCE.md` "P1c phase end": D43 met, O0 cold 100k Win 976 / Linux 882 ms; one-body / public
+        100k miss = frontend -> D72)
+      - [ ] P1c sign-off (pending, user): `crux build` a generated 100k project (`scripts/gen_project.py --size
+        100k`), edit one private fn body -> rebuild reports 1 CGU built (`--timings` `cgus_built`), correct exit;
+        touch a file -> no-op (no cruxc spawned); `python -I scripts/incremental_fuzz.py --crux <crux> --work <dir>
+        --sequences 20` -> 0 failed
 - [ ] Stopgap (after P1c, user 2026-11-18): bounded borrow-check work per body -> clear error, no hang on the
       pathological cases below (real fix = R4 CFG worklist)
 - [ ] Sign-off: user edits a 100k-line generated project; one-body edit rebuild codegen + link part <= 150 ms
@@ -101,6 +107,12 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
       (SEH filter on the overflowed thread, no `SetThreadStackGuarantee`) -> add a fault + test; P1b D31
       Windows `abort()` / OOM inside `LLVM-C.dll` uncontained (static CRT); P1b D32 `test_type_aliases`
       alias-uses bound still fails under sustained > ~1.6x CPU inflation (Linux ratio ~4.9x, user call)
+- [ ] Hardening debt (P1c phase end): no-op `crux build` CPU grows with pool width (Win Release 100k, 40 runs,
+      job-object CPU: -j1 55 ms, -j8 97, default 32 CPUs 137-145; wall 55 / 28.5 / 27.3; paired j8 vs j32 wall
+      28.9 vs 27.4, CPU 80.5 vs 124.0; cause = thread starts + parallel file-open contention, not `protects()`)
+      -> option: cap the no-op check pool at ~8 (CPU -35%, wall +1.5 ms; D38 records -jN CPU, does not gate it);
+      `hash.cpp` `check_key_owner` other-owner case (uid / SID) untested: needs root / admin (chown,
+      SeRestorePrivilege) -> privileged CI lane or a test-only owner seam
 - [ ] Per-target `Backend::direct_result_leaves` (today 3 = x86-64 integer case; AArch64 returns up to 8 leaves in
       x0-x7, float leaves in XMM / v registers) before arm64 codegen (fast-builds.md step 6 notes)
 
