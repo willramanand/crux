@@ -12,7 +12,7 @@ namespace crux {
 // arguments with the placeholder input replaced by `objects` and the placeholder output (alone
 // or as a flag's suffix, e.g. `-out:`) by `output`.
 //
-// A line longer than `link_response_threshold()` characters once joined (fast-builds P1c 12b:
+// A line longer than `link_response_threshold()` characters once joined (fast-builds P1c 12a:
 // Windows refuses command lines over 32767, reached by ~300 objects under a deep cache path)
 // is written to `response_file` instead, one quoted argument per line, and the command becomes
 // linker + `@response_file`. The caller owns `response_file`'s directory: cruxc passes its

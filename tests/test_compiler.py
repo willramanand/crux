@@ -3313,7 +3313,7 @@ fn main():i32{
         self.assertEqual(self.envelope(self.invoke("check",source,"--format","json"))["status"],"success")
 
     def test_link_response_file(self):
-        """fast-builds P1c 12b: one object per module made the link line of a ~300-module O0
+        """fast-builds P1c 12a: one object per module made the link line of a ~300-module O0
         build under a deep cache path pass Windows' 32767-character command-line limit (E9000
         "cannot launch"); a line over 30000 characters goes to staging/link.rsp instead."""
         # 301 modules: 302 objects under a cache root deep enough that the plain line would not fit.
@@ -3329,6 +3329,17 @@ fn main():i32{
                                "--format","json"],cwd=WORK,env=env,capture_output=True,text=True,timeout=120)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertEqual(subprocess.run([str(executable)],timeout=10).returncode,150)
+        if os.name=="nt":
+            # The response file was what made it link: the same build with the threshold raised past
+            # the line (the pre-response-file behaviour) cannot launch the linker.
+            executable.unlink()
+            env["CRUX_INTERNAL_LINK_RSP_THRESHOLD"]="1000000"
+            plain=subprocess.run([str(COMPILER),"build",str(source),"-o",str(executable),"--cache-root",
+                                  # Same path length as `cache`, a different directory (no cache hit).
+                                  str(source.parent/"cache-root-deep-enough-for-a-long-link-lin2"/"another-level-of-depth"),
+                                  "--format","json"],cwd=WORK,env=env,capture_output=True,text=True,timeout=120)
+            self.assertNotEqual(plain.returncode,0,plain.stdout)
+            self.assertIn("E9000",plain.stdout+plain.stderr)
         # Forced (threshold 0) through paths the response-file tokenizer must read back intact:
         # spaces everywhere; on POSIX also a double quote, a backslash and a single quote.
         odd="dir with spaces"+("" if os.name=="nt" else " q\"uote back\\slash it's")

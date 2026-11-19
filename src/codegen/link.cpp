@@ -62,10 +62,14 @@ std::size_t link_response_threshold() {
         return fallback;
     }
     const char* value = raw->c_str();
+    // strtoull skips leading spaces and accepts a sign (" -1" wraps): digits only.
+    if (*value < '0' || *value > '9') {
+        return fallback;
+    }
     char* end = nullptr;
     errno = 0;
     const auto parsed = std::strtoull(value, &end, 10);
-    if (errno != 0 || *end != '\0' || *value == '-') {
+    if (errno != 0 || *end != '\0') {
         return fallback;
     }
     return static_cast<std::size_t>(parsed);
