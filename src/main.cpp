@@ -469,8 +469,279 @@ static int run_compiler(int argc, char** argv) {
             }
         }
         const char* const triple = selected->llvm_triple;
-        auto entry =
-            timings.measure("read", [&] { return read_bounded(input, source_size_limit()); });
+        // P1c 15: the source plan, the toolchain identity and the cache layout are settled
+        // before the frontend: the no-op fast path (D42) needs them, and a hit skips the
+        // frontend entirely. Failures that used to be reported after the frontend still are.
+        std::unique_ptr<SourcePlan> source_plan;
+        if (!source_plan_path.empty()) {
+            if (!module_root.empty()) {
+                source.fail("E0005", "--source-plan and --module-root cannot be combined", {0, 0});
+            }
+            source_plan = read_source_plan(source, source_plan_path);
+        }
+        if (module_root.empty()) {
+            module_root = fs::path(source.path).parent_path();
+        }
+        const std::string option = release ? "-O2" : "-O0";
+        const auto fault = ir_fault(environment_value("CRUX_INTERNAL_IR_FAULT"));
+        std::string llvm_identity, toolchain, runtime_context, link_identity;
+        const std::string compiler_identity = CRUX_BUILD_ID;
+        bool llvm_missing = false, linker_missing = false;
+        if (command != "check") {
+            if (llvm_missing) {
+            source.fail(
+                "E9000",
+                "configured LLVM library is missing; reconfigure Crux with LLVM " CRUX_LLVM_VERSION,
+                {0, 0});
+        }
+        if (linker_missing) {
+            source.fail("E9000", "configured linker is missing; reconfigure the compiler", {0, 0});
+        }
+        // Code generation runs in process (fast-builds P1b 11a): the configured LLVM library is
+            // the code generator. Its path, size and mtime identify it without loading it (a cache
+            // hit never maps LLVM, D19), so the key names the configured version, not
+            // LLVMGetVersion; a loaded library of another major version fails on first use.
+            const fs::path llvm_library = CRUX_LLVM_LIBRARY;
+            std::error_code unreadable;
+            const auto llvm_size = fs::file_size(llvm_library, unreadable);
+            const auto llvm_time =
+                unreadable ? fs::file_time_type{} : fs::last_write_time(llvm_library, unreadable);
+            llvm_missing = static_cast<bool>(unreadable);
+                // D41: the code generator's identity keys every CGU object; the link-side toolchain
+            // below (environment, linker, runtime) only the executable record.
+            llvm_identity =
+                std::string(CRUX_LLVM_VERSION) + "\n" + llvm_library.string() + "\n" +
+                std::to_string(llvm_size) + "\n" + std::to_string(llvm_time.time_since_epoch().count());
+            toolchain = llvm_identity + "\n" + compiler_identity;
+            std::string environment;
+            for (const auto* name :
+                 {"CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH", "COMPILER_PATH",
+                  "GCC_EXEC_PREFIX", "LIBRARY_PATH", "LIB", "LIBPATH", "INCLUDE", "CL", "_CL_",
+                  // lld-link reads extra options from these, like cl.exe from CL / _CL_.
+                  "LINK", "_LINK_"}) {
+                auto value = environment_value(name);
+                environment += std::string(name) + '=' + (value ? fingerprint(*value) : "unset") + '\n';
+            }
+            toolchain += "\nenvironment=" + fingerprint(environment);
+            const fs::path linker_path = CRUX_LINKER_PATH;
+            linker_missing = !fs::is_regular_file(linker_path);
+            if (!linker_missing) {
+                toolchain += "\nlinker=" + linker_path.string() + '\n' +
+                             std::to_string(fs::last_write_time(linker_path).time_since_epoch().count());
+            }
+            // The panic runtime is precompiled into this compiler (runtime_embed.hpp); its bytes are
+            // keyed by content, so no runtime cache slot exists (crux-runtime-3 slots are ignored).
+            runtime_context = "crux-runtime-4\n" + fingerprint(runtime_bytes);
+            // What the executable is linked with besides the CGU objects (D40 executable record).
+            link_identity =
+                "crux-link-1\n" + toolchain + "\n" + triple + "\n" + option + "\n" + runtime_context;
+        }
+        const auto slot_for = [&](const fs::path& destination) {
+            return fs::path("cache") /
+                   fingerprint("crux-cache-5\n" + source.path + '\n' + destination.string() +
+                                      '\n' + option + "\ntrace=" + (trace_resources ? "1" : "0"));
+        };
+        // The default cache root is relative to the working directory, possibly an untrusted
+        // checkout that ships `.crux` (or anything below it) as a link: staging is emptied with
+        // remove_all and artifacts are renamed into the slot, so a link anywhere on the way
+        // would delete or write outside the tree, and a linked slot would be read as a cache.
+        // Refuse before anything is created, read or removed there. A relative root is checked
+        // from its first component; an absolute (user-chosen) root from its own last component.
+        // The slot's ir/ directory (--emit-llvm, D35) and the object store `objects/` (D40) are
+        // written through the same way.
+        const auto check_cache_links = [&](const fs::path& slot) {
+        for (const auto& leaf : {slot / "staging", slot / "ir", fs::path("objects")}) {
+            auto root = cache_root.lexically_normal();
+            if (!root.has_filename() && root.has_relative_path()) {
+                root = root.parent_path(); // "dir/" -> "dir"
+            }
+            if (root.is_relative()) {
+                require_no_links({}, root / leaf, "cache directory");
+            } else if (root.has_relative_path()) {
+                require_no_links(root.parent_path(), root.filename() / leaf, "cache directory");
+            } else {
+                require_no_links(root, leaf, "cache directory");
+            }
+        }
+        };
+        std::optional<FileLock> output_lock;
+        std::optional<Digest> secret_value;
+        // D42 / D64: the request's input manifest: per source, explicit output (none = the
+        // default output, recorded in the manifest), options. With -o it shares the CGU slot.
+        const auto requested_output =
+            output.empty() ? fs::path{} : fs::absolute(output).lexically_normal();
+        const auto request_slot = slot_for(requested_output);
+        const auto input_manifest_file = fs::absolute(cache_root / request_slot / "input-manifest");
+        // Everything outside the sources that shapes the build: toolchain (compiler, LLVM,
+        // environment, linker), runtime, target, options, the source plan as resolved, roots.
+        const auto input_context_fields = [&] {
+            std::vector<std::string> fields{"crux-input-1",
+                                            toolchain,
+                                            runtime_context,
+                                            triple,
+                                            target_description_json(*selected),
+                                            option,
+                                            trace_resources ? "trace" : "",
+                                            source.path,
+                                            fs::absolute(module_root).lexically_normal().string(),
+                                            requested_output.string(),
+                                            requested_output.empty() ? fs::current_path().string()
+                                                                     : std::string(),
+                                            fs::absolute(cache_root).lexically_normal().string()};
+            for (const auto* name :
+                 {"CRUX_INTERNAL_SOURCE_LIMIT", "CRUX_INTERNAL_METADATA_LIMIT",
+                  "CRUX_INTERNAL_LINK_RSP_THRESHOLD", "CRUX_INTERNAL_MANIFEST_ENTRY_LIMIT"}) {
+                fields.push_back(environment_value(name).value_or("\x01unset"));
+            }
+            if (source_plan) {
+                fields.push_back(source_plan->identity);
+                fields.push_back(source_plan->entry_package);
+                for (const auto& [id, package] : source_plan->packages) {
+                    fields.push_back(id);
+                    fields.push_back(package.root.string());
+                    fields.push_back(package.source_root.string());
+                    fields.push_back(package.entry.string());
+                    fields.push_back(package.label);
+                    for (const auto& [alias, target_id] : package.dependencies) {
+                        fields.push_back(alias + '=' + target_id);
+                    }
+                    fields.push_back("\x01end");
+                }
+            } else {
+                fields.push_back("\x01no plan");
+            }
+            return fields;
+        };
+        std::optional<BoundedRead> entry_read; // the fast path's read, reused by the frontend
+        fs::path hit_output;
+        uint64_t hit_cgus = 0;
+        // Fault-injected and --emit-llvm builds never use the store (D41, D59), nor this.
+        const bool input_fast_path =
+            command != "check" && !emit_llvm && fault == IrFault::None &&
+            !environment_value("CRUX_INTERNAL_IR_FAULT_CGU") &&
+            !environment_value("CRUX_INTERNAL_CACHE_FAULT") && !llvm_missing && !linker_missing;
+        const bool input_hit = input_fast_path && timings.measure("input_manifest", [&] {
+            try {
+                secret_value = cache_secret();
+                const auto& secret = *secret_value;
+                check_cache_links(request_slot);
+                const auto recorded =
+                    read_input_manifest(secret, input_manifest_file, input_manifest_size_bound());
+                if (!recorded ||
+                    !digest_equal(recorded->context, input_context(secret, input_context_fields()))) {
+                    return false;
+                }
+                const fs::path recorded_output(recorded->output);
+                if (requested_output.empty()) {
+                    // The default output (named after the entry module, whose bytes are checked
+                    // below): refuse a planted link as the slow path does.
+                    require_no_links({}, fs::path(".crux") / "build", "build output directory");
+                } else if (recorded_output != requested_output) {
+                    return false;
+                }
+                // Inputs: every source read (keyed digest, size), then every probe replayed.
+                entry_read = read_bounded(input, source_size_limit());
+                const auto& first = recorded->files.front();
+                if (entry_read->status != BoundedRead::Ok || first.path != source.path ||
+                    first.size != entry_read->text.size() ||
+                    !digest_equal(first.digest, product_digest(secret, entry_read->text))) {
+                    return false;
+                }
+                timings.counters.bytes_hashed += entry_read->text.size();
+                for (size_t i = 1; i < recorded->files.size(); ++i) {
+                    const auto& file = recorded->files[i];
+                    const auto now = file_product_digest(secret, file.path, source_size_limit());
+                    if (!now || now->size != file.size || !digest_equal(now->digest, file.digest)) {
+                        return false;
+                    }
+                    timings.counters.bytes_hashed += now->size;
+                }
+                for (const auto& probe : recorded->probes) {
+                    if (evaluate_probe(probe) != probe.result) {
+                        return false;
+                    }
+                }
+                // The destinations this build would refuse (the slow path reports them).
+                const auto protects = [&](const fs::path& destination) {
+                    if (!source_plan_path.empty() && same_path(destination, source_plan_path)) {
+                        return true;
+                    }
+                    if (source_plan) {
+                        for (const auto& [id, package] : source_plan->packages) {
+                            (void)id;
+                            if (!package.entry.empty() && same_path(destination, package.entry)) {
+                                return true;
+                            }
+                        }
+                    }
+                    for (const auto& file : recorded->files) {
+                        if (same_path(destination, file.path)) {
+                            return true;
+                        }
+                    }
+                    return false;
+                };
+                if (!timings_path.empty() &&
+                    (protects(timings_path) || same_path(recorded_output, timings_path))) {
+                    return false;
+                }
+                // Products, under the output lock: the executable and the CGU manifest it was
+                // linked under are the ones this manifest vouches for.
+                output_lock.emplace(recorded_output.parent_path() /
+                                    ("." + recorded_output.filename().string() + ".crux-lock"));
+                const auto executable = file_product_digest(secret, recorded_output, UINT64_MAX);
+                if (!executable || !digest_equal(executable->digest, recorded->executable)) {
+                    output_lock.reset();
+                    return false;
+                }
+                const auto slot_now = slot_for(recorded_output);
+                check_cache_links(slot_now);
+                const auto cgu_manifest = read_bounded(
+                    fs::absolute(cache_root / slot_now / "manifest"),
+                    manifest_size_bound(manifest_read_entries(recorded->cgu_count)));
+                if (cgu_manifest.status != BoundedRead::Ok ||
+                    !digest_equal(product_digest(secret, cgu_manifest.text),
+                                  recorded->cgu_manifest)) {
+                    output_lock.reset();
+                    return false;
+                }
+                // A hit is never an --emit-llvm build (D59): IR an earlier one left describes
+                // another build.
+                std::error_code stale_ir;
+                fs::remove_all(fs::absolute(cache_root / slot_now / "ir"), stale_ir);
+                hit_output = recorded_output;
+                hit_cgus = recorded->cgu_count;
+                return true;
+            } catch (const std::exception&) {
+                // Anything unexpected is a miss: the slow path reports real errors.
+                output_lock.reset();
+                return false;
+            }
+        });
+        if (input_hit) {
+            // D42: nothing ran, nothing is rewritten (metadata.json untouched, LLVM never
+            // loaded); every check passed when the manifest was written and its inputs are equal.
+            for (const auto* name : {"syntax", "types", "ownership", "code_generation", "link"}) {
+                checks[name] = "passed";
+            }
+            timings.hit = true;
+            timings.counters.cgus_reused += hit_cgus;
+            output_lock.reset();
+            if (!timings_path.empty()) {
+                write_file(timings_path, timings.json());
+            }
+            source.report(json, checks, "build", target);
+            if (command == "run") {
+                return process({hit_output.string()});
+            }
+            if (!json) {
+                std::cout << "Built " << hit_output.string() << " (cache hit)\n";
+            }
+            return 0;
+        }
+        auto entry = timings.measure("read", [&] {
+            return entry_read ? std::move(*entry_read) : read_bounded(input, source_size_limit());
+        });
         if (entry.status == BoundedRead::TooLarge) {
             source.fail("E0002", "source exceeds " + source_size_limit_text(), {0, 0});
         }
@@ -489,16 +760,6 @@ static int run_compiler(int argc, char** argv) {
         auto module = timings.measure("parse", [&] { return parse(source, tokens); });
         if (!source.diagnostics.empty()) {
             throw Stop{};
-        }
-        std::unique_ptr<SourcePlan> source_plan;
-        if (!source_plan_path.empty()) {
-            if (!module_root.empty()) {
-                source.fail("E0005", "--source-plan and --module-root cannot be combined", {0, 0});
-            }
-            source_plan = read_source_plan(source, source_plan_path);
-        }
-        if (module_root.empty()) {
-            module_root = fs::path(source.path).parent_path();
         }
         auto program = timings.measure("load_modules", [&] {
             return load_program(source, std::move(module), module_root,
@@ -567,52 +828,6 @@ static int run_compiler(int argc, char** argv) {
         if (!output.parent_path().empty()) {
             fs::create_directories(output.parent_path());
         }
-        std::string option = release ? "-O2" : "-O0";
-        // Code generation runs in process (fast-builds P1b 11a): the configured LLVM library is
-        // the code generator. Its path, size and mtime identify it without loading it (a cache
-        // hit never maps LLVM, D19), so the key names the configured version, not
-        // LLVMGetVersion; a loaded library of another major version fails on first use.
-        const fs::path llvm_library = CRUX_LLVM_LIBRARY;
-        std::error_code unreadable;
-        const auto llvm_size = fs::file_size(llvm_library, unreadable);
-        const auto llvm_time =
-            unreadable ? fs::file_time_type{} : fs::last_write_time(llvm_library, unreadable);
-        if (unreadable) {
-            source.fail(
-                "E9000",
-                "configured LLVM library is missing; reconfigure Crux with LLVM " CRUX_LLVM_VERSION,
-                {0, 0});
-        }
-        // Build-time hash of the compiler sources and build settings (see scripts/build_id.cmake).
-        const std::string compiler_identity = CRUX_BUILD_ID;
-        // D41: the code generator's identity keys every CGU object; the link-side toolchain
-        // below (environment, linker, runtime) only the executable record.
-        const std::string llvm_identity =
-            std::string(CRUX_LLVM_VERSION) + "\n" + llvm_library.string() + "\n" +
-            std::to_string(llvm_size) + "\n" + std::to_string(llvm_time.time_since_epoch().count());
-        std::string toolchain = llvm_identity + "\n" + compiler_identity;
-        std::string environment;
-        for (const auto* name :
-             {"CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH", "COMPILER_PATH",
-              "GCC_EXEC_PREFIX", "LIBRARY_PATH", "LIB", "LIBPATH", "INCLUDE", "CL", "_CL_",
-              // lld-link reads extra options from these, like cl.exe from CL / _CL_.
-              "LINK", "_LINK_"}) {
-            auto value = environment_value(name);
-            environment += std::string(name) + '=' + (value ? fingerprint(*value) : "unset") + '\n';
-        }
-        toolchain += "\nenvironment=" + fingerprint(environment);
-        const fs::path linker_path = CRUX_LINKER_PATH;
-        if (!fs::is_regular_file(linker_path)) {
-            source.fail("E9000", "configured linker is missing; reconfigure the compiler", {0, 0});
-        }
-        toolchain += "\nlinker=" + linker_path.string() + '\n' +
-                     std::to_string(fs::last_write_time(linker_path).time_since_epoch().count());
-        // The panic runtime is precompiled into this compiler (runtime_embed.hpp); its bytes are
-        // keyed by content, so no runtime cache slot exists (crux-runtime-3 slots are ignored).
-        const std::string runtime_context = "crux-runtime-4\n" + fingerprint(runtime_bytes);
-        // What the executable is linked with besides the CGU objects (D40 executable record).
-        const std::string link_identity =
-            "crux-link-1\n" + toolchain + "\n" + triple + "\n" + option + "\n" + runtime_context;
         // Concurrency protocol: every build writing `output` holds that output's lock while it
         // validates, builds and publishes, so its per-output cache directories are never shared
         // with a concurrent writer. The output lock lives beside the output, not under the cache
@@ -621,31 +836,8 @@ static int run_compiler(int argc, char** argv) {
         // crux-cache-5 (P1c 14b): the slot holds the CGU manifest (D40), metadata.json, ir/ and
         // staging; objects live in the shared store `objects/`. Slots of crux-cache-4 (one
         // whole-program key, cgu-<i>.o per slot) are orphaned by the new name.
-        const auto slot = fs::path("cache") /
-                          fingerprint("crux-cache-5\n" + source.path + '\n' + output.string() +
-                                      '\n' + option + "\ntrace=" + (trace_resources ? "1" : "0"));
-        // The default cache root is relative to the working directory, possibly an untrusted
-        // checkout that ships `.crux` (or anything below it) as a link: staging is emptied with
-        // remove_all and artifacts are renamed into the slot, so a link anywhere on the way
-        // would delete or write outside the tree, and a linked slot would be read as a cache.
-        // Refuse before anything is created, read or removed there. A relative root is checked
-        // from its first component; an absolute (user-chosen) root from its own last component.
-        // The slot's ir/ directory (--emit-llvm, D35) and the object store `objects/` (D40) are
-        // written through the same way.
-        for (const auto& leaf : {slot / "staging", slot / "ir", fs::path("objects")}) {
-            auto root = cache_root.lexically_normal();
-            if (!root.has_filename() && root.has_relative_path()) {
-                root = root.parent_path(); // "dir/" -> "dir"
-            }
-            if (root.is_relative()) {
-                require_no_links({}, root / leaf, "cache directory");
-            } else if (root.has_relative_path()) {
-                require_no_links(root.parent_path(), root.filename() / leaf, "cache directory");
-            } else {
-                require_no_links(root, leaf, "cache directory");
-            }
-        }
-        std::optional<FileLock> output_lock;
+        const auto slot = slot_for(output);
+        check_cache_links(slot);
         output_lock.emplace(fs::absolute(output).parent_path() /
                             ("." + output.filename().string() + ".crux-lock"));
         auto cache = fs::absolute(cache_root / slot);
@@ -668,9 +860,8 @@ static int run_compiler(int argc, char** argv) {
         // D41: fault-injected builds never read or write the store (a cached success can never
         // hide a fault). D59: --emit-llvm builds neither: the IR text comes from lowering, so
         // every CGU is rebuilt.
-        const auto fault = ir_fault(environment_value("CRUX_INTERNAL_IR_FAULT"));
         const bool use_store = fault == IrFault::None && !emit_llvm;
-        const auto secret = cache_secret();
+        const auto secret = secret_value ? *secret_value : cache_secret();
         const ObjectStore store(object_directory, secret);
         std::vector<Digest> keys, digests(cgu_count);
         std::vector<uint64_t> sizes(cgu_count, 0);
@@ -1149,6 +1340,41 @@ static int run_compiler(int argc, char** argv) {
                              "cruxc: note: %zu code generation units exceed the build cache "
                              "manifest limit (%zu); no objects are reused for this program\n",
                              cgu_count, entry_limit);
+            }
+        }
+        // P1c 15 (D42): the input manifest, written last: it vouches for the CGU manifest and
+        // the executable now on disk. Builds that bypass the store leave none behind.
+        {
+            if (request_slot != slot) {
+                check_cache_links(request_slot);
+            }
+            std::optional<std::string> text;
+            const auto cgu_manifest = read_bounded(
+                manifest_file, manifest_size_bound(manifest_read_entries(cgu_count)));
+            const auto executable = file_product_digest(secret, output, UINT64_MAX);
+            if (use_store && cgu_manifest.status == BoundedRead::Ok && executable) {
+                InputManifest record;
+                record.context = input_context(secret, input_context_fields());
+                record.output = output.string();
+                record.cgu_manifest = product_digest(secret, cgu_manifest.text);
+                record.cgu_count = cgu_count;
+                record.executable = executable->digest;
+                record.files.reserve(program.units.size());
+                for (const auto& unit : program.units) {
+                    const auto& text_now = unit->source->text;
+                    timings.counters.bytes_hashed += text_now.size();
+                    record.files.push_back(
+                        {unit->source->path, text_now.size(), product_digest(secret, text_now)});
+                }
+                record.probes = program.inputs_log;
+                text = format_input_manifest(secret, record, input_manifest_size_bound());
+            }
+            if (text) {
+                fs::create_directories(input_manifest_file.parent_path());
+                replace_file(input_manifest_file, *text);
+            } else {
+                std::error_code ignored;
+                fs::remove(input_manifest_file, ignored);
             }
         }
         // Scratch space belongs to the lock holder: remove it before releasing the lock.

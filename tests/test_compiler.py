@@ -2642,9 +2642,12 @@ fn main():i32{
         self.assertEqual((reused["functions_lowered"],reused["ir_instructions"]),(0,0))
         self.assertGreaterEqual(built["functions_lowered"],2)  # f, main (+ the entry point)
         self.assertGreater(built["ir_instructions"],built["functions_lowered"])
-        # Sources + interfaces + IR: equal on a hit (the IR is re-validated, not re-lowered).
-        self.assertEqual(reused["bytes_hashed"],built["bytes_hashed"])
-        self.assertGreater(built["bytes_hashed"],len(source.read_bytes()))
+        # P1c 15 (D42): a no-op hit runs no frontend: it hashes the recorded sources (keyed
+        # digests in the input manifest) and nothing else; a cold build hashes sources +
+        # interfaces + IR + the input manifest's source digests.
+        self.assertEqual(reused["bytes_hashed"],len(source.read_bytes()))
+        self.assertEqual(set(second["milliseconds"]),{"input_manifest"})
+        self.assertGreater(built["bytes_hashed"],2*len(source.read_bytes()))
         source.write_text(source.read_text().replace("return 1;","return 2;"))
         self.assertFalse(build()["cache_hit"])
         output.write_bytes(b"invalid executable")
@@ -2669,8 +2672,15 @@ fn main():i32{
         # size or keyed digest: that CGU alone is rebuilt and the store entry replaced.
         store=slot.parent.parent/"objects"/(manifest["cgus"][0]["key"]+".o")
         good=store.read_bytes()
+        # P1c 15 (D42): a no-op never reads the store (the executable it vouches for is
+        # re-hashed instead), so a damaged object surfaces only when a CGU path build needs it:
+        # the input manifest is removed to force one.
+        store.write_bytes(good+b"x")
+        self.assertTrue(build()["cache_hit"])
+        self.assertEqual(subprocess.run([str(output)]).returncode,3)
         for damaged in (good+b"x",good[:-1],good[:-1]+bytes([good[-1]^1])):
             store.write_bytes(damaged)
+            (slot/"input-manifest").unlink()
             data=build()
             self.assertFalse(data["cache_hit"])
             self.assertEqual((data["counters"]["cgus_built"],data["counters"]["cgus_reused"]),(1,0))
@@ -2790,6 +2800,100 @@ fn main():i32{
         self.assertIn("exceed the build cache manifest limit (1)",stderr)
         self.assertFalse(manifests[0].exists())
         self.assertEqual(subprocess.run([str(output)],timeout=10).returncode,11)
+
+    def test_input_manifest_noop(self):
+        """P1c 15 (D42): a build whose recorded inputs (every source read, every probe, negative
+        lookups included), context and products are unchanged skips the frontend (stage
+        `input_manifest` only), reports every check passed, leaves metadata.json untouched and
+        never loads LLVM. Content, not mtimes, decides: an edit with the mtime restored rebuilds, a
+        touch does not. A new `.crn` counterpart (E0115) or a new module file shadowing a symbol
+        import changes a recorded probe, so it rebuilds."""
+        import shutil
+        source=self.module_fixture({"main.cx":"module app; import dep; import math::twice; fn main():i32{return dep::v()+twice(1);}",
+                                    "dep.cx":"module dep; pub fn v():i32{return 10;}",
+                                    "math.cx":"module math; pub fn twice(x:i32):i32{return 2*x;}"})
+        folder=source.parent
+        exe=".exe" if os.name=="nt" else ""
+        output=folder/("noop"+exe)
+        timing=folder/"timings.json"
+        def build(*extra,cwd=WORK,out=True,env=None):
+            command=[str(COMPILER),"build",str(source),"--timings",str(timing),"--format","json",*extra]
+            if out:
+                command[3:3]=["-o",str(output)]
+            return subprocess.run(command,cwd=cwd,capture_output=True,text=True,encoding="utf-8",timeout=120,
+                                  env=env)
+        def built(*extra,**options):
+            result=build(*extra,**options)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            return json.loads(timing.read_text())
+        def run(path=output):
+            return subprocess.run([str(path)],timeout=10).returncode
+        cold=built()
+        self.assertFalse(cold["cache_hit"]); self.assertEqual(run(),12)
+        noop=built()
+        self.assertTrue(noop["cache_hit"]); self.assertFalse(noop["llvm_loaded"])
+        self.assertEqual(set(noop["milliseconds"]),{"input_manifest"})
+        self.assertEqual(noop["counters"]["functions_lowered"],0)
+        self.assertEqual(noop["counters"]["cgus_built"],0)
+        self.assertEqual(noop["counters"]["cgus_reused"],cold["counters"]["cgus_built"])
+        report=json.loads(build().stdout)
+        self.assertEqual(report["status"],"success",report)
+        self.assertTrue(all(v=="passed" for v in report["checks"].values()),report)
+        # metadata.json untouched by a hit (D42).
+        slots=[p for p in (WORK/".crux"/"compiler"/"cache").glob("*/metadata.json")
+               if json.loads(p.read_text())["output"]==str(output)]
+        self.assertEqual(len(slots),1)
+        before=slots[0].stat().st_mtime_ns
+        self.assertTrue(built()["cache_hit"])
+        self.assertEqual(slots[0].stat().st_mtime_ns,before)
+        # Context: a toolchain environment variable the linker reads (LIB) or a test-only limit
+        # changes -> not the fast path; the same context again hits.
+        for name,value in (("LIB",os.environ.get("LIB","")+os.pathsep+str(folder)),
+                           ("CRUX_INTERNAL_LINK_RSP_THRESHOLD","0")):
+            env={**os.environ,name:value}
+            fast=lambda data:set(data["milliseconds"])=={"input_manifest"}
+            self.assertFalse(fast(built(env=env)),name)
+            self.assertTrue(fast(built(env=env)),name)
+            self.assertFalse(fast(built()),name)
+            self.assertTrue(fast(built()),name)
+        # Touch only: same bytes -> still the fast path.
+        dep=folder/"dep.cx"
+        os.utime(dep,None)
+        self.assertEqual(set(built()["milliseconds"]),{"input_manifest"})
+        # Edit, mtime restored: content decides -> rebuilt.
+        stamp=dep.stat()
+        dep.write_text("module dep; pub fn v():i32{return 20;}",encoding="utf-8")
+        os.utime(dep,ns=(stamp.st_atime_ns,stamp.st_mtime_ns))
+        edited=built()
+        self.assertFalse(edited["cache_hit"]); self.assertIn("load_modules",edited["milliseconds"])
+        self.assertEqual(run(),22)
+        self.assertTrue(built()["cache_hit"])
+        # A new legacy counterpart of an imported module: the recorded negative probe changes ->
+        # the frontend runs and reports E0115.
+        counterpart=folder/"dep.crn"
+        counterpart.write_text("module dep; pub fn v():i32{return 30;}",encoding="utf-8")
+        result=build()
+        self.assertEqual(result.returncode,1,result.stdout)
+        self.assertIn("E0115",result.stdout)
+        counterpart.unlink()
+        self.assertTrue(built()["cache_hit"])
+        # A new module file that shadows the symbol import `math::twice`: not a stale hit.
+        shadow=folder/"math"/"twice.cx"
+        shadow.parent.mkdir()
+        shadow.write_text("module math::twice; pub fn other():i32{return 0;}",encoding="utf-8")
+        result=build()
+        self.assertNotEqual(result.returncode,0,result.stdout)
+        shutil.rmtree(shadow.parent)
+        self.assertTrue(built()["cache_hit"]); self.assertEqual(run(),22)
+        # The default output (no -o): recorded in the manifest, hit from the same directory.
+        self.assertFalse(built(cwd=folder,out=False)["cache_hit"])
+        default=folder/".crux"/"build"/("app"+exe)
+        self.assertEqual(run(default),22)
+        self.assertTrue(built(cwd=folder,out=False)["cache_hit"])
+        # `run` takes the fast path too.
+        ran=subprocess.run([str(COMPILER),"run",str(source),"-o",str(output)],cwd=WORK,timeout=120,
+                           capture_output=True)
+        self.assertEqual(ran.returncode,22)
 
     def test_noop_build_does_not_load_llvm(self):
         """A cache hit never maps the LLVM library (fast-builds P1b D19); timings report it."""
@@ -2919,6 +3023,23 @@ fn main():i32{
                 before=files(victim)
                 result=build(tree,*extra)
                 self.assertEqual(files(victim),before)
+                refused(result)
+                unlink(link)
+        # P1c 15 (D42): the no-op fast path refuses links too. The real default output directory /
+        # cache slot is moved behind a link (its content intact, so the input manifest would vouch
+        # for it): refused, never a hit read or run through the link.
+        for at,extra in ((".crux/build",[]),(".crux/compiler/cache/{fp}",["-o","out"+exe])):
+            with self.subTest(link=at+" (no-op)",kind=kinds[0]):
+                tree=self.fixture(text,"link guard noop "+at.replace("/","_").replace("{fp}","fp")).parent
+                self.assertEqual(build(tree,*extra)[0],0)
+                fp=next((tree/".crux/compiler/cache").iterdir()).name
+                link=tree/at.format(fp=fp)
+                moved=RUN/("victim noop "+link.name)
+                shutil.move(str(link),str(moved))
+                plant(link,moved,kinds[0])
+                before=files(moved)
+                result=build(tree,*extra)
+                self.assertEqual(files(moved),before)
                 refused(result)
                 unlink(link)
         # An absolute (user-chosen) cache root is checked from its own last component down.
