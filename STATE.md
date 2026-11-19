@@ -16,12 +16,13 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
 
 ## Next
 0. Autorun (memory `autorun-active`, target R6) paused at clean point for /clear; resume `/autorun through R6`.
-1. NOW: P1c 12b buckets done on branch `p1c-12b-buckets` (47f27bd 12a nits, 5ec8e66 buckets D36 + test, + docs),
-   unmerged (lead merges). 12a on main 419f57b unpushed. G5 ref = `p6-snap/snap-12b` (76 corpus IR files changed:
+1. NOW: P1c 12b buckets merged on main 5853267 (47f27bd 12a nits, 5ec8e66 buckets D36 + test, + docs); 12a + 12b
+   unpushed. G5 ref = `p6-snap/snap-12b` (76 corpus IR files changed:
    linkage / decls / per-CGU numbering from > 64 KB modules; plan notes 12b).
    NEXT: P1c 13 parallel lowering + codegen (gating): `docs/architecture/fast-builds-p1c-plan.md` `### 13` (l.98-107)
    + "Calls" D37 / D38; then 14a -> 14b -> 14c -> 15 -> 16.
-   Carry to 16: gates.ps1 `-GateEnv` help vs G4 (wsl.exe needs WSLENV) l.8-10 + Invoke-Step l.108.
+   Carry to 16: 12b nits cgu.cpp:41-42 bucket-count formula readability, :63-65 erase(begin) after earlier erase
+   (valid, clarify); gates.ps1 `-GateEnv` help vs G4 (wsl.exe needs WSLENV) l.8-10 + Invoke-Step l.108.
 2. After P1c: `borrow-stopgap.md` (S1-S2, D52-D54) -> R1d `int128.md` (D44-D51) -> R2 text -> R3 step 0 + review /
    merge editors / LSP (rename script first; memory `r3-best-editor`) -> R4 -> P2.
 User review: D14 (fast-builds.md "Calls" 14: speed claims quote `c_byptr`, `c` = band reference); D15 (Calls 15:
