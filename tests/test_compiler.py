@@ -2848,8 +2848,11 @@ fn main():i32{
         self.assertEqual(slots[0].stat().st_mtime_ns,before)
         # Context: a toolchain environment variable the linker reads (LIB) or a test-only limit
         # changes -> not the fast path; the same context again hits.
+        # The frontend stack size / thread fault (stack.hpp) shape whether a build passes: context.
         for name,value in (("LIB",os.environ.get("LIB","")+os.pathsep+str(folder)),
-                           ("CRUX_INTERNAL_LINK_RSP_THRESHOLD","0")):
+                           ("CRUX_INTERNAL_LINK_RSP_THRESHOLD","0"),
+                           ("CRUX_INTERNAL_STACK_SIZE","1073741824"),
+                           ("CRUX_INTERNAL_STACK_THREAD","fail")):
             env={**os.environ,name:value}
             fast=lambda data:set(data["milliseconds"])=={"input_manifest"}
             self.assertFalse(fast(built(env=env)),name)
@@ -2891,9 +2894,33 @@ fn main():i32{
         self.assertEqual(run(default),22)
         self.assertTrue(built(cwd=folder,out=False)["cache_hit"])
         # `run` takes the fast path too.
-        ran=subprocess.run([str(COMPILER),"run",str(source),"-o",str(output)],cwd=WORK,timeout=120,
-                           capture_output=True)
+        ran=subprocess.run([str(COMPILER),"run",str(source),"-o",str(output),"--timings",str(timing)],
+                           cwd=WORK,timeout=120,capture_output=True)
         self.assertEqual(ran.returncode,22)
+        self.assertEqual(set(json.loads(timing.read_text())["milliseconds"]),{"input_manifest"})
+
+    def test_missing_toolchain_is_reported_after_the_frontend(self):
+        """A missing LLVM library or linker is E9000 after the frontend (D69), never masked by the
+        no-op fast path (D68), and the build output says which one. CRUX_INTERNAL_MISSING_TOOL
+        (test-only) reports the configured tool missing."""
+        source=self.fixture("module missingtool; fn main():i32{return 4;}","missingtool")
+        output=source.parent/"missingtool.exe"
+        def build(missing):
+            env={**os.environ,"CRUX_INTERNAL_MISSING_TOOL":missing} if missing else None
+            return subprocess.run([str(COMPILER),"build",str(source),"-o",str(output),"--format","json"],
+                                  cwd=WORK,env=env,capture_output=True,text=True,timeout=120)
+        self.assertEqual(build(None).returncode,0)
+        for missing,message in (("llvm","configured LLVM library is missing; reconfigure Crux with LLVM "),
+                                ("linker","configured linker is missing; reconfigure the compiler")):
+            result=build(missing)
+            self.assertEqual(result.returncode,1,result.stdout+result.stderr)
+            report=json.loads(result.stdout)
+            self.assertEqual(report["checks"]["ownership"],"passed",report)
+            diagnostic=report["diagnostics"][0]
+            self.assertEqual(diagnostic["code"],"E9000",diagnostic)
+            self.assertTrue(diagnostic["message"].startswith(message),diagnostic)
+        # The fast path is back once the tool is.
+        self.assertEqual(build(None).returncode,0)
 
     def test_noop_build_does_not_load_llvm(self):
         """A cache hit never maps the LLVM library (fast-builds P1b D19); timings report it."""

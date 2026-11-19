@@ -1,6 +1,7 @@
 #include "codegen/llvm_api.hpp"
 
 #include "config.hpp"
+#include "noop.hpp"
 
 #include <stdexcept>
 #include <system_error>
@@ -121,20 +122,6 @@ const LlvmApi& llvm_api() {
 }
 
 bool llvm_loaded() {
-    const std::filesystem::path library = CRUX_LLVM_LIBRARY;
-    if (library.empty()) {
-        return false;
-    }
-#ifdef _WIN32
-    HMODULE module = nullptr;
-    return ::GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, library.c_str(),
-                                &module) != 0;
-#else
-    void* handle = ::dlopen(library.c_str(), RTLD_NOLOAD | RTLD_LAZY);
-    if (handle) {
-        ::dlclose(handle);
-    }
-    return handle != nullptr;
-#endif
+    return llvm_library_mapped();
 }
 } // namespace crux

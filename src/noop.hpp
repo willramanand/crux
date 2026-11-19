@@ -1,0 +1,122 @@
+// No-op build check (fast-builds P1c 15, D42 / D64-D70): the one implementation of the
+// input-manifest hit check, shared by cruxc's fast path and `crux build` / `run` / `test`, which
+// runs it in process and spawns cruxc only on a miss (D70). No LLVM: crux links this library.
+#pragma once
+
+#include "build_cache.hpp"
+#include "crux.hpp"
+#include "hash.hpp"
+#include "target.hpp"
+
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <map>
+#include <optional>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+namespace crux {
+// Deterministic work counters for the perf gate (scripts/perf_gate.py): equal inputs and cache
+// state give equal values on every run, machine and checkout directory.
+struct Counters {
+    uint64_t functions_lowered = 0; // `define`s in the emitted module (helpers included)
+    uint64_t ir_instructions = 0;   // instruction lines inside those definitions
+    uint64_t cgus_built = 0;        // codegen units lowered + compiled this build
+    uint64_t cgus_reused = 0;       // codegen units taken from the cache
+    uint64_t processes_spawned = 0; // child processes started (not the program `run` executes)
+    // Bytes of compiler-determined content fingerprinted: module sources, interfaces and (under
+    // --emit-llvm) IR.
+    // Native artifacts (object, executable, runtime: host toolchain + SDK) and key strings
+    // (paths, environment) are hashed too but vary per host / directory, so are not counted.
+    uint64_t bytes_hashed = 0;
+    void count_ir(const std::string& ir);
+};
+// The --timings report (schema 0.2): stages, counters, cache hit, LLVM mapped.
+struct Timings {
+    std::map<std::string, double> stages;
+    Counters counters;
+    bool hit = false;
+    // A stage measured more than once (llvm_ir / object_generation once per CGU) sums its runs.
+    template <class F> auto measure(const std::string& name, F action) {
+        auto before = std::chrono::steady_clock::now();
+        if constexpr (std::is_void_v<decltype(action())>) {
+            action();
+            stages[name] +=
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - before)
+                    .count();
+        } else {
+            auto result = action();
+            stages[name] +=
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - before)
+                    .count();
+            return result;
+        }
+    }
+    std::string json(bool llvm_loaded) const;
+};
+// Whether the configured LLVM library is mapped into this process (never loads it).
+bool llvm_library_mapped();
+
+// The build environment cruxc would compile with, read without running it: the configured LLVM
+// library and linker (path, size / mtime), the toolchain environment variables, and the cruxc
+// executable itself (path, size, mtime: it embeds the panic runtime and the compiler build id).
+// CRUX_INTERNAL_MISSING_TOOL=llvm|linker (test-only) reports that tool missing.
+struct NoopToolchain {
+    std::string llvm;        // LLVM version, library path, size, mtime (D19 / D41)
+    std::string environment; // fingerprint of the toolchain environment variables
+    std::string linker;      // linker path + mtime; empty when missing
+    std::string compiler;    // cruxc path, size, mtime; empty when unreadable
+    bool llvm_missing = false, linker_missing = false;
+    // The toolchain part of the input-manifest context (D66 / D71).
+    std::string identity() const;
+};
+NoopToolchain noop_toolchain(const std::filesystem::path& compiler);
+
+// The per-output cache slot (crux-cache-5) under the cache root.
+std::filesystem::path cache_slot(const std::string& source_path,
+                                 const std::filesystem::path& destination, bool release,
+                                 bool trace);
+// Refuses a cache root / slot reached through a link (see main.cpp history: staging is emptied
+// with remove_all and artifacts are renamed into the slot).
+void check_cache_links(const std::filesystem::path& cache_root, const std::filesystem::path& slot);
+
+// One cruxc build request, as cruxc would see it.
+struct NoopRequest {
+    std::string source_path;                 // absolute, lexically normal
+    std::filesystem::path module_root;       // as resolved by cruxc
+    std::filesystem::path requested_output;  // absolute, lexically normal; empty = default
+    std::filesystem::path cache_root;        // as passed
+    std::filesystem::path timings_path;      // empty = none
+    std::filesystem::path source_plan_path;  // empty = none
+    const SourcePlan* source_plan = nullptr; // the plan as cruxc resolves it
+    const TargetDescription* target = nullptr;
+    NoopToolchain toolchain;
+    bool release = false, trace = false;
+    size_t jobs = 0; // 0 = default_workers
+};
+// The context fields hashed into InputManifest::context (D66).
+std::vector<std::string> noop_context_fields(const NoopRequest& request);
+// The request's input manifest file (D65).
+std::filesystem::path noop_manifest_file(const NoopRequest& request);
+// Fault-injection environments and a missing LLVM / linker disable the fast path (D68).
+bool noop_allowed(const NoopRequest& request);
+
+struct NoopHit {
+    std::filesystem::path output;
+    uint64_t cgus = 0;
+};
+// The hit check, measured as stage `input_manifest`: context, recorded sources (size + keyed
+// digest), replayed probes, then the executable and CGU manifest under the output lock. Any
+// difference or exception is a miss (nullopt). `secret` and `entry_read` keep what was read for
+// the slow path. On a hit `timings` holds the hit's counters, `hit` and stage.
+std::optional<NoopHit> check_noop(const NoopRequest& request, Timings& timings,
+                                  std::optional<Digest>& secret,
+                                  std::optional<BoundedRead>& entry_read);
+// What cruxc prints for a hit (stdout, stderr): the build report and, in human mode, "Built".
+std::pair<std::string, std::string> noop_hit_report(const NoopRequest& request, bool json,
+                                                    const std::string& target,
+                                                    const std::filesystem::path& output);
+} // namespace crux

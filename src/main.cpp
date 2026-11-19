@@ -10,6 +10,7 @@
 #include "config.hpp"
 #include "crash.hpp"
 #include "crux.hpp"
+#include "noop.hpp"
 #include "runtime_embed.hpp"
 #include "stack.hpp"
 
@@ -243,39 +244,6 @@ std::string take_llvm_message(const LlvmApi& api, char* message) {
     }
     return text;
 }
-// Deterministic work counters for the perf gate (scripts/perf_gate.py): equal inputs and cache
-// state give equal values on every run, machine and checkout directory.
-struct Counters {
-    uint64_t functions_lowered = 0; // `define`s in the emitted module (helpers included)
-    uint64_t ir_instructions = 0;   // instruction lines inside those definitions
-    uint64_t cgus_built = 0;        // codegen units lowered + compiled this build
-    uint64_t cgus_reused = 0;       // codegen units taken from the cache
-    uint64_t processes_spawned = 0; // child processes started (not the program `run` executes)
-    // Bytes of compiler-determined content fingerprinted: module sources, interfaces and (under
-    // --emit-llvm) IR.
-    // Native artifacts (object, executable, runtime: host toolchain + SDK) and key strings
-    // (paths, environment) are hashed too but vary per host / directory, so are not counted.
-    uint64_t bytes_hashed = 0;
-    void count_ir(const std::string& ir) {
-        bool body = false;
-        for (size_t at = 0; at < ir.size();) {
-            auto end = ir.find('\n', at);
-            if (end == std::string::npos) {
-                end = ir.size();
-            }
-            const std::string_view line(ir.data() + at, end - at);
-            if (line.starts_with("define ")) {
-                ++functions_lowered;
-                body = true;
-            } else if (line == "}") {
-                body = false;
-            } else if (body && line.starts_with("  ") && !line.starts_with("  ;")) {
-                ++ir_instructions;
-            }
-            at = end + 1;
-        }
-    }
-};
 // Test-only (perf gate tests): CRUX_INTERNAL_SLOW_LLVM_IR_MS=N (decimal, <= 600000) makes the
 // llvm_ir stage busy-wait N ms. A spin, not a sleep: the gate compares child-tree CPU time, which
 // a sleeping process would not raise. Anything else (empty, non-digits, too large) is ignored.
@@ -301,43 +269,6 @@ void spin_for(uint64_t milliseconds) {
         sink = sink + 1;
     }
 }
-struct Timings {
-    std::map<std::string, double> stages;
-    Counters counters;
-    bool hit = false;
-    // A stage measured more than once (llvm_ir / object_generation once per CGU) sums its runs.
-    template <class F> auto measure(const std::string& name, F action) {
-        auto before = std::chrono::steady_clock::now();
-        if constexpr (std::is_void_v<decltype(action())>) {
-            action();
-            stages[name] +=
-                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - before)
-                    .count();
-        } else {
-            auto result = action();
-            stages[name] +=
-                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - before)
-                    .count();
-            return result;
-        }
-    }
-    std::string json() const {
-        std::ostringstream out;
-        out << "{\"schema_version\":\"0.2\",\"cache_hit\":" << (hit ? "true" : "false")
-            << ",\"llvm_loaded\":" << (llvm_loaded() ? "true" : "false") << ",\"milliseconds\":{";
-        size_t i = 0;
-        for (const auto& [name, ms] : stages) {
-            out << (i++ ? "," : "") << json_string(name) << ':' << ms;
-        }
-        const auto& c = counters;
-        out << "},\"counters\":{\"functions_lowered\":" << c.functions_lowered
-            << ",\"ir_instructions\":" << c.ir_instructions << ",\"cgus_built\":" << c.cgus_built
-            << ",\"cgus_reused\":" << c.cgus_reused
-            << ",\"processes_spawned\":" << c.processes_spawned
-            << ",\"bytes_hashed\":" << c.bytes_hashed;
-        return out.str() + "}}\n";
-    }
-};
 
 } // namespace
 static int run_compiler(int argc, char** argv) {
@@ -489,42 +420,19 @@ static int run_compiler(int argc, char** argv) {
         const auto fault = ir_fault(environment_value("CRUX_INTERNAL_IR_FAULT"));
         std::string llvm_identity, toolchain, runtime_context, link_identity;
         const std::string compiler_identity = CRUX_BUILD_ID;
-        bool llvm_missing = false, linker_missing = false;
+        // The build environment as crux reads it before spawning this compiler (D70 / D71).
+        NoopRequest request;
+        request.toolchain = noop_toolchain(executable_path());
+        const bool llvm_missing = command != "check" && request.toolchain.llvm_missing;
+        const bool linker_missing = command != "check" && request.toolchain.linker_missing;
         if (command != "check") {
-            // Code generation runs in process (fast-builds P1b 11a): the configured LLVM library is
-            // the code generator. Its path, size and mtime identify it without loading it (a cache
-            // hit never maps LLVM, D19), so the key names the configured version, not
-            // LLVMGetVersion; a loaded library of another major version fails on first use.
-            const fs::path llvm_library = CRUX_LLVM_LIBRARY;
-            std::error_code unreadable;
-            const auto llvm_size = fs::file_size(llvm_library, unreadable);
-            const auto llvm_time =
-                unreadable ? fs::file_time_type{} : fs::last_write_time(llvm_library, unreadable);
-            llvm_missing = static_cast<bool>(unreadable);
             // D41: the code generator's identity keys every CGU object; the link-side toolchain
             // below (environment, linker, runtime) only the executable record.
-            llvm_identity = std::string(CRUX_LLVM_VERSION) + "\n" + llvm_library.string() + "\n" +
-                            std::to_string(llvm_size) + "\n" +
-                            std::to_string(llvm_time.time_since_epoch().count());
+            llvm_identity = request.toolchain.llvm;
             toolchain = llvm_identity + "\n" + compiler_identity;
-            std::string environment;
-            for (const auto* name :
-                 {"CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH",
-                  "COMPILER_PATH", "GCC_EXEC_PREFIX", "LIBRARY_PATH", "LIB", "LIBPATH", "INCLUDE",
-                  "CL", "_CL_",
-                  // lld-link reads extra options from these, like cl.exe from CL / _CL_.
-                  "LINK", "_LINK_"}) {
-                auto value = environment_value(name);
-                environment +=
-                    std::string(name) + '=' + (value ? fingerprint(*value) : "unset") + '\n';
-            }
-            toolchain += "\nenvironment=" + fingerprint(environment);
-            const fs::path linker_path = CRUX_LINKER_PATH;
-            linker_missing = !fs::is_regular_file(linker_path);
+            toolchain += "\nenvironment=" + request.toolchain.environment;
             if (!linker_missing) {
-                toolchain +=
-                    "\nlinker=" + linker_path.string() + '\n' +
-                    std::to_string(fs::last_write_time(linker_path).time_since_epoch().count());
+                toolchain += "\nlinker=" + request.toolchain.linker;
             }
             // The panic runtime is precompiled into this compiler (runtime_embed.hpp); its bytes
             // are keyed by content, so no runtime cache slot exists (crux-runtime-3 slots are
@@ -535,226 +443,44 @@ static int run_compiler(int argc, char** argv) {
                             runtime_context;
         }
         const auto slot_for = [&](const fs::path& destination) {
-            return fs::path("cache") /
-                   fingerprint("crux-cache-5\n" + source.path + '\n' + destination.string() + '\n' +
-                               option + "\ntrace=" + (trace_resources ? "1" : "0"));
-        };
-        // The default cache root is relative to the working directory, possibly an untrusted
-        // checkout that ships `.crux` (or anything below it) as a link: staging is emptied with
-        // remove_all and artifacts are renamed into the slot, so a link anywhere on the way
-        // would delete or write outside the tree, and a linked slot would be read as a cache.
-        // Refuse before anything is created, read or removed there. A relative root is checked
-        // from its first component; an absolute (user-chosen) root from its own last component.
-        // The slot's ir/ directory (--emit-llvm, D35) and the object store `objects/` (D40) are
-        // written through the same way.
-        const auto check_cache_links = [&](const fs::path& slot) {
-            for (const auto& leaf : {slot / "staging", slot / "ir", fs::path("objects")}) {
-                auto root = cache_root.lexically_normal();
-                if (!root.has_filename() && root.has_relative_path()) {
-                    root = root.parent_path(); // "dir/" -> "dir"
-                }
-                if (root.is_relative()) {
-                    require_no_links({}, root / leaf, "cache directory");
-                } else if (root.has_relative_path()) {
-                    require_no_links(root.parent_path(), root.filename() / leaf, "cache directory");
-                } else {
-                    require_no_links(root, leaf, "cache directory");
-                }
-            }
+            return cache_slot(source.path, destination, release, trace_resources);
         };
         std::optional<FileLock> output_lock;
         std::optional<Digest> secret_value;
         // D42 / D64: the request's input manifest: per source, explicit output (none = the
         // default output, recorded in the manifest), options. With -o it shares the CGU slot.
-        const auto requested_output =
+        request.source_path = source.path;
+        request.module_root = module_root;
+        request.requested_output =
             output.empty() ? fs::path{} : fs::absolute(output).lexically_normal();
-        const auto request_slot = slot_for(requested_output);
-        const auto input_manifest_file = fs::absolute(cache_root / request_slot / "input-manifest");
-        // Everything outside the sources that shapes the build: toolchain (compiler, LLVM,
-        // environment, linker), runtime, target, options, the source plan as resolved, roots.
-        const auto input_context_fields = [&] {
-            std::vector<std::string> fields{"crux-input-1",
-                                            toolchain,
-                                            runtime_context,
-                                            triple,
-                                            target_description_json(*selected),
-                                            option,
-                                            trace_resources ? "trace" : "",
-                                            source.path,
-                                            fs::absolute(module_root).lexically_normal().string(),
-                                            requested_output.string(),
-                                            requested_output.empty() ? fs::current_path().string()
-                                                                     : std::string(),
-                                            fs::absolute(cache_root).lexically_normal().string()};
-            for (const auto* name :
-                 {"CRUX_INTERNAL_SOURCE_LIMIT", "CRUX_INTERNAL_METADATA_LIMIT",
-                  "CRUX_INTERNAL_LINK_RSP_THRESHOLD", "CRUX_INTERNAL_MANIFEST_ENTRY_LIMIT"}) {
-                fields.push_back(environment_value(name).value_or("\x01unset"));
-            }
-            if (source_plan) {
-                fields.push_back(source_plan->identity);
-                fields.push_back(source_plan->entry_package);
-                for (const auto& [id, package] : source_plan->packages) {
-                    fields.push_back(id);
-                    fields.push_back(package.root.string());
-                    fields.push_back(package.source_root.string());
-                    fields.push_back(package.entry.string());
-                    fields.push_back(package.label);
-                    for (const auto& [alias, target_id] : package.dependencies) {
-                        std::string dependency = alias;
-                        dependency += '=';
-                        dependency += target_id;
-                        fields.push_back(std::move(dependency));
-                    }
-                    fields.push_back("\x01end");
-                }
-            } else {
-                fields.push_back("\x01no plan");
-            }
-            return fields;
-        };
+        request.cache_root = cache_root;
+        request.timings_path = timings_path;
+        request.source_plan_path = source_plan_path;
+        request.source_plan = source_plan.get();
+        request.target = selected;
+        request.release = release;
+        request.trace = trace_resources;
+        request.jobs = jobs;
+        const auto request_slot = slot_for(request.requested_output);
+        const auto input_manifest_file = noop_manifest_file(request);
         std::optional<BoundedRead> entry_read; // the fast path's read, reused by the frontend
-        fs::path hit_output;
-        uint64_t hit_cgus = 0;
-        // Fault-injected and --emit-llvm builds never use the store (D41, D59), nor this.
+        // --emit-llvm builds never use the store (D59), nor this; the rest is noop_allowed.
         const bool input_fast_path = command != "check" && !emit_llvm && fault == IrFault::None &&
-                                     !environment_value("CRUX_INTERNAL_IR_FAULT_CGU") &&
-                                     !environment_value("CRUX_INTERNAL_CACHE_FAULT") &&
-                                     !llvm_missing && !linker_missing;
-        const bool input_hit = input_fast_path && timings.measure("input_manifest", [&] {
-            try {
-                secret_value = cache_secret();
-                const auto& secret = *secret_value;
-                check_cache_links(request_slot);
-                const auto recorded =
-                    read_input_manifest(secret, input_manifest_file, input_manifest_size_bound());
-                if (!recorded || !digest_equal(recorded->context,
-                                               input_context(secret, input_context_fields()))) {
-                    return false;
-                }
-                const fs::path recorded_output(recorded->output);
-                if (requested_output.empty()) {
-                    // The default output (named after the entry module, whose bytes are checked
-                    // below): refuse a planted link as the slow path does.
-                    require_no_links({}, fs::path(".crux") / "build", "build output directory");
-                } else if (recorded_output != requested_output) {
-                    return false;
-                }
-                // Inputs: every source read (keyed digest, size), then every probe replayed.
-                entry_read = read_bounded(input, source_size_limit());
-                const auto& first = recorded->files.front();
-                if (entry_read->status != BoundedRead::Ok || first.path != source.path ||
-                    first.size != entry_read->text.size() ||
-                    !digest_equal(first.digest, product_digest(secret, entry_read->text))) {
-                    return false;
-                }
-                // The other sources and the probes are independent reads: checked on the worker
-                // pool (-j), stopping at the first difference (100k: ~1400 probes, ~200 files).
-                const size_t other_files = recorded->files.size() - 1;
-                const size_t items = other_files + recorded->probes.size();
-                std::atomic<bool> unchanged{true};
-                const auto escaped = run_pool(
-                    jobs ? std::min(jobs, items) : default_workers(items), items, [&](size_t item) {
-                        bool equal = false;
-                        if (item < other_files) {
-                            const auto& file = recorded->files[item + 1];
-                            const auto now =
-                                file_product_digest(secret, file.path, source_size_limit());
-                            equal = now && now->size == file.size &&
-                                    digest_equal(now->digest, file.digest);
-                        } else {
-                            const auto& probe = recorded->probes[item - other_files];
-                            equal = evaluate_probe(probe) == probe.result;
-                        }
-                        if (!equal) {
-                            unchanged = false;
-                        }
-                        return equal;
-                    });
-                if (!unchanged || std::any_of(escaped.begin(), escaped.end(),
-                                              [](const auto& error) { return error != nullptr; })) {
-                    return false;
-                }
-                // Deterministic work counter: a hit hashed every recorded source once (a miss
-                // stops at a thread-order-dependent point and counts none of it).
-                for (const auto& file : recorded->files) {
-                    timings.counters.bytes_hashed += file.size;
-                }
-                // The destinations this build would refuse (the slow path reports them).
-                const auto protects = [&](const fs::path& destination) {
-                    if (!source_plan_path.empty() && same_path(destination, source_plan_path)) {
-                        return true;
-                    }
-                    if (source_plan) {
-                        for (const auto& [id, package] : source_plan->packages) {
-                            (void)id;
-                            if (!package.entry.empty() && same_path(destination, package.entry)) {
-                                return true;
-                            }
-                        }
-                    }
-                    for (const auto& file : recorded->files) {
-                        if (same_path(destination, file.path)) {
-                            return true;
-                        }
-                    }
-                    return false;
-                };
-                if (!timings_path.empty() &&
-                    (protects(timings_path) || same_path(recorded_output, timings_path))) {
-                    return false;
-                }
-                // Products, under the output lock: the executable and the CGU manifest it was
-                // linked under are the ones this manifest vouches for.
-                output_lock.emplace(recorded_output.parent_path() /
-                                    ("." + recorded_output.filename().string() + ".crux-lock"));
-                const auto executable = file_product_digest(secret, recorded_output, UINT64_MAX);
-                if (!executable || !digest_equal(executable->digest, recorded->executable)) {
-                    output_lock.reset();
-                    return false;
-                }
-                const auto slot_now = slot_for(recorded_output);
-                check_cache_links(slot_now);
-                const auto cgu_manifest =
-                    read_bounded(fs::absolute(cache_root / slot_now / "manifest"),
-                                 manifest_size_bound(manifest_read_entries(recorded->cgu_count)));
-                if (cgu_manifest.status != BoundedRead::Ok ||
-                    !digest_equal(product_digest(secret, cgu_manifest.text),
-                                  recorded->cgu_manifest)) {
-                    output_lock.reset();
-                    return false;
-                }
-                // A hit is never an --emit-llvm build (D59): IR an earlier one left describes
-                // another build.
-                std::error_code stale_ir;
-                fs::remove_all(fs::absolute(cache_root / slot_now / "ir"), stale_ir);
-                hit_output = recorded_output;
-                hit_cgus = recorded->cgu_count;
-                return true;
-            } catch (const std::exception&) {
-                // Anything unexpected is a miss: the slow path reports real errors.
-                output_lock.reset();
-                return false;
-            }
-        });
+                                     noop_allowed(request);
+        const auto input_hit = input_fast_path
+                                   ? check_noop(request, timings, secret_value, entry_read)
+                                   : std::nullopt;
         if (input_hit) {
             // D42: nothing ran, nothing is rewritten (metadata.json untouched, LLVM never
             // loaded); every check passed when the manifest was written and its inputs are equal.
-            for (const auto* name : {"syntax", "types", "ownership", "code_generation", "link"}) {
-                checks[name] = "passed";
-            }
-            timings.hit = true;
-            timings.counters.cgus_reused += hit_cgus;
-            output_lock.reset();
             if (!timings_path.empty()) {
-                write_file(timings_path, timings.json());
+                write_file(timings_path, timings.json(llvm_loaded()));
             }
-            source.report(json, checks, "build", target);
+            const auto [out, err] = noop_hit_report(request, json, target, input_hit->output);
+            std::cout << out;
+            std::cerr << err;
             if (command == "run") {
-                return process({hit_output.string()});
-            }
-            if (!json) {
-                std::cout << "Built " << hit_output.string() << " (cache hit)\n";
+                return process({input_hit->output.string()});
             }
             return 0;
         }
@@ -818,7 +544,7 @@ static int run_compiler(int argc, char** argv) {
         if (command == "check") {
             source.report(json, checks, "check", target);
             if (!timings_path.empty()) {
-                write_file(timings_path, timings.json());
+                write_file(timings_path, timings.json(llvm_loaded()));
             }
             return 0;
         }
@@ -868,7 +594,7 @@ static int run_compiler(int argc, char** argv) {
         // staging; objects live in the shared store `objects/`. Slots of crux-cache-4 (one
         // whole-program key, cgu-<i>.o per slot) are orphaned by the new name.
         const auto slot = slot_for(output);
-        check_cache_links(slot);
+        check_cache_links(cache_root, slot);
         output_lock.emplace(fs::absolute(output).parent_path() /
                             ("." + output.filename().string() + ".crux-lock"));
         auto cache = fs::absolute(cache_root / slot);
@@ -1377,7 +1103,7 @@ static int run_compiler(int argc, char** argv) {
         // the executable now on disk. Builds that bypass the store leave none behind.
         {
             if (request_slot != slot) {
-                check_cache_links(request_slot);
+                check_cache_links(cache_root, request_slot);
             }
             std::optional<std::string> text;
             const auto cgu_manifest =
@@ -1385,7 +1111,7 @@ static int run_compiler(int argc, char** argv) {
             const auto executable = file_product_digest(secret, output, UINT64_MAX);
             if (use_store && cgu_manifest.status == BoundedRead::Ok && executable) {
                 InputManifest record;
-                record.context = input_context(secret, input_context_fields());
+                record.context = input_context(secret, noop_context_fields(request));
                 record.output = output.string();
                 record.cgu_manifest = product_digest(secret, cgu_manifest.text);
                 record.cgu_count = cgu_count;
@@ -1422,7 +1148,7 @@ static int run_compiler(int argc, char** argv) {
         staging_scope.reset();
         output_lock.reset();
         if (!timings_path.empty()) {
-            write_file(timings_path, timings.json());
+            write_file(timings_path, timings.json(llvm_loaded()));
         }
         source.report(json, checks, "build", target);
         if (command == "run") {

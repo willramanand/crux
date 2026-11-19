@@ -1,0 +1,374 @@
+#include "noop.hpp"
+
+#include "codegen/pool.hpp"
+#include "config.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <sstream>
+#include <string_view>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
+
+namespace fs = std::filesystem;
+
+namespace crux {
+void Counters::count_ir(const std::string& ir) {
+    bool body = false;
+    for (size_t at = 0; at < ir.size();) {
+        auto end = ir.find('\n', at);
+        if (end == std::string::npos) {
+            end = ir.size();
+        }
+        const std::string_view line(ir.data() + at, end - at);
+        if (line.starts_with("define ")) {
+            ++functions_lowered;
+            body = true;
+        } else if (line == "}") {
+            body = false;
+        } else if (body && line.starts_with("  ") && !line.starts_with("  ;")) {
+            ++ir_instructions;
+        }
+        at = end + 1;
+    }
+}
+
+std::string Timings::json(bool llvm_loaded) const {
+    std::ostringstream out;
+    out << "{\"schema_version\":\"0.2\",\"cache_hit\":" << (hit ? "true" : "false")
+        << ",\"llvm_loaded\":" << (llvm_loaded ? "true" : "false") << ",\"milliseconds\":{";
+    size_t i = 0;
+    for (const auto& [name, ms] : stages) {
+        out << (i++ ? "," : "") << json_string(name) << ':' << ms;
+    }
+    const auto& c = counters;
+    out << "},\"counters\":{\"functions_lowered\":" << c.functions_lowered
+        << ",\"ir_instructions\":" << c.ir_instructions << ",\"cgus_built\":" << c.cgus_built
+        << ",\"cgus_reused\":" << c.cgus_reused << ",\"processes_spawned\":" << c.processes_spawned
+        << ",\"bytes_hashed\":" << c.bytes_hashed;
+    return out.str() + "}}\n";
+}
+
+bool llvm_library_mapped() {
+    const fs::path library = CRUX_LLVM_LIBRARY;
+    if (library.empty()) {
+        return false;
+    }
+#ifdef _WIN32
+    HMODULE module = nullptr;
+    return ::GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, library.c_str(),
+                                &module) != 0;
+#else
+    void* handle = ::dlopen(library.c_str(), RTLD_NOLOAD | RTLD_LAZY);
+    if (handle) {
+        ::dlclose(handle);
+    }
+    return handle != nullptr;
+#endif
+}
+
+NoopToolchain noop_toolchain(const fs::path& compiler) {
+    NoopToolchain result;
+    const auto missing = environment_value("CRUX_INTERNAL_MISSING_TOOL");
+    // Code generation runs in process (fast-builds P1b 11a): the configured LLVM library is the
+    // code generator. Its path, size and mtime identify it without loading it (a cache hit never
+    // maps LLVM, D19), so the key names the configured version, not LLVMGetVersion; a loaded
+    // library of another major version fails on first use.
+    const fs::path llvm_library = CRUX_LLVM_LIBRARY;
+    std::error_code unreadable;
+    const auto llvm_size = fs::file_size(llvm_library, unreadable);
+    const auto llvm_time =
+        unreadable ? fs::file_time_type{} : fs::last_write_time(llvm_library, unreadable);
+    result.llvm_missing = static_cast<bool>(unreadable) || missing == "llvm";
+    result.llvm = std::string(CRUX_LLVM_VERSION) + "\n" + llvm_library.string() + "\n" +
+                  std::to_string(llvm_size) + "\n" +
+                  std::to_string(llvm_time.time_since_epoch().count());
+    std::string environment;
+    for (const auto* name : {"CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH",
+                             "COMPILER_PATH", "GCC_EXEC_PREFIX", "LIBRARY_PATH", "LIB", "LIBPATH",
+                             "INCLUDE", "CL", "_CL_",
+                             // lld-link reads extra options from these, like cl.exe from CL / _CL_.
+                             "LINK", "_LINK_"}) {
+        auto value = environment_value(name);
+        environment += std::string(name) + '=' + (value ? fingerprint(*value) : "unset") + '\n';
+    }
+    result.environment = fingerprint(environment);
+    const fs::path linker_path = CRUX_LINKER_PATH;
+    result.linker_missing = !fs::is_regular_file(linker_path) || missing == "linker";
+    if (!result.linker_missing) {
+        result.linker = linker_path.string() + '\n' +
+                        std::to_string(fs::last_write_time(linker_path).time_since_epoch().count());
+    }
+    // D71: cruxc identified by its file (like LLVM, D19): it embeds the panic runtime and the
+    // compiler build id, which crux cannot read without running it.
+    std::error_code compiler_error;
+    const auto path = fs::absolute(compiler, compiler_error).lexically_normal();
+    const auto size = compiler_error ? 0 : fs::file_size(path, compiler_error);
+    const auto time = compiler_error ? fs::file_time_type{} : fs::last_write_time(path, compiler_error);
+    if (!compiler_error) {
+        result.compiler = path.string() + '\n' + std::to_string(size) + '\n' +
+                          std::to_string(time.time_since_epoch().count());
+    }
+    return result;
+}
+
+std::string NoopToolchain::identity() const {
+    return "crux-noop-toolchain-1\n" + llvm + "\ncompiler=" + compiler +
+           "\nenvironment=" + environment + "\nlinker=" + linker;
+}
+
+fs::path cache_slot(const std::string& source_path, const fs::path& destination, bool release,
+                    bool trace) {
+    return fs::path("cache") /
+           fingerprint("crux-cache-5\n" + source_path + '\n' + destination.string() + '\n' +
+                       (release ? "-O2" : "-O0") + "\ntrace=" + (trace ? "1" : "0"));
+}
+
+// The default cache root is relative to the working directory, possibly an untrusted checkout
+// that ships `.crux` (or anything below it) as a link: staging is emptied with remove_all and
+// artifacts are renamed into the slot, so a link anywhere on the way would delete or write
+// outside the tree, and a linked slot would be read as a cache. Refuse before anything is
+// created, read or removed there. A relative root is checked from its first component; an
+// absolute (user-chosen) root from its own last component. The slot's ir/ directory
+// (--emit-llvm, D35) and the object store `objects/` (D40) are written through the same way.
+void check_cache_links(const fs::path& cache_root, const fs::path& slot) {
+    for (const auto& leaf : {slot / "staging", slot / "ir", fs::path("objects")}) {
+        auto root = cache_root.lexically_normal();
+        if (!root.has_filename() && root.has_relative_path()) {
+            root = root.parent_path(); // "dir/" -> "dir"
+        }
+        if (root.is_relative()) {
+            require_no_links({}, root / leaf, "cache directory");
+        } else if (root.has_relative_path()) {
+            require_no_links(root.parent_path(), root.filename() / leaf, "cache directory");
+        } else {
+            require_no_links(root, leaf, "cache directory");
+        }
+    }
+}
+
+// Everything outside the sources that shapes the build: toolchain (compiler, LLVM, environment,
+// linker), target, options, the source plan as resolved, roots.
+std::vector<std::string> noop_context_fields(const NoopRequest& request) {
+    const auto& output = request.requested_output;
+    std::vector<std::string> fields{"crux-input-2",
+                                    request.toolchain.identity(),
+                                    request.target->llvm_triple,
+                                    target_description_json(*request.target),
+                                    request.release ? "-O2" : "-O0",
+                                    request.trace ? "trace" : "",
+                                    request.source_path,
+                                    fs::absolute(request.module_root).lexically_normal().string(),
+                                    output.string(),
+                                    output.empty() ? fs::current_path().string() : std::string(),
+                                    fs::absolute(request.cache_root).lexically_normal().string()};
+    for (const auto* name :
+         {"CRUX_INTERNAL_SOURCE_LIMIT", "CRUX_INTERNAL_METADATA_LIMIT",
+          "CRUX_INTERNAL_LINK_RSP_THRESHOLD", "CRUX_INTERNAL_MANIFEST_ENTRY_LIMIT",
+          // The frontend stack (stack.hpp): a smaller one may fail a build that passed.
+          "CRUX_INTERNAL_STACK_SIZE", "CRUX_INTERNAL_STACK_THREAD"}) {
+        fields.push_back(environment_value(name).value_or("\x01unset"));
+    }
+    if (const auto* plan = request.source_plan) {
+        fields.push_back(plan->identity);
+        fields.push_back(plan->entry_package);
+        for (const auto& [id, package] : plan->packages) {
+            fields.push_back(id);
+            fields.push_back(package.root.string());
+            fields.push_back(package.source_root.string());
+            fields.push_back(package.entry.string());
+            fields.push_back(package.label);
+            for (const auto& [alias, target_id] : package.dependencies) {
+                std::string dependency = alias;
+                dependency += '=';
+                dependency += target_id;
+                fields.push_back(std::move(dependency));
+            }
+            fields.push_back("\x01end");
+        }
+    } else {
+        fields.push_back("\x01no plan");
+    }
+    return fields;
+}
+
+fs::path noop_manifest_file(const NoopRequest& request) {
+    return fs::absolute(request.cache_root /
+                        cache_slot(request.source_path, request.requested_output, request.release,
+                                   request.trace) /
+                        "input-manifest");
+}
+
+bool noop_allowed(const NoopRequest& request) {
+    // Fault-injected builds never use the store (D41), nor this; neither does a build that
+    // will fail for a missing LLVM / linker (reported by the slow path), nor one whose compiler
+    // cannot be identified.
+    return !environment_value("CRUX_INTERNAL_IR_FAULT") &&
+           !environment_value("CRUX_INTERNAL_IR_FAULT_CGU") &&
+           !environment_value("CRUX_INTERNAL_CACHE_FAULT") && !request.toolchain.llvm_missing &&
+           !request.toolchain.linker_missing && !request.toolchain.compiler.empty();
+}
+
+namespace {
+std::optional<NoopHit> check(const NoopRequest& request, Timings& timings,
+                             std::optional<Digest>& secret_value,
+                             std::optional<BoundedRead>& entry_read) {
+    secret_value = cache_secret();
+    const auto& secret = *secret_value;
+    const auto request_slot =
+        cache_slot(request.source_path, request.requested_output, request.release, request.trace);
+    check_cache_links(request.cache_root, request_slot);
+    const auto recorded =
+        read_input_manifest(secret, noop_manifest_file(request), input_manifest_size_bound());
+    if (!recorded ||
+        !digest_equal(recorded->context, input_context(secret, noop_context_fields(request)))) {
+        return std::nullopt;
+    }
+    const fs::path recorded_output(recorded->output);
+    if (request.requested_output.empty()) {
+        // The default output (named after the entry module, whose bytes are checked below):
+        // refuse a planted link as the slow path does.
+        require_no_links({}, fs::path(".crux") / "build", "build output directory");
+    } else if (recorded_output != request.requested_output) {
+        return std::nullopt;
+    }
+    // Inputs: every source read (keyed digest, size), then every probe replayed.
+    entry_read = read_bounded(request.source_path, source_size_limit());
+    const auto& first = recorded->files.front();
+    if (entry_read->status != BoundedRead::Ok || first.path != request.source_path ||
+        first.size != entry_read->text.size() ||
+        !digest_equal(first.digest, product_digest(secret, entry_read->text))) {
+        return std::nullopt;
+    }
+    // The other sources and the probes are independent reads: checked on the worker pool (-j),
+    // stopping at the first difference (100k: ~1400 probes, ~200 files).
+    const size_t other_files = recorded->files.size() - 1;
+    const size_t items = other_files + recorded->probes.size();
+    std::atomic<bool> unchanged{true};
+    const auto escaped =
+        run_pool(request.jobs ? std::min(request.jobs, items) : default_workers(items), items,
+                 [&](size_t item) {
+                     bool equal = false;
+                     if (item < other_files) {
+                         const auto& file = recorded->files[item + 1];
+                         const auto now =
+                             file_product_digest(secret, file.path, source_size_limit());
+                         equal = now && now->size == file.size &&
+                                 digest_equal(now->digest, file.digest);
+                     } else {
+                         const auto& probe = recorded->probes[item - other_files];
+                         equal = evaluate_probe(probe) == probe.result;
+                     }
+                     if (!equal) {
+                         unchanged = false;
+                     }
+                     return equal;
+                 });
+    if (!unchanged || std::any_of(escaped.begin(), escaped.end(),
+                                  [](const auto& error) { return error != nullptr; })) {
+        return std::nullopt;
+    }
+    // The destinations this build would refuse (the slow path reports them). A recorded source
+    // is unchanged (checked above), so it can be the timings file only when their sizes match:
+    // same_path (several file-system calls) runs for those alone, not per recorded file.
+    if (!request.timings_path.empty()) {
+        const auto& timings_path = request.timings_path;
+        if (!request.source_plan_path.empty() && same_path(timings_path, request.source_plan_path)) {
+            return std::nullopt;
+        }
+        if (request.source_plan) {
+            for (const auto& [id, package] : request.source_plan->packages) {
+                (void)id;
+                if (!package.entry.empty() && same_path(timings_path, package.entry)) {
+                    return std::nullopt;
+                }
+            }
+        }
+        std::error_code absent;
+        const auto timings_size = fs::file_size(timings_path, absent);
+        if (!absent) {
+            for (const auto& file : recorded->files) {
+                if (file.size == timings_size && same_path(timings_path, file.path)) {
+                    return std::nullopt;
+                }
+            }
+        } else if (fs::exists(timings_path)) {
+            // Not a regular file (a directory, a broken link): let the slow path decide.
+            return std::nullopt;
+        }
+        if (same_path(recorded_output, timings_path)) {
+            return std::nullopt;
+        }
+    }
+    // Products, under the output lock: the executable and the CGU manifest it was linked under
+    // are the ones this manifest vouches for.
+    FileLock output_lock(recorded_output.parent_path() /
+                         ("." + recorded_output.filename().string() + ".crux-lock"));
+    const auto executable = file_product_digest(secret, recorded_output, UINT64_MAX);
+    if (!executable || !digest_equal(executable->digest, recorded->executable)) {
+        return std::nullopt;
+    }
+    const auto slot_now =
+        cache_slot(request.source_path, recorded_output, request.release, request.trace);
+    check_cache_links(request.cache_root, slot_now);
+    const auto cgu_manifest =
+        read_bounded(fs::absolute(request.cache_root / slot_now / "manifest"),
+                     manifest_size_bound(manifest_read_entries(recorded->cgu_count)));
+    if (cgu_manifest.status != BoundedRead::Ok ||
+        !digest_equal(product_digest(secret, cgu_manifest.text), recorded->cgu_manifest)) {
+        return std::nullopt;
+    }
+    // A hit is never an --emit-llvm build (D59): IR an earlier one left describes another build.
+    std::error_code stale_ir;
+    fs::remove_all(fs::absolute(request.cache_root / slot_now / "ir"), stale_ir);
+    // Deterministic work counter: a hit hashed every recorded source once (a miss stops at a
+    // thread-order-dependent point and counts none of it).
+    for (const auto& file : recorded->files) {
+        timings.counters.bytes_hashed += file.size;
+    }
+    timings.counters.cgus_reused += recorded->cgu_count;
+    timings.hit = true;
+    return NoopHit{recorded_output, recorded->cgu_count};
+}
+} // namespace
+
+std::optional<NoopHit> check_noop(const NoopRequest& request, Timings& timings,
+                                  std::optional<Digest>& secret,
+                                  std::optional<BoundedRead>& entry_read) {
+    return timings.measure("input_manifest", [&]() -> std::optional<NoopHit> {
+        try {
+            return check(request, timings, secret, entry_read);
+        } catch (const std::exception&) {
+            // Anything unexpected is a miss: the slow path reports real errors.
+            return std::nullopt;
+        }
+    });
+}
+
+std::pair<std::string, std::string> noop_hit_report(const NoopRequest& request, bool json,
+                                                    const std::string& target,
+                                                    const fs::path& output) {
+    // D42: nothing ran, nothing is rewritten (metadata.json untouched, LLVM never loaded);
+    // every check passed when the manifest was written and its inputs are equal.
+    std::map<std::string, std::string> checks;
+    for (const auto* name : {"syntax", "types", "ownership", "code_generation", "link"}) {
+        checks[name] = "passed";
+    }
+    const Source source{request.source_path, "", {}};
+    std::ostringstream out, err;
+    source.report(json, checks, "build", target, out, err);
+    if (!json) {
+        out << "Built " << output.string() << " (cache hit)\n";
+    }
+    return {out.str(), err.str()};
+}
+} // namespace crux
