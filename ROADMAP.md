@@ -91,6 +91,12 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
         --sequences 20` -> 0 failed
 - [ ] Stopgap (after P1c, user 2026-11-18): bounded borrow-check work per body -> clear error, no hang on the
       pathological cases below (real fix = R4 CFG worklist)
+- [ ] T1 gate speed (user 2026-11-19, between stopgap S1 and S2; checks never weakened): `benchmark_builds.py
+      --opts-1m` default O0 (1M O2 back on user word); G3 / G4 / G10 concurrent, timed gates after alone; Linux
+      gates on WSL ext4 clone (not `/mnt/c`); old-version G9 numbers cached per release, re-measured when a result
+      is within 5% of budget; C + C++ twin of the generated project (same fns / module split, clang -O2 / -O0,
+      `-jN`, Win + Linux) as benchmark rows beside crux. Check: P1c phase-end gate set same verdicts, wall time
+      before / after recorded in PERFORMANCE.md, C/C++ twin table published.
 - [ ] Sign-off: user edits a 100k-line generated project; one-body edit rebuild codegen + link part <= 150 ms
       (frontend time reported, its target moves to P2)
 - Moved out (user 2026-11-18 reorder): old P1d borrow-checker scaling -> R4 CFG worklist; old P1d frontend
@@ -331,13 +337,18 @@ workspace symbols), incremental frontend for per-keystroke latency, measured lat
 
 ## P2 Fast builds II (after generics + H2-H7: own backend must know the full lowering surface)
 
+- [ ] FIRST (user 2026-11-19): O2 parallel + incremental. Today O2 = one whole-program CGU (D55) -> serial, no
+      incremental (1M one-body 295 s = cold 302 s Win; 100k cold 17 s Win / 26 s Linux). Split O2 into parallel CGUs
+      + ThinLTO (keeps cross-module inlining), per-CGU cache at O2; A/B runtime perf vs whole-program (no kernel
+      regression > noise); explain Linux ~2x Win at O2. Gate: 100k O2 cold + one-body vs C/C++ twin (T1 bench).
+      When 100k O2 is good enough -> ask user to re-enable 1M O2 rows (memory `bench-1m-o0-only`).
 - [ ] Generic instantiation cost: dedupe identical instantiations, cache across modules, budget per gate
 - [ ] Fast debug backend for O0 (own x86-64/ARM64 codegen, LLVM only for release), A/B vs P1 numbers first;
       emits debug info (H1) and covers or per-CGU falls back to LLVM for asm, atomics, SIMD, conventions (H2-H7)
 - [ ] Function-level incremental (query-based frontend, per-function objects, hot relink)
 - [ ] Frontend scale (old P1d, fast-builds.md steps 17-19): throughput >= 20 MB/s/thread, parallel frontend, body
       skip only on budget miss; measured on real generic-heavy code
-- [ ] O2 + link (old P1e, fast-builds.md steps 20-22): O2 strategy A/B (cold <= clang -O2 on C twin), O1-class
+- [ ] O2 + link (old P1e, fast-builds.md steps 20-22; O2 strategy moved to FIRST above), O1-class
       fast-dev profile (step 20b), link scaling / in-process lld decision
 - [ ] Sign-off: full one-body edit rebuild (frontend included) <= 150 ms on a 100k-line project
 
