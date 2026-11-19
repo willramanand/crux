@@ -410,11 +410,17 @@ def main():
                                                 .read_text())["target"]
                             # An untimed --emit-llvm rebuild supplies the module the frame probe reads.
                             ir_cache = sample_dir / "ir-cache"
-                            subprocess.run([str(compiler), "build", str(source), "-o", str(binary), "--format",
-                                            "json", "--cache-root", str(ir_cache), "--emit-llvm",
-                                            *(["--release"] if level == "O2" else [])],
-                                           cwd=sample_dir, env=env, capture_output=True, timeout=args.timeout)
-                            ir = next(ir_cache.glob("cache/*/module.ll"))
+                            rebuild = subprocess.run([str(compiler), "build", str(source), "-o", str(binary),
+                                                      "--format", "json", "--cache-root", str(ir_cache),
+                                                      "--emit-llvm", *(["--release"] if level == "O2" else [])],
+                                                     cwd=sample_dir, env=env, capture_output=True, text=True,
+                                                     timeout=args.timeout)
+                            if rebuild.returncode != 0:
+                                raise RuntimeError(f"--emit-llvm rebuild failed (rc {rebuild.returncode}): "
+                                                   f"{(rebuild.stdout or '')[-800:]}{(rebuild.stderr or '')[-800:]}")
+                            ir = next(ir_cache.glob("cache/*/module.ll"), None)
+                            if ir is None:
+                                raise RuntimeError(f"--emit-llvm rebuild wrote no module.ll under {ir_cache}")
                             sample["ir_bytes"] = ir.stat().st_size
                             entry["frames"] = frames(clang, ir, "-" + level, triple, sample_dir, env,
                                                      args.timeout)
