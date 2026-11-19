@@ -17,6 +17,7 @@
 #include "build_cache.hpp"
 #include "crux.hpp"
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -281,6 +282,84 @@ void require_owner_only(const fs::path& path, const std::string& what) {
 }
 #endif
 
+// D62: a key (or POSIX key directory) another account owns or may read / write is refused, never
+// used; on Windows a replace that stays denied (read-only key) is an error, not 16 retries.
+int secret_reuse_checks(const fs::path& scratch) {
+    const auto dir = scratch / "reuse";
+    const auto key_file = dir / "cache-key";
+    set_secret_file(key_file);
+    const auto key = cache_secret();
+    size_t checks = 0;
+#ifndef _WIN32
+    for (const mode_t mode : {0644, 0640, 0604, 0620, 0602}) {
+        require(::chmod(key_file.c_str(), mode) == 0, "chmod key");
+        require(refuses("readable or writable by other users"),
+                "key mode " + std::to_string(mode) + " must be refused");
+        require(file_bytes(key_file) == as_bytes(key), "a refused key is left in place");
+        ++checks;
+    }
+    require(::chmod(key_file.c_str(), 0600) == 0 && cache_secret() == key, "0600 key reused");
+    for (const mode_t mode : {0770, 0707, 0730}) {
+        require(::chmod(dir.c_str(), mode) == 0, "chmod dir");
+        require(refuses("writable by other users"),
+                "directory mode " + std::to_string(mode) + " must be refused");
+        ++checks;
+    }
+    // Read-only for others is fine: they cannot swap the key (it stays 0600).
+    require(::chmod(dir.c_str(), 0755) == 0 && cache_secret() == key, "0755 directory reused");
+    require(::chmod(dir.c_str(), 0700) == 0, "chmod dir back");
+    // A pre-existing group-writable directory is refused before a key is created in it.
+    const auto shared = scratch / "shared";
+    fs::create_directories(shared);
+    require(::chmod(shared.c_str(), 0775) == 0, "chmod shared");
+    set_secret_file(shared / "cache-key");
+    require(refuses("writable by other users") && !fs::exists(shared / "cache-key"),
+            "no key is created in a group-writable directory");
+    ++checks;
+    if (::geteuid() == 0) {
+        // Root can plant another user's key: refused by owner.
+        set_secret_file(key_file);
+        require(::chown(key_file.c_str(), 1, 1) == 0, "chown key");
+        require(refuses("owned by another user"), "a key owned by another user must be refused");
+        require(::chown(key_file.c_str(), 0, 0) == 0, "chown key back");
+        ++checks;
+    }
+#else
+    // Lasting denial: a wrong-size key that may not be replaced (read-only).
+    const auto locked = scratch / "locked" / "cache-key";
+    fs::create_directories(locked.parent_path());
+    write_bytes(locked, "short");
+    require(SetFileAttributesW(locked.c_str(), FILE_ATTRIBUTE_READONLY) != 0, "set read-only");
+    set_secret_file(locked);
+    const auto started = std::chrono::steady_clock::now();
+    const bool denied = refuses("access denied");
+    const auto elapsed = std::chrono::steady_clock::now() - started;
+    require(SetFileAttributesW(locked.c_str(), FILE_ATTRIBUTE_NORMAL) != 0, "clear read-only");
+    require(denied, "a read-only wrong-size key must fail with access denied");
+    require(elapsed < std::chrono::seconds(5), "a lasting denial must not be retried for long");
+    require(file_bytes(locked) == "short", "the denied key is left in place");
+    ++checks;
+    // Owner: hand the key to BUILTIN\Administrators. Only an elevated token may (SE_GROUP_OWNER);
+    // otherwise this check is reported as skipped.
+    BYTE admins[SECURITY_MAX_SID_SIZE];
+    DWORD admins_size = sizeof(admins);
+    require(CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, admins, &admins_size) != 0,
+            "administrators SID");
+    std::wstring wide = key_file.wstring();
+    if (SetNamedSecurityInfoW(wide.data(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, admins,
+                              nullptr, nullptr, nullptr) == ERROR_SUCCESS) {
+        set_secret_file(key_file);
+        require(refuses("owned by another account"), "a key owned by another account");
+        require(file_bytes(key_file) == as_bytes(key), "a refused key is left in place");
+        ++checks;
+    } else {
+        std::cout << "skip secret owner (not elevated: cannot plant another owner)\n";
+    }
+#endif
+    std::cout << "ok secret reuse checks " << checks << '\n';
+    return 0;
+}
+
 int secret(const fs::path& scratch) {
     fs::remove_all(scratch);
     fs::create_directories(scratch);
@@ -359,7 +438,7 @@ int secret(const fs::path& scratch) {
                 "race: every creator returns the key on disk");
     }
     std::cout << "ok secret create/reuse/regenerate/refuse/race\n";
-    return 0;
+    return secret_reuse_checks(scratch);
 }
 
 int refused(const fs::path& key_file) {

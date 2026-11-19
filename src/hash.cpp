@@ -3,6 +3,7 @@
 #include "crux.hpp"
 
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -21,6 +22,7 @@
 #endif
 #include <windows.h>
 // windows.h first: these use its types.
+#include <aclapi.h>
 #include <bcrypt.h>
 #include <process.h>
 #include <sddl.h>
@@ -159,8 +161,13 @@ void random_bytes(unsigned char* out, size_t size) {
 #endif
 }
 
+void check_key_directory(const fs::path& directory);
+// False when the key vanished (replaced concurrently: the caller re-reads).
+bool check_key_owner(const fs::path& key);
+
 enum class KeyState { Missing, WrongSize, Valid };
 KeyState read_key(const fs::path& path, Digest& out) {
+    check_key_directory(path.parent_path());
     std::error_code error;
     const auto status = fs::symlink_status(path, error);
     if (status.type() == fs::file_type::not_found) {
@@ -173,6 +180,9 @@ KeyState read_key(const fs::path& path, Digest& out) {
     if (status.type() != fs::file_type::regular) {
         throw std::runtime_error("refusing to use cache key " + path.string() +
                                  ": not a regular file; remove it so a new key can be created");
+    }
+    if (!check_key_owner(path)) {
+        return KeyState::Missing;
     }
     std::ifstream in(path, std::ios::binary);
     if (!in) {
@@ -210,9 +220,8 @@ void create_owner_directory(const fs::path& path) {
 }
 
 #ifdef _WIN32
-// SDDL for the key file: owner = the process token's user, one protected ACE (full access) for
-// that user (D58).
-std::wstring key_file_sddl() {
+// The process token's user: a TOKEN_USER buffer (its SID points into it).
+std::vector<unsigned char> token_user() {
     HANDLE token = nullptr;
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
         throw std::runtime_error("cannot open the process token for the cache key");
@@ -226,8 +235,98 @@ std::wstring key_file_sddl() {
     if (!have_user) {
         throw std::runtime_error("cannot read the user of the process token");
     }
+    return buffer;
+}
+PSID user_sid(std::vector<unsigned char>& user) {
+    return reinterpret_cast<TOKEN_USER*>(user.data())->User.Sid;
+}
+#else
+std::string octal_mode(mode_t mode) {
+    char text[8];
+    std::snprintf(text, sizeof(text), "%04o", static_cast<unsigned>(mode & 07777));
+    return text;
+}
+#endif
+
+// D62: a key read back from disk must be the current user's alone. Another account's file, or
+// on POSIX one that group / others may read or write (the key could be known, or swapped), is
+// refused with how to recover, never silently used or replaced. POSIX also requires the key
+// directory to be owned by the user and not group / world writable (anyone who can write there
+// can swap the key between builds). Windows checks the key's owner (D58 sets it to the token
+// user); its directory inherits %LOCALAPPDATA%'s ACL.
+void check_key_directory([[maybe_unused]] const fs::path& directory) {
+#ifndef _WIN32
+    struct stat info{};
+    if (::lstat(directory.c_str(), &info) != 0) {
+        if (errno == ENOENT) {
+            return; // created owner-only before the key is written
+        }
+        throw std::runtime_error("cannot inspect cache key directory " + directory.string() + ": " +
+                                 std::strerror(errno));
+    }
+    if (info.st_uid != ::geteuid() || (info.st_mode & 022) != 0) {
+        throw std::runtime_error(
+            "refusing to use cache key directory " + directory.string() + ": " +
+            (info.st_uid != ::geteuid()
+                 ? std::string("owned by another user")
+                 : "writable by other users (mode " + octal_mode(info.st_mode) + ")") +
+            "; make it owner-only (chmod 700) or remove it");
+    }
+#endif
+}
+bool check_key_owner(const fs::path& key) {
+#ifdef _WIN32
+    PSID owner = nullptr;
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    const DWORD status =
+        GetNamedSecurityInfoW(key.c_str(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &owner,
+                              nullptr, nullptr, nullptr, &descriptor);
+    if (status == ERROR_FILE_NOT_FOUND) {
+        return false;
+    }
+    if (status != ERROR_SUCCESS) {
+        throw std::runtime_error("cannot read the owner of cache key " + key.string() + " (error " +
+                                 std::to_string(status) + ")");
+    }
+    auto user = token_user();
+    const bool mine = owner != nullptr && EqualSid(owner, user_sid(user));
+    LocalFree(descriptor);
+    if (!mine) {
+        throw std::runtime_error("refusing to use cache key " + key.string() +
+                                 ": owned by another account; remove it so a new key can be "
+                                 "created");
+    }
+    return true;
+#else
+    struct stat info{};
+    if (::lstat(key.c_str(), &info) != 0) {
+        if (errno == ENOENT) {
+            return false;
+        }
+        throw std::runtime_error("cannot inspect cache key " + key.string() + ": " +
+                                 std::strerror(errno));
+    }
+    if (info.st_uid != ::geteuid()) {
+        throw std::runtime_error("refusing to use cache key " + key.string() +
+                                 ": owned by another user; remove it so a new key can be created");
+    }
+    if ((info.st_mode & 077) != 0) {
+        throw std::runtime_error("refusing to use cache key " + key.string() +
+                                 ": readable or writable by other users (mode " +
+                                 octal_mode(info.st_mode) +
+                                 "); remove it so a new key can be created");
+    }
+    return true;
+#endif
+}
+
+#ifdef _WIN32
+// SDDL for the key file: owner = the process token's user, one protected ACE (full access) for
+// that user (D58).
+std::wstring key_file_sddl() {
+    auto user = token_user();
     LPWSTR text = nullptr;
-    if (!ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(buffer.data())->User.Sid, &text)) {
+    if (!ConvertSidToStringSidW(user_sid(user), &text)) {
         throw std::runtime_error("cannot format the user SID for the cache key");
     }
     const std::wstring sid = text;
@@ -289,20 +388,25 @@ void write_new_key_file(const fs::path& path, const Digest& key) {
 #endif
 }
 
-enum class Published { Done, Lost };
+enum class Published { Done, Lost, Denied };
 // Moves `temp` to `target`. `replace` = overwrite an existing (wrong-size) file; otherwise an
 // existing target means another process published first (Lost). Windows refuses to replace a file
-// another process has open: also Lost, and the caller re-reads.
-Published publish(const fs::path& temp, const fs::path& target, bool replace) {
+// another process has open, but also one it may never replace (read-only, denied by its ACL):
+// Denied (error in `denied`); the caller re-reads, and a denial that repeats is lasting (D62).
+Published publish(const fs::path& temp, const fs::path& target, bool replace,
+                  [[maybe_unused]] unsigned long& denied) {
 #ifdef _WIN32
     const DWORD flags = MOVEFILE_WRITE_THROUGH | (replace ? MOVEFILE_REPLACE_EXISTING : 0);
     if (MoveFileExW(temp.c_str(), target.c_str(), flags)) {
         return Published::Done;
     }
     const DWORD error = GetLastError();
-    if (error == ERROR_ALREADY_EXISTS || error == ERROR_FILE_EXISTS ||
-        error == ERROR_ACCESS_DENIED || error == ERROR_SHARING_VIOLATION) {
+    if (error == ERROR_ALREADY_EXISTS || error == ERROR_FILE_EXISTS) {
         return Published::Lost;
+    }
+    if (error == ERROR_ACCESS_DENIED || error == ERROR_SHARING_VIOLATION) {
+        denied = error;
+        return Published::Denied;
     }
     throw std::runtime_error("cannot publish cache key " + target.string() + " (error " +
                              std::to_string(error) + ")");
@@ -356,6 +460,7 @@ Digest cache_secret() {
     // Bounded: each round either returns or publishes / loses to another creator; only a
     // pathological stream of concurrent rewrites exhausts it.
     constexpr int attempts = 16;
+    int denials = 0; // consecutive denied replaces (D62)
     for (int attempt = 0; attempt < attempts; ++attempt) {
         // Checked every round: a link planted between rounds is refused, not followed.
         require_no_links(location.base, location.relative, "cache key");
@@ -373,14 +478,17 @@ Digest cache_secret() {
             }
             create_owner_directory(path.parent_path());
             require_no_links(location.base, location.relative, "cache key");
+            // An existing directory (mkdir EEXIST) keeps whatever mode it had.
+            check_key_directory(path.parent_path());
         }
         random_bytes(key.data(), key.size());
         auto temp = path;
         temp += temp_suffix();
         Published result = Published::Lost;
+        unsigned long denied = 0;
         try {
             write_new_key_file(temp, key);
-            result = publish(temp, path, state == KeyState::WrongSize);
+            result = publish(temp, path, state == KeyState::WrongSize, denied);
         } catch (...) {
             std::error_code ignored;
             fs::remove(temp, ignored);
@@ -388,7 +496,18 @@ Digest cache_secret() {
         }
         std::error_code ignored;
         fs::remove(temp, ignored); // still there after link() or a lost race
-        if (result == Published::Lost) {
+        // D62: a denied replace is a lost race when the re-read (next round) finds a valid key
+        // another process published; denied again with no valid key in between = lasting
+        // (read-only file, ACL): an error now, not 16 rounds of retries.
+        if (result == Published::Denied && ++denials >= 2) {
+            throw std::runtime_error("cannot replace cache key " + path.string() +
+                                     ": access denied (error " + std::to_string(denied) +
+                                     "); remove it so a new key can be created");
+        }
+        if (result != Published::Denied) {
+            denials = 0;
+        }
+        if (result != Published::Done) {
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
         // Re-read: the key every process continues with is the one on disk.
