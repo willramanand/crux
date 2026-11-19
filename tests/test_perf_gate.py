@@ -212,10 +212,14 @@ class EndToEnd(unittest.TestCase):
     def test_timed_gate_fails_on_slowed_build(self):
         # 3 s of CPU spin in the candidate's llvm_ir: far above 1.10 x a 10k one-body build, so host
         # load cannot hide it (private lease: per-commit ctest must not queue on the shared host lease).
+        # Both sides build serially (D38): worker threads' contention CPU would hide the spin.
         code, output = self.timed("--crux-env", "CRUX_INTERNAL_SLOW_LLVM_IR_MS=3000")
         self.assertEqual(code, 1, output)
         self.assertIn("one-body: CPU-time ratio", output)
         self.assertIn("FAIL timed perf gate", output)
+        tools = json.loads((self.work / "timed" / "timed.json").read_text())["tools"]
+        self.assertEqual(tools["crux"].get("extra_args"), ["-j", "1"])
+        self.assertEqual(tools["crux-baseline"].get("extra_args"), ["-j", "1"])
 
     @unittest.skipUnless(os.environ.get("CRUX_TIMED_TESTS") == "1",
                          "CRUX_TIMED_TESTS=1 not set (host-load sensitive; phase ends, ctest -L perf-timed)")

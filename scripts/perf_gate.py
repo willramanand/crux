@@ -23,6 +23,7 @@ Timed gate (`--timed`; phase ends and by hand, not pre-push):
   Fails when a scenario's paired median CPU-time ratio (`cpu_ratio_median`: child-tree user + kernel
   CPU, robust to host contention unlike wall) exceeds `--max-ratio` (default 1.10), or when a
   scenario has no ratio (failed build, no CPU sample). Contended samples are reported, not failed.
+  Each side with parallel_codegen builds with `-j 1` (D38: CPU gate is serial; -jN is judged on wall).
   `--crux-env NAME=VALUE` (test hook) sets a variable for the candidate's builds only, e.g.
   CRUX_INTERNAL_SLOW_LLVM_IR_MS (busy-waits in llvm_ir; tests/test_perf_gate.py).
 
@@ -230,6 +231,18 @@ def timed_verdict(document, max_ratio, scenarios):
     return problems, notes
 
 
+def serial_args(crux):
+    """`-j 1` for a crux whose cruxc has parallel_codegen, else nothing (D38: the CPU-time gate is serial;
+    worker threads add contention CPU that would drown the ratio, and a pre-13 cruxc has no -j)."""
+    cruxc = Path(crux).resolve().with_name("cruxc" + EXE)
+    try:
+        run = subprocess.run([str(cruxc), "capabilities"], capture_output=True, text=True, timeout=60)
+        features = json.loads(run.stdout).get("features", []) if run.returncode == 0 else []
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        raise GateError(f"{cruxc} capabilities: {error}") from error
+    return ["-j", "1"] if "parallel_codegen" in features else []
+
+
 def timed_gate(args):
     if not args.baseline_crux:
         raise GateError("--timed needs --baseline-crux")
@@ -245,6 +258,8 @@ def timed_gate(args):
         argv += ["--lease-owner", args.lease_owner]
     for item in args.crux_env:
         argv += ["--crux-env", item]
+    argv += [f"--crux-arg={item}" for item in serial_args(args.crux)]
+    argv += [f"--baseline-crux-arg={item}" for item in serial_args(args.baseline_crux)]
     if out.exists():
         out.unlink()
     code = benchmark_builds.main(argv)

@@ -77,6 +77,8 @@ Usage (Windows: run from a VS x64 environment or pass --include / --lib for clan
       --work DIR [--sizes 10k,100k] [--opts O0,O2] [--samples 5] [--samples-1m 1] [--check]
   --crux-env NAME=VALUE (repeatable) sets a variable for --crux builds only, never the baseline
   (scripts/perf_gate.py tests slow the candidate with CRUX_INTERNAL_SLOW_LLVM_IR_MS).
+  --crux-arg / --baseline-crux-arg ARG (repeatable) append `crux build` arguments to one side only
+  (perf_gate.py --timed passes `-j 1` to each side that has parallel_codegen: D38's serial CPU gate).
 """
 import argparse
 import contextlib
@@ -1100,6 +1102,8 @@ def main(argv=None):
     parser.add_argument("--crux-arg", action="append", default=[], metavar="ARG",
                         help="extra `crux build` argument for --crux builds only, not the baseline "
                              "(repeatable, e.g. --crux-arg=-j --crux-arg=1)")
+    parser.add_argument("--baseline-crux-arg", action="append", default=[], metavar="ARG",
+                        help="extra `crux build` argument for --baseline-crux builds only (repeatable)")
     parser.add_argument("--work", type=Path, required=True, help="scratch directory (projects, build dirs)")
     parser.add_argument("--out", type=Path, help="result JSON (default benchmarks/performance/<date>/...)")
     parser.add_argument("--label", default="baseline")
@@ -1179,8 +1183,8 @@ def main(argv=None):
     ninja = find_ninja(args.ninja)
     include, lib = paths_arg(args.include), paths_arg(args.lib)
     makers = {
-        "crux": lambda: [Crux("crux", args.crux, crux_env, args.crux_arg)] + ([Crux("crux-baseline", args.baseline_crux)]
-                                                       if args.baseline_crux else []),
+        "crux": lambda: [Crux("crux", args.crux, crux_env, args.crux_arg)] + (
+            [Crux("crux-baseline", args.baseline_crux, extra_args=args.baseline_crux_arg)] if args.baseline_crux else []),
         "c": lambda: [Ninja("c", clang, ninja, "c11", include, lib)],
         "cpp": lambda: [Ninja("cpp", cxx_for(clang), ninja, "c++20", include, lib)],
         "rust": lambda: [Cargo("rust", args.cargo)],
