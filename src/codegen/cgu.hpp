@@ -22,8 +22,12 @@ struct CguFunction {
 struct Cgu {
     // The unit the CGU lowers (0 for the whole-program CGU).
     size_t unit = 0;
-    // Step 12b splits a large unit into `buckets` CGUs; 12a always makes one.
+    // D36: a unit over 64 KB of source splits into `buckets` CGUs (this one is number `bucket`;
+    // empty buckets are dropped, so the numbers may skip). All its functions are `external hidden`.
     size_t bucket = 0, buckets = 1;
+    // Holds the entry point and the IR fault hooks: the whole-program CGU, else the first CGU of
+    // unit 0.
+    bool entry = false;
     // Every function of the program in one module (O2, D33): everything stays `internal`, as
     // before CGUs existed. Otherwise functions other CGUs call are `external hidden` (D34).
     bool whole_program = false;
@@ -41,6 +45,7 @@ struct Partition {
     std::unordered_map<std::string_view, const Constant*> constants;
 };
 // D33: `optimize` (O2) -> one whole-program CGU; O0 -> one CGU per unit, in program.order (a unit
-// without functions still gets one, so the CGU count is the module count).
+// without functions still gets one, so the CGU count is the module count), or per bucket of a
+// unit over 64 KB (D36); order = (program.order position, bucket).
 Partition partition(const Program& program, bool optimize);
 } // namespace crux

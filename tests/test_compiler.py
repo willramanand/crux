@@ -3383,6 +3383,31 @@ fn main():i32{
                 self.assertEqual(data["status"],"success",data)
                 self.assertEqual(subprocess.run([str(executable)],timeout=10).returncode,42)
 
+    def test_buckets_large_module(self):
+        """fast-builds P1c 12b (D36): a 200 KB module (> 64 KB) is lowered as K = ceil(bytes / 65536)
+        = 4 buckets, each its own object; its private functions call across buckets (all external
+        hidden) and the exit code equals the O2 whole-program build."""
+        count=3000
+        # g_i(x) = x + bit_length(i): private, so calls between buckets need the hidden linkage.
+        body="module big;\npub fn g0(x:i32):i32{return x;}\n"+"".join(
+            "fn g%d(x:i32):i32{return g%d(x)+1;}\n"%(i,i//2) for i in range(1,count))
+        body+="pub fn total():i32{return g%d(0)+g%d(0)+g%d(0)+g1(0)+g%d(0);}\n"%(count-1,count//2,count//3,count//5)
+        body+="//"+"x"*(200000-len(body.encode())-3)+"\n"
+        self.assertEqual(len(body.encode()),200000)
+        expected=sum(i.bit_length() for i in (count-1,count//2,count//3,1,count//5))
+        source=self.module_fixture({"main.cx":"module app; import big; fn main():i32{return big::total();}",
+                                    "big.cx":body})
+        counts=[]
+        for flags in ([],["--release"]):
+            timing=source.parent/("timings%d.json"%len(flags))
+            executable=source.parent/("program%d.exe"%len(flags))
+            self.envelope(self.invoke("build",source,"-o",executable,*flags,"--timings",timing,"--format","json",
+                                      "--cache-root",source.parent/("cache%d"%len(flags))))
+            self.assertEqual(subprocess.run([str(executable)],timeout=10).returncode,expected,flags)
+            counts.append(json.loads(timing.read_text())["counters"]["cgus_built"])
+        # O0: main + 4 buckets of `big` = modules (2) + 3; O2: the one whole-program CGU.
+        self.assertEqual(counts,[5,1])
+
     @unittest.skipIf(os.name=="nt","POSIX FIFO regression")
     def test_fifo_sources_do_not_block(self):
         # The system temp dir, not the work dir: some mounts (WSL drvfs) cannot hold FIFOs.

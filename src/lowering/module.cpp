@@ -111,8 +111,11 @@ Backend::~Backend() {
     types.on_named = nullptr;
 }
 std::string Backend::linkage(const Function& f) const {
-    return !cgu.whole_program && (f.public_symbol || !f.destructor_target.empty()) ? "hidden"
-                                                                                   : "internal";
+    // A bucketed unit's functions call across its own buckets, so all are external (D36).
+    return !cgu.whole_program &&
+                   (cgu.buckets > 1 || f.public_symbol || !f.destructor_target.empty())
+               ? "hidden"
+               : "internal";
 }
 void Backend::run() {
     // The CGU's own signatures first, so calls and drop helpers find their callee before its
@@ -164,7 +167,7 @@ void Backend::run() {
         }
         close_function();
     }
-    const bool entry = cgu.whole_program || (cgu.unit == 0 && cgu.bucket == 0);
+    const bool entry = cgu.entry;
     if (entry) {
         emit_entry_point();
     }

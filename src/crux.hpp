@@ -153,6 +153,9 @@ struct ProcessOutput {
 // the children are the compiler (diagnostic JSON grows with the project, and a cut envelope is
 // unparseable) and the user's own program. Callers that excerpt output pass a limit.
 ProcessOutput capture_process(const std::vector<std::string>& arguments, size_t limit = SIZE_MAX);
+// The two FNV-1a lanes behind fingerprint(): a deterministic partition / cache parameter, not a
+// security hash.
+std::pair<uint64_t, uint64_t> fnv_pair(std::string_view text);
 std::string fingerprint(std::string_view text);
 // fingerprint() of a file's bytes, streamed (no size limit); throws if it cannot be read.
 std::string file_fingerprint(const std::filesystem::path& path);

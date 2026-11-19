@@ -407,11 +407,13 @@ void fnv_update(uint64_t& a, uint64_t& b, const char* data, size_t size) {
         b = (b ^ c) * 14029467366897019727ull;
     }
 }
+} // namespace
 std::pair<uint64_t, uint64_t> fnv_pair(std::string_view text) {
     uint64_t a = fnv_seed_a, b = fnv_seed_b;
     fnv_update(a, b, text.data(), text.size());
     return {a, b};
 }
+namespace {
 std::string fixed_width(uint64_t a, uint64_t b) {
     std::ostringstream s;
     s << std::hex << std::setfill('0') << std::setw(16) << a << std::setw(16) << b;
