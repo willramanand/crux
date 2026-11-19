@@ -1,0 +1,4474 @@
+{
+ "schema_version": "crux-build-benchmark/1",
+ "label": "p1b-vs-0.3.11",
+ "invocation": [
+  "C:\\repos\\cairn\\.claude\\worktrees\\p1b-11d-phase-end\\scripts\\benchmark_builds.py",
+  "--crux",
+  "C:\\repos\\tmp\\p11d\\rn\\crux.exe",
+  "--baseline-crux",
+  "C:\\repos\\tmp\\p11d\\base\\build-release\\crux.exe",
+  "--tools",
+  "crux",
+  "--sizes",
+  "10k,100k",
+  "--opts",
+  "O0,O2",
+  "--wait-idle",
+  "25",
+  "--max-wait",
+  "600",
+  "--lease",
+  "C:\\repos\\tmp\\host-lease.json",
+  "--label",
+  "p1b-vs-0.3.11",
+  "--work",
+  "C:\\repos\\tmp\\p11d\\bw",
+  "--out",
+  "C:\\repos\\tmp\\p11d\\windows-builds-p1b.json"
+ ],
+ "started_utc": "2026-11-19T00:23:15+00:00",
+ "finished_utc": "2026-11-19T00:54:05+00:00",
+ "harness_sha256": "a354179c83c906ac035cbf9ab123e39ecd7f85d45ba0d5ec9dce1d0b589604e0",
+ "host": {
+  "os": "windows",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "machine": "AMD64",
+  "logical_cpus": 32,
+  "python": "3.13.14",
+  "wsl": false,
+  "cpu_model": "13th Gen Intel(R) Core(TM) i9-13900K",
+  "memory_bytes": 68387885056
+ },
+ "load": [
+  {
+   "when": "2026-11-19T00:23:18+00:00",
+   "size": "10k",
+   "opt": "O0",
+   "cpu_percent": 21.0,
+   "busy_processes": {},
+   "contended": false,
+   "waited_s": 0
+  },
+  {
+   "when": "2026-11-19T00:25:08+00:00",
+   "size": "10k",
+   "opt": "O2",
+   "cpu_percent": 0.0,
+   "busy_processes": {},
+   "contended": false,
+   "waited_s": 0
+  },
+  {
+   "when": "2026-11-19T00:27:51+00:00",
+   "size": "100k",
+   "opt": "O0",
+   "cpu_percent": 11.0,
+   "busy_processes": {},
+   "contended": false,
+   "waited_s": 0
+  },
+  {
+   "when": "2026-11-19T00:33:08+00:00",
+   "size": "100k",
+   "opt": "O2",
+   "cpu_percent": 9.0,
+   "busy_processes": {},
+   "contended": false,
+   "waited_s": 0
+  },
+  {
+   "when": "end",
+   "cpu_percent": 1.0,
+   "busy_processes": {}
+  }
+ ],
+ "settings": {
+  "seed": 1,
+  "sizes": [
+   "10k",
+   "100k"
+  ],
+  "opts": [
+   "O0",
+   "O2"
+  ],
+  "scenarios": [
+   "noop",
+   "link-only",
+   "one-body",
+   "public",
+   "cold"
+  ],
+  "samples": 5,
+  "samples_1m": 1,
+  "order_seed": 1729,
+  "timeout_s": null,
+  "wait_idle": 25.0,
+  "max_wait_s": 600.0,
+  "quiet_cpu": 25.0,
+  "lease": "C:\\repos\\tmp\\host-lease.json"
+ },
+ "lease_events": [
+  {
+   "event": "acquired",
+   "purpose": "crux build benchmark 10k O0 (p1b-vs-0.3.11)",
+   "owner": "crux-win32-olympus-96024",
+   "start": "2026-11-18T19:23:17-05:00",
+   "until": "2026-11-18T20:23:17-05:00"
+  },
+  {
+   "event": "acquired",
+   "purpose": "crux build benchmark 10k O2 (p1b-vs-0.3.11)",
+   "owner": "crux-win32-olympus-96024",
+   "start": "2026-11-18T19:25:07-05:00",
+   "until": "2026-11-18T20:25:07-05:00"
+  },
+  {
+   "event": "acquired",
+   "purpose": "crux build benchmark 100k O0 (p1b-vs-0.3.11)",
+   "owner": "crux-win32-olympus-96024",
+   "start": "2026-11-18T19:27:49-05:00",
+   "until": "2026-11-18T20:27:49-05:00"
+  },
+  {
+   "event": "acquired",
+   "purpose": "crux build benchmark 100k O2 (p1b-vs-0.3.11)",
+   "owner": "crux-win32-olympus-96024",
+   "start": "2026-11-18T19:33:06-05:00",
+   "until": "2026-11-18T20:33:06-05:00"
+  }
+ ],
+ "contended": [
+  [
+   "100k",
+   "O2",
+   "link-only",
+   "crux"
+  ],
+  [
+   "100k",
+   "O2",
+   "link-only",
+   "crux-baseline"
+  ],
+  [
+   "100k",
+   "O2",
+   "one-body",
+   "crux"
+  ],
+  [
+   "100k",
+   "O2",
+   "one-body",
+   "crux-baseline"
+  ]
+ ],
+ "generator": {
+  "format_version": 2,
+  "10k": {
+   "lines": 10283,
+   "bytes": 356401,
+   "modules": 20,
+   "packages": 1,
+   "functions": 300,
+   "expected_exit": 108
+  },
+  "100k": {
+   "lines": 103293,
+   "bytes": 3628455,
+   "modules": 200,
+   "packages": 4,
+   "functions": 2954,
+   "expected_exit": 30
+  }
+ },
+ "tools": {
+  "crux": {
+   "status": "ok",
+   "reason": null,
+   "version": "crux 0.3.12-prototype",
+   "paths": {
+    "crux": "C:\\repos\\tmp\\p11d\\rn\\crux.exe",
+    "cruxc": "C:\\repos\\tmp\\p11d\\rn\\cruxc.exe"
+   },
+   "sha256": {
+    "crux": "d1b3c5a167e22d1f57900950824eeb04edee4a2a616a565d14c5418e6042d74f",
+    "cruxc": "a56a6d66eebd820a932ce5f0b134beef0e51c4145234a60d2d1e868cc951b9c5"
+   },
+   "command_template": "crux build --manifest-path crux/app/crux.toml --offline [--release]"
+  },
+  "crux-baseline": {
+   "status": "ok",
+   "reason": null,
+   "version": "crux 0.3.11-prototype",
+   "paths": {
+    "crux": "C:\\repos\\tmp\\p11d\\base\\build-release\\crux.exe",
+    "cruxc": "C:\\repos\\tmp\\p11d\\base\\build-release\\cruxc.exe"
+   },
+   "sha256": {
+    "crux": "1a63d041af4c9c44100a39b8227a9e19acdd4c610ea1e6909dee8145b5bd0961",
+    "cruxc": "e2c700d9cd100fe83b13f53221926b877b33acfa6e886b5cd636d8e510a6be82"
+   },
+   "command_template": "crux build --manifest-path crux/app/crux.toml --offline [--release]"
+  }
+ },
+ "results": [
+  {
+   "size": "10k",
+   "opt": "O0",
+   "scenario": "noop",
+   "tool": "crux",
+   "status": "ok",
+   "samples_ms": [
+    89.382,
+    90.562,
+    86.814,
+    88.44,
+    85.693
+   ],
+   "cpu_ms": [
+    78.125,
+    93.75,
+    78.125,
+    78.125,
+    93.75
+   ],
+   "rebuilt": [
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "salts": [
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "exits": [
+    108,
+    108,
+    108,
+    108,
+    108
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 10.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 1.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 1.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 0.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 4.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 88.44,
+   "min_ms": 85.693,
+   "max_ms": 90.562,
+   "cpu_median_ms": 78.125,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  },
+  {
+   "size": "10k",
+   "opt": "O0",
+   "scenario": "noop",
+   "tool": "crux-baseline",
+   "status": "ok",
+   "samples_ms": [
+    100.232,
+    94.787,
+    94.037,
+    136.256,
+    96.59
+   ],
+   "cpu_ms": [
+    93.75,
+    93.75,
+    93.75,
+    93.75,
+    78.125
+   ],
+   "rebuilt": [
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "salts": [
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "exits": [
+    108,
+    108,
+    108,
+    108,
+    108
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 10.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 1.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 1.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 0.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 4.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 96.59,
+   "min_ms": 94.037,
+   "max_ms": 136.256,
+   "cpu_median_ms": 93.75,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  },
+  {
+   "size": "10k",
+   "opt": "O0",
+   "scenario": "link-only",
+   "tool": "crux",
+   "status": "ok",
+   "samples_ms": [
+    304.114,
+    303.623,
+    319.146,
+    296.743,
+    301.186
+   ],
+   "cpu_ms": [
+    281.25,
+    281.25,
+    359.375,
+    296.875,
+    281.25
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "exits": [
+    108,
+    108,
+    108,
+    108,
+    108
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 11.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 25.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 5.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 7.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 5.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 2.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 303.623,
+   "min_ms": 296.743,
+   "max_ms": 319.146,
+   "cpu_median_ms": 281.25,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  },
+  {
+   "size": "10k",
+   "opt": "O0",
+   "scenario": "link-only",
+   "tool": "crux-baseline",
+   "status": "ok",
+   "samples_ms": [
+    416.363,
+    431.959,
+    463.778,
+    415.136,
+    417.926
+   ],
+   "cpu_ms": [
+    375.0,
+    406.25,
+    515.625,
+    421.875,
+    468.75
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "exits": [
+    108,
+    108,
+    108,
+    108,
+    108
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 11.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 25.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 5.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 7.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 5.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 2.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 417.926,
+   "min_ms": 415.136,
+   "max_ms": 463.778,
+   "cpu_median_ms": 421.875,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  },
+  {
+   "size": "10k",
+   "opt": "O0",
+   "scenario": "one-body",
+   "tool": "crux",
+   "status": "ok",
+   "samples_ms": [
+    296.874,
+    299.1,
+    326.762,
+    299.285,
+    297.563
+   ],
+   "cpu_ms": [
+    328.125,
+    296.875,
+    296.875,
+    281.25,
+    312.5
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "exits": [
+    174,
+    35,
+    152,
+    110,
+    55
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 4.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 1.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 0.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 0.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 11.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 299.1,
+   "min_ms": 296.874,
+   "max_ms": 326.762,
+   "cpu_median_ms": 296.875,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  },
+  {
+   "size": "10k",
+   "opt": "O0",
+   "scenario": "one-body",
+   "tool": "crux-baseline",
+   "status": "ok",
+   "samples_ms": [
+    411.879,
+    440.155,
+    456.048,
+    445.513,
+    408.224
+   ],
+   "cpu_ms": [
+    437.5,
+    406.25,
+    437.5,
+    437.5,
+    390.625
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "exits": [
+    174,
+    35,
+    152,
+    110,
+    55
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 4.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 1.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 0.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 0.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 11.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 440.155,
+   "min_ms": 408.224,
+   "max_ms": 456.048,
+   "cpu_median_ms": 437.5,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  },
+  {
+   "size": "10k",
+   "opt": "O0",
+   "scenario": "public",
+   "tool": "crux",
+   "status": "ok",
+   "samples_ms": [
+    296.548,
+    292.387,
+    297.104,
+    328.564,
+    294.15
+   ],
+   "cpu_ms": [
+    265.625,
+    281.25,
+    281.25,
+    328.125,
+    296.875
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "exits": [
+    114,
+    38,
+    108,
+    191,
+    159
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 14.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 9.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 0.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 15.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 10.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 296.548,
+   "min_ms": 292.387,
+   "max_ms": 328.564,
+   "cpu_median_ms": 281.25,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  },
+  {
+   "size": "10k",
+   "opt": "O0",
+   "scenario": "public",
+   "tool": "crux-baseline",
+   "status": "ok",
+   "samples_ms": [
+    447.509,
+    438.09,
+    430.065,
+    393.336,
+    415.254
+   ],
+   "cpu_ms": [
+    437.5,
+    421.875,
+    390.625,
+    359.375,
+    421.875
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "exits": [
+    114,
+    38,
+    108,
+    191,
+    159
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 14.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 9.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 0.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 15.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 10.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 430.065,
+   "min_ms": 393.336,
+   "max_ms": 447.509,
+   "cpu_median_ms": 421.875,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  },
+  {
+   "size": "10k",
+   "opt": "O0",
+   "scenario": "cold",
+   "tool": "crux",
+   "status": "ok",
+   "samples_ms": [
+    308.145,
+    296.263,
+    303.696,
+    293.884,
+    302.133
+   ],
+   "cpu_ms": [
+    312.5,
+    312.5,
+    296.875,
+    296.875,
+    312.5
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "exits": [
+    108,
+    108,
+    108,
+    108,
+    108
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 1.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 1.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 2.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 0.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 302.133,
+   "min_ms": 293.884,
+   "max_ms": 308.145,
+   "cpu_median_ms": 312.5,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  },
+  {
+   "size": "10k",
+   "opt": "O0",
+   "scenario": "cold",
+   "tool": "crux-baseline",
+   "status": "ok",
+   "samples_ms": [
+    415.312,
+    401.026,
+    413.676,
+    400.741,
+    417.172
+   ],
+   "cpu_ms": [
+    453.125,
+    437.5,
+    406.25,
+    437.5,
+    406.25
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "exits": [
+    108,
+    108,
+    108,
+    108,
+    108
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 1.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 1.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 2.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 0.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 413.676,
+   "min_ms": 400.741,
+   "max_ms": 417.172,
+   "cpu_median_ms": 437.5,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  },
+  {
+   "size": "10k",
+   "opt": "O2",
+   "scenario": "noop",
+   "tool": "crux",
+   "status": "ok",
+   "samples_ms": [
+    85.693,
+    83.222,
+    82.628,
+    83.102,
+    84.551
+   ],
+   "cpu_ms": [
+    78.125,
+    78.125,
+    78.125,
+    78.125,
+    93.75
+   ],
+   "rebuilt": [
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "salts": [
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "exits": [
+    108,
+    108,
+    108,
+    108,
+    108
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 8.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 23.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 4.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 2.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 5.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 11.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 83.222,
+   "min_ms": 82.628,
+   "max_ms": 85.693,
+   "cpu_median_ms": 78.125,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  },
+  {
+   "size": "10k",
+   "opt": "O2",
+   "scenario": "noop",
+   "tool": "crux-baseline",
+   "status": "ok",
+   "samples_ms": [
+    93.525,
+    93.132,
+    91.861,
+    89.671,
+    94.691
+   ],
+   "cpu_ms": [
+    78.125,
+    93.75,
+    93.75,
+    78.125,
+    93.75
+   ],
+   "rebuilt": [
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "salts": [
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "exits": [
+    108,
+    108,
+    108,
+    108,
+    108
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 8.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 23.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 4.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 2.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 5.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 11.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 93.132,
+   "min_ms": 89.671,
+   "max_ms": 94.691,
+   "cpu_median_ms": 93.75,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  },
+  {
+   "size": "10k",
+   "opt": "O2",
+   "scenario": "link-only",
+   "tool": "crux",
+   "status": "ok",
+   "samples_ms": [
+    1628.91,
+    1601.19,
+    1625.773,
+    1620.253,
+    1611.26
+   ],
+   "cpu_ms": [
+    1625.0,
+    1578.125,
+    1609.375,
+    1609.375,
+    1593.75
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "exits": [
+    108,
+    108,
+    108,
+    108,
+    108
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 2.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 16.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 11.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 13.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 1620.253,
+   "min_ms": 1601.19,
+   "max_ms": 1628.91,
+   "cpu_median_ms": 1609.375,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  },
+  {
+   "size": "10k",
+   "opt": "O2",
+   "scenario": "link-only",
+   "tool": "crux-baseline",
+   "status": "ok",
+   "samples_ms": [
+    1821.36,
+    1860.907,
+    1792.076,
+    1783.227,
+    1782.441
+   ],
+   "cpu_ms": [
+    1796.875,
+    1859.375,
+    1750.0,
+    1765.625,
+    1765.625
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "exits": [
+    108,
+    108,
+    108,
+    108,
+    108
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 2.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 16.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 11.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 13.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 1792.076,
+   "min_ms": 1782.441,
+   "max_ms": 1860.907,
+   "cpu_median_ms": 1765.625,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  },
+  {
+   "size": "10k",
+   "opt": "O2",
+   "scenario": "one-body",
+   "tool": "crux",
+   "status": "ok",
+   "samples_ms": [
+    1677.945,
+    1637.089,
+    1678.589,
+    1632.738,
+    1613.712
+   ],
+   "cpu_ms": [
+    1671.875,
+    1609.375,
+    1625.0,
+    1671.875,
+    1593.75
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "exits": [
+    174,
+    35,
+    152,
+    110,
+    55
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 2.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 2.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 1.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 5.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 14.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 1637.089,
+   "min_ms": 1613.712,
+   "max_ms": 1678.589,
+   "cpu_median_ms": 1625.0,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  },
+  {
+   "size": "10k",
+   "opt": "O2",
+   "scenario": "one-body",
+   "tool": "crux-baseline",
+   "status": "ok",
+   "samples_ms": [
+    1773.204,
+    1836.735,
+    1838.233,
+    1835.781,
+    1776.991
+   ],
+   "cpu_ms": [
+    1718.75,
+    1796.875,
+    1828.125,
+    1781.25,
+    1687.5
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "exits": [
+    174,
+    35,
+    152,
+    110,
+    55
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 2.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 2.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 1.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 5.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 14.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 1835.781,
+   "min_ms": 1773.204,
+   "max_ms": 1838.233,
+   "cpu_median_ms": 1781.25,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  },
+  {
+   "size": "10k",
+   "opt": "O2",
+   "scenario": "public",
+   "tool": "crux",
+   "status": "ok",
+   "samples_ms": [
+    1643.304,
+    1645.092,
+    1641.095,
+    1629.911,
+    1643.01
+   ],
+   "cpu_ms": [
+    1609.375,
+    1625.0,
+    1656.25,
+    1578.125,
+    1640.625
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "exits": [
+    114,
+    38,
+    108,
+    191,
+    159
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 5.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 6.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 18.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 10.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 7.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 23.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 1643.01,
+   "min_ms": 1629.911,
+   "max_ms": 1645.092,
+   "cpu_median_ms": 1625.0,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  },
+  {
+   "size": "10k",
+   "opt": "O2",
+   "scenario": "public",
+   "tool": "crux-baseline",
+   "status": "ok",
+   "samples_ms": [
+    1917.853,
+    1836.16,
+    1813.183,
+    1818.544,
+    1818.147
+   ],
+   "cpu_ms": [
+    1906.25,
+    1812.5,
+    1796.875,
+    1750.0,
+    1812.5
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "exits": [
+    114,
+    38,
+    108,
+    191,
+    159
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 5.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 6.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 18.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 10.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 7.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 23.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 1818.544,
+   "min_ms": 1813.183,
+   "max_ms": 1917.853,
+   "cpu_median_ms": 1812.5,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  },
+  {
+   "size": "10k",
+   "opt": "O2",
+   "scenario": "cold",
+   "tool": "crux",
+   "status": "ok",
+   "samples_ms": [
+    1633.785,
+    1669.166,
+    1628.434,
+    1659.823,
+    1684.913
+   ],
+   "cpu_ms": [
+    1609.375,
+    1734.375,
+    1687.5,
+    1593.75,
+    1671.875
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "exits": [
+    108,
+    108,
+    108,
+    108,
+    108
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 17.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 7.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 18.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 22.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 19.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 15.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 1659.823,
+   "min_ms": 1628.434,
+   "max_ms": 1684.913,
+   "cpu_median_ms": 1671.875,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  },
+  {
+   "size": "10k",
+   "opt": "O2",
+   "scenario": "cold",
+   "tool": "crux-baseline",
+   "status": "ok",
+   "samples_ms": [
+    1826.111,
+    1869.7,
+    1840.388,
+    1823.351,
+    1868.621
+   ],
+   "cpu_ms": [
+    1828.125,
+    1812.5,
+    1843.75,
+    1890.625,
+    1828.125
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "exits": [
+    108,
+    108,
+    108,
+    108,
+    108
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 17.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 7.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 18.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 22.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 19.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 15.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 1840.388,
+   "min_ms": 1823.351,
+   "max_ms": 1869.7,
+   "cpu_median_ms": 1828.125,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  },
+  {
+   "size": "100k",
+   "opt": "O0",
+   "scenario": "noop",
+   "tool": "crux",
+   "status": "ok",
+   "samples_ms": [
+    757.562,
+    689.214,
+    747.044,
+    690.984,
+    710.732
+   ],
+   "cpu_ms": [
+    687.5,
+    687.5,
+    703.125,
+    687.5,
+    703.125
+   ],
+   "rebuilt": [
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "salts": [
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "exits": [
+    30,
+    30,
+    30,
+    30,
+    30
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 5.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 8.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 0.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 23.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 0.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 13.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 710.732,
+   "min_ms": 689.214,
+   "max_ms": 757.562,
+   "cpu_median_ms": 687.5,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  },
+  {
+   "size": "100k",
+   "opt": "O0",
+   "scenario": "noop",
+   "tool": "crux-baseline",
+   "status": "ok",
+   "samples_ms": [
+    771.043,
+    778.968,
+    814.39,
+    828.351,
+    782.216
+   ],
+   "cpu_ms": [
+    765.625,
+    750.0,
+    765.625,
+    781.25,
+    812.5
+   ],
+   "rebuilt": [
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "salts": [
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "exits": [
+    30,
+    30,
+    30,
+    30,
+    30
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 5.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 8.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 0.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 23.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 0.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 13.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 782.216,
+   "min_ms": 771.043,
+   "max_ms": 828.351,
+   "cpu_median_ms": 765.625,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  },
+  {
+   "size": "100k",
+   "opt": "O0",
+   "scenario": "link-only",
+   "tool": "crux",
+   "status": "ok",
+   "samples_ms": [
+    2433.732,
+    2453.635,
+    2445.501,
+    2440.594,
+    2510.771
+   ],
+   "cpu_ms": [
+    2421.875,
+    2437.5,
+    2421.875,
+    2406.25,
+    2484.375
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "exits": [
+    30,
+    30,
+    30,
+    30,
+    30
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 12.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 10.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 6.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 9.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 15.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 15.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 2445.501,
+   "min_ms": 2433.732,
+   "max_ms": 2510.771,
+   "cpu_median_ms": 2421.875,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  },
+  {
+   "size": "100k",
+   "opt": "O0",
+   "scenario": "link-only",
+   "tool": "crux-baseline",
+   "status": "ok",
+   "samples_ms": [
+    3458.481,
+    3625.789,
+    3696.407,
+    3455.894,
+    3481.598
+   ],
+   "cpu_ms": [
+    3390.625,
+    3625.0,
+    3406.25,
+    3406.25,
+    3437.5
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "exits": [
+    30,
+    30,
+    30,
+    30,
+    30
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 12.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 10.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 6.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 9.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 15.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 15.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 3481.598,
+   "min_ms": 3455.894,
+   "max_ms": 3696.407,
+   "cpu_median_ms": 3406.25,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  },
+  {
+   "size": "100k",
+   "opt": "O0",
+   "scenario": "one-body",
+   "tool": "crux",
+   "status": "ok",
+   "samples_ms": [
+    2370.108,
+    2403.529,
+    2400.122,
+    3113.449,
+    3434.896
+   ],
+   "cpu_ms": [
+    2343.75,
+    2406.25,
+    2328.125,
+    2453.125,
+    2531.25
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "exits": [
+    189,
+    21,
+    101,
+    12,
+    85
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 2.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 10.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 5.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 19.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 60
+    },
+    {
+     "cpu_percent": 11.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 2403.529,
+   "min_ms": 2370.108,
+   "max_ms": 3434.896,
+   "cpu_median_ms": 2406.25,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  },
+  {
+   "size": "100k",
+   "opt": "O0",
+   "scenario": "one-body",
+   "tool": "crux-baseline",
+   "status": "ok",
+   "samples_ms": [
+    3398.674,
+    3393.221,
+    3399.571,
+    4112.902,
+    3659.767
+   ],
+   "cpu_ms": [
+    3375.0,
+    3343.75,
+    3390.625,
+    3406.25,
+    3531.25
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "exits": [
+    189,
+    21,
+    101,
+    12,
+    85
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 2.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 10.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 5.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 19.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 60
+    },
+    {
+     "cpu_percent": 11.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 3399.571,
+   "min_ms": 3393.221,
+   "max_ms": 4112.902,
+   "cpu_median_ms": 3390.625,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  },
+  {
+   "size": "100k",
+   "opt": "O0",
+   "scenario": "public",
+   "tool": "crux",
+   "status": "ok",
+   "samples_ms": [
+    2419.478,
+    2360.165,
+    2390.683,
+    2408.919,
+    2361.056
+   ],
+   "cpu_ms": [
+    2437.5,
+    2328.125,
+    2421.875,
+    2375.0,
+    2328.125
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "exits": [
+    102,
+    85,
+    119,
+    79,
+    194
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 9.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 5.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 7.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 4.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 5.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 2390.683,
+   "min_ms": 2360.165,
+   "max_ms": 2419.478,
+   "cpu_median_ms": 2375.0,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  },
+  {
+   "size": "100k",
+   "opt": "O0",
+   "scenario": "public",
+   "tool": "crux-baseline",
+   "status": "ok",
+   "samples_ms": [
+    3370.501,
+    3369.205,
+    3492.183,
+    3342.357,
+    3517.834
+   ],
+   "cpu_ms": [
+    3343.75,
+    3343.75,
+    3421.875,
+    3296.875,
+    3312.5
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "exits": [
+    102,
+    85,
+    119,
+    79,
+    194
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 9.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 5.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 7.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 4.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 5.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 3370.501,
+   "min_ms": 3342.357,
+   "max_ms": 3517.834,
+   "cpu_median_ms": 3343.75,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  },
+  {
+   "size": "100k",
+   "opt": "O0",
+   "scenario": "cold",
+   "tool": "crux",
+   "status": "ok",
+   "samples_ms": [
+    2371.577,
+    2413.261,
+    2433.49,
+    2400.586,
+    2379.282
+   ],
+   "cpu_ms": [
+    2312.5,
+    2359.375,
+    2453.125,
+    2359.375,
+    2359.375
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "exits": [
+    30,
+    30,
+    30,
+    30,
+    30
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 4.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 9.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 6.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 1.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 2400.586,
+   "min_ms": 2371.577,
+   "max_ms": 2433.49,
+   "cpu_median_ms": 2359.375,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  },
+  {
+   "size": "100k",
+   "opt": "O0",
+   "scenario": "cold",
+   "tool": "crux-baseline",
+   "status": "ok",
+   "samples_ms": [
+    3512.797,
+    3405.75,
+    3456.798,
+    3467.217,
+    3459.027
+   ],
+   "cpu_ms": [
+    3421.875,
+    3359.375,
+    3406.25,
+    3359.375,
+    3343.75
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "exits": [
+    30,
+    30,
+    30,
+    30,
+    30
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 4.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 9.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 6.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 1.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 3459.027,
+   "min_ms": 3405.75,
+   "max_ms": 3512.797,
+   "cpu_median_ms": 3359.375,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  },
+  {
+   "size": "100k",
+   "opt": "O2",
+   "scenario": "noop",
+   "tool": "crux",
+   "status": "ok",
+   "samples_ms": [
+    674.508,
+    668.509,
+    674.894,
+    673.406,
+    670.878
+   ],
+   "cpu_ms": [
+    656.25,
+    656.25,
+    671.875,
+    671.875,
+    671.875
+   ],
+   "rebuilt": [
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "salts": [
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "exits": [
+    30,
+    30,
+    30,
+    30,
+    30
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 9.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 12.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 14.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 14.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 23.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 20.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 673.406,
+   "min_ms": 668.509,
+   "max_ms": 674.894,
+   "cpu_median_ms": 671.875,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  },
+  {
+   "size": "100k",
+   "opt": "O2",
+   "scenario": "noop",
+   "tool": "crux-baseline",
+   "status": "ok",
+   "samples_ms": [
+    737.978,
+    756.393,
+    758.32,
+    749.079,
+    754.509
+   ],
+   "cpu_ms": [
+    734.375,
+    750.0,
+    765.625,
+    750.0,
+    765.625
+   ],
+   "rebuilt": [
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "salts": [
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "exits": [
+    30,
+    30,
+    30,
+    30,
+    30
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 9.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 12.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 14.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 14.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 23.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 20.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 754.509,
+   "min_ms": 737.978,
+   "max_ms": 758.32,
+   "cpu_median_ms": 750.0,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  },
+  {
+   "size": "100k",
+   "opt": "O2",
+   "scenario": "link-only",
+   "tool": "crux",
+   "status": "ok",
+   "samples_ms": [
+    17841.026,
+    18285.381,
+    17889.185,
+    17989.956,
+    18778.133
+   ],
+   "cpu_ms": [
+    17718.75,
+    18140.625,
+    17687.5,
+    17781.25,
+    18609.375
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "exits": [
+    30,
+    30,
+    30,
+    30,
+    30
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 22.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 22.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 4.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 6.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 5.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 32.0,
+     "busy_processes": {
+      "ninja": 1,
+      "link": 1
+     },
+     "contended": true,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 17989.956,
+   "min_ms": 17841.026,
+   "max_ms": 18778.133,
+   "cpu_median_ms": 17781.25,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    true
+   ],
+   "contended": true
+  },
+  {
+   "size": "100k",
+   "opt": "O2",
+   "scenario": "link-only",
+   "tool": "crux-baseline",
+   "status": "ok",
+   "samples_ms": [
+    19803.272,
+    20102.344,
+    19785.556,
+    19709.328,
+    19685.187
+   ],
+   "cpu_ms": [
+    19468.75,
+    19921.875,
+    19562.5,
+    19484.375,
+    19578.125
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "exits": [
+    30,
+    30,
+    30,
+    30,
+    30
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 22.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 22.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 4.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 6.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 5.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 32.0,
+     "busy_processes": {
+      "ninja": 1,
+      "link": 1
+     },
+     "contended": true,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 19785.556,
+   "min_ms": 19685.187,
+   "max_ms": 20102.344,
+   "cpu_median_ms": 19562.5,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    true
+   ],
+   "contended": true
+  },
+  {
+   "size": "100k",
+   "opt": "O2",
+   "scenario": "one-body",
+   "tool": "crux",
+   "status": "ok",
+   "samples_ms": [
+    17966.747,
+    17575.857,
+    17426.411,
+    18602.329,
+    17791.793
+   ],
+   "cpu_ms": [
+    17796.875,
+    17312.5,
+    17125.0,
+    18468.75,
+    17671.875
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "exits": [
+    189,
+    21,
+    101,
+    12,
+    85
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 9.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 4.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 4.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 5.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 21.0,
+     "busy_processes": {
+      "cmake": 2,
+      "ninja": 1,
+      "link": 1
+     },
+     "contended": true,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 17791.793,
+   "min_ms": 17426.411,
+   "max_ms": 18602.329,
+   "cpu_median_ms": 17671.875,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    true
+   ],
+   "contended": true
+  },
+  {
+   "size": "100k",
+   "opt": "O2",
+   "scenario": "one-body",
+   "tool": "crux-baseline",
+   "status": "ok",
+   "samples_ms": [
+    19608.327,
+    19213.971,
+    19801.408,
+    19670.501,
+    20001.903
+   ],
+   "cpu_ms": [
+    19484.375,
+    18968.75,
+    19625.0,
+    19484.375,
+    19921.875
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "exits": [
+    189,
+    21,
+    101,
+    12,
+    85
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 9.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 4.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 4.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 5.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 21.0,
+     "busy_processes": {
+      "cmake": 2,
+      "ninja": 1,
+      "link": 1
+     },
+     "contended": true,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 19670.501,
+   "min_ms": 19213.971,
+   "max_ms": 20001.903,
+   "cpu_median_ms": 19484.375,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    true
+   ],
+   "contended": true
+  },
+  {
+   "size": "100k",
+   "opt": "O2",
+   "scenario": "public",
+   "tool": "crux",
+   "status": "ok",
+   "samples_ms": [
+    18984.741,
+    18410.162,
+    17383.984,
+    17904.785,
+    17490.185
+   ],
+   "cpu_ms": [
+    18718.75,
+    18265.625,
+    17187.5,
+    17828.125,
+    17328.125
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "exits": [
+    102,
+    85,
+    119,
+    79,
+    194
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 6.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 0.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 1.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 2.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 16.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 4.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 17904.785,
+   "min_ms": 17383.984,
+   "max_ms": 18984.741,
+   "cpu_median_ms": 17828.125,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  },
+  {
+   "size": "100k",
+   "opt": "O2",
+   "scenario": "public",
+   "tool": "crux-baseline",
+   "status": "ok",
+   "samples_ms": [
+    19654.54,
+    19708.179,
+    19726.895,
+    19259.157,
+    19014.502
+   ],
+   "cpu_ms": [
+    19562.5,
+    19593.75,
+    19546.875,
+    19031.25,
+    18875.0
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "exits": [
+    102,
+    85,
+    119,
+    79,
+    194
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 6.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 0.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 1.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 2.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 16.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 4.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 19654.54,
+   "min_ms": 19014.502,
+   "max_ms": 19726.895,
+   "cpu_median_ms": 19546.875,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  },
+  {
+   "size": "100k",
+   "opt": "O2",
+   "scenario": "cold",
+   "tool": "crux",
+   "status": "ok",
+   "samples_ms": [
+    17522.198,
+    17427.381,
+    17949.475,
+    18081.404,
+    17575.007
+   ],
+   "cpu_ms": [
+    17328.125,
+    17234.375,
+    17750.0,
+    17968.75,
+    17468.75
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "exits": [
+    30,
+    30,
+    30,
+    30,
+    30
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 0.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 7.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 9.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 9.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 15.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 1.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 17575.007,
+   "min_ms": 17427.381,
+   "max_ms": 18081.404,
+   "cpu_median_ms": 17468.75,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  },
+  {
+   "size": "100k",
+   "opt": "O2",
+   "scenario": "cold",
+   "tool": "crux-baseline",
+   "status": "ok",
+   "samples_ms": [
+    18963.805,
+    19568.968,
+    19201.05,
+    19392.263,
+    19170.574
+   ],
+   "cpu_ms": [
+    18796.875,
+    19437.5,
+    19000.0,
+    19234.375,
+    19000.0
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "exits": [
+    30,
+    30,
+    30,
+    30,
+    30
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 0.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 7.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 9.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 9.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 15.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    },
+    {
+     "cpu_percent": 1.0,
+     "busy_processes": {},
+     "contended": false,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 19201.05,
+   "min_ms": 18963.805,
+   "max_ms": 19568.968,
+   "cpu_median_ms": 19000.0,
+   "sample_contended": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "contended": false
+  }
+ ],
+ "ab": [
+  {
+   "size": "10k",
+   "opt": "O0",
+   "scenario": "noop",
+   "a": "crux",
+   "b": "crux-baseline",
+   "pairs": 5,
+   "ratio_median": 0.8918,
+   "cpu_ratio_median": 0.8333,
+   "a_median_ms": 88.44,
+   "b_median_ms": 96.59
+  },
+  {
+   "size": "10k",
+   "opt": "O0",
+   "scenario": "link-only",
+   "a": "crux",
+   "b": "crux-baseline",
+   "pairs": 5,
+   "ratio_median": 0.7148,
+   "cpu_ratio_median": 0.697,
+   "a_median_ms": 303.623,
+   "b_median_ms": 417.926
+  },
+  {
+   "size": "10k",
+   "opt": "O0",
+   "scenario": "one-body",
+   "a": "crux",
+   "b": "crux-baseline",
+   "pairs": 5,
+   "ratio_median": 0.7165,
+   "cpu_ratio_median": 0.7308,
+   "a_median_ms": 299.1,
+   "b_median_ms": 440.155
+  },
+  {
+   "size": "10k",
+   "opt": "O0",
+   "scenario": "public",
+   "a": "crux",
+   "b": "crux-baseline",
+   "pairs": 5,
+   "ratio_median": 0.6908,
+   "cpu_ratio_median": 0.7037,
+   "a_median_ms": 296.548,
+   "b_median_ms": 430.065
+  },
+  {
+   "size": "10k",
+   "opt": "O0",
+   "scenario": "cold",
+   "a": "crux",
+   "b": "crux-baseline",
+   "pairs": 5,
+   "ratio_median": 0.7341,
+   "cpu_ratio_median": 0.7143,
+   "a_median_ms": 302.133,
+   "b_median_ms": 413.676
+  },
+  {
+   "size": "10k",
+   "opt": "O2",
+   "scenario": "noop",
+   "a": "crux",
+   "b": "crux-baseline",
+   "pairs": 5,
+   "ratio_median": 0.8995,
+   "cpu_ratio_median": 1.0,
+   "a_median_ms": 83.222,
+   "b_median_ms": 93.132
+  },
+  {
+   "size": "10k",
+   "opt": "O2",
+   "scenario": "link-only",
+   "a": "crux",
+   "b": "crux-baseline",
+   "pairs": 5,
+   "ratio_median": 0.904,
+   "cpu_ratio_median": 0.9043,
+   "a_median_ms": 1620.253,
+   "b_median_ms": 1792.076
+  },
+  {
+   "size": "10k",
+   "opt": "O2",
+   "scenario": "one-body",
+   "a": "crux",
+   "b": "crux-baseline",
+   "pairs": 5,
+   "ratio_median": 0.9081,
+   "cpu_ratio_median": 0.9386,
+   "a_median_ms": 1637.089,
+   "b_median_ms": 1835.781
+  },
+  {
+   "size": "10k",
+   "opt": "O2",
+   "scenario": "public",
+   "a": "crux",
+   "b": "crux-baseline",
+   "pairs": 5,
+   "ratio_median": 0.8963,
+   "cpu_ratio_median": 0.9018,
+   "a_median_ms": 1643.01,
+   "b_median_ms": 1818.544
+  },
+  {
+   "size": "10k",
+   "opt": "O2",
+   "scenario": "cold",
+   "a": "crux",
+   "b": "crux-baseline",
+   "pairs": 5,
+   "ratio_median": 0.8947,
+   "cpu_ratio_median": 0.9145,
+   "a_median_ms": 1659.823,
+   "b_median_ms": 1840.388
+  },
+  {
+   "size": "100k",
+   "opt": "O0",
+   "scenario": "noop",
+   "a": "crux",
+   "b": "crux-baseline",
+   "pairs": 5,
+   "ratio_median": 0.9086,
+   "cpu_ratio_median": 0.898,
+   "a_median_ms": 710.732,
+   "b_median_ms": 782.216
+  },
+  {
+   "size": "100k",
+   "opt": "O0",
+   "scenario": "link-only",
+   "a": "crux",
+   "b": "crux-baseline",
+   "pairs": 5,
+   "ratio_median": 0.7037,
+   "cpu_ratio_median": 0.711,
+   "a_median_ms": 2445.501,
+   "b_median_ms": 3481.598
+  },
+  {
+   "size": "100k",
+   "opt": "O0",
+   "scenario": "one-body",
+   "a": "crux",
+   "b": "crux-baseline",
+   "pairs": 5,
+   "ratio_median": 0.7083,
+   "cpu_ratio_median": 0.7168,
+   "a_median_ms": 2403.529,
+   "b_median_ms": 3399.571
+  },
+  {
+   "size": "100k",
+   "opt": "O0",
+   "scenario": "public",
+   "a": "crux",
+   "b": "crux-baseline",
+   "pairs": 5,
+   "ratio_median": 0.7005,
+   "cpu_ratio_median": 0.7078,
+   "a_median_ms": 2390.683,
+   "b_median_ms": 3370.501
+  },
+  {
+   "size": "100k",
+   "opt": "O0",
+   "scenario": "cold",
+   "a": "crux",
+   "b": "crux-baseline",
+   "pairs": 5,
+   "ratio_median": 0.6924,
+   "cpu_ratio_median": 0.7023,
+   "a_median_ms": 2400.586,
+   "b_median_ms": 3459.027
+  },
+  {
+   "size": "100k",
+   "opt": "O2",
+   "scenario": "noop",
+   "a": "crux",
+   "b": "crux-baseline",
+   "pairs": 5,
+   "ratio_median": 0.89,
+   "cpu_ratio_median": 0.8776,
+   "a_median_ms": 673.406,
+   "b_median_ms": 754.509
+  },
+  {
+   "size": "100k",
+   "opt": "O2",
+   "scenario": "link-only",
+   "a": "crux",
+   "b": "crux-baseline",
+   "pairs": 5,
+   "ratio_median": 0.9096,
+   "cpu_ratio_median": 0.9106,
+   "a_median_ms": 17989.956,
+   "b_median_ms": 19785.556
+  },
+  {
+   "size": "100k",
+   "opt": "O2",
+   "scenario": "one-body",
+   "a": "crux",
+   "b": "crux-baseline",
+   "pairs": 5,
+   "ratio_median": 0.9147,
+   "cpu_ratio_median": 0.9127,
+   "a_median_ms": 17791.793,
+   "b_median_ms": 19670.501
+  },
+  {
+   "size": "100k",
+   "opt": "O2",
+   "scenario": "public",
+   "a": "crux",
+   "b": "crux-baseline",
+   "pairs": 5,
+   "ratio_median": 0.9297,
+   "cpu_ratio_median": 0.9322,
+   "a_median_ms": 17904.785,
+   "b_median_ms": 19654.54
+  },
+  {
+   "size": "100k",
+   "opt": "O2",
+   "scenario": "cold",
+   "a": "crux",
+   "b": "crux-baseline",
+   "pairs": 5,
+   "ratio_median": 0.924,
+   "cpu_ratio_median": 0.9219,
+   "a_median_ms": 17575.007,
+   "b_median_ms": 19201.05
+  }
+ ]
+}

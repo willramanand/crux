@@ -285,6 +285,43 @@ Callgrind on the 100k generated project (Linux Release + symbols), Windows A/B. 
   missed -> D18: what is left is ~80% text (Linux instruction share; Windows likely higher) -> steps 9-10.
 - Windows 100k split after: lowering 358 ms, `count_ir` ~8, `write_file` ~21 (48.9 MB).
 
+## P1b phase end: builds vs 0.3.11 (2026-11-18)
+
+`benchmark_builds.py`, crux only, paired interleaved A/B, 5 samples, seed 1, under the host lease with `--wait-idle 25`. A = 0.3.12 (P1b: in-process LLVM C API codegen, no clang spawn, `module.ll` only under `--emit-llvm`), B = 0.3.11 (30a74de, P1a end), both Release; Linux = WSL ext4 clones. Wall ms medians, ratio = A / B (wall, then child-tree CPU), spread = min-max of the 5 per-pair wall ratios, cont. = samples flagged contended (Vortex builds; Windows 100k O2 one-body 2 of 10).
+
+| Host | Size | Opt | Scenario | 0.3.11 ms | 0.3.12 ms | wall ratio | CPU ratio | spread | cont. |
+|---|---|---|---|---|---|---|---|---|---|
+| Win | 10k | O0 | noop | 97 | 88 | 0.89 | 0.83 | 0.65-0.96 | 0 |
+| Win | 10k | O0 | one-body | 440 | 299 | 0.72 | 0.73 | 0.67-0.73 | 0 |
+| Win | 10k | O0 | public | 430 | 297 | 0.69 | 0.70 | 0.66-0.84 | 0 |
+| Win | 10k | O0 | cold | 414 | 302 | 0.73 | 0.71 | 0.72-0.74 | 0 |
+| Win | 10k | O2 | one-body | 1836 | 1637 | 0.91 | 0.94 | 0.89-0.95 | 0 |
+| Win | 10k | O2 | cold | 1840 | 1660 | 0.89 | 0.91 | 0.88-0.91 | 0 |
+| Win | 100k | O0 | noop | 782 | 711 | 0.91 | 0.90 | 0.83-0.98 | 0 |
+| Win | 100k | O0 | one-body | 3400 | 2404 | 0.71 | 0.72 | 0.70-0.94 | 0 |
+| Win | 100k | O0 | public | 3371 | 2391 | 0.70 | 0.71 | 0.67-0.72 | 0 |
+| Win | 100k | O0 | cold | 3459 | 2401 | 0.69 | 0.70 | 0.68-0.71 | 0 |
+| Win | 100k | O2 | one-body | 19671 | 17792 | 0.91 | 0.91 | 0.88-0.95 | 2 |
+| Win | 100k | O2 | cold | 19201 | 17575 | 0.92 | 0.92 | 0.89-0.93 | 0 |
+| Linux | 10k | O0 | noop | 61 | 53 | 0.88 | 0.90 | 0.88-0.89 | 0 |
+| Linux | 10k | O0 | one-body | 345 | 275 | 0.80 | 0.79 | 0.78-0.81 | 0 |
+| Linux | 10k | O0 | public | 350 | 272 | 0.78 | 0.78 | 0.76-0.79 | 0 |
+| Linux | 10k | O0 | cold | 342 | 266 | 0.78 | 0.79 | 0.77-0.82 | 0 |
+| Linux | 10k | O2 | one-body | 2433 | 2285 | 0.94 | 0.94 | 0.91-0.97 | 0 |
+| Linux | 10k | O2 | cold | 2450 | 2272 | 0.92 | 0.92 | 0.90-0.94 | 0 |
+| Linux | 100k | O0 | noop | 605 | 533 | 0.88 | 0.89 | 0.87-0.90 | 0 |
+| Linux | 100k | O0 | one-body | 3469 | 2681 | 0.77 | 0.77 | 0.74-0.78 | 0 |
+| Linux | 100k | O0 | public | 3516 | 2674 | 0.76 | 0.76 | 0.75-0.80 | 0 |
+| Linux | 100k | O0 | cold | 3452 | 2683 | 0.76 | 0.76 | 0.74-0.79 | 0 |
+| Linux | 100k | O2 | one-body | 29408 | 27571 | 0.94 | 0.94 | 0.94-0.94 | 0 |
+| Linux | 100k | O2 | cold | 29486 | 27713 | 0.94 | 0.94 | 0.93-0.95 | 0 |
+
+- O0 edit / cold: Windows 0.69-0.73x, Linux 0.76-0.80x (smaller Linux gain not profiled). O2: 0.89-0.94x (LLVM O2 passes dominate; P2). No-op: 0.88-0.91x on both hosts (no `module.ll` written or hashed, D21). O2 no-op rows (0.87-0.91) are in the raw JSON.
+- Since P1a end (0.3.10 -> 0.3.12): Windows 100k O0 cold 4288 -> 2401 ms (0.56x), Linux 4596 -> 2683 ms (0.58x); paired runs in different sessions, so this is indicative only.
+- D23 (`fast-builds-p1b-plan.md` Calls 23), Windows Release, `lowering_mix` 64 KiB O0, 15 paired interleaved rounds vs main before 8a (080eb07), host lease, 0 contended: base `llvm_ir` 60.5 + `object_generation` 272.9 ms; new 77.0 + 108.6 = 185.6 ms (0.56x; A/A 1.01x). P (clang `-x ir -c` on an empty module, spawn + exit) = 28.2 ms, T = 0.80 -> bound 60.5 + 272.9 - 48.4 - 28.2 = 256.8 ms: met (185.6 <= 256.8). `llvm_ir` grew (C API build + verify replace text printing) while object generation lost clang's parse + process.
+- Timed perf gate (`perf_gate.py --timed`, 10k, CPU ratio <= 1.10) vs 0.3.11 Release: Windows noop 0.80 / one-body 0.71 / cold 0.70; Linux 0.90 / 0.80 / 0.81: pass.
+- Raw: [Windows](../benchmarks/performance/2026-11-18/windows-builds-p1b.json), [Linux](../benchmarks/performance/2026-11-18/linux-builds-p1b.json), [D23](../benchmarks/performance/2026-11-18/windows-d23-p1b.json). 1M rows still deferred (ROADMAP P1 hardening debt).
+
 ## Reproduce
 
 After building the host compiler with `scripts/build.ps1 -Configuration Release` or `bash scripts/build-linux.sh Release`:

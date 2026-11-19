@@ -1,0 +1,326 @@
+{
+ "what": "P1b D23: lowering_mix 64 KiB O0, Windows Release, paired interleaved rounds, host lease",
+ "base": "C:\\repos\\tmp\\p11d\\b8\\build-release\\cruxc.exe",
+ "new": "C:\\repos\\tmp\\p11d\\rn\\cruxc.exe",
+ "clang": "C:\\Program Files\\LLVM\\bin\\clang.exe",
+ "rounds": 15,
+ "samples": {
+  "base": [
+   {
+    "llvm_ir": 61.0437,
+    "object_generation": 287.873
+   },
+   {
+    "llvm_ir": 58.1011,
+    "object_generation": 272.874
+   },
+   {
+    "llvm_ir": 60.2041,
+    "object_generation": 270.318
+   },
+   {
+    "llvm_ir": 60.8267,
+    "object_generation": 269.96
+   },
+   {
+    "llvm_ir": 62.5614,
+    "object_generation": 273.875
+   },
+   {
+    "llvm_ir": 61.2457,
+    "object_generation": 275.821
+   },
+   {
+    "llvm_ir": 60.3276,
+    "object_generation": 268.47
+   },
+   {
+    "llvm_ir": 63.825,
+    "object_generation": 281.743
+   },
+   {
+    "llvm_ir": 58.5009,
+    "object_generation": 264.061
+   },
+   {
+    "llvm_ir": 57.4671,
+    "object_generation": 266.733
+   },
+   {
+    "llvm_ir": 60.2401,
+    "object_generation": 266.815
+   },
+   {
+    "llvm_ir": 60.4642,
+    "object_generation": 271.499
+   },
+   {
+    "llvm_ir": 89.2079,
+    "object_generation": 276.913
+   },
+   {
+    "llvm_ir": 58.1021,
+    "object_generation": 273.898
+   },
+   {
+    "llvm_ir": 61.9467,
+    "object_generation": 284.086
+   }
+  ],
+  "aa": [
+   {
+    "llvm_ir": 64.2498,
+    "object_generation": 271.453
+   },
+   {
+    "llvm_ir": 61.7722,
+    "object_generation": 261.5
+   },
+   {
+    "llvm_ir": 63.2997,
+    "object_generation": 276.726
+   },
+   {
+    "llvm_ir": 62.2722,
+    "object_generation": 268.047
+   },
+   {
+    "llvm_ir": 63.9642,
+    "object_generation": 291.168
+   },
+   {
+    "llvm_ir": 62.4257,
+    "object_generation": 275.755
+   },
+   {
+    "llvm_ir": 60.5491,
+    "object_generation": 273.942
+   },
+   {
+    "llvm_ir": 63.1132,
+    "object_generation": 274.864
+   },
+   {
+    "llvm_ir": 62.3109,
+    "object_generation": 280.873
+   },
+   {
+    "llvm_ir": 61.5334,
+    "object_generation": 275.881
+   },
+   {
+    "llvm_ir": 63.4946,
+    "object_generation": 274.433
+   },
+   {
+    "llvm_ir": 63.0057,
+    "object_generation": 319.321
+   },
+   {
+    "llvm_ir": 61.8059,
+    "object_generation": 282.331
+   },
+   {
+    "llvm_ir": 60.2053,
+    "object_generation": 280.78
+   },
+   {
+    "llvm_ir": 65.127,
+    "object_generation": 279.719
+   }
+  ],
+  "new": [
+   {
+    "llvm_ir": 77.0423,
+    "object_generation": 112.397
+   },
+   {
+    "llvm_ir": 72.5758,
+    "object_generation": 105.719
+   },
+   {
+    "llvm_ir": 75.6042,
+    "object_generation": 107.398
+   },
+   {
+    "llvm_ir": 78.2784,
+    "object_generation": 99.5813
+   },
+   {
+    "llvm_ir": 76.6597,
+    "object_generation": 113.595
+   },
+   {
+    "llvm_ir": 76.4221,
+    "object_generation": 110.099
+   },
+   {
+    "llvm_ir": 77.7602,
+    "object_generation": 105.903
+   },
+   {
+    "llvm_ir": 76.8499,
+    "object_generation": 101.168
+   },
+   {
+    "llvm_ir": 76.9872,
+    "object_generation": 106.371
+   },
+   {
+    "llvm_ir": 76.0205,
+    "object_generation": 102.787
+   },
+   {
+    "llvm_ir": 77.3784,
+    "object_generation": 109.634
+   },
+   {
+    "llvm_ir": 78.3262,
+    "object_generation": 113.844
+   },
+   {
+    "llvm_ir": 77.4693,
+    "object_generation": 108.607
+   },
+   {
+    "llvm_ir": 77.4656,
+    "object_generation": 109.669
+   },
+   {
+    "llvm_ir": 77.9295,
+    "object_generation": 110.21
+   }
+  ],
+  "P": [
+   27.56680001039058,
+   31.53729997575283,
+   25.89250000892207,
+   28.2957999734208,
+   27.108099951874465,
+   29.711699986364692,
+   29.711599985603243,
+   30.077600036747754,
+   26.54160000383854,
+   26.977700006682426,
+   63.207700033672154,
+   31.468299974221736,
+   27.768899977672845,
+   27.056599967181683,
+   28.161900001578033
+  ]
+ },
+ "loads": [
+  {
+   "cpu_percent": 0.0,
+   "busy_processes": {},
+   "contended": false,
+   "waited_s": 0
+  },
+  {
+   "cpu_percent": 10.0,
+   "busy_processes": {},
+   "contended": false,
+   "waited_s": 0
+  },
+  {
+   "cpu_percent": 2.0,
+   "busy_processes": {},
+   "contended": false,
+   "waited_s": 0
+  },
+  {
+   "cpu_percent": 3.0,
+   "busy_processes": {},
+   "contended": false,
+   "waited_s": 0
+  },
+  {
+   "cpu_percent": 2.0,
+   "busy_processes": {},
+   "contended": false,
+   "waited_s": 0
+  },
+  {
+   "cpu_percent": 8.0,
+   "busy_processes": {},
+   "contended": false,
+   "waited_s": 0
+  },
+  {
+   "cpu_percent": 3.0,
+   "busy_processes": {},
+   "contended": false,
+   "waited_s": 0
+  },
+  {
+   "cpu_percent": 1.0,
+   "busy_processes": {},
+   "contended": false,
+   "waited_s": 0
+  },
+  {
+   "cpu_percent": 2.0,
+   "busy_processes": {},
+   "contended": false,
+   "waited_s": 0
+  },
+  {
+   "cpu_percent": 0.0,
+   "busy_processes": {},
+   "contended": false,
+   "waited_s": 0
+  },
+  {
+   "cpu_percent": 6.0,
+   "busy_processes": {},
+   "contended": false,
+   "waited_s": 0
+  },
+  {
+   "cpu_percent": 0.0,
+   "busy_processes": {},
+   "contended": false,
+   "waited_s": 0
+  },
+  {
+   "cpu_percent": 17.0,
+   "busy_processes": {},
+   "contended": false,
+   "waited_s": 0
+  },
+  {
+   "cpu_percent": 8.0,
+   "busy_processes": {},
+   "contended": false,
+   "waited_s": 0
+  },
+  {
+   "cpu_percent": 15.0,
+   "busy_processes": {},
+   "contended": false,
+   "waited_s": 0
+  }
+ ],
+ "median": {
+  "base": {
+   "llvm_ir": 60.4642,
+   "object_generation": 272.874
+  },
+  "aa": {
+   "llvm_ir": 62.4257,
+   "object_generation": 275.881
+  },
+  "new": {
+   "llvm_ir": 77.0423,
+   "object_generation": 108.607
+  }
+ },
+ "P_ms": 28.161900001578033,
+ "T": 0.8,
+ "lhs_new_ir_plus_obj": 185.64929999999998,
+ "rhs_bound": 256.804939998422,
+ "met": true,
+ "ratio_new_over_base_ir_plus_obj": 0.5569397686793772,
+ "aa_ratio_ir_plus_obj": 1.014905282382877,
+ "contended_rounds": 0
+}
