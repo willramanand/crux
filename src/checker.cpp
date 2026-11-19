@@ -3202,17 +3202,10 @@ const std::string& deep_interface_hash(const Program& program, size_t unit) {
     }
     auto& memo = *program.deep_interface_hashes;
     memo.resize(program.units.size());
-    auto direct_imports = [&](size_t at) {
-        std::vector<size_t> imports;
-        for (const auto& [name, index] : program.units[at]->imports) {
-            (void)name;
-            imports.push_back(index);
-        }
-        std::sort(imports.begin(), imports.end());
-        imports.erase(std::unique(imports.begin(), imports.end()), imports.end());
-        return imports;
-    };
-    // Iterative post-order walk: import chains may be arbitrarily deep (no recursion limit).
+    // Iterative post-order walk: import chains may be arbitrarily deep (no recursion limit). A
+    // unit is `open` from its first visit until hashed: meeting an open unit again before it is
+    // hashed means a cycle (load_program rejects them; the check keeps the walk finite anyway).
+    std::vector<bool> open(program.units.size(), false);
     std::vector<std::pair<size_t, bool>> pending{{unit, false}};
     while (!pending.empty()) {
         const auto [at, imports_done] = pending.back();
@@ -3220,11 +3213,18 @@ const std::string& deep_interface_hash(const Program& program, size_t unit) {
         if (!memo[at].empty()) {
             continue;
         }
-        const auto imports = direct_imports(at);
+        const auto imports = deep_import_order(program, at);
         if (!imports_done) {
+            if (open[at]) {
+                throw std::logic_error("deep_interface_hash: import cycle");
+            }
+            open[at] = true;
             pending.emplace_back(at, true);
             for (auto import : imports) {
                 if (memo[import].empty()) {
+                    if (open[import]) {
+                        throw std::logic_error("deep_interface_hash: import cycle");
+                    }
                     pending.emplace_back(import, false);
                 }
             }
@@ -3235,7 +3235,7 @@ const std::string& deep_interface_hash(const Program& program, size_t unit) {
         hasher.update("crux-deep-1\n").update(std::to_string(text.size()) + '\n').update(text);
         for (auto import : imports) {
             if (memo[import].empty()) {
-                // load_program rejects cyclic imports, so every import is hashed first.
+                // Unreachable: every import was pushed above this unit, so it is hashed first.
                 throw std::logic_error("deep_interface_hash: import cycle");
             }
             hasher.update(memo[import]);
@@ -3243,5 +3243,28 @@ const std::string& deep_interface_hash(const Program& program, size_t unit) {
         memo[at] = hasher.hex_digest();
     }
     return memo[unit];
+}
+std::vector<size_t> deep_import_order(const Program& program, size_t unit) {
+    if (unit >= program.units.size()) {
+        throw std::logic_error("deep_import_order: unit index out of range");
+    }
+    std::vector<size_t> imports;
+    for (const auto& [name, index] : program.units[unit]->imports) {
+        (void)name;
+        if (index >= program.units.size()) {
+            throw std::logic_error("deep_import_order: import index out of range");
+        }
+        imports.push_back(index);
+    }
+    std::sort(imports.begin(), imports.end());
+    imports.erase(std::unique(imports.begin(), imports.end()), imports.end());
+    const auto order = [&](size_t a, size_t b) {
+        const auto& left = *program.units[a];
+        const auto& right = *program.units[b];
+        return std::tie(left.module.name, left.package_id, left.source->path) <
+               std::tie(right.module.name, right.package_id, right.source->path);
+    };
+    std::sort(imports.begin(), imports.end(), order);
+    return imports;
 }
 } // namespace crux

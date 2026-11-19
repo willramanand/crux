@@ -898,8 +898,13 @@ void save_failed_ir(const std::filesystem::path& staged, const std::filesystem::
 std::string interface_text(const Module& module);
 // The unit's public interface folded with those of everything it imports, transitively (P1c 14a):
 // BLAKE3("crux-deep-1\n" + <interface_text byte count> + "\n" + interface_text + the deep hash
-// of each direct import, in unit index order), 64 hex digits. Equal deep hashes = the unit's own
-// interface and every interface it can observe are unchanged, so dependents need no rebuild.
-// Valid after check(); memoized in program.deep_interface_hashes (not thread-safe).
+// of each distinct direct import, in deep_import_order), 64 hex digits. Equal deep hashes = the
+// unit's own interface and every interface it can observe are unchanged, so dependents need no
+// rebuild. Independent of unit indices (adding an unrelated module shifts them, not the hash).
+// Valid after check(); memoized in program.deep_interface_hashes (not thread-safe). An import
+// cycle (load_program rejects them first) throws std::logic_error.
 const std::string& deep_interface_hash(const Program& program, size_t unit);
+// The unit's distinct direct imports (unit indices) in a stable order: module name, then package
+// id, then source path, never unit index. Build-cache keys fold import deep hashes in this order.
+std::vector<size_t> deep_import_order(const Program& program, size_t unit);
 } // namespace crux
