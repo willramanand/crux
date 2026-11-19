@@ -71,6 +71,12 @@ commit). Seams cite main @5e4e7da; locate by symbol if off.
     token owns new files as BUILTIN\Administrators, so a later non-elevated run of the same user could not read the
     key. Test reads owner + DACL back (protected, 1 allow ACE, user SID). A non-regular file at the key path -> error
     (not replaced). Alt: inherit the `%LOCALAPPDATA%` ACL.
+59. D59 (14b, builder default): `--emit-llvm` builds never read / write the store or the manifest (like fault
+    builds, D41): IR text comes from lowering, so every CGU is rebuilt; a later default build (hit or miss)
+    removes the stale `ir/`. Alt: store `.ll` beside `.o` per key and reuse both.
+60. D60 (14b, builder default): manifest retention: current CGU entries, then the previous manifest's other
+    entries (most recent first) up to `min(100000, max(4096, 4 x CGUs))`, so reverting an edit reuses the earlier
+    objects (every one still re-verified). Store unbounded (GC = P2). Alt: current entries only (revert rebuilds).
 
 ## File map
 - New: `src/codegen/{cgu,pool}.{hpp,cpp}`, `src/{hash,build_cache}.{hpp,cpp}`, `third_party/blake3/**`,
@@ -337,3 +343,53 @@ at 12a, 14b, 15. Snapshot re-freeze 12a only. Diagnostics unchanged.
   algorithm), G3 35/35, G4 Linux: hash pass (after native-fs fix), project-tool
   `test_migrate_refuses_directories_it_cannot_inspect` fails = known drvfs issue (STATE gotchas), pre-existing.
 - G9 re-check (Win Release, 100k cold O0 default -jN, 7 paired samples vs main c31a7ff, uncontended, shared lease): wall 974 vs 972 ms (ratio 1.003), CPU ratio 0.99. Budget 1000 ms MET, margin 26 ms (step 13: 24). BLAKE3 neutral end to end (SIMD hash vs FNV byte loop; key + fingerprints are a small share).
+
+
+### 14b (branch `p1c-14b-cgu-cache`)
+- `src/build_cache.{hpp,cpp}`: `cgu_keys` (D41; per unit once: "crux-cgu-unit-1", path, package id, runtime path,
+  module name, BLAKE3(source), imports in `deep_import_order` with name + package + deep hash; per CGU:
+  "crux-cgu-1" + context (build id, LLVM identity, target JSON, triple, opt, trace, emit_llvm) + unit digests (all
+  units in program order for the whole-program CGU) + entry flag + bucket / K; fields length-prefixed, keyed).
+  `file_product_digest` / `product_digest` = keyed "crux-file-1". `executable_record` = keyed "crux-exe-1" over
+  link identity (toolchain incl. env + linker, triple, option, runtime context) + CGU keys in link order + exe
+  bytes. Manifest (D40) `format` / `parse` / `read_manifest`: MAC checked before parsing (constant-time compare),
+  lowercase hex, size without leading zeros <= 2^40, no duplicate keys, <= 2^20 entries, byte bound derived from
+  those (148-byte longest `cgu` line), exactly one trailing `exe`. `ObjectStore` get = `symlink_status` regular ->
+  file_size == record (size guard) -> keyed stream of exactly `size` bytes, nothing after -> digest guard; put =
+  verified existing kept (link from staging), else rename staging over the name (rename failure, e.g. Windows
+  open file -> link from staging, best effort).
+- Driver (main.cpp): frontend -> partition -> keys (`artifact_validation`) -> manifest read -> each CGU reused iff
+  manifest has its key and the store object verifies -> hit iff no misses and exe record matches -> else pool over
+  misses only (LLVM init / crash guard only when misses exist) -> put -> link -> exe record -> publish -> manifest
+  replaced last (under the output lock) with `next_manifest` (D60). metadata.json 0.2 `cgus[]` {name (module,
+  `#bucket` when split, `<program>` at O2), key, digest, reused}. Slot prefix `crux-cache-5`; `inputs` /
+  `artifacts` / slot `cgu-*.o` gone; `panic.o` stays in the slot. Capability `module_incremental_cache`.
+  `require_no_links` also covers `<root>/objects`. Slow-`llvm_ir` hook spins in the first rebuilt CGU (was CGU 0,
+  which a one-body edit no longer rebuilds). A hit removes a stale `ir/` (D59).
+- 14a nits folded: deep hash cycle guard (`open` marker, throws; RED: guard removed -> `hash deep` hangs, killed
+  at 30 s) + imports folded by (module name, package id, path) (`ok deep index`: swapping two units' indices keeps
+  all 21 hashes).
+- Tests: `hash manifest` (round trip, foreign secret, every byte flip, trailing / truncated / empty, 14 MAC'd grammar
+  cases, oversized; retention order; store put / get / append / truncate / flip / wrong size / replace damaged /
+  keep verified / directory at name). conformance `test_cache_invalidation`: manifest +1 / -1 byte -> miss, then hit;
+  store object append / truncate / flip -> exactly that CGU rebuilt (1 built, 0 reused), entry repaired.
+  `test_emit_llvm_cache_slot` per D59. gen-project `test_cgu_incremental` (10k seed 1, 21 CGUs = 20 units + main;
+  plan said "reused 19": count was 20 modules + main): cold 21; noop hit; body -> built {target}, reused 20; public
+  / layout -> built == target + transitive importers (from `import` lines); each incremental exe == clean-build
+  exe; revert -> 0 built, exe == base; exe deleted -> 0 built, 1 process (link).
+- RED (Win): shallow hash (import `interface_text` only) -> public + layout fail (transitive importers not rebuilt;
+  the generator's exes still matched clean builds, so the built-set check is the one that catches it, not the exe
+  compare); size guard removed -> `store: appended bytes must be refused` + conformance append case hits; digest
+  guard removed -> `store: changed content must be refused` + conformance flip case hits.
+- Bench: `benchmark_builds.py` warm-up now `clean()`s each tool first: the store outlived runs in the same
+  `--work`, so the timed gate's salted one-body hit an earlier run's objects (spin never ran). Scripts read objects
+  via metadata `cgus[].key` -> `<root>/objects/<key>.o`; `benchmark.py` takes clang from `generated/config.hpp`.
+- G7 re-record (Win): one-body cgus_built 21 -> 1, reused 0 -> 20, functions_lowered 362 -> 18, ir_instructions
+  102266 -> 5151; bytes_hashed +356401 (cold / noop) / +356405 (one-body) = source bytes keyed into CGU keys.
+- Gates: G1, G8, G2 28/28, G7 perf-gate 1/1 (Win + Linux re-recorded), G3 35/35 (after the test updates: the first
+  run failed only on the old-layout consumers fixed here), G4 Linux 32/34 + perf-gate-timed skipped: project-tool
+  `test_migrate_refuses_directories_it_cannot_inspect` = known drvfs issue (pre-existing), perf-gate before the
+  Linux re-record.
+- G9 re-check (Win Release, 100k cold O0 default -jN, 7 paired samples vs main 68d006a, uncontended, shared lease):
+  wall 993 vs 955 ms medians, paired ratio 1.002, CPU ratio 0.95. Budget 1000 ms MET, margin 7 ms (14a: 26; the
+  baseline median ran 17 ms faster than in 14a: host noise; keys now hash each source once more).

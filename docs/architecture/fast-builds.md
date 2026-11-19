@@ -377,7 +377,8 @@ Phase P1e: O2, link, sign-off:
 
 ## Bump plan
 
-- Cache key `crux-cache-3` -> `crux-cache-4` at step 14 (layout + manifest v4). v3 slots never read -> rebuild.
+- Cache key `crux-cache-3` -> `crux-cache-4` (P1b in-process codegen) -> `crux-cache-5` (14b: layout + manifest
+  v4, objects in `<cache_root>/objects`). Older slots never read -> rebuild.
 - `crux-runtime-3` -> `crux-runtime-4` at step 5 (embedded); old slots ignored.
 - Timings JSON 0.1 -> 0.2 at step 3 (`counters`). `runtime_compilation` gone at step 5. Stages `cgu_codegen`,
   `input_manifest` added at steps 13 / 15. Bench scripts read both versions.
