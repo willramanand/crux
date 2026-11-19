@@ -844,7 +844,8 @@ Program load_program(Source& entry, Module module, const std::filesystem::path& 
 void select_target(Source& source, Module& module, const TargetDescription& target,
                    std::vector<Span>& inactive_spans);
 void check(Program& program, bool executable);
-void check_borrows(Program& program);
+// Returns the borrow-check work units spent, summed over function bodies (borrow-stopgap.md).
+uint64_t check_borrows(Program& program);
 struct LoweringOptions {
     bool trace_resources = false;
     // Fault injection: lowering emits one mistyped store, which the IR builder must reject.

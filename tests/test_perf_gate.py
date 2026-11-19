@@ -20,7 +20,7 @@ CRUX = WORK = None
 # The host's shared lease (docs/architecture/fast-builds.md "Host lease"); CRUX_HOST_LEASE overrides.
 SHARED_LEASE = "C:/repos/tmp/host-lease.json" if sys.platform == "win32" else "/mnt/c/repos/tmp/host-lease.json"
 COUNTERS = {"functions_lowered": 10, "ir_instructions": 100, "cgus_built": 1, "cgus_reused": 0,
-            "processes_spawned": 3, "bytes_hashed": 1000}
+            "processes_spawned": 3, "bytes_hashed": 1000, "borrow_work": 500}
 
 
 def gate(*args):

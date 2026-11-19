@@ -93,6 +93,19 @@ LoopHeads& liveness_loops() {
     return heads;
 }
 
+// Borrow-check work meter (borrow-stopgap.md, D52): units = analysis facts touched by the
+// operations whose cost grows with the analysed body (State copies, joins, equality tests,
+// unknown() positions, statement / expression visits, liveness loop rounds). Reset per function
+// by BorrowChecker::run; deterministic, so equal programs spend equal units on every host.
+uint64_t& borrow_work() {
+    thread_local uint64_t units = 0;
+    return units;
+}
+void charge(uint64_t units) {
+    auto& total = borrow_work();
+    total = units > UINT64_MAX - total ? UINT64_MAX : total + units;
+}
+
 Live liveness(Source& source, Stmt& st, Live after, const Live& breaks = {},
               const Live& continues = {}) {
     st.live_after.assign(after.begin(), after.end());
@@ -184,6 +197,7 @@ Live liveness(Source& source, Stmt& st, Live after, const Live& breaks = {},
                 body = expression_liveness(source, *st.condition, std::move(body));
             }
             body.insert(head.begin(), head.end());
+            charge(body.size());
             if (body == head) {
                 break;
             }
@@ -374,7 +388,29 @@ Value basic_value(const Type& type) {
     return value;
 }
 
+// Words in a set of result positions (projection paths): what building them writes.
+uint64_t words(const Facts<Projection>& paths) {
+    uint64_t total = 0;
+    for (const auto& path : paths) {
+        total += 1 + path.size();
+    }
+    return total;
+}
+
+// Facts a value carries: what copying, joining or comparing it walks.
+uint64_t facts(const Value& value) {
+    uint64_t total = 1 + value.absences.size() + value.moves.size() + value.results.size();
+    for (const auto& reference : value.references) {
+        total += 1 + reference.permits.size() + reference.at.size();
+    }
+    for (const auto& [path, tags] : value.tags) {
+        total += 1 + path.size() + tags.size();
+    }
+    return total;
+}
+
 Value unite(Value a, const Value& b) {
+    charge(facts(b));
     a.references.insert(b.references.begin(), b.references.end());
     a.absences.insert(b.absences.begin(), b.absences.end());
     a.moves.insert(b.moves.begin(), b.moves.end());
@@ -411,6 +447,8 @@ struct Deferred {
     bool certain = true;
     bool operator==(const Deferred&) const = default;
 };
+struct State;
+uint64_t facts(const State& state);
 struct State {
     using Locals = std::map<int, Local>;
     std::unique_ptr<Locals> storage = std::make_unique<Locals>();
@@ -424,9 +462,9 @@ struct State {
     bool reachable = true;
     State() = default;
     State(const State& other)
-        : storage(std::make_unique<Locals>(*other.storage)), borrowers(other.borrowers),
-          held(other.held), deferred(other.deferred), held_results(other.held_results),
-          reachable(other.reachable) {}
+        : storage((charge(facts(other)), std::make_unique<Locals>(*other.storage))),
+          borrowers(other.borrowers), held(other.held), deferred(other.deferred),
+          held_results(other.held_results), reachable(other.reachable) {}
     State(State&&) noexcept = default;
     State& operator=(const State& other) {
         State replacement(other);
@@ -441,11 +479,31 @@ struct State {
         return *storage;
     }
     bool operator==(const State& other) const {
+        charge(facts(other));
         return *storage == *other.storage && held == other.held && deferred == other.deferred &&
                held_results == other.held_results && reachable == other.reachable;
     }
 };
 
+uint64_t facts(const Local& local) {
+    return 1 + facts(local.value) + local.pending_results.size();
+}
+uint64_t facts(const State& state) {
+    uint64_t total = 1 + state.held.size();
+    for (const auto& [id, local] : state.locals()) {
+        (void)id;
+        total += facts(local);
+    }
+    for (const auto& action : state.deferred) {
+        total += 1;
+        for (const auto& argument : action.arguments) {
+            total += facts(argument);
+        }
+    }
+    return total;
+}
+
+// Charges b's facts outside its locals' values (unite(Value) charges those as it joins them).
 State unite(State a, const State& b) {
     if (!a.reachable) {
         return b;
@@ -453,6 +511,7 @@ State unite(State a, const State& b) {
     if (!b.reachable) {
         return a;
     }
+    charge(1 + b.locals().size() + b.held.size() + a.held.size() + b.deferred.size());
     a.held_results = std::max(a.held_results, b.held_results);
     if (!a.deferred.empty() || !b.deferred.empty()) {
         // Sites are unique within one state: match them through an index, linear in the list.
@@ -487,6 +546,7 @@ State unite(State a, const State& b) {
     for (const auto& [id, local] : b.locals()) {
         auto found = a.locals().find(id);
         if (found == a.locals().end()) {
+            charge(facts(local));
             a.locals().emplace(id, local);
             if (b.borrowers.contains(id)) {
                 a.borrowers.insert(id);
@@ -606,6 +666,8 @@ class BorrowChecker {
     Value unknown(const Type& type) const {
         auto value = basic_value(type);
         result_paths(type, {}, value.results);
+        // Positions built, each a path written word by word (deep result types).
+        charge(facts(value) + words(value.results));
         return value;
     }
     Value projection(const Value& value, const Projection& prefix, const Type& type) const {
@@ -1197,6 +1259,7 @@ class BorrowChecker {
         return value;
     }
     Value evaluate(const Expr& e, State& state, bool inspect) {
+        charge(1);
         switch (e.kind) {
         case Expr::Try: {
             auto value = expression(*e.args[0], state);
@@ -1642,6 +1705,7 @@ class BorrowChecker {
         return flow;
     }
     Flow statement(const Stmt& st, State state) {
+        charge(1);
         if (!state.reachable) {
             return {};
         }
@@ -1961,6 +2025,7 @@ class BorrowChecker {
         }
     }
     void run() {
+        borrow_work() = 0;
         liveness_loops() = {};
         liveness(source, *function.body, {});
         liveness_loops() = {};
@@ -1995,12 +2060,14 @@ class BorrowChecker {
 };
 } // namespace
 
-void check_borrows(Program& program) {
+uint64_t check_borrows(Program& program) {
+    uint64_t work = 0;
     for (size_t index : program.order) {
         auto& unit = *program.units[index];
         try {
             for (auto& function : unit.module.functions) {
                 BorrowChecker(*unit.source, function, program).run();
+                work = borrow_work() > UINT64_MAX - work ? UINT64_MAX : work + borrow_work();
             }
         } catch (const Stop&) {
             if (index != 0) {
@@ -2065,5 +2132,6 @@ void check_borrows(Program& program) {
             throw;
         }
     }
+    return work;
 }
 } // namespace crux

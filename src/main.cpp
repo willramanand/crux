@@ -537,7 +537,8 @@ static int run_compiler(int argc, char** argv) {
         timings.measure("resolve_and_typecheck", [&] { check(program, command != "check"); });
         checks[active] = "passed";
         active = "ownership";
-        timings.measure("reference_loans", [&] { check_borrows(program); });
+        timings.measure("reference_loans",
+                        [&] { timings.counters.borrow_work += check_borrows(program); });
         checks[active] = "passed";
         active.clear();
         if (command == "check") {

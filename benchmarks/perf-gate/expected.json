@@ -23,7 +23,8 @@
      "cgus_built": 21,
      "cgus_reused": 0,
      "processes_spawned": 1,
-     "bytes_hashed": 1088486
+     "bytes_hashed": 1088486,
+     "borrow_work": 191574
     },
     "noop": {
      "functions_lowered": 0,
@@ -31,7 +32,8 @@
      "cgus_built": 0,
      "cgus_reused": 21,
      "processes_spawned": 0,
-     "bytes_hashed": 356401
+     "bytes_hashed": 356401,
+     "borrow_work": 0
     },
     "one-body": {
      "functions_lowered": 18,
@@ -39,12 +41,13 @@
      "cgus_built": 1,
      "cgus_reused": 20,
      "processes_spawned": 1,
-     "bytes_hashed": 1088498
+     "bytes_hashed": 1088498,
+     "borrow_work": 191578
     }
    },
-   "recorded_utc": "2026-11-19T12:15:34+00:00",
-   "reason": "P1c 15 input manifest (D42): cold +356401 = keyed digests of every source for the input manifest; noop 732085 -> 356401 = only the recorded sources are re-hashed on a hit (no frontend, no CGU keys, no IR validation); one-body +356405 = manifest write of the edited sources (a fast-path miss counts no bytes, aa9c60c)",
-   "crux_version": "crux 0.3.12-prototype"
+   "recorded_utc": "2026-11-19T19:58:04+00:00",
+   "reason": "borrow stopgap S1: new borrow_work counter (borrow-check work units)",
+   "crux_version": "crux 0.3.13-prototype"
   },
   "windows-amd64": {
    "project": {
@@ -58,7 +61,8 @@
      "cgus_built": 21,
      "cgus_reused": 0,
      "processes_spawned": 1,
-     "bytes_hashed": 1088486
+     "bytes_hashed": 1088486,
+     "borrow_work": 191574
     },
     "noop": {
      "functions_lowered": 0,
@@ -66,7 +70,8 @@
      "cgus_built": 0,
      "cgus_reused": 21,
      "processes_spawned": 0,
-     "bytes_hashed": 356401
+     "bytes_hashed": 356401,
+     "borrow_work": 0
     },
     "one-body": {
      "functions_lowered": 18,
@@ -74,12 +79,13 @@
      "cgus_built": 1,
      "cgus_reused": 20,
      "processes_spawned": 1,
-     "bytes_hashed": 1088498
+     "bytes_hashed": 1088498,
+     "borrow_work": 191578
     }
    },
-   "recorded_utc": "2026-11-19T12:00:27+00:00",
-   "reason": "P1c 15 perf: fast-path checks run in parallel and count bytes only on a hit; a one-body miss no longer adds the fast-path bytes it hashed before finding the edit (-233130); noop unchanged",
-   "crux_version": "crux 0.3.12-prototype"
+   "recorded_utc": "2026-11-19T19:55:51+00:00",
+   "reason": "borrow stopgap S1: new borrow_work counter (borrow-check work units)",
+   "crux_version": "crux 0.3.13-prototype"
   }
  },
  "history": [
@@ -167,6 +173,16 @@
    "platform": "linux-x86_64",
    "recorded_utc": "2026-11-19T12:15:34+00:00",
    "reason": "P1c 15 input manifest (D42): cold +356401 = keyed digests of every source for the input manifest; noop 732085 -> 356401 = only the recorded sources are re-hashed on a hit (no frontend, no CGU keys, no IR validation); one-body +356405 = manifest write of the edited sources (a fast-path miss counts no bytes, aa9c60c)"
+  },
+  {
+   "platform": "windows-amd64",
+   "recorded_utc": "2026-11-19T19:55:51+00:00",
+   "reason": "borrow stopgap S1: new borrow_work counter (borrow-check work units)"
+  },
+  {
+   "platform": "linux-x86_64",
+   "recorded_utc": "2026-11-19T19:58:04+00:00",
+   "reason": "borrow stopgap S1: new borrow_work counter (borrow-check work units)"
   }
  ]
 }

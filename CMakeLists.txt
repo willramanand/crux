@@ -464,7 +464,8 @@ if(BUILD_TESTING)
     CompilerTests.test_scalar_programs CompilerTests.test_negative_cases CompilerTests.test_runtime_checks
     CompilerTests.test_local_module_execution CompilerTests.test_cache_invalidation
     CompilerTests.test_aggregate_copy_semantics CompilerTests.test_aggregate_branch_values
-    CompilerTests.test_aggregate_ir_gate CompilerTests.test_aggregate_scratch_reuse)
+    CompilerTests.test_aggregate_ir_gate CompilerTests.test_aggregate_scratch_reuse
+    CompilerTests.test_borrow_work_counter)
   # "fast" = everything but the full conformance run; .githooks/pre-push runs ctest -C Fast -L fast.
   set_tests_properties(type-parser utf8-core utf8-oracle target-model hash layout-vs-llvm ir-failure ir-builder llvm-smoke llvm-sink process-capture lowering-escapes llvm-vendor runtime-embed build-id project-tool
     formatter conformance-smoke host-lease bench-units runtime-struct-step PROPERTIES LABELS fast)

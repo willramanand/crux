@@ -56,7 +56,7 @@ SIZE, SEED = "10k", 1
 SCENARIOS = ("cold", "noop", "one-body")
 TIMED_SCENARIOS = "noop,one-body,cold"
 COUNTERS = ("functions_lowered", "ir_instructions", "cgus_built", "cgus_reused", "processes_spawned",
-            "bytes_hashed")
+            "bytes_hashed", "borrow_work")
 DEFAULT_EXPECTED = ROOT / "benchmarks" / "perf-gate" / "expected.json"
 EXE = benchmark_builds.EXE
 

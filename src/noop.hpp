@@ -32,6 +32,8 @@ struct Counters {
     // Native artifacts (object, executable, runtime: host toolchain + SDK) and key strings
     // (paths, environment) are hashed too but vary per host / directory, so are not counted.
     uint64_t bytes_hashed = 0;
+    // Borrow-check work units (borrowing.cpp `charge`), summed over all checked function bodies.
+    uint64_t borrow_work = 0;
     void count_ir(const std::string& ir);
 };
 // The --timings report (schema 0.2): stages, counters, cache hit, LLVM mapped.

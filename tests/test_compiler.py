@@ -2010,6 +2010,27 @@ class CompilerTests(unittest.TestCase):
             for text in nested:
                 with self.subTest(text=text[:120]): self.assertEqual(verdict(text),expected)
 
+    def test_borrow_work_counter(self):
+        # Borrow stopgap S1 (borrow-stopgap.md): the timings counter `borrow_work` is
+        # deterministic (the S2 budget compares it, so every host must reach the same verdict)
+        # and grows linearly with straight-line code.
+        def work(text,name):
+            source=self.fixture(text,name)
+            timing=source.parent/"timings.json"
+            result=self.invoke("check",source,"--timings",timing,"--format","json")
+            self.assertEqual(result.returncode,0,result.stdout[:2000])
+            return json.loads(timing.read_text())["counters"]["borrow_work"]
+        def lets(n):
+            return ("module work; fn f(): i32 { var x: i32 = 0; "
+                    +"".join(f"let a{i}: &i32 = &x; let b{i}: i32 = *a{i} + 1; " for i in range(n))
+                    +"return x; } fn main() {}")
+        once,again=work(lets(200),"work_a"),work(lets(200),"work_b")
+        self.assertGreater(once,0)
+        self.assertEqual(once,again)
+        double=work(lets(400),"work_c")
+        self.assertGreater(double,1.8*once)
+        self.assertLess(double,2.2*once)
+
     def test_reference_control_flow(self):
         positives=[
             "fn step(r:&mut i32){*r+=1;}fn main():i32{var x=40;var r=&mut x;for(var i=0;i<2;i+=1){step(move r);r=&mut x;}return x;}",
@@ -2641,14 +2662,16 @@ fn main():i32{
         # Timings schema 0.2: deterministic work counters (scripts/perf_gate.py gates them exactly).
         for data in (first,second):
             self.assertEqual(data["schema_version"],"0.2")
-            self.assertEqual(sorted(data["counters"]),["bytes_hashed","cgus_built","cgus_reused","functions_lowered",
-                                                       "ir_instructions","processes_spawned"])
+            self.assertEqual(sorted(data["counters"]),["borrow_work","bytes_hashed","cgus_built","cgus_reused",
+                                                       "functions_lowered","ir_instructions","processes_spawned"])
         built,reused=first["counters"],second["counters"]
         self.assertEqual((built["cgus_built"],built["cgus_reused"],reused["cgus_built"],reused["cgus_reused"]),(1,0,0,1))
         # Link only: code generation runs in process, the panic runtime is embedded.
         self.assertEqual(built["processes_spawned"],1)
         self.assertEqual(reused["processes_spawned"],0)
         self.assertEqual((reused["functions_lowered"],reused["ir_instructions"]),(0,0))
+        self.assertGreater(built["borrow_work"],0)
+        self.assertEqual(reused["borrow_work"],0)  # a no-op hit runs no frontend
         self.assertGreaterEqual(built["functions_lowered"],2)  # f, main (+ the entry point)
         self.assertGreater(built["ir_instructions"],built["functions_lowered"])
         # P1c 15 (D42): a no-op hit runs no frontend: it hashes the recorded sources (keyed
