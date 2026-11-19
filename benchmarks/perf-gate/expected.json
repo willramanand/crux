@@ -23,7 +23,7 @@
      "cgus_built": 21,
      "cgus_reused": 0,
      "processes_spawned": 1,
-     "bytes_hashed": 375684
+     "bytes_hashed": 732085
     },
     "noop": {
      "functions_lowered": 0,
@@ -31,19 +31,19 @@
      "cgus_built": 0,
      "cgus_reused": 21,
      "processes_spawned": 0,
-     "bytes_hashed": 375684
+     "bytes_hashed": 732085
     },
     "one-body": {
-     "functions_lowered": 362,
-     "ir_instructions": 102266,
-     "cgus_built": 21,
-     "cgus_reused": 0,
+     "functions_lowered": 18,
+     "ir_instructions": 5151,
+     "cgus_built": 1,
+     "cgus_reused": 20,
      "processes_spawned": 1,
-     "bytes_hashed": 375688
+     "bytes_hashed": 732093
     }
    },
-   "recorded_utc": "2026-11-19T03:10:20+00:00",
-   "reason": "P1c 12a per-module CGUs",
+   "recorded_utc": "2026-11-19T09:07:06+00:00",
+   "reason": "P1c 14b per-CGU cache: one-body rebuilds 1 of 21 CGUs (cgus_built 21->1, cgus_reused 0->20, functions_lowered 362->18, ir_instructions 102266->5151: only the edited module is lowered); bytes_hashed +source bytes in every scenario (each unit's source is BLAKE3-keyed once into its CGU key, on top of the metadata fingerprints)",
    "crux_version": "crux 0.3.12-prototype"
   },
   "windows-amd64": {
@@ -146,6 +146,11 @@
   {
    "platform": "windows-amd64",
    "recorded_utc": "2026-11-19T08:45:47+00:00",
+   "reason": "P1c 14b per-CGU cache: one-body rebuilds 1 of 21 CGUs (cgus_built 21->1, cgus_reused 0->20, functions_lowered 362->18, ir_instructions 102266->5151: only the edited module is lowered); bytes_hashed +source bytes in every scenario (each unit's source is BLAKE3-keyed once into its CGU key, on top of the metadata fingerprints)"
+  },
+  {
+   "platform": "linux-x86_64",
+   "recorded_utc": "2026-11-19T09:07:06+00:00",
    "reason": "P1c 14b per-CGU cache: one-body rebuilds 1 of 21 CGUs (cgus_built 21->1, cgus_reused 0->20, functions_lowered 362->18, ir_instructions 102266->5151: only the edited module is lowered); bytes_hashed +source bytes in every scenario (each unit's source is BLAKE3-keyed once into its CGU key, on top of the metadata fingerprints)"
   }
  ]
