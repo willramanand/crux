@@ -434,6 +434,14 @@ if(BUILD_TESTING)
   add_test(NAME perf-gate COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/perf_gate.py"
     --crux "$<TARGET_FILE:crux>" --work "${CMAKE_CURRENT_BINARY_DIR}/perf-gate-work")
   set_tests_properties(perf-gate PROPERTIES LABELS perf-gate)
+  # Differential incremental-build fuzz (P1c 16): the committed regressions, then 10 seeded
+  # sequences on a small generated project, incremental vs clean after every op. The 500-sequence
+  # 10k run is a phase-end job (scripts/incremental_fuzz.py, log under tests/fuzz/incremental/).
+  add_test(NAME incremental-fuzz-smoke COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/incremental_fuzz.py"
+    --crux "$<TARGET_FILE:crux>" --work "${CMAKE_CURRENT_BINARY_DIR}/incremental-fuzz-work"
+    --replay "${CMAKE_CURRENT_SOURCE_DIR}/tests/fuzz/incremental/regressions.json"
+    --sequences 10 --max-ops 4 --lines 1500 --modules 5)
+  set_tests_properties(incremental-fuzz-smoke PROPERTIES LABELS fast)
   # The gate's own tests: drift / corrupt fixtures, slow-hook parse, slowed candidate (timed, private
   # lease), clean counter pass. ~1 min. The host-load-sensitive timed clean pass is always skipped
   # here; perf-gate-timed (label perf-timed) runs it only with CRUX_TIMED_TESTS=1 (phase ends),

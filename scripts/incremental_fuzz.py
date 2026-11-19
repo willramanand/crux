@@ -1,0 +1,344 @@
+"""Differential fuzz of incremental builds (fast-builds P1c step 16).
+
+Seeded sequences of 1..--max-ops edits on a scripts/gen_project.py project. After every op the
+project is built incrementally with `crux build` (its cache kept across the sequence) and then
+clean (the same tree, `.crux` moved aside, so a fresh cache root and output), and the two must
+agree exactly:
+  - crux exit status;
+  - the program's exit status and stdout (and the exit = the generator's evaluator, which no op
+    below changes except the generator edits themselves);
+  - the CGU objects: metadata.json `cgus` (name, key, object digest) in order;
+  - the executable bytes (sha256).
+
+Ops (a sequence starts from a fresh copy of the base project and one cold build):
+  gen      generator edit body / public / layout / leaf with a salt 1..9 (`--edit OP --salt N`)
+  revert   back to the state before the previous content op (base if none)
+  touch    one source file's mtime moved forward, bytes unchanged (must reuse every CGU)
+  keep     body / leaf edit whose salt has the same digit count, every rewritten file given back
+           its old mtime: same size, same mtime, other bytes (a stat-trusting cache misses it)
+  import   `import unitL;` added to a non-leaf module, L a leaf of the base DAG (no cycle,
+           unused: no semantic change, but the importer's inputs change)
+  drop     one import added by `import` removed again
+Sequence s draws from splitmix64(seed * 1_000_003 + s), so `--seed S --first s --sequences 1`
+replays one sequence exactly. A failing sequence is appended to --regressions (JSON list of
+{seed, sequence, size, lines, modules, ops, failure}); `--replay FILE` runs those first, then the
+--sequences new ones (0: replay only). tests/fuzz/incremental/regressions.json is the committed
+list (ctest incremental-fuzz-smoke replays it).
+
+Exit 0 = every sequence agreed, 1 = a mismatch (details on stderr and in --log), 2 = setup error.
+--time-limit S / --stop-file PATH end the run early at a sequence boundary (counted, exit 0) so
+a long run on the shared host can be bounded.
+
+Usage:
+  python -I scripts/incremental_fuzz.py --crux PATH/crux[.exe] --work DIR [--seed 1]
+      [--sequences 500] [--first 0] [--max-ops 6] [--size 10k] [--lines N --modules N]
+      [--log FILE] [--regressions FILE] [--replay FILE] [--time-limit S] [--stop-file PATH]
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import gen_project  # noqa: E402
+
+EXE = ".exe" if os.name == "nt" else ""
+CONTENT_EDITS = ("body", "public", "layout", "leaf")
+OPS = ("gen", "revert", "touch", "keep", "import", "drop")
+
+
+class SetupError(Exception):
+    pass
+
+
+class Rng(gen_project.Rng):
+    def pick(self, items):
+        return items[self.below(len(items))]
+
+
+class Variants:
+    """Generated crux/ trees per (edit, salt), with the evaluator's exit."""
+
+    def __init__(self, seed, size, lines, modules):
+        self.args = (seed, size, lines, modules, None)
+        self.cache = {}
+
+    def get(self, edit, salt):
+        key = (edit, salt if edit in ("body", "public", "leaf") else 1)
+        if key not in self.cache:
+            files, info = gen_project.generate(*self.args, key[0], key[1])
+            crux = {path[len("crux/"):]: data for path, data in files.items() if path.startswith("crux/")}
+            self.cache[key] = (crux, info["expected_exit"])
+        return self.cache[key]
+
+
+def module_imports(text):
+    return [line[len(b"import "):-1].decode() for line in text.split(b"\n") if line.startswith(b"import ")]
+
+
+class Project:
+    """Desired source state = a generator variant + imports added on top."""
+
+    def __init__(self, root, variants):
+        self.root = root
+        self.variants = variants
+        self.variant = ("none", 1)
+        self.added = []  # [(module file, imported module)]
+        self.history = []
+        base, _ = variants.get("none", 1)
+        self.leaves = sorted(path for path, data in base.items()
+                             if path.endswith(".cx") and "/unit" in path and not module_imports(data))
+        self.importers = sorted(path for path, data in base.items()
+                                if path.endswith(".cx") and module_imports(data))
+
+    def desired(self):
+        files, expected = self.variants.get(*self.variant)
+        files = dict(files)
+        for path, module in self.added:
+            head, sep, rest = files[path].partition(b"\n\nimport ")
+            files[path] = head + b"\n\nimport " + module.encode() + b";\nimport " + rest if sep else files[path]
+        return files, expected
+
+    def write(self, keep_mtime=False):
+        files, _ = self.desired()
+        changed = []
+        for path, data in files.items():
+            target = self.root / path
+            if target.exists() and target.read_bytes() == data:
+                continue
+            old = target.stat() if target.exists() else None
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            if keep_mtime and old is not None:
+                os.utime(target, ns=(old.st_atime_ns, old.st_mtime_ns))
+            changed.append(path)
+        return changed
+
+    def snapshot(self):
+        return (self.variant, list(self.added))
+
+    def apply(self, op, rng):
+        """Applies `op`; returns a short description (or None when it does not apply here)."""
+        if op == "gen":
+            edit = rng.pick(CONTENT_EDITS)
+            salt = 1 + rng.below(9)
+            if (edit, salt) == self.variant:
+                return None
+            self.history.append(self.snapshot())
+            self.variant = (edit, salt)
+            return f"gen {edit} {salt} ({len(self.write())} files)"
+        if op == "revert":
+            self.variant, self.added = self.history.pop() if self.history else (("none", 1), [])
+            return f"revert ({len(self.write())} files)"
+        if op == "touch":
+            path = rng.pick(sorted(self.desired()[0]))
+            if not path.endswith(".cx"):
+                return None
+            target = self.root / path
+            stat = target.stat()
+            os.utime(target, ns=(stat.st_atime_ns, stat.st_mtime_ns + 2_000_000_000))
+            return f"touch {path}"
+        if op == "keep":
+            edit = rng.pick(("body", "leaf"))
+            current = self.variant[1] if self.variant[0] == edit else 1
+            salt = 1 + rng.below(9)
+            if salt == current:
+                return None
+            self.history.append(self.snapshot())
+            self.variant = (edit, salt)
+            return f"keep {edit} {salt} ({len(self.write(keep_mtime=True))} files, mtimes kept)"
+        if op == "import":
+            path = rng.pick(self.importers)
+            files, _ = self.desired()
+            present = set(module_imports(files[path]))
+            choices = [Path(leaf).stem for leaf in self.leaves if Path(leaf).stem not in present]
+            if not choices:
+                return None
+            module = rng.pick(choices)
+            self.history.append(self.snapshot())
+            self.added = self.added + [(path, module)]
+            self.write()
+            return f"import {module} in {path}"
+        if op == "drop":
+            if not self.added:
+                return None
+            self.history.append(self.snapshot())
+            gone = rng.pick(self.added)
+            self.added = [entry for entry in self.added if entry != gone]
+            self.write()
+            return f"drop {gone[1]} in {gone[0]}"
+        raise ValueError(op)
+
+
+def build(crux, app, timings):
+    timings.unlink(missing_ok=True)
+    run = subprocess.run([str(crux), "build", "--manifest-path", str(app / "crux.toml"), "--offline",
+                          "--timings", str(timings)], capture_output=True, text=True, timeout=900)
+    result = {"crux_exit": run.returncode}
+    if run.returncode:
+        result["error"] = (run.stdout + run.stderr)[-2000:]
+        return result
+    counters = json.loads(timings.read_text()).get("counters", {})
+    result["built"] = counters.get("cgus_built")
+    result["reused"] = counters.get("cgus_reused")
+    exe = app / ".crux" / "build" / "dev" / ("app" + EXE)
+    program = subprocess.run([str(exe)], capture_output=True, timeout=120)
+    result["exit"] = program.returncode
+    result["stdout"] = hashlib.sha256(program.stdout).hexdigest()[:16]
+    result["exe"] = hashlib.sha256(exe.read_bytes()).hexdigest()
+    slots = [json.loads(path.read_text()) for path in (app / ".crux" / "compiler" / "cache").glob("*/metadata.json")]
+    slots = [slot for slot in slots if Path(slot["output"]) == exe]
+    if len(slots) != 1:
+        raise SetupError(f"{len(slots)} cache slots name {exe}")
+    result["cgus"] = [(cgu["name"], cgu["key"], cgu["digest"]) for cgu in slots[0]["cgus"]]
+    return result
+
+
+def compare(incremental, clean, expected):
+    problems = []
+    for key in ("crux_exit", "exit", "stdout", "exe"):
+        if incremental.get(key) != clean.get(key):
+            problems.append(f"{key}: incremental {incremental.get(key)!r} != clean {clean.get(key)!r}")
+    if incremental.get("cgus") != clean.get("cgus"):
+        a, b = incremental.get("cgus") or [], clean.get("cgus") or []
+        diff = [i for i in range(max(len(a), len(b))) if i >= len(a) or i >= len(b) or a[i] != b[i]]
+        problems.append(f"cgus differ at {diff[:5]} ({len(a)} vs {len(b)})")
+    if incremental.get("crux_exit") == 0 and incremental.get("exit") != expected:
+        problems.append(f"program exit {incremental.get('exit')} != evaluator {expected}")
+    if incremental.get("crux_exit"):
+        problems.append("incremental build failed: " + incremental.get("error", ""))
+    return problems
+
+
+def run_sequence(args, crux, work, variants, base_dir, number, log):
+    rng = Rng(args.seed * 1_000_003 + number)
+    app_root = work / "run"
+    if app_root.exists():
+        shutil.rmtree(app_root)
+    shutil.copytree(base_dir, app_root)
+    project = Project(app_root, variants)
+    app = app_root / "app"
+    timings = work / "timings.json"
+    first = build(crux, app, timings)
+    _, expected = project.desired()
+    problems = compare(first, first, expected)
+    steps = [f"cold built {first.get('built')}"]
+    ops_done = []
+    count = 1 + rng.below(args.max_ops)
+    while len(ops_done) < count and not problems:
+        op = rng.pick(OPS)
+        what = project.apply(op, rng)
+        if what is None:
+            continue
+        ops_done.append(what)
+        incremental = build(crux, app, timings)
+        aside = app / ".crux-incremental"
+        os.replace(app / ".crux", aside)
+        try:
+            clean = build(crux, app, timings)
+        finally:
+            shutil.rmtree(app / ".crux", ignore_errors=True)
+            os.replace(aside, app / ".crux")
+        _, expected = project.desired()
+        problems = compare(incremental, clean, expected)
+        steps.append(f"{what}: built {incremental.get('built')} reused {incremental.get('reused')}")
+        if op == "touch" and not problems and incremental.get("built"):
+            problems.append(f"touch rebuilt {incremental.get('built')} CGUs (bytes unchanged)")
+    status = "FAIL" if problems else "ok"
+    log.write(f"seq {number} {status}: " + "; ".join(steps) + "\n")
+    for problem in problems:
+        log.write(f"  {problem}\n")
+    log.flush()
+    return problems, ops_done
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--crux", required=True)
+    parser.add_argument("--work", required=True)
+    parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--sequences", type=int, default=500)
+    parser.add_argument("--first", type=int, default=0)
+    parser.add_argument("--max-ops", type=int, default=6)
+    parser.add_argument("--size", choices=sorted(gen_project.SIZES), default="10k")
+    parser.add_argument("--lines", type=int)
+    parser.add_argument("--modules", type=int)
+    parser.add_argument("--log")
+    parser.add_argument("--regressions")
+    parser.add_argument("--replay")
+    parser.add_argument("--time-limit", type=float)
+    parser.add_argument("--stop-file")
+    args = parser.parse_args(argv)
+    crux = Path(args.crux).resolve()
+    if not crux.is_file():
+        print(f"incremental_fuzz: no crux at {crux}", file=sys.stderr)
+        return 2
+    work = Path(args.work).resolve()
+    work.mkdir(parents=True, exist_ok=True)
+    log = open(args.log, "a", encoding="utf-8") if args.log else sys.stdout
+    jobs = []  # (seed, sequence, size, lines, modules, replayed)
+    if args.replay:
+        for entry in json.loads(Path(args.replay).read_text()):
+            jobs.append((entry["seed"], entry["sequence"], entry["size"], entry.get("lines"), entry.get("modules"),
+                         True))
+    jobs += [(args.seed, number, args.size, args.lines, args.modules, False)
+             for number in range(args.first, args.first + args.sequences)]
+    started = time.monotonic()
+    log.write(f"incremental_fuzz: crux {crux} seed {args.seed} jobs {len(jobs)} max-ops {args.max_ops} "
+              f"size {args.size} lines {args.lines} modules {args.modules}\n")
+    sys.setrecursionlimit(10_000)
+    failures = done = ops_total = 0
+    shapes = {}
+    try:
+        for seed, number, size, lines, modules, replayed in jobs:
+            if args.time_limit and time.monotonic() - started > args.time_limit:
+                log.write("stopped: time limit\n")
+                break
+            if args.stop_file and Path(args.stop_file).exists():
+                log.write("stopped: stop file\n")
+                break
+            shape = (seed, size, lines, modules)
+            if shape not in shapes:
+                variants = Variants(seed, size, lines, modules)
+                base_dir = work / f"base-{len(shapes)}"
+                if base_dir.exists():
+                    shutil.rmtree(base_dir)
+                for path, data in variants.get("none", 1)[0].items():
+                    (base_dir / path).parent.mkdir(parents=True, exist_ok=True)
+                    (base_dir / path).write_bytes(data)
+                shapes[shape] = (variants, base_dir)
+            variants, base_dir = shapes[shape]
+            sequence_args = argparse.Namespace(**{**vars(args), "seed": seed})
+            problems, ops_done = run_sequence(sequence_args, crux, work, variants, base_dir, number, log)
+            done += 1
+            ops_total += len(ops_done)
+            if problems:
+                failures += 1
+                print(f"incremental_fuzz: seed {seed} sequence {number} FAILED after {ops_done}:", file=sys.stderr)
+                for problem in problems:
+                    print(f"  {problem}", file=sys.stderr)
+                if args.regressions and not replayed:
+                    path = Path(args.regressions)
+                    saved = json.loads(path.read_text()) if path.exists() else []
+                    saved.append({"seed": seed, "sequence": number, "size": size, "lines": lines,
+                                  "modules": modules, "ops": ops_done, "failure": problems[0][:300]})
+                    path.write_text(json.dumps(saved, indent=1) + "\n")
+    except SetupError as error:
+        print(f"incremental_fuzz: setup: {error}", file=sys.stderr)
+        return 2
+    summary = (f"incremental_fuzz: {done} sequences, {ops_total} ops, {failures} failed, "
+               f"{time.monotonic() - started:.0f} s")
+    log.write(summary + "\n")
+    if log is not sys.stdout:
+        print(summary)
+        log.close()
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
