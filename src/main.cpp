@@ -491,16 +491,6 @@ static int run_compiler(int argc, char** argv) {
         const std::string compiler_identity = CRUX_BUILD_ID;
         bool llvm_missing = false, linker_missing = false;
         if (command != "check") {
-            if (llvm_missing) {
-                source.fail("E9000",
-                            "configured LLVM library is missing; reconfigure Crux with "
-                            "LLVM " CRUX_LLVM_VERSION,
-                            {0, 0});
-            }
-            if (linker_missing) {
-                source.fail("E9000", "configured linker is missing; reconfigure the compiler",
-                            {0, 0});
-            }
             // Code generation runs in process (fast-builds P1b 11a): the configured LLVM library is
             // the code generator. Its path, size and mtime identify it without loading it (a cache
             // hit never maps LLVM, D19), so the key names the configured version, not
@@ -856,6 +846,18 @@ static int run_compiler(int argc, char** argv) {
         }
         if (!output.parent_path().empty()) {
             fs::create_directories(output.parent_path());
+        }
+        // Reported here, after the frontend and the output checks, as before the fast path
+        // existed: the probes above only set the flags (a missing one also disables the fast
+        // path, whose key would not match anyway).
+        if (llvm_missing) {
+            source.fail(
+                "E9000",
+                "configured LLVM library is missing; reconfigure Crux with LLVM " CRUX_LLVM_VERSION,
+                {0, 0});
+        }
+        if (linker_missing) {
+            source.fail("E9000", "configured linker is missing; reconfigure the compiler", {0, 0});
         }
         // Concurrency protocol: every build writing `output` holds that output's lock while it
         // validates, builds and publishes, so its per-output cache directories are never shared
