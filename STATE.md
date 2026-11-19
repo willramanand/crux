@@ -16,13 +16,12 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
 
 ## Next
 0. Autorun (memory `autorun-active`, target R6) paused at clean point for /clear; resume `/autorun through R6`.
-1. NOW: P1c 12b buckets merged on main 5853267 (47f27bd 12a nits, 5ec8e66 buckets D36 + test, + docs); 12a + 12b
-   unpushed. G5 ref = `p6-snap/snap-12b` (76 corpus IR files changed:
-   linkage / decls / per-CGU numbering from > 64 KB modules; plan notes 12b).
-   NEXT: P1c 13 parallel lowering + codegen (gating): `docs/architecture/fast-builds-p1c-plan.md` `### 13` (l.98-107)
-   + "Calls" D37 / D38; then 14a -> 14b -> 14c -> 15 -> 16.
-   Carry to 16: 12b nits cgu.cpp:41-42 bucket-count formula readability, :63-65 erase(begin) after earlier erase
-   (valid, clarify); gates.ps1 `-GateEnv` help vs G4 (wsl.exe needs WSLENV) l.8-10 + Invoke-Step l.108.
+1. NOW: P1c 13 parallel built on branch `p1c-13-parallel` (crash ThreadScope + N threads, pool + driver, TSan
+   G10 + bench args, perf-gate -j1 fix, docs); unmerged. G9 `-j1` CPU 1.072 PASS; `-jN` wall 1039 > budget
+   1000 ms OPEN (plan notes `### 13 (branch`: breakdown, fix candidates). 12a + 12b + 13 unpushed.
+   NEXT: P1c 14a BLAKE3 + keyed MAC + deep interface hash: fast-builds-p1c-plan.md `### 14a` (l.109-120) + Calls
+   D39; then 14b -> 14c -> 15 -> 16. Carry to 16: 12b nits cgu.cpp:41-42 formula readability, :63-65 erase;
+   gates.ps1 `-GateEnv` help vs G4 (WSLENV) l.8-10 + Invoke-Step l.108.
 2. After P1c: `borrow-stopgap.md` (S1-S2, D52-D54) -> R1d `int128.md` (D44-D51) -> R2 text -> R3 step 0 + review /
    merge editors / LSP (rename script first; memory `r3-best-editor`) -> R4 -> P2.
 User review: D14 (fast-builds.md "Calls" 14: speed claims quote `c_byptr`, `c` = band reference); D15 (Calls 15:
@@ -32,7 +31,8 @@ D19-D21 (runtime function table, vendored headers, no module.ll by default), D25
 leaf struct results), D29 (cache key = LLVM lib path + size + mtime + version), D30 (fatal exits 1, crash 70),
 D31 (Win LLVM-C.dll abort / OOM uncontained), D32 (`test_type_aliases` best of 3, bound kept: fails under
 sustained > 1.6x CPU load; scale-invariant bound?); D27 + D28 (capi-audit doc: literal-flag Refs, structured attrs);
-planner defaults D33-D43 (p1c-plan), D55 (p1c-plan: O2 CGU all internal, empty-module CGUs kept),
+planner defaults D33-D43 (p1c-plan), D55 (p1c-plan: O2 CGU all internal, empty-module CGUs kept), D56 (p1c-plan:
+crash containment per thread, `-j 1` on calling thread, `-j 0` / non-digits rejected, no -j cap),
 D44-D51 (int128.md), D52-D54 (borrow-stopgap.md).
 Cleanup (user OK needed, top-level dirs): `C:\r1c2`, `C:\v1c`, `C:\vrn`, `C:\p1`; WSL `~/crux-rename*`; `build-step9/`.
 ## Gotchas

@@ -57,6 +57,11 @@ commit). Seams cite main @5e4e7da; locate by symbol if off.
     cross-CGU refs -> O2 IR = pre-12a modulo names); `@.source.<i>` there, `@.source` per module CGU. A module
     with no functions is still a CGU (one object; cgus_built = modules at O0). Entry point + fault injections in
     unit 0's CGU. Alt: drop empty CGUs (12b drops empty buckets only).
+56. D56 (13, builder default): crash containment is per thread: only the guard's own thread + threads inside
+    `CrashGuard::ThreadScope` are covered; a fault elsewhere takes the default action (POSIX signal default,
+    Windows next filter). `-j 1` (or one CGU) runs on the calling thread, no pool thread. `-j 0` / non-digits ->
+    E0005 (crux: PKG0001); no upper cap (workers = min(N, CGUs); threads that cannot start -> fewer).
+    Alt: process-wide containment (any thread), always pool threads.
 
 ## File map
 - New: `src/codegen/{cgu,pool}.{hpp,cpp}`, `src/{hash,build_cache}.{hpp,cpp}`, `third_party/blake3/**`,
@@ -230,3 +235,48 @@ at 12a, 14b, 15. Snapshot re-freeze 12a only. Diagnostics unchanged.
 - 12a review nits folded in: comments 12b -> 12a; `link_response_threshold` rejects a non-digit first char
   (strtoull skipped spaces, " -1" wrapped); 301-module test proves the response file was needed (Windows: same
   build with threshold 1e6 fails E9000; POSIX has no 32767 limit, so no such proof there).
+
+### 13 (branch `p1c-13-parallel`)
+- Threads: `run_on_frontend_threads(n, body)` (stack.cpp; `run_on_frontend_stack` = n 1) starts up to n threads
+  with the frontend reservation + budget, stops at the first that cannot start, joins all. `run_pool(workers,
+  count, task)` (codegen/pool.cpp): atomic next index (increasing), `lowest_failed` atomic min -> no index above
+  a failure starts; per-index exception_ptr; 0 threads started (or `CRUX_INTERNAL_STACK_THREAD=fail`) -> caller
+  drains in order. Each worker holds a `CrashGuard::ThreadScope`.
+- Crash: `guarded` thread_local (POSIX `initial-exec`, read in the handler); CrashGuard ctor + ThreadScope set it.
+  Unguarded POSIX thread -> SIG_DFL + re-raise; Windows filter -> CONTINUE_SEARCH, abort handler returns (D56).
+  `claim_report()` (atomic exchange) in write_crash + crash_fatal_error: first fault writes + exits, later park
+  (pause / Sleep). ThreadScope POSIX = own 64 KB sigaltstack (`install_alternate_stack`, shared with the guard).
+- Driver (main.cpp): before the pool `settle_lowering_memos(program)` + `initialize_llvm_target(triple)`, guard +
+  `LlvmFatalScope` already up. `build_cgu(i)` writes only `outcomes[i]` + its staged files (`cgu-<i>.o`,
+  `ir/<i>.ll`); after the join, in CGU order: stage ms `+=`, rethrow escaped, counters `+=`, reject / sink
+  mismatch / emit error -> same diagnostics as 12b. `cgu_codegen` = `run_pool` wall. Workers = `-j` (min CGUs)
+  else `default_workers` = min(hardware_concurrency, CGUs).
+- Program writes audit: lowering's only write through `const Program&` was `contains_array`'s
+  `nominal_contains_array` emplace (abi.cpp:12). Now `nominal_contains_array(name, enum)` memoizes structures /
+  enumerations only (other names: false, no write) and `settle_lowering_memos` fills every structure +
+  enumeration first -> workers only `find`. `type_facts` / `result_position_memo`: checker only. Interning
+  (source.cpp `type_table`, thread_local): lowering builds no composite types (grep: no `Type::compose/array/
+  result`, `canonical_type` in src/lowering, src/codegen). `nominal_layouts`: `at` only. llvm_api / ir.cpp
+  tables: magic statics, built on main first.
+- Faults: `CRUX_INTERNAL_IR_FAULT_CGU=k` (test-only, decimal; past the last CGU = no fault) moves llvm-fatal /
+  llvm-crash / llvm-abort into CGU k (default: fatal -> entry CGU, crash / abort -> CGU 0; ir-text stays CGU 0,
+  ir-verify entry). `LoweringOptions::fatal_fault` set per CGU by the driver; module.cpp no longer gates it on
+  `entry`.
+- Tests: `test_parallel_codegen_matches_serial` (8 CGUs: -j1 / -j8 / -j3 objects + exe sha256 equal, counters
+  equal, `cgu_codegen` present, no-thread fallback same objects, `-j 0|x|-1` E0005), `..._contains_worker_faults`
+  (-j4, k = 3 / 6 x fatal 1 / crash 70 / abort 70, one E9001, next build ok; k = 8 no fault), bucket test -j1 ==
+  -j8, gen-project 10k determinism over -j 1 / 8 / default / 4 / 1, bench `--crux-arg` unit test.
+  RED: ThreadScope removed from the worker -> Windows llvm-crash k=3 exit 3221225477 (0xC0000005), not 70.
+- CMake `CRUX_SANITIZE_THREAD` (`sanitize=thread` in identity), `build-linux.sh --tsan` -> build-linux-tsan,
+  gates.ps1 G10. Bench: `benchmark_builds.py --crux-arg` / `--baseline-crux-arg` (one side, recorded
+  `extra_args`). `perf_gate.py --timed` passes `-j 1` to each side whose cruxc has `parallel_codegen` (D38): at
+  default -j a Debug 10k build burns 21 s CPU for 2 s wall (heap / lock contention), which hid the 3 s spin of
+  `test_timed_gate_fails_on_slowed_build` (CPU ratio 1.07, gate passed; now fails as intended).
+- G9 (Win, Release, 100k cold O0, 7 paired samples, uncontended, shared lease) vs afc27c2:
+  `-j1` wall 2714 vs 2457 ms (1.09), CPU 2688 vs 2422 ms -> ratio 1.072 <= 1.10 PASS.
+  `-jN` (32 threads, 201 CGUs) wall 1039 vs 2436 ms (0.43), CPU 4281 ms (1.79, recorded). Budget 1000 ms: MISS
+  by 39 ms. Temp trace (removed) of a -jN build, ms from cruxc start: frontend 530 (load 280, typecheck 110,
+  loans 130), key 49 (FNV over sources -> 14a BLAKE3), pool 160-240 (serial 1787 -> ~7.5-11x), link 63,
+  artifact fingerprints 31, publish 30, report -> process exit 63 (teardown: `_Exit` after flush measured
+  ~-50 ms), crux wrapper ~60. Pool scaling: -j8 251, -j16 184, -j32 174 ms (summed object_generation 1.3 s ->
+  4-6 s: allocator / LLVM contention).
