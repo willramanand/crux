@@ -159,7 +159,9 @@ O2 (mixing objects stays legal).
     with X86;AArch64).
 - Linux: `libLLVM-23.so` + `/usr/lib/llvm-23/include` (llvm-23-dev 23.1.6, existing version skew).
 - C ABI only -> no Debug-cruxc / Release-LLVM STL mismatch. S3 calls the same functions.
-- Delay-load (Win `/DELAYLOAD`, Linux `dlopen`) -> no-op never pays the load.
+- Load on first use -> no-op never pays the load. Done as p1b-plan D19: function table (`llvm_api.def`), absolute
+  configured path, Win `LoadLibraryExW` (DLL dir + System32 only) / Linux `dlopen`; no `LLVM-C.lib`, no
+  `/DELAYLOAD`.
 - Builder: `Value` / `Addr` carry a sink handle instead of text (19 `.text` uses outside `builder.cpp`).
   - `TextSink` = current printer, canonical: snapshots, ICE dump, `--emit-llvm`, S3 byte identity.
   - `LlvmSink` = C API.
@@ -202,7 +204,7 @@ O2 (mixing objects stays legal).
 - No-op: manifest of input contents.
   - All sources + source plan + toolchain hashed every build (no mtime trust).
   - Equal -> skip the frontend + link; check the output digest.
-  - IR no longer written by default (removes the 15.5 ms hash).
+  - IR no longer written by default (removes the 15.5 ms hash; done in P1b 11a, D21).
 - Hash: BLAKE3 (vendored C, CC0 / Apache-2.0), keyed mode with a per-user secret (`%LOCALAPPDATA%\crux\cache-key`,
   `$XDG_CACHE_HOME/crux/cache-key`, 0600).
   - Foreign or committed `.crux` caches never validate -> rebuild, so they cannot inject objects.
@@ -311,8 +313,9 @@ Phase P1c: parallel + incremental codegen:
 14. [O] Per-CGU cache, manifest v4, keyed BLAKE3, deep interface hash. **Security review here.**
     Check: body edit -> 1 CGU rebuilt; public / layout edit -> exact transitive importer set; corrupt / truncated /
     oversized / forged manifest or object -> rebuild, no crash (`fuzz-manifest`); foreign-key cache never hits.
-15. [O] No-op content manifest; IR not written by default. Check: no-op 10k / 100k within budget; content change
-    with preserved mtime detected; touch-only -> no rebuild.
+15. [O] No-op content manifest. Check: no-op 10k / 100k within budget; content change with preserved mtime
+    detected; touch-only -> no rebuild. (IR not written by default: done in 11a, p1b-plan D21; `--emit-llvm`
+    writes it.)
 16. [S] Phase end: differential fuzz (500 random edit sequences; incremental exe behavior + objects == clean build),
     budgets 10k / 100k O0, docs, bump.
 

@@ -81,6 +81,11 @@ Line numbers outside `builder.hpp` are from 13b7069 and may be off by up to 5: l
     (`report_bad_alloc_error`, no C-API hook). cruxc's own CRT `abort()` paths are contained (SIGABRT handler + abort
     behavior cleared in the guard); UCRT invalid-parameter fast-fail + Debug `_CrtDbgReport` dialogs are not (accepted). Alt: codegen in a child process (loses 11a's in-process win), or an LLVM
     build with the shared CRT (/MD; vendored toolchain, P1e+).
+32. D32 (11d, builder): `test_type_aliases` alias-uses bound kept (`both < 3 * apart + 1`, `both < 5`), each figure
+    now best of 3 interleaved rounds. Linux Debug quiet: both 1.6 s vs apart 0.33 s (ratio ~4.9, same on 0.3.11),
+    so it passes only through the +1 s constant: sustained uniform CPU inflation > ~1.6x still fails (2 / 6 runs
+    under a constant 40-thread burn; bursty load: 0 / 6). Why: bound unchanged = no silent loosening. Alt (user):
+    scale-invariant `both < 8 * apart` (D x U would be ~3000x), or look at the 1.3 s D-with-U interaction cost.
 
 ## File map
 - New: `src/codegen/{llvm_api.def,llvm_api.hpp,llvm_api.cpp,emit.hpp,emit.cpp,link.hpp,link.cpp,llvm_sink.hpp,
@@ -363,9 +368,16 @@ through `require_no_links`; `--emit-llvm` path refuses links. Fix doc:385-386 (3
   hung the build); `active` = lock-free atomic. Fault `llvm-abort`. D31: LLVM-C.dll's own abort (static CRT)
   uncontained. Debt: Win stack overflow inside the guard untested (ROADMAP P1 hardening debt).
 
-### 11d [S] Phase end
+### 11d [S] Phase end (done)
 CMakeLists:2 -> 0.3.12; G9 per D23 (`benchmark_builds` Win + Linux vs 0.3.11; perf-gate-timed); update PERFORMANCE /
 TOOLCHAIN / ROADMAP + doc notes; doc:162 -> D19, step 15 text -> D21.
+- Notes (done): G9 in `docs/PERFORMANCE.md` "P1b phase end": O0 edit / cold Win 0.69-0.73x, Linux 0.76-0.80x vs
+  0.3.11; O2 0.89-0.94x; no-op 0.88-0.91x. D23 met on Windows (185.6 <= 256.8 ms; T = 0.80 stated, P = 28.2 ms
+  measured). Timed perf gate vs 0.3.11 pass both hosts (CPU 0.70-0.90). Carried nits: `gates.ps1 -GateEnv
+  G5:CRUX_INTERNAL_SINK_CHECK=1` (per-gate env) + Windows PowerShell 5 refused (rc 2); `benchmark_compile.py`
+  `--emit-llvm` rebuild rc checked; `test_type_aliases` best of 3 (D32). TOOLCHAIN counters + provider text,
+  IMPLEMENTATION decision 1 = in-process LLVM. Security sanity: 11d diff = scripts / tests / docs / version only,
+  no new trust boundary (11c audit stands).
 
 ## Format-bump plan
 0.3.11 -> 0.3.12 at 11d; cache key crux-cache-3 -> 4 at 11a; timings schema stays 0.2 (`llvm_loaded` additive);
