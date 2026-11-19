@@ -322,6 +322,81 @@ Callgrind on the 100k generated project (Linux Release + symbols), Windows A/B. 
 - Timed perf gate (`perf_gate.py --timed`, 10k, CPU ratio <= 1.10) vs 0.3.11 Release: Windows noop 0.80 / one-body 0.71 / cold 0.70; Linux 0.90 / 0.80 / 0.81: pass.
 - Raw: [Windows](../benchmarks/performance/2026-11-18/windows-builds-p1b.json), [Linux](../benchmarks/performance/2026-11-18/linux-builds-p1b.json), [D23](../benchmarks/performance/2026-11-18/windows-d23-p1b.json). 1M rows still deferred (ROADMAP P1 hardening debt).
 
+## P1c phase end: builds vs 0.3.12 (2026-11-19)
+
+`benchmark_builds.py`, crux only, paired interleaved A/B, seed 1, under the host lease with `--wait-idle 25`; 10k / 100k 5 samples, 1M 1 sample. A = 0.3.13 (P1c: per-module CGUs + buckets, parallel codegen on all CPUs, per-CGU cache under a keyed BLAKE3 MAC, input-manifest no-op inside crux), B = 0.3.12 (d20eb1e, P1b end), both Release; Linux = WSL ext4 clones. Columns as P1b. CPU ratio = child-tree CPU (Windows: 15.6 ms ticks); above 1 on cold = parallel workers (D38: -jN CPU recorded, not gated).
+
+| Host | Size | Opt | Scenario | 0.3.12 ms | 0.3.13 ms | wall ratio | CPU ratio | spread | cont. |
+|---|---|---|---|---|---|---|---|---|---|
+| Win | 10k | O0 | noop | 88 | 14 | 0.16 | 0.20 | 0.15-0.18 | 0 |
+| Win | 10k | O0 | link-only | 303 | 146 | 0.49 | 0.67 | 0.42-0.51 | 0 |
+| Win | 10k | O0 | one-body | 297 | 156 | 0.53 | 0.53 | 0.51-0.54 | 0 |
+| Win | 10k | O0 | public | 298 | 159 | 0.54 | 0.55 | 0.52-0.56 | 0 |
+| Win | 10k | O0 | cold | 298 | 182 | 0.62 | 1.47 | 0.58-0.78 | 0 |
+| Win | 10k | O2 | noop | 88 | 14 | 0.16 | 0.20 | 0.15-0.17 | 0 |
+| Win | 10k | O2 | link-only | 1620 | 142 | 0.09 | 0.09 | 0.09-0.09 | 2 |
+| Win | 10k | O2 | one-body | 1596 | 1608 | 1.00 | 1.02 | 0.94-1.02 | 0 |
+| Win | 10k | O2 | public | 1600 | 1612 | 1.01 | 1.03 | 0.99-1.02 | 0 |
+| Win | 10k | O2 | cold | 1628 | 1604 | 0.98 | 0.97 | 0.97-1.06 | 0 |
+| Win | 100k | O0 | noop | 702 | 34 | 0.05 | 0.05 | 0.05-0.12 | 0 |
+| Win | 100k | O0 | link-only | 2473 | 835 | 0.33 | 0.41 | 0.32-0.34 | 0 |
+| Win | 100k | O0 | one-body | 2432 | 761 | 0.32 | 0.32 | 0.29-0.35 | 0 |
+| Win | 100k | O0 | public | 2389 | 749 | 0.32 | 0.39 | 0.30-0.38 | 0 |
+| Win | 100k | O0 | cold | 2438 | 976 | 0.40 | 1.80 | 0.39-0.42 | 0 |
+| Win | 100k | O2 | noop | 665 | 28 | 0.04 | 0.03 | 0.04-0.04 | 0 |
+| Win | 100k | O2 | link-only | 17602 | 736 | 0.04 | 0.05 | 0.04-0.04 | 0 |
+| Win | 100k | O2 | one-body | 17420 | 17546 | 1.01 | 1.01 | 0.98-1.02 | 0 |
+| Win | 100k | O2 | public | 17275 | 17190 | 0.99 | 0.99 | 0.99-1.00 | 0 |
+| Win | 100k | O2 | cold | 17356 | 17331 | 1.00 | 1.00 | 0.99-1.00 | 0 |
+| Win | 1M | O0 | noop | 6858 | 178 | 0.03 | 0.21 | 0.03-0.03 | 2 |
+| Win | 1M | O0 | link-only | 25328 | 7181 | 0.28 | 0.40 | 0.28-0.28 | 0 |
+| Win | 1M | O0 | one-body | 24726 | 6747 | 0.27 | 0.30 | 0.27-0.27 | 0 |
+| Win | 1M | O0 | public | 24520 | 7818 | 0.32 | 0.97 | 0.32-0.32 | 0 |
+| Win | 1M | O0 | cold | 24810 | 9031 | 0.36 | 1.82 | 0.36-0.36 | 0 |
+| Win | 1M | O2 | noop | 6763 | 141 | 0.02 | 0.19 | 0.02-0.02 | 0 |
+| Win | 1M | O2 | link-only | 296291 | 7100 | 0.02 | 0.03 | 0.02-0.02 | 0 |
+| Win | 1M | O2 | one-body | 305393 | 294962 | 0.97 | 0.97 | 0.97-0.97 | 0 |
+| Win | 1M | O2 | public | 321843 | 314570 | 0.98 | 0.98 | 0.98-0.98 | 0 |
+| Win | 1M | O2 | cold | 308611 | 301516 | 0.98 | 0.98 | 0.98-0.98 | 0 |
+| Linux | 10k | O0 | noop | 60 | 4 | 0.07 | 0.09 | 0.06-0.13 | 0 |
+| Linux | 10k | O0 | link-only | 287 | 75 | 0.26 | 0.28 | 0.26-0.28 | 0 |
+| Linux | 10k | O0 | one-body | 288 | 91 | 0.32 | 0.34 | 0.31-0.33 | 0 |
+| Linux | 10k | O0 | public | 288 | 95 | 0.33 | 0.37 | 0.32-0.39 | 0 |
+| Linux | 10k | O0 | cold | 287 | 204 | 0.73 | 1.99 | 0.70-0.74 | 0 |
+| Linux | 10k | O2 | noop | 58 | 4 | 0.06 | 0.08 | 0.05-0.09 | 0 |
+| Linux | 10k | O2 | link-only | 2330 | 73 | 0.03 | 0.03 | 0.03-0.03 | 0 |
+| Linux | 10k | O2 | one-body | 2398 | 2369 | 0.99 | 0.99 | 0.98-1.03 | 0 |
+| Linux | 10k | O2 | public | 2359 | 2382 | 1.02 | 1.02 | 0.96-1.02 | 0 |
+| Linux | 10k | O2 | cold | 2410 | 2363 | 0.98 | 0.98 | 0.97-1.04 | 0 |
+| Linux | 100k | O0 | noop | 558 | 10 | 0.02 | 0.02 | 0.02-0.02 | 0 |
+| Linux | 100k | O0 | link-only | 2753 | 544 | 0.20 | 0.21 | 0.19-0.20 | 0 |
+| Linux | 100k | O0 | one-body | 2740 | 556 | 0.20 | 0.21 | 0.20-0.20 | 0 |
+| Linux | 100k | O0 | public | 2729 | 610 | 0.22 | 0.28 | 0.22-0.29 | 0 |
+| Linux | 100k | O0 | cold | 2778 | 882 | 0.32 | 1.45 | 0.32-0.32 | 0 |
+| Linux | 100k | O2 | noop | 553 | 7 | 0.01 | 0.02 | 0.01-0.01 | 0 |
+| Linux | 100k | O2 | link-only | 28577 | 528 | 0.02 | 0.02 | 0.02-0.02 | 0 |
+| Linux | 100k | O2 | one-body | 27105 | 27150 | 1.00 | 1.00 | 0.99-1.04 | 0 |
+| Linux | 100k | O2 | public | 27108 | 26933 | 0.99 | 1.00 | 0.98-1.00 | 0 |
+| Linux | 100k | O2 | cold | 26270 | 26327 | 1.00 | 1.00 | 0.99-1.02 | 0 |
+| Linux | 1M | O0 | noop | 5642 | 115 | 0.02 | 0.03 | 0.02-0.02 | 0 |
+| Linux | 1M | O0 | link-only | 30869 | 5068 | 0.16 | 0.20 | 0.16-0.16 | 0 |
+| Linux | 1M | O0 | one-body | 29292 | 6244 | 0.21 | 0.23 | 0.21-0.21 | 0 |
+| Linux | 1M | O0 | public | 31877 | 5757 | 0.18 | 0.77 | 0.18-0.18 | 0 |
+| Linux | 1M | O0 | cold | 26907 | 6719 | 0.25 | 1.78 | 0.25-0.25 | 0 |
+| Linux | 1M | O2 | noop | 4983 | 29 | 0.01 | 0.02 | 0.01-0.01 | 0 |
+| Linux | 1M | O2 | link-only | 561817 | 4735 | 0.01 | 0.01 | 0.01-0.01 | 0 |
+| Linux | 1M | O2 | one-body | 559523 | 566327 | 1.01 | 1.01 | 1.01-1.01 | 0 |
+| Linux | 1M | O2 | public | 563908 | 561614 | 1.00 | 1.00 | 1.00-1.00 | 0 |
+| Linux | 1M | O2 | cold | 563786 | 564569 | 1.00 | 1.00 | 1.00-1.00 | 0 |
+
+- D43 (pass rule: O0 cold + no-op at 10k / 100k): cold Win 182 / 976 ms, Linux 204 / 882 vs 300 / 1000; no-op Win 14 / 34, Linux 4 / 10 vs 20 / 40 (O2 no-op 14 / 28, 4 / 7): **met**. Tightest margin: Win 100k cold 24 ms (14a: 26, 15b: 15). Exact CGU reuse: perf-gate counters match `expected.json` (G7, no re-record; 10k one-body 1 built / 20 reused); 100k one-body 1 / 200, public 115 / 86 (timings below); the 500-sequence differential fuzz checks every op's CGU keys + digests against a clean build.
+- One-body / public (recorded, D43): Linux 10k 91 / 95 ms (budget 100 / 150, met); Windows 10k 156 / 159 (missed); 100k 556-761 / 610-749 vs 150 / 400 (missed both hosts) -> D72. Linux 100k one-body split (`--timings`, 3 runs): frontend 418-428 ms (load_modules ~215, resolve_and_typecheck ~111, reference_loans ~94), codegen + cache 34, link 36-38: codegen + link part ~72 ms <= the 150 ms sign-off target; frontend = P2.
+- O2 one-body / public / cold 0.97-1.02x: one whole-program CGU at O2 (D33) until P2 step 20; O2 link-only / no-op gain only from the cache and the in-crux no-op check.
+- 1M (1 sample, indicative): Windows O0 cold 9.0 s (budget 5000 ms), one-body 6.7 s, no-op 178 ms (budget 250, 2 contended samples); O2 cold 302 s (budget 40 s; O2 = P2). Linux O0 cold 6.7 s, one-body 6.2 s, no-op 115 ms; O2 cold 565 s. 0.3.12 vs 0.3.13 at 1M O0: 0.16-0.36x every edit scenario (P1b deferred 1M; first rows).
+- No-op CPU (Windows 100k, job-object CPU, 40 runs): 137-145 ms on 32 workers vs 55 ms at -j1, wall 27 vs 55 ms; pool width, see ROADMAP P1 hardening debt.
+- Timed perf gate (`perf_gate.py --timed`, 10k, both sides -j 1, CPU ratio <= 1.10) vs 0.3.12 Release: Linux noop 0.02 / one-body 0.32 / cold 0.96: pass. Windows 5 samples: cold CPU 1.111 > 1.10 (wall 325 vs 297 ms, 1.09; CPU in 15.6 ms ticks = 20 vs 18), FAIL; rerun 9 samples: noop 0.25 / one-body 0.50 / cold 1.00 (wall 321 vs 298, 1.06): pass. Windows serial cold carries ~6-9% wall over 0.3.12 (21 objects + per-CGU cache + input manifest written; Linux 0.95x), margin to the 1.10 CPU bound thin.
+- Raw: [Windows](../benchmarks/performance/2026-11-19/windows-builds-p1c.json), [Windows 1M](../benchmarks/performance/2026-11-19/windows-builds-p1c-1m.json), [Linux](../benchmarks/performance/2026-11-19/linux-builds-p1c.json), [Linux 1M](../benchmarks/performance/2026-11-19/linux-builds-p1c-1m.json). Differential fuzz: [500 sequences](../tests/fuzz/incremental/2026-11-19-windows-10k.log).
+
 ## Reproduce
 
 After building the host compiler with `scripts/build.ps1 -Configuration Release` or `bash scripts/build-linux.sh Release`:

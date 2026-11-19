@@ -129,6 +129,11 @@ commit). Seams cite main @5e4e7da; locate by symbol if off.
 71. D71 (15b): the input-manifest context names cruxc by its file (absolute path, size, mtime), like LLVM (D19),
     instead of `CRUX_BUILD_ID` + the embedded runtime digest: crux cannot read those without running cruxc, and
     the file covers both. A rebuilt cruxc = one miss. Alt: hash the cruxc bytes (~5 MB per no-op, ms).
+72. D72 (16, per D43): one-body / public totals miss their budgets at 100k (Win 761 / 749 ms, Linux 556 / 610 vs
+    150 / 400) and on Windows at 10k (156 / 159 vs 100 / 150); Linux 10k meets both. Cause = frontend: Linux 100k
+    one-body 418-428 ms of ~510 (load_modules ~215, typecheck ~111, reference_loans ~94); codegen + cache 34 +
+    link 37 = ~72 ms, inside the sign-off's 150 ms codegen + link part. Default: budgets kept (never loosened),
+    totals re-gated when the P2 frontend steps land; P1c passes on D43's O0 cold + no-op rule (met).
 
 ## File map
 - New: `src/codegen/{cgu,pool}.{hpp,cpp}`, `src/{hash,build_cache}.{hpp,cpp}`, `third_party/blake3/**`,
