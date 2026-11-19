@@ -687,7 +687,8 @@ static int run_compiler(int argc, char** argv) {
                              triple, release, trace_resources, emit_llvm},
                             program, cgus, &timings.counters.bytes_hashed);
             if (use_store) {
-                manifest = read_manifest(secret, manifest_file);
+                manifest =
+                    read_manifest(secret, manifest_file, manifest_read_entries(cgu_count));
             }
             std::map<Digest, const ManifestEntry*> recorded;
             if (manifest) {
@@ -1124,9 +1125,20 @@ static int run_compiler(int argc, char** argv) {
             for (size_t i = 0; i < cgu_count; ++i) {
                 current.push_back({keys[i], digests[i], sizes[i]});
             }
-            replace_file(manifest_file,
-                         format_manifest(secret, next_manifest(current, *linked,
-                                                               manifest ? &*manifest : nullptr)));
+            const auto text = format_manifest(
+                secret, next_manifest(current, *linked, manifest ? &*manifest : nullptr));
+            if (text) {
+                replace_file(manifest_file, *text);
+            } else {
+                // Over manifest_entry_limit CGUs no manifest can be read back: the stale one is
+                // removed (it can only cause misses) and every build of this program rebuilds.
+                std::error_code ignored;
+                fs::remove(manifest_file, ignored);
+                std::fprintf(stderr,
+                             "cruxc: note: %zu code generation units exceed the build cache "
+                             "manifest limit (%zu); no objects are reused for this program\n",
+                             cgu_count, manifest_entry_limit);
+            }
         }
         // Scratch space belongs to the lock holder: remove it before releasing the lock.
         staging_scope.reset();

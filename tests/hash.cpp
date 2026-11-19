@@ -454,7 +454,7 @@ void manifest_format(const Digest& secret) {
     written.cgus.push_back({test_key(50), test_key(51), object_size_limit});
     written.cgus.push_back({test_key(60), test_key(61), 0});
     written.executable = test_key(200);
-    const auto text = format_manifest(secret, written);
+    const auto text = format_manifest(secret, written).value();
     const auto read = parse_manifest(secret, text);
     require(read && read->cgus.size() == written.cgus.size(), "manifest round trip");
     for (size_t i = 0; i < written.cgus.size(); ++i) {
@@ -506,8 +506,34 @@ void manifest_format(const Digest& secret) {
     }
     // Over the read bound: refused before the MAC is computed.
     std::string padded = text;
-    padded.resize(manifest_size_limit + 1, 'x');
+    padded.resize(manifest_size_bound(manifest_entry_limit) + 1, 'x');
     require(!parse_manifest(secret, padded), "oversized manifest");
+    // D61: the byte bound follows the entry bound the reader passes.
+    require(parse_manifest(secret, text, 5) && !parse_manifest(secret, text, 4),
+            "entry bound: 5 entries read with a bound of 5, refused with 4");
+    padded = text;
+    padded.resize(manifest_size_bound(5) + 1, 'x');
+    require(!parse_manifest(secret, padded, 5), "oversized for its entry bound");
+    // 13 shortest entries fit the byte bound of 12: the entry count alone refuses them.
+    std::string thirteen;
+    for (unsigned char i = 0; i < 13; ++i) {
+        thirteen += line(to_hex(test_key(static_cast<unsigned char>(120 + i))), digest, "1");
+    }
+    const auto counted = signed_manifest(secret, thirteen + exe);
+    require(counted.size() <= manifest_size_bound(12), "13 short entries fit 12 entries' bytes");
+    require(parse_manifest(secret, counted, 13) && !parse_manifest(secret, counted, 12),
+            "entry bound: 13 entries refused with a bound of 12");
+    require(manifest_read_entries(0) == manifest_retention_ceiling &&
+                manifest_read_entries(60000) == 120000 &&
+                manifest_read_entries(manifest_entry_limit / 2) == manifest_entry_limit &&
+                manifest_read_entries(manifest_entry_limit + 5) == manifest_entry_limit,
+            "read entries: max(2 x CGUs, ceiling), at most the entry limit");
+    require(manifest_size_bound(manifest_read_entries(1)) <= size_t{16} << 20,
+            "a small program reads at most 16 MiB of manifest");
+    // Over the entry limit nothing is formatted (the parser would refuse it).
+    Manifest huge;
+    huge.cgus.resize(manifest_entry_limit + 1);
+    require(!format_manifest(secret, huge), "a manifest over the entry limit is not written");
     std::cout << "ok manifest format: " << text.size() << " bytes, " << grammar.size()
               << " grammar cases\n";
 }

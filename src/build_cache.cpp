@@ -211,7 +211,10 @@ bool digest_equal(const Digest& a, const Digest& b) {
     return difference == 0;
 }
 
-std::string format_manifest(const Digest& secret, const Manifest& manifest) {
+std::optional<std::string> format_manifest(const Digest& secret, const Manifest& manifest) {
+    if (manifest.cgus.size() > manifest_entry_limit) {
+        return std::nullopt;
+    }
     std::string body;
     body.reserve(manifest.cgus.size() * (4 + 2 * hex_size + 16) + 4 + hex_size + 1);
     for (const auto& entry : manifest.cgus) {
@@ -222,7 +225,7 @@ std::string format_manifest(const Digest& secret, const Manifest& manifest) {
     return std::string(manifest_header) + "mac " + to_hex(manifest_mac(secret, body)) + '\n' + body;
 }
 size_t manifest_retention(size_t cgus) {
-    constexpr size_t floor = 4096, ceiling = 100000;
+    constexpr size_t floor = 4096, ceiling = manifest_retention_ceiling;
     return std::min(ceiling, std::max(floor, cgus > ceiling ? ceiling : 4 * cgus));
 }
 Manifest next_manifest(const std::vector<ManifestEntry>& current, const Digest& executable,
@@ -250,8 +253,10 @@ Manifest next_manifest(const std::vector<ManifestEntry>& current, const Digest& 
     }
     return next;
 }
-std::optional<Manifest> parse_manifest(const Digest& secret, std::string_view bytes) {
-    if (bytes.size() > manifest_size_limit || !bytes.starts_with(manifest_header)) {
+std::optional<Manifest> parse_manifest(const Digest& secret, std::string_view bytes,
+                                       size_t max_entries) {
+    max_entries = std::min(max_entries, manifest_entry_limit);
+    if (bytes.size() > manifest_size_bound(max_entries) || !bytes.starts_with(manifest_header)) {
         return std::nullopt;
     }
     bytes.remove_prefix(manifest_header.size());
@@ -289,7 +294,7 @@ std::optional<Manifest> parse_manifest(const Digest& secret, std::string_view by
         // "cgu " + key + ' ' + digest + ' ' + size
         constexpr size_t fixed = 4 + hex_size + 1 + hex_size + 1;
         if (!line.starts_with("cgu ") || line.size() <= fixed || line[4 + hex_size] != ' ' ||
-            line[fixed - 1] != ' ' || manifest.cgus.size() >= manifest_entry_limit) {
+            line[fixed - 1] != ' ' || manifest.cgus.size() >= max_entries) {
             return std::nullopt;
         }
         const auto key = parse_hex(line.substr(4, hex_size));
@@ -301,13 +306,15 @@ std::optional<Manifest> parse_manifest(const Digest& secret, std::string_view by
         manifest.cgus.push_back({*key, *digest, *size});
     }
 }
-std::optional<Manifest> read_manifest(const Digest& secret, const fs::path& file) {
+std::optional<Manifest> read_manifest(const Digest& secret, const fs::path& file,
+                                      size_t max_entries) {
+    max_entries = std::min(max_entries, manifest_entry_limit);
     try {
-        const auto read = read_bounded(file, manifest_size_limit);
+        const auto read = read_bounded(file, manifest_size_bound(max_entries));
         if (read.status != BoundedRead::Ok) {
             return std::nullopt;
         }
-        return parse_manifest(secret, read.text);
+        return parse_manifest(secret, read.text, max_entries);
     } catch (const std::exception&) {
         return std::nullopt;
     }

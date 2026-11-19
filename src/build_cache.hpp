@@ -20,13 +20,28 @@ namespace crux {
 struct Program;
 struct Partition;
 
-// Read bounds (untrusted input): CGU entries, recorded object size, manifest bytes. The byte
-// bound follows from the others (a representation limit, not a project cap): header + mac line
-// + entry_limit longest `cgu` lines ("cgu " + 64 + ' ' + 64 + ' ' + 13 digits + '\n' = 148) +
-// the exe line; 2^20 CGUs = one per module of a million-module program.
+// Read bounds (untrusted input): CGU entries, recorded object size, manifest bytes. 2^20 CGUs =
+// one per module of a million-module program (a representation limit, not a project cap); a
+// build of more CGUs writes no manifest. The entry ceiling D60 retention keeps is 100000.
 constexpr size_t manifest_entry_limit = size_t{1} << 20;
+constexpr size_t manifest_retention_ceiling = 100000;
 constexpr uint64_t object_size_limit = uint64_t{1} << 40;
-constexpr size_t manifest_size_limit = 20 + 69 + manifest_entry_limit * 148 + 69;
+// Bytes a manifest of `entries` entries can take: header + mac line + `entries` longest `cgu`
+// lines ("cgu " + 64 + ' ' + 64 + ' ' + 13 digits + '\n' = 148) + the exe line.
+constexpr size_t manifest_size_bound(size_t entries) {
+    return 20 + 69 + entries * 148 + 69;
+}
+// D61: entries a build of `cgus` CGUs reads from its slot's manifest: a manifest written for at
+// most twice as many CGUs, or with the retention ceiling (14.8 MB, under 16 MiB), whichever is
+// more; never above manifest_entry_limit. A planted manifest in a checkout so costs at most
+// ~16 MiB of reading for any program of <= 100000 CGUs and stays proportional to the program
+// above that; a larger manifest (the program shrank by more than half) is a full miss and
+// rewrite.
+constexpr size_t manifest_read_entries(size_t cgus) {
+    const size_t wanted = cgus > manifest_entry_limit / 2 ? manifest_entry_limit : 2 * cgus;
+    const size_t floor = wanted > manifest_retention_ceiling ? wanted : manifest_retention_ceiling;
+    return floor < manifest_entry_limit ? floor : manifest_entry_limit;
+}
 
 // Everything outside the program that shapes a CGU's object (D41).
 struct CguKeyContext {
@@ -83,9 +98,11 @@ struct Manifest {
     std::vector<ManifestEntry> cgus;
     Digest executable{};
 };
-std::string format_manifest(const Digest& secret, const Manifest& manifest);
+// Nothing when `manifest` holds more than manifest_entry_limit entries: parse_manifest would
+// refuse what it wrote, so the caller skips the write (and says so).
+std::optional<std::string> format_manifest(const Digest& secret, const Manifest& manifest);
 // D60: how many entries a slot's manifest keeps for a build of `cgus` CGUs: 4 x cgus, at least
-// 4096, at most 100000 (a manifest then holds max(CGUs, retention) <= manifest_entry_limit
+// 4096, at most manifest_retention_ceiling (a manifest then holds max(CGUs, retention)
 // entries).
 size_t manifest_retention(size_t cgus);
 // The manifest a build writes: `current` (this build's CGUs, CGU order), then the entries of
@@ -95,11 +112,15 @@ size_t manifest_retention(size_t cgus);
 Manifest next_manifest(const std::vector<ManifestEntry>& current, const Digest& executable,
                        const Manifest* previous);
 // The manifest `bytes` hold, or nothing when they are not exactly a manifest MAC'd under `secret`
-// (size, MAC checked before any parsing, grammar, bounds, duplicate keys). Never throws on content.
-std::optional<Manifest> parse_manifest(const Digest& secret, std::string_view bytes);
-// parse_manifest of a regular file read with read_bounded(manifest_size_limit); a missing,
-// oversized, non-regular or unreadable file is nothing.
-std::optional<Manifest> read_manifest(const Digest& secret, const std::filesystem::path& file);
+// (size <= manifest_size_bound(max_entries), MAC checked in constant time before any parsing,
+// grammar, <= max_entries entries, duplicate keys). Never throws on content.
+std::optional<Manifest> parse_manifest(const Digest& secret, std::string_view bytes,
+                                       size_t max_entries = manifest_entry_limit);
+// parse_manifest of a regular file read with read_bounded(manifest_size_bound(max_entries)); a
+// missing, oversized, non-regular or unreadable file is nothing. The driver passes
+// manifest_read_entries(CGUs) (D61).
+std::optional<Manifest> read_manifest(const Digest& secret, const std::filesystem::path& file,
+                                      size_t max_entries);
 
 // The shared object store, `<cache root>/objects`. Names are key hex digits only.
 class ObjectStore {
