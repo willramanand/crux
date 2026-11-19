@@ -35,6 +35,15 @@ def slot_ir(slot):
     return "".join(path.read_text() for path in files)
 
 
+def function_body(ir, function):
+    """The text of `function`'s definition in `ir`: a bucketed module (D36) can `declare` a function
+    in an earlier CGU than the one defining it, so the first mention is not the definition."""
+    start = re.search(r"^define [^\n]*@" + re.escape(function) + r"\(", ir, re.M)
+    assert start, function
+    body = ir[start.start():]
+    return body[:body.index("\n}\n")]
+
+
 def children_cpu_seconds():
     """User + system CPU seconds of all reaped POSIX children so far."""
     import resource
@@ -4418,8 +4427,7 @@ fn main(): i32 { let w = Wide { a: 1, b: 2, c: 3, d: 4, e: 5 };
 """
         self.native(repeated, 24)
         for ir in self.generated_ir(repeated):
-            body = ir[ir.index("@crux_fn_main$main("):]
-            body = body[:body.index("\n}\n")]
+            body = function_body(ir, "crux_fn_main$main")
             self.assertEqual(len(re.findall(r"= alloca %crux_user_main\.Wide\b", body)), 2, body)
 
     # Bool parameters (scalar, Direct leaves, optional payloads, deferred calls, > 3-leaf values)
@@ -4581,8 +4589,7 @@ fn main(): i32 {
         for ir in self.generated_ir(text):
             for function in functions:
                 with self.subTest(function=function):
-                    body = ir[ir.index(f"@crux_fn_main${function}("):]
-                    body = body[:body.index("\n}\n")]
+                    body = function_body(ir, f"crux_fn_main${function}")
                     slots = re.findall(r"(%[\w.$]+) = alloca %crux_user_main\.Big\b", body)
                     expected = 0 if function in ("indexed", "held", "dropped") else 1
                     self.assertEqual(len(slots), expected, slots)
@@ -4590,8 +4597,7 @@ fn main(): i32 {
                     large = [t for t in re.findall(r"= alloca (.+)$", body, re.M)
                              if any(name in t for name in ("Big", "Box", "Res", "37500"))]
                     self.assertEqual(len(large), len(set(large)), large)
-            body = ir[ir.index("@crux_fn_main$dereferenced("):]
-            body = body[:body.index("\n}\n")]
+            body = function_body(ir, "crux_fn_main$dereferenced")
             self.assertNotRegex(body, r"alloca %crux_user_main\.Big\b")
             self.assertRegex(ir, r"%defer0\.result = alloca %crux_user_main\.Big\b")
 
@@ -4679,8 +4685,7 @@ fn main(): i32 {
         for ir in self.generated_ir(text):
             for function in ("zeros", "grid"):
                 with self.subTest(function=function):
-                    body = ir[ir.index(f"@crux_fn_main${function}("):]
-                    body = body[:body.index("\n}\n")]
+                    body = function_body(ir, f"crux_fn_main${function}")
                     self.assertIn("@llvm.memset.p0.i64", body)
             self.assertNotRegex(ir, r"constant \[4 x double\]")
             self.assertNotRegex(ir, r"constant \[2 x \[3 x float\]\]")
