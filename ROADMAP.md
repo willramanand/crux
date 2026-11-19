@@ -71,10 +71,12 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
       1b remove program-size caps; 1c remaining language/tool caps + large-stack frontend thread (no arbitrary
       limits: list in doc "Step 1b" notes) + `crux fmt` project-scale input (no args = manifest sources, dir arg,
       `@file`; today files-only -> Windows command-line limit ~270 abs paths)
-- [ ] P1b in-process LLVM via C API (0.3.12): `llvm_ir` profile, LLVM supply, `TextSink` / `LlvmSink`, driver
+- [x] P1b in-process LLVM via C API (0.3.12; phase end 2026-11-18: gates green Win + Linux, A/B vs 0.3.11 O0
+      0.69-0.80x, O2 0.89-0.94x, D23 met, in `docs/PERFORMANCE.md` "P1b phase end", audit
+      `docs/audits/2026-11-18-p1b-security.md`): `llvm_ir` profile, LLVM supply, `TextSink` / `LlvmSink`, driver
       switch + ICE rework, security review (steps 7-11)
       - [x] 7 llvm_ir profile; [x] 8a vendor headers + manifest; [x] 8b loader; [x] 8d timings; [x] 8c emit/link;
-        [x] 9a no text reads outside builder.cpp; [x] 9b structured inits; [x] 9c `Ref` + TextSink; [x] 10a-1 D26 flat Direct results; [x] 10a-2 LlvmSink; [x] 10b sink hook; [x] 11a switch; [x] 11b fatal + crash; [x] 11c audit (`docs/audits/2026-11-18-p1b-security.md`); [ ] 11d phase end (`fast-builds-p1b-plan.md`)
+        [x] 9a no text reads outside builder.cpp; [x] 9b structured inits; [x] 9c `Ref` + TextSink; [x] 10a-1 D26 flat Direct results; [x] 10a-2 LlvmSink; [x] 10b sink hook; [x] 11a switch; [x] 11b fatal + crash; [x] 11c audit (`docs/audits/2026-11-18-p1b-security.md`); [x] 11d phase end (`fast-builds-p1b-plan.md`)
 - [ ] P1c parallel + incremental codegen (0.3.13): CGUs, parallel codegen, per-CGU cache (keyed BLAKE3, deep
       interface hash, security review), no-op manifest, differential fuzz (steps 12-16)
 - [ ] Stopgap (after P1c, user 2026-11-18): bounded borrow-check work per body -> clear error, no hang on the
@@ -92,7 +94,9 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
       `test_embedded_runtime`), output / cache paths
       with a leading `-` / `@` still untested -> add; rlimit subtest (`sh -c 'ulimit -s'`) not yet run under
       `build-linux.sh --sanitize`; P1b audit #8: Windows stack overflow inside the `CrashGuard` untested
-      (SEH filter on the overflowed thread, no `SetThreadStackGuarantee`) -> add a fault + test
+      (SEH filter on the overflowed thread, no `SetThreadStackGuarantee`) -> add a fault + test; P1b D31
+      Windows `abort()` / OOM inside `LLVM-C.dll` uncontained (static CRT); P1b D32 `test_type_aliases`
+      alias-uses bound still fails under sustained > ~1.6x CPU inflation (Linux ratio ~4.9x, user call)
 - [ ] Per-target `Backend::direct_result_leaves` (today 3 = x86-64 integer case; AArch64 returns up to 8 leaves in
       x0-x7, float leaves in XMM / v registers) before arm64 codegen (fast-builds.md step 6 notes)
 

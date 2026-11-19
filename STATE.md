@@ -5,33 +5,30 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
 ## Current
 
 - R1-R1c done (0.3.10). Rename pushed (ea4b7ed); `scripts/rename_to_crux.py` on old branches before merge.
-- P1a done (0.3.11): A/B O0 0.71-0.80x, O2 0.93-0.98x (PERFORMANCE.md "P1a phase end"); debt ROADMAP P1
-  "Hardening debt". Follow-ups: `src/project.cpp:992` wrong path; `:892`/`:968` dangling `.cx`.
-- NOW: P1b 7-11c done (per-step notes: `fast-builds-p1b-plan.md`). `src/codegen/llvm_api.*` (append to `.def`
-  only), `emit.*`, `link.*`, `llvm_sink.*`, `sink_check.*`; seam `lowering::lower()`; G5 ref = `p6-snap/snap-10a-d26`.
-  11a: in-process codegen, `--emit-llvm`, key crux-cache-4 (D29). 11b: `CrashGuard` (`src/crash.*`), faults
-  `llvm-fatal` / `llvm-crash` / `llvm-abort` -> E9001, exit 1 / 70 (D30). 11c (ce62b3f, ab13ac0): audit
-  `docs/audits/2026-11-18-p1b-security.md`: relative LLVM path refused, fatal handler allocation-free (D31).
+- P1a done (0.3.11). Follow-ups: `src/project.cpp:992` wrong path; `:892`/`:968` dangling `.cx`.
+- NOW: P1b done (0.3.12, 11d phase end; per-step notes `fast-builds-p1b-plan.md`). In-process LLVM C API codegen
+  (`src/codegen/llvm_api.*` append to `.def` only, `emit.*`, `link.*`, `llvm_sink.*`, `sink_check.*`, `src/crash.*`);
+  seam `lowering::lower()`; G5 ref = `p6-snap/snap-10a-d26`. A/B vs 0.3.11 (PERFORMANCE.md "P1b phase end"): O0
+  0.69-0.80x, O2 0.89-0.94x, no-op 0.88-0.91x; D23 met. Debt: ROADMAP P1 "Hardening debt" (incl. D31, D32).
+  `gates.ps1 -GateEnv G5:CRUX_INTERNAL_SINK_CHECK=1` for the checked snapshot.
 - R3 editors (`worktree-agent-a444167fd8d926c81`, Zed `rev` if 350116e rewritten) + LSP (`...a414fa39c8e133a83`,
   54c0b72) done, unreviewed. Merge: `Program` gains `resolutions` + `traits_final`; `case Type::Array` in
   `display_type`; IMPLEMENTATION.md "no LSP" l.45 + 336.
 
 ## Next
-1. P1b 11d phase end: `docs/architecture/fast-builds-p1b-plan.md` `### 11d` (l.~366) + carried items below.
-   Autorun (memory `autorun-active`): crew-step workflow `.claude/workflows/crux-step.js`, gates via
-   `scripts/gates.ps1` (pwsh 7). Main local, unpushed since 080eb07; push at 11d (pre-push hook).
-   Into 11d: TOOLCHAIN.md l.86-87,93 + IMPLEMENTATION.md item 1 (clang -> in-process LLVM); `benchmark_compile.py:
-   412-418` unchecked rc; gates.ps1 per-gate env (G5 + SINK_CHECK) + pwsh-5 error; Linux `test_type_aliases` flake.
-   D18 lead call: stage split moved (verify now in `llvm_ir`) -> judge on llvm_ir+object 0.59x/0.62x <= 0.70 = met.
-2. After P1b: P1c per ROADMAP P1 -> borrow-check stopgap (ROADMAP P1 "Stopgap") -> R1d i128/u128 (ROADMAP R1d)
-   -> R2 text (std bar) -> R3 step 0 + review / merge editors / LSP (rename script first) -> R4 -> P2.
+1. P1c parallel + incremental codegen (0.3.13): ROADMAP P1 "P1c" line; fast-builds.md "Steps" 12-16 (Phase P1c).
+   Step 0 = design doc `docs/architecture/fast-builds-p1c-plan.md` (planner; copy p1b-plan shape: Calls, File map,
+   Gates, sub-steps [S]/[O], format-bump plan; feasibility audit first for external APIs per brief.md "Walls").
+   Main local, unpushed since 080eb07; push after P1b merge (pre-push hook).
+2. After P1c: borrow-check stopgap (ROADMAP P1 "Stopgap") -> R1d i128/u128 (ROADMAP R1d) -> R2 text (std bar)
+   -> R3 step 0 + review / merge editors / LSP (rename script first) -> R4 -> P2.
 User review: D14 (fast-builds.md "Calls" 14: speed claims quote `c_byptr`, `c` = band reference); D15 (Calls 15:
 timings JSON drops runtime cache stages, schema 0.2); D17 (Calls 17: link guard refuses name-surrogate reparse
 points only); D18 (Calls 18: step 7 `llvm_ir` 0.83-0.84x, target 0.70 missed -> steps 8-10); p1b-plan "Calls":
 D19-D21 (runtime function table, vendored headers, no module.ll by default), D25 (no `.llvm_addrsig`), D26 (flat
-leaf struct results, G7 +0.33% IR instr), D29 (cache key = LLVM lib path + size + mtime + version), D30 (fatal
-handler exits 1 itself, crash exits 70 + message), D31 (Win LLVM-C.dll abort / OOM uncontained: own static CRT);
-D27 + D28 (capi-audit doc: literal-flag Refs, structured attrs).
+leaf struct results), D29 (cache key = LLVM lib path + size + mtime + version), D30 (fatal exits 1, crash 70),
+D31 (Win LLVM-C.dll abort / OOM uncontained), D32 (`test_type_aliases` best of 3, bound kept: fails under
+sustained > 1.6x CPU load; scale-invariant bound?); D27 + D28 (capi-audit doc: literal-flag Refs, structured attrs).
 Cleanup (user OK needed, top-level dirs): `C:\r1c2`, `C:\v1c`, `C:\vrn`, `C:\p1`; WSL `~/crux-rename*`; `build-step9/`.
 ## Gotchas
 - Crew: max 2 builders; agents never run `build/cruxc.exe`; scratch only `C:\repos\tmp\<short>\`. Tiers: `test-tiers`.
