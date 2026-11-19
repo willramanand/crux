@@ -77,6 +77,13 @@ const Loaded& configured() {
 std::string load_llvm_api(const std::filesystem::path& library, LlvmApi& api) {
     const std::string shown = library.string();
     std::string os_error;
+    // Only an absolute path: a bare name would go through the loader search (POSIX
+    // LD_LIBRARY_PATH / RUNPATH, Windows the application directory), a relative one through the
+    // working directory, which may be an untrusted checkout.
+    if (!library.empty() && !library.is_absolute()) {
+        return "cannot load LLVM library " + shown +
+               ": the path is not absolute (reconfigure CRUX_LLVM_LIBRARY)";
+    }
     void* handle = library.empty() ? nullptr : open_library(library, os_error);
     if (!handle) {
         return "cannot load LLVM library " + shown + ": " +

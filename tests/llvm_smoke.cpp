@@ -6,6 +6,7 @@
 #include "codegen/emit.hpp"
 #include "codegen/link.hpp"
 #include "codegen/llvm_api.hpp"
+#include "config.hpp"
 #include "crux.hpp"
 
 #include <cstdio>
@@ -149,6 +150,16 @@ int main(int argc, char** argv) {
                 "missing library error: '" + error + "'");
         require(crux::load_llvm_api({}, other).find("cannot load") != std::string::npos,
                 "empty path must report cannot load");
+        // Never a loader search or a working-directory lookup: a bare name and a relative path
+        // are refused before any load, even when the bare name would resolve.
+        const std::filesystem::path configured = CRUX_LLVM_LIBRARY;
+        for (const auto& relative :
+             {configured.filename(), std::filesystem::path("lib") / configured.filename()}) {
+            const std::string refused = crux::load_llvm_api(relative, other);
+            require(refused.find("not absolute") != std::string::npos,
+                    "relative path " + relative.string() + ": '" + refused + "'");
+            require(other.LLVMGetVersion == nullptr, "relative path bound a table");
+        }
 
         // A loadable library without the table: reports the first missing symbol, unloads, and
         // leaves the table empty.

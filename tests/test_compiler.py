@@ -1326,12 +1326,12 @@ class CompilerTests(unittest.TestCase):
         source = self.fixture("module main; fn main():i32{return 42;}", "rejected ir")
         output = source.parent / ("program.exe" if os.name == "nt" else "program")
         cache_root = source.parent / "cache"
-        def build(fault=None):
+        def build(fault=None, *extra):
             env = {k: v for k, v in os.environ.items() if k != "CRUX_INTERNAL_IR_FAULT"}
             if fault:
                 env["CRUX_INTERNAL_IR_FAULT"] = fault
             return subprocess.run([str(COMPILER), "build", str(source), "-o", str(output), "--cache-root",
-                                   str(cache_root), "--format", "json"], cwd=WORK, env=env,
+                                   str(cache_root), "--format", "json", *extra], cwd=WORK, env=env,
                                   capture_output=True, text=True, timeout=60)
         def dumps():
             return sorted(cache_root.rglob("failed-module.ll"))
@@ -1358,6 +1358,15 @@ class CompilerTests(unittest.TestCase):
                     self.assertIn(line, dump.read_text())
                     # One dump per cache slot: a second failure replaces the first.
                     self.assertEqual([d.resolve() for d in dumps()], [dump.resolve()])
+        # The verifier runs before codegen at -O2 too (P1b 11c): no build mode emits an
+        # unverified module.
+        result = build("ir-verify", "--release")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        diagnostic = json.loads(result.stdout)["diagnostics"][0]
+        self.assertEqual(diagnostic["code"], "E9000", diagnostic)
+        self.assertIn("does not have terminator", diagnostic["message"])
+        # -O2 has its own slot: its good build retires that slot's dump.
+        self.assertEqual(build(None, "--release").returncode, 0)
         result = build()
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertEqual(dumps(), [])
@@ -1434,6 +1443,69 @@ class CompilerTests(unittest.TestCase):
                 result = build()
                 self.assertEqual(result.returncode, 0, result.stdout)
                 self.assertEqual(subprocess.run([str(output)]).returncode, 42)
+
+    # P1b 11c: LLVM's IR parser is reachable only through the ir-text fault hook; normal builds
+    # hand LLVM the module the builder made, never text another process could have written.
+    def test_ir_parser_only_under_fault_hook(self):
+        calls = []
+        for path in sorted((ROOT / "src").rglob("*.cpp")):
+            lines = path.read_text(encoding="utf-8").splitlines()
+            for number, line in enumerate(lines):
+                if "LLVMParseIRInContext2(" in line:
+                    calls.append((path.relative_to(ROOT).as_posix(), number, lines))
+        self.assertEqual([(path, ) for path, _, _ in calls], [("src/main.cpp", )], calls)
+        _, number, lines = calls[0]
+        guards = [line.strip() for line in lines[max(0, number - 12):number] if line.strip().startswith("if (")]
+        self.assertEqual(guards, ["if (fault == IrFault::Text) {"], guards)
+        # The hook value comes from the internal variable only; every other spelling is no fault
+        # (tests/ir_failure.cpp fault_kinds).
+        self.assertIn('ir_fault(environment_value("CRUX_INTERNAL_IR_FAULT"))',
+                      (ROOT / "src/main.cpp").read_text(encoding="utf-8"))
+
+    # P1b 11c: module.ll (--emit-llvm) and failed-module.ll are published by rename at fixed
+    # names inside the checked cache slot: a link planted at either name is replaced as an entry,
+    # never written through.
+    def test_ir_outputs_replace_planted_links(self):
+        source = self.fixture("module main; fn main():i32{return 42;}", "ir output links")
+        output = source.parent / ("program.exe" if os.name == "nt" else "program")
+        cache_root = source.parent / "cache"
+        victim = source.parent / "victim.txt"
+        def build(fault=None, *extra):
+            env = {k: v for k, v in os.environ.items() if k != "CRUX_INTERNAL_IR_FAULT"}
+            if fault:
+                env["CRUX_INTERNAL_IR_FAULT"] = fault
+            return subprocess.run([str(COMPILER), "build", str(source), "-o", str(output), "--cache-root",
+                                   str(cache_root), "--format", "json", *extra], cwd=WORK, env=env,
+                                  capture_output=True, text=True, timeout=60)
+        self.assertEqual(build(None, "--emit-llvm").returncode, 0)
+        slots = [ir.parent for ir in cache_root.rglob("module.ll")]
+        self.assertEqual(len(slots), 1, slots)
+        slot = slots[0]
+        kinds = ["hardlink"]
+        try:
+            os.symlink(source.parent / "probe", source.parent / "probe-link")
+            os.unlink(source.parent / "probe-link")
+            kinds.append("symlink")
+        except OSError:
+            if os.name != "nt":
+                raise
+        for name, fault, extra in (("module.ll", None, ("--emit-llvm",)), ("failed-module.ll", "ir-verify", ())):
+            for kind in kinds:
+                with self.subTest(name=name, kind=kind):
+                    victim.write_bytes(b"victim")
+                    link = slot / name
+                    if link.exists() or link.is_symlink():
+                        link.unlink()
+                    os.link(victim, link) if kind == "hardlink" else os.symlink(victim, link)
+                    # A miss: the key is gone, so the IR is written again.
+                    (slot / "inputs").unlink(missing_ok=True)
+                    result = build(fault, *extra)
+                    self.assertEqual(result.returncode, 1 if fault else 0, result.stdout)
+                    self.assertEqual(victim.read_bytes(), b"victim")
+                    self.assertFalse(link.is_symlink())
+                    self.assertTrue(link.is_file())
+                    self.assertFalse(os.path.samefile(link, victim))
+                    self.assertIn("define", link.read_text())
 
     def test_struct_rejections(self):
         cases = [
