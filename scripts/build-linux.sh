@@ -49,6 +49,11 @@ if [[ "$variant" != "fuzz" && "$run_tests" == 1 ]]; then
 fi
 # Second TSan check: a report printed by a test that tolerates stderr noise (exit 0) must still fail G10.
 if [[ "$variant" == "tsan" && "$run_tests" == 1 ]]; then
+  # No log = nothing was checked (ctest wrote elsewhere or ran nothing): fail, never pass silently.
+  if [[ ! -f "$build_dir/Testing/Temporary/LastTest.log" ]]; then
+    printf '%s\n' "build-linux: no ctest log at $build_dir/Testing/Temporary/LastTest.log to check for ThreadSanitizer reports" >&2
+    exit 1
+  fi
   if grep -q 'WARNING: ThreadSanitizer' "$build_dir/Testing/Temporary/LastTest.log"; then
     printf '%s\n' 'build-linux: ThreadSanitizer reported in the ctest log' >&2
     exit 1
