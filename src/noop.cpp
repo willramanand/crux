@@ -93,11 +93,11 @@ NoopToolchain noop_toolchain(const fs::path& compiler) {
                   std::to_string(llvm_size) + "\n" +
                   std::to_string(llvm_time.time_since_epoch().count());
     std::string environment;
-    for (const auto* name : {"CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH",
-                             "COMPILER_PATH", "GCC_EXEC_PREFIX", "LIBRARY_PATH", "LIB", "LIBPATH",
-                             "INCLUDE", "CL", "_CL_",
-                             // lld-link reads extra options from these, like cl.exe from CL / _CL_.
-                             "LINK", "_LINK_"}) {
+    for (const auto* name :
+         {"CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH", "COMPILER_PATH",
+          "GCC_EXEC_PREFIX", "LIBRARY_PATH", "LIB", "LIBPATH", "INCLUDE", "CL", "_CL_",
+          // lld-link reads extra options from these, like cl.exe from CL / _CL_.
+          "LINK", "_LINK_"}) {
         auto value = environment_value(name);
         environment += std::string(name) + '=' + (value ? fingerprint(*value) : "unset") + '\n';
     }
@@ -113,7 +113,8 @@ NoopToolchain noop_toolchain(const fs::path& compiler) {
     std::error_code compiler_error;
     const auto path = fs::absolute(compiler, compiler_error).lexically_normal();
     const auto size = compiler_error ? 0 : fs::file_size(path, compiler_error);
-    const auto time = compiler_error ? fs::file_time_type{} : fs::last_write_time(path, compiler_error);
+    const auto time =
+        compiler_error ? fs::file_time_type{} : fs::last_write_time(path, compiler_error);
     if (!compiler_error) {
         result.compiler = path.string() + '\n' + std::to_string(size) + '\n' +
                           std::to_string(time.time_since_epoch().count());
@@ -202,10 +203,10 @@ std::vector<std::string> noop_context_fields(const NoopRequest& request) {
 }
 
 fs::path noop_manifest_file(const NoopRequest& request) {
-    return fs::absolute(request.cache_root /
-                        cache_slot(request.source_path, request.requested_output, request.release,
-                                   request.trace) /
-                        "input-manifest");
+    return fs::absolute(
+        request.cache_root /
+        cache_slot(request.source_path, request.requested_output, request.release, request.trace) /
+        "input-manifest");
 }
 
 bool noop_allowed(const NoopRequest& request) {
@@ -254,25 +255,23 @@ std::optional<NoopHit> check(const NoopRequest& request, Timings& timings,
     const size_t other_files = recorded->files.size() - 1;
     const size_t items = other_files + recorded->probes.size();
     std::atomic<bool> unchanged{true};
-    const auto escaped =
-        run_pool(request.jobs ? std::min(request.jobs, items) : default_workers(items), items,
-                 [&](size_t item) {
-                     bool equal = false;
-                     if (item < other_files) {
-                         const auto& file = recorded->files[item + 1];
-                         const auto now =
-                             file_product_digest(secret, file.path, source_size_limit());
-                         equal = now && now->size == file.size &&
-                                 digest_equal(now->digest, file.digest);
-                     } else {
-                         const auto& probe = recorded->probes[item - other_files];
-                         equal = evaluate_probe(probe) == probe.result;
-                     }
-                     if (!equal) {
-                         unchanged = false;
-                     }
-                     return equal;
-                 });
+    const auto escaped = run_pool(
+        request.jobs ? std::min(request.jobs, items) : default_workers(items), items,
+        [&](size_t item) {
+            bool equal = false;
+            if (item < other_files) {
+                const auto& file = recorded->files[item + 1];
+                const auto now = file_product_digest(secret, file.path, source_size_limit());
+                equal = now && now->size == file.size && digest_equal(now->digest, file.digest);
+            } else {
+                const auto& probe = recorded->probes[item - other_files];
+                equal = evaluate_probe(probe) == probe.result;
+            }
+            if (!equal) {
+                unchanged = false;
+            }
+            return equal;
+        });
     if (!unchanged || std::any_of(escaped.begin(), escaped.end(),
                                   [](const auto& error) { return error != nullptr; })) {
         return std::nullopt;
@@ -282,7 +281,8 @@ std::optional<NoopHit> check(const NoopRequest& request, Timings& timings,
     // same_path (several file-system calls) runs for those alone, not per recorded file.
     if (!request.timings_path.empty()) {
         const auto& timings_path = request.timings_path;
-        if (!request.source_plan_path.empty() && same_path(timings_path, request.source_plan_path)) {
+        if (!request.source_plan_path.empty() &&
+            same_path(timings_path, request.source_plan_path)) {
             return std::nullopt;
         }
         if (request.source_plan) {

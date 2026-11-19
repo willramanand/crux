@@ -465,11 +465,10 @@ static int run_compiler(int argc, char** argv) {
         const auto input_manifest_file = noop_manifest_file(request);
         std::optional<BoundedRead> entry_read; // the fast path's read, reused by the frontend
         // --emit-llvm builds never use the store (D59), nor this; the rest is noop_allowed.
-        const bool input_fast_path = command != "check" && !emit_llvm && fault == IrFault::None &&
-                                     noop_allowed(request);
-        const auto input_hit = input_fast_path
-                                   ? check_noop(request, timings, secret_value, entry_read)
-                                   : std::nullopt;
+        const bool input_fast_path =
+            command != "check" && !emit_llvm && fault == IrFault::None && noop_allowed(request);
+        const auto input_hit =
+            input_fast_path ? check_noop(request, timings, secret_value, entry_read) : std::nullopt;
         if (input_hit) {
             // D42: nothing ran, nothing is rewritten (metadata.json untouched, LLVM never
             // loaded); every check passed when the manifest was written and its inputs are equal.

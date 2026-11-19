@@ -38,8 +38,8 @@ std::unique_ptr<SourcePlan> read_source_plan(Source& diagnostics, const fs::path
                                              const std::string* text) {
     Source input{path.string(), {}, {}};
     try {
-        auto read = text ? BoundedRead{BoundedRead::Ok, *text}
-                         : read_bounded(path, metadata_size_limit());
+        auto read =
+            text ? BoundedRead{BoundedRead::Ok, *text} : read_bounded(path, metadata_size_limit());
         if (read.status == BoundedRead::Ok && read.text.size() > metadata_size_limit()) {
             read.status = BoundedRead::TooLarge;
         }

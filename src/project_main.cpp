@@ -190,8 +190,7 @@ struct InProcessHit {
 };
 std::optional<InProcessHit> noop_in_process(const fs::path& compiler, const std::string& plan_text,
                                             const fs::path& entry_source,
-                                            const fs::path& cache_root,
-                                            const fs::path& destination,
+                                            const fs::path& cache_root, const fs::path& destination,
                                             const fs::path& timings_path, bool release,
                                             const std::string& jobs,
                                             const crux::TargetDescription& target, bool json) {
@@ -455,9 +454,9 @@ int run_project(int argc, char** argv) {
             // D70: the no-op check cruxc would run first, run here: a hit spawns no compiler.
             start = std::chrono::steady_clock::now();
             if (report.command != "check") {
-                if (auto hit = noop_in_process(compiler, plan_text, entry.entry, cache_root,
-                                               destination, report_path, release, jobs,
-                                               *selected, report.json)) {
+                if (auto hit =
+                        noop_in_process(compiler, plan_text, entry.entry, cache_root, destination,
+                                        report_path, release, jobs, *selected, report.json)) {
                     report.compiler = std::move(hit->output);
                     report.phases.push_back({"input_manifest", elapsed(start), true});
                     destination = hit->executable;
@@ -465,15 +464,12 @@ int run_project(int argc, char** argv) {
             }
             if (!report.compiler) {
                 PlanFile plan(plan_text);
-                std::vector<std::string> command{compiler.string(),
-                                                 report.command == "check" ? "check" : "build",
-                                                 entry.entry.string(),
-                                                 "--source-plan",
-                                                 plan.path.string(),
-                                                 "--cache-root",
-                                                 cache_root.string(),
-                                                 "--target",
-                                                 selected->name};
+                std::vector<std::string> command{
+                    compiler.string(),    report.command == "check" ? "check" : "build",
+                    entry.entry.string(), "--source-plan",
+                    plan.path.string(),   "--cache-root",
+                    cache_root.string(),  "--target",
+                    selected->name};
                 if (report.json) {
                     command.insert(command.end(), {"--format", "json"});
                 }
