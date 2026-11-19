@@ -82,16 +82,18 @@ Every sub-step: G1 G2 G7 G8; tip G3; codegen / link / thread touch + G4. Plan ga
 - Driver main.cpp:726-808 loops CGUs: verify + emit each -> `staging/cgu-<i>.o`; link all; lld-link `/Brepro`.
   Sink check per CGU (:767-795). Counters summed; re-record expected.json "P1c 12a per-module CGUs".
 - Check: suite O0 + O2; G5 re-freeze (diff vs `snap-10a-d26` = names / linkage / decls only); test
-  `test_cgu_objects_deterministic` (10k: cgus_built 20; 5 cold builds -> all objects + exe sha256 equal);
+  `test_cgu_objects_deterministic` (10k: cgus_built 21 = 20 units + main; 5 cold builds -> all objects + exe sha256 equal);
   `objdump -dr`: no GOT-indirect cross-CGU call or load.
 - Stop if: per-thread interning (crux.hpp:382-385) makes output depend on lowering order; a cross-unit fact
   lowering reads is absent from `interface_text` (checker.cpp:3093) -> list it for 14a.
+- Link response file (pulled forward from 12b: per-module objects alone pass Windows' 32767-char argv at ~300
+  modules under a deep cache path): `link_command` (link.cpp): joined argv > 30000 chars -> `staging/link.rsp`
+  (one quoted arg per line), argv = linker + `@rsp`. Test-only `CRUX_INTERNAL_LINK_RSP_THRESHOLD=N` forces it.
+  Check: 301-module case links; full suite with threshold 0 green (Win + Linux).
 
-### 12b [S] Buckets + link response file
+### 12b [S] Buckets
 - `partition`: D36; empty buckets dropped; order (program.order position, bucket).
-- `link_command` (link.cpp): joined argv > 30000 chars -> `staging/link.rsp` (one quoted arg per line), argv =
-  linker + `@rsp`. Test-only `CRUX_INTERNAL_LINK_RSP_THRESHOLD=N` forces it.
-- Check: generated 200 KB module -> cgus_built == modules + 3, exit == O2 build; full suite with threshold 0 green.
+- Check: generated 200 KB module -> cgus_built == modules + 3, exit == O2 build.
 
 ### 13 [O] Parallel lowering + codegen (gating)
 - `pool.{hpp,cpp}`: generalize `start_and_join` (stack.cpp:93-120) to start N workers with `frontend_stack_size`.
@@ -189,6 +191,19 @@ at 12a, 14b, 15. Snapshot re-freeze 12a only. Diagnostics unchanged.
   2360/2362 files differ, 0 residue after classes: names 2360 (`@.source.<i>` -> `@.source`, drop helpers by
   body), linkage 2360 (`internal` / `hidden` / `linkonce_odr hidden` + comdat, `private` constant copies),
   labels 1394 (per-function `%bN` / counter renumbering), decls 570 (`declare hidden`, `$x = comdat any`, named
-  types + `@.source` / constants no function in the CGU uses). 2 files missing: `run-c5wldbwe/case_1` (301
-  modules) -> lld-link argv > 32767 chars at the snapshot's deep paths -> "cannot launch" E9000. Fixed by 12b's
-  `link.rsp`; 12a alone regresses ~300+ module projects (deep cache paths).
+  types + `@.source` / constants no function in the CGU uses). First freeze missed 2 files:
+  `run-c5wldbwe/case_1` (301 modules) -> lld-link argv > 32767 chars at the snapshot's deep paths -> "cannot
+  launch" E9000 -> link response file pulled into 12a (below). Re-frozen `snap-12a` complete: 2362 files, status
+  == `snap-10a-d26` for all 4038 fixtures; the 2360 earlier files byte-identical to the first freeze; the 2
+  `case_1` files (plain + trace) == `snap-10a-d26` after the same classes (302 defines each).
+- Link response file: `link_command(objects, output, response_file)`; length = quoted args (Windows rules, as
+  `process()` quotes) joined + 1 each. > `link_response_threshold()` (30000; `CRUX_INTERNAL_LINK_RSP_THRESHOLD`
+  via `environment_value`, bad value -> default) -> `response_file` written, argv = linker + `@path`. Quoting by
+  host: Windows -> CommandLineToArgvW rules (lld-link default tokenizer), else GNU (ld.lld default on a non-Windows
+  host: `\` escapes `\` / `"`, newline kept inside quotes). cruxc passes `staging/link.rsp` (staging checked by
+  `require_no_links` before creation, emptied, under the output lock; removed with staging); llvm-smoke passes
+  `link-<level>.rsp` beside its object. Not in the artifact fingerprint (only exe + objects + IR).
+  Test `test_link_response_file`: 301 modules under a deep `--cache-root` (E9000 with the threshold raised past
+  the line = old behaviour) + threshold 0 / 1e6 through paths with spaces (POSIX: also `"`, `\`, `'`).
+  Suite with threshold 0: Win full ctest 34/34; Linux Debug ctest green except (`perf-gate-timed` skipped as
+  usual) `project-tool` `test_migrate_refuses_directories_it_cannot_inspect` failed (known WSL drvfs gotcha, unrelated).

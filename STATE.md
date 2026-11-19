@@ -16,10 +16,11 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
   `display_type`; IMPLEMENTATION.md "no LSP" l.45 + 336.
 
 ## Next
-1. P1c 12a built on `p1c-12a-cgu` (plan "Implementation notes" 12a), NOT merged: alone, link argv > 32767 chars
-   (~300+ modules, deep cache path; G5 `run-c5wldbwe/case_1`) -> E9000 "cannot launch". Merge with / after 12b
-   `link.rsp` (lead call). G5 ref after merge = `p6-snap/snap-12a`.
-   NEXT: P1c 12b buckets + link rsp: `fast-builds-p1c-plan.md` `### 12b` + D36; then 13 -> 14a -> 14b -> 14c -> 15 -> 16.
+1. NOW: P1c 12a done on `p1c-12a-cgu` (873c21b CGUs, 95328f8 perf-gate re-record, + link response file
+   `staging/link.rsp` > 30000 chars, pulled from 12b; plan "Implementation notes" 12a). G5 ref = `p6-snap/snap-12a`
+   (complete, 2362 files).
+   NEXT: P1c 12b buckets (D36 only; rsp done in 12a): `fast-builds-p1c-plan.md` `### 12b` + "Calls" D36;
+   then 13 -> 14a -> 14b -> 14c -> 15 -> 16.
    Carry to 16: gates.ps1 `-GateEnv` help vs G4 (wsl.exe needs WSLENV) l.8-10 + Invoke-Step l.108.
 2. After P1c: stopgap `docs/architecture/borrow-stopgap.md` (S1-S2, D52-D54) -> R1d `docs/architecture/int128.md`
    (D44-D51) -> R2 text (std bar) -> R3 step 0 + review / merge editors / LSP (rename script first) -> R4 -> P2.
