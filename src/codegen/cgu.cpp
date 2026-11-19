@@ -38,8 +38,8 @@ Partition partition(const Program& program, bool optimize) {
         // D36: a unit over bucket_bytes splits into K = ceil(bytes / bucket_bytes) buckets, a
         // function going to fnv_pair(link_name).first % K (a partition parameter, not security).
         const size_t bytes = unit.source->text.size();
-        const size_t buckets = std::max<size_t>(
-            1, bytes / bucket_bytes + (bytes % bucket_bytes != 0 && bytes > bucket_bytes ? 1 : 0));
+        const size_t buckets =
+            bytes > bucket_bytes ? (bytes + bucket_bytes - 1) / bucket_bytes : size_t{1};
         const size_t first = result.cgus.size();
         for (size_t bucket = 0; bucket < buckets; ++bucket) {
             Cgu cgu;
@@ -53,16 +53,14 @@ Partition partition(const Program& program, bool optimize) {
             result.cgus[first + bucket].fns.push_back({index, &f});
         }
         if (buckets > 1) {
-            // Empty buckets are dropped; a unit without functions keeps its (empty) bucket 0, so
-            // every unit still has a CGU.
+            // Empty buckets are dropped, except that a unit without any function keeps its
+            // (empty) bucket 0, so every unit still has a CGU.
+            const bool any_function = !functions.empty();
             const auto begin = result.cgus.begin() + static_cast<std::ptrdiff_t>(first);
-            const auto kept = std::remove_if(begin, result.cgus.end(), [](const Cgu& cgu) {
-                return cgu.fns.empty() && cgu.bucket != 0;
+            const auto kept = std::remove_if(begin, result.cgus.end(), [&](const Cgu& cgu) {
+                return cgu.fns.empty() && (any_function || cgu.bucket != 0);
             });
             result.cgus.erase(kept, result.cgus.end());
-            if (result.cgus.size() > first + 1 && result.cgus[first].fns.empty()) {
-                result.cgus.erase(begin);
-            }
         }
     }
     // The entry point (and the fault hooks) go to the first CGU of unit 0.
