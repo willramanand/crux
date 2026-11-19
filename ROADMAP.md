@@ -12,6 +12,16 @@ conformance vectors, safe API (untrusted input -> errors, bounded), fuzzing, per
 Systems/hardware spec: `docs/Crux_Systems_Hardware_Amendment.md` (phases H1-H9, calls SH1-SH36).
 Debug-info rule (from H1): every new lowering feature emits debug info + a scripted debugger test.
 
+**Order (user 2026-11-19, critical path to self-hosting + Rhift; supersedes older order notes):**
+- Lane A: stopgap S1 -> T1 -> stopgap S2 -> R4 -> R5 -> R6a -> S1 `crux fmt` in Crux -> H2 -> H3 -> H4 -> H7 ->
+  H9 -> G1 Rhift via C ABI -> S2.. / G2.. -> rest.
+- Lane B (parallel, disjoint code): R3 editors (review + merge existing worktrees first) -> H1 -> R1d -> R2 -> M.
+- Later: H5, H6, P2, R6b, H8, R7-R9. Lane B items that touch lowering rebase on lane A per step.
+- R6a = minimum for fmt + compiler: files, dirs, args, env, process spawn / exit codes, C interop M3a-c. R6b = rest.
+- Dogfood: from R4 generics, new std code (R5, R6a wrappers) is written in Crux, not C++; pain -> `docs/friction-log.md`.
+- Review weight: language / feature steps reviewer medium; high + verifier only for cache / security / net / file
+  formats / phase end. Heavy gates at phase end only.
+
 ## R0 Baseline (done before 2026-11-16)
 
 - [x] Frontend, modules/imports/`pub`, structs, owners, loans, returned borrows (`from`), cleanup/defer, enums,
@@ -357,7 +367,7 @@ workspace symbols), incremental frontend for per-keystroke latency, measured lat
 - [ ] Allocator interface, `Array<T>` growable, owned `String` (`String.from`), checked `from_utf8`
 - [ ] Map/Set, formatting into writers, binary primitives
 
-## R6 OS layer (C interop M3a-c first)
+## R6 OS layer (C interop M3a-c first) — split R6a (minimum for fmt + compiler) / R6b (rest), see Order
 
 - [ ] Embeddable libraries (design `docs/architecture/embeddable-libraries.md` + spec amendment first; lesson from
       Rhift + C3 stdlib: load-time dbghelp, process-wide crash hooks, two stdlib copies in one host):
