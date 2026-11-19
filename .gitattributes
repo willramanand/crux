@@ -26,3 +26,5 @@ docs/Crux_Std_Imports_Amendment.md -text
 docs/Crux_Target_Platform_Requirements.md -text
 # Vendored LLVM C API headers: bytes must match MANIFEST (git must not rewrite line endings).
 third_party/llvm/** -text
+# Vendored BLAKE3 C sources: bytes must match MANIFEST (fast-builds P1c 14a, D39).
+third_party/blake3/** -text
