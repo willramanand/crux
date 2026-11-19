@@ -24,6 +24,18 @@
 #include <unistd.h>
 #endif
 
+// Sanitized builds (clang __has_feature, gcc __SANITIZE_*) exit through the normal return path.
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define CRUX_NO_FAST_EXIT 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#define CRUX_NO_FAST_EXIT 1
+#endif
+#endif
+#ifndef CRUX_NO_FAST_EXIT
+#define CRUX_NO_FAST_EXIT 0
+#endif
+
 namespace fs = std::filesystem;
 using namespace crux;
 namespace {
@@ -1061,7 +1073,18 @@ static int run_compiler(int argc, char** argv) {
         if (!json) {
             std::cout << "Built " << output.string() << (hit ? " (cache hit)" : "") << '\n';
         }
+        // Everything is on disk and the lock is released: end the process without destroying the
+        // program, token and module tables (about 50 ms on a 100k-line build, P1c 13 G9).
+        // Not in sanitized builds: _Exit skips the sanitizer finalizers (TSan's exit 66 on a
+        // report, ASan/LSan's leak check), which would blind G10 and the asan suite on exactly
+        // the path where the CGU pool runs. A normal return keeps them.
+#if CRUX_NO_FAST_EXIT
         return 0;
+#else
+        std::cout.flush();
+        std::fflush(nullptr);
+        std::_Exit(0);
+#endif
     } catch (const Stop&) {
         if (!active.empty()) {
             checks[active] =
