@@ -275,8 +275,12 @@ at 12a, 14b, 15. Snapshot re-freeze 12a only. Diagnostics unchanged.
 - G9 (Win, Release, 100k cold O0, 7 paired samples, uncontended, shared lease) vs afc27c2:
   `-j1` wall 2714 vs 2457 ms (1.09), CPU 2688 vs 2422 ms -> ratio 1.072 <= 1.10 PASS.
   `-jN` (32 threads, 201 CGUs) wall 1039 vs 2436 ms (0.43), CPU 4281 ms (1.79, recorded). Budget 1000 ms: MISS
-  by 39 ms. Temp trace (removed) of a -jN build, ms from cruxc start: frontend 530 (load 280, typecheck 110,
+  by 39 ms (closed by the `_Exit` commit, below). Temp trace (removed) of a -jN build, ms from cruxc start: frontend 530 (load 280, typecheck 110,
   loans 130), key 49 (FNV over sources -> 14a BLAKE3), pool 160-240 (serial 1787 -> ~7.5-11x), link 63,
   artifact fingerprints 31, publish 30, report -> process exit 63 (teardown: `_Exit` after flush measured
   ~-50 ms), crux wrapper ~60. Pool scaling: -j8 251, -j16 184, -j32 174 ms (summed object_generation 1.3 s ->
   4-6 s: allocator / LLVM contention).
+  Fix round 1 (`perf(cruxc)` _Exit commit): `run_compiler` ends the build success path with `_Exit(0)` after flushing the report
+  (lock released, files published; skips destroying program / token / module tables). Paired A/B, 7 samples,
+  100k cold O0 `-jN`, uncontended, shared lease, same host: 976 ms vs 1015 ms (0.968, pre-fix tip 994a36f).
+  Budget 1000 ms MET, margin 24 ms. Thin: re-check at 14a (BLAKE3 replaces the 49 ms FNV key).

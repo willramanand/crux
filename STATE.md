@@ -17,8 +17,8 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
 ## Next
 0. Autorun (memory `autorun-active`, target R6) paused at clean point for /clear; resume `/autorun through R6`.
 1. NOW: P1c 13 parallel built on branch `p1c-13-parallel` (crash ThreadScope + N threads, pool + driver, TSan
-   G10 + bench args, perf-gate -j1 fix, docs); unmerged. G9 `-j1` CPU 1.072 PASS; `-jN` wall 1039 > budget
-   1000 ms OPEN (plan notes `### 13 (branch`: breakdown, fix candidates). 12a + 12b + 13 unpushed.
+   G10 + bench args, perf-gate -j1 fix, docs); unmerged. G9 `-j1` CPU 1.072 PASS; `-jN` wall 976 <= 1000 ms
+   after `_Exit` teardown fix (plan notes `### 13 (branch`; margin 24 ms, re-check at 14a). 12a + 12b + 13 unpushed.
    NEXT: P1c 14a BLAKE3 + keyed MAC + deep interface hash: fast-builds-p1c-plan.md `### 14a` (l.109-120) + Calls
    D39; then 14b -> 14c -> 15 -> 16. Carry to 16: 12b nits cgu.cpp:41-42 formula readability, :63-65 erase;
    gates.ps1 `-GateEnv` help vs G4 (WSLENV) l.8-10 + Invoke-Step l.108.
