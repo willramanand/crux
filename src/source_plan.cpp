@@ -34,10 +34,15 @@ bool label_part(const std::string& value, std::string_view extra) {
            });
 }
 } // namespace
-std::unique_ptr<SourcePlan> read_source_plan(Source& diagnostics, const fs::path& path) {
+std::unique_ptr<SourcePlan> read_source_plan(Source& diagnostics, const fs::path& path,
+                                             const std::string* text) {
     Source input{path.string(), {}, {}};
     try {
-        auto read = read_bounded(path, metadata_size_limit());
+        auto read = text ? BoundedRead{BoundedRead::Ok, *text}
+                         : read_bounded(path, metadata_size_limit());
+        if (read.status == BoundedRead::Ok && read.text.size() > metadata_size_limit()) {
+            read.status = BoundedRead::TooLarge;
+        }
         if (read.status == BoundedRead::TooLarge) {
             throw std::runtime_error("compiler source plan exceeds " + metadata_size_limit_text());
         }

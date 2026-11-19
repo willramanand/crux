@@ -461,6 +461,106 @@ class ProjectTests(unittest.TestCase):
             self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
             self.assertFalse(timings.exists())
 
+    def test_noop_build_runs_in_crux(self):
+        """P1c 15 (D70): crux runs cruxc's no-op check (src/noop.hpp) in process. A hit spawns no
+        compiler (phase `input_manifest`, no `compiler_build_and_link`), never maps LLVM, writes
+        the timings and report a cruxc hit writes, and `run` / `test` execute the program. Parity:
+        in every no-op case its decision equals cruxc's for the same state
+        (CRUX_INTERNAL_NOOP=spawn hands the decision to cruxc)."""
+        import shutil
+        app=self.new('noop-app')
+        library=self.new('noop-lib',True)
+        self.invoke('add','dep','--path',library,'--manifest-path',app/'crux.toml')
+        (library/'src/lib.cx').write_text('module lib; pub fn v():i32{return 10;}')
+        (app/'src/math.cx').write_text('module math; pub fn twice(x:i32):i32{return 2*x;}')
+        (app/'src/main.cx').write_text('module main; import dep; import math::twice; fn main():i32{return dep::v()+twice(1);}')
+        timings=self.root/'timings.json'
+        spawn={**os.environ,'CRUX_INTERNAL_NOOP':'spawn'}
+        def build(*extra,env=None,expected=0,command='build'):
+            timings.unlink(missing_ok=True)
+            return self.invoke(command,'--manifest-path',app/'crux.toml','--offline','--timings',timings,*extra,
+                               expected=expected,env=env)
+        def phases(report):
+            return [phase['name'] for phase in report['phases']]
+        def stages():
+            return set(json.loads(timings.read_text())['milliseconds']) if timings.exists() else None
+        def decide(expected=0,env=None):
+            """crux's hit / miss for the current state, asserted equal to cruxc's."""
+            report=build(env=env,expected=expected)
+            if 'input_manifest' not in phases(report):
+                # crux missed and spawned cruxc, which decided on the same state: a miss too.
+                self.assertIn('compiler_build_and_link',phases(report))
+                self.assertNotEqual(stages(),{'input_manifest'},'cruxc hit where crux missed')
+                return False
+            self.assertNotIn('compiler_build_and_link',phases(report))
+            data=json.loads(timings.read_text())
+            self.assertTrue(data['cache_hit']); self.assertFalse(data['llvm_loaded'])
+            self.assertEqual(set(data['milliseconds']),{'input_manifest'})
+            self.assertEqual(data['counters']['processes_spawned'],0)
+            # A hit changes nothing: cruxc on the same state hits too, with the same report.
+            spawned=build(env={**(env or os.environ),'CRUX_INTERNAL_NOOP':'spawn'})
+            self.assertIn('compiler_build_and_link',phases(spawned))
+            self.assertEqual(stages(),{'input_manifest'},'crux hit where cruxc missed')
+            self.assertEqual(report['compiler_report_json'],spawned['compiler_report_json'])
+            self.assertEqual(report['compiler_stderr'],spawned['compiler_stderr'])
+            return True
+        self.assertFalse(decide())
+        self.assertTrue(decide())
+        report=build(command='run',expected=12)
+        self.assertEqual(phases(report)[-2:],['input_manifest','execution'])
+        # Human output: the same text as cruxc's hit.
+        def human(env=None):
+            run=subprocess.run([str(TOOL),'build','--manifest-path',str(app/'crux.toml'),'--offline'],cwd=self.root,
+                               capture_output=True,text=True,timeout=45,env=env)
+            self.assertEqual(run.returncode,0,run.stdout+run.stderr)
+            return run.stdout,run.stderr
+        self.assertEqual(human(),human(spawn))
+        self.assertIn('(cache hit)',human()[0])
+        # Context: toolchain environment and test-only limits (cruxc reads them, so crux does).
+        for name,value in (('LIB',os.environ.get('LIB','')+os.pathsep+str(self.root)),
+                           ('CRUX_INTERNAL_LINK_RSP_THRESHOLD','0'),
+                           ('CRUX_INTERNAL_STACK_SIZE','1073741824')):
+            env={**os.environ,name:value}
+            self.assertFalse(decide(env=env),name)
+            self.assertTrue(decide(env=env),name)
+            self.assertFalse(decide(),name)
+            self.assertTrue(decide(),name)
+        # Touch only: same bytes -> hit. Edit with the mtime restored -> miss.
+        lib=library/'src/lib.cx'
+        os.utime(lib,None)
+        self.assertTrue(decide())
+        stamp=lib.stat()
+        lib.write_text('module lib; pub fn v():i32{return 20;}')
+        os.utime(lib,ns=(stamp.st_atime_ns,stamp.st_mtime_ns))
+        self.assertFalse(decide())
+        self.assertTrue(decide())
+        self.invoke('run','--manifest-path',app/'crux.toml','--offline',expected=22)
+        # A new legacy counterpart (E0115) and a module shadowing a symbol import: recorded probes.
+        counterpart=app/'src/math.crn'
+        counterpart.write_text('module math; pub fn twice(x:i32):i32{return 3*x;}')
+        self.assertFalse(decide(expected=1))
+        report=build(expected=1)
+        self.assertIn('E0115',report['compiler_report_json'])
+        counterpart.unlink()
+        self.assertTrue(decide())
+        shadow=app/'src/math/twice.cx'
+        shadow.parent.mkdir()
+        shadow.write_text('module math::twice; pub fn other():i32{return 0;}')
+        self.assertFalse(decide(expected=1))
+        shutil.rmtree(shadow.parent)
+        self.assertTrue(decide())
+        # The source plan: a new dependency alias changes it.
+        self.invoke('add','again','--path',library,'--manifest-path',app/'crux.toml')
+        self.assertFalse(decide())
+        self.assertTrue(decide())
+        # `crux test` checks in process too.
+        (app/'tests').mkdir()
+        (app/'tests/answer.cx').write_text('module answer; import dep; fn main():i32{if(dep::v()==20){return 0;}return 1;}')
+        self.assertNotIn('input_manifest',phases(self.invoke('test','--manifest-path',app/'crux.toml','--offline')))
+        report=self.invoke('test','--manifest-path',app/'crux.toml','--offline')
+        self.assertEqual(phases(report)[-2:],['input_manifest','execution'])
+        self.assertEqual(report['tests'][0]['exit_code'],0)
+
     def test_build_timings_cannot_overwrite_metadata(self):
         app=self.new('app')
         self.invoke('build','--manifest-path',app/'crux.toml','--offline')

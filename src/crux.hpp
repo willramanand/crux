@@ -757,8 +757,10 @@ struct SourcePlan {
     SourcePlan(const SourcePlan&) = delete;
     SourcePlan& operator=(const SourcePlan&) = delete;
 };
-std::unique_ptr<SourcePlan> read_source_plan(Source& diagnostics,
-                                             const std::filesystem::path& path);
+// Reads and resolves the plan at `path`; with `text`, parses those bytes as that file's (crux's
+// in-process no-op check, D70: the plan it would write, before writing it).
+std::unique_ptr<SourcePlan> read_source_plan(Source& diagnostics, const std::filesystem::path& path,
+                                             const std::string* text = nullptr);
 struct StorageLayout {
     uint64_t size = 0, align = 1;
 };

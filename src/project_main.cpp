@@ -1,5 +1,6 @@
 #include "config.hpp"
 #include "formatter.hpp"
+#include "noop.hpp"
 #include "project.hpp"
 #include "stack.hpp"
 
@@ -179,6 +180,71 @@ void help() {
            "Project machine reports embed compiler JSON as compiler_report_json; no human prose is "
            "parsed.\n";
 }
+// D70: the no-op check of `cruxc build` (src/noop.hpp, the same code cruxc runs first), run in
+// this process with the request crux would pass: a hit spawns no compiler and reports what cruxc
+// would have. Anything this cannot decide is a miss; cruxc then decides. Test-only:
+// CRUX_INTERNAL_NOOP=spawn always spawns (the parity tests compare both decisions).
+struct InProcessHit {
+    crux::ProcessOutput output;
+    fs::path executable;
+};
+std::optional<InProcessHit> noop_in_process(const fs::path& compiler, const std::string& plan_text,
+                                            const fs::path& entry_source,
+                                            const fs::path& cache_root,
+                                            const fs::path& destination,
+                                            const fs::path& timings_path, bool release,
+                                            const std::string& jobs,
+                                            const crux::TargetDescription& target, bool json) {
+    try {
+        if (crux::environment_value("CRUX_INTERNAL_NOOP") == std::optional<std::string>("spawn")) {
+            return std::nullopt;
+        }
+        crux::NoopRequest request;
+        request.toolchain = crux::noop_toolchain(compiler);
+        // As cruxc derives them from `build <entry> --source-plan P --cache-root C -o D`.
+        request.source_path = fs::absolute(entry_source).lexically_normal().string();
+        request.module_root = fs::path(request.source_path).parent_path();
+        request.requested_output = fs::absolute(destination).lexically_normal();
+        request.cache_root = cache_root;
+        request.timings_path = timings_path;
+        crux::Source diagnostics{"<source plan>", "", {}};
+        const auto plan = crux::read_source_plan(diagnostics, "inputs.toml", &plan_text);
+        request.source_plan = plan.get();
+        request.target = &target;
+        request.release = release;
+        request.jobs = jobs.empty() ? 0 : crux::parse_count(jobs).value_or(0);
+        if (!crux::noop_allowed(request)) {
+            return std::nullopt;
+        }
+        crux::Timings timings;
+        std::optional<crux::Digest> secret;
+        std::optional<crux::BoundedRead> entry_read;
+        const auto hit = crux::check_noop(request, timings, secret, entry_read);
+        if (!hit) {
+            return std::nullopt;
+        }
+        if (!timings_path.empty()) {
+            crux::write_file(timings_path, timings.json(crux::llvm_library_mapped()));
+        }
+        auto [out, err] = crux::noop_hit_report(request, json, target.name, hit->output);
+#ifdef _WIN32
+        // cruxc writes its report through text-mode stdout / stderr: captured, lines end CRLF.
+        for (auto* text : {&out, &err}) {
+            std::string translated;
+            for (char c : *text) {
+                if (c == '\n') {
+                    translated += '\r';
+                }
+                translated += c;
+            }
+            *text = std::move(translated);
+        }
+#endif
+        return InProcessHit{{0, std::move(out), std::move(err)}, hit->output};
+    } catch (...) {
+        return std::nullopt;
+    }
+}
 } // namespace
 int run_project(int argc, char** argv) {
     if (argc > 1 && std::string_view(argv[1]) == "fmt") {
@@ -347,22 +413,8 @@ int run_project(int argc, char** argv) {
             const auto& entry = graph.packages.at(graph.entry);
             // cruxc checks its cache root from `compiler` down; `.crux` is the project's.
             crux::require_no_links(root, fs::path(".crux") / "compiler", "cache directory");
-            PlanFile plan(cp::source_plan(graph));
-            std::vector<std::string> command{compiler.string(),
-                                             report.command == "check" ? "check" : "build",
-                                             entry.entry.string(),
-                                             "--source-plan",
-                                             plan.path.string(),
-                                             "--cache-root",
-                                             (root / ".crux/compiler").string(),
-                                             "--target",
-                                             selected->name};
-            if (report.json) {
-                command.insert(command.end(), {"--format", "json"});
-            }
-            if (release) {
-                command.push_back("--release");
-            }
+            const auto plan_text = cp::source_plan(graph);
+            const auto cache_root = root / ".crux/compiler";
             auto guard_metadata = [&](const fs::path& written, const char* what) {
                 for (const auto& [id, package] : graph.packages) {
                     (void)id;
@@ -381,16 +433,10 @@ int run_project(int argc, char** argv) {
                     }
                 }
             };
+            fs::path report_path;
             if (!timings.empty()) {
-                fs::path report_path = fs::absolute(timings);
+                report_path = fs::absolute(timings);
                 guard_metadata(report_path, "timings report");
-                command.insert(command.end(), {"--timings", report_path.string()});
-            }
-            if (!error_limit.empty()) {
-                command.insert(command.end(), {"--error-limit", error_limit});
-            }
-            if (!jobs.empty() && report.command != "check") {
-                command.insert(command.end(), {"-j", jobs});
             }
             if (report.command != "check") {
                 if (destination.empty()) {
@@ -405,13 +451,53 @@ int run_project(int argc, char** argv) {
                 }
                 destination = fs::absolute(destination);
                 guard_metadata(destination, "output");
-                command.insert(command.end(), {"-o", destination.string()});
             }
+            // D70: the no-op check cruxc would run first, run here: a hit spawns no compiler.
             start = std::chrono::steady_clock::now();
-            report.compiler = crux::capture_process(command);
-            report.phases.push_back(
-                {report.command == "check" ? "compiler_check" : "compiler_build_and_link",
-                 elapsed(start), std::nullopt});
+            if (report.command != "check") {
+                if (auto hit = noop_in_process(compiler, plan_text, entry.entry, cache_root,
+                                               destination, report_path, release, jobs,
+                                               *selected, report.json)) {
+                    report.compiler = std::move(hit->output);
+                    report.phases.push_back({"input_manifest", elapsed(start), true});
+                    destination = hit->executable;
+                }
+            }
+            if (!report.compiler) {
+                PlanFile plan(plan_text);
+                std::vector<std::string> command{compiler.string(),
+                                                 report.command == "check" ? "check" : "build",
+                                                 entry.entry.string(),
+                                                 "--source-plan",
+                                                 plan.path.string(),
+                                                 "--cache-root",
+                                                 cache_root.string(),
+                                                 "--target",
+                                                 selected->name};
+                if (report.json) {
+                    command.insert(command.end(), {"--format", "json"});
+                }
+                if (release) {
+                    command.push_back("--release");
+                }
+                if (!report_path.empty()) {
+                    command.insert(command.end(), {"--timings", report_path.string()});
+                }
+                if (!error_limit.empty()) {
+                    command.insert(command.end(), {"--error-limit", error_limit});
+                }
+                if (!jobs.empty() && report.command != "check") {
+                    command.insert(command.end(), {"-j", jobs});
+                }
+                if (report.command != "check") {
+                    command.insert(command.end(), {"-o", destination.string()});
+                }
+                start = std::chrono::steady_clock::now();
+                report.compiler = crux::capture_process(command);
+                report.phases.push_back(
+                    {report.command == "check" ? "compiler_check" : "compiler_build_and_link",
+                     elapsed(start), std::nullopt});
+            }
             if (report.compiler->exit_code) {
                 return report.compiler->exit_code;
             }
