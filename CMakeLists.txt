@@ -167,7 +167,7 @@ target_include_directories(crux_frontend PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}
 target_include_directories(crux_frontend SYSTEM PRIVATE third_party/tomlplusplus)
 target_compile_options(crux_frontend PRIVATE -Wall -Wextra -Wconversion -Wshadow)
 # In-process LLVM (fast-builds P1b): headers vendored in third_party/llvm, library loaded at run time.
-add_library(crux_codegen STATIC src/codegen/llvm_api.cpp src/codegen/link.cpp src/codegen/emit.cpp src/codegen/llvm_sink.cpp src/codegen/sink_check.cpp src/codegen/cgu.cpp)
+add_library(crux_codegen STATIC src/codegen/llvm_api.cpp src/codegen/link.cpp src/codegen/emit.cpp src/codegen/llvm_sink.cpp src/codegen/sink_check.cpp src/codegen/cgu.cpp src/codegen/pool.cpp)
 target_include_directories(crux_codegen PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_include_directories(crux_codegen SYSTEM PUBLIC third_party/llvm/include)
 target_link_libraries(crux_codegen PUBLIC crux_frontend ${CMAKE_DL_LIBS})

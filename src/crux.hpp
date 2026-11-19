@@ -825,6 +825,10 @@ struct Program {
 StorageLayout storage_layout(const Program& program, const Type& type);
 // Whether `type` holds a sized array by value; valid once traits are final.
 bool contains_array(const Program& program, const Type& type);
+// Fills the memos lowering reads through `const Program&` (contains_array's per-nominal-type
+// map) for every structure and enumeration, so lowering CGUs on worker threads only reads the
+// Program (P1c 13). Call after check(), before lowering starts.
+void settle_lowering_memos(const Program& program);
 Module parse(Source& source, const std::vector<Token>& tokens, SyntaxLayout* layout = nullptr);
 Program load_program(Source& entry, Module module, const std::filesystem::path& root,
                      const SourcePlan* source_plan = nullptr,
@@ -846,7 +850,8 @@ struct LoweringOptions {
     bool verify_fault = false;
     // Fault injection: lowering adds `@crux.fault.fatal`, which calls the AArch64-only
     // `llvm.aarch64.irg`: the verifier accepts it, x86 instruction selection reports a fatal
-    // error ("Cannot select"; CRUX_INTERNAL_IR_FAULT=llvm-fatal, D24).
+    // error ("Cannot select"; CRUX_INTERNAL_IR_FAULT=llvm-fatal, D24). Set by the driver for the
+    // one CGU the fault goes to (the entry CGU, or CRUX_INTERNAL_IR_FAULT_CGU's index).
     bool fatal_fault = false;
 };
 struct Partition;

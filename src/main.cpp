@@ -4,6 +4,7 @@
 #include "codegen/link.hpp"
 #include "codegen/llvm_api.hpp"
 #include "codegen/llvm_sink.hpp"
+#include "codegen/pool.hpp"
 #include "codegen/sink_check.hpp"
 #include "config.hpp"
 #include "crash.hpp"
@@ -11,9 +12,11 @@
 #include "runtime_embed.hpp"
 #include "stack.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
 #include <string_view>
 #ifdef _WIN32
 #include <process.h>
@@ -37,7 +40,9 @@ void help() {
               << ", --timings PATH.json, --trace-resources, --emit-llvm (keep the cache slot's "
                  "ir/<cgu>.ll), --error-limit N (per-file parser "
                  "errors, default "
-              << default_error_limit << ", 0 = unlimited)\n";
+              << default_error_limit
+              << ", 0 = unlimited), -j N (codegen threads, default: one per hardware "
+                 "thread)\n";
 }
 std::string target_capabilities() {
     std::string result = "[";
@@ -96,7 +101,7 @@ void capabilities(const TargetDescription& selected) {
            "\"symbol_import_aliases\",\"target_conditions\",\"conditional_imports\",\"cross_target_"
            "checking\",\"fixed_arrays\",\"array_literals\",\"checked_indexing\","
            "\"shared_slices\",\"repeat_literals\",\"constant_lengths\",\"mutable_slices\","
-           "\"subslicing\",\"type_aliases\",\"inprocess_llvm\"],"
+           "\"subslicing\",\"type_aliases\",\"inprocess_llvm\",\"parallel_codegen\"],"
            "\"supported_seed_cases\":[\"scalar_arithmetic\",\"constant_overflow\",\"runtime_"
            "overflow\",\"contextual_struct_literal\",\"missing_field\",\"null_requires_optional\","
            "\"optional_default\",\"exclusive_borrow\",\"conflicting_borrows\",\"borrowed_return_"
@@ -328,6 +333,8 @@ static int run_compiler(int argc, char** argv) {
         {"syntax", "not_run"}, {"types", "not_run"}, {"ownership", "not_run"}};
     Timings timings;
     std::string active;
+    // -j: codegen worker threads (D37); 0 = default_workers (one per hardware thread).
+    size_t jobs = 0;
     // Detect JSON preference even if an earlier argument is invalid.
     for (int i = 2; i + 1 < argc; ++i) {
         if (std::string(argv[i]) == "--format" && std::string(argv[i + 1]) == "json") {
@@ -380,6 +387,12 @@ static int run_compiler(int argc, char** argv) {
                                 {0, 0});
                 }
                 set_error_limit(*limit);
+            } else if (arg == "-j") {
+                const auto count = parse_count(value());
+                if (!count || *count == 0) {
+                    source.fail("E0005", "-j takes a positive decimal thread count", {0, 0});
+                }
+                jobs = *count;
             } else if (arg.starts_with('-')) {
                 source.fail("E0005", "unknown option '" + arg + "'", {0, 0});
             } else if (input.empty()) {
@@ -747,30 +760,70 @@ static int run_compiler(int argc, char** argv) {
             fatal_scope.emplace(llvm_api());
             std::vector<std::string> link_inputs;
             link_inputs.reserve(cgu_count + 1);
-            // D33: the CGUs in build order, each lowered, verified and emitted alone (serial; step
-            // 13 runs them on a pool). Stage times and counters sum over the CGUs.
-            for (size_t cgu = 0; cgu < cgu_count; ++cgu) {
-                std::optional<LlvmModule> built;
+            // P1c 13 (D37): the CGUs lowered, verified and emitted on a pool, one LLVM context,
+            // module and target machine per CGU. Before it starts, everything the workers share
+            // is settled here: the Program's lowering memos, LLVM's target registry, the fatal
+            // handler and the crash guard (each worker joins it). Results are taken in CGU order
+            // after the join, so the first error reported is the lowest CGU's, and stage times
+            // (summed per CGU) and counters do not depend on the thread count.
+            settle_lowering_memos(program);
+            initialize_llvm_target(triple);
+            // Test-only: CRUX_INTERNAL_IR_FAULT_CGU=k moves the llvm-fatal / llvm-crash /
+            // llvm-abort fault into CGU k (an index past the last injects nothing). Default:
+            // llvm-fatal in the entry CGU, crash and abort in CGU 0.
+            size_t crash_cgu = 0;
+            size_t fatal_cgu =
+                static_cast<size_t>(std::find_if(cgus.cgus.begin(), cgus.cgus.end(),
+                                                 [](const Cgu& unit) { return unit.entry; }) -
+                                    cgus.cgus.begin());
+            if (const auto chosen = environment_value("CRUX_INTERNAL_IR_FAULT_CGU")) {
+                if (const auto index = parse_count(*chosen)) {
+                    crash_cgu = fatal_cgu = *index;
+                }
+            }
+            struct CguOutcome {
+                bool ran = false;
                 lowering::IrCounts counts;
-                std::string parse_error, verify_error, faulted_text;
-                timings.measure("llvm_ir", [&] {
+                std::string parse_error, verify_error, faulted_text, sink_mismatch, emit_error;
+                double llvm_ir_ms = 0, sink_check_ms = 0, object_generation_ms = 0;
+            };
+            std::vector<CguOutcome> outcomes(cgu_count);
+            const auto options_for = [&](size_t cgu) {
+                auto options = lowering_options;
+                options.fatal_fault = fault == IrFault::LlvmFatal && cgu == fatal_cgu;
+                return options;
+            };
+            const auto elapsed_ms = [](std::chrono::steady_clock::time_point since) {
+                return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
+                                                                 since)
+                    .count();
+            };
+            // One CGU, on a worker: writes only outcomes[cgu] and its own staged files. Returns
+            // false at the CGU's first failure (the driver reports it after the join).
+            const auto build_cgu = [&](size_t cgu) {
+                auto& outcome = outcomes[cgu];
+                outcome.ran = true;
+                const auto options = options_for(cgu);
+                std::optional<LlvmModule> built;
+                auto started = std::chrono::steady_clock::now();
+                {
                     built.emplace(llvm_api());
                     const auto& api = built->api;
                     if (fault == IrFault::Text && cgu == 0) {
                         // ir-text: the first CGU's TextSink text with a parse error appended goes
                         // through LLVM's IR parser under the staged module's name, in a context
                         // that keeps names (the parser refuses one that discards them).
-                        faulted_text = llvm_ir(program, cgus, cgu, lowering_options);
-                        inject_ir_fault(faulted_text, fault);
-                        const LlvmBuffer buffer(api, faulted_text, staged_ir.string());
+                        outcome.faulted_text = llvm_ir(program, cgus, cgu, options);
+                        inject_ir_fault(outcome.faulted_text, fault);
+                        const LlvmBuffer buffer(api, outcome.faulted_text, staged_ir.string());
                         char* message = nullptr;
                         if (api.LLVMParseIRInContext2(built->context, buffer.buffer, &built->module,
                                                       &message)) {
-                            parse_error = take_llvm_message(api, message);
+                            outcome.parse_error = take_llvm_message(api, message);
                         }
                     } else {
-                        built->module = lower_to_llvm(program, cgus, cgu, lowering_options,
-                                                      built->context, false, &counts);
+                        built->module = lower_to_llvm(program, cgus, cgu, options, built->context,
+                                                      false, &outcome.counts);
                     }
                     if (cgu == 0) {
                         spin_for(slow_llvm_ir_ms());
@@ -778,76 +831,107 @@ static int run_compiler(int argc, char** argv) {
                     if (built->module) {
                         char* message = nullptr;
                         if (api.LLVMVerifyModule(built->module, LLVMReturnStatusAction, &message)) {
-                            verify_error = take_llvm_message(api, message);
+                            outcome.verify_error = take_llvm_message(api, message);
                         } else if (message) {
                             api.LLVMDisposeMessage(message);
                         }
                     }
-                    if (emit_llvm && parse_error.empty() && verify_error.empty()) {
-                        write_file(staged_irs / ir_name(cgu),
-                                   llvm_ir(program, cgus, cgu, lowering_options));
+                    if (emit_llvm && outcome.parse_error.empty() && outcome.verify_error.empty()) {
+                        write_file(staged_irs / ir_name(cgu), llvm_ir(program, cgus, cgu, options));
                     }
-                });
-                timings.counters.functions_lowered += counts.functions;
-                timings.counters.ir_instructions += counts.instructions;
-                if (!parse_error.empty()) {
-                    reject(parse_error, faulted_text);
                 }
-                if (!verify_error.empty()) {
-                    reject("error: " + verify_error, llvm_ir(program, cgus, cgu, lowering_options));
+                outcome.llvm_ir_ms = elapsed_ms(started);
+                if (!outcome.parse_error.empty() || !outcome.verify_error.empty()) {
+                    return false;
                 }
                 if (check_sinks_enabled) {
                     // Test-only (ctest ir-sink-equivalence, D22): the LlvmSink must build what
-                    // the TextSink prints, and the builder must count what the text holds. A
-                    // disagreement is a compiler bug whatever its class; a class the audit
-                    // already knows is named so it never reads as a new one.
-                    const auto mismatch = timings.measure("sink_check", [&] {
-                        auto text = llvm_ir(program, cgus, cgu, lowering_options);
-                        Counters printed;
-                        printed.count_ir(text);
-                        if (printed.functions_lowered != counts.functions ||
-                            printed.ir_instructions != counts.instructions) {
-                            return "IR counts differ: text " +
-                                   std::to_string(printed.functions_lowered) + " defines, " +
-                                   std::to_string(printed.ir_instructions) +
-                                   " instructions vs builder " + std::to_string(counts.functions) +
-                                   ", " + std::to_string(counts.instructions);
-                        }
+                    // the TextSink prints, and the builder must count what the text holds.
+                    started = std::chrono::steady_clock::now();
+                    auto text = llvm_ir(program, cgus, cgu, options);
+                    Counters printed;
+                    printed.count_ir(text);
+                    if (printed.functions_lowered != outcome.counts.functions ||
+                        printed.ir_instructions != outcome.counts.instructions) {
+                        outcome.sink_mismatch =
+                            "IR counts differ: text " + std::to_string(printed.functions_lowered) +
+                            " defines, " + std::to_string(printed.ir_instructions) +
+                            " instructions vs builder " + std::to_string(outcome.counts.functions) +
+                            ", " + std::to_string(outcome.counts.instructions);
+                    } else {
                         inject_sink_fault(text, fault);
-                        return check_sinks(program, cgus, cgu, lowering_options, text);
-                    });
-                    if (!mismatch.empty()) {
-                        const auto known = known_sink_difference(mismatch);
-                        std::string message = "internal compiler error: IR sinks disagree: ";
-                        if (!known.empty()) {
-                            message += "known " + known + ": ";
-                        }
-                        message += mismatch;
-                        message += "; please report";
-                        source.fail("E9000", message, {0, 0});
+                        outcome.sink_mismatch = check_sinks(program, cgus, cgu, options, text);
+                    }
+                    outcome.sink_check_ms = elapsed_ms(started);
+                    if (!outcome.sink_mismatch.empty()) {
+                        return false;
                     }
                 }
-                const auto staged_object = staging.path / object_name(cgu);
-                const auto emit_error = timings.measure("object_generation", [&] {
-                    if (fault == IrFault::LlvmCrash && cgu == 0) {
-                        raise_crash_for_test();
-                    }
-                    if (fault == IrFault::LlvmAbort && cgu == 0) {
-                        abort_for_test();
-                    }
-                    const auto emitted = emit_object(built->module, {triple, release, true});
-                    if (emitted.error.empty()) {
-                        write_file(staged_object, emitted.object);
-                    }
-                    return emitted.error;
-                });
+                started = std::chrono::steady_clock::now();
+                if (fault == IrFault::LlvmCrash && cgu == crash_cgu) {
+                    raise_crash_for_test();
+                }
+                if (fault == IrFault::LlvmAbort && cgu == crash_cgu) {
+                    abort_for_test();
+                }
+                const auto emitted = emit_object(built->module, {triple, release, true});
+                if (emitted.error.empty()) {
+                    write_file(staging.path / object_name(cgu), emitted.object);
+                }
+                outcome.emit_error = emitted.error;
                 built.reset();
-                if (!emit_error.empty()) {
+                outcome.object_generation_ms = elapsed_ms(started);
+                return outcome.emit_error.empty();
+            };
+            const size_t workers = jobs ? std::min(jobs, cgu_count) : default_workers(cgu_count);
+            std::vector<std::exception_ptr> escaped;
+            timings.measure("cgu_codegen",
+                            [&] { escaped = run_pool(workers, cgu_count, build_cgu); });
+            for (size_t cgu = 0; cgu < cgu_count; ++cgu) {
+                const auto& outcome = outcomes[cgu];
+                timings.stages["llvm_ir"] += outcome.llvm_ir_ms;
+                timings.stages["object_generation"] += outcome.object_generation_ms;
+                if (check_sinks_enabled) {
+                    timings.stages["sink_check"] += outcome.sink_check_ms;
+                }
+                if (escaped[cgu]) {
+                    std::rethrow_exception(escaped[cgu]);
+                }
+                timings.counters.functions_lowered += outcome.counts.functions;
+                timings.counters.ir_instructions += outcome.counts.instructions;
+                if (!outcome.parse_error.empty()) {
+                    reject(outcome.parse_error, outcome.faulted_text);
+                }
+                if (!outcome.verify_error.empty()) {
+                    reject("error: " + outcome.verify_error,
+                           llvm_ir(program, cgus, cgu, options_for(cgu)));
+                }
+                if (!outcome.sink_mismatch.empty()) {
+                    // A disagreement is a compiler bug whatever its class; a class the audit
+                    // already knows is named so it never reads as a new one.
+                    const auto known = known_sink_difference(outcome.sink_mismatch);
+                    std::string message = "internal compiler error: IR sinks disagree: ";
+                    if (!known.empty()) {
+                        message += "known " + known + ": ";
+                    }
+                    message += outcome.sink_mismatch;
+                    message += "; please report";
+                    source.fail("E9000", message, {0, 0});
+                }
+                if (!outcome.emit_error.empty()) {
                     fatal_scope.reset();
                     crash_guard.reset();
-                    source.fail("E9001", "LLVM object generation failed: " + emit_error, {0, 0});
+                    source.fail("E9001", "LLVM object generation failed: " + outcome.emit_error,
+                                {0, 0});
                 }
-                link_inputs.push_back(staged_object.string());
+                if (!outcome.ran) {
+                    // Unreachable: a CGU is skipped only above a failed one, reported above.
+                    source.fail("E9000",
+                                "internal compiler error: CGU " + std::to_string(cgu) +
+                                    " was not built; please report",
+                                {0, 0});
+                }
+                link_inputs.push_back((staging.path / object_name(cgu)).string());
                 ++timings.counters.cgus_built;
             }
             fatal_scope.reset();

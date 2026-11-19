@@ -176,11 +176,9 @@ void Backend::run() {
         auto type = drop_types[i];
         emit_drop(type);
     }
-    if (!entry) {
-        return;
-    }
-    // The fault injections go to the entry CGU only.
-    if (options.verify_fault) {
+    // ir-verify goes to the entry CGU only; llvm-fatal to whichever CGU the driver set it for
+    // (the entry CGU unless CRUX_INTERNAL_IR_FAULT_CGU names another, P1c 13).
+    if (entry && options.verify_fault) {
         // Fault injection: a definition whose entry block never ends; only the LLVM verifier
         // can reject it (the builder takes it as already terminated).
         module.declare({"crux.fault", types.void_type(), {}, {}, {}});

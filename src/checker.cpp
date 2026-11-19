@@ -717,7 +717,49 @@ void charge_value_results(Program& program, Source& source, const Type& type, Sp
                     span);
     }
 }
+// Whether nominal type `name` (an enumeration or a structure) holds an array by value; memoized
+// once traits are final. A name that is neither has no fields, holds no array and is never
+// memoized, so after settle_lowering_memos every lookup is a read (P1c 13).
+bool nominal_contains_array(const Program& program, const std::string& name, bool enumeration) {
+    if (program.traits_final) {
+        if (auto hit = program.nominal_contains_array->find(name);
+            hit != program.nominal_contains_array->end()) {
+            return hit->second;
+        }
+    }
+    bool found_array = false;
+    if (enumeration) {
+        for (const auto& variant : program.enumerations->at(name)->variants) {
+            for (const auto& field : variant.fields) {
+                found_array = found_array || contains_array(program, field.type);
+            }
+        }
+    } else if (auto found = program.structures->find(name); found != program.structures->end()) {
+        for (const auto& field : found->second->fields) {
+            found_array = found_array || contains_array(program, field.type);
+        }
+    } else {
+        return false;
+    }
+    if (program.traits_final) {
+        program.nominal_contains_array->emplace(name, found_array);
+    }
+    return found_array;
+}
 } // namespace
+void settle_lowering_memos(const Program& program) {
+    if (!program.traits_final) {
+        return;
+    }
+    for (const auto& [name, enumeration] : *program.enumerations) {
+        (void)enumeration;
+        nominal_contains_array(program, name, true);
+    }
+    for (const auto& [name, structure] : *program.structures) {
+        (void)structure;
+        nominal_contains_array(program, name, false);
+    }
+}
 bool contains_array(const Program& program, const Type& type) {
     if (type.form == Type::Array) {
         return true;
@@ -734,29 +776,7 @@ bool contains_array(const Program& program, const Type& type) {
     if (type.form != Type::Named || type.bits()) {
         return false;
     }
-    if (program.traits_final) {
-        if (auto hit = program.nominal_contains_array->find(type.name);
-            hit != program.nominal_contains_array->end()) {
-            return hit->second;
-        }
-    }
-    bool found_array = false;
-    if (type.traits && type.traits->enumeration) {
-        for (const auto& variant : program.enumerations->at(type.name)->variants) {
-            for (const auto& field : variant.fields) {
-                found_array = found_array || contains_array(program, field.type);
-            }
-        }
-    } else if (auto found = program.structures->find(type.name);
-               found != program.structures->end()) {
-        for (const auto& field : found->second->fields) {
-            found_array = found_array || contains_array(program, field.type);
-        }
-    }
-    if (program.traits_final) {
-        program.nominal_contains_array->emplace(type.name, found_array);
-    }
-    return found_array;
+    return nominal_contains_array(program, type.name, type.traits && type.traits->enumeration);
 }
 namespace {
 // Trait-dependent array checks run once nominal traits are settled.

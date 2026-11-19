@@ -1,0 +1,22 @@
+// Worker pool for parallel lowering + codegen (fast-builds P1c step 13, D37): runs one task per
+// CGU on threads that each reserve the frontend stack (lowering recurses like the frontend) and
+// sit under the caller's CrashGuard (CrashGuard::ThreadScope).
+#pragma once
+
+#include <cstddef>
+#include <exception>
+#include <functional>
+#include <vector>
+
+namespace crux {
+// Runs task(i) for i = 0 .. count - 1 on min(workers, count) threads (indexes handed out in
+// increasing order); workers <= 1, count <= 1 or no thread started -> on the calling thread, in
+// order. task returns false when index i failed (an exception escaping it counts as failure and
+// is kept). Once an index has failed, no higher index is started, so every index below the
+// lowest failure has run. Returns the escaped exception per index (null when none). The caller
+// must hold a CrashGuard when the tasks may fault; the workers join it for their lifetime.
+std::vector<std::exception_ptr> run_pool(size_t workers, size_t count,
+                                         const std::function<bool(size_t)>& task);
+// Worker count when the user gives none: one per hardware thread (at least 1), at most `count`.
+size_t default_workers(size_t count);
+} // namespace crux

@@ -44,6 +44,9 @@ bool initialize_target(const LlvmApi& api, std::string_view triple) {
 }
 } // namespace
 
+bool initialize_llvm_target(std::string_view triple) {
+    return initialize_target(llvm_api(), triple);
+}
 EmitResult emit_object(LLVMModuleRef module, const EmitOptions& options) {
     const LlvmApi& api = llvm_api();
     EmitResult result;

@@ -166,7 +166,8 @@ void help() {
            "  crux new DIRECTORY [--lib]\n"
            "  crux add ALIAS --path DIRECTORY\n"
            "  crux fetch|check|build|run|test|plan [--manifest-path PATH] [--locked] [--offline]\n"
-           "  crux build|run [--release] [-o PATH] [--timings PATH.json]\n"
+           "  crux build|run [--release] [-o PATH] [--timings PATH.json] [-j N]  (codegen "
+           "threads)\n"
            "  crux check|build|run|test [--error-limit N]  (per-file parser errors, 0 = "
            "unlimited)\n"
            "  crux test [--release]  (standalone tests/*.cx programs; zero means success)\n"
@@ -194,7 +195,7 @@ int run_project(int argc, char** argv) {
         fs::path manifest = fs::current_path(), output, path, timings;
         std::vector<std::string> positional;
         bool release = false, library = false;
-        std::string target = host, error_limit;
+        std::string target = host, error_limit, jobs;
         for (int i = 2; i < argc; ++i) {
             const std::string arg = argv[i];
             auto value = [&]() -> std::string {
@@ -226,6 +227,12 @@ int run_project(int argc, char** argv) {
                 if (!crux::parse_count(error_limit)) {
                     throw cp::Error("PKG0001",
                                     "--error-limit takes a decimal count (0 = unlimited)");
+                }
+            } else if (arg == "-j") {
+                jobs = value();
+                const auto count = crux::parse_count(jobs);
+                if (!count || *count == 0) {
+                    throw cp::Error("PKG0001", "-j takes a positive decimal thread count");
                 }
             } else if (arg == "-o") {
                 output = value();
@@ -381,6 +388,9 @@ int run_project(int argc, char** argv) {
             }
             if (!error_limit.empty()) {
                 command.insert(command.end(), {"--error-limit", error_limit});
+            }
+            if (!jobs.empty() && report.command != "check") {
+                command.insert(command.end(), {"-j", jobs});
             }
             if (report.command != "check") {
                 if (destination.empty()) {

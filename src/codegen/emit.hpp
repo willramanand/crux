@@ -6,6 +6,7 @@
 
 #include <llvm-c/Types.h>
 #include <string>
+#include <string_view>
 
 namespace crux {
 struct EmitOptions {
@@ -21,6 +22,11 @@ struct EmitResult {
 // `module`.
 // Throws std::runtime_error only when the LLVM library cannot be loaded (llvm_api()).
 EmitResult emit_object(LLVMModuleRef module, const EmitOptions& options);
+// Registers the LLVM target for `triple` (x86_64-* only; once per process) and returns whether
+// it is available. emit_object calls it too; the driver calls it on the main thread before the
+// CGU pool starts (P1c 13), so workers only read LLVM's target registry.
+// Throws std::runtime_error only when the LLVM library cannot be loaded (llvm_api()).
+bool initialize_llvm_target(std::string_view triple);
 struct LlvmApi;
 // RAII (D24): routes LLVM fatal errors (report_fatal_error) to crash_fatal_error (crash.hpp) for
 // its lifetime, then restores LLVM's default handler.

@@ -250,7 +250,8 @@ class GeneratorTests(unittest.TestCase):
     def test_cgu_objects_deterministic(self):
         # P1c 12a (D33): an O0 build makes one object per module, each from its own module, and
         # five cold builds of the 10k project write byte-identical objects and executables
-        # (lld-link /Brepro on Windows: no timestamp in the image).
+        # (lld-link /Brepro on Windows: no timestamp in the image). P1c 13: whatever the codegen
+        # thread count (`crux build -j N` passed through to cruxc; none = one per hardware thread).
         project = fresh("cgu-determinism")
         shutil.copytree(self.base / "crux", project)
         app = project / "app"
@@ -260,9 +261,9 @@ class GeneratorTests(unittest.TestCase):
         modules = len(list((app / "src").glob("*.cx")))
         self.assertEqual(modules, self.info["shape"]["modules"] + 1)  # the units + main
         digests = []
-        for build in range(5):
+        for build, jobs in enumerate((["-j", "1"], ["-j", "8"], [], ["-j", "4"], ["-j", "1"])):
             shutil.rmtree(app / ".crux", ignore_errors=True)
-            run = subprocess.run([str(TOOL), "build", "--manifest-path", str(app / "crux.toml"), "--offline",
+            run = subprocess.run([str(TOOL), "build", "--manifest-path", str(app / "crux.toml"), "--offline", *jobs,
                                   "--timings", str(timings)], capture_output=True, text=True, timeout=600)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             counters = json.loads(timings.read_text())["counters"]

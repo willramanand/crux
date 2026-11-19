@@ -1460,6 +1460,87 @@ class CompilerTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout)
                 self.assertEqual(subprocess.run([str(output)]).returncode, 42)
 
+    # P1c 13 (D37): a program of several CGUs, each module calling the next.
+    PARALLEL_MODULES = {"main.cx": "module app; import m1; fn main():i32{return m1::f(0);}"}
+    for index in range(1, 8):
+        PARALLEL_MODULES["m%d.cx" % index] = (
+            "module m%d; %s pub fn f(x:i32):i32{ let s: i32[3] = [x, 1, 2]; return %s; }"
+            % (index, "import m%d;" % (index + 1) if index < 7 else "",
+               "m%d::f(x + s[1] + %d)" % (index + 1, index) if index < 7 else "x + s[2] + 7"))
+    PARALLEL_EXIT = sum(range(1, 7)) + 6 + 2 + 7
+
+    def parallel_build(self, source, label, *extra, env=None):
+        output = source.parent / (label + (".exe" if os.name == "nt" else ""))
+        timing = source.parent / (label + ".json")
+        command = [str(COMPILER), "build", str(source), "-o", str(output), "--cache-root",
+                   str(source.parent / ("cache-" + label)), "--timings", str(timing), "--format", "json", *extra]
+        result = subprocess.run(command, cwd=WORK, env=env, capture_output=True, text=True, timeout=120)
+        return result, output, timing
+
+    def test_parallel_codegen_matches_serial(self):
+        """P1c 13 (D37): -j1 and -j8 write byte-identical objects and executables; stage times sum
+        per CGU, cgu_codegen is the pool's wall time, counters do not depend on -j."""
+        caps = json.loads(self.invoke("capabilities", "--format", "json").stdout)
+        self.assertIn("parallel_codegen", caps["features"])
+        source = self.module_fixture(self.PARALLEL_MODULES)
+        digests, counters = {}, {}
+        for jobs in ("1", "8", "3"):
+            result, output, timing = self.parallel_build(source, "j" + jobs, "-j", jobs)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(subprocess.run([str(output)], timeout=10).returncode, self.PARALLEL_EXIT)
+            data = json.loads(timing.read_text())
+            self.assertEqual(data["schema_version"], "0.2")
+            self.assertIn("cgu_codegen", data["milliseconds"])
+            counters[jobs] = data["counters"]
+            objects = sorted((source.parent / ("cache-j" + jobs)).rglob("cgu-*.o"))
+            self.assertEqual(len(objects), 8)
+            digests[jobs] = {**{p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in objects},
+                             "exe": hashlib.sha256(output.read_bytes()).hexdigest()}
+        self.assertEqual(counters["1"]["cgus_built"], 8)
+        self.assertEqual(counters["8"], counters["1"])
+        self.assertEqual(counters["3"], counters["1"])
+        self.assertEqual(digests["8"], digests["1"])
+        self.assertEqual(digests["3"], digests["1"])
+        # No thread can start: the calling thread builds every CGU, same objects.
+        env = dict(os.environ, CRUX_INTERNAL_STACK_THREAD="fail")
+        result, output, _ = self.parallel_build(source, "nothreads", "-j", "8", env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        objects = sorted((source.parent / "cache-nothreads").rglob("cgu-*.o"))
+        self.assertEqual({p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in objects},
+                         {k: v for k, v in digests["1"].items() if k != "exe"})
+        for bad in ("0", "x", "-1"):
+            result, _, _ = self.parallel_build(source, "bad", "-j", bad)
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertEqual([d["code"] for d in json.loads(result.stdout)["diagnostics"]], ["E0005"])
+
+    def test_parallel_codegen_contains_worker_faults(self):
+        """P1c 13: an LLVM fatal error, crash or abort in CGU k on a worker thread (-j4) ends the
+        build with one E9001 report and an ordinary exit (fatal 1, crash 70), never a signal or
+        exception status; the next build succeeds. RED: a worker without
+        CrashGuard::ThreadScope takes the signal / exception default instead."""
+        source = self.module_fixture(self.PARALLEL_MODULES)
+        crash = "internal compiler error: compiler crashed during code generation; please report"
+        for cgu in ("3", "6"):
+            for fault, status, message in (
+                    ("llvm-fatal", 1, "internal compiler error: LLVM failed: Cannot select: intrinsic %llvm.aarch64.irg; please report"),
+                    ("llvm-crash", 70, crash), ("llvm-abort", 70, crash)):
+                with self.subTest(fault=fault, cgu=cgu):
+                    env = dict(os.environ, CRUX_INTERNAL_IR_FAULT=fault, CRUX_INTERNAL_IR_FAULT_CGU=cgu)
+                    result, output, _ = self.parallel_build(source, "fault", "-j", "4", env=env)
+                    self.assertEqual(result.returncode, status, (result.returncode, result.stdout, result.stderr))
+                    report = json.loads(result.stdout)
+                    self.assertEqual(report["checks"]["code_generation"], "failed", report)
+                    self.assertEqual([(d["code"], d["message"]) for d in report["diagnostics"]],
+                                     [("E9001", message)], report)
+                    clean = {k: v for k, v in os.environ.items() if not k.startswith("CRUX_INTERNAL_IR_FAULT")}
+                    result, output, _ = self.parallel_build(source, "fault", "-j", "4", env=clean)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual(subprocess.run([str(output)], timeout=10).returncode, self.PARALLEL_EXIT)
+        # An index past the last CGU injects nothing.
+        env = dict(os.environ, CRUX_INTERNAL_IR_FAULT="llvm-crash", CRUX_INTERNAL_IR_FAULT_CGU="8")
+        result, _, _ = self.parallel_build(source, "fault", "-j", "4", env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     # P1b 11c: LLVM's IR parser is reachable only through the ir-text fault hook; normal builds
     # hand LLVM the module the builder made, never text another process could have written.
     def test_ir_parser_only_under_fault_hook(self):
@@ -3416,6 +3497,14 @@ fn main():i32{
             counts.append(json.loads(timing.read_text())["counters"]["cgus_built"])
         # O0: main + 4 buckets of `big` = modules (2) + 3; O2: the one whole-program CGU.
         self.assertEqual(counts,[5,1])
+        # P1c 13: the buckets built serially and on 8 threads are byte-identical.
+        objects={}
+        for jobs in ("1","8"):
+            result,_,_=self.parallel_build(source,"bucket-j"+jobs,"-j",jobs)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            objects[jobs]={p.name:p.read_bytes() for p in (source.parent/("cache-bucket-j"+jobs)).rglob("cgu-*.o")}
+        self.assertEqual(len(objects["1"]),5)
+        self.assertEqual(objects["8"],objects["1"])
 
     @unittest.skipIf(os.name=="nt","POSIX FIFO regression")
     def test_fifo_sources_do_not_block(self):
