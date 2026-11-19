@@ -74,11 +74,11 @@
      "cgus_built": 1,
      "cgus_reused": 20,
      "processes_spawned": 1,
-     "bytes_hashed": 1321628
+     "bytes_hashed": 1088498
     }
    },
-   "recorded_utc": "2026-11-19T11:31:37+00:00",
-   "reason": "P1c 15 input manifest (D42): cold +356401 = keyed digests of every source for the input manifest; noop 732085 -> 356401 = only the recorded sources are re-hashed (no frontend, no CGU keys, no IR validation); one-body +589535 = 356401 manifest write + 233134 hashed by the fast path up to the edited file before it falls back",
+   "recorded_utc": "2026-11-19T12:00:27+00:00",
+   "reason": "P1c 15 perf: fast-path checks run in parallel and count bytes only on a hit; a one-body miss no longer adds the fast-path bytes it hashed before finding the edit (-233130); noop unchanged",
    "crux_version": "crux 0.3.12-prototype"
   }
  },
@@ -157,6 +157,11 @@
    "platform": "windows-amd64",
    "recorded_utc": "2026-11-19T11:31:37+00:00",
    "reason": "P1c 15 input manifest (D42): cold +356401 = keyed digests of every source for the input manifest; noop 732085 -> 356401 = only the recorded sources are re-hashed (no frontend, no CGU keys, no IR validation); one-body +589535 = 356401 manifest write + 233134 hashed by the fast path up to the edited file before it falls back"
+  },
+  {
+   "platform": "windows-amd64",
+   "recorded_utc": "2026-11-19T12:00:27+00:00",
+   "reason": "P1c 15 perf: fast-path checks run in parallel and count bytes only on a hit; a one-body miss no longer adds the fast-path bytes it hashed before finding the edit (-233130); noop unchanged"
   }
  ]
 }

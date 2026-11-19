@@ -14,11 +14,14 @@
 #include "stack.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <set>
 #include <string_view>
+#include <tuple>
 #ifdef _WIN32
 #include <process.h>
 #else
@@ -647,19 +650,37 @@ static int run_compiler(int argc, char** argv) {
                     !digest_equal(first.digest, product_digest(secret, entry_read->text))) {
                     return false;
                 }
-                timings.counters.bytes_hashed += entry_read->text.size();
-                for (size_t i = 1; i < recorded->files.size(); ++i) {
-                    const auto& file = recorded->files[i];
-                    const auto now = file_product_digest(secret, file.path, source_size_limit());
-                    if (!now || now->size != file.size || !digest_equal(now->digest, file.digest)) {
-                        return false;
-                    }
-                    timings.counters.bytes_hashed += now->size;
+                // The other sources and the probes are independent reads: checked on the worker
+                // pool (-j), stopping at the first difference (100k: ~1400 probes, ~200 files).
+                const size_t other_files = recorded->files.size() - 1;
+                const size_t items = other_files + recorded->probes.size();
+                std::atomic<bool> unchanged{true};
+                const auto escaped = run_pool(
+                    jobs ? std::min(jobs, items) : default_workers(items), items, [&](size_t item) {
+                        bool equal = false;
+                        if (item < other_files) {
+                            const auto& file = recorded->files[item + 1];
+                            const auto now =
+                                file_product_digest(secret, file.path, source_size_limit());
+                            equal = now && now->size == file.size &&
+                                    digest_equal(now->digest, file.digest);
+                        } else {
+                            const auto& probe = recorded->probes[item - other_files];
+                            equal = evaluate_probe(probe) == probe.result;
+                        }
+                        if (!equal) {
+                            unchanged = false;
+                        }
+                        return equal;
+                    });
+                if (!unchanged || std::any_of(escaped.begin(), escaped.end(),
+                                              [](const auto& error) { return error != nullptr; })) {
+                    return false;
                 }
-                for (const auto& probe : recorded->probes) {
-                    if (evaluate_probe(probe) != probe.result) {
-                        return false;
-                    }
+                // Deterministic work counter: a hit hashed every recorded source once (a miss
+                // stops at a thread-order-dependent point and counts none of it).
+                for (const auto& file : recorded->files) {
+                    timings.counters.bytes_hashed += file.size;
                 }
                 // The destinations this build would refuse (the slow path reports them).
                 const auto protects = [&](const fs::path& destination) {
@@ -1366,7 +1387,17 @@ static int run_compiler(int argc, char** argv) {
                     record.files.push_back(
                         {unit->source->path, text_now.size(), product_digest(secret, text_now)});
                 }
-                record.probes = program.inputs_log;
+                // The loader asks the same question many times (every importer probes its
+                // imports): one record per distinct (kind, path, other, result), first-seen order.
+                std::set<std::tuple<char, std::string_view, std::string_view, std::string_view>>
+                    seen;
+                for (const auto& probe : program.inputs_log) {
+                    if (seen.emplace(static_cast<char>(probe.kind), probe.path, probe.other,
+                                     probe.result)
+                            .second) {
+                        record.probes.push_back(probe);
+                    }
+                }
                 text = format_input_manifest(secret, record, input_manifest_size_bound());
             }
             if (text) {
