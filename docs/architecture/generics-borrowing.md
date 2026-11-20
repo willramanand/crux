@@ -19,7 +19,7 @@ compiles it; d5 runs all of them as `tests/r4_paper/*.cx`.
 | `T` | move, borrow, store in owned sites, drop implicitly | owned; not linear; no `Result` inside; no loans |
 | `T: Copy` | + copy | + must be copyable (spec l.167-169) |
 | `T: Linear` | - implicit drop / overwrite / `discard` | + linear, + result-bearing |
-| `ref T` (Q3) | - owned storage; values carry opaque loans, live until the drop point | + borrowed: refs, views, ref structs, closures, `&I` |
+| `ref T` (Q3) | - owned storage; opaque loans held to drop | + borrowed: refs, views, ref structs, closures, `&I` |
 | `F: Fn..` | as `ref F` + call | non-linear closures, fn pointers, named fns |
 | `F: Linear + FnOnce..` | as `F: FnOnce..` - implicit drop (must call) | + linear closures |
 
@@ -73,7 +73,9 @@ compiles it; d5 runs all of them as `tests/r4_paper/*.cx`.
 125. D125: closures: capture rules l.451-456; a borrowing closure = anonymous ref struct, one scope. Param and result
      types are written (l.449) -> no signature inference. A closure result may borrow only from its params (l.206
      default), never from captures (E0204). Copyable iff every capture is copyable and none is `&mut` (l.237).
-     Linear iff a `[move x]` capture is linear or result-bearing (aggregate rule l.367 on l.452). Such a closure
+     Linear iff a `[move x]` capture is linear or result-bearing (aggregate rule l.367 on l.452); in a generic body
+     a `[move t]` capture of a `T: Linear` param counts as linear (an instance may be), so `fn g<T: Linear>(t: T)
+     { run(fn [move t]() { .. }); }` with plain `run<F: FnOnce()>` -> bound error at the call (K19). Such a closure
      implements only FnOnce, never Fn / FnMut (the call-by-value of Fn / FnMut would be the body's only way to
      consume the closure, leaving the capture unconsumed): only `Linear + FnOnce..` params admit it; plain
      `F: Fn..` / `FnOnce..` -> bound error at the call. Its body is checked as the owner of `self` and must consume
@@ -138,13 +140,16 @@ compiles it; d5 runs all of them as `tests/r4_paper/*.cx`.
   included (else E0206, D110); (b) `&mut self.rest[0]` returned -> E0204, `self.rest.slice(..)` while it lives ->
   E0202, so P1b splits (Q9); (c) caller holds two split items on one exclusive loan (D124); (d) shared `fn peek(self:
   &ItemsMut<T>): &T? from self.rest { return &self.rest[0]; }` -> E0204 at `peek` (a shared view of an exclusive
-  field borrows the field, D124), so `let p = it.peek(); let a = it.next(); *a? += 1; read(*p?)` never compiles.
+  field borrows the field, D124), so `let p = it.peek(); if let a = it.next() { *a += 1; } if let q = p { read(*q);
+  }` never compiles.
   b7 / c5 (K16d test home c5; c4 model + generator include it).
 - K17 instance-only errors: `T := Result<..>` (D120 bound), `N - 1` at N = 0 (runtime trap), polymorphic recursion
   (E0002, D117), two bounds giving one method name (E0405, D118). c3-c6.
 - K19 linear closure: `[move cb]` (cb linear / a result) passed to plain `F: FnOnce` / `F: Fn` or put in `new` ->
   E04xx / bound error (D125); `Linear + FnOnce` body dropping `f` uncalled -> E0208; closure with a linear capture
-  whose body only reads it (`fn [move cb]() { cb.peek(); }`, never Fn / FnMut) -> E0208 at the closure. d3 / d4.
+  whose body only reads it (`fn [move cb]() { cb.peek(); }`, never Fn / FnMut) -> E0208 at the closure. Generic:
+  `fn g<T: Linear>(t: T) { run(fn [move t]() { .. }); }` (plain `F: FnOnce`) -> bound error (D125). d3 / d4; c4
+  generator case.
 - K20 dropck, generic: `let t = make(&buf); use(&t); buf.clear();` with `ref T` -> E0202 (D122); also `let w: W<T> =
   { t: make(&buf) }; use(&w); buf.clear();` (`ref struct W<ref T> { t: T; }`) and a `[move t]` closure, same E0202.
   c5 + c4 model.
@@ -300,8 +305,8 @@ fn setup(bus: &mut Bus) { bus.on(wrap(Counter { hits: 0 }, Counter.record)); }
 - b6 +K8 store-through, K10 drop-point trace. b7 +K16a/b, P1 `first` rule, P1b shape.
 - c2 interface flags {copy, linear, result-bearing, ref} + bounds; D127 overlap (K21), K9.
 - c3 +D120 / D121 bound checks, D123 `first` / `max_by` contracts, D126 void + C-compat (K22), Q7 `swap`, Q9 split,
-  P4 `submit_both`. c4 recheck + generator (K20, K16d cases). c5 +`ref` (D122, D124), K11, K15, K16c / d, K20.
-  c6 +Q6, bare const (D126). c7 +float `Eq` (D127), Q5 spec fix.
+  P4 `submit_both`. c4 recheck + generator (K20, K16d, K19 generic cases). c5 +`ref` (D122, D124), K11, K15,
+  K16c / d, K20. c6 +Q6, bare const (D126). c7 +float `Eq` (D127), Q5 spec fix.
 - d2 +K7. d3 +Fn implies `ref`, D125, K14, K19 bound. d4 +K13, K19 `new`, P5. d5 runs P1-P5, friction log K6 / Q2.
 
 ## Notes (filled per step)
