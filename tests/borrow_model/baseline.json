@@ -1,0 +1,14 @@
+{
+  "fast": {
+    "seeds": 300,
+    "start": 0,
+    "imprecise": 3,
+    "over_strict": 0
+  },
+  "slow": {
+    "seeds": 20000,
+    "start": 0,
+    "imprecise": 69,
+    "over_strict": 32
+  }
+}

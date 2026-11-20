@@ -1,0 +1,154 @@
+"""Hand cases + adversarial seeds for the reference borrow model (D108).
+
+model_cases(): (name, Program, expected model verdict) -- the model's own regression tests.
+compiler_seeds(): (id, Crux text, catalogue target) -- K1-K8 from generics-borrowing.md
+"Adversarial catalogue", run through cruxc so today's verdicts are on record
+(r4-foundations.md Notes a2). K-seeds inside the core subset are written in the model AST and
+rendered; K7 / K8 fall outside it (no generic / nested reference types) and are raw text.
+"""
+
+from __future__ import annotations
+
+from gen import I32M, I32S, ITS, render
+from model import Func, Program
+
+LIT = ("lit", 1)
+NEW = ("new",)
+
+
+def f(*body):
+    return Func("f", [], None, list(body))
+
+
+def g(pk, qk, *body):
+    return Func("g", [("p", pk), ("q", qk)], pk, list(body), "p")
+
+
+def prog(*funcs):
+    return Program(list(funcs))
+
+
+def n(name):
+    return ("decl", name, "int", LIT)
+
+
+def x(name):
+    return ("decl", name, "own", NEW)
+
+
+def ref(name, t, e):
+    return ("decl", name, t, e)
+
+
+def rd(name, place):
+    return ("decl", name, "int", ("read", place))
+
+
+def bor(mut, place):
+    return ("borrow", mut, place)
+
+
+V, FLD, DEREF = (lambda a: ("var", a)), (lambda a, b: ("field", a, b)), (lambda a: ("deref", a))
+
+# Adversarial catalogue seeds in the model subset: id -> (Program, target accept?).
+K = {
+    # K1 NLL 1: loan past its last use, then a conflicting write.
+    "K1": (prog(f(x("x1"), ref("r1", I32S, bor(False, FLD("x1", "a"))), rd("v1", DEREF("r1")),
+                  ("assign", FLD("x1", "a"), LIT), ("bump", bor(True, FLD("x1", "a"))))), True),
+    # K2 NLL 2 (P2 bump): loan made in the arm, the arm returns, mutation after.
+    "K2": (prog(g(I32M, I32S, ("if", [ref("r1", I32M, bor(True, DEREF("p"))), ("return", ("mover", "r1"))], None),
+                  ("assign", DEREF("p"), LIT), ("return", ("mover", "p"))), f()), True),
+    # K3 NLL 3 / Polonius: loan made before the branch, returned in one arm, mutation after.
+    "K3": (prog(g(I32M, I32S, ref("r1", I32M, bor(True, DEREF("p"))), ("if", [("return", ("mover", "r1"))], None),
+                  ("assign", DEREF("p"), LIT), ("return", ("mover", "p"))), f()), True),
+    # K4 NLL 4: `&mut` cursor reassigned from its own reborrow in a loop.
+    "K4": (prog(f(n("n1"), ref("r1", I32M, bor(True, V("n1"))),
+                  ("while", [ref("r2", I32M, bor(True, DEREF("r1"))), ("assign_ref", "r1", ("mover", "r2"))]),
+                  ("assign", DEREF("r1"), LIT))), True),
+    # K5 Polonius loop: get-or-advance cursor returned from inside the loop.
+    "K5": (prog(g(I32M, I32S, ref("r1", I32M, bor(True, DEREF("p"))),
+                  ("while", [("if", [("return", ("mover", "r1"))], None),
+                             ("assign_ref", "r1", bor(True, DEREF("r1")))]),
+                  ("return", ("mover", "r1"))), f()), True),
+    # K6 two-phase `v.push(v.len())`: an exclusive argument then a read of the same place.
+    "K6": (prog(g(I32M, I32S, ("return", ("mover", "p"))),
+                f(n("n1"), ref("r1", I32M, ("g", bor(True, V("n1")), bor(False, V("n1")))))), False),
+}
+
+RAW = {
+    # K7 rust#25860: implied bounds + fn-pointer variance. Needs generics / fn types (none today).
+    "K7": ("module k7;\nfn pick<T>(a: T): T { return a; }\nfn main() { }\n",
+           "cannot arise (D126, D128): no generic / fn-pointer types"),
+    # K8 `&mut` invariance / store-through.
+    "K8": ("module k8;\nfn f(x: &mut &i32, y: &i32) { *x = y; }\nfn main() { }\n", "E0204 (D128)"),
+}
+
+
+def model_cases():
+    cases = []
+    # Basic core rules.
+    cases += [
+        ("disjoint fields", prog(f(x("x1"), ref("r1", I32M, bor(True, FLD("x1", "a"))),
+                                   ref("r2", I32S, bor(False, FLD("x1", "b"))),
+                                   ("assign", DEREF("r1"), LIT), rd("v1", DEREF("r2")))), True),
+        ("read under &mut", prog(f(n("n1"), ref("r1", I32M, bor(True, V("n1"))), rd("v1", V("n1")),
+                                   ("assign", DEREF("r1"), LIT))), False),
+        ("dead loan", prog(f(n("n1"), ref("r1", I32S, bor(False, V("n1"))), ("assign", V("n1"), LIT))), True),
+        ("move while borrowed", prog(f(x("x1"), ref("r1", I32S, bor(False, FLD("x1", "a"))),
+                                       ("decl", "x2", "own", ("move", "x1")), rd("v1", DEREF("r1")))), False),
+        ("use after maybe-move", prog(f(x("x1"), ("if", [("decl", "x2", "own", ("move", "x1"))], None),
+                                        rd("v1", FLD("x1", "a")))), False),
+        ("reinit after move", prog(f(x("x1"), ("take", "x1"), ("assign_own", "x1", NEW),
+                                     rd("v1", FLD("x1", "a")))), True),
+        ("escape block", prog(f(n("n1"), ref("r1", I32S, bor(False, V("n1"))),
+                                ("block", [n("n2"), ("assign_ref", "r1", bor(False, V("n2")))]),
+                                rd("v1", DEREF("r1")))), False),
+        ("from contract", prog(f(n("n1"), n("n2"),
+                                 ref("r1", I32S, ("first", bor(False, V("n1")), bor(False, V("n2")))),
+                                 ("assign", V("n2"), LIT), rd("v1", DEREF("r1")))), True),
+        ("from contract kill", prog(f(n("n1"), n("n2"),
+                                      ref("r1", I32S, ("first", bor(False, V("n1")), bor(False, V("n2")))),
+                                      ("assign", V("n1"), LIT), rd("v1", DEREF("r1")))), False),
+        ("reborrow then parent", prog(f(n("n1"), ref("r1", I32M, bor(True, V("n1"))),
+                                        ref("r2", I32M, bor(True, DEREF("r1"))),
+                                        ("assign", DEREF("r2"), LIT), ("assign", DEREF("r1"), LIT))), True),
+        ("parent under reborrow", prog(f(n("n1"), ref("r1", I32M, bor(True, V("n1"))),
+                                         ref("r2", I32M, bor(True, DEREF("r1"))),
+                                         ("assign", DEREF("r1"), LIT), ("assign", DEREF("r2"), LIT))), False),
+        ("whole vs field", prog(f(x("x1"), ref("r1", ITS, bor(False, ("whole", "x1"))),
+                                  ("assign", FLD("x1", "a"), LIT), rd("v1", ("rfield", "r1", "b")))), False),
+        ("join keeps loan", prog(f(n("n1"), ref("r1", I32S, bor(False, V("n1"))),
+                                   ("if", [("assign_ref", "r1", bor(False, V("n1")))], [("assign", V("n1"), LIT)]),
+                                   rd("v1", DEREF("r1")))), False),
+        ("loop carried kill", prog(f(n("n1"), n("n2"), ref("r1", I32S, bor(False, V("n1"))),
+                                     ("while", [rd("v1", DEREF("r1")), ("assign_ref", "r1", bor(False, V("n2")))]),
+                                     ("assign", V("n2"), LIT), rd("v2", DEREF("r1")))), False),
+        ("loop reassign first", prog(f(n("n1"), n("n2"), ref("r1", I32S, bor(False, V("n1"))),
+                                       ("while", [rd("v1", DEREF("r1")), ("assign_ref", "r1", bor(False, V("n2")))]),
+                                       ("assign", V("n2"), LIT))), True),
+        ("break skips kill", prog(f(n("n1"), ref("r1", I32S, bor(False, V("n1"))),
+                                    ("while", [("break",)]), rd("v1", DEREF("r1")))), True),
+        ("return local", prog(g(I32S, I32S, n("n1"), ("return", bor(False, V("n1")))), f()), False),
+        ("return other param", prog(g(I32S, I32S, ("if", [("return", ("copy", "q"))], None),
+                                      ("return", ("copy", "p"))), f()), False),
+        ("return killed reborrow", prog(g(I32M, I32S, ref("r1", I32M, bor(True, DEREF("p"))),
+                                          ("assign", DEREF("p"), LIT), ("return", ("mover", "r1"))), f()), False),
+        ("callee result keeps loan", prog(g(I32M, I32S, ("return", ("mover", "p"))),
+                                          f(n("n1"), n("n2"), ref("r1", I32M, ("g", bor(True, V("n1")), bor(False, V("n2")))),
+                                            ("assign", V("n1"), LIT), ("assign", DEREF("r1"), LIT))), False),
+        ("callee reborrow of var", prog(g(I32M, I32S, ("return", ("mover", "p"))),
+                                        f(n("n1"), n("n2"), ref("r1", I32M, bor(True, V("n1"))),
+                                          ref("r2", I32M, ("g", ("copy", "r1"), bor(False, V("n2")))),
+                                          ("assign", DEREF("r1"), LIT), ("assign", DEREF("r2"), LIT))), False),
+        ("infinite reborrow chain", prog(f(n("n1"), ref("r1", I32M, bor(True, V("n1"))),
+                                           ("while", [("assign_ref", "r1", bor(True, DEREF("r1")))]),
+                                           ("assign", DEREF("r1"), LIT))), True),
+    ]
+    cases += [(k, p, ok) for k, (p, ok) in K.items()]
+    return cases
+
+
+def compiler_seeds():
+    out = [(k, render(p), "accept" if ok else "E0202 (D129)" if k == "K6" else "reject") for k, (p, ok) in K.items()]
+    out += [(k, text, target) for k, (text, target) in RAW.items()]
+    return sorted(out)

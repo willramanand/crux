@@ -1,0 +1,451 @@
+"""Reference borrow model (r4-foundations.md D108).
+
+An exact explicit-state checker for a small core of Crux, written independently of the C++
+borrow engine (src/borrowing.cpp) so the two do not share bugs.
+
+Semantics: a program is rejected when some execution trace (every `c` condition taken both
+ways) performs an invalid action:
+  - reads, moves or borrows a moved place;
+  - uses a reference value (deref, copy, move, reborrow, call argument, return) that holds a
+    loan an earlier conflicting access killed;
+  - returns a reference that does not derive from the `from` parameter (or points at a local).
+A conflicting access kills every loan it overlaps that the accessor does not itself hold: a
+write kills shared and exclusive loans, a read kills exclusive ones. Moving, reassigning or
+scope-ending an owner / local kills every loan into it. This is the trace form of "loans end
+at their last transitively dependent use" (spec section 6): the compiler's liveness + conflict
+check must reject exactly the programs with such a trace, up to its own conservatism.
+
+Loop states are explored to a fixpoint over canonicalised states (loan and allocation ids
+renamed in first-seen order, loans no value holds dropped), so the state space is finite and
+no unrolling bound is involved.
+
+Core rules only (D108): init / move, `&` / `&mut` (direct, field, whole-owner, reborrow),
+last use, `from`, if / while / break / continue / return. Extension point for H2's provenance
+model: `Ref.locs` is the provenance set.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+# ---------------------------------------------------------------- AST
+# Types: 'int', 'own', or ('&' | '&mut', 'i32' | 'Item').
+# Places: ('var', n) int local, ('field', x, f) owner field, ('whole', x) owner payload,
+#         ('deref', r) referent of r, ('rfield', r, f) field through an Item reference.
+# Expressions:
+#   ('lit', k) | ('read', place) | ('readcall', refexpr)                       -> int
+#   ('new',) | ('move', x)                                                     -> own
+#   ('borrow', mut, place) | ('copy', r) | ('mover', r) | ('first', e1, e2)
+#   | ('g', e1, e2)                                                            -> ref
+# Statements:
+#   ('decl', name, type, expr)   ('assign', place, intexpr)   ('assign_own', x, ownexpr)
+#   ('assign_ref', r, refexpr)   ('bump', refexpr)   ('take', x)
+#   ('if', then, else|None)   ('while', body)   ('block', body)
+#   ('break',)   ('continue',)   ('return', refexpr|None)
+
+
+@dataclass
+class Func:
+    name: str
+    params: list  # [(name, type)] -- only reference types; `c: bool` is implicit
+    ret: object  # reference type or None
+    body: list
+    ret_from: str | None = None
+
+
+@dataclass
+class Program:
+    funcs: list = field(default_factory=list)  # callee `g` (optional) first, then `f`
+
+
+class Reject(Exception):
+    def __init__(self, kind, detail):
+        super().__init__(f"{kind}: {detail}")
+        self.kind = kind  # 'moved' | 'invalid-ref' | 'escape'
+        self.detail = detail
+
+
+class Budget(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- state
+# vars: name -> (type, status, value); status 'ok' | 'moved'.
+#   int value None; own value alloc id; ref value Ref.
+# loans: id -> (locs frozenset, mut bool, killed bool)
+# locations: ('v', name) | ('h', alloc, field) | ('e', param, field|None)
+
+
+@dataclass(frozen=True)
+class Ref:
+    locs: frozenset
+    loans: frozenset
+    mut: bool
+    pointee: str  # 'i32' | 'Item'
+
+
+class State:
+    __slots__ = ("vars", "loans")
+
+    def __init__(self, vars_=None, loans=None):
+        self.vars = dict(vars_ or {})
+        self.loans = dict(loans or {})
+
+    def copy(self):
+        return State(self.vars, self.loans)
+
+    def fresh_loan(self, locs, mut):
+        lid = max(self.loans, default=-1) + 1
+        self.loans[lid] = (frozenset(locs), mut, False)
+        return lid
+
+    def fresh_alloc(self):
+        used = {v for (t, s, v) in self.vars.values() if t == "own" and v is not None}
+        for (t, s, v) in self.vars.values():
+            if isinstance(v, Ref):
+                used |= {loc[1] for loc in v.locs if loc[0] == "h"}
+        for locs, _, _ in self.loans.values():
+            used |= {loc[1] for loc in locs if loc[0] == "h"}
+        return max(used, default=-1) + 1
+
+    def kill(self, locs, write, held=frozenset()):
+        for lid, (llocs, mut, killed) in list(self.loans.items()):
+            if killed or lid in held or not (llocs & locs):
+                continue
+            if write or mut:
+                self.loans[lid] = (llocs, mut, True)
+
+    def canon(self):
+        """-> (key, equivalent state) with canonical ids, so loop exploration is finite.
+
+        Allocations are renamed in first-seen order over the sorted variables. Loans no value
+        holds are dropped (nothing can use them again). Loans with the same locations, mode,
+        killed flag and holder set behave identically from here on (an accessor holds both or
+        neither), so they merge into one: this bounds reborrow chains like `r = &mut *r`.
+        """
+        amap = {}
+
+        def a(x):
+            return amap.setdefault(x, len(amap))
+
+        def loc(lc):
+            return ("h", a(lc[1]), lc[2]) if lc[0] == "h" else lc
+
+        names = sorted(self.vars)
+        for name in names:  # allocation order: owners first, then reference targets
+            t, s, v = self.vars[name]
+            if t == "own" and v is not None:
+                a(v)
+        for name in names:
+            v = self.vars[name][2]
+            if isinstance(v, Ref):
+                for lc in sorted(v.locs, key=repr):
+                    if lc[0] == "h":
+                        a(lc[1])
+        holders = {}
+        for name in names:
+            v = self.vars[name][2]
+            if isinstance(v, Ref):
+                for lid in v.loans:
+                    holders.setdefault(lid, []).append(name)
+        groups = {}
+        for lid, hs in holders.items():
+            locs, mut, killed = self.loans[lid]
+            gkey = (tuple(sorted(repr(loc(x)) for x in locs)), mut, killed, tuple(hs))
+            groups.setdefault(gkey, []).append(lid)
+        lmap, out_loans = {}, {}
+        for new, gkey in enumerate(sorted(groups)):
+            for old in groups[gkey]:
+                lmap[old] = new
+            locs, mut, killed = self.loans[groups[gkey][0]]
+            out_loans[new] = (frozenset(loc(x) for x in locs), mut, killed)
+        out_vars = {}
+        for name in names:
+            t, s, v = self.vars[name]
+            if t == "own" and v is not None:
+                v = a(v)
+            elif isinstance(v, Ref):
+                v = Ref(frozenset(loc(x) for x in v.locs), frozenset(lmap[i] for i in v.loans),
+                        v.mut, v.pointee)
+            out_vars[name] = (t, s, v)
+        st = State(out_vars, out_loans)
+        key = (tuple((n, repr(t), s, _vkey(v)) for n, (t, s, v) in out_vars.items()),
+               tuple(sorted((i, tuple(sorted(map(repr, l))), m, k)
+                            for i, (l, m, k) in out_loans.items())))
+        return key, st
+
+
+def _vkey(v):
+    if isinstance(v, Ref):
+        return ("ref", tuple(sorted(map(repr, v.locs))), tuple(sorted(v.loans)), v.mut, v.pointee)
+    return v
+
+
+# ---------------------------------------------------------------- evaluation
+
+
+class Checker:
+    def __init__(self, program, budget=200_000):
+        self.program = program
+        self.budget = budget
+        self.steps = 0
+        self.callee = next((f for f in program.funcs if f.name == "g"), None)
+
+    def tick(self):
+        self.steps += 1
+        if self.steps > self.budget:
+            raise Budget()
+
+    # -- values -------------------------------------------------------------
+    def var(self, st, name, allow_moved=False):
+        t, s, v = st.vars[name]
+        if s == "moved" and not allow_moved:
+            raise Reject("moved", name)
+        return t, v
+
+    def use_ref(self, st, r):
+        for lid in r.loans:
+            if st.loans[lid][2]:
+                raise Reject("invalid-ref", f"loan {lid}")
+
+    def owner_locs(self, alloc):
+        return frozenset({("h", alloc, "a"), ("h", alloc, "b")})
+
+    def place(self, st, p):
+        """-> (locs, held loans, mutable-through) after checking the access path."""
+        kind = p[0]
+        if kind == "var":
+            self.var(st, p[1])
+            return frozenset({("v", p[1])}), frozenset(), True
+        if kind in ("field", "whole"):
+            _, alloc = self.var(st, p[1])
+            locs = self.owner_locs(alloc)
+            if kind == "field":
+                locs = frozenset({("h", alloc, p[2])})
+            return locs, frozenset(), True
+        if kind in ("deref", "rfield"):
+            _, r = self.var(st, p[1])
+            self.use_ref(st, r)
+            locs = r.locs
+            if kind == "rfield":
+                locs = frozenset(lc for lc in locs if lc[-1] == p[2])
+            return locs, r.loans, r.mut
+        raise AssertionError(p)
+
+    def access(self, st, p, write):
+        locs, held, _ = self.place(st, p)
+        st.kill(locs, write, held)
+        return locs, held
+
+    def int_expr(self, st, e):
+        if e[0] == "lit":
+            return
+        if e[0] == "read":
+            self.access(st, e[1], False)
+            return
+        if e[0] == "readcall":
+            r = self.arg(st, e[1])
+            self.call_arg(st, r)
+            return
+        raise AssertionError(e)
+
+    def call_arg(self, st, r):
+        """A reference passed to a call: used now, its referent accessed by the callee."""
+        self.use_ref(st, r)
+        st.kill(r.locs, r.mut, r.loans)
+
+    def ref_expr(self, st, e):
+        k = e[0]
+        if k == "borrow":
+            mut, p = e[1], e[2]
+            locs, held = self.access(st, p, mut)
+            lid = st.fresh_loan(locs, mut)
+            pointee = "Item" if p[0] == "whole" or (p[0] == "deref" and self._pointee(st, p[1]) == "Item") else "i32"
+            return Ref(locs, held | {lid}, mut, pointee)
+        if k in ("copy", "mover"):
+            t, r = self.var(st, e[1])
+            self.use_ref(st, r)
+            if k == "mover":
+                st.vars[e[1]] = (t, "moved", None)
+            return r
+        if k in ("first", "g"):
+            a = self.arg(st, e[1])
+            b = self.arg(st, e[2])
+            # Both arguments are used at the call; the result keeps the `from` argument's loans.
+            self.call_arg(st, a)
+            self.call_arg(st, b)
+            return a
+        raise AssertionError(e)
+
+    def arg(self, st, e):
+        # A `&mut` variable passed directly is an implicit call reborrow (spec section 5): a
+        # fresh exclusive loan on its referent, which a returned borrow keeps.
+        if e[0] == "copy" and st.vars[e[1]][0][0] == "&mut":
+            e = ("borrow", True, ("deref", e[1]))
+        return self.ref_expr(st, e)
+
+    def _pointee(self, st, name):
+        return st.vars[name][2].pointee
+
+    # -- statements -----------------------------------------------------------
+    def stmt(self, st, s, out):
+        """Run s on st; append (kind, state) to out: 'n' normal, 'b' break, 'c' continue, 'r' return."""
+        self.tick()
+        k = s[0]
+        if k == "decl":
+            _, name, t, e = s
+            if t == "int":
+                self.int_expr(st, e)
+                st.vars[name] = (t, "ok", None)
+            elif t == "own":
+                st.vars[name] = (t, "ok", self.own_expr(st, e))
+            else:
+                st.vars[name] = (t, "ok", self.ref_expr(st, e))
+            out.append(("n", st))
+        elif k == "assign":
+            self.int_expr(st, s[2])
+            self.access(st, s[1], True)
+            out.append(("n", st))
+        elif k == "assign_own":
+            alloc = self.own_expr(st, s[2])
+            t, status, old = st.vars[s[1]]
+            if status == "ok":
+                st.kill(self.owner_locs(old), True)
+            st.vars[s[1]] = (t, "ok", alloc)
+            out.append(("n", st))
+        elif k == "assign_ref":
+            r = self.ref_expr(st, s[2])
+            t, _, _ = st.vars[s[1]]
+            st.vars[s[1]] = (t, "ok", r)
+            out.append(("n", st))
+        elif k == "bump":
+            r = self.arg(st, s[1])
+            self.call_arg(st, r)
+            out.append(("n", st))
+        elif k == "take":
+            self.own_expr(st, ("move", s[1]))
+            out.append(("n", st))
+        elif k == "block":
+            out.extend(self.block(st, s[1]))
+        elif k == "if":
+            out.extend(self.block(st.copy(), s[1]))
+            if s[2] is None:
+                out.append(("n", st))
+            else:
+                out.extend(self.block(st, s[2]))
+        elif k == "while":
+            out.extend(self.loop(st, s[1]))
+        elif k == "break":
+            out.append(("b", st))
+        elif k == "continue":
+            out.append(("c", st))
+        elif k == "return":
+            if s[1] is not None:
+                r = self.ref_expr(st, s[1])
+                self.check_return(r)
+            out.append(("r", st))
+        else:
+            raise AssertionError(s)
+
+    def own_expr(self, st, e):
+        if e[0] == "new":
+            return st.fresh_alloc()
+        if e[0] == "move":
+            t, alloc = self.var(st, e[1])
+            st.kill(self.owner_locs(alloc), True)
+            st.vars[e[1]] = (t, "moved", None)
+            return alloc
+        raise AssertionError(e)
+
+    def check_return(self, r):
+        fn = self.current
+        allowed = {lc for lc in r.locs if lc[0] == "e" and lc[1] == fn.ret_from}
+        if set(r.locs) != allowed:
+            raise Reject("escape", "returned reference not derived from the `from` parameter")
+
+    def block(self, st, body):
+        before = set(st.vars)
+        states = [("n", st)]
+        for s in body:
+            nxt = []
+            for kind, cur in states:
+                if kind != "n":
+                    nxt.append((kind, cur))
+                else:
+                    self.stmt(cur, s, nxt)
+            states = self.dedupe(nxt)
+        return [(kind, self.scope_exit(cur, before)) for kind, cur in states]
+
+    def scope_exit(self, st, before):
+        for name in [n for n in st.vars if n not in before]:
+            t, s, v = st.vars.pop(name)
+            if t == "int":
+                st.kill(frozenset({("v", name)}), True)
+            elif t == "own" and s == "ok":
+                st.kill(self.owner_locs(v), True)
+        return st
+
+    def loop(self, st, body):
+        seen = {}
+        key, cst = st.canon()
+        seen[key] = cst
+        frontier = [cst]
+        exits = []
+        while frontier:
+            nxt = []
+            for head in frontier:
+                exits.append(("n", head.copy()))  # condition false
+                for kind, out in self.block(head.copy(), body):
+                    if kind in ("n", "c"):
+                        nxt.append(out)
+                    elif kind == "b":
+                        exits.append(("n", out))
+                    else:
+                        exits.append((kind, out))
+            frontier = []
+            for s2 in nxt:
+                key, cst = s2.canon()
+                if key not in seen:
+                    seen[key] = cst
+                    frontier.append(cst)
+            self.tick()
+        return self.dedupe(exits)
+
+    def dedupe(self, states):
+        seen, out = set(), []
+        for kind, st in states:
+            key, cst = st.canon()
+            if (kind, key) not in seen:
+                seen.add((kind, key))
+                out.append((kind, cst))
+        return out
+
+    # -- functions ------------------------------------------------------------
+    def function(self, fn):
+        self.current = fn
+        st = State()
+        for name, t in fn.params:
+            pointee = t[1]
+            locs = {("e", name, "a"), ("e", name, "b")} if pointee == "Item" else {("e", name, None)}
+            st.vars[name] = (t, "ok", Ref(frozenset(locs), frozenset(), t[0] == "&mut", pointee))
+        self.block(st, fn.body)
+
+
+@dataclass
+class Verdict:
+    ok: bool
+    kind: str = ""
+    detail: str = ""
+    function: str = ""
+    steps: int = 0
+
+
+def check(program, budget=200_000):
+    """-> Verdict(ok) or Verdict(not ok, kind, detail). Raises Budget past `budget` steps."""
+    c = Checker(program, budget)
+    for fn in program.funcs:
+        try:
+            c.function(fn)
+        except Reject as r:
+            return Verdict(False, r.kind, r.detail, fn.name, c.steps)
+    return Verdict(True, steps=c.steps)
