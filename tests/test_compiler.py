@@ -2375,8 +2375,11 @@ class CompilerTests(unittest.TestCase):
         # Sizes keep the old engine under the 20 s invoke timeout (whiles 8: ~10 s Debug).
         self.borrow_scaling({"whiles":2,"seqloops":50,"discards":3,"widematch":200,"borrowers":200,
                              "partialmoves":200})
-        # 4n = 60, a4 u/B 25.7 / 99.4 / 659 / 13.5; largest chain 60, ~0.8 s Debug.
-        self.borrow_growth({"nloops2":(15,39),"nloops3":(15,149),"chain":(15,990),"depth":(15,21)})
+        # R4a+ sp2 (D154): interned roots / loan sets + the place index make depth linear
+        # (u/B at 60 was 13.5, now 2.8); indirect / reborrows are the sp1 probes.
+        self.borrow_scaling({"depth":15,"indirect":50,"reborrows":50})
+        # 4n = 60, a4 u/B 25.7 / 99.4 / 659; largest chain 60, ~0.8 s Debug.
+        self.borrow_growth({"nloops2":(15,39),"nloops3":(15,149),"chain":(15,990)})
 
     def test_partial_move_bookkeeping_bounded(self):
         # R4a.8 security review (docs/audits/2026-11-20-r4a-borrow-security.md #1). Each access
@@ -2395,6 +2398,31 @@ class CompilerTests(unittest.TestCase):
         self.assertLess(self.last_cpu,10.0*CPU_FACTOR)
         # The same body at n = 400 is far under the budget and accepted.
         self.accept("module bookkeeping_small; "+shapes.partial_moves(400,order=range(398,-1,-1))+" fn main() {}")
+
+    def test_borrow_tables_bounded(self):
+        # R4a+ sp2 security (borrow-sparse.md Notes sp2): the interned id / loan-set pools (nodes +
+        # union / difference memo entries) and the place index grow only through charged work, so
+        # their size (forward-work `tables`) is at most 2 x the body's work units (a memo miss is
+        # one unit and adds one entry and at most one node): under the default budget that is
+        # O(source). They belong to the body's checker: a later body starts from empty tables,
+        # so `g` after 8 copies of itself reports about its own size, not 9 x.
+        for name,n in (("indirect",200),("reborrows",200),("nloops2",30),("breaks",30),("defers",60),
+                       ("borrowers",200)):
+            probe=shapes.scaling_probes(n)[name]
+            work=self.forward_work(probe.replace("fn main() {}",""),f"tables_{name}")
+            with self.subTest(probe=name,tables=work["tables"],units=work["units"]):
+                self.assertGreater(work["tables"],0)
+                self.assertLessEqual(work["tables"],2*work["units"])
+        body="var x: i32 = 0; let r0: &mut i32 = &mut x; "+"".join(
+            f"let r{i}: &mut i32 = &mut *r{i-1}; " for i in range(1,100))+"*r99 = 1;"
+        alone=self.forward_work("fn g() { "+body+" }","tables_alone")
+        before="".join(shapes.indirect(100+10*k).replace("fn g()",f"fn h{k}()")+" " for k in range(8))
+        after=self.forward_work(before+"fn g() { "+body+" }","tables_after")
+        # Ids are symbol numbers, so the tries' shapes (not their growth) shift with the bodies before;
+        # kept tables would add the 8 earlier (different, so not shared by interning) bodies' nodes.
+        with self.subTest(alone=alone,after=after):
+            self.assertLess(after["tables"],2*alone["tables"])
+            self.assertLessEqual(after["tables"],2*after["units"])
 
     def test_borrow_stage_at_depth_limits(self):
         # R4a.8 security review (#2): the borrow engine (CFG build, liveness, loan worklist)
@@ -2441,7 +2469,8 @@ class CompilerTests(unittest.TestCase):
         self.borrow_scaling({"partialmoves":1000})
         # 4n = 120, a4 u/B 85.1 / 243.8 / 2515 / 25.2 (doublings 3.3 / 2.4 / 3.8 / 1.9 at 60 ->
         # 120); largest chain 120, ~7 s Debug.
-        self.borrow_growth({"nloops2":(30,128),"nloops3":(30,366),"chain":(30,3773),"depth":(30,38)})
+        self.borrow_scaling({"depth":30,"indirect":200,"reborrows":200})
+        self.borrow_growth({"nloops2":(30,128),"nloops3":(30,366),"chain":(30,3773)})
 
     def test_borrow_work_counter(self):
         # Borrow stopgap S1 (borrow-stopgap.md): the timings counter `borrow_work` is

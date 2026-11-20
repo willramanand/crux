@@ -1,4 +1,5 @@
 #include "borrow_cfg.hpp"
+#include "borrow_place.hpp"
 #include "crux.hpp"
 #include "hash.hpp"
 
@@ -124,8 +125,97 @@ void charge(uint64_t units) {
     }
 }
 
+using borrow_place::Root;
+using borrow_place::RootHash;
+
+// Interned sets (borrow-sparse.md sp2, D172): the body's pools, installed by BorrowChecker::run for
+// the analysis of one body (thread-local: bodies may be checked on several threads).
+borrow_place::IdPool*& id_pool() {
+    thread_local borrow_place::IdPool* pool = nullptr;
+    return pool;
+}
+borrow_place::IdPool& ids() {
+    if (!id_pool()) {
+        throw std::logic_error("internal error: interned id set used outside a borrow-check run");
+    }
+    return *id_pool();
+}
+
+// A hash-consed set of ints (loan ids, local symbols): copy and == are O(1), unions memoized.
+class IdSet {
+    borrow_place::IdPool::Id id = 0;
+
+  public:
+    class Iterator {
+        borrow_place::IdPool::Iterator at;
+
+      public:
+        using value_type = int;
+        using difference_type = std::ptrdiff_t;
+        using reference = int;
+        using pointer = void;
+        using iterator_category = std::forward_iterator_tag;
+        Iterator() = default;
+        explicit Iterator(borrow_place::IdPool::Iterator at) : at(std::move(at)) {}
+        int operator*() const {
+            return at.key();
+        }
+        Iterator& operator++() {
+            ++at;
+            return *this;
+        }
+        bool operator==(const Iterator&) const = default;
+    };
+    IdSet() = default;
+    IdSet(std::initializer_list<int> items) {
+        for (int item : items) {
+            insert(item);
+        }
+    }
+    Iterator begin() const {
+        return id ? Iterator(borrow_place::IdPool::Iterator(&ids(), id)) : Iterator();
+    }
+    Iterator end() const {
+        return {};
+    }
+    void insert(int value) {
+        id = ids().insert(id, value, {});
+    }
+    bool contains(int value) const {
+        return id != 0 && ids().contains(id, value);
+    }
+    size_t size() const {
+        return id ? ids().size(id) : 0;
+    }
+    bool empty() const {
+        return id == 0;
+    }
+    void clear() {
+        id = 0;
+    }
+    void merge(const IdSet& other) {
+        id = ids().unite(id, other.id);
+    }
+    IdSet minus(const IdSet& other) const {
+        IdSet result;
+        result.id = id ? ids().minus(id, ids(), other.id) : 0;
+        return result;
+    }
+    borrow_place::IdPool::Id raw() const {
+        return id;
+    }
+    bool operator==(const IdSet&) const = default;
+    // Lexicographic over the ascending elements: the order of the sorted vector it replaced.
+    bool operator<(const IdSet& other) const {
+        if (id == other.id) {
+            return false;
+        }
+        return std::lexicographical_compare(begin(), end(), other.begin(), other.end());
+    }
+};
+
 struct Path {
-    std::string root;
+    Root root;
     std::vector<size_t> fields;
     bool operator==(const Path&) const = default;
     bool operator<(const Path& other) const {
@@ -181,7 +271,7 @@ bool summary(const Projection& path) {
 
 struct Reference {
     int loan;
-    Facts<int> permits;
+    IdSet permits;
     // Position of the pointer inside the carried value, independent of its referent path.
     Projection at = {};
     bool operator==(const Reference&) const = default;
@@ -191,6 +281,63 @@ struct Reference {
         }
         return at != other.at ? at < other.at : permits < other.permits;
     }
+};
+
+struct ReferenceTraits {
+    static size_t hash(const Reference& reference) {
+        size_t hash =
+            borrow_place::mix(static_cast<size_t>(reference.loan), reference.permits.raw());
+        for (size_t field : reference.at) {
+            hash = borrow_place::mix(hash, field);
+        }
+        return hash;
+    }
+    static uint64_t words(const Reference& reference) {
+        return reference.at.size();
+    }
+};
+using LoanPool = borrow_place::SetPool<Reference, ReferenceTraits>;
+LoanPool*& loan_pool() {
+    thread_local LoanPool* pool = nullptr;
+    return pool;
+}
+LoanPool& loan_sets() {
+    if (!loan_pool()) {
+        throw std::logic_error("internal error: interned loan set used outside a borrow-check run");
+    }
+    return *loan_pool();
+}
+
+// The references a value carries (D172 `LoanSet`): hash-consed, keyed by loan, iterated in (loan,
+// at, permits) order like the sorted vector it replaced. Copy / == O(1), union memoized and
+// metered.
+class LoanSet {
+    LoanPool::Id id = 0;
+
+  public:
+    using iterator = LoanPool::Iterator;
+    iterator begin() const {
+        return id ? iterator(&loan_sets(), id) : iterator();
+    }
+    iterator end() const {
+        return {};
+    }
+    size_t size() const {
+        return id ? loan_sets().size(id) : 0;
+    }
+    bool empty() const {
+        return id == 0;
+    }
+    void clear() {
+        id = 0;
+    }
+    void insert(const Reference& reference) {
+        id = loan_sets().insert(id, reference.loan, reference);
+    }
+    void merge(const LoanSet& other) {
+        id = loan_sets().unite(id, other.id);
+    }
+    bool operator==(const LoanSet&) const = default;
 };
 
 bool within(const Projection& path, const Projection& prefix) {
@@ -214,7 +361,7 @@ void replace(Facts<Projection>& paths, const Projection& prefix,
 }
 
 struct Value {
-    Facts<Reference> references;
+    LoanSet references;
     Facts<int> absences;
     Facts<int> moves;
     Facts<Projection> results;
@@ -309,11 +456,9 @@ uint64_t words(const Facts<Projection>& paths) {
 }
 
 // Facts a value carries: what copying, joining or comparing it walks.
+// The references are one interned set (one word); joining them is metered by the pool (D172).
 uint64_t facts(const Value& value) {
-    uint64_t total = 1 + value.absences.size() + value.moves.size() + value.results.size();
-    for (const auto& reference : value.references) {
-        total += 1 + reference.permits.size() + reference.at.size();
-    }
+    uint64_t total = 2 + value.absences.size() + value.moves.size() + value.results.size();
     for (const auto& [path, tags] : value.tags) {
         total += 1 + path.size() + tags.size();
     }
@@ -322,7 +467,7 @@ uint64_t facts(const Value& value) {
 
 Value unite(Value a, const Value& b) {
     charge(facts(b));
-    a.references.insert(b.references.begin(), b.references.end());
+    a.references.merge(b.references);
     a.absences.insert(b.absences.begin(), b.absences.end());
     a.moves.insert(b.moves.begin(), b.moves.end());
     a.results.insert(b.results.begin(), b.results.end());
@@ -634,7 +779,12 @@ struct State {
     // The visits that cost per-holder work are on the work meter: prune charges one unit per
     // holder, a join the set it takes in, a close that erases a holder the set (a copy is one
     // vector copy and stays at 1 + held + deferred; the copy of locals no longer costs, D105).
-    Facts<int> borrowers;
+    // Holder index (sp2): interned, so a copy is O(1) and a join a memoized union (metered).
+    IdSet borrowers;
+    // Pending index (sp2): a superset of the locals whose pending_results may be non-empty (store,
+    // reinstate, a field write and unite add; close drops), so exit checks visit these, not every
+    // local.
+    IdSet pending;
     std::vector<Held> held;
     std::vector<Deferred> deferred;
     size_t held_results = 0;
@@ -643,8 +793,8 @@ struct State {
     // Copy-on-write (D105): the locals are shared, so a copy costs the lists it duplicates.
     State(const State& other)
         : storage((charge(copy_units(other)), other.storage)), borrowers(other.borrowers),
-          held(other.held), deferred(other.deferred), held_results(other.held_results),
-          reachable(other.reachable) {}
+          pending(other.pending), held(other.held), deferred(other.deferred),
+          held_results(other.held_results), reachable(other.reachable) {}
     State(State&&) noexcept = default;
     State& operator=(const State& other) {
         State replacement(other);
@@ -680,7 +830,7 @@ State unite(State a, const State& b) {
     if (!b.reachable) {
         return a;
     }
-    charge(1 + b.held.size() + a.held.size() + b.deferred.size() + b.borrowers.size());
+    charge(1 + b.held.size() + a.held.size() + b.deferred.size());
     a.held_results = std::max(a.held_results, b.held_results);
     if (!a.deferred.empty() || !b.deferred.empty()) {
         // Sites are unique within one state: match them through an index, linear in the list.
@@ -723,9 +873,8 @@ State unite(State a, const State& b) {
             unite(mine.moved_fields, theirs.moved_fields);
         }
     });
-    if (!b.borrowers.empty()) {
-        a.borrowers.merge(b.borrowers);
-    }
+    a.borrowers.merge(b.borrowers);
+    a.pending.merge(b.pending);
     for (const auto& held : b.held) {
         if (std::find(a.held.begin(), a.held.end(), held) == a.held.end()) {
             a.held.push_back(held);
@@ -742,7 +891,7 @@ struct Loan {
 };
 struct Access {
     Path path;
-    Facts<int> permits;
+    IdSet permits;
     bool mut = true, certain = true;
     int ignore_local = -1;
     std::optional<size_t> held_limit = {};
@@ -753,23 +902,25 @@ class BorrowChecker {
     Source& source;
     Function& function;
     Program& program;
+    // The body's interned tables (sp2), freed with the checker: pools first, so every set below
+    // refers into them.
+    borrow_place::IdPool id_table{charge};
+    LoanPool loan_table{charge};
     std::vector<Loan> loans;
-    // Loans ever taken per root: {all, exclusive}. A place conflicts only with a loan of its own
-    // root, so access() skips the live-loan scan (linear in locals) when the root has none that
-    // could conflict; without this, a call passing n references costs O(n^2).
-    std::unordered_map<std::string, std::pair<size_t, size_t>> root_loans;
+    // Per-place loan index: loans counted {all, exclusive} per place node. A place conflicts only
+    // with a loan that overlaps it, so access() skips the live-loan scan when no loan that could
+    // conflict overlaps the place; without this, a call passing n references costs O(n^2).
+    borrow_place::PlaceIndex place_index{charge, returned_origin};
     void add_loan(Loan loan) {
-        auto& counts = root_loans[loan.path.root];
-        ++counts.first;
-        counts.second += loan.mut ? 1 : 0;
+        place_index.add_loan(loan.path.root, loan.path.fields, loan.mut);
         loans.push_back(std::move(loan));
     }
     std::map<const Expr*, std::map<std::pair<Path, bool>, int>> identities;
     std::map<const Expr*, size_t> returned_origins;
-    std::map<std::string, int> root_scopes;
-    std::set<std::string> temporary_resources;
-    std::set<std::string> temporary_roots;
-    std::map<std::string, size_t> parameter_roots;
+    std::unordered_map<Root, int, RootHash> root_scopes;
+    std::unordered_set<Root, RootHash> temporary_resources;
+    std::unordered_set<Root, RootHash> temporary_roots;
+    std::unordered_map<Root, size_t, RootHash> parameter_roots;
     std::set<ReplacementCall> replacement_edges;
     const Stmt* registering_defer = nullptr;
     // test hook counters (forward-work line)
@@ -1084,7 +1235,7 @@ class BorrowChecker {
             return;
         }
         const auto& parameter = function.parameters[*function.borrow_source];
-        const auto origin = "parameter:" + std::to_string(parameter.symbol);
+        const auto origin = Root::parameter(parameter.symbol);
         for (const auto& reference : value.references) {
             if (loans.at(static_cast<size_t>(reference.loan)).path.root != origin) {
                 source.fail("E0204",
@@ -1113,18 +1264,18 @@ class BorrowChecker {
     }
     // The local a place's root names, for writing: Locals::at copies the shared trie path.
     static Local* local_at(State& state, const Path& path) {
-        if (!path.root.starts_with("local:")) {
+        if (!path.root.is_local()) {
             return nullptr;
         }
-        const int id = std::stoi(path.root.substr(6));
+        const int id = path.root.symbol();
         return state.locals().contains(id) ? &state.locals().at(id) : nullptr;
     }
     // Read-only: a lookup, no copy of shared nodes (reads must not unshare the CoW state).
     static const Local* local_find(const State& state, const Path& path) {
-        if (!path.root.starts_with("local:")) {
+        if (!path.root.is_local()) {
             return nullptr;
         }
-        return state.locals().find(std::stoi(path.root.substr(6)));
+        return state.locals().find(path.root.symbol());
     }
     // A copy or move out of `e` takes the obligations below it along. Only locals hold
     // obligations: a referent reached through a reference parameter is the caller's (D148).
@@ -1211,10 +1362,28 @@ class BorrowChecker {
         embed(local->value, prefix, fresh);
         refresh_presence(local->value, local->type);
         replace_results(local->pending_results, prefix, fresh.results);
+        if (!local->pending_results.empty()) {
+            state.pending.insert(path.root.symbol());
+        }
     }
 
-    static std::string local_root(int id) {
-        return "local:" + std::to_string(id);
+    static Root local_root(int id) {
+        return Root::local(id);
+    }
+    // A global's root: its link name interned to an index (one per name and body).
+    std::unordered_map<std::string, int> global_roots;
+    Root global_root(const std::string& name) {
+        charge(1);
+        const auto [found, fresh] =
+            global_roots.try_emplace(name, static_cast<int>(global_roots.size()));
+        (void)fresh;
+        return Root::global(found->second);
+    }
+    static std::string root_name(Root root) {
+        const char* kind = root.is_local()       ? "local:"
+                           : root.is_parameter() ? "parameter:"
+                                                 : "global:#";
+        return kind + std::to_string(root.symbol());
     }
     std::optional<size_t> whole_parameter(const Path& path, const Type& type) const {
         auto found = parameter_roots.find(path.root);
@@ -1263,23 +1432,43 @@ class BorrowChecker {
             state.held.push_back({reference, certain_reference(value, reference)});
         }
     }
-    std::map<int, bool> active(const State& state, int ignore_local = -1,
-                               std::optional<size_t> held_limit = {}) const {
-        std::map<int, bool> result;
+    // The live loans: every permit of a reference held by a local (not `ignore_local`, not
+    // moved), a deferred call's argument or the first `held_limit` statement temporaries; `certain`
+    // = those held on every path. Holders come from the holder index (state.borrowers), not a walk
+    // of every local; each holder and reference visited is one unit, the unions are the pool's.
+    struct Live {
+        IdSet all, certain;
+    };
+    Live active(const State& state, int ignore_local = -1,
+                std::optional<size_t> held_limit = {}) const {
+        Live result;
         auto add = [&](const Reference& reference, bool certain) {
-            for (int id : reference.permits) {
-                result[id] = result[id] || certain;
+            charge(1);
+            result.all.merge(reference.permits);
+            if (certain) {
+                result.certain.merge(reference.permits);
             }
         };
-        state.locals().for_each([&](int id, const Local& local) {
-            if (id == ignore_local || local.status == Local::Moved) {
-                return;
+        charge(1 + state.borrowers.size() + state.deferred.size());
+        for (const int id : state.borrowers) {
+            const auto* local = state.locals().find(id);
+            if (!local || id == ignore_local || local->status == Local::Moved) {
+                continue;
             }
-            for (const auto& reference : local.value.references) {
+            for (const auto& reference : local->value.references) {
                 add(reference,
-                    local.status == Local::Ready && certain_reference(local.value, reference));
+                    local->status == Local::Ready && certain_reference(local->value, reference));
             }
-        });
+        }
+        if (close_check()) {
+            // Test hook: the holder index must cover every local that holds a reference.
+            state.locals().for_each([&](int id, const Local& local) {
+                if (!local.value.references.empty() && !state.borrowers.contains(id)) {
+                    throw std::logic_error(
+                        "internal error: a reference holder is missing from the holder index");
+                }
+            });
+        }
         for (const auto& action : state.deferred) {
             for (const auto& value : action.arguments) {
                 for (const auto& reference : value.references) {
@@ -1302,15 +1491,17 @@ class BorrowChecker {
         if (!state.reachable) {
             return;
         }
-        const auto counts = root_loans.find(place.path.root);
-        if (counts == root_loans.end() ||
-            (write ? counts->second.first : counts->second.second) == 0) {
+        if (place_index.overlapping(place.path.root, place.path.fields, !write) == 0) {
             return;
         }
-        for (const auto& [id, certain] : active(state, place.ignore_local, place.held_limit)) {
+        // Ascending loan ids, as the ordered map this replaced: the first conflict reported is
+        // the same loan.
+        const auto live = active(state, place.ignore_local, place.held_limit);
+        for (const int id : live.all.minus(place.permits)) {
+            charge(1);
+            const bool certain = live.certain.contains(id);
             const auto& loan = loans.at(static_cast<size_t>(id));
-            if (place.permits.contains(id) || !overlaps(place.path, loan.path) ||
-                (!write && !loan.mut)) {
+            if (!overlaps(place.path, loan.path) || (!write && !loan.mut)) {
                 continue;
             }
             if (loan.handle_read && place.path.fields.size() > loan.path.fields.size() &&
@@ -1381,16 +1572,20 @@ class BorrowChecker {
         }
         charge(state.borrowers.size());
         prune_scans += state.borrowers.size();
-        state.borrowers.erase_if([&](int id) {
+        IdSet dropped;
+        for (const int id : state.borrowers) {
             if (std::binary_search(live.begin(), live.end(), id)) {
-                return false;
+                continue;
             }
             const auto* local = state.locals().find(id);
             if (local && !local->value.references.empty()) {
                 state.locals().at(id).value.references.clear();
             }
-            return true;
-        });
+            dropped.insert(id);
+        }
+        if (!dropped.empty()) {
+            state.borrowers = state.borrowers.minus(dropped);
+        }
     }
     // Scope `level` ends. `symbols` = the locals declared in it (a3 CFG `scopes`, which also
     // lists the call temporaries the statements create): inner scopes closed theirs already, so
@@ -1402,7 +1597,7 @@ class BorrowChecker {
         std::erase_if(state.deferred,
                       [&](const Deferred& action) { return action.scope >= level; });
         bool loaned = false;
-        std::vector<int> holders; // erased locals that were in state.borrowers
+        IdSet holders, results; // erased locals in the holder / pending index
         for (size_t i = 0; i < count; ++i) {
             const int id = symbols[i];
             const auto* local = state.locals().find(id);
@@ -1415,18 +1610,20 @@ class BorrowChecker {
                     "a result leaves its scope without being handled or explicitly discarded",
                     function.span);
             }
-            loaned = loaned || root_loans.contains(local_root(id));
+            loaned = loaned || place_index.loaned(local_root(id));
             state.locals().erase(id);
             if (state.borrowers.contains(id)) {
-                holders.push_back(id);
+                holders.insert(id);
+            }
+            if (state.pending.contains(id)) {
+                results.insert(id);
             }
         }
-        if (!holders.empty()) { // one pass over the set, not one per closing local
-            std::sort(holders.begin(), holders.end());
-            charge(state.borrowers.size());
-            state.borrowers.erase_if([&](int borrower) {
-                return std::binary_search(holders.begin(), holders.end(), borrower);
-            });
+        if (!holders.empty()) { // one difference, not one erase per closing local
+            state.borrowers = state.borrowers.minus(holders);
+        }
+        if (!results.empty()) {
+            state.pending = state.pending.minus(results);
         }
         state.held.clear();
         if (!loaned) {
@@ -1439,7 +1636,7 @@ class BorrowChecker {
                     throw std::logic_error(
                         "internal error: scope close skipped a loan that outlives its storage "
                         "(root '" +
-                        missed->path.root + "')");
+                        root_name(missed->path.root) + "')");
                 }
             }
             return;
@@ -1450,8 +1647,8 @@ class BorrowChecker {
     }
     // The first active loan whose root storage is declared at `level` or deeper (closing now).
     const Loan* outliving_loan(const State& state, int level) const {
-        for (const auto& [id, certain] : active(state)) {
-            (void)certain;
+        for (const int id : active(state).all) {
+            charge(1);
             const auto& loan = loans.at(static_cast<size_t>(id));
             auto root = root_scopes.find(loan.path.root);
             if (root != root_scopes.end() && root->second >= level) {
@@ -1488,6 +1685,9 @@ class BorrowChecker {
         auto pending = value.results;
         if (!value.references.empty()) {
             state.borrowers.insert(id);
+        }
+        if (!pending.empty()) {
+            state.pending.insert(id);
         }
         state.locals().set(
             id, {Local::Ready, std::move(type), std::move(value), level, std::move(pending), {}});
@@ -1573,7 +1773,7 @@ class BorrowChecker {
         switch (e.kind) {
         case Expr::Name:
             if (!e.link_name.empty()) {
-                return {{{"global:" + e.link_name, {}}, {}, false, true}};
+                return {{{global_root(e.link_name), {}}, {}, false, true}};
             }
             if (const auto* local = state.locals().find(e.symbol)) {
                 if (!overwrite && local->status != Local::Ready) {
@@ -2424,9 +2624,12 @@ class BorrowChecker {
                         moved.erase(first, last);
                     }
                     if (!local->value.references.empty()) {
-                        state.borrowers.insert(std::stoi(target.path.root.substr(6)));
+                        state.borrowers.insert(target.path.root.symbol());
                     }
                     replace_results(local->pending_results, target.path.fields, value.results);
+                    if (!local->pending_results.empty()) {
+                        state.pending.insert(target.path.root.symbol());
+                    }
                 }
             }
             break;
@@ -2668,16 +2871,30 @@ class BorrowChecker {
                         "error propagation would discard an earlier unhandled result argument",
                         span);
         }
-        size_t locals = 0;
-        state.locals().for_each([&](int, const Local& local) {
-            ++locals;
-            if (!local.pending_results.empty()) {
+        // The pending index, not every local (one unit each). The diagnostic names no local, so
+        // which pending one is found first does not matter.
+        charge(1 + state.pending.size());
+        for (const int id : state.pending) {
+            const auto* local = state.locals().find(id);
+            if (local && !local->pending_results.empty()) {
                 source.fail("E0301",
                             "a result must be handled or explicitly discarded on every exit path",
                             span);
             }
-        });
-        end_locals = std::max(end_locals, locals);
+        }
+        if (close_check() || liveness_work_report()) {
+            // Test hooks: the index covers every local with obligations; the locals still in
+            // the state feed `end_locals` (forward-work line).
+            size_t locals = 0;
+            state.locals().for_each([&](int id, const Local& local) {
+                ++locals;
+                if (!local.pending_results.empty() && !state.pending.contains(id)) {
+                    throw std::logic_error(
+                        "internal error: a local with pending results is missing from the index");
+                }
+            });
+            end_locals = std::max(end_locals, locals);
+        }
     }
     void run() {
         borrow_work() = 0;
@@ -2693,6 +2910,18 @@ class BorrowChecker {
                 borrow_budget() = UINT64_MAX;
             }
         } scope_budget(budget);
+        struct Pools {
+            borrow_place::IdPool* ids;
+            LoanPool* loans;
+            Pools(borrow_place::IdPool& ids, LoanPool& loans)
+                : ids(std::exchange(id_pool(), &ids)), loans(std::exchange(loan_pool(), &loans)) {}
+            Pools(const Pools&) = delete;
+            Pools& operator=(const Pools&) = delete;
+            ~Pools() {
+                id_pool() = ids;
+                loan_pool() = loans;
+            }
+        } scope_pools(id_table, loan_table);
         try {
             analyse();
         } catch (const WorkBudgetExceeded&) {
@@ -2735,13 +2964,13 @@ class BorrowChecker {
         State state;
         for (size_t index = 0; index < function.parameters.size(); ++index) {
             const auto& parameter = function.parameters[index];
-            parameter_roots["parameter:" + std::to_string(parameter.symbol)] = index;
+            parameter_roots[Root::parameter(parameter.symbol)] = index;
             auto value = unknown(parameter.type);
             if (parameter.type.contains_borrow()) {
                 std::vector<std::pair<Projection, Type::Form>> paths;
                 borrow_paths(parameter.type, {}, paths);
                 for (auto& [at, kind] : paths) {
-                    Path path{"parameter:" + std::to_string(parameter.symbol), {}};
+                    Path path{Root::parameter(parameter.symbol), {}};
                     int id = next_loan(parameter.span);
                     add_loan({std::move(path), kind == Type::MutableReference, parameter.span});
                     value.references.insert({id, {id}, std::move(at)});
@@ -2754,7 +2983,9 @@ class BorrowChecker {
             std::cerr << "forward-work " << function.name << " runs=" << forward_runs
                       << " steps=" << forward_steps << " scans=" << forward_scans
                       << " prune_scans=" << prune_scans << " end_locals=" << end_locals
-                      << " units=" << borrow_work() << "\n";
+                      << " units=" << borrow_work() << " tables="
+                      << id_table.footprint() + loan_table.footprint() + place_index.footprint()
+                      << "\n";
         }
     }
 };
