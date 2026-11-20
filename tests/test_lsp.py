@@ -339,6 +339,21 @@ class LspTests(unittest.TestCase):
         self.assertEqual(errors(client.diagnostics(extra)),[])
         self.assertEqual(client.stop(),0)
 
+    def test_document_diagnostics_are_capped(self):
+        # R3b.8 security review: per-declaration recovery (D222) reports one error per broken
+        # declaration, so a hostile text could otherwise publish one diagnostic per function.
+        # The server caps a document at 1000 errors plus one E0002 note.
+        client=self.client()
+        path=self.root/'many.cx'
+        text='module many;\n'+''.join(f'fn item{i}() {{ let v: bool = {i}; }}\n' for i in range(1200))
+        client.open(path,text)
+        problems=errors(client.diagnostics(path))
+        self.assertEqual(len(problems),1001)
+        self.assertEqual(problems[-1]['code'],'E0002')
+        self.assertTrue(all(p['code']=='E0102' for p in problems[:-1]),problems[0])
+        client.alive()
+        self.assertEqual(client.stop(),0)
+
     # ----- analysis -----
     def test_overlay_shadows_disk_and_close_restores_it(self):
         self.write('util.cx','module util;\npub fn value(): i32 { return 1; }\n')
