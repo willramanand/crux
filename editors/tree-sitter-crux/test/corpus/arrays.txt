@@ -1,0 +1,126 @@
+================================================================================
+Fixed arrays, slices, array literals and indexing
+================================================================================
+
+struct Buffer {
+    data: u8[4];
+}
+
+fn sum(values: Slice<u8>): u32 {
+    var total: u32 = 0;
+    for (var i: usize = 0; i < values.len(); i += 1) {
+        total += values[i];
+    }
+    return total;
+}
+
+fn main(): i32 {
+    var grid: i32[2][3] = [[1, 2], [3, 4], [5, 6]];
+    grid[0][1] = 7;
+    let empty: u8[0] = [];
+    return (sum(&grid[0]) + grid[1][0]) as i32;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (struct_declaration
+    (type_identifier)
+    (field_declaration_list
+      (field_declaration
+        (field_identifier)
+        (array_type
+          (type_identifier)
+          (integer_literal)))))
+  (function_declaration
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier)))))
+    (type_identifier)
+    (block
+      (let_declaration
+        (identifier)
+        (type_identifier)
+        (integer_literal))
+      (for_statement
+        (let_declaration
+          (identifier)
+          (type_identifier)
+          (integer_literal))
+        (binary_expression
+          (identifier)
+          (call_expression
+            (member_expression
+              (identifier)
+              (field_identifier))
+            (arguments)))
+        (assignment_expression
+          (identifier)
+          (integer_literal))
+        (block
+          (expression_statement
+            (assignment_expression
+              (identifier)
+              (index_expression
+                (identifier)
+                (identifier))))))
+      (return_statement
+        (identifier))))
+  (function_declaration
+    (identifier)
+    (parameter_list)
+    (type_identifier)
+    (block
+      (let_declaration
+        (identifier)
+        (array_type
+          (array_type
+            (type_identifier)
+            (integer_literal))
+          (integer_literal))
+        (array_expression
+          (array_expression
+            (integer_literal)
+            (integer_literal))
+          (array_expression
+            (integer_literal)
+            (integer_literal))
+          (array_expression
+            (integer_literal)
+            (integer_literal))))
+      (expression_statement
+        (assignment_expression
+          (index_expression
+            (index_expression
+              (identifier)
+              (integer_literal))
+            (integer_literal))
+          (integer_literal)))
+      (let_declaration
+        (identifier)
+        (array_type
+          (type_identifier)
+          (integer_literal))
+        (array_expression))
+      (return_statement
+        (cast_expression
+          (parenthesized_expression
+            (binary_expression
+              (call_expression
+                (identifier)
+                (arguments
+                  (reference_expression
+                    (index_expression
+                      (identifier)
+                      (integer_literal)))))
+              (index_expression
+                (index_expression
+                  (identifier)
+                  (integer_literal))
+                (integer_literal))))
+          (type_identifier))))))

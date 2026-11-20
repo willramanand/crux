@@ -1,0 +1,99 @@
+{
+  "name": "crux",
+  "displayName": "Crux",
+  "description": "Crux language support: syntax highlighting, brackets, indentation and the `crux lsp` language server client.",
+  "version": "0.1.0",
+  "publisher": "crux",
+  "private": true,
+  "license": "UNLICENSED",
+  "engines": {
+    "vscode": "^1.91.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [],
+  "contributes": {
+    "languages": [
+      {
+        "id": "crux",
+        "aliases": [
+          "Crux",
+          "crux"
+        ],
+        "extensions": [
+          ".cx"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "crux",
+        "scopeName": "source.crux",
+        "path": "./syntaxes/crux.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "Crux",
+      "properties": {
+        "crux.server.path": {
+          "type": "string",
+          "default": "crux",
+          "scope": "machine-overridable",
+          "markdownDescription": "Path to the `crux` executable that runs the language server (`crux lsp`). A bare name is looked up on `PATH`."
+        },
+        "crux.server.enabled": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Start the Crux language server. Syntax highlighting works without it."
+        }
+      }
+    },
+    "configurationDefaults": {
+      "[crux]": {
+        "editor.tabSize": 4,
+        "editor.insertSpaces": true
+      }
+    },
+    "commands": [
+      {
+        "command": "crux.restartServer",
+        "title": "Restart Language Server",
+        "category": "Crux"
+      }
+    ]
+  },
+  "scripts": {
+    "compile": "tsc --noEmit -p . && esbuild src/extension.ts --bundle --platform=node --format=cjs --target=node20 --external:vscode --minify --outfile=dist/extension.js",
+    "watch": "esbuild src/extension.ts --bundle --platform=node --format=cjs --target=node20 --external:vscode --outfile=dist/extension.js --sourcemap --watch",
+    "test": "node test/check-grammar.mjs && vscode-tmgrammar-test -g syntaxes/crux.tmLanguage.json \"test/scopes/*.cx\"",
+    "package": "npm run compile && vsce package --no-dependencies --allow-missing-repository --skip-license -o crux.vsix",
+    "test:host": "node test/host/run.mjs"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^11.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.0",
+    "@types/vscode": "~1.91.0",
+    "@vscode/test-electron": "^2.5.2",
+    "@vscode/vsce": "^3.6.0",
+    "esbuild": "^0.25.0",
+    "typescript": "~5.9.0",
+    "vscode-oniguruma": "^2.0.1",
+    "vscode-textmate": "^9.2.0",
+    "vscode-tmgrammar-test": "^0.1.3"
+  },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "In Restricted Mode only syntax features run; the Crux language server is not started.",
+      "restrictedConfigurations": [
+        "crux.server.path",
+        "crux.server.enabled"
+      ]
+    }
+  }
+}

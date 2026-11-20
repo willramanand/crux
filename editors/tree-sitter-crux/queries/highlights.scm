@@ -1,0 +1,223 @@
+; Crux syntax highlighting (tree-sitter standard capture names).
+; Syntax only: no name resolution. Later patterns win in the tree-sitter CLI,
+; so general identifier rules come first and specific ones after.
+
+; ------------------------------------------------------------------ identifiers
+
+(identifier) @variable
+
+(type_identifier) @type
+
+((type_identifier) @type.builtin
+  (#match? @type.builtin "^(bool|void|char|byte|u8|u16|u32|u64|u128|usize|i8|i16|i32|i64|i128|isize|f32|f64|c_[a-z_]+|Self)$"))
+
+((identifier) @type.builtin
+  (#eq? @type.builtin "Self"))
+
+((identifier) @variable.builtin
+  (#eq? @variable.builtin "self"))
+
+(field_identifier) @property
+
+(parameter
+  name: (identifier) @variable.parameter)
+
+(type_parameter
+  name: (type_identifier) @type.parameter)
+
+; ------------------------------------------------------------------ declarations
+
+(module_declaration
+  (module_path (identifier) @module))
+
+(import_declaration
+  path: (module_path (identifier) @module))
+
+(import_declaration
+  alias: (identifier) @type)
+
+(scoped_identifier
+  path: (identifier) @module)
+
+(scoped_type_identifier
+  path: (identifier) @module)
+
+(function_declaration
+  name: (identifier) @function)
+
+(function_declaration
+  receiver: (type_identifier) @type)
+
+(struct_declaration
+  name: (type_identifier) @type.definition)
+
+(enum_declaration
+  name: (type_identifier) @type.definition)
+
+(enum_variant
+  name: (identifier) @constant)
+
+(variant_field
+  name: (field_identifier) @property)
+
+(field_declaration
+  name: (field_identifier) @property)
+
+(const_declaration
+  name: (identifier) @constant)
+
+(interface_declaration
+  name: (type_identifier) @type.definition)
+
+(distinct_declaration
+  name: (type_identifier) @type.definition)
+
+(type_alias_declaration
+  name: (type_identifier) @type.definition)
+
+; ------------------------------------------------------------------ calls
+
+(call_expression
+  function: (identifier) @function.call)
+
+(call_expression
+  function: (scoped_identifier
+    name: (identifier) @function.call))
+
+(call_expression
+  function: (member_expression
+    member: (field_identifier) @function.method.call))
+
+((call_expression
+  function: (identifier) @function.builtin)
+  (#match? @function.builtin "^(ok|err)$"))
+
+(constructor_pattern
+  (identifier) @function.builtin
+  (#match? @function.builtin "^(ok|err)$"))
+
+(variant_expression
+  name: (identifier) @constant)
+
+(variant_pattern
+  name: (identifier) @constant)
+
+(annotation
+  "@" @attribute
+  name: (annotation_path (identifier) @attribute))
+
+; ------------------------------------------------------------------ literals
+
+(integer_literal) @number
+(float_literal) @number.float
+(string_literal) @string
+(escape_sequence) @string.escape
+(boolean_literal) @boolean
+(null_literal) @constant.builtin
+
+; ------------------------------------------------------------------ comments
+
+(line_comment) @comment
+(block_comment) @comment
+
+((line_comment) @comment.documentation
+  (#match? @comment.documentation "^///"))
+
+; ------------------------------------------------------------------ keywords
+
+[
+  "module"
+  "import"
+  "as"
+] @keyword.import
+
+[
+  "fn"
+] @keyword.function
+
+[
+  "struct"
+  "union"
+  "enum"
+  "interface"
+  "impl"
+  "distinct"
+  "type"
+] @keyword.type
+
+[
+  "let"
+  "var"
+  "const"
+  "own"
+  "unsafe"
+  "extern"
+  "export"
+  "inline"
+  "noinline"
+  "reflect"
+] @keyword.modifier
+
+[
+  "if"
+  "else"
+  "match"
+] @keyword.conditional
+
+[
+  "for"
+  "while"
+  "break"
+  "continue"
+] @keyword.repeat
+
+[
+  "return"
+] @keyword.return
+
+[
+  "fails"
+  "try"
+] @keyword.exception
+
+[
+  "async"
+  "await"
+  "spawn"
+  "tasks"
+] @keyword.coroutine
+
+[
+  "new"
+  "move"
+  "drop"
+  "defer"
+  "discard"
+  "from"
+  "for"
+] @keyword
+
+(visibility_modifier) @keyword.modifier
+(mutable_specifier) @keyword.modifier
+(wildcard_pattern) @variable.builtin
+
+(struct_declaration layout: _ @keyword.modifier)
+(enum_declaration layout: _ @keyword.modifier)
+(linkage "C" @keyword.modifier)
+
+; ------------------------------------------------------------------ operators
+
+[
+  "=" "+=" "-=" "*=" "/=" "%=" "&=" "|=" "^=" "<<=" ">>="
+  "+" "-" "*" "/" "%"
+  "==" "!=" "<" "<=" ">" ">="
+  "&&" "||" "!"
+  "&" "|" "^" "~" "<<" ">>"
+  "??"
+  "=>"
+] @operator
+
+; ------------------------------------------------------------------ punctuation
+
+["(" ")" "[" "]" "{" "}"] @punctuation.bracket
+["," ";" ":" "::" "."] @punctuation.delimiter

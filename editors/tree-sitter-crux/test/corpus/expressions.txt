@@ -1,0 +1,447 @@
+================================================================================
+Literals
+================================================================================
+
+fn f() {
+    let a = 1_000_000;
+    let b = 0xFF_FF;
+    let c = 0b1010_0101;
+    let d = 0x2a_i32;
+    let e = 42u8;
+    let g = 3.25;
+    let h = 1.5e-3;
+    let i = 6.02E23;
+    let j = 1e9;
+    let k = "tab\tquote\"slash\\nul\0 \u{1F600}";
+    let l = true;
+    let m = null;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list)
+    (block
+      (let_declaration
+        (identifier)
+        (integer_literal))
+      (let_declaration
+        (identifier)
+        (integer_literal))
+      (let_declaration
+        (identifier)
+        (integer_literal))
+      (let_declaration
+        (identifier)
+        (integer_literal))
+      (let_declaration
+        (identifier)
+        (integer_literal))
+      (let_declaration
+        (identifier)
+        (float_literal))
+      (let_declaration
+        (identifier)
+        (float_literal))
+      (let_declaration
+        (identifier)
+        (float_literal))
+      (let_declaration
+        (identifier)
+        (float_literal))
+      (let_declaration
+        (identifier)
+        (string_literal
+          (string_content)
+          (escape_sequence)
+          (string_content)
+          (escape_sequence)
+          (string_content)
+          (escape_sequence)
+          (string_content)
+          (escape_sequence)
+          (string_content)
+          (escape_sequence)))
+      (let_declaration
+        (identifier)
+        (boolean_literal))
+      (let_declaration
+        (identifier)
+        (null_literal)))))
+
+================================================================================
+Operator precedence
+================================================================================
+
+fn f() {
+    let a = 1 + 2 * 3;
+    let b = a ?? b ?? 0;
+    let c = x < y && y >= z || !done;
+    let d = (value * 2.0) as f64;
+    let e = -count as f32;
+    let f = bits << 2 | mask & 0xF ^ flip;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list)
+    (block
+      (let_declaration
+        (identifier)
+        (binary_expression
+          (integer_literal)
+          (binary_expression
+            (integer_literal)
+            (integer_literal))))
+      (let_declaration
+        (identifier)
+        (binary_expression
+          (identifier)
+          (binary_expression
+            (identifier)
+            (integer_literal))))
+      (let_declaration
+        (identifier)
+        (binary_expression
+          (binary_expression
+            (binary_expression
+              (identifier)
+              (identifier))
+            (binary_expression
+              (identifier)
+              (identifier)))
+          (unary_expression
+            (identifier))))
+      (let_declaration
+        (identifier)
+        (cast_expression
+          (parenthesized_expression
+            (binary_expression
+              (identifier)
+              (float_literal)))
+          (type_identifier)))
+      (let_declaration
+        (identifier)
+        (unary_expression
+          (cast_expression
+            (identifier)
+            (type_identifier))))
+      (let_declaration
+        (identifier)
+        (binary_expression
+          (binary_expression
+            (identifier)
+            (integer_literal))
+          (binary_expression
+            (binary_expression
+              (identifier)
+              (integer_literal))
+            (identifier)))))))
+
+================================================================================
+Ownership, borrowing and error expressions
+================================================================================
+
+fn f() {
+    let a = new Counter { value: 12 };
+    let b = move a;
+    let c = &counter;
+    let d = &mut counter;
+    let e = *item;
+    let f = &*owner;
+    let g = try read_text(path);
+    let h = try self.selected(id);
+    *value += 2;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list)
+    (block
+      (let_declaration
+        (identifier)
+        (new_expression
+          (type_identifier)
+          (initializer_list
+            (field_initializer
+              (field_identifier)
+              (integer_literal)))))
+      (let_declaration
+        (identifier)
+        (move_expression
+          (identifier)))
+      (let_declaration
+        (identifier)
+        (reference_expression
+          (identifier)))
+      (let_declaration
+        (identifier)
+        (reference_expression
+          (mutable_specifier)
+          (identifier)))
+      (let_declaration
+        (identifier)
+        (dereference_expression
+          (identifier)))
+      (let_declaration
+        (identifier)
+        (reference_expression
+          (dereference_expression
+            (identifier))))
+      (let_declaration
+        (identifier)
+        (try_expression
+          (call_expression
+            (identifier)
+            (arguments
+              (identifier)))))
+      (let_declaration
+        (identifier)
+        (try_expression
+          (call_expression
+            (member_expression
+              (identifier)
+              (field_identifier))
+            (arguments
+              (identifier)))))
+      (expression_statement
+        (assignment_expression
+          (dereference_expression
+            (identifier))
+          (integer_literal))))))
+
+================================================================================
+Initializers and variants
+================================================================================
+
+fn f() {
+    var player: Player = { health: 100, stamina: 80, };
+    var another = Player { health: 100, stamina: 80 };
+    let event = Event.resize { width: 20, height: 22 };
+    let quit = Event.quit;
+    let texture = graphics::Texture { width: 1 };
+    let failure = err(.invalid);
+    let nested = { position: { x: 20, y: 21 }, health: 100 };
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list)
+    (block
+      (let_declaration
+        (identifier)
+        (type_identifier)
+        (initializer_list
+          (field_initializer
+            (field_identifier)
+            (integer_literal))
+          (field_initializer
+            (field_identifier)
+            (integer_literal))))
+      (let_declaration
+        (identifier)
+        (struct_expression
+          (identifier)
+          (initializer_list
+            (field_initializer
+              (field_identifier)
+              (integer_literal))
+            (field_initializer
+              (field_identifier)
+              (integer_literal)))))
+      (let_declaration
+        (identifier)
+        (struct_expression
+          (member_expression
+            (identifier)
+            (field_identifier))
+          (initializer_list
+            (field_initializer
+              (field_identifier)
+              (integer_literal))
+            (field_initializer
+              (field_identifier)
+              (integer_literal)))))
+      (let_declaration
+        (identifier)
+        (member_expression
+          (identifier)
+          (field_identifier)))
+      (let_declaration
+        (identifier)
+        (struct_expression
+          (scoped_identifier
+            (identifier)
+            (identifier))
+          (initializer_list
+            (field_initializer
+              (field_identifier)
+              (integer_literal)))))
+      (let_declaration
+        (identifier)
+        (call_expression
+          (identifier)
+          (arguments
+            (variant_expression
+              (identifier)))))
+      (let_declaration
+        (identifier)
+        (initializer_list
+          (field_initializer
+            (field_identifier)
+            (initializer_list
+              (field_initializer
+                (field_identifier)
+                (integer_literal))
+              (field_initializer
+                (field_identifier)
+                (integer_literal))))
+          (field_initializer
+            (field_identifier)
+            (integer_literal)))))))
+
+================================================================================
+Calls, members, module paths and indexing
+================================================================================
+
+fn f() {
+    let a = numbers::twice(20) + numbers::offset;
+    let b = std::io::print(label);
+    let c = String.from("Will");
+    let d = texture.resize(1, 2,);
+    let e = items[i];
+    let f = grid[row][column].value;
+    let g = [1, 2, 3,];
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list)
+    (block
+      (let_declaration
+        (identifier)
+        (binary_expression
+          (call_expression
+            (scoped_identifier
+              (identifier)
+              (identifier))
+            (arguments
+              (integer_literal)))
+          (scoped_identifier
+            (identifier)
+            (identifier))))
+      (let_declaration
+        (identifier)
+        (call_expression
+          (scoped_identifier
+            (scoped_identifier
+              (identifier)
+              (identifier))
+            (identifier))
+          (arguments
+            (identifier))))
+      (let_declaration
+        (identifier)
+        (call_expression
+          (member_expression
+            (identifier)
+            (field_identifier))
+          (arguments
+            (string_literal
+              (string_content)))))
+      (let_declaration
+        (identifier)
+        (call_expression
+          (member_expression
+            (identifier)
+            (field_identifier))
+          (arguments
+            (integer_literal)
+            (integer_literal))))
+      (let_declaration
+        (identifier)
+        (index_expression
+          (identifier)
+          (identifier)))
+      (let_declaration
+        (identifier)
+        (member_expression
+          (index_expression
+            (index_expression
+              (identifier)
+              (identifier))
+            (identifier))
+          (field_identifier)))
+      (let_declaration
+        (identifier)
+        (array_expression
+          (integer_literal)
+          (integer_literal)
+          (integer_literal))))))
+
+================================================================================
+Function expressions and async
+================================================================================
+
+fn f() {
+    let twice = fn(value: i32): i32 { return value * 2; };
+    let callback = fn [move resource]() {};
+    let stone = try await stone_task;
+    let wood = spawn load_texture("wood.png");
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list)
+    (block
+      (let_declaration
+        (identifier)
+        (closure_expression
+          (parameter_list
+            (parameter
+              (identifier)
+              (type_identifier)))
+          (type_identifier)
+          (block
+            (return_statement
+              (binary_expression
+                (identifier)
+                (integer_literal))))))
+      (let_declaration
+        (identifier)
+        (closure_expression
+          (capture_list
+            (capture
+              (identifier)))
+          (parameter_list)
+          (block)))
+      (let_declaration
+        (identifier)
+        (try_expression
+          (await_expression
+            (identifier))))
+      (let_declaration
+        (identifier)
+        (spawn_expression
+          (call_expression
+            (identifier)
+            (arguments
+              (string_literal
+                (string_content)))))))))

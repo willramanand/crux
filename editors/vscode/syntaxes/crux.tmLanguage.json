@@ -1,0 +1,312 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Crux",
+  "scopeName": "source.crux",
+  "fileTypes": ["cx"],
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#annotations" },
+    { "include": "#module" },
+    { "include": "#imports" },
+    { "include": "#declarations" },
+    { "include": "#keywords" },
+    { "include": "#constants" },
+    { "include": "#numbers" },
+    { "include": "#types" },
+    { "include": "#calls" },
+    { "include": "#members" },
+    { "include": "#operators" },
+    { "include": "#punctuation" },
+    { "include": "#identifiers" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.documentation.crux",
+          "match": "(///)(?!/).*$",
+          "captures": { "1": { "name": "punctuation.definition.comment.crux" } }
+        },
+        {
+          "name": "comment.line.double-slash.crux",
+          "match": "(//).*$",
+          "captures": { "1": { "name": "punctuation.definition.comment.crux" } }
+        },
+        {
+          "comment": "Block comments do not nest (src/parser.cpp).",
+          "name": "comment.block.crux",
+          "begin": "/\\*",
+          "end": "\\*/",
+          "beginCaptures": { "0": { "name": "punctuation.definition.comment.begin.crux" } },
+          "endCaptures": { "0": { "name": "punctuation.definition.comment.end.crux" } }
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "comment": "String literals are single-line; an unterminated one ends at the line end.",
+          "name": "string.quoted.double.crux",
+          "begin": "\"",
+          "end": "\"|(?=$)",
+          "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.crux" } },
+          "endCaptures": { "0": { "name": "punctuation.definition.string.end.crux" } },
+          "patterns": [
+            { "name": "constant.character.escape.unicode.crux", "match": "\\\\u\\{[0-9A-Fa-f]{1,6}\\}" },
+            { "name": "constant.character.escape.crux", "match": "\\\\[nrt0\\\\\"]" },
+            { "name": "invalid.illegal.escape.crux", "match": "\\\\(?:u\\{[^}\"]*\\}?|.)?" }
+          ]
+        }
+      ]
+    },
+    "annotations": {
+      "comment": "`@target::os(\"windows\")`, `@json::member(\"x\")`.",
+      "match": "(@)\\s*([A-Za-z_][A-Za-z0-9_]*(?:\\s*::\\s*[A-Za-z_][A-Za-z0-9_]*)*)",
+      "captures": {
+        "1": { "name": "punctuation.definition.annotation.crux" },
+        "2": { "name": "entity.name.function.decorator.crux" }
+      },
+      "name": "meta.annotation.crux"
+    },
+    "module": {
+      "match": "\\b(module)\\s+([A-Za-z_][A-Za-z0-9_]*(?:\\s*::\\s*[A-Za-z_][A-Za-z0-9_]*)*)",
+      "captures": {
+        "1": { "name": "keyword.other.module.crux" },
+        "2": { "name": "entity.name.namespace.crux" }
+      }
+    },
+    "imports": {
+      "patterns": [
+        {
+          "comment": "`import std::collection::Array;` - a capitalized last segment names a type.",
+          "match": "\\b(import)\\s+((?:[A-Za-z_][A-Za-z0-9_]*\\s*::\\s*)*)([A-Z][A-Za-z0-9_]*)\\b",
+          "captures": {
+            "1": { "name": "keyword.control.import.crux" },
+            "2": { "name": "entity.name.namespace.crux" },
+            "3": { "name": "entity.name.type.crux" }
+          }
+        },
+        {
+          "match": "\\b(import)\\s+([A-Za-z_][A-Za-z0-9_]*(?:\\s*::\\s*[A-Za-z_][A-Za-z0-9_]*)*)",
+          "captures": {
+            "1": { "name": "keyword.control.import.crux" },
+            "2": { "name": "entity.name.namespace.crux" }
+          }
+        },
+        {
+          "match": "\\b(import)\\b",
+          "name": "keyword.control.import.crux"
+        }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "comment": "`drop fn File(self: &mut File)`",
+          "match": "\\b(drop)\\s+(fn)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.other.drop.crux" },
+            "2": { "name": "storage.type.function.crux" },
+            "3": { "name": "entity.name.type.crux" }
+          }
+        },
+        {
+          "comment": "`fn name(`, `fn Type.method(`, generic `fn name<T>(`",
+          "match": "\\b(fn)\\s+(?:([A-Za-z_][A-Za-z0-9_]*)\\s*(\\.)\\s*)?([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "storage.type.function.crux" },
+            "2": { "name": "entity.name.type.crux" },
+            "3": { "name": "punctuation.accessor.crux" },
+            "4": { "name": "entity.name.function.crux" }
+          }
+        },
+        {
+          "comment": "`c struct`, `reflect struct`, `c enum Status: u32`",
+          "match": "\\b(?:(c|reflect)\\s+)?(struct|union|enum|interface)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "storage.modifier.layout.crux" },
+            "2": { "name": "storage.type.$2.crux" },
+            "3": { "name": "entity.name.type.crux" }
+          }
+        },
+        {
+          "match": "\\b(distinct|type)\\s+([A-Za-z_][A-Za-z0-9_]*)(?=\\s*(?:<[^=;]*>)?\\s*=)",
+          "captures": {
+            "1": { "name": "storage.type.$1.crux" },
+            "2": { "name": "entity.name.type.crux" }
+          }
+        },
+        {
+          "match": "\\b(impl)\\b",
+          "name": "storage.type.impl.crux"
+        },
+        {
+          "comment": "`extern C fn`, `export C fn`",
+          "match": "\\b(extern|export)\\s+(C)\\b",
+          "captures": {
+            "1": { "name": "storage.modifier.linkage.crux" },
+            "2": { "name": "storage.modifier.linkage.crux" }
+          }
+        },
+        {
+          "comment": "`fn f(): &T from source` - only after a return type, never as a name.",
+          "match": "\\b(from)\\s+(?=[A-Za-z_][A-Za-z0-9_]*\\s*[{;])",
+          "captures": { "1": { "name": "keyword.other.from.crux" } }
+        },
+        {
+          "match": "\\b(let|var|const)\\b",
+          "name": "storage.type.binding.crux"
+        },
+        {
+          "match": "\\bfn\\b",
+          "name": "storage.type.function.crux"
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        { "name": "keyword.control.conditional.crux", "match": "\\b(if|else|match)\\b" },
+        { "name": "keyword.control.loop.crux", "match": "\\b(for|while|break|continue)\\b" },
+        { "name": "keyword.control.flow.return.crux", "match": "\\breturn\\b" },
+        { "name": "keyword.control.exception.crux", "match": "\\b(fails|try)\\b" },
+        { "name": "keyword.control.async.crux", "match": "\\b(async|await|spawn)\\b|\\btasks(?=\\s*\\{)" },
+        { "name": "keyword.other.crux", "match": "\\b(new|move|defer|discard)\\b" },
+        { "name": "storage.modifier.crux", "match": "\\b(pub|own|mut|unsafe|inline|noinline)\\b" },
+        { "name": "keyword.operator.expression.as.crux", "match": "\\bas\\b" }
+      ]
+    },
+    "constants": {
+      "patterns": [
+        { "name": "constant.language.boolean.crux", "match": "\\b(true|false)\\b" },
+        { "name": "constant.language.null.crux", "match": "\\bnull\\b" },
+        { "name": "variable.language.self.crux", "match": "\\bself\\b" },
+        { "name": "storage.type.self.crux", "match": "\\bSelf\\b" },
+        {
+          "comment": "`ok(value)`, `err(.invalid)` - builtins only when called",
+          "match": "\\b(ok|err)(?=\\s*\\()",
+          "name": "support.function.builtin.crux"
+        },
+        {
+          "comment": "Leading-dot variant `.none` in patterns and `err(.invalid)`: a `.` at line start or after an operator, opening bracket, separator or `return`.",
+          "match": "(?:^|(?<=[-(,=>:\\[{!|&?+*/%<~^;])|(?<=\\breturn))\\s*(\\.)\\s*([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "punctuation.accessor.crux" },
+            "2": { "name": "variable.other.enummember.crux" }
+          }
+        }
+      ]
+    },
+    "numbers": {
+      "comment": "Mirrors lex() in src/parser.cpp: separators, hex/binary bodies, alphanumeric type suffixes.",
+      "patterns": [
+        {
+          "name": "constant.numeric.float.crux",
+          "match": "\\b[0-9][0-9_]*\\.[0-9][0-9_]*(?:[eE][+-]?[0-9_]+)?(?:[A-Za-z_][A-Za-z0-9_]*)?\\b"
+        },
+        {
+          "name": "constant.numeric.float.crux",
+          "match": "\\b[0-9][0-9_]*[eE][+-]?[0-9_]+(?:[A-Za-z_][A-Za-z0-9_]*)?\\b"
+        },
+        {
+          "match": "\\b(0[xX][0-9A-Fa-f_]*?)((?:_?[iu](?:8|16|32|64|128|size))?)\\b",
+          "captures": {
+            "1": { "name": "constant.numeric.hex.crux" },
+            "2": { "name": "storage.type.numeric.crux" }
+          }
+        },
+        {
+          "match": "\\b(0[bB][01_]*?)((?:_?[iu](?:8|16|32|64|128|size))?)\\b",
+          "captures": {
+            "1": { "name": "constant.numeric.binary.crux" },
+            "2": { "name": "storage.type.numeric.crux" }
+          }
+        },
+        {
+          "match": "\\b([0-9][0-9_]*?)((?:_?[iuf](?:8|16|32|64|128|size))?)\\b",
+          "captures": {
+            "1": { "name": "constant.numeric.decimal.crux" },
+            "2": { "name": "storage.type.numeric.crux" }
+          }
+        },
+        {
+          "comment": "Any other digit-led token; the checker reports bad suffixes.",
+          "name": "constant.numeric.crux",
+          "match": "\\b[0-9][0-9A-Za-z_]*"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "storage.type.primitive.crux",
+          "match": "\\b(bool|void|char|byte|u8|u16|u32|u64|u128|usize|i8|i16|i32|i64|i128|isize|f32|f64|c_[a-z_]+)\\b"
+        },
+        {
+          "comment": "`std::collection::Array`, `target::os` - path prefixes",
+          "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(::)",
+          "captures": {
+            "1": { "name": "entity.name.namespace.crux" },
+            "2": { "name": "punctuation.separator.namespace.crux" }
+          }
+        },
+        {
+          "comment": "Capitalized names are types or type-level names (no name resolution here).",
+          "name": "entity.name.type.crux",
+          "match": "\\b[A-Z][A-Za-z0-9_]*\\b"
+        }
+      ]
+    },
+    "calls": {
+      "match": "\\b([a-z_][A-Za-z0-9_]*)\\s*(?=\\()",
+      "captures": { "1": { "name": "entity.name.function.call.crux" } }
+    },
+    "members": {
+      "patterns": [
+        {
+          "match": "(\\.)\\s*([A-Za-z_][A-Za-z0-9_]*)(?=\\s*\\()",
+          "captures": {
+            "1": { "name": "punctuation.accessor.crux" },
+            "2": { "name": "entity.name.function.member.crux" }
+          }
+        },
+        {
+          "match": "(\\.)\\s*([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "punctuation.accessor.crux" },
+            "2": { "name": "variable.other.property.crux" }
+          }
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        { "name": "keyword.operator.null-coalescing.crux", "match": "\\?\\?" },
+        { "name": "keyword.operator.arrow.crux", "match": "=>" },
+        { "name": "keyword.operator.assignment.compound.crux", "match": "(?:<<|>>|[-+*/%&|^])=" },
+        { "name": "keyword.operator.comparison.crux", "match": "==|!=|<=|>=" },
+        { "name": "keyword.operator.logical.crux", "match": "&&|\\|\\||!" },
+        { "name": "keyword.operator.bitwise.shift.crux", "match": "<<|>>" },
+        { "name": "keyword.operator.assignment.crux", "match": "=" },
+        { "name": "keyword.operator.optional.crux", "match": "\\?" },
+        { "name": "keyword.operator.crux", "match": "[-+*/%&|^~<>]" }
+      ]
+    },
+    "punctuation": {
+      "patterns": [
+        { "name": "punctuation.separator.namespace.crux", "match": "::" },
+        { "name": "punctuation.terminator.statement.crux", "match": ";" },
+        { "name": "punctuation.separator.comma.crux", "match": "," },
+        { "name": "punctuation.separator.colon.crux", "match": ":" },
+        { "name": "punctuation.accessor.crux", "match": "\\." },
+        { "name": "punctuation.brackets.curly.crux", "match": "[{}]" },
+        { "name": "punctuation.brackets.round.crux", "match": "[()]" },
+        { "name": "punctuation.brackets.square.crux", "match": "[\\[\\]]" }
+      ]
+    },
+    "identifiers": {
+      "name": "variable.other.crux",
+      "match": "\\b[a-z_][A-Za-z0-9_]*\\b"
+    }
+  }
+}

@@ -193,11 +193,15 @@ Bar (user 2026-11-18): best editor experience possible (rust-analyzer / clangd c
 sub-phases (completion, signature help, references, rename, semantic tokens, inlay hints, code actions, hierarchy,
 workspace symbols), incremental frontend for per-keystroke latency, measured latency budgets.
 
-- [ ] E1a grammars: Tree-sitter + Zed extension, TextMate + VS Code extension
+- [x] R3a merge-prep (branch `r3a-editors-lsp`, reviewed): editor + LSP worktrees renamed to Crux and ported
+  onto P1c — Tree-sitter grammar + corpus (arrays/slices), Zed + VS Code extensions, `SourceProvider` overlays,
+  checker resolution index, `crux lsp` (diagnostics, symbols, hover, definition, formatting), ctest `lsp` (fast),
+  `docs/LSP.md`, `editors/README.md`. Zed `rev` = grammar commit sha: re-bump if merge rewrites it.
+- [x] E1a grammars: Tree-sitter + Zed extension, TextMate + VS Code extension
 - [ ] R1c syntax in grammars + LSP (`r1c-array-view.md` R3 merge checklist)
-- [ ] Source-provider/overlay boundary in frontend (unsaved buffers, no disk reads for open docs)
-- [ ] `crux lsp`: bounded framing/JSON, lifecycle, versions, cancellation, UTF-16/UTF-8 position mapping
-- [ ] Diagnostics, document symbols, hover, go-to-definition, formatting (shared formatter)
+- [x] Source-provider/overlay boundary in frontend (unsaved buffers, no disk reads for open docs)
+- [x] `crux lsp`: bounded framing/JSON, lifecycle, versions, cancellation, UTF-16/UTF-8 position mapping
+- [x] Diagnostics, document symbols, hover, go-to-definition, formatting (shared formatter)
 - [ ] Step 0: multi-diagnostic recovery (collector, error type, per-decl recovery, parser resync, cap) (audit #3)
 - [ ] Formatter CRLF line endings + `newline` setting (audit #11)
 - [ ] Sign-off: user edits a representative `stdlib/` module comfortably in Zed and VS Code

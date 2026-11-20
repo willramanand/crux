@@ -1,0 +1,130 @@
+; Crux highlighting for Zed (Zed theme capture names). Syntax only.
+; Later patterns take priority, so general rules come first and specific ones after.
+
+; ------------------------------------------------------------------ identifiers
+
+(identifier) @variable
+
+(type_identifier) @type
+
+((type_identifier) @type.builtin
+  (#match? @type.builtin "^(bool|void|char|byte|u8|u16|u32|u64|u128|usize|i8|i16|i32|i64|i128|isize|f32|f64|c_[a-z_]+|Self)$"))
+
+((identifier) @type
+  (#eq? @type "Self"))
+
+((identifier) @variable.special
+  (#eq? @variable.special "self"))
+
+(field_identifier) @property
+
+(parameter
+  name: (identifier) @variable.parameter)
+
+(wildcard_pattern) @variable.special
+
+; ------------------------------------------------------------------ declarations
+
+(module_declaration
+  (module_path (identifier) @namespace))
+
+(import_declaration
+  path: (module_path (identifier) @namespace))
+
+(scoped_identifier
+  path: (identifier) @namespace)
+
+(scoped_type_identifier
+  path: (identifier) @namespace)
+
+(function_declaration
+  name: (identifier) @function)
+
+(function_declaration
+  receiver: (type_identifier) @type)
+
+(enum_variant
+  name: (identifier) @variant)
+
+(variant_expression
+  name: (identifier) @variant)
+
+(variant_pattern
+  name: (identifier) @variant)
+
+(const_declaration
+  name: (identifier) @constant)
+
+; ------------------------------------------------------------------ calls
+
+(call_expression
+  function: (identifier) @function)
+
+(call_expression
+  function: (scoped_identifier
+    name: (identifier) @function))
+
+(call_expression
+  function: (member_expression
+    member: (field_identifier) @function.method))
+
+((call_expression
+  function: (identifier) @function.builtin)
+  (#match? @function.builtin "^(ok|err)$"))
+
+(constructor_pattern
+  (identifier) @function.builtin
+  (#match? @function.builtin "^(ok|err)$"))
+
+(annotation
+  "@" @attribute
+  name: (annotation_path (identifier) @attribute))
+
+; ------------------------------------------------------------------ keywords
+
+[
+  "module" "import" "as"
+  "fn" "struct" "union" "enum" "interface" "impl" "distinct" "type"
+  "let" "var" "const" "own" "unsafe" "extern" "export" "inline" "noinline" "reflect"
+  "if" "else" "match" "for" "while" "break" "continue" "return"
+  "fails" "try" "async" "await" "spawn" "tasks"
+  "new" "move" "drop" "defer" "discard" "from"
+] @keyword
+
+(visibility_modifier) @keyword
+(mutable_specifier) @keyword
+(struct_declaration layout: _ @keyword)
+(enum_declaration layout: _ @keyword)
+(linkage "C" @keyword)
+
+; ------------------------------------------------------------------ operators
+
+[
+  "=" "+=" "-=" "*=" "/=" "%=" "&=" "|=" "^=" "<<=" ">>="
+  "+" "-" "*" "/" "%"
+  "==" "!=" "<" "<=" ">" ">="
+  "&&" "||" "!"
+  "&" "|" "^" "~" "<<" ">>"
+  "??"
+  "=>"
+] @operator
+
+["(" ")" "[" "]" "{" "}"] @punctuation.bracket
+["," ";" ":" "::" "."] @punctuation.delimiter
+
+; ------------------------------------------------------------------ literals
+
+(integer_literal) @number
+(float_literal) @number
+(string_literal) @string
+(escape_sequence) @string.escape
+(boolean_literal) @boolean
+(null_literal) @constant
+
+; ------------------------------------------------------------------ comments
+
+(line_comment) @comment
+(block_comment) @comment
+
+((line_comment) @comment.doc
+  (#match? @comment.doc "^///"))

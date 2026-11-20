@@ -1,5 +1,6 @@
 #include "config.hpp"
 #include "formatter.hpp"
+#include "lsp.hpp"
 #include "noop.hpp"
 #include "project.hpp"
 #include "stack.hpp"
@@ -175,6 +176,7 @@ void help() {
            "  crux migrate [DIRECTORY]  (explicit legacy format migration)\n"
            "  crux fmt [FILE|DIR|@LIST]... [--check] [--config PATH]  (no operand = package)\n"
            "  crux fmt --stdin --stdin-filepath PATH\n"
+           "  crux lsp [--stdio]  (language server over stdio; analysis only)\n"
            "  crux capabilities [--format json]\n"
            "  cruxc check|build FILE.cx  (direct standalone compiler)\n"
            "Project machine reports embed compiler JSON as compiler_report_json; no human prose is "
@@ -248,6 +250,9 @@ std::optional<InProcessHit> noop_in_process(const fs::path& compiler, const std:
 int run_project(int argc, char** argv) {
     if (argc > 1 && std::string_view(argv[1]) == "fmt") {
         return crux::run_formatter(argc - 1, argv + 1);
+    }
+    if (argc > 1 && std::string_view(argv[1]) == "lsp") {
+        return crux::lsp::run_language_server(argc - 1, argv + 1);
     }
     Report report;
     report.command = argc > 1 ? argv[1] : "help";
@@ -329,7 +334,8 @@ int run_project(int argc, char** argv) {
                 << "{\"schema_version\":\"1.0\",\"component\":\"crux\",\"tool_version\":"
                    "\"" CRUX_COMPILER_VERSION
                    "\",\"compiler\":\"cruxc\",\"commands\":[\"new\",\"add\",\"fetch\",\"check\","
-                   "\"build\",\"run\",\"test\",\"plan\",\"migrate\",\"fmt\",\"capabilities\"],"
+                   "\"build\",\"run\",\"test\",\"plan\",\"migrate\",\"fmt\",\"lsp\","
+                   "\"capabilities\"],"
                    "\"sources\":{\"path\":\"supported\",\"git\":\"unsupported\",\"registry\":"
                    "\"unsupported\"},"
                    "\"unsupported\":[\"native_recipes\",\"C_ABI_execution\",\"binding_"
@@ -338,6 +344,10 @@ int run_project(int argc, char** argv) {
                    "\"standalone_library_artifacts\"],"
                    "\"formatter\":{\"engine\":\"shared_frontend\",\"syntax\":\"implemented_parser_"
                    "subset\",\"semantic_checking\":false},"
+                   "\"language_server\":{\"transport\":\"stdio\",\"features\":[\"diagnostics\","
+                   "\"document_symbols\",\"hover\",\"definition\",\"formatting\",\"range_"
+                   "formatting\"],"
+                   "\"code_generation\":false},"
                    "\"scheduler\":\"serial\",\"target_model\":"
                 << crux::target_description_json(*selected)
                 << ",\"cross_target_checking\":true,\"cross_compilation\":\"native_builds_"

@@ -1,0 +1,22 @@
+# Dependencies and build outputs of the editor integrations.
+node_modules/
+target/
+out/
+dist/
+*.vsix
+*.wasm
+.vscode-test/
+
+# tree-sitter build artifacts (the generated src/parser.c is committed on purpose).
+tree-sitter-crux/build/
+tree-sitter-crux/*.dll
+tree-sitter-crux/*.so
+tree-sitter-crux/*.dylib
+tree-sitter-crux/*.obj
+tree-sitter-crux/*.exp
+tree-sitter-crux/*.lib
+tree-sitter-crux/*.pdb
+tree-sitter-crux/log.html
+
+# Zed fetches the grammar into this directory when installing a dev extension.
+zed/grammars/

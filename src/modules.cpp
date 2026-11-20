@@ -22,6 +22,11 @@ class Loader {
     std::map<std::string, size_t> names;
     std::set<size_t> active, complete;
     std::string extension;
+    const SourceProvider* sources = nullptr;
+    // Open editor documents take precedence over disk; without a provider only disk is used.
+    const std::string* overlay(const fs::path& path) const {
+        return sources ? sources->text(path) : nullptr;
+    }
     bool within_root(const fs::path& path, const fs::path& allowed_root) const {
         auto r = allowed_root.begin(), p = path.begin();
         for (; r != allowed_root.end(); ++r, ++p) {
@@ -80,13 +85,17 @@ class Loader {
         return result;
     }
     // Logged is_regular_file / equivalent (they throw on failure, like the unlogged calls did).
+    // An open editor document counts as a regular file even before it is saved.
     bool entry_file(const fs::path& path) {
-        const bool result = fs::is_regular_file(path);
+        const bool result = overlay(path) || fs::is_regular_file(path);
         note(InputProbe::Regular, path, result);
         return result;
     }
     bool equivalent(const fs::path& a, const fs::path& b) {
-        const bool result = fs::equivalent(a, b);
+        // Unsaved documents have no file identity: compare their resolved paths instead.
+        const bool result = sources && !(fs::exists(a) && fs::exists(b))
+                                ? fs::weakly_canonical(a) == fs::weakly_canonical(b)
+                                : fs::equivalent(a, b);
         note(InputProbe::Equivalent, a, result, b);
         return result;
     }
@@ -124,7 +133,7 @@ class Loader {
     }
     bool probe(Unit& unit, const Import& import, const fs::path& path) {
         std::error_code error;
-        const bool found = fs::exists(path, error);
+        const bool found = overlay(path) || fs::exists(path, error);
         if (error) {
             unusable(unit, import, error);
         }
@@ -155,7 +164,9 @@ class Loader {
                               import.span);
         }
         std::error_code error;
-        const bool regular = probe(unit, import, path) && fs::is_regular_file(path, error);
+        const auto* open = overlay(path);
+        const bool regular =
+            open || (probe(unit, import, path) && fs::is_regular_file(path, error));
         if (!error) {
             note(InputProbe::Regular, path, regular);
         }
@@ -170,7 +181,9 @@ class Loader {
                               import.span);
         }
         const auto requested_path = path;
-        path = fs::canonical(path, error);
+        // An open document need not exist on disk yet: it resolves lexically.
+        path = open && !fs::exists(path, error) ? fs::weakly_canonical(path, error)
+                                                : fs::canonical(path, error);
         if (error) {
             unusable(unit, import, error);
         }
@@ -179,7 +192,14 @@ class Loader {
             unit.source->fail("E0114", "module resolves outside the declared module root",
                               import.span);
         }
-        auto read = read_bounded(path, source_size_limit());
+        // Overlay text gets the same size bound as a disk read.
+        if (const auto* resolved = overlay(path)) {
+            open = resolved;
+        }
+        auto read =
+            open ? (open->size() > source_size_limit() ? BoundedRead{BoundedRead::TooLarge, {}}
+                                                       : BoundedRead{BoundedRead::Ok, *open})
+                 : read_bounded(path, source_size_limit());
         if (read.status == BoundedRead::TooLarge) {
             unit.source->fail("E0002",
                               "imported module '" + import_spelling(import.path) + "' exceeds " +
@@ -365,14 +385,15 @@ class Loader {
 
   public:
     Loader(Source& entry, Module module, const fs::path& root, const SourcePlan* plan,
-           const TargetDescription& target)
+           const TargetDescription& target, const SourceProvider* provider = nullptr)
         : entry(entry), root(fs::canonical(root)), source_plan(plan),
-          extension(fs::path(entry.path).extension() == ".crn" ? ".crn" : ".cx") {
+          extension(fs::path(entry.path).extension() == ".crn" ? ".crn" : ".cx"),
+          sources(provider) {
         program.target = &target;
         note(InputProbe::Canonical, root, probe_path_bytes(this->root));
         auto counterpart = fs::path(entry.path);
         counterpart.replace_extension(extension == ".crn" ? ".cx" : ".crn");
-        const bool duplicate = fs::exists(counterpart);
+        const bool duplicate = overlay(counterpart) || fs::exists(counterpart);
         note(InputProbe::Exists, counterpart, duplicate);
         if (duplicate && counterpart != fs::path(entry.path)) {
             entry.fail(
@@ -452,5 +473,10 @@ class Loader {
 Program load_program(Source& entry, Module module, const fs::path& root,
                      const SourcePlan* source_plan, const TargetDescription& target) {
     return Loader(entry, std::move(module), root, source_plan, target).run();
+}
+Program load_program(Source& entry, Module module, const fs::path& root,
+                     const SourcePlan* source_plan, const TargetDescription& target,
+                     const SourceProvider& sources) {
+    return Loader(entry, std::move(module), root, source_plan, target, &sources).run();
 }
 } // namespace crux

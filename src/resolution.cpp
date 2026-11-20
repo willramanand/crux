@@ -1,0 +1,371 @@
+// Editor resolution support: precise identifier spans and declaration rendering.
+// The checker records use sites through these helpers; this file performs no name lookup.
+#include "crux.hpp"
+
+namespace crux {
+namespace {
+bool identifier_start(char c) {
+    const auto byte = static_cast<unsigned char>(c);
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || byte >= 0x80;
+}
+bool identifier_part(char c) {
+    return identifier_start(c) || (c >= '0' && c <= '9');
+}
+// Skips whitespace and comments; returns the first significant byte position.
+size_t skip_trivia(const std::string& text, size_t at, size_t end) {
+    while (at < end) {
+        const char c = text[at];
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+            ++at;
+        } else if (c == '/' && at + 1 < end && text[at + 1] == '/') {
+            while (at < end && text[at] != '\n') {
+                ++at;
+            }
+        } else if (c == '/' && at + 1 < end && text[at + 1] == '*') {
+            at += 2;
+            while (at + 1 < end && !(text[at] == '*' && text[at + 1] == '/')) {
+                ++at;
+            }
+            at = std::min(end, at + 2);
+        } else {
+            break;
+        }
+    }
+    return at;
+}
+size_t identifier_end(const std::string& text, size_t at, size_t end) {
+    while (at < end && identifier_part(text[at])) {
+        ++at;
+    }
+    return at;
+}
+std::string display_name(const std::string& internal) {
+    std::string result;
+    for (char c : internal) {
+        if (c == '.') {
+            result += "::";
+        } else {
+            result += c;
+        }
+    }
+    return result;
+}
+std::string display_field(const Field& field) {
+    return std::string(field.public_symbol ? "pub " : "") + field.name + ": " +
+           display_type(field.type);
+}
+std::string display_variant(const Enumeration& enumeration, const Variant& variant) {
+    std::string result = enumeration.name + '.' + variant.name;
+    if (!variant.fields.empty()) {
+        result += " { ";
+        for (size_t i = 0; i < variant.fields.size(); ++i) {
+            result += (i ? ", " : "") + display_field(variant.fields[i]);
+        }
+        result += " }";
+    }
+    return result;
+}
+std::string module_line(const Module& module) {
+    return "module " + display_name(module.name) + '\n';
+}
+} // namespace
+std::string display_type(const Type& type) {
+    switch (type.form) {
+    case Type::Named:
+        return display_name(type.name);
+    case Type::Optional:
+        return type.element->form == Type::Optional ? '(' + display_type(*type.element) + ")?"
+                                                    : display_type(*type.element) + '?';
+    case Type::SharedReference:
+        if (type.slice()) {
+            return "Slice<" + display_type(*type.element->element) + '>';
+        }
+        return '&' + display_type(*type.element);
+    case Type::MutableReference:
+        if (type.slice()) {
+            return "SliceMut<" + display_type(*type.element->element) + '>';
+        }
+        return "&mut " + display_type(*type.element);
+    case Type::Array: {
+        // `T[N]`; a reference, optional or owner element is parenthesized, as in the source.
+        const auto& element = *type.element;
+        auto text = display_type(element);
+        if (element.form == Type::Optional || element.reference() || element.form == Type::Owner) {
+            text = '(' + text + ')';
+        }
+        if (type.length == Type::unsized) {
+            return text + "[]";
+        }
+        return text + '[' +
+               (type.length_text.empty() ? std::to_string(type.length) : type.length_text) + ']';
+    }
+    case Type::Owner:
+        return "own " + display_type(*type.element);
+    case Type::Result:
+        return "Result<" + display_type(*type.element) + ", " + display_type(*type.error) + '>';
+    }
+    return display_name(type.name);
+}
+std::string display_function(const Function& function) {
+    std::string result = function.public_symbol ? "pub fn " : "fn ";
+    result +=
+        function.destructor_target.empty() ? function.name : "drop " + function.destructor_target;
+    result += '(';
+    for (size_t i = 0; i < function.parameters.size(); ++i) {
+        const auto& parameter = function.parameters[i];
+        result += (i ? ", " : "") + std::string(parameter.mutable_binding ? "var " : "") +
+                  parameter.name + ": " + display_type(parameter.type);
+    }
+    result += ')';
+    if (function.result.form == Type::Result) {
+        if (function.result.element->name != "void") {
+            result += ": " + display_type(*function.result.element);
+        }
+        result += " fails " + display_type(*function.result.error);
+    } else if (function.result.name != "void") {
+        result += ": " + display_type(function.result);
+    }
+    if (!function.borrow_from.empty()) {
+        result += " from " + function.borrow_from;
+    }
+    return result;
+}
+std::vector<Span> path_spans(const std::string& text, size_t start, size_t end) {
+    std::vector<Span> result;
+    end = std::min(end, text.size());
+    auto at = skip_trivia(text, start, end);
+    if (at < end && text[at] == '.') {
+        at = skip_trivia(text, at + 1, end);
+    }
+    while (at < end && identifier_start(text[at])) {
+        const auto finish = identifier_end(text, at, end);
+        result.push_back({at, finish});
+        at = skip_trivia(text, finish, end);
+        if (at + 1 < end && text[at] == ':' && text[at + 1] == ':') {
+            at = skip_trivia(text, at + 2, end);
+        } else if (at < end && text[at] == '.' && (at + 1 >= end || text[at + 1] != '.')) {
+            at = skip_trivia(text, at + 1, end);
+        } else {
+            break;
+        }
+    }
+    return result;
+}
+std::vector<Span> keyword_path(const std::string& text, Span within, const std::string& keyword) {
+    const auto keyword_at = identifier_span(text, within, keyword);
+    if (keyword_at.end == 0) {
+        return {};
+    }
+    return path_spans(text, keyword_at.end, within.end);
+}
+Span identifier_span(const std::string& text, Span within, const std::string& name) {
+    const auto end = std::min(within.end, text.size());
+    auto at = within.start;
+    while (at < end) {
+        at = skip_trivia(text, at, end);
+        if (at >= end) {
+            break;
+        }
+        const char c = text[at];
+        if (c == '"') {
+            ++at;
+            while (at < end && text[at] != '"') {
+                at += text[at] == '\\' ? 2 : 1;
+            }
+            ++at;
+        } else if (identifier_start(c)) {
+            const auto finish = identifier_end(text, at, end);
+            if (text.compare(at, finish - at, name) == 0 && finish - at == name.size()) {
+                return {at, finish};
+            }
+            at = finish;
+        } else if (c >= '0' && c <= '9') {
+            at = identifier_end(text, at, end);
+        } else {
+            ++at;
+        }
+    }
+    return {};
+}
+Span identifier_before(const std::string& text, size_t before, char separator) {
+    auto at = std::min(before, text.size());
+    auto back = [&] {
+        while (at > 0 && (text[at - 1] == ' ' || text[at - 1] == '\t' || text[at - 1] == '\r' ||
+                          text[at - 1] == '\n')) {
+            --at;
+        }
+    };
+    back();
+    if (at == 0 || text[at - 1] != separator) {
+        return {};
+    }
+    --at;
+    back();
+    const auto finish = at;
+    while (at > 0 && identifier_part(text[at - 1])) {
+        --at;
+    }
+    if (at == finish || !identifier_start(text[at])) {
+        return {};
+    }
+    return {at, finish};
+}
+Span member_after(const std::string& text, size_t after) {
+    auto at = skip_trivia(text, after, text.size());
+    if (at >= text.size() || text[at] != '.') {
+        return {};
+    }
+    at = skip_trivia(text, at + 1, text.size());
+    if (at >= text.size() || !identifier_start(text[at])) {
+        return {};
+    }
+    return {at, identifier_end(text, at, text.size())};
+}
+namespace {
+SymbolReference described(const Unit& owner, SymbolReference::Kind kind, Span declaration,
+                          std::string detail) {
+    SymbolReference result;
+    result.kind = kind;
+    result.target = owner.source->path;
+    result.declaration = declaration;
+    result.detail = std::move(detail);
+    return result;
+}
+Span first_or(const std::vector<Span>& names, Span fallback, bool last = false) {
+    if (names.empty()) {
+        return fallback;
+    }
+    return last ? names.back() : names.front();
+}
+} // namespace
+SymbolReference describe(const Unit& owner, const Function& function) {
+    const auto names = keyword_path(owner.source->text, function.span, "fn");
+    const bool method = function.name.find('.') != std::string::npos;
+    return described(owner, method ? SymbolReference::Method : SymbolReference::Function,
+                     first_or(names, function.span, true),
+                     module_line(owner.module) + display_function(function));
+}
+SymbolReference describe(const Unit& owner, const Structure& structure) {
+    const auto names = keyword_path(owner.source->text, structure.span, "struct");
+    return described(owner, SymbolReference::Structure, first_or(names, structure.span),
+                     module_line(owner.module) + (structure.public_symbol ? "pub " : "") +
+                         "struct " + structure.name);
+}
+SymbolReference describe(const Unit& owner, const Structure& structure, const Field& field) {
+    auto span = identifier_span(owner.source->text, field.span, field.name);
+    return described(owner, SymbolReference::Field, span.end ? span : field.span,
+                     structure.name + '.' + display_field(field));
+}
+SymbolReference describe(const Unit& owner, const Enumeration& enumeration) {
+    const auto names = keyword_path(owner.source->text, enumeration.span, "enum");
+    return described(owner, SymbolReference::Enumeration, first_or(names, enumeration.span),
+                     module_line(owner.module) + (enumeration.public_symbol ? "pub " : "") +
+                         "enum " + enumeration.name);
+}
+SymbolReference describe(const Unit& owner, const Enumeration& enumeration, size_t variant) {
+    const auto& selected = enumeration.variants.at(variant);
+    auto span = identifier_span(owner.source->text, selected.span, selected.name);
+    return described(owner, SymbolReference::Variant, span.end ? span : selected.span,
+                     module_line(owner.module) + display_variant(enumeration, selected));
+}
+SymbolReference describe(const Unit& owner, const Constant& constant) {
+    const auto names = keyword_path(owner.source->text, constant.span, "const");
+    return described(owner, SymbolReference::Constant, first_or(names, constant.span),
+                     module_line(owner.module) + (constant.public_symbol ? "pub " : "") + "const " +
+                         constant.name + ": " + display_type(constant.type));
+}
+SymbolReference describe_module(const Unit& owner) {
+    const auto& text = owner.source->text;
+    const auto names = keyword_path(text, {0, text.size()}, "module");
+    const Span declared = names.empty() ? Span{} : Span{names.front().start, names.back().end};
+    return described(owner, SymbolReference::Module, declared,
+                     "module " + display_name(owner.module.name));
+}
+void index_declarations(const Program& program, size_t unit_index, ResolutionIndex& index) {
+    const auto& unit = *program.units.at(unit_index);
+    const auto& path = unit.source->path;
+    const auto& module = unit.module;
+    auto add = [&](SymbolReference reference) {
+        if (reference.declaration.end > reference.declaration.start) {
+            reference.file = path;
+            reference.span = reference.declaration;
+            index.references.push_back(std::move(reference));
+        }
+    };
+    for (const auto& function : module.functions) {
+        if (function.destructor_target.empty()) {
+            add(describe(unit, function));
+        }
+        for (const auto& parameter : function.parameters) {
+            add(described(unit, SymbolReference::Local, parameter.span,
+                          std::string(parameter.mutable_binding ? "var " : "let ") +
+                              parameter.name + ": " + display_type(parameter.type)));
+        }
+    }
+    for (const auto& structure : module.structures) {
+        add(describe(unit, structure));
+        for (const auto& field : structure.fields) {
+            add(describe(unit, structure, field));
+        }
+    }
+    for (const auto& enumeration : module.enumerations) {
+        add(describe(unit, enumeration));
+        for (size_t i = 0; i < enumeration.variants.size(); ++i) {
+            add(describe(unit, enumeration, i));
+        }
+    }
+    for (const auto& constant : module.constants) {
+        add(describe(unit, constant));
+    }
+    // Imports link each path segment to the identity selected by the module loader.
+    const auto& text = unit.source->text;
+    for (const auto& import : module.imports) {
+        const auto segments = keyword_path(text, import.span, "import");
+        if (segments.empty()) {
+            continue;
+        }
+        std::optional<SymbolReference> target;
+        if (auto found = unit.imported_symbols.find(import.alias);
+            found != unit.imported_symbols.end()) {
+            const auto& symbol = found->second;
+            const auto& defining = *program.units.at(symbol.unit);
+            for (const auto& function : defining.module.functions) {
+                if (function.name == symbol.name) {
+                    target = describe(defining, function);
+                }
+            }
+            for (const auto& structure : defining.module.structures) {
+                if (structure.name == symbol.name) {
+                    target = describe(defining, structure);
+                }
+            }
+            for (const auto& enumeration : defining.module.enumerations) {
+                if (enumeration.name == symbol.name) {
+                    target = describe(defining, enumeration);
+                }
+            }
+            for (const auto& constant : defining.module.constants) {
+                if (constant.name == symbol.name) {
+                    target = describe(defining, constant);
+                }
+            }
+        } else if (auto module_found = unit.imports.find(import.alias);
+                   module_found != unit.imports.end()) {
+            target = describe_module(*program.units.at(module_found->second));
+        }
+        if (!target) {
+            continue;
+        }
+        target->file = path;
+        target->span = segments.back();
+        index.references.push_back(*target);
+        const auto alias =
+            identifier_span(text, {segments.back().end, import.span.end}, import.alias);
+        if (alias.end > alias.start) {
+            target->span = alias;
+            target->detail = "import alias " + import.alias + " =\n" + target->detail;
+            index.references.push_back(*target);
+        }
+    }
+}
+} // namespace crux

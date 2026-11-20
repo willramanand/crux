@@ -1,0 +1,121 @@
+# Crux language server (`crux lsp`)
+
+`crux lsp [--stdio]` is a stdio Language Server Protocol server inside the installed `crux` executable (editor stage E1b in `Crux_Editor_Tooling_Requirements.md`). It reuses the compiler's C++ frontend: lexer, parser, module loader, target selection, checker and ownership analysis, plus the shared formatter. It never runs LLVM code generation, linking, dependency fetching, lock writing or native build recipes, and it writes no files.
+
+Sources: `src/lsp_server.cpp` (transport, documents, analysis, requests), `src/lsp_json.cpp` (bounded JSON), `src/resolution.cpp` plus the checker's optional `Program::resolutions` output (hover/definition index), and the `SourceProvider` overlay hook in `src/modules.cpp`. Tests: `tests/test_lsp.py` (CTest `lsp`).
+
+## Capabilities
+
+`crux capabilities --format json` lists `lsp` under `commands` and describes the server under `language_server`.
+
+| Feature | Behavior |
+| --- | --- |
+| Lifecycle | `initialize`, `initialized`, `shutdown`, `exit`. Exit code 0 after `shutdown`, 1 otherwise. Requests before `initialize` get -32002. A second `initialize` and requests after `shutdown` get -32600. |
+| Sync | `textDocumentSync.change = 2` (incremental); full-text changes are also accepted. `didOpen`, `didChange`, `didClose`, `didSave`. |
+| Cancellation | `$/cancelRequest` is applied as soon as it arrives, ahead of queue order. A cancelled request is answered with -32800 and never also with a result. Cancellation is checked before and after the work; analysis itself is not interrupted mid-run. |
+| Unknown methods | Requests get -32601. Notifications are ignored. |
+| Diagnostics | `textDocument/publishDiagnostics` with `version`. Compiler errors are severity 1 with the compiler code (`E....`). |
+| Document symbols | Hierarchical: module, then structs (fields, methods), enums (variants), functions and constants. Built from the current text's syntax tree only, so a text with recovered syntax errors still lists what parsed and a text that cannot be parsed lists nothing. |
+| Hover | Rendered declaration (`fn` signature, `struct`, field `name: type`, enum, variant, `const`, `let`/`var` local with type, `module`). Covers locals, parameters, calls, methods, fields, struct initializers and field labels, enum variants, constants, type paths, module qualifiers and imported aliases. |
+| Definition | Location of the defining identifier, across modules and packages. |
+| Formatting | `textDocument/formatting` and `rangeFormatting` call the shared `format_source` with `format_configuration` discovery, the same as `crux fmt`. |
+
+### Hover and definition come from the checker
+
+The checker records a use-site to declaration link at the points where it actually resolves a name, but only when `Program::resolutions` is set. Without it the compiler behaves exactly as before. Imported symbols and `module::` qualifiers resolve through the loader's real import identities and aliases, so `import a::B as C` makes `C` point at `B` in `a`. There is no text-based name search. Type paths in signatures and annotations use `resolve_type_reference`, which runs the checker's own type resolution and discards any diagnostics it would produce.
+
+Checking stops at the first semantic error, because `Source::fail` throws. Links recorded before that point stay valid for the current text version. Names after the first error have no link, so hover and definition return `null` for them. Results from a previous text version are never reused for new positions: a failed analysis replaces the previous one instead of keeping the last good one.
+
+### Formatting refusal
+
+When the formatter refuses a document (syntax errors, unsupported syntax, a preservation check failure, or bad configuration), the server returns no edits and sends `window/showMessage` (type 2) with the reason. Range formatting formats the whole document once and returns only the changed lines. If any changed line falls outside the requested range, it returns no edit and a type 3 message that suggests document formatting.
+
+## Position encoding
+
+Compiler spans are UTF-8 byte offsets. The server negotiates `positionEncoding`:
+
+- If the client lists `utf-8` in `general.positionEncodings`, it uses `utf-8`.
+- Otherwise it uses `utf-16`, the LSP default. `utf-32` is never selected.
+
+Translation is in one place (`LineIndex`). In UTF-16, a 4-byte UTF-8 scalar (non-BMP) counts 2 code units and every other scalar counts 1. Lines end at LF, CRLF or a lone CR. Line content excludes the terminator, so a character past the end clamps to just before `\r\n`. Positions inside a scalar round down to its start, and lines past the end clamp to the end of the document. Incremental edits use the same translation.
+
+## Overlays and project context
+
+Every open document is an overlay. The module loader asks the server's `SourceProvider` before every disk access, including existence checks, so unsaved text is used for imports and an open document is never read from disk. Paths are compared by a normalized key: `weakly_canonical`, generic separators, and lower case on Windows. A refused document (see Bounds) still shadows its file. Importers see an empty module, and the diagnostic on the import says that the module is open with analysis disabled.
+
+Each analysis finds the nearest `crux.toml` above the file and resolves the project exactly like `crux check`: offline, with a local path graph, using the existing `crux.lock`. It never writes a lock and never fetches. The open file is analyzed as the root of the package whose source root contains it, so a non-entry module of a package works too. A project that needs preparation falls back to single-file analysis (module root = the file's directory), for example when dependencies exist without a lock, when the lock is stale, or when the manifest is invalid. In that case the server adds a severity 2 diagnostic with code `project-context` that explains why. A file outside every package source root is also analyzed standalone, with the same note.
+
+There is no project or analysis cache: each analysis re-resolves the manifest, so there is nothing to invalidate. A change to an open document marks every open document that loaded it (or whose last analysis failed before loading) for re-analysis. `didSave` re-analyzes all open documents, which picks up disk changes to unopened files.
+
+### Errors in other modules
+
+A diagnostic inside an imported module is shown in the importing document on the `import` that reaches it, prefixed with `in FILE:LINE:COL:`, with `relatedInformation` pointing at the real location.
+
+## Versions and stale results
+
+- A `didChange` whose version is not newer than the stored version is ignored and logged to stderr.
+- Queued `didChange` notifications are applied before any analysis runs. Analysis runs only while no messages are waiting, so a burst of edits produces one analysis of the newest text.
+- After an analysis, the server checks the inbox again. If a newer change for that document is already queued, the result is not published.
+- `publishDiagnostics` is never sent for a version older than one already published.
+- `didClose` publishes an empty diagnostic list without a version.
+
+## Inactive `@target` ranges
+
+Declarations excluded by built-in target selection for the configured target are published as diagnostics:
+
+```
+severity 4 (Hint), tags [1] (Unnecessary), code "inactive-target",
+message "inactive for target '<name>'"
+```
+
+Editors render these ranges faded. No custom notification is used.
+
+## Target configuration
+
+The target defaults to the host profile. To select another `TARGETS.md` profile (`windows-x64`, `linux-x64`, `macos-arm64`, and so on), set it in `initializationOptions` or in `workspace/didChangeConfiguration` `settings`, using any of these forms:
+
+- `{"crux": {"target": "linux-x64"}}`
+- `{"crux.target": "linux-x64"}`
+- `{"target": "linux-x64"}`
+
+A change re-analyzes all open documents. Settings that do not contain the key keep the current target. An empty string selects the host. An unknown profile keeps the current target and sends a type 1 `showMessage`. Analysis is cross-target checking only; whether a native build route exists is not reported.
+
+## Bounds
+
+All client input is untrusted. A framing error is fatal: the server logs to stderr and exits with code 2. Every other bound rejects one message or one document and the server keeps running.
+
+| Bound | Limit | Effect |
+| --- | --- | --- |
+| Message body (`Content-Length`) | 16 MiB | fatal |
+| Header section | 8192 bytes | fatal |
+| Missing, duplicate, non-decimal or over-12-digit `Content-Length`; header line without `:` | — | fatal |
+| JSON nesting depth | 64 | -32700 parse error, id `null` |
+| JSON string | 8 MiB decoded | -32700 |
+| JSON array elements | 100000 | -32700 |
+| JSON object members | 4096 | -32700 |
+| JSON values per message | 1000000 | -32700 |
+| Number lexeme | 64 bytes | -32700 |
+| Invalid UTF-8, lone surrogate escapes, control characters in strings, trailing data | — | -32700 |
+| Request id other than integer or string | — | -32600 |
+| Document text | 4 MiB, the frontend source limit | document refused |
+| Open documents | 256 | `didOpen` rejected with a type 1 `showMessage`; requests on it get -32602 |
+| Total open text | 64 MiB | document refused |
+| Edits in one `didChange` | 1024 | document refused |
+| Queued unread input | 64 MiB | the reader thread blocks (backpressure) |
+| Remembered cancellations | 4096 | oldest forgotten |
+
+A refused document gets one error diagnostic (`E0002`) and a type 1 `showMessage`, and its requests return `null`. A full-text `didChange` within the limits restores it; incremental edits cannot. The frontend's own limits (16 MiB of loaded modules per program, nesting and expression-tree depth 256) apply unchanged and surface as `E0002` diagnostics.
+
+## Limitations
+
+- Semantic checking reports only the first error per analysis. The parser recovers at statement level, so several syntax errors can appear together.
+- Analysis is synchronous on one thread. A long analysis delays request handling. The reader thread keeps framing input meanwhile, and cancellations take effect when the analysis returns.
+- No completion, signature help, references, rename, semantic tokens or code actions. Those are stages E2/E3.
+- `tests/test_lsp.py` passes on Windows x64 and on WSL Ubuntu (Linux x64 Debug, clang 23). The rest of the CTest suite was run on Windows only for this stage.
+- Only `file:` URIs are supported. On Windows the frontend keeps narrow (code-page) paths, so a path containing characters outside the active code page gets an `E9000` diagnostic instead of analysis.
+- No last-good-analysis fallback: hover and definition on text that fails early return `null`.
+- Requirements for the editor packages (`editors/`) and acceptance in real editors are tracked separately. Protocol tests alone do not pass the E1a/E1b milestone.
+
+## Status (E1b)
+
+Implemented: transport with bounds, lifecycle, sync, overlays, project context, diagnostics with versions, inactive ranges, target configuration, document symbols, hover, definition, formatting and range formatting. Protocol acceptance is covered by `tests/test_lsp.py`. Not yet done: verifying it by editing in Zed and VS Code, and multi-error semantic recovery.
