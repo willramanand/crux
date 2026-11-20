@@ -2,7 +2,7 @@
   "name": "crux",
   "displayName": "Crux",
   "description": "Crux language support: syntax highlighting, brackets, indentation and the `crux lsp` language server client.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "crux",
   "private": true,
   "license": "UNLICENSED",
