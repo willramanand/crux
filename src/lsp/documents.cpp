@@ -430,7 +430,7 @@ std::shared_ptr<Analysis> analyze_once(const fs::path& path, const std::string& 
 } // namespace
 std::shared_ptr<Analysis> analyze(const fs::path& path, const std::string& text, int64_t version,
                                   const SourceProvider& overlays, const TargetDescription& target,
-                                  bool probing, std::shared_ptr<Analysis> base) {
+                                  bool probing, const std::shared_ptr<Analysis>& base) {
     poll_cancellation(); // superseded before it started
     if (!probing) {
         stall_for_tests(path);

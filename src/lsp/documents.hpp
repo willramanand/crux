@@ -105,5 +105,6 @@ int64_t project_resolutions(); // cp::resolve calls so far (crux/stats)
 // interrupted recheck leaves it reusable.
 std::shared_ptr<Analysis> analyze(const fs::path& path, const std::string& text, int64_t version,
                                   const SourceProvider& overlays, const TargetDescription& target,
-                                  bool probing = false, std::shared_ptr<Analysis> base = nullptr);
+                                  bool probing = false,
+                                  const std::shared_ptr<Analysis>& base = nullptr);
 } // namespace crux::lsp
