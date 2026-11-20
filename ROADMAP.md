@@ -13,8 +13,11 @@ Systems/hardware spec: `docs/Crux_Systems_Hardware_Amendment.md` (phases H1-H9, 
 Debug-info rule (from H1): every new lowering feature emits debug info + a scripted debugger test.
 
 **Order (user 2026-11-19, critical path to self-hosting + Rhift; supersedes older order notes):**
-- Lane A: stopgap S1 -> T1 -> stopgap S2 -> R4 -> R5 -> R6a -> S1 `crux fmt` in Crux -> H2 -> H3 -> H4 -> H7 ->
-  H9 -> G0 + G1 Rhift rewrite (direct Vulkan / D3D12 triangle) -> S2.. / G2.. -> rest.
+- Lane A: stopgap S1 -> T1 -> stopgap S2 -> R4 (R4a -> R4a+ -> R4b ..) -> R5 -> R6a -> S1 `crux fmt` in Crux ->
+  H2 -> H3 -> H4 -> H7 -> H9 -> G0 + G1 Rhift rewrite (direct Vulkan / D3D12 triangle) -> S2.. / G2.. -> rest.
+- R4a+ sparse borrow engine (lead D142, right after R4a): sparse def-use propagation + loan interning per place +
+  loop-forest liveness; goal: all D106 shapes linear (nloops2 / nloops3 / chain / depth; data `r4-foundations.md`
+  Notes `### a4`). Plan + steps when R4a ends.
 - Lane B (parallel, disjoint code): R3 editors (review + merge existing worktrees first) -> H1 -> R1d -> R2 (M moved to lane C).
 - Lane C (user 2026-11-19, 3rd builder; tooling / docs only, never compiler core): T1 steps 2-5 -> M -> bench /
   docs nits. Lane A skips T1 (stopgap S1 -> S2 -> R4 ..). Lane C timing runs pause A / B builds.
@@ -264,7 +267,8 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
       locals ~d^4, joins x live result positions (40 empty `while` over `L16` param 31 s Debug), just-under-floor
       result budget ~20 s Debug / 2 s Release per 1-2 KB, long `::` type path quadratic (400k segments 15-28 s);
       gate: each case linear-time test; remove the P1 stopgap bound if no longer needed
-      - [x] a3 `borrow_cfg` + liveness worklist (`test_liveness_work_linear`, D141); [ ] a4 loan worklist ..
+      - [x] a3 `borrow_cfg` + liveness worklist (`test_liveness_work_linear`, D141); [x] a4 loan worklist + CoW
+        State (D142 superlinear shapes pinned + budget-bounded, D143); [ ] a5 recalibrate + E0202 / E0902 ..
 - [ ] Reject private types in `pub` interfaces (audit #10, spec clarified); iterative operator chains (#12)
 - [ ] Operator interfaces (§11 table + amendment §5 rule 10: `BitAnd` `BitOr` `BitXor` `Shl` `Shr` `BitNot`), with
       generics; tests per operator incl. trap behaviour

@@ -16,8 +16,8 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
   resolution index, `crux lsp` (bounded, backpressure, cancel ids), diagnostics/symbols/hover/def/format.
 ## Next
 Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 3 lanes, order = ROADMAP "Order" block.
-**NEXT A:** R4a.4 forward loan worklist + CoW State (`r4-foundations.md` `### R4a` a4). a3 done (`r4a-3-cfg`:
-  `src/borrow_cfg.*`, Notes a3; user review D141). a4: reuse `borrow_cfg::Graph`; chain shape = depth + 2 passes.
+**NEXT A:** R4a.5 recalibrate + E0202 / E0902 split (`r4-foundations.md` `### R4a` a5, D107, D109). a4 done
+  (Notes `### a4`, D142-D143): units ~4x costlier, ~8x spread by shape (chain floor refusal ~10 s Debug = D87 edge).
 **NEXT B:** R3b.6 completion (editor-tooling-r3.md `## Steps: R3b` step 6). R3b.5 done (`r3b-5-lsp-split`, Notes
   `### R3b.5`: `src/lsp/*`, request table, bench baseline `benchmarks/lsp/2026-11-20/`). R3b nits: Notes "Phase-end
   carry". User review: D227-D230, D231 InvalidParams + caps.
@@ -31,7 +31,7 @@ Old list (superseded by Order block): H1 debug+san (amend §4) -> R1d `int128.md
 User review (D text lives in each doc's Calls; ids only here): fast-builds D14-D18; p1b-plan D19-D21, D25-D32;
 p1c-plan D33-D73 (D72 one-body/public 100k missed = frontend, budgets kept; D73 Win serial cold +6-9%, unmeasured);
 D87 (refusal <= 10 s Debug CPU); D98-D99 (T1 twins/load); D127 (E0404/E0405); D140 (borrow model over-strict = E02xx);
-D141 (liveness meter), D227-D228 (syntax-error semantics), editor-tooling-r3 D222-D226 (recovery, poison, loader).
+D141 (liveness meter), D142-D143 (a4 pins, R4a+), D227-D228 (syntax-errors), editor-tooling-r3 D222-D226 (recovery, poison, loader).
 ## Gotchas
 - Crew: max 3 builders (lanes A B C); T1.4 carry: exclude Windows ancestor procs from D99 load (T1.1 nit); agents never run `build/cruxc.exe`; scratch only `C:\repos\tmp\<short>\`. Tiers: `test-tiers`. T1.3 done (D134-D136; baseline cache `C:\repos\tmp\baselines`).
   0.3.10 refuses >128-module projects (A/B baselines need caps lifted). Fail-on-old swap: touch + rebuild.

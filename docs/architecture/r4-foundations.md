@@ -129,6 +129,17 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      fixpoint round). gen 10k `accumulate` loops converge in one head visit, not two rounds -> `borrow_work`
      re-recorded at a3 (cold 191574 -> 191554, one-body 191578 -> 191558, Win + Linux), not only at a4; other
      counters exact. Alt: charge a fake confirming round to keep the old number until a4.
+142. D142 (a4, lead decision, user review): a4 lands the engine; nloops2 / nloops3 / chain / depth stay
+     superlinear (dense fact sets, lattice height n: Notes a4) and bounded by the work budget (D107);
+     `test_borrow_scaling` pins them (u/B at n, 2n, 4n: each doubling <= 4.4, quadratic + D106 margin; D143);
+     whiles / seqloops / discards stay linear gates. Sparse def-use + loan interning per place + loop-forest
+     liveness -> phase R4a+ (sparse borrow engine, goal: all D106 shapes linear), after R4a. Alt: a4b inside R4a.
+143. D143 (a4): the D142 growth pin also caps u/B at 4n at 1.5x the a4 value (fast 15 -> 60: 39 / 149 / 990 /
+     21; slow 30 -> 120: 128 / 366 / 3773 / 38), so the a3 engine fails it on nloops2 / nloops3 / depth (46 / 3750
+     / 372 at 60), not only a worse exponent; chain's a3 value (654) sits under the ceiling, the doubling ratio
+     holds it. Budget fixtures move to nloops2 (refused ~1.3 s Debug) + nloops3 240 (~2 s) + 3000 live borrowers;
+     a chain over the floor takes ~10 s Debug to refuse (D87 edge, a5). Alt: ratio-only pin (passes on the a3
+     engine).
 
 ## Steps
 ### R4a borrow engine + M2
@@ -280,7 +291,7 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   (old 1240 -> 17080). Loan chain d15 1599 / 249, d60 21174 / 924 (old 914 -> 11714): its live sets grow with
   depth and one link crosses one back edge per pass, so the bound is depth + 2 passes, not linear; the forward
   pass (a4) has the same chain shape.
-### a4 (branch `r4a-4-loans`, BLOCKED: D106 gap, see D142 proposal)
+### a4 (branch `r4a-4-loans`; D142 decided: option 1, D143)
 - `borrow_cfg::build_forward(body)`: statement-granular forward graph (Steps: Enter / Simple / Close / Prune / ClearHeld /
   ArmExpr / Return / End; static scope level per step; Close names the scope's declared symbols: bindings, `if let`
   and arm payloads, and the call temporaries (`Expr::Temporary`) of its statements). Own graph, not the
@@ -317,9 +328,20 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   it, 7883 steps at 60); depth: one ref carries n distinct loans (fact sets size n at n points); nloops2/3: liveness
   live sets grow per nesting level + nested heads need depth + 2 passes (liveness visits 482 -> 7322). Dense sets ->
   output itself quadratic; D106 "<= 9 u/B, ratio <= 4.4" unreachable for these without sparse propagation.
-- D142 (proposed, open): gate nloops2 / nloops3 / chain / depth by the budget only (D107) + quadratic bound, or a4b:
-  sparse def-use propagation + loan interning per place + loop-forest liveness (2 passes).
-- Full ctest open: `test_borrow_work_budget` (whiles / seqloops / discards now fit the budget: the a4 win; chain 160
-  reaches 5.2M units in ~10 s Debug = CPU bound D87 at edge: units now ~4x costlier in time -> a5 recalibration),
-  `test_borrow_work_scale_joins_noop_key` (L16 fixture fits). project fixture -> loan chain 150 (~49 s test).
-- perf gate: Win `borrow_work` 191554 -> 93276 re-recorded; Linux not yet.
+- D142 decided (lead, option 1): budget bounds nloops2 / nloops3 / chain / depth; `test_borrow_scaling` pins them
+  (`borrow_growth`: u/B at n, 2n, 4n, doubling <= 4.4 + ceiling 1.5x a4 at 4n, D143; fast 15, slow 30). Sparse
+  engine -> phase R4a+. u/B at 15 / 30 / 60 / 120: nloops2 3.5 8.7 25.7 85.1, nloops3 23.4 45.6 99.4 244,
+  chain 49.3 175 659 2515, depth 4.5 7.6 13.5 25.2. a3 engine at 60: 46 / 3750 / 654 / 372: it fails the pin on
+  nloops2 / nloops3 / depth (chain's ceiling now sits above the a3 value: the metered prune scans raised a4's own
+  units, so chain is held by the doubling ratio only).
+- Time per unit differs ~8x by shape (Debug): nloops2 ~0.13 us (9.8M units 1.3 s), nloops3 ~0.9 us, chain
+  ~0.6 us (9.2M 5.9 s at 120; 160 refused at 10.4 s = D87 edge). Budget fixtures -> nloops2 (refused 1.3 s) +
+  nloops3 240 (2 s); just-over 260 (6.44M), fits 240 (5.11M); project + noop-key fixtures nloops2 260
+  (project test 49 s -> 3 s). depth >= ~700 hits the stack-derived nesting limit (E0002) before the budget.
+- a5 input: chain-like units cost most time; recalibrate weights so the floor maps to <= 10 s Debug on every shape.
+- perf gate: `borrow_work` 191554 -> 98507 (cold), 191558 -> 98511 (one-body), Win + Linux, recorded once in the
+  engine commit (the indexed join unites a block's incoming edges in edge order, +5% over the per-group scan; the
+  borrower-set visits on the meter, +0.5%).
+- a5 input (borrower scans): a live holder costs one unit per prune, so n live borrowers over n statements are 8 n^2
+  units (budget at ~800). A sparse def-use set (R4a+) would visit only the holders whose liveness ends at the
+  statement.
