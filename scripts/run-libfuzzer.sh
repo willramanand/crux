@@ -41,6 +41,10 @@ if [[ -z "$harness" ]]; then
   printf '%s\n' "run-libfuzzer: crux-fuzz-$target not found under $build_dir" >&2
   exit 1
 fi
+# Frontend stages: inputs up to 16 KiB (D151). Bigger seeds are the suite's scaling probes, which run at
+# ~36 exec/s and starve the mutation budget; the work budget and depth guards they test have their own tests.
+frontend_max_len=16384
+limits=()
 work="$(mktemp -d)"
 mkdir -p "$work/corpus" "$work/artifacts"
 if [[ "$target" == manifest ]]; then
@@ -51,12 +55,14 @@ else
   while IFS= read -r -d '' file; do
     seed=$((seed + 1))
     cp "$file" "$work/corpus/seed-$seed.cx"
-  done < <(find "$repo_dir/examples" "$repo_dir/tests/fuzz/regressions" "${extra_seeds[@]}" -name '*.cx' -type f -print0)
+  done < <(find "$repo_dir/examples" "$repo_dir/tests/fuzz/regressions" "${extra_seeds[@]}" -name '*.cx' -type f \
+             -size -"$((frontend_max_len + 1))"c -print0)
   printf '%s\n' "run-libfuzzer: $seed seeds"
+  limits=("-max_len=$frontend_max_len")
 fi
-printf '%s\n' "run-libfuzzer: $harness -runs=$runs (work $work)"
+printf '%s\n' "run-libfuzzer: $harness -runs=$runs ${limits[*]} (work $work)"
 status=0
-"$harness" "$work/corpus" "-runs=$runs" "-artifact_prefix=$work/artifacts/" || status=$?
+"$harness" "$work/corpus" "-runs=$runs" "${limits[@]}" "-artifact_prefix=$work/artifacts/" || status=$?
 if [[ "$status" -eq 0 ]]; then
   rm -rf "$work"
 else
