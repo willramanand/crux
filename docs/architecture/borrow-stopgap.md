@@ -156,4 +156,6 @@ Release scratch, `cruxc check --borrow-work-scale 0`; rate = units / `reference_
   near 700 before the budget (650: 3.0M units, accepted). Release ~0.05-0.13 s. No meter weight change.
 - D54 re-sorted (D107): `test_nested_loop_verdicts` runs at the default budget (largest 0.42M units);
   `loop-rounds` (260-chain, 90.6M) stays lifted, its conflict verdict now E0202 (D109). `test_borrow_work_budget`
-  gains the 160-link chain case (pinned before only by the a4 growth bound).
+  gains the 160-link chain case (pinned before only by the a4 growth bound). `test_reference_analysis_limits`
+  4097-param `forward` meters 5200271 (> F by 271; same on the a4 binary, so red on main since a4) -> lifted.
+  Quadratic in reference arguments (each read scans every live param loan): R4b/c target, not a k/F input.

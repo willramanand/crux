@@ -1944,8 +1944,13 @@ class CompilerTests(unittest.TestCase):
     def test_reference_analysis_limits(self):
         parameters=",".join(f"r{i}:&i32" for i in range(4097))
         arguments=",".join(f"r{i}" for i in range(4097))
-        # No per-function reference count (the old liveness cap was 4096).
-        self.accept("module ref_limits;fn target("+parameters+"){}fn forward("+parameters+"){target("+arguments+");}fn main(){}")
+        # No per-function reference count (the old liveness cap was 4096). A 4097-argument call
+        # of reference parameters is quadratic for the stopgap (each argument read scans every
+        # live parameter loan): 'forward' meters 5200271 units, just over the default budget
+        # floor, so this verdict test runs with the budget lifted (borrow-stopgap.md D54).
+        source=self.fixture("module ref_limits;fn target("+parameters+"){}fn forward("+parameters+"){target("+arguments+");}fn main(){}")
+        result=self.invoke("check",source,"--format","json","--borrow-work-scale","0")
+        self.assertEqual(result.returncode,0,self.envelope(result))
         # No loan count (the old cap was 16384 per function): 17000 borrow sites, scoped and as
         # returned reborrows.
         self.accept("module many_loans; fn main(): i32 { var x: i32 = 0;"+"{ let r: &i32 = &x; discard r; }"*17000+"return 0; }")
