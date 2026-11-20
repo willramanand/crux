@@ -243,6 +243,15 @@ function Start-Part($Part) {
         if (Test-Path -LiteralPath $pidFile) { Remove-Item -LiteralPath $pidFile -Force }
         $arguments = @('-e', 'setsid', '-w', 'bash', ((Get-WslPath $PSScriptRoot) + '/wsl-pg.sh'), (Get-WslPath $pidFile)) + @($arguments | Select-Object -Skip 1)
     }
+    if ($Part.Exe -eq 'pwsh') {
+        # Id files of an earlier run (LogDir is reused): never let a stale pgid be signalled by this run's Stop-Part.
+        $ownFile = Join-Path $LogDir "$($Part.Name).pgid"
+        if (Test-Path -LiteralPath $ownFile) { Remove-Item -LiteralPath $ownFile -Force -ErrorAction SilentlyContinue }
+        $gatesDir = Join-Path $LogDir "gates-$($Part.Name)"
+        if (Test-Path -LiteralPath $gatesDir) {
+            Get-ChildItem -LiteralPath $gatesDir -Filter '*.pgid' -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+        }
+    }
     $start = [Diagnostics.ProcessStartInfo]::new($exe)
     foreach ($argument in $arguments) { $start.ArgumentList.Add($argument) }
     $start.WorkingDirectory = $Worktree
@@ -265,15 +274,26 @@ function Start-Part($Part) {
     return $handle
 }
 # Kills the Linux process group of a wsl part, by the id wsl-pg.sh recorded for it (nothing else: no name matching).
-function Stop-LinuxGroup($Handle) {
-    if (!$Handle.PidFile -or !(Test-Path -LiteralPath $Handle.PidFile)) { return }
-    $text = "$(@(Get-Content -LiteralPath $Handle.PidFile -ErrorAction SilentlyContinue) | Select-Object -First 1)".Trim()
+function Stop-LinuxGroupFile([string]$PidFile) {
+    if (!$PidFile -or !(Test-Path -LiteralPath $PidFile)) { return }
+    $text = "$(@(Get-Content -LiteralPath $PidFile -ErrorAction SilentlyContinue) | Select-Object -First 1)".Trim()
+    # The id file goes once read: a stale id left in the reused LogDir could name a recycled Linux group on a later run.
+    Remove-Item -LiteralPath $PidFile -Force -ErrorAction SilentlyContinue
     if ($text -notmatch '^[0-9]{2,9}$') { return }   # a pgid of 0 / 1 or garbage: never signal it
     try { & (Get-ToolPath 'wsl') -e bash -c "kill -TERM -- -$text 2>/dev/null; sleep 3; kill -KILL -- -$text 2>/dev/null; true" | Out-Null } catch { }
 }
 # Stops one running part: its Linux process group first (wsl parts), then the Windows process tree. Only things started here.
+# A gates.ps1 part (a2-g4, a3-g10) starts wsl itself under the same wrapper and records <step log>.pgid in its own
+# -LogDir (gates-<name>); it kills them on its own timeout / Ctrl+C, but killing the pwsh tree here skips its finally,
+# so the ids it left (it deletes each when the step ends) are killed here too.
 function Stop-Part($Handle) {
-    Stop-LinuxGroup $Handle
+    Stop-LinuxGroupFile $Handle.PidFile
+    if ($Handle.Part.Exe -eq 'pwsh') {
+        $gatesDir = Join-Path $LogDir "gates-$($Handle.Part.Name)"
+        if (Test-Path -LiteralPath $gatesDir) {
+            foreach ($file in @(Get-ChildItem -LiteralPath $gatesDir -Filter '*.pgid' -File -ErrorAction SilentlyContinue)) { Stop-LinuxGroupFile $file.FullName }
+        }
+    }
     try { $Handle.Process.Kill($true) } catch { }
 }
 # Kills every running part past its deadline.

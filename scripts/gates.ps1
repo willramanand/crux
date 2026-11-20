@@ -120,7 +120,16 @@ $script:running = [Collections.Generic.List[object]]::new()
 # Starts one command in its own process (stdin closed, stdout + stderr captured). Returns a handle for Wait-Step.
 function Start-Step([string]$Exe, [string[]]$ArgList, [string]$Log, [string]$WorkDir) {
     $start = [Diagnostics.ProcessStartInfo]::new($Exe)
-    foreach ($argument in $ArgList) { $start.ArgumentList.Add($argument) }
+    # A wsl step runs under setsid + scripts/wsl-pg.sh, which records the step's Linux process group id in <log>.pgid:
+    # a timeout or Ctrl+C kills that group (Process.Kill on wsl.exe alone leaves the Linux ninja / ctest running).
+    $pidFile = $null
+    $launch = $ArgList
+    if ([IO.Path]::GetFileNameWithoutExtension($Exe) -eq 'wsl' -and $ArgList.Count -gt 1 -and $ArgList[0] -eq '-e') {
+        $pidFile = "$Log.pgid"
+        if (Test-Path -LiteralPath $pidFile) { Remove-Item -LiteralPath $pidFile -Force }
+        $launch = @('-e', 'setsid', '-w', 'bash', ((Get-WslPath $PSScriptRoot) + '/wsl-pg.sh'), (Get-WslPath $pidFile)) + @($ArgList | Select-Object -Skip 1)
+    }
+    foreach ($argument in $launch) { $start.ArgumentList.Add($argument) }
     $start.WorkingDirectory = $WorkDir
     foreach ($name in $script:stepEnvironment.Keys) { $start.Environment[$name] = $script:stepEnvironment[$name] }
     # wsl.exe passes a Windows variable into Linux only when WSLENV names it (G4, G10).
@@ -138,7 +147,7 @@ function Start-Step([string]$Exe, [string[]]$ArgList, [string]$Log, [string]$Wor
     $process = [Diagnostics.Process]::Start($start)
     $process.StandardInput.Close()
     $handle = [pscustomobject]@{
-        Process = $process; Exe = $Exe; ArgList = $ArgList; Log = $Log; TimedOut = $false
+        Process = $process; Exe = $Exe; ArgList = $ArgList; Log = $Log; TimedOut = $false; PidFile = $pidFile
         OutTask = $process.StandardOutput.ReadToEndAsync(); ErrTask = $process.StandardError.ReadToEndAsync()
         Deadline = [DateTime]::UtcNow.AddMinutes($TimeoutMin); Watch = [Diagnostics.Stopwatch]::StartNew()
     }
@@ -146,12 +155,25 @@ function Start-Step([string]$Exe, [string[]]$ArgList, [string]$Log, [string]$Wor
     return $handle
 }
 
+# Kills the Linux process group of a wsl step, by the id wsl-pg.sh recorded for it (nothing else: no name matching).
+function Stop-LinuxGroup($Handle) {
+    if (!$Handle.PidFile -or !(Test-Path -LiteralPath $Handle.PidFile)) { return }
+    $text = "$(@(Get-Content -LiteralPath $Handle.PidFile -ErrorAction SilentlyContinue) | Select-Object -First 1)".Trim()
+    if ($text -notmatch '^[0-9]{2,9}$') { return }   # a pgid of 0 / 1 or garbage: never signal it
+    try { & (Get-ToolPath 'wsl') -e bash -c "kill -TERM -- -$text 2>/dev/null; sleep 3; kill -KILL -- -$text 2>/dev/null; true" | Out-Null } catch { }
+}
+# Stops one running step: its Linux process group first (wsl steps), then the Windows process tree.
+function Stop-Step($Handle) {
+    Stop-LinuxGroup $Handle
+    try { $Handle.Process.Kill($true) } catch { }
+}
+
 # Kills (with children) every running step past its deadline: only processes started here, never anything else.
 function Stop-ExpiredSteps {
     foreach ($handle in @($script:running)) {
         if (!$handle.TimedOut -and !$handle.Process.HasExited -and [DateTime]::UtcNow -ge $handle.Deadline) {
             $handle.TimedOut = $true
-            try { $handle.Process.Kill($true) } catch { }
+            Stop-Step $handle
         }
     }
 }
@@ -163,6 +185,8 @@ function Wait-Step($Handle) {
     while (!$process.WaitForExit(200)) { Stop-ExpiredSteps }
     $process.WaitForExit()
     [void]$script:running.Remove($Handle)
+    # The group is over: drop its id file so nothing (phase_end's part kill) signals a recycled pgid later.
+    if ($Handle.PidFile -and (Test-Path -LiteralPath $Handle.PidFile)) { Remove-Item -LiteralPath $Handle.PidFile -Force -ErrorAction SilentlyContinue }
     try { $seconds = ($process.ExitTime - $process.StartTime).TotalSeconds } catch { $seconds = $Handle.Watch.Elapsed.TotalSeconds }
     $out = $Handle.OutTask.Result
     $text = $out
@@ -405,7 +429,7 @@ try {
 }
 finally {
     # Interrupted (Ctrl+C) or an error: stop the steps this run started, nothing else.
-    foreach ($handle in @($script:running)) { if (!$handle.Process.HasExited) { try { $handle.Process.Kill($true) } catch { } } }
+    foreach ($handle in @($script:running)) { if (!$handle.Process.HasExited) { Stop-Step $handle } }
 }
 if ($failed) {
     $tail = if ($skipped) { " (skipped $($skipped -join ','))" } else { '' }

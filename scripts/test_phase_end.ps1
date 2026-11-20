@@ -177,6 +177,39 @@ Write-Output "`$(`$Gates -join ',') stub: PASS 1/1 tests (0s) log=-"; exit 0
         if ($alive) { & wsl -e bash -c "kill -KILL $childPid" }   # the test's own child: clean up before failing
         Assert-That (!$alive) "timeout: the Linux child (pid $childPid) of the killed wsl part is gone"
     }
+
+    # A gates.ps1 part (a2-g4, a3-g10) starts wsl itself: the stub gates.ps1 runs a wsl-pg.sh child like scripts/gates.ps1
+    # does (id file <step log>.pgid in its -LogDir). Killing the part's pwsh tree skips its finally, so the runner reads
+    # that id file and kills the group: the child must be gone after the timeout.
+    $kill2 = Join-Path $root 'kill2'
+    $kill2Scripts = Join-Path $kill2 'scripts'
+    [void](New-Item -ItemType Directory -Force -Path $kill2Scripts)
+    $child2PidFile = Join-Path $root 'child2.pid'
+    $child2Sh = Join-Path $root 'child2.sh'
+    [IO.File]::WriteAllText($child2Sh, "#!/usr/bin/env bash`nnohup sleep 3218 >/dev/null 2>&1 &`necho `$! > '$(ConvertTo-WslPath $child2PidFile)'`nwait`n")
+    $g4Dir = Join-Path $root 'logs-kill2\gates-a2-g4'
+    $stubGates = @'
+param([string[]]$Gates, [string]$Worktree, [string]$BuildDir, [string]$LogDir, [switch]$MirrorOnly, [Parameter(ValueFromRemainingArguments)]$Rest)
+if ($Gates -contains 'G4') {
+    [void](New-Item -ItemType Directory -Force -Path $LogDir)
+    & wsl -e setsid -w bash '__WRAP__' '__PGID__' bash '__CHILD__'
+    exit 0
+}
+Write-Output "$($Gates -join ',') stub: PASS 1/1 tests (0s) log=-"; exit 0
+'@
+    Set-Content -LiteralPath (Join-Path $kill2Scripts 'gates.ps1') -Value $stubGates.Replace('__WRAP__', (ConvertTo-WslPath (Join-Path $PSScriptRoot 'wsl-pg.sh'))).Replace('__PGID__', (ConvertTo-WslPath (Join-Path $g4Dir 'G4-linux.log.pgid'))).Replace('__CHILD__', (ConvertTo-WslPath $child2Sh))
+    $r = Invoke-Runner @('-Baseline', '0.3.13', '-Worktree', $kill2, '-OutDir', (Join-Path $root 'out-kill2'), '-LogDir', (Join-Path $root 'logs-kill2'), '-TimeoutMin', '1', '-Only', 'A2')
+    Assert-That ($r.Out -match '(?m)^a2-g4: FAIL timeout after 1 min') "timeout (gates part): a2-g4 killed and reported: $($r.Out)"
+    $child2Pid = "$(@(Get-Content -LiteralPath $child2PidFile -ErrorAction SilentlyContinue) | Select-Object -First 1)".Trim()
+    Assert-That ($child2Pid -match '^[0-9]+$') "timeout (gates part): the stub started its Linux child (pid file '$child2Pid')"
+    if ($child2Pid -match '^[0-9]+$') {
+        & wsl -e bash -c "kill -0 $child2Pid 2>/dev/null"
+        $alive2 = ($LASTEXITCODE -eq 0)
+        if ($alive2) { & wsl -e bash -c "kill -KILL $child2Pid" }
+        Assert-That (!$alive2) "timeout (gates part): the Linux child (pid $child2Pid) of the killed a2-g4 is gone"
+    }
+    $leftPgid = @(Get-ChildItem -LiteralPath $g4Dir -Filter '*.pgid' -File -ErrorAction SilentlyContinue)
+    Assert-That ($leftPgid.Count -eq 0) "timeout (gates part): no .pgid left in gates-a2-g4 after the kill ($($leftPgid.Name -join ','))"
 }
 
 Remove-Item -LiteralPath $root -Recurse -Force

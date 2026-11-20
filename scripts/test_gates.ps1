@@ -171,6 +171,32 @@ else {
     Assert-That ((Read-Log (Join-Path $root 'logs-mironly\mirror.log')) -match '1 files: 0 written, 1 unchanged') 'mirror-only: mirror.log, unchanged tree'
     # Remove this stub's mirror (path shape checked first: only ~/tmp/crux-gates/conc-<hash>).
     if ($mirrorDst -match '^(/\S+/tmp/crux-gates/conc-[0-9a-f]{8})/src$') { & $wsl.Source -e rm -rf -- $Matches[1] }
+
+    # 10. A timed-out Linux gate leaves no Linux process behind (D190): the stub G4 suite starts a child sleeping 3219 s
+    #     that ignores SIGHUP (nohup: Process.Kill on wsl.exe alone only hangs up the session, so a plain child dies anyway
+    #     while a real ninja / ctest worker that ignores it keeps running);
+    #     -TimeoutMin 1 kills the gate; the child (in the setsid group wsl-pg.sh recorded) must be gone, and the id file
+    #     removed. Killing wsl.exe alone would leave the sleep running into the next gate.
+    $killTree = Join-Path $root 'killg4'
+    [void](New-Item -ItemType Directory -Force -Path (Join-Path $killTree 'scripts'))
+    & git -C $killTree init -q
+    $childPidFile = Join-Path $root 'g4child.pid'
+    $childWsl = '/mnt/' + $childPidFile.Substring(0, 1).ToLowerInvariant() + ($childPidFile.Substring(2) -replace '\\', '/')
+    [IO.File]::WriteAllText((Join-Path $killTree 'scripts\build-linux.sh'), "#!/usr/bin/env bash`nnohup sleep 3219 >/dev/null 2>&1 &`necho `$! > '$childWsl'`nwait`n")
+    $r = Invoke-Gates @('-Gates', 'G4', '-Worktree', $killTree, '-LogDir', (Join-Path $root 'logs-killg4'), '-TimeoutMin', '1')
+    Assert-That ($r.Rc -ne 0 -and $r.Out -match 'G4 linux: FAIL timeout after 1 min') "timeout: G4 reported as timed out: $($r.Out)"
+    $childPid = "$(@(Get-Content -LiteralPath $childPidFile -ErrorAction SilentlyContinue) | Select-Object -First 1)".Trim()
+    Assert-That ($childPid -match '^[0-9]+$') "timeout: the stub G4 suite started its child (pid file '$childPid')"
+    if ($childPid -match '^[0-9]+$') {
+        & $wsl.Source -e bash -c "kill -0 $childPid 2>/dev/null"
+        $alive = ($LASTEXITCODE -eq 0)
+        if ($alive) { & $wsl.Source -e bash -c "kill -KILL $childPid" }   # the test's own child: clean up before failing
+        Assert-That (!$alive) "timeout: the Linux child (pid $childPid) of the timed-out G4 is gone"
+    }
+    Assert-That (@(Get-ChildItem -LiteralPath (Join-Path $root 'logs-killg4') -Filter '*.pgid' -ErrorAction SilentlyContinue).Count -eq 0) 'timeout: no group id file left behind'
+    $killLog = Read-Log (Join-Path $root 'logs-killg4\G4-linux.log')
+    $killDst = if ($killLog -match '(/\S+/tmp/crux-gates/killg4-[0-9a-f]{8})/src') { $Matches[1] } else { '' }
+    if ($killDst) { & $wsl.Source -e rm -rf -- $killDst }
 }
 
 Remove-Item -LiteralPath $root -Recurse -Force

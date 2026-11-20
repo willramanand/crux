@@ -142,10 +142,14 @@ The P1c phase end took 5.5 h. Measured parts:
     binary from the main repo's git dir). libFuzzer = the manifest harness only (the P1c count, 28.2 M runs). Alt: Group B
     through new gates.ps1 gates (rejected: gates.ps1 grows two gates for one caller).
 190. D190 (5, lead-overrulable; T1.4 review carry): the libFuzzer harness build is its own stage B1, alone, before Group
-    B (its parallel build overlapped two 8-worker suites inside B). Every wsl part runs under `setsid -w bash
-    scripts/wsl-pg.sh <pidfile>`; a timeout or Ctrl+C kills the part's Linux process group by the recorded id (then
-    the Windows tree): `Process.Kill` on wsl.exe left the Linux children running (test: a `sleep` child dies). Alt: cap
-    the build jobs (rejected: a build still loads the box while wall-time-bound tests run).
+    B (its parallel build overlapped two 8-worker suites inside B). Every wsl process runs under `setsid -w bash
+    scripts/wsl-pg.sh <pidfile>`: the phase_end wsl parts, and each wsl step of `gates.ps1` (mirror, G4, G10; id file
+    `<step log>.pgid`, deleted when the step ends). A timeout or Ctrl+C kills the Linux process group by the recorded
+    id (then the Windows tree): `Process.Kill` on wsl.exe only hangs up the session, so a worker that ignores SIGHUP
+    keeps running (tests: a `nohup sleep` child is dead after a timed-out part / G4). gates.ps1 kills its own groups
+    on its timeout and in its `finally`; phase_end killing the a2-g4 / a3-g10 pwsh tree skips that `finally`, so
+    `Stop-Part` also kills the ids left in the part's `gates-<name>` dir. Alt: cap the build jobs (rejected: a build
+    still loads the box while wall-time-bound tests run).
 191. D191 (5, lead-overrulable): `phase_end.ps1 -Only A2,T1,...` runs a stage subset and tags the verdict `[only ...]`
     (never a phase-end verdict). Why: a red correctness part skips T1 / T2 by design (D139) and G10 is red on main
     (D193), so no timed verdict could be produced. Alt: run the timed commands by hand (rejected: loses lease, cache,
@@ -348,8 +352,9 @@ Reviewers at medium effort; step 5 at high (phase-end-class verdict claim).
   is load-sensitive near the threshold (wall-ratio gate; T1.6 moves it to CPU time). The contended D43 G9 run
   (Win, crux only) was stopped by lead order at 100k O2 (host lease released): 10k / 100k O0 / 10k O2 A/B ratios
   0.96-1.03 vs 0.3.13; no row published.
-- Runner fixes (each with a test; `test_phase_end` 50 checks, `bench-units` 80): B1 stage (D190), setsid + pidfile +
-  group kill (live test: a `sleep` child is dead after a timeout), `-Only` (D191), `ensure_baseline_binary` raises
+- Runner fixes (each with a test; `test_phase_end` 53 checks, `test_gates` 48, `bench-units` 80): B1 stage (D190), setsid +
+  pidfile + group kill for phase_end wsl parts and gates.ps1 wsl steps (live tests: a `nohup sleep` child is dead after
+  a timeout, in a wsl part, a timed-out G4, and a killed a2-g4 gates part), `-Only` (D191), `ensure_baseline_binary` raises
   BaselineError on a failed / unreadable `git archive` (the t2-g9-linux baseline-from-mirror path; end-to-end test via
   `CRUX_BASELINE_GITDIR`; found when the test saw tarfile.ReadError on an empty archive).
 - DEFERRED (lead order 2026-11-20): timed part (G9 publish, PERFORMANCE.md twin / wall tables, Win perf-gate-timed
