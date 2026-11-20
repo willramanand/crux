@@ -6,7 +6,8 @@ and prints one line per part with its wall time, then the total and a verdict.
                                                [-LogDir <dir>] [-OutDir <dir>] [-TimeoutMin <n>] [-Only A2,T1,...]
 
 -Only: run just those stages (first word of the stage name below); the verdict line then says "[only ...]" (never a
-phase-end verdict). Use: the timed stages alone in a quiet window (-Only B0,T1,T2: B0 re-syncs the mirror), or one stage again.
+phase-end verdict). Use: the timed stages alone (-Only B0,T1,T2,T3: B0 re-syncs the mirror; a stage with a Linux part
+exits 2 without B0), or one stage again.
 -Baseline: the reference crux release of the G9 cache (benchmarks/performance/baselines.json, e.g. 0.3.13).
 -Plan: print the stages and the exact command of every part, run nothing, create nothing.
 
@@ -16,13 +17,18 @@ Stages (D89: at most 3 heavy suites at once; D132: G10 alone; D96: fuzz by run c
   A3 G10              Linux TSan build + ctest, alone (wall-time-bound tests)
   B0 build + mirror   Win Release build | worktree -> WSL ext4 mirror, concurrent
   B1 libFuzzer build  build-linux.sh --fuzz in the mirror, alone (its parallel build must not overlap the suites of B)
-  B  Release + fuzz   Win Release ctest | Linux Release build + ctest | incremental fuzz 500 | libFuzzer -runs=N, concurrent
-  T1 perf-gate-timed  Win, then Linux, one at a time under the host lease
-  T2 G9 builds        Win, then Linux: 10k,100k,1M, crux + c + cpp, --wait-idle 25 --lease, cache + budgets (D93, D94)
-A failed build skips everything after it; a failed correctness part skips the timed stages (T1, T2) - timings of a
+  B  Release + fuzz   Win Release ctest | Linux Release build + ctest | incremental fuzz 500, concurrent
+  B2 libFuzzer        -runs=N in total over one worker per core, alone (D196)
+  T1 perf-gate-timed  Win, then Linux: exact CPU time, paired A/A + seeded 10% slowdown; Win no lease (D194), Linux
+                      under the host lease (D198: its CPU verdict is not stable under load)
+  T2 G9 CPU rows      Win, then Linux: noop,one-body,public at 10k,100k,1M, crux vs the live -Baseline binary + c + cpp,
+                      --clock cpu --max-cpu-ratio 1.10; Win no lease (D195), Linux --wait-idle 25 --lease (D198)
+  T3 G9 wall rows     Win, then Linux: every budget scenario (noop,link-only,one-body,public,cold; D198), --wait-idle 25
+                      --lease, cache + near-budget rerun + budgets (D93-D95)
+A failed build skips everything after it; a failed correctness part skips the timed stages (T1-T3) - timings of a
 broken tree are not a verdict. Logs: <LogDir>\<part>.log (+ .err.log), gates.ps1's own logs in <LogDir>\gates-<part>\,
 summary in <LogDir>\summary.txt (default C:\repos\tmp\phase-<label>). G9 result JSONs go to <OutDir>
-(default <worktree>\benchmarks\performance\<date>\{windows,linux}-builds-<label>.json). Exit 0 only if every part passed.
+(default <worktree>\benchmarks\performance\<date>\{windows,linux}-builds-<label>[-cpu].json). Exit 0 only if every part passed.
 The exit gate (check-cpp, fast ctest, perf-gate) is not part of this runner: run scripts/gates.ps1 for it.
 #>
 param(
@@ -45,6 +51,9 @@ if ($Baseline -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { [Console]::Error.WriteLine
 # Fixed by the plan, not parameters: a phase end that quietly runs less would be a weaker verdict.
 $FuzzRuns = 28200000        # D96: the P1c libFuzzer count (10 min then), by count so load cannot cut it
 $FuzzSequences = 500        # D96: the P1c differential fuzz size
+$G9WallScenarios = 'noop,link-only,one-body,public,cold'   # D198: every budget row is a wall claim: all five, leased
+$G9CpuScenarios = 'noop,one-body,public'     # D195: CPU-time verdict (Win: no lease; Linux: leased, D198)
+$G9MaxCpuRatio = '1.10'                      # D195: vs the previous release (legit growth allowed; noise 0.05, D194)
 $WinLease = 'C:\repos\tmp\host-lease.json'
 $WslLease = '/mnt/c/repos/tmp/host-lease.json'
 
@@ -78,15 +87,28 @@ function Get-GatesPart([string]$Name, [string[]]$GateArgs) {
     return New-Part $Name 'pwsh' $arguments
 }
 
-# G9 flags shared by both hosts (D88 1M O0 only = no --opts-1m; D93 cache + budgets; D94 tools; D95 / D99 load; lease).
+# G9 wall rows (T3), both hosts: every scenario with a budget (D198: the budgets and the sign-off claim are wall claims;
+# cold + link-only are wall by nature, D195). D88 1M O0 only = no --opts-1m; D93 cache + near-budget rerun + budgets;
+# D94 tools; D95 / D99 load; lease.
 function Get-G9Args([string]$OutJson, [string]$Work, [string]$LeaseFile) {
-    return @('--baseline-cache', '--baseline-version', $Baseline, '--budgets', '--sizes', '10k,100k,1M', '--tools', 'crux,c,cpp',
-        '--wait-idle', '25', '--max-wait', '600', '--timeout', '1800', '--lease', $LeaseFile, '--label', "phase-$Label",
+    return @('--baseline-cache', '--baseline-version', $Baseline, '--budgets', '--sizes', '10k,100k,1M', '--scenarios', $G9WallScenarios,
+        '--tools', 'crux,c,cpp', '--wait-idle', '25', '--max-wait', '600', '--timeout', '1800', '--lease', $LeaseFile, '--label', "phase-$Label",
         '--work', $Work, '--out', $OutJson, '--check')
+}
+# G9 CPU rows (T2), both hosts (D194 / D195): the incremental scenarios, crux paired with the live -Baseline binary in the
+# same window (built once from the index commit), ratio verdict; C / C++ twins measured alongside. Windows: no lease, no
+# idle wait. Linux ($LeaseFile): lease + --wait-idle 25 (D198: the Linux CPU verdict is not stable under load, T1.6 `### 6`).
+function Get-G9CpuArgs([string]$OutJson, [string]$Work, [string]$LeaseFile = '') {
+    $leaseArgs = if ($LeaseFile) { @('--wait-idle', '25', '--max-wait', '600', '--lease', $LeaseFile) } else { @() }
+    return $leaseArgs + @('--clock', 'cpu', '--baseline-version', $Baseline, '--sizes', '10k,100k,1M', '--scenarios', $G9CpuScenarios,
+        '--tools', 'crux,c,cpp', '--samples', '9', '--samples-1m', '5', '--max-cpu-ratio', "$G9MaxCpuRatio", '--timeout', '1800',
+        '--label', "phase-$Label-cpu", '--work', $Work, '--out', $OutJson, '--check')
 }
 
 $winG9Out = Join-Path $OutDir "windows-builds-$Label.json"
 $linuxG9Out = Join-Path $OutDir "linux-builds-$Label.json"
+$winG9CpuOut = Join-Path $OutDir "windows-builds-$Label-cpu.json"
+$linuxG9CpuOut = Join-Path $OutDir "linux-builds-$Label-cpu.json"
 $stages = @(
     @{ Name = 'A1 build (Win Debug)'; Mode = 'serial'; Kind = 'build'; Parts = @(
         (Get-GatesPart 'a1-g1' @('-Gates', 'G1')))
@@ -103,7 +125,7 @@ $stages = @(
         (New-Part 'b0-mirror' 'pwsh' @('-NoProfile', '-File', (Join-Path $scripts 'gates.ps1'), '-MirrorOnly', '-Worktree', $Worktree, '-LogDir', (Join-Path $LogDir 'gates-b0-mirror')) @{} 'mirror'))
     },
     # The libFuzzer harness is built here, alone (D89): inside Group B its parallel build overlapped the Linux Release build +
-    # suite and the Win Release suite (T1.4 review). b-libfuzzer below then finds it built (a no-op ninja run).
+    # suite and the Win Release suite (T1.4 review). b2-libfuzzer below then finds it built (a no-op ninja run).
     @{ Name = 'B1 libFuzzer build (alone)'; Mode = 'serial'; Kind = 'build'; Parts = @(
         (New-Part 'b1-libfuzzer-build' 'wsl' @('-e', 'bash', '{MIRROR}/scripts/build-linux.sh', '--fuzz')))
     },
@@ -112,17 +134,27 @@ $stages = @(
         (New-Part 'b-linux-release' 'wsl' @('-e', 'bash', '{MIRROR}/scripts/build-linux.sh', 'Release')),
         (New-Part 'b-fuzz-incremental' 'python' @('-I', (Join-Path $scripts 'incremental_fuzz.py'), '--crux', (Join-Path $buildRelease 'crux.exe'),
             '--work', (Join-Path $LogDir 'fuzz-incremental-work'), '--seed', '1', '--sequences', "$FuzzSequences", '--max-ops', '6', '--size', '10k',
-            '--log', (Join-Path $LogDir 'fuzz-incremental-sequences.log'), '--regressions', (Join-Path $LogDir 'fuzz-incremental-regressions.json'))),
-        (New-Part 'b-libfuzzer' 'wsl' @('-e', 'bash', '{MIRROR}/scripts/run-libfuzzer.sh', "$FuzzRuns")))
+            '--log', (Join-Path $LogDir 'fuzz-incremental-sequences.log'), '--regressions', (Join-Path $LogDir 'fuzz-incremental-regressions.json'))))
     },
-    @{ Name = 'T1 perf-gate-timed (lease)'; Mode = 'serial'; Kind = 'timed'; Parts = @(
+    # D196: the same total run count, split over one libFuzzer worker per core, alone (a core-wide fuzz load inside B
+    # would hit B's wall-time-bound suites). T1.5: one process took 10311 s of the 11959 s phase end.
+    @{ Name = 'B2 libFuzzer (alone, workers = cores)'; Mode = 'serial'; Kind = 'correctness'; Parts = @(
+        (New-Part 'b2-libfuzzer' 'wsl' @('-e', 'bash', '{MIRROR}/scripts/run-libfuzzer.sh', "$FuzzRuns")))
+    },
+    @{ Name = 'T1 perf-gate-timed (CPU, Linux leased)'; Mode = 'serial'; Kind = 'timed'; Parts = @(
         (New-Part 't1-perf-timed-win' 'ctest' @('--test-dir', $buildRelease, '-R', '^perf-gate-timed$', '--no-tests=error', '--output-on-failure') @{ CRUX_TIMED_TESTS = '1' }),
-        (New-Part 't1-perf-timed-linux' 'wsl' @('-e', 'env', 'CRUX_TIMED_TESTS=1', 'ctest', '--test-dir', '{MIRROR}/build-linux-release', '-R', '^perf-gate-timed$', '--no-tests=error', '--output-on-failure')))
+        (New-Part 't1-perf-timed-linux' 'wsl' @('-e', 'env', 'CRUX_TIMED_TESTS=1', "CRUX_HOST_LEASE=$WslLease", 'ctest', '--test-dir', '{MIRROR}/build-linux-release', '-R', '^perf-gate-timed$', '--no-tests=error', '--output-on-failure')))
     },
-    @{ Name = 'T2 G9 build benchmark (lease)'; Mode = 'serial'; Kind = 'timed'; Parts = @(
-        (New-Part 't2-g9-win' 'python' (@('-I', (Join-Path $scripts 'benchmark_builds.py'), '--crux', (Join-Path $buildRelease 'crux.exe')) +
+    @{ Name = 'T2 G9 build benchmark (CPU, Linux leased)'; Mode = 'serial'; Kind = 'timed'; Parts = @(
+        (New-Part 't2-g9-win-cpu' 'python' (@('-I', (Join-Path $scripts 'benchmark_builds.py'), '--crux', (Join-Path $buildRelease 'crux.exe')) +
+            (Get-G9CpuArgs $winG9CpuOut (Join-Path $LogDir 'g9-win-cpu-work')) + @('{TOOLCHAIN}'))),
+        (New-Part 't2-g9-linux-cpu' 'wsl' (@('-e', 'env', 'CRUX_BASELINE_GITDIR={GITDIR}', 'python3', '-I', '{MIRROR}/scripts/benchmark_builds.py', '--crux', '{MIRROR}/build-linux-release/crux', '--clang', '/usr/bin/clang-23') +
+            (Get-G9CpuArgs (Get-WslPath $linuxG9CpuOut) "{HOME}/tmp/phase-$Label/g9-cpu-work" $WslLease))))
+    },
+    @{ Name = 'T3 G9 wall rows, all budget scenarios (lease)'; Mode = 'serial'; Kind = 'timed'; Parts = @(
+        (New-Part 't3-g9-win-wall' 'python' (@('-I', (Join-Path $scripts 'benchmark_builds.py'), '--crux', (Join-Path $buildRelease 'crux.exe')) +
             (Get-G9Args $winG9Out (Join-Path $LogDir 'g9-win-work') $WinLease) + @('{TOOLCHAIN}'))),
-        (New-Part 't2-g9-linux' 'wsl' (@('-e', 'env', 'CRUX_BASELINE_GITDIR={GITDIR}', 'python3', '-I', '{MIRROR}/scripts/benchmark_builds.py', '--crux', '{MIRROR}/build-linux-release/crux', '--clang', '/usr/bin/clang-23') +
+        (New-Part 't3-g9-linux-wall' 'wsl' (@('-e', 'env', 'CRUX_BASELINE_GITDIR={GITDIR}', 'python3', '-I', '{MIRROR}/scripts/benchmark_builds.py', '--crux', '{MIRROR}/build-linux-release/crux', '--clang', '/usr/bin/clang-23') +
             (Get-G9Args (Get-WslPath $linuxG9Out) "{HOME}/tmp/phase-$Label/g9-work" $WslLease))))
     }
 )
@@ -137,6 +169,12 @@ if ($onlyIds) {
         if ($known -notcontains $id) { [Console]::Error.WriteLine("phase_end: unknown stage '$id' in -Only (known: $($known -join ','))"); exit 2 }
     }
     $stages = @($stages | Where-Object { $onlyIds -contains $_.Name.Split(' ')[0].ToUpperInvariant() })
+    # {MIRROR} is set only by B0's mirror part: without it such a stage would fail every Linux part mid-run.
+    if ($onlyIds -notcontains 'B0') {
+        $needy = @($stages | Where-Object { @($_.Parts | Where-Object { ($_.ArgList -join ' ') -match '\{MIRROR\}' }).Count } |
+            ForEach-Object { $_.Name.Split(' ')[0].ToUpperInvariant() })
+        if ($needy) { [Console]::Error.WriteLine("phase_end: stage $($needy -join ', ') needs B0 (mirror); add B0 to -Only"); exit 2 }
+    }
 }
 $partialTag = if ($onlyIds) { " [only $($onlyIds -join ',')]" } else { '' }
 
@@ -280,7 +318,7 @@ function Stop-LinuxGroupFile([string]$PidFile) {
     # The id file goes once read: a stale id left in the reused LogDir could name a recycled Linux group on a later run.
     Remove-Item -LiteralPath $PidFile -Force -ErrorAction SilentlyContinue
     if ($text -notmatch '^[0-9]{2,9}$') { return }   # a pgid of 0 / 1 or garbage: never signal it
-    try { & (Get-ToolPath 'wsl') -e bash -c "kill -TERM -- -$text 2>/dev/null; sleep 3; kill -KILL -- -$text 2>/dev/null; true" | Out-Null } catch { }
+    try { & (Get-ToolPath 'wsl') -e bash -c "kill -TERM -- -$text 2>/dev/null; for i in `$(seq 30); do kill -0 -- -$text 2>/dev/null || exit 0; sleep 0.1; done; kill -KILL -- -$text 2>/dev/null; true" | Out-Null } catch { }
 }
 # Stops one running part: its Linux process group first (wsl parts), then the Windows process tree. Only things started here.
 # A gates.ps1 part (a2-g4, a3-g10) starts wsl itself under the same wrapper and records <step log>.pgid in its own

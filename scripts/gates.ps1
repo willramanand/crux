@@ -160,7 +160,7 @@ function Stop-LinuxGroup($Handle) {
     if (!$Handle.PidFile -or !(Test-Path -LiteralPath $Handle.PidFile)) { return }
     $text = "$(@(Get-Content -LiteralPath $Handle.PidFile -ErrorAction SilentlyContinue) | Select-Object -First 1)".Trim()
     if ($text -notmatch '^[0-9]{2,9}$') { return }   # a pgid of 0 / 1 or garbage: never signal it
-    try { & (Get-ToolPath 'wsl') -e bash -c "kill -TERM -- -$text 2>/dev/null; sleep 3; kill -KILL -- -$text 2>/dev/null; true" | Out-Null } catch { }
+    try { & (Get-ToolPath 'wsl') -e bash -c "kill -TERM -- -$text 2>/dev/null; for i in `$(seq 30); do kill -0 -- -$text 2>/dev/null || exit 0; sleep 0.1; done; kill -KILL -- -$text 2>/dev/null; true" | Out-Null } catch { }
 }
 # Stops one running step: its Linux process group first (wsl steps), then the Windows process tree.
 function Stop-Step($Handle) {
