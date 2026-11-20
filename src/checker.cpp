@@ -2903,279 +2903,27 @@ class Checker {
         }
     }
 };
-} // namespace
-void check(Program& program, bool executable) {
-    // Allocate semantic lookup state after loading. Moving a Program remains allocation-free.
-    program.structures = std::make_unique<std::map<std::string, Structure*>>();
-    program.enumerations = std::make_unique<std::map<std::string, Enumeration*>>();
-    size_t source_bytes = 0;
-    for (const auto& unit : program.units) {
-        source_bytes += unit->source->text.size();
-    }
-    program.type_name_budget =
-        std::max(program.type_name_budget, source_bytes > SIZE_MAX / type_name_bytes_per_source_byte
-                                               ? SIZE_MAX
-                                               : source_bytes * type_name_bytes_per_source_byte);
-    // One compilation's types per thread: a long-lived thread (fuzzer, editor service) must not
-    // keep every earlier compilation's interned types.
-    reset_type_interning();
-    program.type_name_bytes_start = interned_type_name_bytes();
-    program.alias_result_budget = std::max(program.alias_result_budget, source_bytes);
-    for (auto& unit : program.units) {
-        auto& source = *unit->source;
-        std::set<std::string> names;
-        auto declare = [&](const std::string& name, Span span) {
-            if (Type{name}.bits() || name == "void" || name == "Result" || name == "Slice" ||
-                name == "SliceMut" || !names.insert(name).second) {
-                source.fail("E0101", "duplicate or reserved declaration name '" + name + "'", span);
-            }
-        };
-        try {
-            for (const auto& import : unit->module.imports) {
-                declare(import.alias, import.span);
-            }
-            for (auto& structure : unit->module.structures) {
-                declare(structure.name, structure.span);
-                structure.module_name = unit->module.name;
-                structure.type = Type{unit->module.name + "." + structure.name};
-                structure.type.traits = std::make_shared<TypeTraits>();
-                (*program.structures)[structure.type.name] = &structure;
-            }
-            for (auto& enumeration : unit->module.enumerations) {
-                declare(enumeration.name, enumeration.span);
-                enumeration.module_name = unit->module.name;
-                enumeration.type = Type{unit->module.name + '.' + enumeration.name};
-                enumeration.type.traits = std::make_shared<TypeTraits>();
-                enumeration.type.traits->enumeration = true;
-                (*program.enumerations)[enumeration.type.name] = &enumeration;
-            }
-            auto& module = unit->module;
-            module.constant_index = std::make_unique<std::map<std::string, size_t>>();
-            module.alias_index = std::make_unique<std::map<std::string, size_t>>();
-            for (size_t i = 0; i < module.constants.size(); ++i) {
-                declare(module.constants[i].name, module.constants[i].span);
-                (*module.constant_index)[module.constants[i].name] = i;
-            }
-            for (size_t i = 0; i < module.aliases.size(); ++i) {
-                declare(module.aliases[i].name, module.aliases[i].span);
-                (*module.alias_index)[module.aliases[i].name] = i;
-            }
-            for (const auto& f : unit->module.functions) {
-                declare(f.name, f.span);
-            }
-        } catch (const Stop&) {
-            if (unit.get() != program.units[0].get()) {
-                program.units[0]->source->diagnostics.insert(
-                    program.units[0]->source->diagnostics.end(), source.diagnostics.begin(),
-                    source.diagnostics.end());
-            }
-            throw;
-        }
-        for (auto& f : unit->module.functions) {
-            f.link_name = "crux_fn_" + unit->module.name + '$' + f.name;
-        }
-        for (auto& c : unit->module.constants) {
-            c.link_name = "crux_const_" + unit->module.name + '$' + c.name;
-        }
-    }
-    // Constants first (dependencies first): field, parameter and result array lengths may name
-    // them. Each unit's checker keeps its constant bindings for the body pass.
-    std::vector<std::unique_ptr<Checker>> checkers(program.units.size());
-    for (size_t index : program.order) {
-        auto& unit = *program.units[index];
-        try {
-            checkers[index] = std::make_unique<Checker>(program, unit);
-            checkers[index]->constants();
-        } catch (const Stop&) {
-            if (index != 0) {
-                program.units[0]->source->diagnostics.insert(
-                    program.units[0]->source->diagnostics.end(), unit.source->diagnostics.begin(),
-                    unit.source->diagnostics.end());
-            }
-            throw;
-        }
-    }
-    // Resolve all signatures before bodies, including forward-declared value types.
-    for (auto& unit : program.units) {
-        try {
-            for (auto& structure : unit->module.structures) {
-                std::set<std::string> fields;
-                for (auto& field : structure.fields) {
-                    if (!fields.insert(field.name).second) {
-                        unit->source->fail("E0101", "duplicate field '" + field.name + "'",
-                                           field.span);
-                    }
-                    field.type = resolve_type(program, *unit, field.type, field.span);
-                    if (field.type.contains_borrow()) {
-                        unit->source->fail("E0204",
-                                           "borrowed references cannot be stored in struct fields",
-                                           field.span);
-                    }
-                    if (field.type.name == "void") {
-                        unit->source->fail("E0102", "struct fields cannot have type void",
-                                           field.span);
-                    }
-                }
-            }
-            for (auto& enumeration : unit->module.enumerations) {
-                if (enumeration.variants.empty()) {
-                    unit->source->fail("E0102", "an enum requires at least one variant",
-                                       enumeration.span);
-                }
-                // Representation bound only: the tag is an i32.
-                if (enumeration.variants.size() > static_cast<size_t>(INT32_MAX)) {
-                    unit->source->fail("E0002", "an enum exceeds 2^31 - 1 variants (i32 tag)",
-                                       enumeration.span);
-                }
-                std::set<std::string> names;
-                for (auto& variant : enumeration.variants) {
-                    if (!names.insert(variant.name).second) {
-                        unit->source->fail("E0101", "duplicate enum variant '" + variant.name + "'",
-                                           variant.span);
-                    }
-                    std::set<std::string> fields;
-                    for (auto& field : variant.fields) {
-                        if (!fields.insert(field.name).second) {
-                            unit->source->fail("E0101", "duplicate enum payload field", field.span);
-                        }
-                        field.type = resolve_type(program, *unit, field.type, field.span);
-                        if (field.type.contains_borrow()) {
-                            unit->source->fail(
-                                "E0204", "borrowed references cannot be stored in enum payloads",
-                                field.span);
-                        }
-                        if (field.type.name == "void") {
-                            unit->source->fail("E0102", "enum payload fields cannot have type void",
-                                               field.span);
-                        }
-                    }
-                }
-            }
-            for (auto& f : unit->module.functions) {
-                for (auto& parameter : f.parameters) {
-                    parameter.type = resolve_type(program, *unit, parameter.type, parameter.span);
-                    if (parameter.type.name == "void") {
-                        unit->source->fail("E0102", "parameters cannot have type void",
-                                           parameter.span);
-                    }
-                }
-                f.result = resolve_type(program, *unit, f.result, f.span);
-                if (!f.destructor_target.empty()) {
-                    auto found =
-                        program.structures->find(unit->module.name + '.' + f.destructor_target);
-                    if (f.destructor_target.find('.') != std::string::npos ||
-                        found == program.structures->end()) {
-                        unit->source->fail(
-                            "E0111", "destructors must name a struct in their defining module",
-                            f.span);
-                    }
-                    const auto& type = found->second->type;
-                    if (f.parameters.size() != 1 || f.parameters[0].name != "self" ||
-                        f.parameters[0].mutable_binding ||
-                        f.parameters[0].type.form != Type::MutableReference ||
-                        *f.parameters[0].type.element != type) {
-                        unit->source->fail("E0102",
-                                           "a destructor requires exactly self: &mut " +
-                                               f.destructor_target,
-                                           f.span);
-                    }
-                    found->second->destructor = &f;
-                    type.traits->destructor = true;
-                    continue;
-                }
-                auto dot = f.name.find('.');
-                if (dot != std::string::npos) {
-                    auto owner = f.name.substr(0, dot), method = f.name.substr(dot + 1);
-                    auto found = program.structures->find(unit->module.name + '.' + owner);
-                    if (method.find('.') != std::string::npos ||
-                        found == program.structures->end()) {
-                        unit->source->fail(
-                            "E0111", "methods must be defined on a type in its defining module",
-                            f.span);
-                    }
-                    f.method_type = found->second->type;
-                    for (const auto& field : found->second->fields) {
-                        if (field.name == method) {
-                            unit->source->fail("E0101", "field and method names cannot collide",
-                                               f.span);
-                        }
-                    }
-                    f.receiver = !f.parameters.empty() && f.parameters[0].name == "self";
-                    if (f.receiver) {
-                        auto type = f.parameters[0].type;
-                        if (type.reference() || type.form == Type::Owner) {
-                            type = *type.element;
-                        }
-                        if (type != *f.method_type) {
-                            unit->source->fail(
-                                "E0102", "self must be the defining type or a reference to it",
-                                f.parameters[0].span);
-                        }
-                    }
-                }
-                if (!f.result.contains_borrow()) {
-                    if (!f.borrow_from.empty()) {
-                        unit->source->fail("E0204", "'from' requires a borrowed result", f.span);
-                    }
-                    continue;
-                }
-                if (!f.borrow_from.empty()) {
-                    for (size_t i = 0; i < f.parameters.size(); ++i) {
-                        if (f.parameters[i].name == f.borrow_from) {
-                            f.borrow_source = i;
-                            break;
-                        }
-                    }
-                    if (!f.borrow_source ||
-                        !f.parameters[*f.borrow_source].type.contains_borrow()) {
-                        unit->source->fail("E0204", "'from' must name a borrowed input", f.span);
-                    }
-                } else if (f.receiver && f.parameters[0].type.contains_borrow()) {
-                    f.borrow_source = 0;
-                } else {
-                    for (size_t i = 0; i < f.parameters.size(); ++i) {
-                        if (f.parameters[i].type.contains_borrow()) {
-                            if (f.borrow_source) {
-                                unit->source->fail("E0204",
-                                                   "ambiguous returned borrow; specify 'from NAME'",
-                                                   f.span);
-                            }
-                            f.borrow_source = i;
-                        }
-                    }
-                    if (!f.borrow_source) {
-                        unit->source->fail("E0204", "a returned borrow requires a borrowed input",
-                                           f.span);
-                    }
-                }
-                if (f.result.contains_mutable_borrow() &&
-                    !f.parameters[*f.borrow_source].type.contains_mutable_borrow()) {
-                    unit->source->fail(
-                        "E0204", "a mutable returned borrow requires an exclusive input", f.span);
-                }
-            }
-        } catch (const Stop&) {
-            if (unit.get() != program.units[0].get()) {
-                program.units[0]->source->diagnostics.insert(
-                    program.units[0]->source->diagnostics.end(), unit->source->diagnostics.begin(),
-                    unit->source->diagnostics.end());
-            }
-            throw;
-        }
-    }
+// The semantic phases of check(), in order. Each walks every unit (declaration order or
+// dependency order) before the next starts.
+class Phases {
+    Program& program;
+    bool executable;
+    std::vector<std::unique_ptr<Checker>> checkers;
     // Owning indirection breaks layout recursion; direct by-value cycles remain invalid.
     std::set<std::string> active;
     // Exact storage per nominal type (shared with lowering) plus its nesting depth.
-    program.nominal_layouts = std::make_unique<std::map<std::string, StorageLayout>>();
     std::map<std::string, size_t> depths;
     using Measured = std::pair<StorageLayout, size_t>;
-    std::function<Measured(const Type&, Source&, Span)> layout;
     const size_t aggregate_limit = depth_limits().aggregate;
-    const auto aggregate_message = [&] {
+    std::string aggregate_message() const {
         return "aggregate nesting exceeds the compiler's stack-derived limit of " +
                std::to_string(aggregate_limit) + " levels";
-    };
-    layout = [&](const Type& type, Source& source, Span span) -> Measured {
+    }
+
+  public:
+    Phases(Program& program, bool executable)
+        : program(program), executable(executable), checkers(program.units.size()) {}
+    Measured layout(const Type& type, Source& source, Span span) {
         const auto check = [&](const Measured& measured) {
             if (measured.first.size > storage_limit) {
                 source.fail("E0002", "aggregate layout exceeds 1 MiB", span);
@@ -3239,132 +2987,427 @@ void check(Program& program, bool executable) {
         (*program.nominal_layouts)[type.name] = result;
         depths[type.name] = depth;
         return {result, depth};
-    };
-    for (size_t index : program.order) {
-        auto& unit = *program.units[index];
-        try {
-            for (const auto& structure : unit.module.structures) {
-                layout(structure.type, *unit.source, structure.span);
+    }
+    void prepare() {
+        // Allocate semantic lookup state after loading. Moving a Program remains allocation-free.
+        program.structures = std::make_unique<std::map<std::string, Structure*>>();
+        program.enumerations = std::make_unique<std::map<std::string, Enumeration*>>();
+        size_t source_bytes = 0;
+        for (const auto& unit : program.units) {
+            source_bytes += unit->source->text.size();
+        }
+        program.type_name_budget = std::max(
+            program.type_name_budget, source_bytes > SIZE_MAX / type_name_bytes_per_source_byte
+                                          ? SIZE_MAX
+                                          : source_bytes * type_name_bytes_per_source_byte);
+        // One compilation's types per thread: a long-lived thread (fuzzer, editor service) must not
+        // keep every earlier compilation's interned types.
+        reset_type_interning();
+        program.type_name_bytes_start = interned_type_name_bytes();
+        program.alias_result_budget = std::max(program.alias_result_budget, source_bytes);
+    }
+    void declare() {
+        for (auto& unit : program.units) {
+            auto& source = *unit->source;
+            std::set<std::string> names;
+            auto declare = [&](const std::string& name, Span span) {
+                if (Type{name}.bits() || name == "void" || name == "Result" || name == "Slice" ||
+                    name == "SliceMut" || !names.insert(name).second) {
+                    source.fail("E0101", "duplicate or reserved declaration name '" + name + "'",
+                                span);
+                }
+            };
+            try {
+                for (const auto& import : unit->module.imports) {
+                    declare(import.alias, import.span);
+                }
+                for (auto& structure : unit->module.structures) {
+                    declare(structure.name, structure.span);
+                    structure.module_name = unit->module.name;
+                    structure.type = Type{unit->module.name + "." + structure.name};
+                    structure.type.traits = std::make_shared<TypeTraits>();
+                    (*program.structures)[structure.type.name] = &structure;
+                }
+                for (auto& enumeration : unit->module.enumerations) {
+                    declare(enumeration.name, enumeration.span);
+                    enumeration.module_name = unit->module.name;
+                    enumeration.type = Type{unit->module.name + '.' + enumeration.name};
+                    enumeration.type.traits = std::make_shared<TypeTraits>();
+                    enumeration.type.traits->enumeration = true;
+                    (*program.enumerations)[enumeration.type.name] = &enumeration;
+                }
+                auto& module = unit->module;
+                module.constant_index = std::make_unique<std::map<std::string, size_t>>();
+                module.alias_index = std::make_unique<std::map<std::string, size_t>>();
+                for (size_t i = 0; i < module.constants.size(); ++i) {
+                    declare(module.constants[i].name, module.constants[i].span);
+                    (*module.constant_index)[module.constants[i].name] = i;
+                }
+                for (size_t i = 0; i < module.aliases.size(); ++i) {
+                    declare(module.aliases[i].name, module.aliases[i].span);
+                    (*module.alias_index)[module.aliases[i].name] = i;
+                }
+                for (const auto& f : unit->module.functions) {
+                    declare(f.name, f.span);
+                }
+            } catch (const Stop&) {
+                if (unit.get() != program.units[0].get()) {
+                    program.units[0]->source->diagnostics.insert(
+                        program.units[0]->source->diagnostics.end(), source.diagnostics.begin(),
+                        source.diagnostics.end());
+                }
+                throw;
             }
-            for (const auto& enumeration : unit.module.enumerations) {
-                layout(enumeration.type, *unit.source, enumeration.span);
+            for (auto& f : unit->module.functions) {
+                f.link_name = "crux_fn_" + unit->module.name + '$' + f.name;
             }
-        } catch (const Stop&) {
-            if (index != 0) {
-                program.units[0]->source->diagnostics.insert(
-                    program.units[0]->source->diagnostics.end(), unit.source->diagnostics.begin(),
-                    unit.source->diagnostics.end());
+            for (auto& c : unit->module.constants) {
+                c.link_name = "crux_const_" + unit->module.name + '$' + c.name;
             }
-            throw;
+        }
+    }
+    // Constants first (dependencies first): field, parameter and result array lengths may name
+    // them. Each unit's checker keeps its constant bindings for the body pass.
+    void constants() {
+        for (size_t index : program.order) {
+            auto& unit = *program.units[index];
+            try {
+                checkers[index] = std::make_unique<Checker>(program, unit);
+                checkers[index]->constants();
+            } catch (const Stop&) {
+                if (index != 0) {
+                    program.units[0]->source->diagnostics.insert(
+                        program.units[0]->source->diagnostics.end(),
+                        unit.source->diagnostics.begin(), unit.source->diagnostics.end());
+                }
+                throw;
+            }
+        }
+    }
+    // Resolve all signatures before bodies, including forward-declared value types.
+    void signatures() {
+        for (auto& unit : program.units) {
+            try {
+                for (auto& structure : unit->module.structures) {
+                    std::set<std::string> fields;
+                    for (auto& field : structure.fields) {
+                        if (!fields.insert(field.name).second) {
+                            unit->source->fail("E0101", "duplicate field '" + field.name + "'",
+                                               field.span);
+                        }
+                        field.type = resolve_type(program, *unit, field.type, field.span);
+                        if (field.type.contains_borrow()) {
+                            unit->source->fail(
+                                "E0204", "borrowed references cannot be stored in struct fields",
+                                field.span);
+                        }
+                        if (field.type.name == "void") {
+                            unit->source->fail("E0102", "struct fields cannot have type void",
+                                               field.span);
+                        }
+                    }
+                }
+                for (auto& enumeration : unit->module.enumerations) {
+                    if (enumeration.variants.empty()) {
+                        unit->source->fail("E0102", "an enum requires at least one variant",
+                                           enumeration.span);
+                    }
+                    // Representation bound only: the tag is an i32.
+                    if (enumeration.variants.size() > static_cast<size_t>(INT32_MAX)) {
+                        unit->source->fail("E0002", "an enum exceeds 2^31 - 1 variants (i32 tag)",
+                                           enumeration.span);
+                    }
+                    std::set<std::string> names;
+                    for (auto& variant : enumeration.variants) {
+                        if (!names.insert(variant.name).second) {
+                            unit->source->fail("E0101",
+                                               "duplicate enum variant '" + variant.name + "'",
+                                               variant.span);
+                        }
+                        std::set<std::string> fields;
+                        for (auto& field : variant.fields) {
+                            if (!fields.insert(field.name).second) {
+                                unit->source->fail("E0101", "duplicate enum payload field",
+                                                   field.span);
+                            }
+                            field.type = resolve_type(program, *unit, field.type, field.span);
+                            if (field.type.contains_borrow()) {
+                                unit->source->fail(
+                                    "E0204",
+                                    "borrowed references cannot be stored in enum payloads",
+                                    field.span);
+                            }
+                            if (field.type.name == "void") {
+                                unit->source->fail("E0102",
+                                                   "enum payload fields cannot have type void",
+                                                   field.span);
+                            }
+                        }
+                    }
+                }
+                for (auto& f : unit->module.functions) {
+                    for (auto& parameter : f.parameters) {
+                        parameter.type =
+                            resolve_type(program, *unit, parameter.type, parameter.span);
+                        if (parameter.type.name == "void") {
+                            unit->source->fail("E0102", "parameters cannot have type void",
+                                               parameter.span);
+                        }
+                    }
+                    f.result = resolve_type(program, *unit, f.result, f.span);
+                    if (!f.destructor_target.empty()) {
+                        auto found =
+                            program.structures->find(unit->module.name + '.' + f.destructor_target);
+                        if (f.destructor_target.find('.') != std::string::npos ||
+                            found == program.structures->end()) {
+                            unit->source->fail(
+                                "E0111", "destructors must name a struct in their defining module",
+                                f.span);
+                        }
+                        const auto& type = found->second->type;
+                        if (f.parameters.size() != 1 || f.parameters[0].name != "self" ||
+                            f.parameters[0].mutable_binding ||
+                            f.parameters[0].type.form != Type::MutableReference ||
+                            *f.parameters[0].type.element != type) {
+                            unit->source->fail("E0102",
+                                               "a destructor requires exactly self: &mut " +
+                                                   f.destructor_target,
+                                               f.span);
+                        }
+                        found->second->destructor = &f;
+                        type.traits->destructor = true;
+                        continue;
+                    }
+                    auto dot = f.name.find('.');
+                    if (dot != std::string::npos) {
+                        auto owner = f.name.substr(0, dot), method = f.name.substr(dot + 1);
+                        auto found = program.structures->find(unit->module.name + '.' + owner);
+                        if (method.find('.') != std::string::npos ||
+                            found == program.structures->end()) {
+                            unit->source->fail(
+                                "E0111", "methods must be defined on a type in its defining module",
+                                f.span);
+                        }
+                        f.method_type = found->second->type;
+                        for (const auto& field : found->second->fields) {
+                            if (field.name == method) {
+                                unit->source->fail("E0101", "field and method names cannot collide",
+                                                   f.span);
+                            }
+                        }
+                        f.receiver = !f.parameters.empty() && f.parameters[0].name == "self";
+                        if (f.receiver) {
+                            auto type = f.parameters[0].type;
+                            if (type.reference() || type.form == Type::Owner) {
+                                type = *type.element;
+                            }
+                            if (type != *f.method_type) {
+                                unit->source->fail(
+                                    "E0102", "self must be the defining type or a reference to it",
+                                    f.parameters[0].span);
+                            }
+                        }
+                    }
+                    if (!f.result.contains_borrow()) {
+                        if (!f.borrow_from.empty()) {
+                            unit->source->fail("E0204", "'from' requires a borrowed result",
+                                               f.span);
+                        }
+                        continue;
+                    }
+                    if (!f.borrow_from.empty()) {
+                        for (size_t i = 0; i < f.parameters.size(); ++i) {
+                            if (f.parameters[i].name == f.borrow_from) {
+                                f.borrow_source = i;
+                                break;
+                            }
+                        }
+                        if (!f.borrow_source ||
+                            !f.parameters[*f.borrow_source].type.contains_borrow()) {
+                            unit->source->fail("E0204", "'from' must name a borrowed input",
+                                               f.span);
+                        }
+                    } else if (f.receiver && f.parameters[0].type.contains_borrow()) {
+                        f.borrow_source = 0;
+                    } else {
+                        for (size_t i = 0; i < f.parameters.size(); ++i) {
+                            if (f.parameters[i].type.contains_borrow()) {
+                                if (f.borrow_source) {
+                                    unit->source->fail(
+                                        "E0204", "ambiguous returned borrow; specify 'from NAME'",
+                                        f.span);
+                                }
+                                f.borrow_source = i;
+                            }
+                        }
+                        if (!f.borrow_source) {
+                            unit->source->fail(
+                                "E0204", "a returned borrow requires a borrowed input", f.span);
+                        }
+                    }
+                    if (f.result.contains_mutable_borrow() &&
+                        !f.parameters[*f.borrow_source].type.contains_mutable_borrow()) {
+                        unit->source->fail("E0204",
+                                           "a mutable returned borrow requires an exclusive input",
+                                           f.span);
+                    }
+                }
+            } catch (const Stop&) {
+                if (unit.get() != program.units[0].get()) {
+                    program.units[0]->source->diagnostics.insert(
+                        program.units[0]->source->diagnostics.end(),
+                        unit->source->diagnostics.begin(), unit->source->diagnostics.end());
+                }
+                throw;
+            }
+        }
+    }
+    void layouts() {
+        program.nominal_layouts = std::make_unique<std::map<std::string, StorageLayout>>();
+        for (size_t index : program.order) {
+            auto& unit = *program.units[index];
+            try {
+                for (const auto& structure : unit.module.structures) {
+                    layout(structure.type, *unit.source, structure.span);
+                }
+                for (const auto& enumeration : unit.module.enumerations) {
+                    layout(enumeration.type, *unit.source, enumeration.span);
+                }
+            } catch (const Stop&) {
+                if (index != 0) {
+                    program.units[0]->source->diagnostics.insert(
+                        program.units[0]->source->diagnostics.end(),
+                        unit.source->diagnostics.begin(), unit.source->diagnostics.end());
+                }
+                throw;
+            }
         }
     }
     // Nominal traits are shared by every resolved use, including forward signatures.
-    bool changed;
-    do {
-        changed = false;
-        for (auto& unit : program.units) {
-            for (auto& structure : unit->module.structures) {
-                bool copyable = !structure.type.traits->destructor;
-                bool cleanup = structure.type.traits->destructor;
-                bool results = false;
-                for (const auto& field : structure.fields) {
-                    copyable = copyable && field.type.copyable();
-                    cleanup = cleanup || field.type.needs_cleanup();
-                    results = results || field.type.contains_result();
-                }
-                auto& traits = *structure.type.traits;
-                changed = changed || traits.copyable != copyable || traits.cleanup != cleanup ||
-                          traits.results != results;
-                traits.copyable = copyable;
-                traits.cleanup = cleanup;
-                traits.results = results;
-            }
-            for (auto& enumeration : unit->module.enumerations) {
-                bool copyable = true, cleanup = false, results = false;
-                for (const auto& variant : enumeration.variants) {
-                    for (const auto& field : variant.fields) {
+    void traits() {
+        bool changed;
+        do {
+            changed = false;
+            for (auto& unit : program.units) {
+                for (auto& structure : unit->module.structures) {
+                    bool copyable = !structure.type.traits->destructor;
+                    bool cleanup = structure.type.traits->destructor;
+                    bool results = false;
+                    for (const auto& field : structure.fields) {
                         copyable = copyable && field.type.copyable();
                         cleanup = cleanup || field.type.needs_cleanup();
                         results = results || field.type.contains_result();
                     }
+                    auto& traits = *structure.type.traits;
+                    changed = changed || traits.copyable != copyable || traits.cleanup != cleanup ||
+                              traits.results != results;
+                    traits.copyable = copyable;
+                    traits.cleanup = cleanup;
+                    traits.results = results;
                 }
-                auto& traits = *enumeration.type.traits;
-                changed = changed || traits.copyable != copyable || traits.cleanup != cleanup ||
-                          traits.results != results;
-                traits.copyable = copyable;
-                traits.cleanup = cleanup;
-                traits.results = results;
-            }
-        }
-    } while (changed);
-    program.traits_final = true;
-    program.nominal_contains_array = std::make_unique<std::map<std::string, bool>>();
-    for (size_t index : program.order) {
-        auto& unit = *program.units[index];
-        try {
-            for (const auto& structure : unit.module.structures) {
-                for (const auto& field : structure.fields) {
-                    validate_array_storage(program, *unit.source, field.type, field.span);
+                for (auto& enumeration : unit->module.enumerations) {
+                    bool copyable = true, cleanup = false, results = false;
+                    for (const auto& variant : enumeration.variants) {
+                        for (const auto& field : variant.fields) {
+                            copyable = copyable && field.type.copyable();
+                            cleanup = cleanup || field.type.needs_cleanup();
+                            results = results || field.type.contains_result();
+                        }
+                    }
+                    auto& traits = *enumeration.type.traits;
+                    changed = changed || traits.copyable != copyable || traits.cleanup != cleanup ||
+                              traits.results != results;
+                    traits.copyable = copyable;
+                    traits.cleanup = cleanup;
+                    traits.results = results;
                 }
-                validate_array_storage(program, *unit.source, structure.type, structure.span);
             }
-            for (const auto& enumeration : unit.module.enumerations) {
-                for (const auto& variant : enumeration.variants) {
-                    for (const auto& field : variant.fields) {
+        } while (changed);
+        program.traits_final = true;
+    }
+    void bodies() {
+        program.nominal_contains_array = std::make_unique<std::map<std::string, bool>>();
+        for (size_t index : program.order) {
+            auto& unit = *program.units[index];
+            try {
+                for (const auto& structure : unit.module.structures) {
+                    for (const auto& field : structure.fields) {
                         validate_array_storage(program, *unit.source, field.type, field.span);
                     }
+                    validate_array_storage(program, *unit.source, structure.type, structure.span);
                 }
-                validate_array_storage(program, *unit.source, enumeration.type, enumeration.span);
-            }
-            for (const auto& function : unit.module.functions) {
-                validate_array_storage(program, *unit.source, function.result, function.span);
-                for (const auto& parameter : function.parameters) {
-                    validate_array_storage(program, *unit.source, parameter.type, parameter.span);
+                for (const auto& enumeration : unit.module.enumerations) {
+                    for (const auto& variant : enumeration.variants) {
+                        for (const auto& field : variant.fields) {
+                            validate_array_storage(program, *unit.source, field.type, field.span);
+                        }
+                    }
+                    validate_array_storage(program, *unit.source, enumeration.type,
+                                           enumeration.span);
                 }
-            }
-            // Shared nominal traits settle after every signature is resolved. Recheck
-            // wrappers here so forward declarations cannot conceal result-bearing storage.
-            for (const auto& structure : unit.module.structures) {
-                for (const auto& field : structure.fields) {
-                    validate_result_storage(*unit.source, field.type, field.span);
+                for (const auto& function : unit.module.functions) {
+                    validate_array_storage(program, *unit.source, function.result, function.span);
+                    for (const auto& parameter : function.parameters) {
+                        validate_array_storage(program, *unit.source, parameter.type,
+                                               parameter.span);
+                    }
                 }
-            }
-            for (const auto& enumeration : unit.module.enumerations) {
-                for (const auto& variant : enumeration.variants) {
-                    for (const auto& field : variant.fields) {
+                // Shared nominal traits settle after every signature is resolved. Recheck
+                // wrappers here so forward declarations cannot conceal result-bearing storage.
+                for (const auto& structure : unit.module.structures) {
+                    for (const auto& field : structure.fields) {
                         validate_result_storage(*unit.source, field.type, field.span);
                     }
                 }
-            }
-            for (const auto& function : unit.module.functions) {
-                validate_result_storage(*unit.source, function.result, function.span);
-                for (const auto& parameter : function.parameters) {
-                    validate_result_storage(*unit.source, parameter.type, parameter.span);
+                for (const auto& enumeration : unit.module.enumerations) {
+                    for (const auto& variant : enumeration.variants) {
+                        for (const auto& field : variant.fields) {
+                            validate_result_storage(*unit.source, field.type, field.span);
+                        }
+                    }
                 }
-            }
-            // Signatures resolved before traits were final; charge their nominal result
-            // positions now (later uses are charged by resolve_type).
-            for (const auto& function : unit.module.functions) {
-                charge_nominal_results(program, *unit.source, function.result, function.span);
-                for (const auto& parameter : function.parameters) {
-                    charge_nominal_results(program, *unit.source, parameter.type, parameter.span);
+                for (const auto& function : unit.module.functions) {
+                    validate_result_storage(*unit.source, function.result, function.span);
+                    for (const auto& parameter : function.parameters) {
+                        validate_result_storage(*unit.source, parameter.type, parameter.span);
+                    }
                 }
-            }
-            checkers[index]->run(executable && index == 0);
-            for (const auto& shape : program.result_shapes) {
-                if (shape->module_name == unit.module.name) {
-                    layout(shape->type, *unit.source, shape->span);
+                // Signatures resolved before traits were final; charge their nominal result
+                // positions now (later uses are charged by resolve_type).
+                for (const auto& function : unit.module.functions) {
+                    charge_nominal_results(program, *unit.source, function.result, function.span);
+                    for (const auto& parameter : function.parameters) {
+                        charge_nominal_results(program, *unit.source, parameter.type,
+                                               parameter.span);
+                    }
                 }
+                checkers[index]->run(executable && index == 0);
+                for (const auto& shape : program.result_shapes) {
+                    if (shape->module_name == unit.module.name) {
+                        layout(shape->type, *unit.source, shape->span);
+                    }
+                }
+            } catch (const Stop&) {
+                if (index != 0) {
+                    program.units[0]->source->diagnostics.insert(
+                        program.units[0]->source->diagnostics.end(),
+                        unit.source->diagnostics.begin(), unit.source->diagnostics.end());
+                }
+                throw;
             }
-        } catch (const Stop&) {
-            if (index != 0) {
-                program.units[0]->source->diagnostics.insert(
-                    program.units[0]->source->diagnostics.end(), unit.source->diagnostics.begin(),
-                    unit.source->diagnostics.end());
-            }
-            throw;
         }
     }
+};
+} // namespace
+void check(Program& program, bool executable) {
+    Phases phases(program, executable);
+    phases.prepare();
+    phases.declare();
+    phases.constants();
+    phases.signatures();
+    phases.layouts();
+    phases.traits();
+    phases.bodies();
 }
 std::string interface_text(const Module& module) {
     std::ostringstream out;
