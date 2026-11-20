@@ -1061,6 +1061,17 @@ class LspTests(unittest.TestCase):
                 self.assertIn(detail,json.dumps(result))
                 self.assertEqual(client.stop(),0)
 
+    def test_type_completion_without_module_header_is_empty_not_an_error(self):
+        # No `module` line and no imports: the type-slot probe has no insertion point.
+        text='fn main(): i32 {\n    let x: \n    return 1;\n}\n'
+        path=self.write('main.cx',text)
+        client=self.client(options={'crux':{'testing':True}})
+        client.open(path,text)
+        result=client.result('textDocument/completion',{'textDocument':{'uri':uri(path)},
+                                                        'position':position(text,text.index(': ')+2,False)})
+        self.assertIn('items',result)
+        self.assertEqual(client.stop(),0)
+
     def test_package_spelling_follows_each_documents_plan(self):
         # D237: which package is the entry depends on the open document, so spellings are bound to
         # each analysis's own plan. Analyzing a dependency's own module (where the dependency is
@@ -1230,6 +1241,46 @@ class LspTests(unittest.TestCase):
             items=self.complete(client,path,'    let add = 1;\n    let r = |;')['items']
             adds=[i for i in items if i['label']=='add']
             self.assertEqual([(i['kind'],i['detail']) for i in adds],[(6,'let add: i32')])
+        self.assertEqual(client.stop(),0)
+
+    def test_type_completion_in_every_type_slot(self):
+        # Every place a type is written completes types (structs, enums, aliases, builtins,
+        # modules to qualify), never values or keywords; complete and mid-edit text alike.
+        client,path=self.completion_client()
+        top='fn main(): i32 {'
+        types={'Point','Kind','Crate','i32','bool','geo'}
+        values={'count','add','local_limit','let','return','pt'}
+        cases=(
+            ('let x: |',None),('let x: |;',None),('let x: | = 1;',None),('var x: |',None),
+            ('var x: | = 1;',None),('let x: |?',None),('let x: |[2]',None),('let x: |[2] = [1, 2];',None),
+            ('let x: &|',None),('let x: &mut |',None),('let x: own |',None),('let x: (|)?',None),
+            ('let x: Result<|',None),('let x: Result<i32, |',None),('let x: Result<|, i32> = 1;',None),
+            ('let x: Slice<|',None),('let x: SliceMut<|>',None),
+            ('let r = count as |',None),('let r = count as |;',None),('let r = add(count as |, 1);',None),
+            ('const X: |\n'+top,top),('const X: | = 1;\n'+top,top),('pub const X: |\n'+top,top),
+            ('fn f(a: |\n'+top,top),('fn f(a: |) {}\n'+top,top),('fn f(a: i32, b: |\n'+top,top),
+            ('fn f(var a: |) {}\n'+top,top),('fn f(): |\n'+top,top),('fn f(): | {}\n'+top,top),
+            ('fn f(): i32 fails |\n'+top,top),('fn Point.f(self: &|) {}\n'+top,top),
+            ('struct S {\n    a: |\n}\n'+top,top),('struct S {\n    a: |;\n}\n'+top,top),
+            ('struct S {\n    a: i32;\n    pub b: |\n'+top,top),('enum E {\n    a { v: | },\n}\n'+top,top),
+            ('type T = |\n'+top,top),('type T = |;\n'+top,top),('type T = |[4];\n'+top,top),
+        )
+        for fragment,anchor in cases:
+            with self.subTest(fragment=fragment):
+                fragment=fragment if anchor else '    '+fragment
+                got={i['label'] for i in self.complete(client,path,fragment,anchor or '//BODY')['items']}
+                self.assertTrue(types<=got,(types-got,sorted(got)))
+                self.assertFalse(values&got,values&got)
+        # Value positions next to type-like text stay value completions (functions, keywords).
+        for fragment in ('let r = Point { x: |','let r = Point { x: 1, y: |','let r = count < |;','let r = add(1, |',
+                         'let r = count > 1 && count < |;','let r: i32 = |;','let r: Kind = (|);'):
+            with self.subTest(value=fragment):
+                got={i['label'] for i in self.complete(client,path,'    '+fragment)['items']}
+                self.assertTrue({'add','local_limit','true'}<=got,sorted(got))
+        with self.subTest('qualified'):
+            got={i['label'] for i in self.complete(client,path,'    let x: geo::|')['items']}
+            self.assertTrue({'Box','Gauge','Size'}<=got,sorted(got))
+            self.assertFalse({'limit','area'}&got)
         self.assertEqual(client.stop(),0)
 
     def test_completion_details_docs_snippets_and_counters(self):

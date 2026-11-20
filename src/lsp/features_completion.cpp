@@ -3,6 +3,7 @@
 // that lookup failed (CompletionProbe) and the candidates are read from the checked Program.
 #include "docs.hpp"
 #include "server.hpp"
+#include "text_scan.hpp"
 
 #include <algorithm>
 #include <array>
@@ -130,6 +131,196 @@ std::vector<std::string> probe_texts(const std::string& text, size_t start, size
     }
     return unique;
 }
+// Type slots (D238). Types are module-level only, so every slot completes the same names: the
+// cursor's slot is recognized from the text before it, and the probe is put in a type alias
+// inserted after the imports, which checks wherever the slot itself does not parse yet.
+constexpr std::string_view slot_alias = "__crux_probe_slot";
+size_t skip_blank_back(const std::string& text, size_t at) {
+    while (at > 0 && std::isspace(static_cast<unsigned char>(text[at - 1]))) {
+        --at;
+    }
+    return at;
+}
+size_t word_back(const std::string& text, size_t at) {
+    while (at > 0 && identifier_char(text[at - 1])) {
+        --at;
+    }
+    return at;
+}
+// The word that ends at `end` after skipping blanks back, and where it starts.
+std::pair<std::string_view, size_t> word_before(const std::string& text, size_t end) {
+    end = skip_blank_back(text, end);
+    const auto start = word_back(text, end);
+    return {std::string_view(text).substr(start, end - start), start};
+}
+// The `{` frame opens a field list: `struct S {`, or a variant's `{` inside `enum E {`.
+bool declares_fields(const std::string& text, const TextScan& scan, int32_t frame) {
+    const auto& fields = scan.frames[static_cast<size_t>(frame)];
+    const auto [name, name_start] = word_before(text, fields.start);
+    if (!name.empty() && word_before(text, name_start).first == "struct") {
+        return true;
+    }
+    if (name.empty() || fields.parent < 0) {
+        return false;
+    }
+    const auto& body = scan.frames[static_cast<size_t>(fields.parent)];
+    if (body.open != '{') {
+        return false;
+    }
+    const auto [enumeration, enumeration_start] = word_before(text, body.start);
+    return !enumeration.empty() && word_before(text, enumeration_start).first == "enum";
+}
+// A `:` at `colon` ends a binding, parameter, field or return-type introducer.
+bool colon_starts_type(const std::string& text, size_t colon) {
+    const auto before = skip_blank_back(text, colon);
+    if (before > 0 && text[before - 1] == ')') {
+        return true; // `fn f(): T`
+    }
+    const auto [name, name_start] = word_before(text, colon);
+    if (name.empty()) {
+        return false;
+    }
+    const auto [keyword, keyword_start] = word_before(text, name_start);
+    if (!keyword.empty()) {
+        return keyword == "let" || keyword == "var" || keyword == "const" || keyword == "pub";
+    }
+    const auto previous = skip_blank_back(text, name_start);
+    if (previous == 0) {
+        return false;
+    }
+    const char separator = text[previous - 1];
+    const auto scan = scan_text(text, {colon});
+    const auto frame = scan.innermost[0];
+    if (frame < 0) {
+        return false;
+    }
+    const auto open = scan.frames[static_cast<size_t>(frame)].open;
+    if (open == '(') {
+        return separator == '(' || separator == ','; // a parameter; calls never name arguments
+    }
+    return open == '{' && (separator == '{' || separator == ';' || separator == ',') &&
+           declares_fields(text, scan, frame);
+}
+// The module qualifier typed before the cursor's name (`geo::`, empty when none) when `start`
+// is in a type slot, else nullopt. Walks back over the enclosing type (`Result<i32, |`,
+// `&mut |`, `(|)?`) to what introduced it: `:`, `as`, `fails` or `type T =`.
+std::optional<std::string> type_slot(const std::string& text, size_t start) {
+    size_t at = start;
+    for (;;) {
+        const auto colons = skip_blank_back(text, at);
+        if (colons < 2 || text[colons - 1] != ':' || text[colons - 2] != ':') {
+            break;
+        }
+        const auto [segment, segment_start] = word_before(text, colons - 2);
+        if (segment.empty()) {
+            return std::nullopt;
+        }
+        at = segment_start;
+    }
+    auto qualifier = text.substr(at, start - at);
+    size_t angles = 0, parens = 0, brackets = 0, commas = 0;
+    bool first = true;
+    const auto introduced = [&] {
+        return angles == 0 && parens == 0 && brackets == 0 && commas == 0
+                   ? std::optional<std::string>(qualifier)
+                   : std::nullopt;
+    };
+    for (;; first = false) {
+        at = skip_blank_back(text, at);
+        if (at == 0) {
+            return std::nullopt;
+        }
+        const char c = text[at - 1];
+        if (identifier_char(c)) {
+            const auto word_start = word_back(text, at);
+            const std::string_view word(text.data() + word_start, at - word_start);
+            if (word == "as" || word == "fails") {
+                return introduced();
+            }
+            if (first && word != "mut" && word != "own") {
+                return std::nullopt; // `i32 |`: a name right before the cursor ends no type
+            }
+            at = word_start;
+        } else if (c == ':') {
+            if (at >= 2 && text[at - 2] == ':') {
+                at -= 2; // a path inside the enclosing type
+            } else {
+                return colon_starts_type(text, at - 1) ? introduced() : std::nullopt;
+            }
+        } else if (c == '=') {
+            if (at >= 2 && std::string_view("=!<>").find(text[at - 2]) != std::string_view::npos) {
+                return std::nullopt;
+            }
+            const auto [name, name_start] = word_before(text, at - 1);
+            return !name.empty() && word_before(text, name_start).first == "type" ? introduced()
+                                                                                  : std::nullopt;
+        } else if (std::string_view("&?<>,()[]").find(c) != std::string_view::npos) {
+            switch (c) {
+            case '>':
+                ++angles;
+                break;
+            case '<':
+                if (angles > 0) {
+                    --angles;
+                    break;
+                }
+                if (const auto generic = word_before(text, at - 1).first;
+                    generic != "Result" && generic != "Slice" && generic != "SliceMut") {
+                    return std::nullopt;
+                }
+                commas = 0; // the commas walked so far separate this `<`'s arguments
+                break;
+            case ',':
+                commas += angles == 0 && parens == 0 && brackets == 0 ? 1 : 0;
+                break;
+            case ')':
+                ++parens;
+                break;
+            case '(':
+                parens -= parens > 0 ? 1 : 0; // unmatched: `(T)?` continues outward
+                break;
+            case ']':
+                ++brackets;
+                break;
+            case '[':
+                if (brackets == 0) {
+                    return std::nullopt; // an array length is a value
+                }
+                --brackets;
+                break;
+            default: // `&`, `?`
+                break;
+            }
+            --at;
+        } else {
+            return std::nullopt;
+        }
+    }
+}
+// `text` with `type __crux_probe_slot = <qualifier>__crux_probe;` after the imports (or the
+// module declaration), or nullopt when the cursor is not past that point.
+std::optional<std::string> slot_probe_text(const std::string& text, size_t start,
+                                           const std::string& qualifier) {
+    const auto scan = scan_text(text);
+    size_t insert = 0;
+    if (!scan.imports.empty()) {
+        insert = scan.imports.back().end;
+    } else {
+        for (const auto& cut : scan.cuts(-1)) {
+            if (!cut.comma && cut.end < text.size() && text[cut.end] == ';') {
+                insert = cut.next;
+                break;
+            }
+        }
+    }
+    // 0: no import and no `module` line; the header is mandatory (parser), so the text cannot
+    // load and there is no insertion point.
+    if (insert == 0 || insert > start) {
+        return std::nullopt;
+    }
+    return text.substr(0, insert) + "\ntype " + std::string(slot_alias) + " = " + qualifier +
+           std::string(probe_identifier) + ";\n" + text.substr(insert);
+}
 // A hover detail without its `module m` first line.
 std::string short_detail(std::string detail) {
     if (detail.starts_with("module ")) {
@@ -175,6 +366,9 @@ class Collector {
         return {std::move(label), kind, group, std::move(detail), {}, {}};
     }
     void add(Candidate candidate, const Unit* owner = nullptr, Span declaration = {}) {
+        if (candidate.label == slot_alias) {
+            return; // the slot alias of a type-slot probe (D238)
+        }
         // A local shadows module items of the same name.
         if (candidate.group != Locals && local_labels.contains(candidate.label)) {
             return;
@@ -474,7 +668,13 @@ Json Server::completion(Document& document, const Json& params) {
     if (text.find(probe_identifier) == std::string::npos) {
         Overlays sources;
         collect_overlays(sources);
-        for (auto& candidate : probe_texts(text, start, end, lexical)) {
+        auto texts = probe_texts(text, start, end, lexical);
+        if (const auto qualifier = type_slot(text, start)) {
+            if (auto slot = slot_probe_text(text, start, *qualifier)) {
+                texts.insert(texts.begin(), std::move(*slot));
+            }
+        }
+        for (auto& candidate : texts) {
             Document probe_document;
             probe_document.uri = document.uri;
             probe_document.key = document.key;
