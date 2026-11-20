@@ -804,6 +804,44 @@ class LspTests(unittest.TestCase):
         self.assertEqual(path.read_text(),text,'formatting never writes the file')
         self.assertEqual(client.stop(),0)
 
+    def test_formatting_keeps_crlf_documents(self):
+        """R3b.3: a CRLF document gets CRLF edits (`auto`); `newline` in crux-fmt.toml overrides."""
+        self.write('crux-fmt.toml','')
+        text='module main;\nfn main(): i32 {\n  return 0;\n}\n\nfn other(): i32 {\n    return 1;\n}\n'.replace('\n','\r\n')
+        path=self.write('main.cx',text)
+        client=self.client()
+        client.open(path,text)
+        options={'tabSize':4,'insertSpaces':True}
+        edits=client.result('textDocument/formatting',{'textDocument':{'uri':uri(path)},'options':options})
+        self.assertEqual(len(edits),1)
+        new=edits[0]['newText']
+        self.assertIn('    return 0;\r\n',new)
+        self.assertEqual(new.count('\n'),new.count('\r\n'),'no bare LF in a CRLF document edit')
+        self.assertEqual(new.count('\r'),new.count('\r\n'))
+        ranged=client.result('textDocument/rangeFormatting',{'textDocument':{'uri':uri(path)},'options':options,
+            'range':{'start':{'line':1,'character':0},'end':{'line':3,'character':1}}})
+        self.assertEqual(ranged,[{'range':{'start':{'line':2,'character':0},'end':{'line':3,'character':0}},
+                                  'newText':'    return 0;\r\n'}])
+        self.assertEqual(path.read_bytes(),text.encode(),'formatting never writes the file')
+        self.assertEqual(client.stop(),0)
+        self.write('crux-fmt.toml','newline="lf"\n')
+        client=self.client()
+        client.open(path,text)
+        edits=client.result('textDocument/formatting',{'textDocument':{'uri':uri(path)},'options':options})
+        self.assertEqual(len(edits),1)
+        self.assertNotIn('\r',edits[0]['newText'])
+        self.assertEqual(client.stop(),0)
+        self.write('crux-fmt.toml','newline="crlf"\n')
+        lf_text=text.replace('\r\n','\n')
+        lf_path=self.write('lf.cx',lf_text)
+        client=self.client()
+        client.open(lf_path,lf_text)
+        edits=client.result('textDocument/formatting',{'textDocument':{'uri':uri(lf_path)},'options':options})
+        self.assertEqual(len(edits),1)
+        self.assertEqual(edits[0]['newText'].count('\n'),edits[0]['newText'].count('\r\n'))
+        self.assertIn('\r\n',edits[0]['newText'])
+        self.assertEqual(client.stop(),0)
+
     def test_target_configuration_changes_diagnostics(self):
         text=('module main;\n@target::os("linux") fn only_linux(): i32 { return 1; }\n'
               'fn main(): i32 { return only_linux(); }\n')

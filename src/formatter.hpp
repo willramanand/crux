@@ -10,6 +10,8 @@ struct FormatOptions {
     enum Braces { Attached, NextLine } braces = Attached;
     enum Wrapping { Width, Preserve, Always } wrapping = Width;
     enum Commas { Keep, Multiline } commas = Keep;
+    // Auto = the first line end outside comments in the input (LF when there is none), D206.
+    enum Newline { Auto, Lf, Crlf } newline = Auto;
 };
 struct FormatConfiguration {
     FormatOptions options;

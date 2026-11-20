@@ -90,6 +90,75 @@ class FormatterTests(unittest.TestCase):
             self.assertEqual(formatted.count(content),1)
         self.assertIn(b'let y = 0x2a_i32; // keep',formatted)
 
+    NEWLINE_BODY=(b'module test;// head  @@@fn f(x:i32):i32{let y=0x2a_i32; // keep  @'
+                  b'/* block\r\n  two\n*/ return y+x;}@@fn g(){return;}')
+
+    def with_endings(self,endings):
+        """NEWLINE_BODY with its n-th plain line end ('@') replaced by endings[n % len]; comment bytes intact."""
+        pieces=self.NEWLINE_BODY.split(b'@'); out=pieces[0]
+        for number,piece in enumerate(pieces[1:]):
+            out+=endings[number%len(endings)]+piece
+        return out
+
+    def test_newline_key_matrix(self):
+        """LF / CRLF / mixed inputs x auto / lf / crlf: one terminator outside comments, comments verbatim."""
+        inputs={'lf':self.with_endings([b'\n']),'crlf':self.with_endings([b'\r\n']),
+                'mixed_lf_first':self.with_endings([b'\n',b'\r\n']),
+                'mixed_crlf_first':self.with_endings([b'\r\n',b'\n']),'none':b'module test;fn f(){return;}'}
+        for name,source in inputs.items():
+            for setting in (None,'auto','lf','crlf'):
+                with self.subTest(input=name,newline=setting):
+                    config=None if setting is None else f'newline="{setting}"\n'
+                    formatted=self.stable(source,config)
+                    want={'lf':b'\n','crlf':b'\r\n'}.get(setting)
+                    if want is None:
+                        want=b'\r\n' if name in ('crlf','mixed_crlf_first') else b'\n'
+                    # remove the one comment that legitimately holds both kinds, then count the rest
+                    stripped=formatted.replace(b'/* block\r\n  two\n*/',b'')
+                    if want==b'\n': self.assertNotIn(b'\r',stripped)
+                    else: self.assertEqual(stripped.count(b'\n'),stripped.count(b'\r\n'),formatted)
+                    self.assertEqual(stripped.count(b'\r'),stripped.count(b'\r\n'),formatted)
+                    if name!='none':
+                        self.assertEqual(formatted.count(b'/* block\r\n  two\n*/'),1)
+                        self.assertIn(b'// head  '+want,formatted)
+                        self.assertIn(b'// keep  '+want,formatted)
+                    # the formatted text is a fixed point of every setting that produced it
+                    self.assertEqual(self.format(formatted,config),formatted)
+                    if setting in (None,'auto'):
+                        self.assertEqual(self.format(formatted,'newline="'+('crlf' if want==b'\r\n' else 'lf')+'"\n'),formatted)
+
+    def test_newline_ignores_line_ends_inside_comments_for_auto(self):
+        source=b'/* a\r\nb */module test;fn f(){return;}\n'
+        self.assertNotIn(b'\r\n',self.format(source).replace(b'/* a\r\nb */',b''))
+        source=b'/* a\nb */module test;\r\nfn f(){return;}\r\n'
+        formatted=self.format(source)
+        self.assertEqual(formatted.replace(b'/* a\nb */',b'').count(b'\n'),
+                         formatted.replace(b'/* a\nb */',b'').count(b'\r\n'))
+        self.assertIn(b'/* a\nb */',formatted)
+
+    def test_newline_check_and_stdin_file_parity(self):
+        crlf=self.with_endings([b'\r\n'])
+        path=self.root/'main.cx'; path.write_bytes(crlf)
+        (self.root/'crux-fmt.toml').write_text('newline="crlf"\n')
+        stdin=self.format(crlf,logical=path)
+        self.invoke(path)
+        self.assertEqual(path.read_bytes(),stdin,'file and stdin results are byte-identical')
+        self.invoke(path,'--check')
+        self.invoke('--stdin','--stdin-filepath',path,'--check',data=stdin)
+        # the same file is unformatted once the configuration asks for LF
+        (self.root/'crux-fmt.toml').write_text('newline="lf"\n')
+        self.invoke(path,'--check',expected=1)
+        self.invoke('--stdin','--stdin-filepath',path,'--check',data=stdin,expected=1)
+        self.assertEqual(path.read_bytes(),stdin,'--check never writes')
+        lf=self.format(stdin,logical=path)
+        self.invoke(path)
+        self.assertEqual(path.read_bytes(),lf)
+        self.assertNotIn(b'\r\n',lf.replace(b'/* block\r\n  two\n*/',b''))
+        # auto keeps whatever the file already uses, so a formatted CRLF file stays clean
+        (self.root/'crux-fmt.toml').write_text('newline="auto"\n')
+        path.write_bytes(stdin)
+        self.invoke(path,'--check')
+
     def test_block_comments_keep_token_attachment(self):
         source='module test; fn f(/* before */ x:i32 /* type */,y:i32):i32{ return x/* plus */+/* rhs */y; /* end */ }'
         formatted=self.stable(source)
@@ -211,7 +280,8 @@ class FormatterTests(unittest.TestCase):
         source=self.root/'main.cx'; source.write_bytes(b'module test;fn f(){}')
         cases=['indent_width=0','indent_width=17','indent_width=2.0','use_tabs=1','line_width=39',
                'line_width=241','brace_style="guess"','wrap="binary"','trailing_commas="never"',
-               'unknown=true','[format]\nindent_width=4','indent_width=']
+               'unknown=true','[format]\nindent_width=4','indent_width=','newline="cr"','newline=true',
+               'newline="CRLF"']
         original=source.read_bytes()
         config=self.root/'options.toml'
         for text in cases:

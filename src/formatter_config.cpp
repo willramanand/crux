@@ -94,6 +94,14 @@ FormatConfiguration format_configuration(const fs::path& logical_file,
             }
             result.options.commas =
                 *text == "preserve" ? FormatOptions::Keep : FormatOptions::Multiline;
+        } else if (name == "newline") {
+            const auto text = value.value<std::string>();
+            if (!text || (*text != "auto" && *text != "lf" && *text != "crlf")) {
+                invalid();
+            }
+            result.options.newline = *text == "auto" ? FormatOptions::Auto
+                                     : *text == "lf" ? FormatOptions::Lf
+                                                     : FormatOptions::Crlf;
         } else {
             throw FormatError("FMT0001", "unknown formatter setting '" + name + "' in " +
                                              result.path.string());

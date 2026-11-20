@@ -89,10 +89,41 @@ size_t columns(const std::string& text) {
         return (static_cast<unsigned char>(c) & 0xc0) != 0x80 && c != '\r';
     }));
 }
+// Comment bytes as kept in the output. A line comment ends before its line terminator, so the
+// `\r` of a CRLF end is not part of it (it would otherwise survive an `lf` rewrite); block
+// comments are kept byte-for-byte, embedded line ends included.
+std::string comment_text(const Source& source, const Trivia& trivia) {
+    auto text = source.text.substr(trivia.span.start, trivia.span.end - trivia.span.start);
+    if (trivia.kind == Trivia::LineComment) {
+        while (!text.empty() && text.back() == '\r') {
+            text.pop_back();
+        }
+    }
+    return text;
+}
+// D206: the first line end outside block comments decides `auto`; no line end means LF.
+FormatOptions::Newline detect_newline(const Source& source, const Syntax& syntax) {
+    for (const auto& trivia : syntax.trivia) {
+        size_t end = std::string::npos;
+        if (trivia.kind == Trivia::Whitespace) {
+            end = source.text.find('\n', trivia.span.start);
+            if (end >= trivia.span.end) {
+                end = std::string::npos;
+            }
+        } else if (trivia.kind == Trivia::LineComment && trivia.span.end < source.text.size()) {
+            end = trivia.span.end; // the lexer stops a line comment at the '\n'
+        }
+        if (end != std::string::npos) {
+            return end > 0 && source.text[end - 1] == '\r' ? FormatOptions::Crlf
+                                                           : FormatOptions::Lf;
+        }
+    }
+    return FormatOptions::Lf;
+}
 class Writer {
     const FormatOptions& options;
     std::string output;
-    size_t column = 0, pending_lines = 0;
+    size_t column = 0, pending_lines = 0, line_ends = 0; // line_ends: terminators closing output
     bool pending_space = false;
     void budget(size_t extra) const {
         if (extra > source_size_limit() - output.size()) {
@@ -102,13 +133,13 @@ class Writer {
     }
     void flush_lines() {
         if (pending_lines && !output.empty()) {
-            size_t existing = 0;
-            for (auto it = output.rbegin(); it != output.rend() && *it == '\n'; ++it) {
-                ++existing;
-            }
-            if (existing < pending_lines) {
-                budget(pending_lines - existing);
-                output.append(pending_lines - existing, '\n');
+            const std::string_view ending = options.newline == FormatOptions::Crlf ? "\r\n" : "\n";
+            if (line_ends < pending_lines) {
+                budget((pending_lines - line_ends) * ending.size());
+                for (size_t i = line_ends; i < pending_lines; ++i) {
+                    output += ending;
+                }
+                line_ends = pending_lines;
             }
             column = 0;
         }
@@ -158,6 +189,7 @@ class Writer {
         pending_space = false;
         budget(text.size());
         output += text;
+        line_ends = 0;
         const auto newline = text.find_last_of('\n');
         column = newline == std::string::npos ? column + columns(text)
                                               : columns(text.substr(newline + 1));
@@ -382,10 +414,8 @@ class Formatter {
         }
         for (const auto& trivia : syntax.trivia) {
             if (trivia.kind == Trivia::LineComment || trivia.kind == Trivia::BlockComment) {
-                items.push_back(
-                    {source.text.substr(trivia.span.start, trivia.span.end - trivia.span.start),
-                     trivia.span, SyntaxLayout::None, Token::Symbol, true,
-                     trivia.kind == Trivia::LineComment});
+                items.push_back({comment_text(source, trivia), trivia.span, SyntaxLayout::None,
+                                 Token::Symbol, true, trivia.kind == Trivia::LineComment});
             }
         }
         std::sort(items.begin(), items.end(), [](const auto& left, const auto& right) {
@@ -430,9 +460,7 @@ std::vector<std::string> signature(const Source& source, const Syntax& syntax) {
     }
     for (const auto& trivia : syntax.trivia) {
         if (trivia.kind != Trivia::Whitespace) {
-            pieces.push_back({trivia.span.start,
-                              "trivia:" + source.text.substr(trivia.span.start,
-                                                             trivia.span.end - trivia.span.start)});
+            pieces.push_back({trivia.span.start, "trivia:" + comment_text(source, trivia)});
         }
     }
     std::sort(pieces.begin(), pieces.end());
@@ -450,11 +478,22 @@ std::string format_source(Source& source, const FormatOptions& options) {
         (options.braces != FormatOptions::Attached && options.braces != FormatOptions::NextLine) ||
         (options.wrapping != FormatOptions::Width && options.wrapping != FormatOptions::Preserve &&
          options.wrapping != FormatOptions::Always) ||
-        (options.commas != FormatOptions::Keep && options.commas != FormatOptions::Multiline)) {
+        (options.commas != FormatOptions::Keep && options.commas != FormatOptions::Multiline) ||
+        (options.newline != FormatOptions::Auto && options.newline != FormatOptions::Lf &&
+         options.newline != FormatOptions::Crlf)) {
         source.fail("E0005", "invalid formatter configuration", {0, 0});
     }
     auto original = syntax(source);
-    auto result = Formatter(source, original, options).run();
+    // The output carries one line end everywhere outside comments, so the reformat below
+    // (`auto` again, on the output) picks the same one.
+    auto resolve = [&](const Source& text, const Syntax& tree) {
+        FormatOptions resolved = options;
+        if (resolved.newline == FormatOptions::Auto) {
+            resolved.newline = detect_newline(text, tree);
+        }
+        return resolved;
+    };
+    auto result = Formatter(source, original, resolve(source, original)).run();
     if (result.size() > source_size_limit()) {
         source.fail("E0002", "formatted source exceeds " + source_size_limit_text(), {0, 0});
     }
@@ -462,7 +501,7 @@ std::string format_source(Source& source, const FormatOptions& options) {
     try {
         auto checked = syntax(formatted);
         if (signature(source, original) == signature(formatted, checked) &&
-            Formatter(formatted, checked, options).run() == result) {
+            Formatter(formatted, checked, resolve(formatted, checked)).run() == result) {
             return result;
         }
     } catch (const Stop&) {
