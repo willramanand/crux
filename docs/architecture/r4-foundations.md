@@ -168,6 +168,27 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      in place); the loan is the optional's path + the payload projection, both branches stay possible. No optional
      `match` patterns exist in the grammar (`match` is enum-only); they stay with R4b surface. K2 / K3 optional
      forms were already accepted (`return move p`), so they get no new seed.
+148. D148 (a7): results through owners / refs. A reference type carries no obligation (`contains_result()` is
+     false for `&T`); an `own T` does, summarized behind `owner_deref` (`result_paths`), so the owner path keeps
+     it: unhandled -> E0301 at exit, `move p` / `move *p` / `discard move p` / a match of `p.r` discharge. A match
+     through a local reference with one target (`match &r`, `match q`, `.a{r} => match r`) discharges the
+     referent's top position only; nested results stay with the owner, per-arm narrowing drops positions under
+     other variants. A reference parameter's referent belongs to the caller (the callee's match discharges
+     nothing; the caller still handles its value); copying out through a reference (`let s = *q`) moves the
+     local referent's obligation into the copy. Two possible referents or a returned borrow (`match pick(&r)`)
+     -> E0902 "the result this reference designates could not be identified"; the same for a copy / match
+     through a place (`match *q`, `let s = *q`, `match q.r`) with two possible referents when one holds a
+     pending result (no obligation may be cleared on a guess). Borrowed `match` arms with `_`
+     result fields stop raising E0301 at the arm; the owner's exit does. Alt: per-target discharge on joins.
+149. D149 (a7): writes through `&mut` reinstate. A call taking `&mut` to result-bearing storage (`fill(&mut r)`,
+     `b.bump()` with `&mut self`) makes every result position under that path pending again with unknown
+     variants (over-strict for methods that never store a result; a summary of written fields is R4a+). A
+     deferred call with such an argument -> E0902 (no exit order for the new obligation). A store through a
+     returned borrow (`*pick(&mut r) = ok(..)`) widens to the referent prefix: E0301 when it was pending.
+     A `&mut` argument whose referent still has a pending result under it -> E0301 "may be overwritten by
+     the callee before it is handled" (the callee could store over it, like a direct `*q = ok(..)`).
+150. D150 (a7): `move *p` of a non-copyable payload through an owner stays E0902 (D146 scope: partial / deref
+     moves out of owned allocations); a copyable payload moves out with its obligations (`let b = move *p`).
 
 ## Steps
 ### R4a borrow engine + M2
@@ -191,7 +212,7 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   split (D109). Check: one message test per case, RED on old (E0902 on may-conflict); D54 tests re-sorted.
 - a6 [O] Partial moves + optional matching (D110; done: D146, D147, Notes a6). Check: one test per rule + model cases; RED on old (E0902 :1381).
 - a7 [O] Results through owners / refs: the obligation follows the owner path; a deref-move or match discharges
-  it. Check: tests; RED on old (E0902 at checker.cpp:391-406 / :2019-2047).
+  it (done: D148-D150, Notes a7). Check: tests; RED on old (E0902 at checker.cpp:391-406 / :2019-2047).
 - a8 [S] Phase end: G1-G8 + G3 G4 G10 G5 G6, fuzz replay (borrow stage) + a libFuzzer borrow run by run count,
   model slow tier, IMPLEMENTATION.md codes, ROADMAP ticks (CFG row, M2 row), bump (D119).
 
@@ -414,3 +435,25 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
 - a5 nits: `test_conflict_messages` identity case now `let w = &mut x; *v = 3; v = move w;` in a loop: access()'s
   site rule (with the rule off it is E0202 "error", shown); `identities.find` moved into the conflict branch;
   `borrow_scaling` comment rewrapped.
+
+### a7 (branch `r4a-7-results`; D148, D149, D150)
+- Checker: the E0902 sites go (reference / owner types, `validate_result_storage`, `new` / `&` of result-bearing
+  values); `contains_result()` and `type_facts` stop at references; a borrowed `match` skips its three per-arm
+  E0301 checks (the owner keeps the obligation).
+- Borrow engine: `owner_deref` names the -1 step; `result_paths` / `type_at` follow owners. `discharge()` (match
+  through a single-target local reference), `borrowed_referent()` + `narrow()` (per-arm variant refinement of
+  the referent's pending set), `reinstate()` (D149 `&mut` call arguments, writes through returned borrows,
+  `obligation_prefix()` truncates at a returned-origin marker). Place reads consume the already computed
+  `accessed` paths (re-evaluating after `prune` lost the reference: E0902 "reference liveness"); `move *p` /
+  `move p.f` consume via `consume_next`.
+- Tests: `test_results_through_owners` (9 programs x Debug / Release under `--trace-resources` + 3 accepts),
+  `test_results_through_references` (10 x Debug / Release + 3 accepts), `test_result_indirection_rejections`
+  (19, exact code; E0902 cases also pin the new message) replace `test_result_aggregate_indirection_rejections`;
+  `test_result_aggregate_modules` now pins E0301 for `own d::Box`. RED on old: all 45 cases (old: E0902 "result
+  handling through references is not implemented"; the 3 E0902 cases by message).
+- Model: type `res` (pending flag), `handle` / `discard` / `fill` / `set_res`, 'unhandled' rejects at scope
+  exit and overwrite; seeds R1-R15 as Crux text, RECORDED: agree on 13 (accept 6, E0301 7), R13 / R14 imprecise
+  (two referents, E0902; R14 = `match *q`). The harness counts E0301 as a reject. Generator unchanged: fast 110 / 187 /
+  imprecise 3 / over 0; slow 7931 / 11970 / imprecise 51 / over-strict 48 / unsound 0 (= a6).
+- Over-strict, recorded: `&mut self` methods reinstate the receiver's results (D149); a match through a
+  reference parameter does not discharge the caller's value.
