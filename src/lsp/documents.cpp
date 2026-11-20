@@ -296,7 +296,8 @@ size_t Server::open_bytes() const {
     return total;
 }
 // A stale document is analyzed again; any job still running for it is superseded and stops at
-// its next declaration boundary (D212).
+// its next declaration boundary (D212). An own change also preempts a background job of another
+// document, as a request does (make_room): that document stays stale and runs again after this one.
 void Server::invalidate(Document& document, bool own_change) {
     document.stale = true;
     document.generation = ++generations;
@@ -307,7 +308,15 @@ void Server::invalidate(Document& document, bool own_change) {
     } else if (!document.urgent) {
         document.ready_at = now + dependent_debounce;
     }
-    if (in_flight && !in_flight->probing && in_flight->key == document.key) {
+    if (!in_flight || in_flight->probing) {
+        return;
+    }
+    if (in_flight->key == document.key) {
+        in_flight->cancel->store(true);
+    } else if (own_change && in_flight->background) {
+        if (auto found = documents.find(in_flight->key); found != documents.end()) {
+            found->second.stale = true;
+        }
         in_flight->cancel->store(true);
     }
 }
@@ -392,6 +401,7 @@ AnalysisJob Server::job_for(const Document& document, std::shared_ptr<const std:
 }
 // Hands the document's current text to the idle worker.
 void Server::submit(Document& document) {
+    const bool background = !document.urgent;
     document.stale = false;
     document.urgent = false;
     if (!document.refused.empty()) {
@@ -399,7 +409,8 @@ void Server::submit(Document& document) {
         return;
     }
     auto job = job_for(document, document.shared_text(), false);
-    in_flight = InFlight{job.ticket, document.key, document.generation, false, job.cancel};
+    in_flight =
+        InFlight{job.ticket, document.key, document.generation, false, background, job.cancel};
     ++stats.analyses_started;
     worker.submit(std::move(job));
 }
@@ -483,7 +494,7 @@ std::shared_ptr<Analysis> Server::probe(const Document& document, std::string te
     make_room(document);
     auto job = job_for(document, std::make_shared<const std::string>(std::move(text)), true);
     const auto ticket = job.ticket;
-    in_flight = InFlight{ticket, document.key, document.generation, true, job.cancel};
+    in_flight = InFlight{ticket, document.key, document.generation, true, false, job.cancel};
     ++stats.probe_analyses;
     worker.submit(std::move(job));
     return await(ticket);

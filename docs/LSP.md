@@ -55,7 +55,7 @@ A change to an open document marks every open document that loaded it (or whose 
 
 ### Analysis worker
 
-Analysis runs on one worker thread (D212, D240). The main thread keeps reading messages and answering requests that need no analysis. Each job is an immutable snapshot of the open documents. Edits to the active document start an analysis at once; importers that must rerun because of it wait 200 ms (debounce). A newer edit cancels the running analysis of that document; it stops at the next module load or declaration. A request on a document waits for that document's current analysis; a job for another document in the way is cancelled and rerun later.
+Analysis runs on one worker thread (D212, D240). The main thread keeps reading messages and answering requests that need no analysis. Each job is an immutable snapshot of the open documents. Edits to the active document start an analysis at once; importers that must rerun because of it wait 200 ms (debounce). A newer edit cancels the running analysis of that document; it stops at the next module load or declaration. An edit also cancels a running background analysis of another document (an importer restaled by some other change), which runs again after it. A request on a document waits for that document's current analysis; a job for another document in the way is cancelled and rerun later.
 
 ### Errors in other modules
 
@@ -64,7 +64,7 @@ A diagnostic inside an imported module is shown in the importing document on the
 ## Versions and stale results
 
 - A `didChange` whose version is not newer than the stored version is ignored and logged to stderr.
-- Queued `didChange` notifications are applied before a new analysis starts, and each one cancels the running analysis of its document, so a burst of edits produces one finished analysis of the newest text.
+- Queued `didChange` notifications are applied before a new analysis starts, and each one cancels the running analysis of its document (and a running background analysis of another document), so a burst of edits produces one finished analysis of the newest text.
 - After an analysis, the server checks the inbox again. If a newer change for that document is already queued, the result is not published.
 - `publishDiagnostics` is never sent for a version older than one already published.
 - `didClose` publishes an empty diagnostic list without a version.

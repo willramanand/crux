@@ -2153,6 +2153,31 @@ class LspTests(unittest.TestCase):
         self.assertEqual(resolutions(),2,'a manifest in the batch forgets the contexts')
         self.assertEqual(client.stop(),0)
 
+    def test_own_edit_preempts_a_background_job_of_another_document(self):
+        # D240: an edit of document X cancels a running background analysis of an unrelated
+        # document Y at once (as a request on X would); Y stays stale and runs again after X.
+        self.write('util.cx',self.UTIL_TEXT)
+        main=self.write('main.cx',self.long_text())
+        other_text='module other;\nfn main(): i32 { return 0; }\n'
+        other=self.write('other.cx',other_text)
+        client=self.stalled(options={'crux':{'testing':True}})
+        client.open(main,main.read_text())
+        client.open(other,other_text)
+        self.assertEqual(errors(client.diagnostics(main,1)),[])
+        client.diagnostics(other,1)
+        base=client.result('crux/stats',{})
+        # A manifest-like change restales every document in the background (main first).
+        client.notify('workspace/didChangeWatchedFiles',
+                      {'changes':[{'uri':uri(self.root/'crux.toml'),'type':1}]})
+        self.wait_stats(client,lambda s: s['analyzing'] and s['analyses_started']==base['analyses_started']+1)
+        self.change(client,other,2,other_text.replace('return 0;','return 1;'))
+        client.diagnostics(other,2)
+        mid=client.result('crux/stats',{})
+        self.assertEqual(mid['cancelled_analyses']-base['cancelled_analyses'],1,
+                         'the edit preempted main without waiting for its stall')
+        self.assertEqual(errors(client.diagnostics(main,1)),[],'main runs again and republishes')
+        self.assertEqual(client.stop(),0)
+
     def test_watchers_are_registered_when_the_client_supports_it(self):
         client=self.raw_client()
         client.result('initialize',{'processId':None,'rootUri':None,'capabilities':{

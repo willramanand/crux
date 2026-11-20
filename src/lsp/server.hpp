@@ -60,6 +60,7 @@ class Server {
         std::string key;         // its document
         uint64_t generation = 0; // the document's generation at submission
         bool probing = false;    // a completion / signature probe for the request being served
+        bool background = false; // a dependent restaled by another document, not an own edit
         std::shared_ptr<std::atomic<bool>> cancel;
     };
     std::optional<InFlight> in_flight;
