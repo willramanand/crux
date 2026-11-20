@@ -50,6 +50,7 @@ fs::path normal(const fs::path& path);
 // Mirrors `crux check`: offline local resolution without writing a lock. A project that
 // needs preparation degrades to single-file analysis with an explicit note.
 ProjectContext project_context(const fs::path& file);
+// `probing`: the text holds the completion probe; checking records it (D207).
 std::shared_ptr<Analysis> analyze(const Document& document, const SourceProvider& overlays,
-                                  const TargetDescription& target);
+                                  const TargetDescription& target, bool probing = false);
 } // namespace crux::lsp

@@ -1031,8 +1031,34 @@ struct SymbolReference {
     Span declaration;   // defining identifier bytes
     std::string detail; // rendered declaration for hover
 };
+// Completion probe (editor-tooling-r3.md D207): the editor re-analyzes its text with
+// `probe_identifier` at the cursor; the first lookup of that name that fails in the root unit
+// records what the checker knew there. Recording never changes checking.
+inline constexpr std::string_view probe_identifier = "__crux_probe";
+struct CompletionProbe {
+    enum Kind {
+        None,
+        Scope,            // a plain name: locals, then the root unit's items, imports, keywords
+        Member,           // `value.probe` or `value.probe()`: fields + receiver methods of `type`
+        TypeMember,       // `Struct.probe`: methods of the structure `type`
+        Module,           // `m::probe`: items of `module` (pub only when foreign)
+        Variant,          // `Enum.probe`, `.probe` with an expected enum, match arms: `type`
+        InitializerField, // `S { probe: ... }`: fields of the structure `type` not yet `given`
+        Type,             // a type position; `module` set when module-qualified (`m::probe`)
+    } kind = None;
+    std::string type;   // structures / enumerations key ("module.Name") or the shown type
+    std::string module; // Module / Type: the module whose items complete
+    bool array = false; // Member on an array or slice: the builtin len() / slice()
+    struct Local {
+        std::string name, detail; // detail: `let x: T` / `var x: T`
+    };
+    std::vector<Local> locals;      // Scope: innermost first, shadowed names dropped
+    std::vector<std::string> given; // InitializerField: fields already written
+};
 struct ResolutionIndex {
     std::vector<SymbolReference> references;
+    bool probing = false; // set by the editor before checking a probe text
+    CompletionProbe probe;
 };
 std::string display_type(const Type& type);
 std::string display_function(const Function& function);

@@ -199,7 +199,7 @@ class LspTests(unittest.TestCase):
         capabilities=client.initialize()['capabilities']
         self.assertEqual(capabilities['positionEncoding'],'utf-16')
         self.assertEqual(capabilities['textDocumentSync']['change'],2)
-        for name in ('hoverProvider','definitionProvider','documentSymbolProvider',
+        for name in ('hoverProvider','definitionProvider','documentSymbolProvider','completionProvider',
                      'documentFormattingProvider','documentRangeFormattingProvider'):
             self.assertTrue(capabilities[name],name)
         self.assertEqual(client.request('initialize',{'capabilities':{}})['error']['code'],-32600)
@@ -992,6 +992,181 @@ class LspTests(unittest.TestCase):
         client.alive()
         self.assertEqual(client.stop(),0)
 
+    # ----- completion (R3b.6): probe analysis, contexts, privacy, docs, snippets, caps -----
+    COMPLETION_LIBRARY=('module shapes::geometry;\n\n/// Default upper bound.\npub const limit: i32 = 7;\n'
+                        'const secret: i32 = 1;\n\n/// A box.\npub struct Box {\n    /// Width in cells.\n'
+                        '    pub width: i32;\n}\n\npub struct Gauge {\n    pub level: i32;\n    hidden_level: i32;\n}\n\n'
+                        'pub fn Gauge.read(self: &Gauge): i32 {\n    return self.level;\n}\n\n'
+                        'fn Gauge.tune(self: &Gauge): i32 {\n    return self.hidden_level;\n}\n\n'
+                        'pub fn gauge(): Gauge {\n    return Gauge { level: 1, hidden_level: 2 };\n}\n\n'
+                        'pub fn area(b: &Box): i32 {\n    return b.width;\n}\n\n'
+                        'fn hidden(): i32 {\n    return 1;\n}\n\npub type Size = i32;\n')
+    COMPLETION_MAIN=('module main;\nimport shapes::geometry::Box as Crate;\nimport shapes::geometry as geo;\n\n'
+                     '/// Local limit doc.\nconst local_limit: i32 = 3;\n\n'
+                     'struct Point {\n    x: i32;\n    y: i32;\n}\n\n'
+                     '/// Sum doc.\nfn Point.sum(self: &Point): i32 {\n    return self.x + self.y;\n}\n\n'
+                     'fn Point.origin(): Point {\n    return Point { x: 0, y: 0 };\n}\n\n'
+                     'enum Kind {\n    small,\n    large { size: i32 },\n}\n\n'
+                     '/// Adds two numbers.\n/// Second line.\nfn add(a: i32, b: i32): i32 {\n    return a + b;\n}\n\n'
+                     'fn main(): i32 {\n    let pt = Point { x: 1, y: 2 };\n    let count = 2;\n'
+                     '    let g = geo::gauge();\n    let c = Crate { width: 1 };\n    var total = 0;\n'
+                     '    if (count > 1) {\n        let count = true;\n        //INNER\n    }\n'
+                     '    //BODY\n    return total + g.level + c.width + pt.x;\n}\n')
+
+    def completion_client(self,snippets=True):
+        self.write('shapes/geometry.cx',self.COMPLETION_LIBRARY)
+        path=self.write('main.cx',self.COMPLETION_MAIN)
+        capabilities={'textDocument':{'completion':{'completionItem':{'snippetSupport':snippets}}}}
+        client=self.raw_client()
+        params={'processId':None,'rootUri':None,'capabilities':capabilities,
+                'initializationOptions':{'crux':{'testing':True}}}
+        result=client.result('initialize',params)
+        client.notify('initialized',{})
+        self.assertEqual(result['capabilities']['completionProvider']['triggerCharacters'],['.',':'])
+        client.open(path,self.COMPLETION_MAIN)
+        self.assertEqual(errors(client.diagnostics(path)),[])
+        client.version=1
+        return client,path
+
+    def complete(self,client,path,fragment,anchor='//BODY'):
+        """Completion at '|' in `fragment`, written over the anchor line of COMPLETION_MAIN."""
+        text=self.COMPLETION_MAIN.replace(anchor,fragment.replace('|',''))
+        offset=self.COMPLETION_MAIN.index(anchor)+fragment.index('|')
+        client.version+=1
+        client.notify('textDocument/didChange',{'textDocument':{'uri':uri(path),'version':client.version},
+                                                'contentChanges':[{'text':text}]})
+        result=client.result('textDocument/completion',{'textDocument':{'uri':uri(path)},
+                                                        'position':position(text,offset,False)})
+        self.assertLessEqual(len(result['items']),1000)
+        return result
+
+    def test_completion_matrix(self):
+        client,path=self.completion_client()
+        def labels(fragment,anchor='//BODY'):
+            return {i['label'] for i in self.complete(client,path,fragment,anchor)['items']}
+        # (fragment, expected labels, labels that must be absent); ';'-terminated = complete text
+        cases=(
+            ('let r = |;',{'pt','count','g','c','total','local_limit','add','main','Point','Kind','geo',
+                           'Crate','let','return','match'},{'secret','hidden','x','sum','self'}),
+            ('let r = co|;',{'count','local_limit'},set()),                       # prefix: client filters
+            ('let r = pt.|;',{'x','y','sum'},{'origin','count'}),                  # fields + methods
+            ('let r = pt.s|;',{'x','y','sum'},{'origin'}),
+            ('let r = Point.|;',{'origin'},{'sum','x','y'}),                      # static methods
+            ('let r = geo::|;',{'limit','area','gauge','Box','Gauge','Size'},{'secret','hidden','count'}),
+            ('let r = g.|;',{'level','read'},{'hidden_level','tune'}),           # foreign privacy
+            ('let r = Kind.|;',{'small','large'},{'count'}),                      # variants
+            ('let r: Kind = .|;',{'small','large'},{'count'}),                    # contextual variant
+            ('let r = Point { x: 1, | };',{'y'},{'x','count'}),                   # initializer fields
+            ('let r = Crate { | };',{'width'},{'count'}),                         # through an import alias
+            ('let r = c.|;',{'width'},{'count'}),                                 # value of an aliased type
+            ('let r: |= 1;',{'Point','Kind','Crate','i32','bool','geo'},{'count','add','let'}),
+            ('let r: geo::| = 1;',{'Box','Gauge','Size'},{'limit','area','Point'}),
+            ('let r = add(1, pt.|);',{'x','y'},{'count'}),
+            # incomplete text: no ';', an unterminated call
+            ('let r = pt.|',{'x','y','sum'},{'count'}),
+            ('let r = add(1, pt.|',{'x','y','sum'},{'count'}),
+            ('let r = geo::|',{'limit','area'},{'secret','hidden'}),
+            ('let r = |',{'pt','count','add'},{'secret'}),
+        )
+        for fragment,present,absent in cases:
+            with self.subTest(fragment=fragment):
+                got=labels('    '+fragment)
+                self.assertTrue(present<=got,(present-got,sorted(got)))
+                self.assertFalse(absent&got,absent&got)
+        with self.subTest('inside a comment'):
+            self.assertEqual(self.complete(client,path,'    // pt.|')['items'],[])
+        with self.subTest('shadowing'):
+            items=self.complete(client,path,'        let r = |;','//INNER')['items']
+            counts=[i for i in items if i['label']=='count']
+            self.assertEqual(len(counts),1)
+            self.assertEqual(counts[0]['detail'],'let count: bool')
+            self.assertEqual(counts[0]['kind'],6)
+            items=self.complete(client,path,'    let add = 1;\n    let r = |;')['items']
+            adds=[i for i in items if i['label']=='add']
+            self.assertEqual([(i['kind'],i['detail']) for i in adds],[(6,'let add: i32')])
+        self.assertEqual(client.stop(),0)
+
+    def test_completion_details_docs_snippets_and_counters(self):
+        client,path=self.completion_client()
+        stats=client.result('crux/stats',{})
+        items={i['label']:i for i in self.complete(client,path,'    let r = |;')['items']}
+        self.assertEqual(items['add']['kind'],3)
+        self.assertEqual(items['add']['detail'],'fn add(a: i32, b: i32): i32')
+        self.assertEqual(items['add']['documentation'],{'kind':'markdown','value':'Adds two numbers.\nSecond line.'})
+        self.assertEqual(items['add']['insertText'],'add(${1:a}, ${2:b})$0')
+        self.assertEqual(items['add']['insertTextFormat'],2)
+        self.assertEqual(items['local_limit']['documentation']['value'],'Local limit doc.')
+        self.assertEqual((items['pt']['kind'],items['pt']['detail']),(6,'let pt: main::Point'))
+        self.assertEqual((items['Point']['kind'],items['Kind']['kind'],items['geo']['kind']),(22,13,9))
+        self.assertEqual(items['let']['kind'],14)
+        self.assertNotIn('documentation',items['main'])
+        self.assertLess(items['pt']['sortText'],items['add']['sortText'])
+        self.assertLess(items['add']['sortText'],items['let']['sortText'])
+        client.diagnostics(path,client.version) # the edit's own analysis, after the completion
+        after=client.result('crux/stats',{})
+        self.assertEqual(after['probe_analyses']-stats['probe_analyses'],1,'complete text: one probe analysis')
+        self.assertEqual(after['probe_hits']-stats['probe_hits'],1)
+        self.assertEqual(after['full_analyses']-stats['full_analyses'],1,'only the edit''s analysis; completion probes separately')
+        members={i['label']:i for i in self.complete(client,path,'    let r = pt.|;')['items']}
+        self.assertEqual(members['sum']['insertText'],'sum()$0','the receiver is not a snippet argument')
+        self.assertEqual(members['sum']['kind'],2)
+        self.assertEqual(members['sum']['documentation']['value'],'Sum doc.')
+        self.assertEqual(members['x']['kind'],5)
+        # An existing '(' after the cursor: no second argument list.
+        members={i['label']:i for i in self.complete(client,path,'    let r = pt.s|um();')['items']}
+        self.assertNotIn('insertText',members['sum'])
+        foreign={i['label']:i for i in self.complete(client,path,'    let r = geo::|;')['items']}
+        self.assertEqual(foreign['limit']['documentation']['value'],'Default upper bound.')
+        self.assertEqual(foreign['limit']['detail'],'pub const limit: i32')
+        fields={i['label']:i for i in self.complete(client,path,'    let r = Crate { | };')['items']}
+        self.assertEqual(fields['width']['documentation']['value'],'Width in cells.')
+        variants={i['label']:i for i in self.complete(client,path,'    let r = Kind.|;')['items']}
+        self.assertEqual(variants['large']['kind'],20)
+        before=client.result('crux/stats',{})
+        self.complete(client,path,'    let r = pt.|')
+        after=client.result('crux/stats',{})
+        self.assertEqual(after['probe_analyses']-before['probe_analyses'],2,'incomplete text: in place, then closed')
+        self.assertEqual(after['probe_hits']-before['probe_hits'],1)
+        self.assertEqual(after['requests']['textDocument/completion'],7)
+        self.assertEqual(client.stop(),0)
+        plain,path=self.completion_client(snippets=False)
+        items={i['label']:i for i in self.complete(plain,path,'    let r = |;')['items']}
+        self.assertNotIn('insertText',items['add'])
+        self.assertEqual(plain.stop(),0)
+
+    def test_completion_is_capped(self):
+        text='module main;\n\n'+''.join(f'const c{i}: i32 = {i};\n' for i in range(1500))
+        text+='\nfn main(): i32 {\n    let r = c14;\n    return 0;\n}\n'
+        path=self.write('main.cx',text)
+        client=self.client(options={'crux':{'testing':True}})
+        client.open(path,text)
+        client.diagnostics(path)
+        at={'textDocument':{'uri':uri(path)},'position':position(text,text.index('c14;')+3,False)}
+        result=client.result('textDocument/completion',at)
+        self.assertTrue(result['isIncomplete'])
+        self.assertEqual(len(result['items']),1000)
+        labels=[i['label'] for i in result['items']]
+        matching=[f'c{i}' for i in range(1500) if f'c{i}'.startswith('c14')]
+        self.assertEqual(labels[:len(matching)],matching,'prefix matches are kept first')
+        self.assertEqual(client.result('crux/stats',{})['truncated_responses'],1)
+        small=text.replace(''.join(f'const c{i}: i32 = {i};\n' for i in range(10,1500)),'')
+        client.notify('textDocument/didChange',{'textDocument':{'uri':uri(path),'version':2},
+                                                'contentChanges':[{'text':small}]})
+        at['position']=position(small,small.index('c14;')+3,False)
+        self.assertFalse(client.result('textDocument/completion',at)['isIncomplete'])
+        # `///` docs are cut at 4096 bytes on a UTF-8 boundary (+ '...'); a 3-byte char straddles the cut.
+        docs=small.replace('const c1:','/// '+'x'*4091+'\u20ac'*900+'\nconst c1:')
+        client.notify('textDocument/didChange',{'textDocument':{'uri':uri(path),'version':3},
+                                                'contentChanges':[{'text':docs}]})
+        at['position']=position(docs,docs.index('c14;')+3,False)
+        item=next(i for i in client.result('textDocument/completion',at)['items'] if i['label']=='c1')
+        value=item['documentation']['value']
+        self.assertTrue(value.endswith('...'))
+        self.assertLessEqual(len(value[:-3].encode('utf-8')),4096)
+        self.assertEqual(value[:-3],('x'*4091+'\u20ac')[:len(value)-3])
+        client.alive()
+        self.assertEqual(client.stop(),0)
+
     # ----- request table (R3b.5): params schemas, response caps, test-only requests -----
     def test_request_params_are_validated(self):
         text='module main;\n\nfn main(): i32 {\n    return 0;\n}\n'
@@ -1004,7 +1179,7 @@ class LspTests(unittest.TestCase):
         bad_positions=[None,{},{'line':2},{'line':-1,'character':0},{'line':2,'character':-5},
                        {'line':'2','character':4},{'line':2.5,'character':4},
                        {'line':2,'character':2**31},{'line':2**63,'character':0},[2,4]]
-        for method in ('textDocument/hover','textDocument/definition'):
+        for method in ('textDocument/hover','textDocument/definition','textDocument/completion'):
             for bad in bad_positions:
                 with self.subTest(method=method,position=bad):
                     params={'textDocument':document}
@@ -1086,6 +1261,9 @@ class LspTests(unittest.TestCase):
                 for _ in range(3):
                     self.assertIn('let value',client.result('textDocument/hover',at)['contents']['value'])
                 client.result('textDocument/definition',at)
+                # Only dispatched requests count: not for a document that is not open.
+                closed={'textDocument':{'uri':uri(self.root/'closed.cx')},'position':{'line':0,'character':0}}
+                self.assertEqual(client.request('textDocument/hover',closed)['error']['code'],-32602)
                 stats=client.result('crux/stats',{})
                 self.assertEqual(stats['full_analyses'],1)
                 self.assertEqual(stats['position_indexes'],1,'one interval index per analysis')

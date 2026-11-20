@@ -23,10 +23,13 @@ class Server {
     // `crux/stats` (D216): deterministic work counters, answered only when the client set
     // initializationOptions `crux.testing: true`.
     bool testing = false;
+    bool snippets = false; // client completionItem.snippetSupport: call snippets
     struct Stats {
         int64_t full_analyses = 0;
         int64_t position_indexes = 0; // interval indexes built for resolve_at
         int64_t truncated_responses = 0;
+        int64_t probe_analyses = 0; // completion re-analyses with the probe identifier (D207)
+        int64_t probe_hits = 0;     // completions whose probe the checker recorded
         std::map<std::string, int64_t> requests; // served by method (table methods only)
     } stats;
 
@@ -73,6 +76,7 @@ class Server {
     Json range_formatting(const Document& document, const Json& params);
     static size_t line_start(const std::string& text, size_t offset);
     static size_t line_rest(const std::string& text, size_t offset);
+    Json completion(Document& document, const Json& params);
     Json stats_result(const Json& params);
     // ----- dispatch -----
     struct RequestSpec;

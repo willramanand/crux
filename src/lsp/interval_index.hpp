@@ -1,6 +1,7 @@
 #pragma once
-// Static stabbing index over byte intervals: which intervals contain an offset, in O(log n + k)
-// instead of a scan of every resolution-index entry per hover / definition (R3b.5).
+// Static stabbing index over byte intervals: which intervals contain an offset, in O(k log n)
+// worst case (k = hits) instead of a scan of every resolution-index entry per hover /
+// definition (R3b.5).
 #include <cstddef>
 #include <vector>
 

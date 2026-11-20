@@ -25,4 +25,8 @@ constexpr size_t max_echoed_method_bytes = 128;
 // (window/showMessage for lists, a note inside the hover).
 constexpr size_t max_document_symbols = 1000; // nodes of the outline tree, module root included
 constexpr size_t max_hover_bytes = size_t{64} * 1024;
+// Completion (D232): items per list (more -> prefix matches first, cut, isIncomplete), and the
+// `///` documentation per item (cut on a UTF-8 boundary + `...`).
+constexpr size_t max_completion_items = 1000;
+constexpr size_t max_completion_doc_bytes = 4096;
 } // namespace crux::lsp

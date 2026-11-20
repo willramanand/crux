@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -15,7 +16,8 @@ CRUX = Path(sys.argv[1]).resolve()
 WORK = Path(sys.argv[2]).resolve()
 WORK.mkdir(parents=True, exist_ok=True)
 sys.argv[1:] = sys.argv[3:]
-METRICS = {"cold_first_diagnostics", "hover", "definition", "document_symbol", "formatting", "edit_diagnostics"}
+METRICS = {"cold_first_diagnostics", "hover", "definition", "completion", "document_symbol", "formatting",
+           "edit_diagnostics"}
 
 
 class Helpers(unittest.TestCase):
@@ -86,9 +88,11 @@ class Smoke(unittest.TestCase):
         stats = result["stats"]
         self.assertEqual(stats["full_analyses"], 1 + edits, "one analysis per open + per edit")
         self.assertEqual(stats["position_indexes"], 1)
-        for method in ("hover", "definition", "documentSymbol", "formatting"):
-            self.assertEqual(stats["requests"][f"textDocument/{method}"], len(result["metrics"]["hover"]["samples"])
-                             if method in ("hover", "definition") else samples)
+        positions = len(result["metrics"]["hover"]["samples"])
+        for method in ("hover", "definition", "completion", "documentSymbol", "formatting"):
+            self.assertEqual(stats["requests"][f"textDocument/{method}"],
+                             positions if method in ("hover", "definition", "completion") else samples)
+        self.assertGreaterEqual(stats["probe_analyses"], positions, "every completion runs a probe analysis")
         self.assertEqual(result["metrics"]["edit_diagnostics"]["n"], edits)
         return result
 
@@ -101,6 +105,25 @@ class Smoke(unittest.TestCase):
         result = self.run_bench("10k", samples=2, edits=2)
         self.assertRegex(result["active"], r"^unit\d+\.cx$")
         self.assertGreater(result["active_lines"], 100)
+
+    def test_lease_is_renewed_before_each_later_case_and_yields_when_refused(self):
+        import host_lease
+        lease = Path(tempfile.mkdtemp(dir=WORK)) / "host.lease"
+        acquired = []
+        real_acquire = host_lease.acquire
+
+        def acquire(*args, **kwargs):
+            acquired.append(args[1])
+            return real_acquire(*args, **kwargs)
+        # renew refused (another owner waits) -> release, then queue again with acquire.
+        with mock.patch.object(host_lease, "renew", return_value=None) as renew, \
+                mock.patch.object(host_lease, "acquire", side_effect=acquire):
+            code = bench.main(["--crux", str(CRUX), "--cases", "std,std", "--work", str(WORK), "--samples", "1",
+                               "--edits", "0", "--starts", "1", "--lease", str(lease), "--lease-owner", "bench-test"])
+        self.assertEqual(code, 0)
+        self.assertEqual(renew.call_count, 1, "renewed before the second case only")
+        self.assertEqual(acquired, ["bench-test", "bench-test"], "first take + requeue after the refused renew")
+        self.assertIsNone(host_lease.holder(str(lease)), "released at the end")
 
 
 if __name__ == "__main__":

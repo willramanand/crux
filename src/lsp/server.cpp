@@ -86,6 +86,14 @@ Json Server::initialize(const Json& params) {
         }
     }
     utf8 = offers_utf8;
+    snippets = false;
+    if (const auto* capabilities = params.get("capabilities")) {
+        const auto* document = capabilities->get("textDocument");
+        const auto* completion = document ? document->get("completion") : nullptr;
+        const auto* item = completion ? completion->get("completionItem") : nullptr;
+        const auto* support = item ? item->get("snippetSupport") : nullptr;
+        snippets = support && support->as_boolean();
+    }
     if (const auto* name = target_setting(params.get("initializationOptions"))) {
         if (const auto* selected = name->empty() ? &host_target() : find_target(*name)) {
             target = selected;
@@ -100,14 +108,20 @@ Json Server::initialize(const Json& params) {
                     .set("openClose", Json::boolean(true))
                     .set("change", Json::number(2))
                     .set("save", Json::object().set("includeText", Json::boolean(false)));
-    auto capabilities = Json::object()
-                            .set("positionEncoding", Json::string(utf8 ? "utf-8" : "utf-16"))
-                            .set("textDocumentSync", std::move(sync))
-                            .set("hoverProvider", Json::boolean(true))
-                            .set("definitionProvider", Json::boolean(true))
-                            .set("documentSymbolProvider", Json::boolean(true))
-                            .set("documentFormattingProvider", Json::boolean(true))
-                            .set("documentRangeFormattingProvider", Json::boolean(true));
+    auto capabilities =
+        Json::object()
+            .set("positionEncoding", Json::string(utf8 ? "utf-8" : "utf-16"))
+            .set("textDocumentSync", std::move(sync))
+            .set("hoverProvider", Json::boolean(true))
+            .set("definitionProvider", Json::boolean(true))
+            .set("completionProvider",
+                 Json::object()
+                     .set("triggerCharacters",
+                          Json::array().push(Json::string(".")).push(Json::string(":")))
+                     .set("resolveProvider", Json::boolean(false)))
+            .set("documentSymbolProvider", Json::boolean(true))
+            .set("documentFormattingProvider", Json::boolean(true))
+            .set("documentRangeFormattingProvider", Json::boolean(true));
     return Json::object()
         .set("capabilities", std::move(capabilities))
         .set("serverInfo", Json::object()
@@ -220,6 +234,12 @@ const std::vector<Server::RequestSpec>& Server::request_table() {
              [](Server& server, Document& document, const Json& params) {
                  return server.definition(document, params);
              }},
+        {.method = "textDocument/completion",
+         .params = ParamShape::Position,
+         .document_handler =
+             [](Server& server, Document& document, const Json& params) {
+                 return server.completion(document, params);
+             }},
         {.method = "textDocument/documentSymbol",
          .params = ParamShape::Document,
          .max_symbols = max_document_symbols,
@@ -268,6 +288,8 @@ Json Server::stats_result(const Json&) {
         .set("full_analyses", Json::number(stats.full_analyses))
         .set("position_indexes", Json::number(stats.position_indexes))
         .set("truncated_responses", Json::number(stats.truncated_responses))
+        .set("probe_analyses", Json::number(stats.probe_analyses))
+        .set("probe_hits", Json::number(stats.probe_hits))
         .set("requests", std::move(requests))
         .set("open_documents", Json::number(static_cast<int64_t>(documents.size())))
         .set("analyzed_documents", Json::number(static_cast<int64_t>(analyzed)))
@@ -299,24 +321,33 @@ void Server::request(const Json& id, const std::string& method, const Json& para
     const auto spec = std::find_if(table.begin(), table.end(), [&](const RequestSpec& entry) {
         return entry.method == method && (!entry.testing_only || testing);
     });
+    // A cancellation that arrived meanwhile wins over an error reply too; never send both.
+    const auto reply_error = [&](int code, const std::string& message) {
+        if (take_cancellation(id)) {
+            send(error_response(id, RequestCancelled, "request cancelled"));
+            return;
+        }
+        send(error_response(id, code, message));
+    };
     if (spec == table.end()) {
-        send(error_response(id, MethodNotFound, "unsupported request: " + echoed(method)));
+        reply_error(MethodNotFound, "unsupported request: " + echoed(method));
         return;
     }
     if (const auto problem = params_problem(spec->params, params); !problem.empty()) {
-        send(error_response(id, InvalidParams, problem));
+        reply_error(InvalidParams, problem);
         return;
     }
-    ++stats.requests[method];
     Json result;
     if (spec->handler) {
+        ++stats.requests[method]; // dispatched requests only
         result = spec->handler(*this, params);
     } else {
         auto* document = find(&params);
         if (!document) {
-            send(error_response(id, InvalidParams, "textDocument is not open"));
+            reply_error(InvalidParams, "textDocument is not open");
             return;
         }
+        ++stats.requests[method];
         if (document->refused.empty() || spec->answers_refused) {
             result = capped(*spec, spec->document_handler(*this, *document, params));
         }

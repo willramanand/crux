@@ -78,7 +78,7 @@ ProjectContext project_context(const fs::path& file) {
     return context;
 }
 std::shared_ptr<Analysis> analyze(const Document& document, const SourceProvider& overlays,
-                                  const TargetDescription& target) {
+                                  const TargetDescription& target, bool probing) {
     auto result = std::make_shared<Analysis>();
     result->version = document.version;
     result->target = target.name;
@@ -118,6 +118,7 @@ std::shared_ptr<Analysis> analyze(const Document& document, const SourceProvider
             result->inputs.insert(path_key(unit->source->path));
         }
         program.resolutions = &result->index;
+        result->index.probing = probing;
         check(program, false);
         if (syntax_failed) {
             throw Stop{}; // an incomplete file is never borrow-checked (D227)
@@ -130,7 +131,8 @@ std::shared_ptr<Analysis> analyze(const Document& document, const SourceProvider
     } catch (const std::exception& error) {
         source.diagnostics.push_back({"E9000", error.what(), {0, 0}, std::nullopt});
     }
-    if (result->program && !result->program->units.empty() && result->program->structures) {
+    if (!probing && result->program && !result->program->units.empty() &&
+        result->program->structures) {
         index_declarations(*result->program, 0, result->index);
     }
     return result;

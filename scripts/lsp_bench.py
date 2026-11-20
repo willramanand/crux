@@ -7,7 +7,8 @@ Drives `crux lsp --stdio` over real pipes on three cases and writes one JSON fil
 
 Per case (wall ms, measured at the client, request -> response):
   cold_first_diagnostics  spawn + initialize + didOpen -> first publishDiagnostics (--starts runs)
-  hover / definition      --samples identifier positions spread evenly over the active document
+  hover / definition / completion   --samples identifier positions spread evenly over the active
+                          document (completion: probe re-analysis of the word at the position, D207)
   document_symbol / formatting   --samples repeats
   edit_diagnostics        --edits non-import didChange edits (indent a body line, then undo) ->
                           publishDiagnostics of that version
@@ -15,7 +16,7 @@ plus `crux/stats` (deterministic counters; the server runs with crux.testing) an
 peak RSS. Budgets are checked at phase ends only (D210); this script records, it does not judge.
 
 Timing on a shared host (memory `shared-bench-host`): pass --lease to hold the host lease
-(scripts/host_lease.py) for the timed block.
+(scripts/host_lease.py) for the timed block; it is renewed before every case (yielding to a waiter).
 
 Usage: lsp_bench.py --crux PATH [--cases 10k,100k,std] [--work DIR] [--out FILE]
                     [--samples N] [--edits N] [--starts N] [--build LABEL]
@@ -48,6 +49,9 @@ KEYWORDS = {
 
 
 # ----- pure helpers (unit-tested by tests/test_lsp_bench.py) -----
+LEASE_MINUTES = 30
+
+
 def percentile(samples, fraction):
     """Nearest-rank percentile of a non-empty list."""
     ordered = sorted(samples)
@@ -297,7 +301,8 @@ def run_case(crux, case, samples, edits, starts):
             # Every case is a valid program; errors mean a broken setup, not a slow server.
             raise RuntimeError(f"{case['case']}: {len(errors)} errors, first: {errors[0]['message'][:200]}")
         positions = [lsp_position(text, offset) for offset in identifier_offsets(text, samples)]
-        for name, method in (("hover", "textDocument/hover"), ("definition", "textDocument/definition")):
+        for name, method in (("hover", "textDocument/hover"), ("definition", "textDocument/definition"),
+                             ("completion", "textDocument/completion")):
             timings = []
             for where in positions:
                 start = time.perf_counter()
@@ -360,12 +365,24 @@ def main(argv=None):
         else:
             parser.error(f"unknown case {name!r}")
     leased = contextlib.nullcontext()
+    renew = lambda: None
     if args.lease:
         sys.path.insert(0, str(ROOT / "scripts"))
         import host_lease
-        leased = host_lease.lease(str(args.lease), args.lease_owner, 30, "lsp_bench.py")
+        leased = host_lease.lease(str(args.lease), args.lease_owner, LEASE_MINUTES, "lsp_bench.py")
+
+        def renew():
+            # A run can outlast one lease (100k + std > 30 min on a slow host): renew before every
+            # case; when another owner waits, renewal is refused -> yield (release, queue again).
+            if host_lease.renew(str(args.lease), args.lease_owner, LEASE_MINUTES, "lsp_bench.py") is None:
+                host_lease.release(str(args.lease), args.lease_owner)
+                host_lease.acquire(str(args.lease), args.lease_owner, LEASE_MINUTES, "lsp_bench.py")
+    results = []
     with leased:
-        results = [run_case(args.crux, case, args.samples, args.edits, args.starts) for case in cases]
+        for index, case in enumerate(cases):
+            if index:
+                renew()
+            results.append(run_case(args.crux, case, args.samples, args.edits, args.starts))
     report = {"schema": SCHEMA, "date": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
               "host": {"system": platform.system(), "machine": platform.machine(), "cpus": os.cpu_count()},
               "build": args.build, "leased": bool(args.lease), "samples": args.samples, "edits": args.edits,
