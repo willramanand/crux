@@ -111,7 +111,8 @@ def defers(n):
 
 
 def scaling_probes(n):
-    """D106 shapes (borrow-stopgap.md S1 table + audit #4) at size n: (function, source)."""
+    """D106 shapes (borrow-stopgap.md S1 table + audit #4) + the R4a+ probes at size n: {shape name: body}, each
+    body completed by `"module <name>; " + body` (its own `fn main() {}` included)."""
     layers=BUDGET_LAYERS
     depth=liveness_depth_cases(n)
     return {

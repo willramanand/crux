@@ -272,12 +272,18 @@ def main(argv=None):
             if status == "timeout":
                 failed["timeout"] += 1
                 print(f"  timeout {jobs[job]} {label}", flush=True)
+            elif status not in (0, 1):
+                # A crash / internal error (neither accept nor reject): a hard difference even when both
+                # sides exit alike, since the run proves nothing about that program.
+                failed["exit"] += 1
+                print(f"  HARD exit {status} {jobs[job]} {label}", flush=True)
     (ref, ref_files, ref_bad), (cand, cand_files, cand_bad) = read_logs(logs["reference"]), read_logs(logs["candidate"])
     labels = {key: pid_labels.get(stem, stem) for key, stem in {**ref_files, **cand_files}.items()}
     stats, counts, diffs = compare(ref, cand)
-    hard = report(stats, counts, diffs, (len(ref), len(cand)), labels)
+    hard = report(stats, counts, diffs, (len(ref), len(cand)), labels) + failed["exit"]
     if failed or ref_bad or cand_bad:
-        print(f"unreadable log lines: reference {ref_bad}, candidate {cand_bad}; timeouts {failed['timeout']}")
+        print(f"unreadable log lines: reference {ref_bad}, candidate {cand_bad}; timeouts {failed['timeout']}; "
+              f"exit codes outside {{0, 1}} (hard) {failed['exit']}")
     return 1 if hard or failed or ref_bad or cand_bad else 0
 
 

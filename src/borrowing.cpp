@@ -2779,6 +2779,12 @@ class BorrowLog {
         }();
         return log;
     }
+    // A run's sources live until it ends; a later run (an LSP re-check) may reuse an address for
+    // other text, so the per-source hash cache starts empty every run.
+    void begin_run() {
+        std::lock_guard guard(lock);
+        hashes.clear();
+    }
     // `first` = index of the body's first diagnostic in source.diagnostics (before the body ran).
     void record(const Source& source, const Function& function, size_t first, uint64_t units) {
         std::lock_guard guard(lock);
@@ -2834,6 +2840,9 @@ void check_borrow_functions(Program& program, uint64_t& work) {
         work = borrow_work() > UINT64_MAX - work ? UINT64_MAX : work + borrow_work();
     };
     BorrowLog* const log = BorrowLog::instance();
+    if (log) {
+        log->begin_run();
+    }
     for (size_t index : program.order) {
         auto& unit = *program.units[index];
         for (auto& function : unit.module.functions) {

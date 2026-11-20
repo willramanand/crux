@@ -184,7 +184,7 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
 - A shape stays superlinear after its step -> report data, gate moves to the next step, never loosened.
 
 ## Notes (filled per step)
-### sp1 (branch `r4ap-1-harness`; nits 522e7fe, harness 2291c06)
+### sp1 (branch `r4ap-1-harness`; nits 522e7fe, harness 55a82a9)
 - Hook: `CRUX_INTERNAL_BORROW_LOG=<dir>` -> `<dir>/<pid>.jsonl`, one line per body in `check_borrow_functions` (normal
   and `Stop` paths): source BLAKE3, function, start, verdict, code, span, message, related, units. Log key is
   (hash, function, start), not (hash, function): same-named bodies (methods, impls) collide on the name (D153).
@@ -195,7 +195,8 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
 - Checks: base vs base fast 0 hard / 0 soft, 0 unit diffs; slow 0 hard / 0 soft, 0 unit diffs. a2 fail-on-old
   mutation (E0202 related set) vs base, fast: hard 32 (code 4, span 19, verdict 9), soft 16, units differ 28 -> > 0.
   Bench units == `scaling_units` (what `borrow_scaling` / `borrow_growth` read): 56 rows, 0 mismatches.
-- Base = sp1 tip (REV 2291c06) Debug build in `C:\repos\tmp\r4ap\base\` (`cruxc.exe`, `crux.exe`), kept to sp8.
+- Base = sp1 tip 55a82a9 Debug build (its `REV.txt` names 2291c06, the pre-amend sha; the amend changed only
+  `tests/borrow_diff.py` + `tests/test_borrow_harness.py`, so the binary is the tip's) in `C:\repos\tmp\r4ap\base\` (`cruxc.exe`, `crux.exe`), kept to sp8.
 - Bench (base, units exact; CPU columns via `borrow_bench.py --cpu` under host lease, not recorded at sp1):
 
 | shape | n | units n / 2n / 4n / 8n | u/B n / 2n / 4n / 8n | 4n/n |
