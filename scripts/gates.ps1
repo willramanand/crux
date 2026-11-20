@@ -3,7 +3,7 @@ Compact gate runner (dev tooling, never ships). One summary line per gate on std
 
   pwsh -NoProfile -File scripts/gates.ps1 [-Gates G1,G8,G2,G7] [-Worktree <path>] [-BuildDir <dir>]
                                            [-LogDir <dir>] [-SnapshotRef <dir>] [-TimeoutMin <n>]
-                                           [-GateEnv G5:CRUX_INTERNAL_SINK_CHECK=1,NAME=VALUE] [-Serial]
+                                           [-GateEnv G5:CRUX_INTERNAL_SINK_CHECK=1,NAME=VALUE] [-Serial] [-MirrorOnly]
 
 Needs PowerShell 7+ (`pwsh`); Windows PowerShell 5 exits 2 with a message.
 -GateEnv: environment for the gate processes only (never this shell). `G<n>:NAME=VALUE` applies to that gate,
@@ -32,6 +32,8 @@ CRUX_TEST_JOBS (-GateEnv G4:CRUX_TEST_JOBS=4). -Serial runs all three one after 
 ~/tmp/crux-gates/<worktree leaf>-<path hash>/src, kept between runs (incremental Linux builds; D90, D130). The file
 list (git ls-files -c -o --exclude-standard, uncommitted files included), the index modes (git ls-files -s: exec bit
 of each file) and mirror.log go to the log dir.
+-MirrorOnly: copy the worktree to the mirror, print its absolute path (the last stdout line) and exit; no gate runs
+(scripts/phase_end.ps1 mirrors once, then runs its Linux parts from that path).
 #>
 param(
     [string[]]$Gates = @('G1', 'G8', 'G2', 'G7'),
@@ -41,7 +43,8 @@ param(
     [string]$SnapshotRef,
     [int]$TimeoutMin = 60,
     [string[]]$GateEnv = @(),
-    [switch]$Serial
+    [switch]$Serial,
+    [switch]$MirrorOnly
 )
 $ErrorActionPreference = 'Stop'
 # Invoke-Step needs .NET Core (ProcessStartInfo.ArgumentList, Process.Kill(bool)); under Windows PowerShell 5
@@ -351,6 +354,13 @@ function Initialize-GateLog([string]$Gate) {
 function Get-ErrorResult($ErrorRecord, [string]$log) {
     [IO.File]::AppendAllText($log, "error: $($ErrorRecord.Exception.Message)`n", [Text.UTF8Encoding]::new($false))
     return @{ Ok = $false; Counts = "error: $($ErrorRecord.Exception.Message)"; Seconds = 0 }
+}
+
+if ($MirrorOnly) {
+    $mirror = Invoke-Mirror
+    if (!$mirror.Ok) { [Console]::Error.WriteLine("gates: $($mirror.Why) (log=$($mirror.Log))"); exit 1 }
+    Write-Output $mirror.Dst
+    exit 0
 }
 
 $failed = @()

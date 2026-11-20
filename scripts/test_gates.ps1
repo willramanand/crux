@@ -163,6 +163,12 @@ else {
     Assert-That ($serialSeconds -ge 24) "serial: wall $([int]$serialSeconds)s, want >= 24 s"
     Assert-That ($concurrentSeconds -le $serialSeconds - 5) "conc: G3 + G4 overlap: wall $([int]$concurrentSeconds)s vs serial $([int]$serialSeconds)s, want >= 5 s less"
     Assert-That ((Read-Log (Join-Path $root 'logs-serial\mirror.log')) -match '1 files: 0 written, 1 unchanged') 'serial: mirror kept between runs (unchanged)'
+    # 9. -MirrorOnly (scripts/phase_end.ps1, T1.4): prints the mirror path (same as the gates used), runs no gate.
+    $r = Invoke-Gates @('-MirrorOnly', '-Worktree', $conc, '-LogDir', (Join-Path $root 'logs-mironly'))
+    $lastLine = @($r.Out -split "`n" | Where-Object { $_.Trim() }) | Select-Object -Last 1
+    Assert-That ($r.Rc -eq 0 -and $lastLine -eq $mirrorDst) "mirror-only: rc 0 + the mirror path ($mirrorDst): $($r.Out)"
+    Assert-That (!(Test-Path -LiteralPath (Join-Path $root 'logs-mironly\G1-build.log')) -and $r.Out -notmatch 'ALL PASS|PASS ') 'mirror-only: no gate ran'
+    Assert-That ((Read-Log (Join-Path $root 'logs-mironly\mirror.log')) -match '1 files: 0 written, 1 unchanged') 'mirror-only: mirror.log, unchanged tree'
     # Remove this stub's mirror (path shape checked first: only ~/tmp/crux-gates/conc-<hash>).
     if ($mirrorDst -match '^(/\S+/tmp/crux-gates/conc-[0-9a-f]{8})/src$') { & $wsl.Source -e rm -rf -- $Matches[1] }
 }
