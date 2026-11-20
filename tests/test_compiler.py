@@ -750,13 +750,15 @@ class CompilerTests(unittest.TestCase):
         self.reject("module result_borrow_effect;struct D{n:i32;}enum E{bad,}fn replace(r:Result<&mut D,E>){match move r{ok(d)=>{*d=D{n:1};}err(_)=>{}}}drop fn D(self:&mut D){replace(ok(&mut *self));}fn main(){}", "E0210")
 
     def test_result_borrow_conflicts(self):
+        # A loan through a fails-returning call is a may-conflict (live on the ok path): E0202
+        # since D109 (the old binary said E0902 "merged/conditional loans").
         cases = [
             ("enum E{bad,}fn main(){var x=1;let r:Result<&i32,E>=ok(&x);x=2;discard r;}", "E0202"),
-            ("enum E{bad,}fn get(x:&i32):&i32 fails E{return ok(x);}fn main(){var x=1;let r=get(&x);x=2;discard r;}", "E0902"),
+            ("enum E{bad,}fn get(x:&i32):&i32 fails E{return ok(x);}fn main(){var x=1;let r=get(&x);x=2;discard r;}", "E0202"),
             ("enum E{bad,}fn main(){var x=1;let r:Result<&i32,E>=ok(&x);let alias=r;discard r;x=2;discard alias;}", "E0202"),
             ("enum E{bad,}fn main(){var x=1;let r:Result<&mut i32,E>=ok(&mut x);let copy=r;discard move copy;}", "E0205"),
             ("enum E{bad,}fn main(){var x=1;let r:Result<&mut i32,E>=ok(&mut x);let next=move r;discard move r;discard move next;}", "E0201"),
-            ("enum E{bad,}fn get(x:&mut i32):&mut i32 fails E{return ok(&mut *x);}fn main(){var x=1;let parent=&mut x;let r=get(parent);*parent=2;discard move r;}", "E0902"),
+            ("enum E{bad,}fn get(x:&mut i32):&mut i32 fails E{return ok(&mut *x);}fn main(){var x=1;let parent=&mut x;let r=get(parent);*parent=2;discard move r;}", "E0202"),
             ("enum E{bad,}fn inspect(r:Result<&i32,E>){match r{ok(n)=>{let value=*n;}err(_)=>{}}}fn main(){var x=1;{let r:Result<&i32,E>=ok(&x);defer inspect(r);x=2;}}", "E0202"),
             ("enum E{bad,}fn main(){var x=1;let r:Result<&mut i32,E>=ok(&mut x);let other=&mut x;*other=2;discard move r;}", "E0202"),
         ]
@@ -2929,8 +2931,9 @@ fn main():i32{
             for mode in ("debug", "release"):
                 with self.subTest(body=body, mode=mode):
                     self.native("module returned_flow; " + body, 42, mode=mode)
-        self.reject("module returned_flow;fn pick(x:&i32):&i32?{return x;}fn main(){var x=1;let r=pick(&x);x=2;if let n=r{let seen=*n;}}", "E0902", "unsupported")
-        self.reject("module returned_flow;fn pick(x:&i32):&i32?{return x;}fn main(){var x=1;let r=pick(&x);let alias=r;x=2;if let n=alias{let seen=*n;}}", "E0902", "unsupported")
+        # The optional's loan is live on the non-null path: a may-conflict, E0202 since D109.
+        self.reject("module returned_flow;fn pick(x:&i32):&i32?{return x;}fn main(){var x=1;let r=pick(&x);x=2;if let n=r{let seen=*n;}}", "E0202")
+        self.reject("module returned_flow;fn pick(x:&i32):&i32?{return x;}fn main(){var x=1;let r=pick(&x);let alias=r;x=2;if let n=alias{let seen=*n;}}", "E0202")
 
     def test_v20_returned_place_relative_fields(self):
         programs = [
