@@ -1,0 +1,147 @@
+# T1 gate speed (phase-end set, same verdicts)
+
+ROADMAP.md:104-109 (between stopgap S1 and S2; checks never weakened). Seams cite main @27e9d73. Calls D88-D97.
+Tooling only: no compiler change, no version bump. One builder per step (each <= 2 commits).
+
+## Problem
+The P1c phase end took 5.5 h. Measured parts:
+- G9 ran as 4 serial runs (start/finish times in `benchmarks/performance/2026-11-19/*-p1c*.json`): Win 10k/100k
+  21 min, Linux 26.5, Win 1M 61.5, Linux 1M 108.5 (218 min total). Each 1M O2 build takes ~5 min Win / ~9 min
+  Linux, times 2 versions times 5 scenarios.
+- G3 / G4 / G10 run one at a time (gates.ps1:232-261). Logs in `C:\repos\tmp\gates-p1c-1*\`: G3 449-485 s, G4
+  ctest 777-1097 s plus build, G10 1081-1202 s plus TSan build.
+- G4 / G10 build on `/mnt/c` (gates.ps1:197-204, `Get-WslPath` :155-158). drvfs I/O is slow there, and
+  `test_migrate_refuses_directories_it_cannot_inspect` fails on drvfs only (fast-builds-p1c-plan.md:568-569).
+- 0.3.12 is rebuilt and re-timed every phase end, even though the D43 verdict uses the candidate's absolute medians
+  against budget (p1c-plan:54, PERFORMANCE.md:392). Its ratios are context only.
+- There is no `--opts-1m`: 1M blocks follow `--opts` (benchmark_builds.py:1122, :1223-1224).
+- The C/C++ twins exist with the same fns and module split (gen_project.py:1-36, `Ninja` benchmark_builds.py:365-435;
+  run in the 2026-11-17 baselines). P1c ran crux only (PERFORMANCE.md:327), so no twin table is published. Ninja
+  runs at its own default -j (nproc+2, :416-417), not at crux's worker count.
+- Gap: in WSL, `host_load` (:671-686) reads only the VM (`/proc/stat`, Linux `ps`). `powershell()` (:575-581)
+  calls `powershell`, which is not on the WSL PATH. So Windows-side builds (Vortex `cl.exe`) are invisible to
+  Linux rows, which breaks the shared-host rule (check Windows CPU, never WSL loadavg).
+
+## Approach
+- G9 runs 1M at O0 only by default. Ninja gets an explicit `-j N` (N = process CPUs = crux default workers). WSL
+  runs also read Windows CPU % and the Windows process table through `powershell.exe` interop.
+- gates.ps1 copies the worktree to WSL ext4 (`scripts/wsl_mirror.py`) and runs G4 / G10 there. G3, G4 and G10
+  start together after the exit-gate block, and the output keeps the fixed gate order.
+- Reference rows (old crux release, C/C++ twins) come from committed result JSONs through an index. A row is
+  re-measured paired only on a cache miss, or when the candidate median is >= 95% of its budget.
+- `scripts/phase_end.ps1` runs the whole P1c set: correctness groups in parallel first, then the timed gates
+  alone under the host lease, then a summary with wall time per part and in total.
+
+## File map
+- `scripts/benchmark_builds.py`: args :1105-1164, size loop :1223-1224, settings :1245-1248, Ninja :380-381 /
+  :416-417 / :430-435, `powershell` :575-581, `host_load` :671-686, `contended` :689-697, `pair_ratios` :985-1000,
+  `merge` :1007-1058, document :1239-1252, docstring :1-82.
+- `scripts/gates.ps1`: doc :1-27, params :28-36, order :47, `Invoke-Step` :106-138, G3 / G4 / G10 :193-204,
+  main loop :232-261. `scripts/test_gates.ps1`: new case 8 (case 5 "G9 unknown" stays valid).
+- New: `scripts/wsl_mirror.py`, `tests/test_wsl_mirror.py` (ctest `wsl-mirror`, label fast; add it to the
+  CMakeLists.txt:471 list), `benchmarks/budgets.json`, `benchmarks/performance/baselines.json`,
+  `scripts/phase_end.ps1`, `scripts/test_phase_end.ps1`.
+- `tests/test_bench_units.py` (new classes); docs/PERFORMANCE.md (new section after :398, Reproduce :400);
+  docs/agents/brief.md:48-53 (gates usage); ROADMAP.md:104-109; STATE.md.
+
+## Calls (planner defaults; user may overrule)
+88. D88 (1): 1M rows are O0 only (`--opts-1m O0`); 1M O2 comes back only on the user's word. 10k / 100k keep O0 + O2,
+    so O2 exit checks still run there. Alt: 1M O2 crux-only, cold, 1 sample (~15 min both hosts).
+89. D89 (2): at most 3 heavy suites at once (3 x 8 test_compiler workers, tests/test_compiler.py:6022, on 32 CPUs).
+    A failure under concurrency is a FAIL: no auto-retry. A load flake -> lower `CRUX_TEST_JOBS` for that gate
+    (`-GateEnv`); never loosen a timeout or bound (:4369, :5338, :5886-5894). `-Serial` keeps the old order.
+    Alt: retry failures alone (rejected: hides rare races).
+90. D90 (2): the mirror copies `git ls-files -z -c -o --exclude-standard` from the Windows side, so it sees the same
+    working tree as `/mnt/c` did, uncommitted files included. It compares by content and writes changed files with
+    the current mtime (ninja always sees the change). It deletes extras but never the top-level `build*/`, refuses
+    symlinks, and refuses any destination outside `~/tmp/crux-gates/`. Destination: `~/tmp/crux-gates/<label>/src`,
+    kept between runs (incremental Linux builds). Alt: git clone of the tip (misses uncommitted work).
+91. D91 (5): the only allowed verdict change is the drvfs-only migrate test above going FAIL -> PASS (an
+    environment artifact). Every other test verdict and count must match the serial `/mnt/c` reference.
+92. D92 (3): `baselines.json` is an index, not a copy of numbers: {tool, identity, os, host {cpu_model,
+    logical_cpus, memory_bytes, platform}, seed, generator format_version, MEASURE_VERSION, commit, source JSON}.
+    Identity is `crux --version` for crux and the clang + ninja versions for twins. MEASURE_VERSION is a new
+    constant, bumped when the timing method changes (not the harness sha). Any key mismatch is a miss -> paired run
+    (today's behavior). Cached comparisons go in a new `cached_ab` (ratio of medians); `ab` stays paired-only.
+    Seed entries: 0.3.13 = "crux" rows of the 4 P1c JSONs (phase-end tip 7dd2364).
+93. D93 (3): near budget = candidate median >= 0.95 x budget (over budget included), for any row in `budgets.json`.
+    Those rows (size, opt, scenario) are re-run paired against the baseline binary, 7 samples, merged with
+    `--update`. The verdict reads the paired candidate median. `budgets.json` mirrors fast-builds.md:86-92 (a test
+    checks it against the table). A missing baseline binary is built once from its index commit into
+    `C:\repos\tmp\baselines\<ver>\` / `~/tmp/baselines/<ver>/` (kept as a cache).
+94. D94 (1, 3): phase-end G9 tools = crux + c + cpp (rust / go / c3 only by hand). Twin rows are cached by
+    toolchain identity, and their 1M rows follow D88.
+95. D95 (1): with `--wait-idle`, an unreadable Windows load under WSL -> exit 2 (`--allow-no-windows-load` overrides).
+    Without it (ctest `bench-builds`), it is recorded as null with a warning. Windows CPU % counts toward
+    `contended`; loadavg stays info only.
+96. D96 (4): libFuzzer runs to a run count (`-runs=28200000`, the P1c count) instead of 10 min, so load cannot cut
+    coverage. The 500-sequence incremental fuzz is already count-bound. Both run in the correctness phase.
+    perf-gate-timed stays paired, never cached (its verdict is a ratio).
+97. D97: no version bump. Bench schema stays `crux-build-benchmark/1` (additive: `settings.opts_1m`,
+    `settings.jobs`, `results[].cached_from`, `cached_ab`, `load[].windows_*`).
+
+## Steps
+### 1 [S] Bench flags + Windows load from WSL
+- `--opts-1m` (default `O0`, same values as `--opts`). New helper `opts_for(size, args)` used at :1224. Record
+  `settings.opts_1m`.
+- `process_cpus()`: `os.process_cpu_count` -> `len(os.sched_getaffinity(0))` -> `os.cpu_count`. Add `--jobs`
+  (default = that). `Ninja.command` = `[ninja, "-j", str(jobs)]`; `describe` adds `jobs`; record `settings.jobs`.
+- WSL (`host_info()["wsl"]`): run the CIM queries of :589 / :655 / :675 through `shutil.which("powershell.exe")`.
+  Add `windows_cpu_percent` and `windows_busy_processes` (pids are never ours). `contended` checks both (D95).
+- Tests (bench-units): `opts_for` 1M -> ["O0"], 100k -> --opts; ninja argv has `-j N`; stubbed powershell -> busy
+  `cl.exe` / 80% Windows CPU -> contended; unreadable + wait_idle -> SystemExit 2. Each is RED on old code.
+- Gates: G1 G8 G2 G7, `ctest -R bench-units`, `ctest -R bench-builds` (Win + WSL).
+
+### 2 [O] ext4 mirror + concurrent correctness gates
+- `wsl_mirror.py --src <wsl path> --list <NUL file> --dst <dir>` (D90): prints the destination; exit 2 on a guard
+  violation. gates.ps1 writes the list into LogDir, mirrors once before G4 / G10, then runs
+  `wsl -e bash <dst>/scripts/build-linux.sh [--tsan]`.
+- Split `Invoke-Step` into start + wait. G3, G4 and G10 run concurrently, each with its own timeout and its own
+  kill. Lines print in the :47 order with per-gate seconds; the last line stays `ALL PASS` / `FAIL: ..`.
+- Tests: test_wsl_mirror (new / changed / deleted / unchanged files keep mtime, `build*/` kept, destination outside
+  root refused, symlink refused). test_gates case 8 (skipped if no wsl): stub G3 / G4 / G10 that each sleep 8 s ->
+  concurrent wall < 20 s, `-Serial` >= 24 s, G4 log shows repo under `~/tmp/crux-gates/`, not `/mnt/`.
+- Check: G3,G4,G10 on main tip, concurrent vs `-Serial`: same counts (D91 delta only). Data safety: the reviewer
+  probes the delete guard.
+
+### 3 [O] Reference cache + near-budget re-measure
+- `--baseline-cache [path]` (default `benchmarks/performance/baselines.json`) and `--baseline-version V`. A hit
+  injects "crux-baseline" / twin rows with `cached_from` and fills `cached_ab`; a miss needs `--baseline-crux`,
+  else exit 2 naming the mismatched field. `--budgets` + `--near-budget 0.05` -> automatic paired rerun (D93).
+  `merge` carries `cached_ab`. Seed the index (D92).
+- Tests: hit / miss per key field; `ab` untouched by a hit; near-budget at 0.949 / 0.95 / 1.2 x -> {0.95, 1.2};
+  `budgets.json` == fast-builds.md table (leading int per cell); `merge` keeps `cached_ab`.
+- Check: Win Release main, 100k O0, cache 0.3.13 -> cold (976 / 1000 in P1c) triggers a paired rerun against
+  0.3.13 built from 7dd2364. Gates G1 G8 G2 G7 + bench-units.
+
+### 4 [O] Phase-end runner
+- `phase_end.ps1 -Baseline <ver> [-Plan]`. Group A, concurrent (D89): G3 Debug, G4 Debug, G10. Group B: G3 Release
+  (`-BuildDir build-release`), Linux Release suite (`build-linux.sh Release` in the mirror), incremental fuzz 500,
+  libFuzzer (D96).
+- Then alone, under the lease: perf-gate-timed Win, then Linux. Then G9 Win, then Linux (`--sizes 10k,100k,1M
+  --tools crux,c,cpp --wait-idle 25 --lease`, cache + budgets).
+- Summary: one line per part, wall per part + total, verdict; logs in `C:\repos\tmp\phase-<label>\`.
+- Tests (`test_phase_end.ps1`, `-Plan`, no builds): group membership, timed parts after both groups, lease args
+  present, `-runs=` bound, 1M O0 only. Gates G1 G8 G2 G7.
+
+### 5 [O] Validation + publish
+- Reference on T1 tip: pre-T1 gates.ps1 (`git show 27e9d73:scripts/gates.ps1` into `C:\repos\tmp\t1\`) -Serial
+  G3 G4 G10 on `/mnt/c`, plus Release suites, plus old G9 10k/100k paired. Old 1M time = P1c JSON timestamps.
+- New: phase_end.ps1. Diff the per-test verdict lists (ctest names + test_compiler `Ran N`); only D91 may differ.
+  D43 rows, timed gate and fuzz verdicts must match.
+- PERFORMANCE.md: section "T1 gate speed" (wall before / after per part + total) and "C / C++ twin builds" table
+  (Win + Linux; 10k/100k O0+O2, 1M O0; crux / C / C++ / crux:C++).
+- ROADMAP tick, STATE NEXT -> S2, brief.md gates line. Lead: memory `bench-1m-o0-only` gets a phase_end.ps1 pointer.
+- Stop if: a verdict differs beyond D91 -> report with the test, both logs, and the load at the time.
+
+## Verification (T1 done)
+Phase-end set verdicts identical to the serial reference (D91 only). Wall before / after recorded (target total
+~1-1.5 h vs 5.5 h). Twin table published. Every new guard RED on old code. Scratch removed except baseline binaries
+(D93).
+
+## Format bump + security
+No version bump, no compiler, cache-key or diagnostics change; bench schema additive (D97). Security: dev tooling
+only, no untrusted input. The review point is the step 2 mirror delete guard (containment, no symlink follow, tested).
+Reviewers at medium effort; step 5 at high (phase-end-class verdict claim).
+
+## Notes (filled per step)

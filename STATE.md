@@ -17,7 +17,7 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
 ## Next
 Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 2 lanes, order = ROADMAP "Order" block.
 **NEXT A:** stopgap S1 DONE (`borrow_work` meter, F 5.2e6 / k 9, doc `## Notes` `### S1`) -> T1 (ROADMAP T1 row,
-  plan `docs/architecture/gate-speed-t1.md` pending) -> stopgap S2 (`borrow-stopgap.md` `### S2`, D52-D54, D87).
+  plan `docs/architecture/gate-speed-t1.md` (D88-D97, steps 1-5)) -> stopgap S2 (`borrow-stopgap.md` `### S2`, D52-D54, D87).
 **NEXT B:** R3a merge-prep in flight (`r3a-editors-lsp`: editors ported, LSP cherry-pick series mid-way) -> review
   -> H1 (`docs/architecture/debug-sanitizers.md`).
 Old list (superseded by Order block): H1 debug+san (amend §4) -> R1d `int128.md` -> R2 -> R3 (rename 1st; `r3-best-editor`) -> R4 -> H2-H7

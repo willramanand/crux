@@ -106,7 +106,7 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
       --opts-1m` default O0 (1M O2 back on user word); G3 / G4 / G10 concurrent, timed gates after alone; Linux
       gates on WSL ext4 clone (not `/mnt/c`); old-version G9 numbers cached per release, re-measured when a result
       is within 5% of budget; C + C++ twin of the generated project (same fns / module split, clang -O2 / -O0,
-      `-jN`, Win + Linux) as benchmark rows beside crux. Check: P1c phase-end gate set same verdicts, wall time
+      `-jN`, Win + Linux) as benchmark rows beside crux. Plan `docs/architecture/gate-speed-t1.md`. Check: P1c phase-end gate set same verdicts, wall time
       before / after recorded in PERFORMANCE.md, C/C++ twin table published.
 - [ ] Sign-off: user edits a 100k-line generated project; one-body edit rebuild codegen + link part <= 150 ms
       (frontend time reported, its target moves to P2)
