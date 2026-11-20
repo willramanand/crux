@@ -3,7 +3,7 @@ Compact gate runner (dev tooling, never ships). One summary line per gate on std
 
   pwsh -NoProfile -File scripts/gates.ps1 [-Gates G1,G8,G2,G7] [-Worktree <path>] [-BuildDir <dir>]
                                            [-LogDir <dir>] [-SnapshotRef <dir>] [-TimeoutMin <n>]
-                                           [-GateEnv G5:CRUX_INTERNAL_SINK_CHECK=1,NAME=VALUE]
+                                           [-GateEnv G5:CRUX_INTERNAL_SINK_CHECK=1,NAME=VALUE] [-Serial]
 
 Needs PowerShell 7+ (`pwsh`); Windows PowerShell 5 exits 2 with a message.
 -GateEnv: environment for the gate processes only (never this shell). `G<n>:NAME=VALUE` applies to that gate,
@@ -15,15 +15,22 @@ Gates (commands as in docs/architecture/fast-builds-p1b-plan.md "Gates" and .git
   G1 build             scripts/build.ps1 -SkipTests (Win Debug configure + build)
   G2 fast-ctest        ctest -C Fast -L fast -j 4 --no-tests=error
   G3 full-ctest        ctest (everything, Win Debug tip)
-  G4 linux             wsl bash scripts/build-linux.sh (Linux Debug build + ctest)
+  G4 linux             wsl bash <mirror>/scripts/build-linux.sh (Linux Debug build + ctest)
   G5 ir-snapshot       ir_snapshot.py snapshot <BuildDir>\cruxc.exe <SnapshotRef's sibling "corpus"> + diff vs -SnapshotRef
   G6 lowering-escapes  scripts/check_lowering_escapes.py
   G7 perf-gate         ctest -C Fast -L ^perf-gate$ --no-tests=error
   G8 check-cpp         scripts/check-cpp.ps1 -RequireCommitted (format + tidy)
-  G10 tsan             wsl bash scripts/build-linux.sh --tsan (Linux TSan build + whole ctest suite)
+  G10 tsan             wsl bash <mirror>/scripts/build-linux.sh --tsan (Linux TSan build + whole ctest suite)
 Default = exit gate: G1 G8 G2 G7. G3 G4 G5 G6 G10 only when asked. Gates run in the fixed order G1 G8 G2 G7 G3 G6 G4 G10 G5;
 a failed G1 skips the rest. Each command runs in its own process (killed on -TimeoutMin, only the process started
 here); no prompts. Exit code 0 only if every requested gate passed.
+G3, G4 and G10 (the heavy suites) start together once the gates before them are done, each with its own timeout
+and kill; their lines still print in the fixed order with each gate's own seconds (D89). A failure under concurrency
+is a FAIL (no retry); for a load flake lower that gate's CRUX_TEST_JOBS (-GateEnv G4:CRUX_TEST_JOBS=4).
+-Serial runs them one after another, as before.
+<mirror> (G4, G10): before the first Linux gate the worktree is copied to WSL ext4 by scripts/wsl_mirror.py,
+~/tmp/crux-gates/<worktree leaf>-<path hash>/src, kept between runs (incremental Linux builds; D90, D130). The file
+list (git ls-files -c -o --exclude-standard, uncommitted files included) and mirror.log go to the log dir.
 #>
 param(
     [string[]]$Gates = @('G1', 'G8', 'G2', 'G7'),
@@ -32,7 +39,8 @@ param(
     [string]$LogDir,
     [string]$SnapshotRef,
     [int]$TimeoutMin = 60,
-    [string[]]$GateEnv = @()
+    [string[]]$GateEnv = @(),
+    [switch]$Serial
 )
 $ErrorActionPreference = 'Stop'
 # Invoke-Step needs .NET Core (ProcessStartInfo.ArgumentList, Process.Kill(bool)); under Windows PowerShell 5
@@ -101,9 +109,12 @@ function Get-PythonPath {
     return Get-ToolPath 'python'
 }
 
-# Runs one command in its own process (stdin closed, stdout + stderr captured), appends the output to $Log.
-# Returns @{ Rc; Text; TimedOut }. On timeout kills the process it started (and its children), never anything else.
-function Invoke-Step([string]$Exe, [string[]]$ArgList, [string]$Log, [string]$WorkDir) {
+# Steps still running (Start-Step adds, Wait-Step removes): each has its own deadline, checked while any step is
+# waited on, so a hung concurrent gate is killed on time even while an earlier one is being waited for.
+$script:running = [Collections.Generic.List[object]]::new()
+
+# Starts one command in its own process (stdin closed, stdout + stderr captured). Returns a handle for Wait-Step.
+function Start-Step([string]$Exe, [string[]]$ArgList, [string]$Log, [string]$WorkDir) {
     $start = [Diagnostics.ProcessStartInfo]::new($Exe)
     foreach ($argument in $ArgList) { $start.ArgumentList.Add($argument) }
     $start.WorkingDirectory = $WorkDir
@@ -122,19 +133,44 @@ function Invoke-Step([string]$Exe, [string[]]$ArgList, [string]$Log, [string]$Wo
     $start.StandardErrorEncoding = [Text.Encoding]::UTF8
     $process = [Diagnostics.Process]::Start($start)
     $process.StandardInput.Close()
-    $outTask = $process.StandardOutput.ReadToEndAsync()
-    $errTask = $process.StandardError.ReadToEndAsync()
-    $timedOut = $false
-    if (!$process.WaitForExit($TimeoutMin * 60000)) {
-        $timedOut = $true
-        try { $process.Kill($true) } catch { }
+    $handle = [pscustomobject]@{
+        Process = $process; Exe = $Exe; ArgList = $ArgList; Log = $Log; TimedOut = $false
+        OutTask = $process.StandardOutput.ReadToEndAsync(); ErrTask = $process.StandardError.ReadToEndAsync()
+        Deadline = [DateTime]::UtcNow.AddMinutes($TimeoutMin); Watch = [Diagnostics.Stopwatch]::StartNew()
     }
+    $script:running.Add($handle)
+    return $handle
+}
+
+# Kills (with children) every running step past its deadline: only processes started here, never anything else.
+function Stop-ExpiredSteps {
+    foreach ($handle in @($script:running)) {
+        if (!$handle.TimedOut -and !$handle.Process.HasExited -and [DateTime]::UtcNow -ge $handle.Deadline) {
+            $handle.TimedOut = $true
+            try { $handle.Process.Kill($true) } catch { }
+        }
+    }
+}
+
+# Waits for a started step, appends its output to its log. Returns @{ Rc; Text; Out; TimedOut; Seconds }
+# (Seconds = the step's own wall time, start to exit, even if it finished while another step was waited on).
+function Wait-Step($Handle) {
+    $process = $Handle.Process
+    while (!$process.WaitForExit(200)) { Stop-ExpiredSteps }
     $process.WaitForExit()
-    $text = $outTask.Result
-    if ($errTask.Result) { $text += "`n--- stderr ---`n" + $errTask.Result }
-    if ($timedOut) { $text += "`n--- killed after $TimeoutMin min ---`n" }
-    [IO.File]::AppendAllText($Log, "`$ $Exe $($ArgList -join ' ')`n$text`n--- rc $($process.ExitCode) ---`n", [Text.UTF8Encoding]::new($false))
-    return @{ Rc = $process.ExitCode; Text = $text; TimedOut = $timedOut }
+    [void]$script:running.Remove($Handle)
+    try { $seconds = ($process.ExitTime - $process.StartTime).TotalSeconds } catch { $seconds = $Handle.Watch.Elapsed.TotalSeconds }
+    $out = $Handle.OutTask.Result
+    $text = $out
+    if ($Handle.ErrTask.Result) { $text += "`n--- stderr ---`n" + $Handle.ErrTask.Result }
+    if ($Handle.TimedOut) { $text += "`n--- killed after $TimeoutMin min ---`n" }
+    [IO.File]::AppendAllText($Handle.Log, "`$ $($Handle.Exe) $($Handle.ArgList -join ' ')`n$text`n--- rc $($process.ExitCode) ---`n", [Text.UTF8Encoding]::new($false))
+    return @{ Rc = $process.ExitCode; Text = $text; Out = $out; TimedOut = $Handle.TimedOut; Seconds = $seconds }
+}
+
+# Runs one command to completion (Start-Step + Wait-Step); killed on -TimeoutMin.
+function Invoke-Step([string]$Exe, [string[]]$ArgList, [string]$Log, [string]$WorkDir) {
+    return Wait-Step (Start-Step $Exe $ArgList $Log $WorkDir)
 }
 
 # ctest summary -> counts string; failing test names (max 5) on failure.
@@ -156,6 +192,78 @@ function Get-WslPath([string]$WindowsPath) {
     $full = [IO.Path]::GetFullPath($WindowsPath)
     return '/mnt/' + $full.Substring(0, 1).ToLowerInvariant() + ($full.Substring(2) -replace '\\', '/')
 }
+
+# One mirror per worktree: leaf name + 8 hex of the lower-cased path's SHA-256, so two worktrees with the same leaf
+# (or a self-test stub) never share a mirror, and so never delete each other's files (D130).
+function Get-MirrorLabel {
+    $leaf = (Split-Path -Leaf $Worktree) -replace '[^A-Za-z0-9._-]', '-'
+    $hash = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($Worktree.ToLowerInvariant()))
+    return "$leaf-" + [Convert]::ToHexString($hash).Substring(0, 8).ToLowerInvariant()
+}
+
+# `git ls-files -z -c -o --exclude-standard` of the worktree, raw bytes into $Path (D90). Returns '' or why it failed.
+function Write-FileList([string]$Path) {
+    $start = [Diagnostics.ProcessStartInfo]::new((Get-ToolPath 'git'))
+    foreach ($argument in @('-C', $Worktree, 'ls-files', '-z', '-c', '-o', '--exclude-standard')) { $start.ArgumentList.Add($argument) }
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $process = [Diagnostics.Process]::Start($start)
+    $errTask = $process.StandardError.ReadToEndAsync()
+    $file = [IO.File]::Create($Path)
+    try { $process.StandardOutput.BaseStream.CopyTo($file) } finally { $file.Dispose() }
+    $process.WaitForExit()
+    if ($process.ExitCode -ne 0) { return "git ls-files rc=$($process.ExitCode) $(Get-LastLine $errTask.Result)" }
+    return ''
+}
+
+# Mirrors the worktree to WSL ext4 (scripts/wsl_mirror.py next to this runner) once per run, before G4 / G10.
+# Returns @{ Ok; Dst; Why; Log }. Output in $LogDir\mirror.log; the file list in $LogDir\mirror-files.nul.
+function Invoke-Mirror {
+    $log = Join-Path $LogDir 'mirror.log'
+    if (Test-Path -LiteralPath $log) { Remove-Item -LiteralPath $log -Force }
+    $list = Join-Path $LogDir 'mirror-files.nul'
+    $why = Write-FileList $list
+    if ($why) { return @{ Ok = $false; Why = "mirror: $why"; Log = $log } }
+    $saved = $script:stepEnvironment
+    $script:stepEnvironment = [ordered]@{}   # the mirror is not a gate: no -GateEnv
+    try {
+        $arguments = @('-e', 'python3', '-I', (Get-WslPath (Join-Path $PSScriptRoot 'wsl_mirror.py')), '--src', (Get-WslPath $Worktree),
+            '--list', (Get-WslPath $list), '--dst', "~/tmp/crux-gates/$(Get-MirrorLabel)/src")
+        $step = Invoke-Step (Get-ToolPath 'wsl') $arguments $log $Worktree
+    }
+    finally { $script:stepEnvironment = $saved }
+    $dst = @($step.Out -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ }) | Select-Object -Last 1
+    if ($step.Rc -ne 0 -or $dst -notmatch '^/.*/tmp/crux-gates/[A-Za-z0-9._-]+/src$') {
+        $reason = if ($step.TimedOut) { "timeout after $TimeoutMin min" } else { "rc=$($step.Rc) $(Get-LastLine $step.Text)" }
+        return @{ Ok = $false; Why = "mirror $reason"; Log = $log }
+    }
+    return @{ Ok = $true; Dst = $dst; Log = $log; Seconds = $step.Seconds }
+}
+
+# G3 / G4 / G10 (the heavy suites): started together after the exit-gate block unless -Serial (D89), waited for in
+# the fixed order. Start returns @{ Handle } or, when it cannot start, @{ Result = @{ Ok; Counts } }.
+$heavyGates = @('G3', 'G4', 'G10')
+function Start-HeavyGate([string]$Gate, [string]$log) {
+    if ($Gate -eq 'G3') { return @{ Handle = (Start-Step (Get-ToolPath 'ctest') @('--test-dir', $BuildDir, '--output-on-failure') $log $Worktree) } }
+    if (!$script:mirror) { $script:mirror = Invoke-Mirror }
+    $mirror = $script:mirror
+    if (!$mirror.Ok) {
+        [IO.File]::AppendAllText($log, "$($mirror.Why) (log=$($mirror.Log))`n", [Text.UTF8Encoding]::new($false))
+        return @{ Result = @{ Ok = $false; Counts = $mirror.Why; Seconds = 0 } }
+    }
+    [IO.File]::AppendAllText($log, "mirror: $($mirror.Dst) ($([int][Math]::Round($mirror.Seconds))s, log=$($mirror.Log))`n", [Text.UTF8Encoding]::new($false))
+    $arguments = @('-e', 'bash', "$($mirror.Dst)/scripts/build-linux.sh")
+    if ($Gate -eq 'G10') { $arguments += '--tsan' }
+    return @{ Handle = (Start-Step (Get-ToolPath 'wsl') $arguments $log $Worktree) }
+}
+function Complete-HeavyGate($Started) {
+    if ($Started.Result) { return $Started.Result }
+    $step = Wait-Step $Started.Handle
+    return @{ Ok = ($step.Rc -eq 0); Counts = (Get-CtestCounts $step); Seconds = $step.Seconds }
+}
+$script:mirror = $null
 
 # Each gate: returns @{ Ok; Counts } and appends its output to $log.
 function Invoke-Gate([string]$Gate, [string]$log) {
@@ -190,18 +298,6 @@ function Invoke-Gate([string]$Gate, [string]$log) {
             $step = Invoke-Step (& $ctest) @('--test-dir', $BuildDir, '-C', 'Fast', '-L', '^perf-gate$', '--no-tests=error', '--output-on-failure') $log $Worktree
             return @{ Ok = ($step.Rc -eq 0); Counts = (Get-CtestCounts $step) }
         }
-        'G3' {
-            $step = Invoke-Step (& $ctest) @('--test-dir', $BuildDir, '--output-on-failure') $log $Worktree
-            return @{ Ok = ($step.Rc -eq 0); Counts = (Get-CtestCounts $step) }
-        }
-        'G4' {
-            $step = Invoke-Step (Get-ToolPath 'wsl') @('-e', 'bash', ((Get-WslPath $scripts) + '/build-linux.sh')) $log $Worktree
-            return @{ Ok = ($step.Rc -eq 0); Counts = (Get-CtestCounts $step) }
-        }
-        'G10' {
-            $step = Invoke-Step (Get-ToolPath 'wsl') @('-e', 'bash', ((Get-WslPath $scripts) + '/build-linux.sh'), '--tsan') $log $Worktree
-            return @{ Ok = ($step.Rc -eq 0); Counts = (Get-CtestCounts $step) }
-        }
         'G6' {
             $step = Invoke-Step (Get-PythonPath) @((Join-Path $scripts 'check_lowering_escapes.py')) $log $Worktree
             if ($step.Rc -eq 0) { return @{ Ok = $true; Counts = (Get-LastLine $step.Text) } }
@@ -229,35 +325,68 @@ function Invoke-Gate([string]$Gate, [string]$log) {
     }
 }
 
-$failed = @()
-$skipped = @()
-foreach ($gate in $selected) {
-    $label = "$gate $($names[$gate])"
-    if ($failed -contains 'G1') {
-        $skipped += $gate
-        Write-Output "${label}: SKIP (G1 failed) (0s) log=-"
-        continue
-    }
-    $log = Join-Path $LogDir "$gate-$($names[$gate]).log"
+# Fresh log + this gate's -GateEnv in $script:stepEnvironment (read by Start-Step). Returns the log path.
+function Initialize-GateLog([string]$Gate) {
+    $log = Join-Path $LogDir "$Gate-$($names[$Gate]).log"
     if (Test-Path -LiteralPath $log) { Remove-Item -LiteralPath $log -Force }
     $script:stepEnvironment = [ordered]@{}
-    foreach ($scope in @('*', $gate)) {
+    foreach ($scope in @('*', $Gate)) {
         if ($gateEnvironment.ContainsKey($scope)) { foreach ($name in $gateEnvironment[$scope].Keys) { $script:stepEnvironment[$name] = $gateEnvironment[$scope][$name] } }
     }
     if ($script:stepEnvironment.Count) {
         $shown = ($script:stepEnvironment.Keys | ForEach-Object { "$_=$($script:stepEnvironment[$_])" }) -join ' '
         [IO.File]::AppendAllText($log, "env: $shown`n", [Text.UTF8Encoding]::new($false))
     }
-    $watch = [Diagnostics.Stopwatch]::StartNew()
-    try { $result = Invoke-Gate $gate $log }
-    catch {
-        $result = @{ Ok = $false; Counts = "error: $($_.Exception.Message)" }
-        [IO.File]::AppendAllText($log, "error: $($_.Exception.Message)`n", [Text.UTF8Encoding]::new($false))
+    return $log
+}
+function Get-ErrorResult($ErrorRecord, [string]$log) {
+    [IO.File]::AppendAllText($log, "error: $($ErrorRecord.Exception.Message)`n", [Text.UTF8Encoding]::new($false))
+    return @{ Ok = $false; Counts = "error: $($ErrorRecord.Exception.Message)"; Seconds = 0 }
+}
+
+$failed = @()
+$skipped = @()
+$started = @{}   # heavy gate -> Start-HeavyGate result (concurrent mode)
+try {
+    foreach ($gate in $selected) {
+        $label = "$gate $($names[$gate])"
+        if ($failed -contains 'G1') {
+            $skipped += $gate
+            Write-Output "${label}: SKIP (G1 failed) (0s) log=-"
+            continue
+        }
+        $isHeavy = $heavyGates -contains $gate
+        if ($isHeavy -and !$Serial -and !$started.Count) {
+            # First heavy gate reached: mirror once, then start every requested heavy gate together.
+            $group = @($selected | Where-Object { $heavyGates -contains $_ })
+            if ($group -contains 'G4' -or $group -contains 'G10') { $script:mirror = Invoke-Mirror }
+            foreach ($member in $group) {
+                $memberLog = Initialize-GateLog $member
+                try { $started[$member] = Start-HeavyGate $member $memberLog }
+                catch { $started[$member] = @{ Result = (Get-ErrorResult $_ $memberLog) } }
+            }
+        }
+        $log = Join-Path $LogDir "$gate-$($names[$gate]).log"
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        if ($started.ContainsKey($gate)) {
+            try { $result = Complete-HeavyGate $started[$gate] } catch { $result = Get-ErrorResult $_ $log }
+        }
+        else {
+            $log = Initialize-GateLog $gate
+            try { $result = if ($isHeavy) { Complete-HeavyGate (Start-HeavyGate $gate $log) } else { Invoke-Gate $gate $log } }
+            catch { $result = Get-ErrorResult $_ $log }
+        }
+        # Heavy gates report their own process wall time (they may have finished while another gate was waited on).
+        $elapsed = if ($isHeavy -and $result.Seconds) { $result.Seconds } else { $watch.Elapsed.TotalSeconds }
+        $seconds = [int][Math]::Round($elapsed)
+        $verdict = if ($result.Ok) { 'PASS' } else { 'FAIL' }
+        if (!$result.Ok) { $failed += $gate }
+        Write-Output ("${label}: $verdict $($result.Counts) (${seconds}s) log=$log").Replace('  ', ' ')
     }
-    $seconds = [int][Math]::Round($watch.Elapsed.TotalSeconds)
-    $verdict = if ($result.Ok) { 'PASS' } else { 'FAIL' }
-    if (!$result.Ok) { $failed += $gate }
-    Write-Output ("${label}: $verdict $($result.Counts) (${seconds}s) log=$log").Replace('  ', ' ')
+}
+finally {
+    # Interrupted (Ctrl+C) or an error: stop the steps this run started, nothing else.
+    foreach ($handle in @($script:running)) { if (!$handle.Process.HasExited) { try { $handle.Process.Kill($true) } catch { } } }
 }
 if ($failed) {
     $tail = if ($skipped) { " (skipped $($skipped -join ','))" } else { '' }

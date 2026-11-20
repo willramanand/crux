@@ -116,6 +116,45 @@ if ($legacy) {
     Assert-That ($LASTEXITCODE -eq 2 -and ($lines -join "`n") -match 'needs PowerShell 7\+ \(pwsh\)') "ps5: rc $LASTEXITCODE $($lines -join ' ')"
 }
 
+# 8. G3 / G4 / G10 run concurrently (stubs that each sleep 8 s): wall < 20 s; -Serial >= 24 s; the Linux gates run
+#    from the ext4 mirror under ~/tmp/crux-gates/, not /mnt/ (D89, D90). Skipped without a working WSL.
+$wsl = Get-Command wsl -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+$wslOk = $false
+if ($wsl) { & $wsl.Source -e true *> $null; $wslOk = ($LASTEXITCODE -eq 0) }
+if (!$wslOk) { Write-Output 'test_gates: case 8 skipped (no working wsl)' }
+else {
+    function Read-Log([string]$Path) { if (Test-Path -LiteralPath $Path) { return Get-Content -Raw -LiteralPath $Path } return '' }
+    $conc = Join-Path $root 'conc'
+    [void](New-Item -ItemType Directory -Force -Path (Join-Path $conc 'scripts'))
+    & git -C $conc init -q
+    # LF endings: bash reads this inside WSL.
+    [IO.File]::WriteAllText((Join-Path $conc 'scripts\build-linux.sh'), "#!/usr/bin/env bash`nrepo_dir=`"`$(cd -- `"`$(dirname -- `"`${BASH_SOURCE[0]}`")/..`" && pwd)`"`necho `"stub repo=`$repo_dir args=`$*`"`nsleep 8`necho 'stub linux done'`n")
+    $projSlow = Join-Path $root 'slow'; New-CtestProject $projSlow "add_test(NAME slow COMMAND `${CMAKE_COMMAND} -E sleep 8)`n"
+    $concArgs = @('-Gates', 'G3,G4,G10', '-Worktree', $conc, '-BuildDir', (Join-Path $projSlow 'build'))
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $r = Invoke-Gates ($concArgs + @('-LogDir', (Join-Path $root 'logs-conc')))
+    $concurrentSeconds = $watch.Elapsed.TotalSeconds
+    Assert-That ($r.Rc -eq 0 -and $r.Out -match '(?m)^ALL PASS$') "conc: rc 0 + ALL PASS: $($r.Out)"
+    Assert-That ($concurrentSeconds -lt 20) "conc: wall $([int]$concurrentSeconds)s, want < 20 s"
+    Assert-That ($r.Out -match '(?s)G3 full-ctest: PASS 1/1 tests \((\d+)s\).*G4 linux: PASS .*G10 tsan: PASS ') "conc: fixed order: $($r.Out)"
+    Assert-That ([regex]::Matches($r.Out, ': PASS [^\n]*\(([89]|1\d)s\)').Count -eq 3) "conc: each gate reports its own ~8 s: $($r.Out)"
+    $g4Log = Read-Log (Join-Path $root 'logs-conc\G4-linux.log')
+    $g10Log = Read-Log (Join-Path $root 'logs-conc\G10-tsan.log')
+    $mirrorDst = if ($g4Log -match '-e bash (/\S+/tmp/crux-gates/conc-[0-9a-f]{8}/src)/scripts/build-linux\.sh') { $Matches[1] } else { '' }
+    Assert-That ([bool]$mirrorDst) "conc: G4 runs from ~/tmp/crux-gates/conc-<hash>/src: $g4Log"
+    Assert-That ($mirrorDst -and $g4Log.Contains("stub repo=$mirrorDst args=") -and $g4Log -notmatch '-e bash /mnt/') "conc: G4 repo is the mirror, not /mnt/: $g4Log"
+    Assert-That ($mirrorDst -and $g10Log.Contains("stub repo=$mirrorDst args=--tsan")) "conc: G10 uses the same mirror with --tsan: $g10Log"
+    Assert-That ((Read-Log (Join-Path $root 'logs-conc\mirror.log')) -match '1 files: 1 written') 'conc: mirror.log summary'
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $r = Invoke-Gates ($concArgs + @('-LogDir', (Join-Path $root 'logs-serial'), '-Serial'))
+    $serialSeconds = $watch.Elapsed.TotalSeconds
+    Assert-That ($r.Rc -eq 0 -and $r.Out -match '(?m)^ALL PASS$') "serial: rc 0 + ALL PASS: $($r.Out)"
+    Assert-That ($serialSeconds -ge 24) "serial: wall $([int]$serialSeconds)s, want >= 24 s"
+    Assert-That ((Read-Log (Join-Path $root 'logs-serial\mirror.log')) -match '1 files: 0 written, 1 unchanged') 'serial: mirror kept between runs (unchanged)'
+    # Remove this stub's mirror (path shape checked first: only ~/tmp/crux-gates/conc-<hash>).
+    if ($mirrorDst -match '^(/\S+/tmp/crux-gates/conc-[0-9a-f]{8})/src$') { & $wsl.Source -e rm -rf -- $Matches[1] }
+}
+
 Remove-Item -LiteralPath $root -Recurse -Force
 if ($problems) {
     $problems | ForEach-Object { Write-Output "FAIL: $_" }
