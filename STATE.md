@@ -18,8 +18,8 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
 Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 2 lanes, order = ROADMAP "Order" block.
 **NEXT A:** stopgap S1 DONE (`borrow_work` meter, F 5.2e6 / k 9, doc `## Notes` `### S1`) -> T1 (ROADMAP T1 row,
   plan `docs/architecture/gate-speed-t1.md` (D88-D97, steps 1-5)) -> stopgap S2 (`borrow-stopgap.md` `### S2`, D52-D54, D87).
-**NEXT B:** R3a merge-prep done (`r3a-editors-lsp`, ROADMAP R3 first row) -> R3 review (high: frontend + untrusted
-  JSON) -> merge -> H1 (`docs/architecture/debug-sanitizers.md`).
+**NEXT B:** R3a merge-prep done (`r3a-editors-lsp`, ROADMAP R3 first row), review fix round 1 done (backpressure,
+  cancel ids, hover budget test) -> merge -> H1 (`docs/architecture/debug-sanitizers.md`).
 Old list (superseded by Order block): H1 debug+san (amend §4) -> R1d `int128.md` -> R2 -> R3 (rename 1st; `r3-best-editor`) -> R4 -> H2-H7
    (rawmem layout atomics cond codegen SIMD) -> P2 -> R5 -> R6 -> H8 -> H9 -> G/S.
 User review: fast-builds.md "Calls" D14 (speed claims quote `c_byptr`), D15 (timings schema 0.2), D17 (link guard
