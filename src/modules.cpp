@@ -196,10 +196,10 @@ class Loader {
         if (const auto* resolved = overlay(path)) {
             open = resolved;
         }
-        auto read = open ? (open->size() > source_size_limit()
-                                ? BoundedRead{BoundedRead::TooLarge, {}}
-                                : BoundedRead{BoundedRead::Ok, *open})
-                         : read_bounded(path, source_size_limit());
+        auto read =
+            open ? (open->size() > source_size_limit() ? BoundedRead{BoundedRead::TooLarge, {}}
+                                                       : BoundedRead{BoundedRead::Ok, *open})
+                 : read_bounded(path, source_size_limit());
         if (read.status == BoundedRead::TooLarge) {
             unit.source->fail("E0002",
                               "imported module '" + import_spelling(import.path) + "' exceeds " +

@@ -90,14 +90,14 @@ std::string display_type(const Type& type) {
         // `T[N]`; a reference, optional or owner element is parenthesized, as in the source.
         const auto& element = *type.element;
         auto text = display_type(element);
-        if (element.form == Type::Optional || element.reference() ||
-            element.form == Type::Owner) {
+        if (element.form == Type::Optional || element.reference() || element.form == Type::Owner) {
             text = '(' + text + ')';
         }
         if (type.length == Type::unsized) {
             return text + "[]";
         }
-        return text + '[' + (type.length_text.empty() ? std::to_string(type.length) : type.length_text) + ']';
+        return text + '[' +
+               (type.length_text.empty() ? std::to_string(type.length) : type.length_text) + ']';
     }
     case Type::Owner:
         return "own " + display_type(*type.element);

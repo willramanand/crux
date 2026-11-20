@@ -1272,10 +1272,9 @@ class Server {
             return {};
         }
         return Json::object()
-            .set("contents",
-                 Json::object()
-                     .set("kind", Json::string("markdown"))
-                     .set("value", Json::string("```crux\n" + found->detail + "\n```")))
+            .set("contents", Json::object()
+                                 .set("kind", Json::string("markdown"))
+                                 .set("value", Json::string("```crux\n" + found->detail + "\n```")))
             .set("range", lines.range(found->span, utf8));
     }
     Json definition(Document& document, const Json& params) {
