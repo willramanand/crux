@@ -16,6 +16,7 @@
 #include <mutex>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #ifdef _WIN32
 #include <process.h>
 #else
@@ -26,7 +27,18 @@
 namespace crux {
 namespace {
 thread_local FailureMark failures;
+thread_local const std::atomic<bool>* cancellation = nullptr;
 } // namespace
+CancellationScope::CancellationScope(const std::atomic<bool>* flag)
+    : previous(std::exchange(cancellation, flag)) {}
+CancellationScope::~CancellationScope() {
+    cancellation = previous;
+}
+void poll_cancellation() {
+    if (cancellation && cancellation->load(std::memory_order_relaxed)) {
+        throw AnalysisCancelled{};
+    }
+}
 [[noreturn]] void Source::fail(std::string code, std::string message, Span span) {
     fail(Diagnostic{std::move(code), std::move(message), span, locate(span)});
 }

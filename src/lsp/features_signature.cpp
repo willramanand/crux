@@ -160,7 +160,7 @@ Json Server::signature_help(Document& document, const Json& params) {
         const auto found = resolve_at(analysis, callee.start);
         return found ? function_at(*analysis.program, *found) : std::nullopt;
     };
-    std::shared_ptr<Analysis> probe;
+    std::shared_ptr<Analysis> probed; // keeps `resolved` alive
     std::optional<Target> resolved;
     if (auto* analysis = current(document)) {
         resolved = locate(*analysis);
@@ -168,17 +168,10 @@ Json Server::signature_help(Document& document, const Json& params) {
     if (!resolved) {
         auto closed = closed_call(text, scan, call, offset);
         if (!closed.empty()) {
-            Overlays sources;
-            collect_overlays(sources);
-            Document probe_document;
-            probe_document.uri = document.uri;
-            probe_document.key = document.key;
-            probe_document.path = document.path;
-            probe_document.version = document.version;
-            probe_document.text = std::move(closed);
-            probe = analyze(probe_document, sources, *target, true);
-            ++stats.probe_analyses;
-            resolved = locate(*probe);
+            probed = probe(document, std::move(closed)); // on the worker (D212)
+            if (probed) {
+                resolved = locate(*probed);
+            }
             stats.probe_hits += resolved ? 1 : 0;
         }
     }

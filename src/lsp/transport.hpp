@@ -19,6 +19,7 @@ class Inbox {
     std::condition_variable ready, room;
     std::deque<Frame> frames;
     size_t bytes = 0;
+    bool woken = false; // wake() since the last take
 
   public:
     void push(std::vector<Frame> batch) {
@@ -30,16 +31,30 @@ class Inbox {
         }
         ready.notify_all();
     }
-    // Moves every queued frame into `out`; with `wait`, blocks until at least one is queued.
-    void take(std::deque<Frame>& out, bool wait) {
+    // Moves every queued frame into `out`; with `wait`, first blocks until a frame is queued,
+    // wake() was called or `deadline` (when set) passed.
+    void take(std::deque<Frame>& out, bool wait,
+              std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt) {
         std::unique_lock lock(mutex);
+        const auto arrived = [&] { return !frames.empty() || woken; };
         if (wait) {
-            ready.wait(lock, [&] { return !frames.empty(); });
+            if (deadline) {
+                ready.wait_until(lock, *deadline, arrived);
+            } else {
+                ready.wait(lock, arrived);
+            }
+            woken = false; // only a waiting take consumes it: a wake is never lost before a wait
         }
         while (!frames.empty()) {
             out.push_back(std::move(frames.front()));
             frames.pop_front();
         }
+    }
+    // Ends a waiting take without a frame (the analysis worker finished a job).
+    void wake() {
+        std::lock_guard lock(mutex);
+        woken = true;
+        ready.notify_all();
     }
     // Returns the charge of frames the server has finished with.
     void release(size_t cost) {

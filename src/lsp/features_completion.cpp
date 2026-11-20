@@ -666,8 +666,6 @@ Json Server::completion(Document& document, const Json& params) {
     // Probe analyses (D207): a text that already spells the probe gets scope completion only.
     std::shared_ptr<Analysis> analyzed;
     if (text.find(probe_identifier) == std::string::npos) {
-        Overlays sources;
-        collect_overlays(sources);
         auto texts = probe_texts(text, start, end, lexical);
         if (const auto qualifier = type_slot(text, start)) {
             if (auto slot = slot_probe_text(text, start, *qualifier)) {
@@ -675,14 +673,10 @@ Json Server::completion(Document& document, const Json& params) {
             }
         }
         for (auto& candidate : texts) {
-            Document probe_document;
-            probe_document.uri = document.uri;
-            probe_document.key = document.key;
-            probe_document.path = document.path;
-            probe_document.version = document.version;
-            probe_document.text = std::move(candidate);
-            auto result = analyze(probe_document, sources, *target, true);
-            ++stats.probe_analyses;
+            auto result = probe(document, std::move(candidate)); // on the worker (D212)
+            if (!result) {
+                continue; // failed (logged)
+            }
             const bool hit = result->index.probe.kind != CompletionProbe::None;
             if (!analyzed || hit) {
                 analyzed = std::move(result);

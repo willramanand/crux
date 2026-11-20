@@ -19,9 +19,9 @@ void Server::remember_cancellation(const Json& id) {
     }
 }
 // Absorbs arrived frames; cancellations take effect immediately, ahead of queue order.
-void Server::pull(bool wait) {
+void Server::pull(bool wait, std::optional<std::chrono::steady_clock::time_point> deadline) {
     std::deque<Frame> frames;
-    inbox.take(frames, wait);
+    inbox.take(frames, wait, deadline);
     for (auto& frame : frames) {
         Pending item;
         item.cost = frame_cost(frame);
@@ -93,6 +93,10 @@ Json Server::initialize(const Json& params) {
         const auto* item = completion ? completion->get("completionItem") : nullptr;
         const auto* support = item ? item->get("snippetSupport") : nullptr;
         snippets = support && support->as_boolean();
+        const auto* workspace = capabilities->get("workspace");
+        const auto* watched = workspace ? workspace->get("didChangeWatchedFiles") : nullptr;
+        const auto* dynamic = watched ? watched->get("dynamicRegistration") : nullptr;
+        watch_files = dynamic && dynamic->as_boolean();
     }
     if (const auto* name = target_setting(params.get("initializationOptions"))) {
         if (const auto* selected = name->empty() ? &host_target() : find_target(*name)) {
@@ -323,6 +327,10 @@ Json Server::stats_result(const Json&) {
     }
     return Json::object()
         .set("full_analyses", Json::number(stats.full_analyses))
+        .set("analyses_started", Json::number(stats.analyses_started))
+        .set("cancelled_analyses", Json::number(stats.cancelled_analyses))
+        .set("project_resolutions", Json::number(project_resolutions()))
+        .set("analyzing", Json::boolean(in_flight.has_value()))
         .set("position_indexes", Json::number(stats.position_indexes))
         .set("truncated_responses", Json::number(stats.truncated_responses))
         .set("probe_analyses", Json::number(stats.probe_analyses))
@@ -389,7 +397,16 @@ void Server::request(const Json& id, const std::string& method, const Json& para
         const PackageSpellingScope spelling(document->analysis ? document->analysis->spellings
                                                                : nullptr);
         if (document->refused.empty() || spec->answers_refused) {
-            result = capped(*spec, spec->document_handler(*this, *document, params));
+            // D212: waits for the worker inside the handler can be cancelled by this id.
+            serving = &id;
+            try {
+                result = capped(*spec, spec->document_handler(*this, *document, params));
+            } catch (const Interrupted&) { // NOLINT(bugprone-empty-catch): answered below
+            } catch (...) {
+                serving = nullptr;
+                throw;
+            }
+            serving = nullptr;
         }
     }
     // A cancellation that arrived during the work still wins; never send both.
@@ -414,9 +431,15 @@ void Server::notify(const std::string& method, const Json& params) {
     } else if (method == "textDocument/didClose") {
         did_close(params);
     } else if (method == "textDocument/didSave") {
+        // A save is the fallback for clients without file watchers (D239): resolve again.
+        forget_project_contexts();
         mark_all_stale();
     } else if (method == "workspace/didChangeConfiguration") {
         did_change_configuration(params);
+    } else if (method == "workspace/didChangeWatchedFiles") {
+        did_change_watched_files(params);
+    } else if (method == "initialized") {
+        register_watchers();
     }
     // `initialized`, `$/` notifications and unknown notifications need no action.
 }
@@ -463,19 +486,20 @@ void Server::dispatch(Pending& item) {
 int Server::run() {
     while (!exit_code) {
         pull(false);
+        if (collect()) {
+            continue;
+        }
         if (pending.empty()) {
-            if (initialized && !shutting_down) {
-                if (auto* document = next_stale()) {
-                    try {
-                        run_analysis(*document);
-                    } catch (const std::exception& error) {
-                        document->stale = false;
-                        log(std::string("analysis failed: ") + error.what());
-                    }
+            // Background analysis (D212): one job at a time, own edits first, dependents after
+            // their debounce; the wait ends at a frame, a finished job or that debounce.
+            std::optional<std::chrono::steady_clock::time_point> deadline;
+            if (initialized && !shutting_down && !in_flight) {
+                if (auto* document = next_stale(std::chrono::steady_clock::now(), deadline)) {
+                    submit(*document);
                     continue;
                 }
             }
-            pull(true);
+            pull(true, deadline);
             continue;
         }
         auto item = std::move(pending.front());

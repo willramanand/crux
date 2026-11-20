@@ -35,10 +35,11 @@ def frame(message):
     return b'Content-Length: %d\r\n\r\n'%len(body)+body
 
 class Client:
-    def __init__(self,cwd):
+    def __init__(self,cwd,env=None):
         self.log=open(Path(cwd)/'server-stderr.txt','ab')
         self.process=subprocess.Popen([str(TOOL),'lsp','--stdio'],stdin=subprocess.PIPE,
-                                      stdout=subprocess.PIPE,stderr=self.log,cwd=cwd)
+                                      stdout=subprocess.PIPE,stderr=self.log,cwd=cwd,
+                                      env=None if env is None else {**os.environ,**env})
         self.inbox=queue.Queue()
         self.seen=[]
         self.next_id=0
@@ -169,9 +170,15 @@ class LspTests(unittest.TestCase):
     def tearDown(self):
         for client in self.clients:
             if client.process.poll() is None: client.close()
+        # The server leaves through _Exit, so a sanitizer report never changes its exit code:
+        # the TSan / ASan builds (G10) fail on the report in its stderr instead.
+        log=self.root/'server-stderr.txt'
+        text=log.read_text(errors='replace') if log.exists() else ''
+        for marker in ('WARNING: ThreadSanitizer','ERROR: AddressSanitizer','runtime error:'):
+            self.assertNotIn(marker,text,f'sanitizer report in {log}')
 
-    def client(self,**initialize):
-        client=Client(self.root)
+    def client(self,env=None,**initialize):
+        client=Client(self.root,env)
         self.clients.append(client)
         if initialize is not None: client.initialize(**initialize)
         return client
@@ -1902,6 +1909,244 @@ class LspTests(unittest.TestCase):
                 self.assertEqual(client.stop(),0)
         self.assertEqual(plain.stop(),0)
         self.assertEqual(disabled.stop(),0)
+
+    # ----- analysis worker, snapshots, cancellation, project contexts (R3c.1, D212, D239, D240) -----
+    UTIL_TEXT='module util;\npub fn value(): i32 { return 1; }\n'
+
+    STALL_MS=2000
+
+    def stalled(self,name='main.cx',**options):
+        """A client whose analysis of `name` is held for STALL_MS (CRUX_INTERNAL_ANALYSIS_STALL),
+        stopping early on cancellation: the analysis outlasts any request round trip whatever the
+        build configuration or machine speed."""
+        return self.client(env={'CRUX_INTERNAL_ANALYSIS_STALL':f'{name}:{self.STALL_MS}'},**options)
+
+    def long_text(self,count=20):
+        """A document with many declarations (the analysis duration comes from the stall)."""
+        body=''.join(f'fn work{i}(a: i32): i32 {{\n    var s = a;\n    var i = 0;\n    while (i < 10) {{\n'
+                     f'        s = s + util::value() + i;\n        i = i + 1;\n    }}\n    return s;\n}}\n'
+                     for i in range(count))
+        return 'module main;\nimport util;\n'+body+'fn main(): i32 { return work0(1); }\n'
+
+    def wait_stats(self,client,predicate):
+        deadline=time.time()+TIMEOUT
+        while True:
+            stats=client.result('crux/stats',{})
+            if predicate(stats): return stats
+            if time.time()>deadline: raise AssertionError(f'stats never matched: {stats}')
+            time.sleep(0.005)
+
+    def change(self,client,path,version,text):
+        client.notify('textDocument/didChange',{'textDocument':{'uri':uri(path),'version':version},
+                                                'contentChanges':[{'text':text}]})
+
+    def test_hover_answers_during_a_long_dependent_analysis(self):
+        # D212: the worker analyzes; the main thread answers from finished snapshots meanwhile.
+        util=self.write('util.cx',self.UTIL_TEXT)
+        main=self.root/'main.cx'
+        client=self.stalled(options={'crux':{'testing':True}})
+        client.open(util,self.UTIL_TEXT)
+        client.diagnostics(util,1)
+        client.open(main,self.long_text())
+        self.assertEqual(errors(client.diagnostics(main,1)),[])
+        base=client.result('crux/stats',{})
+        edited='module util;\n/// Edited.\npub fn value(): i32 { return 1; }\n'
+        self.change(client,util,2,edited)
+        client.diagnostics(util,2)
+        # main imports util: its background analysis starts after the dependent debounce.
+        self.wait_stats(client,lambda s: s['analyzing'] and s['analyses_started']==base['analyses_started']+2)
+        hover=client.result('textDocument/hover',{'textDocument':{'uri':uri(util)},
+                                                  'position':position(edited,edited.index('value'),False)})
+        self.assertIn('Edited.',hover['contents']['value'])
+        during=client.result('crux/stats',{})
+        self.assertTrue(during['analyzing'],'answered while the dependent analysis still ran')
+        self.assertEqual(during['full_analyses']-base['full_analyses'],1,'only util finished so far')
+        self.assertEqual(errors(client.diagnostics(main,1)),[],'the dependent republishes after')
+        after=client.result('crux/stats',{})
+        self.assertEqual(after['full_analyses']-base['full_analyses'],2)
+        self.assertEqual(after['cancelled_analyses'],base['cancelled_analyses'])
+        self.assertEqual(client.stop(),0)
+
+    def test_request_on_another_document_preempts_a_background_job_and_reruns_it(self):
+        # D240: a request that needs the worker for document X cancels a running background job of
+        # document Y and leaves Y stale; Y's analysis runs again afterwards and republishes.
+        util=self.write('util.cx',self.UTIL_TEXT)
+        main=self.root/'main.cx'
+        client=self.stalled(options={'crux':{'testing':True}})
+        client.open(util,self.UTIL_TEXT)
+        client.diagnostics(util,1)
+        client.open(main,self.long_text())
+        self.assertEqual(errors(client.diagnostics(main,1)),[])
+        base=client.result('crux/stats',{})
+        edited='module util;\npub fn value(): i32 {\n    let x = 1;\n    return x;\n}\n'
+        self.change(client,util,2,edited)
+        client.diagnostics(util,2)
+        self.wait_stats(client,lambda s: s['analyzing'] and s['analyses_started']==base['analyses_started']+2)
+        # completion probes util on the worker (D207): make_room cancels main's running job.
+        offset=edited.index('return x')+len('return x')
+        result=client.result('textDocument/completion',{'textDocument':{'uri':uri(util)},
+                                                        'position':position(edited,offset,False)})
+        self.assertIn('items',result)
+        mid=client.result('crux/stats',{})
+        self.assertGreaterEqual(mid['probe_analyses']-base['probe_analyses'],1,'the request used the worker')
+        self.assertEqual(mid['cancelled_analyses']-base['cancelled_analyses'],1,'main preempted')
+        self.assertEqual(mid['full_analyses']-base['full_analyses'],1,'only util finished so far')
+        # main was left stale: it analyzes again and republishes.
+        self.assertEqual(errors(client.diagnostics(main,1)),[],'the preempted dependent republishes')
+        after=client.result('crux/stats',{})
+        self.assertEqual(after['full_analyses']-mid['full_analyses'],1,'main re-analyzed once')
+        self.assertEqual(after['cancelled_analyses'],mid['cancelled_analyses'])
+        self.assertEqual(client.stop(),0)
+
+    def test_superseded_analysis_stops_early(self):
+        # D212: an edit cancels the running analysis of the older version at a declaration
+        # boundary; only the newest version finishes and publishes.
+        self.write('util.cx',self.UTIL_TEXT)
+        main=self.root/'main.cx'
+        text=self.long_text()
+        client=self.stalled(options={'crux':{'testing':True}})
+        client.open(main,text)
+        client.diagnostics(main,1)
+        base=client.result('crux/stats',{})
+        self.change(client,main,2,text.replace('return work0(1);','return work0(2);'))
+        self.wait_stats(client,lambda s: s['analyzing'] and s['analyses_started']==base['analyses_started']+1)
+        self.change(client,main,3,text.replace('return work0(1);','return work0(3);'))
+        self.assertEqual(errors(client.diagnostics(main,3)),[])
+        stats=client.result('crux/stats',{})
+        self.assertEqual(stats['cancelled_analyses']-base['cancelled_analyses'],1,'version 2 stopped early')
+        self.assertEqual(stats['full_analyses']-base['full_analyses'],1,'only version 3 finished')
+        self.assertEqual(stats['analyses_started']-base['analyses_started'],2)
+        self.assertNotIn(2,[m['params'].get('version') for m in client.published()])
+        self.assertEqual(client.stop(),0)
+
+    def test_cancelled_request_stops_waiting_for_its_analysis(self):
+        # D212: a request waits for its own version's analysis; a cancellation ends the wait at
+        # once, while the analysis itself goes on and publishes.
+        self.write('util.cx',self.UTIL_TEXT)
+        main=self.root/'main.cx'
+        text=self.long_text()
+        client=self.stalled()
+        client.open(main,text)
+        client.diagnostics(main,1)
+        edited=text.replace('return work0(1);','return work0(2);')
+        self.change(client,main,2,edited)
+        id,message=client.request_message('textDocument/hover',{'textDocument':{'uri':uri(main)},
+            'position':position(edited,edited.index('work0(2)'),False)})
+        client.send(message)
+        time.sleep(0.1)
+        client.send({'jsonrpc':'2.0','method':'$/cancelRequest','params':{'id':id}})
+        self.assertEqual(client.response(id)['error']['code'],-32800)
+        self.assertNotIn(2,[m['params'].get('version') for m in client.published()],
+                         'cancelled before the analysis finished')
+        self.assertEqual(errors(client.diagnostics(main,2)),[])
+        hover=client.result('textDocument/hover',{'textDocument':{'uri':uri(main)},
+            'position':position(edited,edited.index('work0(2)'),False)})
+        self.assertIn('fn work0',hover['contents']['value'])
+        self.assertEqual(client.stop(),0)
+
+    def test_project_context_is_cached_until_a_manifest_changes(self):
+        # D239: one package-graph resolution per manifest root, again after a manifest change
+        # on disk or workspace/didChangeWatchedFiles.
+        examples=Path(__file__).resolve().parent.parent/'examples'/'packages'
+        for name in ('vortex-common','vortex-packer'):
+            shutil.copytree(examples/name,self.root/name,ignore=shutil.ignore_patterns('.crux'))
+        main=self.root/'vortex-packer/src/main.cx'
+        text=main.read_text()
+        client=self.client(options={'crux':{'testing':True}})
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main,1)),[])
+        resolutions=lambda: client.result('crux/stats',{})['project_resolutions']
+        self.assertEqual(resolutions(),1)
+        version=1
+        def edit():
+            nonlocal version
+            version+=1
+            self.change(client,main,version,text+'\n'*version)
+            self.assertEqual(errors(client.diagnostics(main,version)),[])
+        edit()
+        edit()
+        self.assertEqual(resolutions(),1,'edits reuse the resolved graph')
+        for manifest,expected in (('vortex-packer/crux.toml',2),('vortex-common/crux.toml',3)):
+            with open(self.root/manifest,'a') as stream: stream.write('\n# edited\n')
+            edit()
+            self.assertEqual(resolutions(),expected,manifest)
+        lock=uri(self.root/'vortex-packer/crux.lock')
+        client.notify('workspace/didChangeWatchedFiles',{'changes':[{'uri':lock,'type':2}]})
+        self.assertEqual(errors(client.diagnostics(main,version)),[],'a lock change restales')
+        self.assertEqual(resolutions(),4)
+        # Malformed or over max_watched_changes: everything restales; unusable entries are skipped.
+        for changes in (5,[{'uri':lock,'type':2}]*10001):
+            with self.subTest(changes=str(changes)[:40]):
+                client.notify('workspace/didChangeWatchedFiles',{'changes':changes})
+                client.diagnostics(main,version)
+        client.notify('workspace/didChangeWatchedFiles',{'changes':[{'uri':5},7,{'uri':'http://x/y.cx'}]})
+        client.alive()
+        self.assertEqual(client.stop(),0)
+
+    def test_context_cache_sees_entry_changes_without_watchers(self):
+        # D239: resolution also reads which default entry exists (src/main.cx over src/lib.cx);
+        # the cache stamps that, and didSave (the fallback for clients without watchers) forgets it.
+        self.write('crux.toml','[package]\nname = "demo"\nversion = "0.1.0"\n')
+        lib=self.write('src/lib.cx','module lib;\npub fn value(): i32 { return 1; }\n')
+        text=lib.read_text()
+        client=self.client(options={'crux':{'testing':True}})
+        client.open(lib,text)
+        self.assertEqual(errors(client.diagnostics(lib,1)),[])
+        resolutions=lambda: client.result('crux/stats',{})['project_resolutions']
+        self.assertEqual(resolutions(),1)
+        self.change(client,lib,2,text+'\n')
+        client.diagnostics(lib,2)
+        self.assertEqual(resolutions(),1,'an edit reuses the resolved graph')
+        # The default entry moves to src/main.cx: the stamp sees the new file, no event needed.
+        self.write('src/main.cx','module main;\nfn main(): i32 { return 0; }\n')
+        self.change(client,lib,3,text+'\n\n')
+        client.diagnostics(lib,3)
+        self.assertEqual(resolutions(),2,'a created default entry re-resolves')
+        # Editing the entry on disk is not what resolution reads: no new resolution from the stamp.
+        self.write('src/main.cx','module main;\nfn main(): i32 { return 1; }\n')
+        self.change(client,lib,4,text+'\n\n\n')
+        client.diagnostics(lib,4)
+        self.assertEqual(resolutions(),2,'entry contents stay out of the stamp')
+        # didSave forgets every cached context.
+        client.notify('textDocument/didSave',{'textDocument':{'uri':uri(lib)}})
+        client.diagnostics(lib,4)
+        self.assertEqual(resolutions(),3,'a save resolves again')
+        self.assertEqual(client.stop(),0)
+
+    def test_watched_source_change_restales_its_importers(self):
+        util=self.write('util.cx',self.UTIL_TEXT)
+        main=self.write('main.cx','module main;\nimport util;\nfn main(): i32 { return util::value(); }\n')
+        other=self.write('other.cx','module other;\nfn main(): i32 { return 0; }\n')
+        client=self.client(options={'crux':{'testing':True}})
+        client.open(main,main.read_text())
+        client.open(other,other.read_text())
+        self.assertEqual(errors(client.diagnostics(main,1)),[])
+        client.diagnostics(other,1)
+        base=client.result('crux/stats',{})
+        util.write_text('module util;\npub fn other(): i32 { return 1; }\n')
+        client.notify('workspace/didChangeWatchedFiles',{'changes':[{'uri':uri(util),'type':2}]})
+        self.assertTrue(errors(client.diagnostics(main,1)),'main reads the changed util')
+        stats=client.result('crux/stats',{})
+        self.assertEqual(stats['full_analyses']-base['full_analyses'],1,'other does not import util')
+        self.assertEqual(client.stop(),0)
+
+    def test_watchers_are_registered_when_the_client_supports_it(self):
+        client=self.raw_client()
+        client.result('initialize',{'processId':None,'rootUri':None,'capabilities':{
+            'workspace':{'didChangeWatchedFiles':{'dynamicRegistration':True}}}})
+        client.notify('initialized',{})
+        request=client.wait(lambda m: m.get('method')=='client/registerCapability')
+        registration=request['params']['registrations'][0]
+        self.assertEqual(registration['method'],'workspace/didChangeWatchedFiles')
+        self.assertEqual([w['globPattern'] for w in registration['registerOptions']['watchers']],
+                         ['**/*.cx','**/crux.toml','**/crux.lock'])
+        client.send({'jsonrpc':'2.0','id':request['id'],'result':None})
+        client.alive()
+        plain=self.client()
+        plain.alive()
+        self.assertNotIn('client/registerCapability',[m.get('method') for m in plain.seen])
+        self.assertEqual(client.stop(),0)
+        self.assertEqual(plain.stop(),0)
 
 if __name__=='__main__':
     unittest.main(verbosity=2)

@@ -383,6 +383,7 @@ class Loader {
         std::vector<Frame> stack;
         stack.push_back(enter(root_index));
         while (!stack.empty()) {
+            poll_cancellation(); // each module step (D212)
             auto& frame = stack.back();
             auto& unit = *program.units[frame.index];
             if (frame.next == unit.module.imports.size()) {

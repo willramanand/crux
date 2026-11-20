@@ -4,12 +4,14 @@
 #include "positions.hpp"
 
 namespace crux::lsp {
+// Every open document's text as an immutable snapshot (D212): an analysis on the worker reads
+// these while the main thread goes on editing the documents themselves.
 class Overlays final : public SourceProvider {
   public:
-    std::map<std::string, const std::string*> texts;
+    std::map<std::string, std::shared_ptr<const std::string>> texts;
     const std::string* text(const fs::path& path) const override {
         auto found = texts.find(path_key(path));
-        return found == texts.end() ? nullptr : found->second;
+        return found == texts.end() ? nullptr : found->second.get();
     }
 };
 struct Analysis {
@@ -43,6 +45,26 @@ struct Document {
     std::optional<Json> symbols;
     bool stale = true;
     std::optional<int64_t> published;
+    // Scheduling (D212). `generation` counts invalidations, so a finished analysis knows whether
+    // its document went stale while it ran. Own edits are `urgent` (no debounce); a document
+    // made stale by another one waits until `ready_at` (background dependents).
+    uint64_t generation = 0;
+    bool urgent = true;
+    std::chrono::steady_clock::time_point ready_at{};
+    // Immutable copy of `text` handed to analyses; dropped on every text change and made again
+    // on first use.
+    const std::shared_ptr<const std::string>& shared_text() const {
+        if (!snapshot) {
+            snapshot = std::make_shared<const std::string>(text);
+        }
+        return snapshot;
+    }
+    void text_changed() {
+        snapshot.reset();
+    }
+
+  private:
+    mutable std::shared_ptr<const std::string> snapshot;
 };
 struct ProjectContext {
     std::unique_ptr<SourcePlan> plan;
@@ -51,9 +73,18 @@ struct ProjectContext {
 };
 fs::path normal(const fs::path& path);
 // Mirrors `crux check`: offline local resolution without writing a lock. A project that
-// needs preparation degrades to single-file analysis with an explicit note.
+// needs preparation degrades to single-file analysis with an explicit note. Resolved package
+// graphs are cached per manifest root (D239) and reused until a manifest or lock the
+// resolution read changes on disk (re-checked on every use) or forget_project_contexts() runs
+// (workspace/didChangeWatchedFiles, textDocument/didSave). Thread-safe: the worker resolves, the
+// main thread forgets.
 ProjectContext project_context(const fs::path& file);
-// `probing`: the text holds the completion probe; checking records it (D207).
-std::shared_ptr<Analysis> analyze(const Document& document, const SourceProvider& overlays,
-                                  const TargetDescription& target, bool probing = false);
+void forget_project_contexts();
+int64_t project_resolutions(); // cp::resolve calls so far (crux/stats)
+// One analysis of `text` (the document at `path`, `version`). `probing`: the text holds the
+// completion probe; checking records it (D207). Runs on the analysis worker (D212): reads only
+// its arguments, and stops with AnalysisCancelled when the thread's cancellation flag is set.
+std::shared_ptr<Analysis> analyze(const fs::path& path, const std::string& text, int64_t version,
+                                  const SourceProvider& overlays, const TargetDescription& target,
+                                  bool probing = false);
 } // namespace crux::lsp

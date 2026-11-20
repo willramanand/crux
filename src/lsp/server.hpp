@@ -2,6 +2,7 @@
 // The language server: inbox, documents, diagnostics, requests and dispatch.
 #include "documents.hpp"
 #include "protocol.hpp"
+#include "worker.hpp"
 
 namespace crux::lsp {
 class Server {
@@ -23,10 +24,13 @@ class Server {
     // `crux/stats` (D216): deterministic work counters, answered only when the client set
     // initializationOptions `crux.testing: true`.
     bool testing = false;
-    bool snippets = false; // client completionItem.snippetSupport: call snippets
+    bool snippets = false;    // client completionItem.snippetSupport: call snippets
+    bool watch_files = false; // client can register workspace/didChangeWatchedFiles watchers
     struct Stats {
-        int64_t full_analyses = 0;
-        int64_t position_indexes = 0; // interval indexes built for resolve_at
+        int64_t full_analyses = 0;      // finished (not cancelled) document analyses
+        int64_t analyses_started = 0;   // document analyses handed to the worker
+        int64_t cancelled_analyses = 0; // superseded or preempted jobs that stopped early
+        int64_t position_indexes = 0;   // interval indexes built for resolve_at
         int64_t truncated_responses = 0;
         int64_t probe_analyses = 0; // completion re-analyses with the probe identifier (D207)
         int64_t probe_hits = 0;     // completions whose probe the checker recorded
@@ -35,20 +39,48 @@ class Server {
 
     // ----- inbox -----
     void remember_cancellation(const Json& id);
-    void pull(bool wait);
+    void pull(bool wait,
+              std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt);
     bool take_cancellation(const Json& id);
     bool change_pending(const std::string& uri) const;
     // ----- documents -----
     Document* find(const Json* params);
     size_t open_bytes() const;
+    void invalidate(Document& document, bool own_change);
     void mark_dependents_stale(const std::string& key);
     void mark_all_stale();
     void refuse(Document& document, const std::string& reason);
     void collect_overlays(Overlays& result) const;
     const std::string* refusal(const std::string& file) const;
     Analysis* current(Document& document);
-    void run_analysis(Document& document);
-    Document* next_stale();
+    // ----- analysis worker (D212) -----
+    // The one job the worker holds, as the main thread submitted it.
+    struct InFlight {
+        uint64_t ticket = 0;
+        std::string key;         // its document
+        uint64_t generation = 0; // the document's generation at submission
+        bool probing = false;    // a completion / signature probe for the request being served
+        std::shared_ptr<std::atomic<bool>> cancel;
+    };
+    std::optional<InFlight> in_flight;
+    uint64_t tickets = 0, generations = 0;
+    const Json* serving = nullptr; // id of the request being answered: its waits can be cancelled
+    // The served request was cancelled while it waited; request() answers RequestCancelled.
+    struct Interrupted final : std::exception {
+        const char* what() const noexcept override {
+            return "request cancelled while it waited";
+        }
+    };
+    AnalysisJob job_for(const Document& document, std::shared_ptr<const std::string> text,
+                        bool probing);
+    void submit(Document& document);
+    bool running_for(const Document& document) const;
+    std::optional<AnalysisDone> collect();
+    std::shared_ptr<Analysis> await(uint64_t ticket);
+    void make_room(const Document& document);
+    std::shared_ptr<Analysis> probe(const Document& document, std::string text);
+    Document* next_stale(std::chrono::steady_clock::time_point now,
+                         std::optional<std::chrono::steady_clock::time_point>& deadline);
     // ----- diagnostics -----
     const std::string* unit_text(const Analysis& analysis, const std::string& file) const;
     Json location(const Analysis& analysis, const Location& where) const;
@@ -61,6 +93,8 @@ class Server {
     void did_change(const Json& params);
     void did_close(const Json& params);
     void did_change_configuration(const Json& params);
+    void did_change_watched_files(const Json& params);
+    void register_watchers();
     // ----- requests -----
     Json initialize(const Json& params);
     static Json symbol(const std::string& name, int kind, const std::string& detail,
@@ -88,6 +122,9 @@ class Server {
     void request(const Json& id, const std::string& method, const Json& params);
     void notify(const std::string& method, const Json& params);
     void dispatch(Pending& item);
+
+    // Last member: destroyed first, so the worker stops before anything it reports to.
+    AnalysisWorker worker{[this] { inbox.wake(); }};
 
   public:
     explicit Server(Inbox& source) : inbox(source) {}

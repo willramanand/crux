@@ -41,4 +41,10 @@ constexpr size_t max_folding_ranges = 5000;
 constexpr size_t max_selection_positions = 256;
 constexpr size_t max_selection_levels = 64;
 constexpr size_t max_scan_items = size_t{2} * 1024 * 1024;
+// workspace/didChangeWatchedFiles (editor-tooling-r3.md "Security"): more changes in one
+// notification mark every document stale instead of being matched one by one.
+constexpr size_t max_watched_changes = 10000;
+// D212: a document made stale by another document's change waits this long after the last such
+// change before its background analysis starts; its own edits and requests never wait.
+constexpr auto dependent_debounce = std::chrono::milliseconds(200);
 } // namespace crux::lsp

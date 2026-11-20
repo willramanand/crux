@@ -3,6 +3,7 @@
 #include "target.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -96,12 +97,36 @@ struct FailureMark {
     Source* source = nullptr;
 };
 FailureMark last_failure();
+// Cooperative cancellation of one editor analysis (editor-tooling-r3.md D212). A
+// CancellationScope binds a flag to the calling thread; poll_cancellation() throws
+// AnalysisCancelled once that flag is set. Polled at declaration boundaries: every recover()
+// call (checker declarations, borrow-checked functions), each module step of the loader and the
+// start of an analysis. recover() lets it through (it is neither Stop nor Poisoned); a catch of
+// std::exception on its way out must rethrow it first. A thread with no bound flag (the CLI,
+// codegen workers) never stops.
+struct AnalysisCancelled final : std::exception {
+    const char* what() const noexcept override {
+        return "analysis cancelled";
+    }
+};
+class CancellationScope {
+  public:
+    explicit CancellationScope(const std::atomic<bool>* flag);
+    ~CancellationScope();
+    CancellationScope(const CancellationScope&) = delete;
+    CancellationScope& operator=(const CancellationScope&) = delete;
+
+  private:
+    const std::atomic<bool>* previous;
+};
+void poll_cancellation();
 // Per-declaration recovery (editor-tooling-r3.md D201, D204). Runs `body`; returns true when it
 // completes. A Poisoned use, or an error `source` reported since entry, returns false: the
 // caller poisons the declaration and moves on. Everything else stays fatal and propagates: a
 // bare Stop (nothing reported), an error reported in another source, an E0002 limit, and the
 // file reaching error_limit() (which first appends the E0002 note).
 template <typename Body> bool recover(Source& source, Body&& body) {
+    poll_cancellation();
     const auto before = last_failure().count;
     try {
         body();
