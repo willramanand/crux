@@ -163,6 +163,47 @@ The P1c phase end took 5.5 h. Measured parts:
     `conformance` + `ir-sink-equivalence` fail in G10 (the last G10 run, P1c, predates S2). No bound loosened here (D89).
     Lead decision: sanitizer builds scale CPU-time bounds by a fixed factor or gate by work units; the 10 s Debug
     bound is unchanged. Lane A (R4a.8) implements it in the borrow tests; T1.5 does not touch them.
+194. D194 (6, lead-overrulable): timed gates are CPU time of the build's process tree, exact on both hosts. Windows job
+    accounting (TotalUserTime + TotalKernelTime) is charged per 15.625 ms tick: a 10k noop read 0 or 15.6 ms, one-body
+    moved +-10% per sample, so a 1.05-1.10 ratio gate was noise-bound (the T1.5 Win FAIL / PASS mix). Now the job's
+    completion port names each new process, a handle is opened at once, and `QueryProcessCycleTime` summed over them
+    / the TSC rate (`~MHz`) gives CPU ms (`settings.cpu_method` windows-process-cycle-time); a missed process gives
+    null. The A/B row records `cpu_pairs` (pairs with CPU on both sides) and the CPU medians are over those pairs;
+    the verdict fails when `cpu_pairs < pairs` (fails closed, covered by a unit test). Linux `RUSAGE_CHILDREN` is already scheduler-exact. perf-gate-timed defaults: 15 pairs,
+    median-of-pair-ratios <= 1.05 (`CPU_NOISE` 0.05 = A/A spread under load, `### 6`), and a ratio over the limit
+    fails only when the CPU medians differ by >= 5 ms (`CPU_FLOOR_MS`: a 10k noop is ~15-20 ms). The host lease is
+    optional (paired + interleaved CPU time barely moves under load). `MEASURE_VERSION` not bumped: wall unchanged,
+    only Windows `cpu_ms` (never cached-compared) changed. Alt: ratio of mins (rejected: one lucky sample decides) /
+    keep the lease (rejected: the point of T1.6).
+195. D195 (6, lead-overrulable): G9 split. T2 = CPU rows without a lease: `--clock cpu`, scenarios noop, one-body,
+    public, sizes 10k, 100k, 1M (9 / 5 samples), crux paired with the live 0.3.13 binary (built from the index commit,
+    no reference cache: cached rows never pair) + c / cpp twins, `--max-cpu-ratio 1.10` vs release (wider than
+    perf-gate-timed's 1.05: parallel codegen at the default `-j`). T3 = wall rows with the lease: `--wait-idle`,
+    budgets, cache as before (scenarios widened to all five by D198). `--clock cpu` refuses `--budgets` (a wall claim).
+    Alt: CPU for cold too (rejected: hides `-j` scaling losses).
+196. D196 (6, lead-overrulable; T1.5 wall carry): libFuzzer = its own stage B2, alone after Group B, one worker per
+    core (`nproc`; 32 here). The P1c total (28.2 M runs) is split: each of W jobs runs `-runs=ceil(RUNS/W)`
+    (`-jobs=W -workers=W`, one shared corpus), and every job's `Done N runs` line in `fuzz-<n>.log` must be present
+    (else rc 1). Same run count, so the coverage verdict is P1c's; ~2900 runs/s per process -> 28.2 M single-process
+    ~9700 s (T1.5: 10311 s); 32 workers ran 320 k runs in 7 s (live, ext4 mirror), so 28.2 M is about 10 min. Alt: lower the count (rejected: weakens the verdict) / keep it inside B
+    (rejected: 32 workers would starve the two 8-worker suites).
+197. D197 (6, lead-overrulable): sanitizer CPU factor = lane A's D152 env var `CRUX_SANITIZER_CPU_FACTOR` (R4a.8 sets 3
+    for every test under `CRUX_SANITIZE_THREAD`). Shared reader `benchmark_builds.sanitizer_cpu_factor()` (unset = 1, < 1
+    or not a number = error); test_perf_gate scales its absolute timeouts by it. Ratios never scale (both sides run
+    the same build). Alt: a second variable (rejected: one knob per build).
+
+198. D198 (6 fix round 2, lead-overrulable): two review findings. (a) The Linux CPU verdict is not stable under load
+    (`### 6` Linux A/A: a false FAIL and a hidden 10% slowdown), so the Linux T1 / T2 parts keep the host lease:
+    `t1-perf-timed-linux` sets `CRUX_HOST_LEASE=/mnt/c/repos/tmp/host-lease.json` (test_perf_gate.py then passes
+    `--lease` + `--lease-owner ctest` to perf_gate; unset = no lease, as the per-commit ctest runs it) and
+    `t2-g9-linux-cpu` takes `--wait-idle 25 --max-wait 600 --lease`. The Windows parts stay lease-free (validated under
+    steady and bursty load). T1.6's "no quiet host needed" is true for Windows only, until a Linux method holds under
+    load; the 1.10 G9 Linux CPU limit was never measured under load, so under the lease it is a quiet-host limit like
+    the 1.05. (b) T3 runs every scenario that has a budget (noop, link-only, one-body, public, cold): the budgets and
+    the sign-off claim (one-body rebuild <= 150 ms) are wall claims, so each gets a quiet wall sample + the D93
+    near-budget rerun. T2 stays the CPU ratio verdict. `test_phase_end` derives the T3 scenario list from
+    `benchmarks/budgets.json`. Alt: publish budget rows from a quiet-window run only (rejected: the runner would then
+    differ from what the docs claim); idle-wait without lease on Linux (rejected: no exclusion from other lanes).
 
 ## Steps
 ### 1 [S] Bench flags + Windows load from WSL
@@ -360,4 +401,37 @@ Reviewers at medium effort; step 5 at high (phase-end-class verdict claim).
 - DEFERRED (lead order 2026-11-20): timed part (G9 publish, PERFORMANCE.md twin / wall tables, Win perf-gate-timed
   FAIL) moves to after T1.6 (CPU-time timed gates, `### 6`). Then, once G10 is green (D193 fix landed):
   `pwsh -NoProfile -File scripts\phase_end.ps1 -Baseline 0.3.13 -Only B0,T1,T2 -Label t1-5-quiet -Worktree <worktree>
-  -OutDir C:\repos\tmp\phase-t1-5-quiet\out`.
+  -OutDir C:\repos\tmp\phase-t1-5-quiet\out`. After T1.6 the stage list is `-Only B0,T1,T2,T3`. The Linux T1 / T2
+  parts and every T3 wall row take the lease (D198); the Windows T1 / T2 parts need no quiet window.
+### 6 (branch t1-6-cputime) - done (D194-D198)
+- Cause of the T1.5 Windows timed flakiness: job accounting is charged per 15.625 ms tick (an old-code noop read
+  15.625 ms on each of 5 runs), not load as such. Fixed by an exact cycle-time sum per job process (D194). Linux was
+  already exact.
+- Check (Windows, A/A on 0.3.13 Release copies, perf_gate `--timed` defaults, PERFORMANCE.md "CPU-time gates"):
+  quiet, steady 32-core load and bursty 32-core load (spin processes started and killed by their own PID files) all
+  gave A/A pass and a 10% seeded slowdown FAIL (1.086 / 1.116 / 1.098 vs 1.05). The A/A medians of the pair ratios
+  were 0.954-1.033 at 15 pairs. In the sizing experiments, the ratio of mins (one lucky sample) and 9 pairs were
+  rejected, and a 19 ms spin under bursty load gave 1.110 and rc 1.
+- Check (Linux, fix round 1; PERFORMANCE.md "Linux A/A"): the 1.05 limit holds on a quiet Linux host (3 A/A runs
+  within 0.98-1.011 on one-body and cold; 2 seeded 10% slowdowns FAIL at 1.116 / 1.111) but NOT under the steady
+  32-core load: one A/A of three false-failed (one-body 1.170) and a 10% slowdown passed (ratio 1.185, CPU medians
+  -4.5 ms apart, under the floor). No Linux limit separates the two, so Linux keeps 1.05 as quiet-host only. The
+  Linux noop is 0.7 ms of CPU: only the 5 ms floor keeps its ratio (up to 1.158) from failing. Resolved in fix
+  round 2 (D198): the Linux T1 / T2 parts take the host lease (T2 also `--wait-idle 25`); Windows stays lease-free.
+- Fix round 1 (review): the verdicts now fail when `cpu_pairs < pairs` (a lost CPU sample); the CPU medians behind
+  the floor are over the same paired samples (D194).
+- RED on old code: the new `bench-units` CpuClockTests error or fail against main's `benchmark_builds.py` (9 of 12).
+  This includes the tick test: the old code read every noop at a 15.625 ms multiple. The `test_timed_gate_passes_clean`
+  seeded slowdown is sized from the run's own baseline CPU median, so it is 10% under whatever load the host has.
+- Fix round 2 (review): Linux T1 / T2 leased and T3 widened to all budget scenarios (D198); `test_phase_end` asserts both
+  (Windows parts lease-free, Linux parts leased, the T3 list = the scenarios of `budgets.json`).
+- Runner: B2 libFuzzer (D196), T2 CPU / T3 wall split (D195, D198), `-Only` without B0 -> rc 2 "stage X needs B0
+  (mirror)", TERM -> KILL now polls the group for up to 3 s (gates.ps1 + phase_end.ps1). Tests: `test_phase_end` 71
+  checks (the actual count of this run), `test_gates` 48, `bench-units` 91. The run-libfuzzer multi-worker path
+  ran live in WSL (32 of 32 jobs reached their count).
+- Not bumped: `MEASURE_VERSION`. Wall rows are unchanged, and a `--clock cpu` run never reads the cache. Caveat: a
+  Windows `cached_ab` `cpu_ratio_median` mixes the old tick-based cached rows with the new exact live rows. No gate
+  reads it. Sanitizer factor: lane A's env var reused (D197). R4a.8 is on main, so under TSan perf-gate-tests sees
+  a factor of 3, and elsewhere 1. run-libfuzzer.sh keeps main's `RUNS [HARNESS [SEED_DIR...]]` (R4a.8). The worker
+  count is `CRUX_FUZZ_WORKERS` (default `nproc`), which applies to the borrow / frontend harnesses too (same total
+  count, D151).

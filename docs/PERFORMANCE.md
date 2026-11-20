@@ -397,6 +397,72 @@ Callgrind on the 100k generated project (Linux Release + symbols), Windows A/B. 
 - Timed perf gate (`perf_gate.py --timed`, 10k, both sides -j 1, CPU ratio <= 1.10) vs 0.3.12 Release: Linux noop 0.02 / one-body 0.32 / cold 0.96: pass. Windows 5 samples: cold CPU 1.111 > 1.10 (wall 325 vs 297 ms, 1.09; CPU in 15.6 ms ticks = 20 vs 18), FAIL; rerun 9 samples: noop 0.25 / one-body 0.50 / cold 1.00 (wall 321 vs 298, 1.06): pass. Windows serial cold carries ~6-9% wall over 0.3.12 (21 objects + per-CGU cache + input manifest written; Linux 0.95x), margin to the 1.10 CPU bound thin. Cause unmeasured: D73 + ROADMAP P1 hardening debt.
 - Raw: [Windows](../benchmarks/performance/2026-11-19/windows-builds-p1c.json), [Windows 1M](../benchmarks/performance/2026-11-19/windows-builds-p1c-1m.json), [Linux](../benchmarks/performance/2026-11-19/linux-builds-p1c.json), [Linux 1M](../benchmarks/performance/2026-11-19/linux-builds-p1c-1m.json). Differential fuzz: [500 sequences](../tests/fuzz/incremental/2026-11-19-windows-10k.log).
 
+## CPU-time gates (T1.6, 2026-11-20)
+
+Method of the timed gates since T1.6 (calls D194-D198 in [gate-speed-t1.md](architecture/gate-speed-t1.md)):
+
+- **What is measured.** CPU time (user + kernel) of the whole build process tree. Windows: each process of the
+  build's job object is opened as it starts (job completion port), and `QueryProcessCycleTime` is summed over them
+  and divided by the TSC rate (`settings.cpu_method` = `windows-process-cycle-time`). The job's own
+  `TotalUserTime + TotalKernelTime` is charged per 15.625 ms tick (a 10k noop read 0 or 15.6 ms), so it is too
+  coarse for a 5% ratio. Linux: `getrusage(RUSAGE_CHILDREN)`, which the scheduler charges exactly. A missed process
+  gives no CPU sample. The A/B row records `cpu_pairs`, the pairs with a CPU value on both sides, and the CPU
+  medians are taken over those pairs only. The verdict fails when `cpu_pairs` is below `pairs`, so one lost sample
+  fails the gate rather than leaving a median over the survivors.
+- **Verdict.** A/B is paired and interleaved against a live reference binary in the same window. The statistic is
+  the median of the per-pair CPU ratios. A ratio over the limit fails only when the CPU medians differ by at least
+  5 ms (a 10k noop is about 15-20 ms of process start). perf-gate-timed uses 15 pairs at 1.05 (noise 0.05, below: Windows any load, Linux quiet host only).
+  The G9 CPU rows (noop, one-body, public; 10k / 100k / 1M) use 1.10 against the release baseline. On Windows
+  neither takes the host lease; on Linux both do (D198, below). The budget rows are wall claims: T3 measures every
+  budget scenario (noop, link-only, one-body, public, cold) on wall time with the lease, near-budget rerun included.
+- **Why no lease on Windows.** Load changes absolute CPU (SMT siblings and cache sharing: a steady all-core load raised one-body
+  from 168 to 245 ms), but it changes both sides of a pair equally. The ratio holds.
+
+A/A noise and RED check (Windows, 0.3.13 Release vs a byte-identical copy, 10k, perf_gate `--timed` defaults:
+15 pairs, `-j 1`, noop / one-body / cold). The slowdown is `CRUX_INTERNAL_SLOW_LLVM_IR_MS`, a spin sized at 10% of
+that run's baseline one-body CPU median. Load = 32 Python spin processes on the 32 logical CPUs (steady), or the
+same processes switching on and off at random intervals (bursty).
+
+| Load | A/A noop | A/A one-body | A/A cold | A/A verdict | 10% slowdown one-body | slowdown verdict |
+|------|---------:|-------------:|---------:|-------------|----------------------:|------------------|
+| quiet | 1.016 | 0.992 | 1.003 | pass | 1.086 (17 ms of 168) | FAIL |
+| steady 32-core | 1.003 | 1.000 | 0.997 | pass | 1.116 (25 ms of 245) | FAIL |
+| bursty 32-core | 0.996 | 1.010 | 0.954 | pass | 1.098 (21 ms of 208) | FAIL |
+
+The verdicts were the same under all three loads. Each A/A run took 167-507 s, and no other lane was paused. Earlier
+runs agree. Across 15-pair A/A runs, the medians of the pair ratios stayed within 0.954-1.033 under bursty load. With
+9 pairs they stayed within 0.92-1.025, and quiet medians stayed within 0.6%. A single pair moves by up to about 0.4
+under bursty load, which is why the verdict uses the median. The 0.05 noise bound is the worst 15-pair A/A median
+seen above 1 under load (1.033), plus margin. Only a ratio above the limit fails, so a low A/A median (0.954) cannot
+fail a gate. The 1.05 limit and these rows are Windows-validated; the Linux measurement follows.
+
+Linux A/A and RED check (WSL2 Ubuntu on the same 32-logical-CPU host, 0.3.17 Release built from this branch vs a
+byte-identical copy, 10k, perf_gate `--timed` defaults: 15 pairs, `-j 1`, noop / one-body / cold, `cpu_pairs` 15 of 15
+in every run). One-body baseline CPU is about 79 ms quiet and 140-176 ms under load, so the 10% slowdown is 8 ms
+quiet and 16 ms under load. Load = 32 Python spin processes (steady). Same defaults and floor as Windows. Each slowdown figure is its own run, not the A/A run on its row.
+
+| Load | A/A noop | A/A one-body | A/A cold | A/A verdict | 10% slowdown one-body | slowdown verdict |
+|------|---------:|-------------:|---------:|-------------|----------------------:|------------------|
+| quiet | 1.158 | 1.002 | 1.001 | pass | 1.116 (88.3 vs 78.1 ms) | FAIL |
+| quiet | 0.936 | 0.992 | 0.998 | pass | 1.111 (88.3 vs 80.2 ms) | FAIL |
+| quiet | 0.979 | 1.011 | 0.980 | pass | | |
+| steady 32-core | 1.077 | 0.995 | 1.031 | pass | 1.185 (151.9 vs 156.4 ms) | pass (missed) |
+| steady 32-core | 0.984 | 1.170 | 0.992 | FAIL (one-body, +19.4 ms) | | |
+| steady 32-core | 0.897 | 1.041 | 0.961 | pass | | |
+
+- **Quiet.** Three A/A runs stayed within 0.98-1.011 on one-body and cold, and both seeded 10% slowdowns failed.
+  The noop A/A ratio reached 1.158, but a Linux noop is 0.7 ms of CPU, so only the 5 ms floor keeps it from
+  gating: the floor is load-bearing on Linux, and noop is effectively ungated there.
+- **Steady 32-core load: 1.05 does not hold on Linux.** One of three A/A runs false-failed (one-body 1.170, a 19 ms
+  gap between the CPU medians), another sat at 1.041, and the 10% slowdown passed because its CPU medians differed
+  by -4.5 ms (under the floor) while the median of the pair ratios read 1.185. Under CFS oversubscription the
+  per-pair CPU varies far more than under Windows' scheduler (cold CPU medians 420-830 ms across runs). No single
+  limit separates the two: one that passes every loaded A/A (about 1.20) misses a 10% slowdown.
+- **Decision (D198).** Linux keeps 1.05 (and 1.10 for the G9 rows), validated on a quiet host only, so the phase-end
+  runner runs the Linux T1 part under the host lease (`CRUX_HOST_LEASE`) and the Linux T2 part under
+  `--lease --wait-idle 25`; the Windows parts stay lease-free. The lease keeps other lanes off the host while the
+  Linux part runs. Until a Linux method holds under load, a Linux verdict taken without the lease is not trusted.
+
 ## Reproduce
 
 After building the host compiler with `scripts/build.ps1 -Configuration Release` or `bash scripts/build-linux.sh Release`:
