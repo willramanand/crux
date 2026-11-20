@@ -1,0 +1,77 @@
+{
+ "schema": "crux-baseline-index/1",
+ "entries": [
+  {
+   "tool": "crux",
+   "source_tool": "crux",
+   "version": "0.3.13",
+   "identity": "crux 0.3.13-prototype",
+   "os": "linux",
+   "host": {
+    "cpu_model": "13th Gen Intel(R) Core(TM) i9-13900K",
+    "logical_cpus": 32,
+    "memory_bytes": 33489223680,
+    "platform": "Linux-5.15.167.4-microsoft-standard-WSL2-x86_64-with-glibc2.39"
+   },
+   "seed": 1,
+   "format_version": 2,
+   "measure_version": 1,
+   "commit": "7dd23642a6b9664e850b0ae2637707ce71766987",
+   "source": "benchmarks/performance/2026-11-19/linux-builds-p1c-1m.json"
+  },
+  {
+   "tool": "crux",
+   "source_tool": "crux",
+   "version": "0.3.13",
+   "identity": "crux 0.3.13-prototype",
+   "os": "linux",
+   "host": {
+    "cpu_model": "13th Gen Intel(R) Core(TM) i9-13900K",
+    "logical_cpus": 32,
+    "memory_bytes": 33489223680,
+    "platform": "Linux-5.15.167.4-microsoft-standard-WSL2-x86_64-with-glibc2.39"
+   },
+   "seed": 1,
+   "format_version": 2,
+   "measure_version": 1,
+   "commit": "7dd23642a6b9664e850b0ae2637707ce71766987",
+   "source": "benchmarks/performance/2026-11-19/linux-builds-p1c.json"
+  },
+  {
+   "tool": "crux",
+   "source_tool": "crux",
+   "version": "0.3.13",
+   "identity": "crux 0.3.13-prototype",
+   "os": "windows",
+   "host": {
+    "cpu_model": "13th Gen Intel(R) Core(TM) i9-13900K",
+    "logical_cpus": 32,
+    "memory_bytes": 68387885056,
+    "platform": "Windows-11-10.0.26300-SP0"
+   },
+   "seed": 1,
+   "format_version": 2,
+   "measure_version": 1,
+   "commit": "7dd23642a6b9664e850b0ae2637707ce71766987",
+   "source": "benchmarks/performance/2026-11-19/windows-builds-p1c-1m.json"
+  },
+  {
+   "tool": "crux",
+   "source_tool": "crux",
+   "version": "0.3.13",
+   "identity": "crux 0.3.13-prototype",
+   "os": "windows",
+   "host": {
+    "cpu_model": "13th Gen Intel(R) Core(TM) i9-13900K",
+    "logical_cpus": 32,
+    "memory_bytes": 68387885056,
+    "platform": "Windows-11-10.0.26300-SP0"
+   },
+   "seed": 1,
+   "format_version": 2,
+   "measure_version": 1,
+   "commit": "7dd23642a6b9664e850b0ae2637707ce71766987",
+   "source": "benchmarks/performance/2026-11-19/windows-builds-p1c.json"
+  }
+ ]
+}

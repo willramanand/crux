@@ -45,7 +45,8 @@ benchmarks/performance/<UTC date>/<os>-builds-<label>.json:
           null = unreadable; both count toward `contended`; windows_unreadable: true = --wait-idle could not
           read them mid-run, sample flagged contended)}] per block
   settings: {seed, sizes, opts, opts_1m, jobs, scenarios, samples, samples_1m, order_seed, timeout_s,
-             wait_idle, max_wait_s, quiet_cpu, lease}
+             wait_idle, max_wait_s, quiet_cpu, lease, measure_version, baseline_cache, baseline_version,
+             budgets, near_budget}
   contended: [[size, opt, scenario, tool]] results whose load samples saw another build tool or
              CPU > quiet_cpu, or whose lease lapsed during the sample or its restore (re-run those
              with --update)
@@ -72,6 +73,12 @@ benchmarks/performance/<UTC date>/<os>-builds-<label>.json:
   ab: [{size, opt, scenario, a, b, pairs, ratio_median (median of per-sample a/b wall),
         cpu_ratio_median (same on cpu_ms; paired + interleaved, so gates prefer these), a_median_ms,
         b_median_ms, stale (set by --update when a later run re-timed crux without a baseline)}]
+  cached_ab: [{size, opt, scenario, a, b, ratio_median (a_median / b_median: a live row over a cached
+        reference row measured in another run), cpu_ratio_median, a_median_ms, b_median_ms, cached_from,
+        stale (set by --update)}]  (additive, T1.3; `ab` stays paired-only)
+  results[].cached_from: {source, commit, identity, source_tool} on a row copied from a committed result JSON
+        (--baseline-cache); it has no `load`, never counts as `contended`, never enters `ab`, and never
+        replaces a measured row under --update
   status: ok | failed | timeout | cache-hit | unavailable | skipped (tool failed earlier in the
   block, so its build state is unknown)
 
@@ -83,6 +90,12 @@ Usage (Windows: run from a VS x64 environment or pass --include / --lib for clan
   Under WSL, --wait-idle needs the Windows load (powershell.exe interop): unreadable at startup -> exit 2
   unless --allow-no-windows-load (without --wait-idle it is recorded as null with a warning). Unreadable
   mid-run never exits: re-read, then the sample is flagged contended.
+  --baseline-cache [INDEX] --baseline-version V (scripts/bench_baselines.py, D92): the baseline release's rows
+  and the C / C++ twins' come from committed result JSONs; a key mismatch is a miss (twin: measured; baseline:
+  needs --baseline-crux, else exit 2 naming the field). --budgets [FILE] --near-budget 0.05 (D93): rows within
+  5% of their budget (or over it) are re-run paired against the baseline binary, 7 samples, and merged; a missing
+  binary is built once from the index commit. MEASURE_VERSION (bench_baselines) is bumped when the timing method
+  changes, which makes older cached rows misses.
   --crux-env NAME=VALUE (repeatable) sets a variable for --crux builds only, never the baseline
   (scripts/perf_gate.py tests slow the candidate with CRUX_INTERNAL_SLOW_LLVM_IR_MS).
   --crux-arg / --baseline-crux-arg ARG (repeatable) append `crux build` arguments to one side only
@@ -107,6 +120,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+import bench_baselines  # noqa: E402
 import gen_project  # noqa: E402
 import host_lease  # noqa: E402
 
@@ -1120,6 +1134,8 @@ def pair_ratios(results, a, b):
         other = index.get((size, opt, scenario, b))
         if not other or record["status"] != "ok" or other["status"] != "ok":
             continue
+        if "cached_from" in record or "cached_from" in other:
+            continue  # a cached row was measured in another run: no sample pairs (`cached_ab` holds its ratio)
         pairs = list(zip(record["samples_ms"], other["samples_ms"]))
         cpu = [(x, y) for x, y in zip(record.get("cpu_ms", []), other.get("cpu_ms", [])) if x and y]
         rows.append({"size": size, "opt": opt, "scenario": scenario, "a": a, "b": b, "pairs": len(pairs),
@@ -1156,12 +1172,17 @@ def merge(old, new, allow_downgrade=False, log=print):
             kept_old.add(key(row))
             log(f"note: kept ok {' '.join(key(row))}; this run has it {row['status']}")
             continue
+        if ("cached_from" in row and before is not None and before["status"] == "ok"
+                and "cached_from" not in before):  # a cached reference never replaces a row measured here
+            kept_old.add(key(row))
+            log(f"note: kept measured {' '.join(key(row))}; this run has it cached")
+            continue
         incoming.append(row)
     replaced = {key(r) for r in incoming}
     results = [r for r in old["results"] if key(r) not in replaced] + incoming
     merged = dict(old)
     merged["results"] = results
-    merged["contended"] = [list(key(r)) for r in results if r.get("contended")]
+    merged["contended"] = [list(key(r)) for r in results if r.get("contended") and "cached_from" not in r]
     merged["generator"] = old["generator"] | new["generator"]
     measured = {k[3] for k in replaced}  # tool info follows the rows: a kept ok row keeps its tool record
     merged["tools"] = old["tools"] | {name: info for name, info in new["tools"].items()
@@ -1178,6 +1199,19 @@ def merge(old, new, allow_downgrade=False, log=print):
             row = row | {"stale": "crux re-timed by a later run without --baseline-crux"}
         ab.append(row)
     merged["ab"] = [r for r in ab + new["ab"] if (r["size"], r["opt"], r["scenario"]) in keys]
+    # `cached_ab` (T1.3): new comparisons replace the same (scenario, a, b); a live pair of the scenario supersedes
+    # its cached ones; the rest stays, marked stale when crux or its baseline was re-timed in this run.
+    fresh = new.get("cached_ab", [])
+    fresh_keys = {(r["size"], r["opt"], r["scenario"], r["a"], r["b"]) for r in fresh}
+    cached = []
+    for row in old.get("cached_ab", []):
+        where = (row["size"], row["opt"], row["scenario"])
+        if where in paired or where + (row["a"], row["b"]) in fresh_keys:
+            continue
+        if where in retimed:
+            row = row | {"stale": "crux re-timed by a later run without a cached comparison"}
+        cached.append(row)
+    merged["cached_ab"] = [r for r in cached + fresh if (r["size"], r["opt"], r["scenario"]) in keys]
     merged["reruns"] = old.get("reruns", []) + [
         {name: new[name] for name in ("invocation", "started_utc", "finished_utc", "harness_sha256", "load",
                                       "settings", "lease_events", "tools")}
@@ -1231,10 +1265,104 @@ def paths_arg(text):
                                                                            text) if p)
 
 
+class CacheMiss(Exception):
+    """The cached baseline cannot be used and nothing else can supply one (exit 2)."""
+
+
+def needed_rows(args):
+    """(size, opt, scenario) of every row this run asks for."""
+    return [(size, opt, scenario) for size in args.sizes for opt in opts_for(size, args)
+            for scenario in SCENARIOS if scenario in args.scenarios]
+
+
+def plan_cache(args, tools, host, log=print):
+    """--baseline-cache: (tools still to measure, {name: Resolution} of the cached ones). The crux baseline
+    (--baseline-version) is cached as "crux-baseline"; a miss needs --baseline-crux (paired run, as before),
+    else CacheMiss names the field. A twin (c, cpp) is cached by toolchain identity; a miss measures it."""
+    if args.baseline_cache is None:
+        return tools, {}
+    index = bench_baselines.load_index(args.baseline_cache)
+    key = bench_baselines.run_key(host, args.seed, gen_project.FORMAT_VERSION)
+    needed = needed_rows(args)
+    cached = {}
+    if args.baseline_version and any(t.name == "crux" for t in tools):
+        found = bench_baselines.resolve(index, "crux", key, needed, version=args.baseline_version)
+        if found.hit:
+            cached["crux-baseline"] = found
+            for tool in tools:  # an explicit binary must be the cached release (it serves the near-budget reruns)
+                if tool.name == "crux-baseline" and tool.version != found.identity:
+                    raise CacheMiss(f"--baseline-crux is {tool.version!r}, cached baseline "
+                                    f"{args.baseline_version} is {found.identity!r} (field: identity)")
+        elif not args.baseline_crux:
+            raise CacheMiss(f"baseline cache miss ({', '.join(found.fields)}): {found.why}; pass --baseline-crux "
+                            "to measure the baseline paired")
+        else:
+            log(f"baseline cache miss ({', '.join(found.fields)}): {found.why}; measuring --baseline-crux paired")
+    for tool in tools:
+        if tool.name in ("c", "cpp") and tool.status != "unavailable":
+            found = bench_baselines.resolve(index, tool.name, key, needed, identity=tool.version)
+            if found.hit:
+                cached[tool.name] = found
+            else:
+                log(f"cache miss {tool.name} ({', '.join(found.fields)}): {found.why}; measuring it")
+    return [t for t in tools if t.name not in cached], cached
+
+
+def rerun_argv(args, size, opt, scenarios, out, baseline):
+    """main() arguments of one near-budget paired rerun (D93): crux against the baseline binary, NEAR_SAMPLES
+    samples, merged into `out` with --update. No cache and no budgets (no further rerun)."""
+    argv = ["--crux", str(args.crux), "--baseline-crux", str(baseline), "--work", str(args.work), "--out", str(out),
+            "--update", "--label", args.label, "--seed", str(args.seed), "--order-seed", str(args.order_seed),
+            "--sizes", size, "--opts", opt, "--opts-1m", opt, "--scenarios", ",".join(scenarios), "--tools", "crux",
+            "--samples", str(bench_baselines.NEAR_SAMPLES), "--samples-1m", str(bench_baselines.NEAR_SAMPLES),
+            "--quiet-cpu", str(args.quiet_cpu), "--lease-minutes", str(args.lease_minutes),
+            "--lease-margin", str(args.lease_margin), "--lease-poll", str(args.lease_poll)]
+    for flag, value in (("--timeout", args.timeout), ("--wait-idle", args.wait_idle), ("--max-wait", args.max_wait),
+                        ("--lease", args.lease), ("--lease-owner", args.lease_owner if args.lease else None)):
+        if value is not None:
+            argv += [flag, str(value)]
+    if args.allow_no_windows_load:
+        argv.append("--allow-no-windows-load")
+    if args.keep_work:
+        argv.append("--keep-work")
+    argv += [f"--crux-env={item}" for item in args.crux_env]
+    argv += [f"--crux-arg={item}" for item in args.crux_arg]
+    argv += [f"--baseline-crux-arg={item}" for item in args.baseline_crux_arg]
+    return argv
+
+
+def near_budget_reruns(args, near, out, baseline, log=print):
+    """Re-run the near-budget rows paired against `baseline`, one (size, opt) block at a time; 0 or main's rc."""
+    groups = {}
+    for row in near:
+        groups.setdefault((row["size"], row["opt"]), []).append(row["scenario"])
+    for (size, opt), scenarios in groups.items():
+        log(f"near-budget rerun {size} {opt} {','.join(scenarios)}: {bench_baselines.NEAR_SAMPLES} samples paired "
+            f"against {baseline}")
+        code = main(rerun_argv(args, size, opt, scenarios, out, baseline))
+        if code:
+            return code
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--crux", type=Path, required=True, help="crux executable (cruxc beside it)")
     parser.add_argument("--baseline-crux", type=Path, help="A/B: baseline crux (cruxc beside it)")
+    parser.add_argument("--baseline-cache", nargs="?", type=Path, const=bench_baselines.DEFAULT_INDEX, metavar="INDEX",
+                        help="reference rows from committed result JSONs through this index instead of measuring "
+                             "them (D92; default index benchmarks/performance/baselines.json): the crux baseline "
+                             "named by --baseline-version and the C / C++ twins (by toolchain identity). A miss "
+                             "measures the twin; a baseline miss needs --baseline-crux, else exit 2 naming the field")
+    parser.add_argument("--baseline-version", metavar="V",
+                        help="crux baseline release taken from the cache (index `version`, e.g. 0.3.13); implies "
+                             "--baseline-cache")
+    parser.add_argument("--budgets", nargs="?", type=Path, const=bench_baselines.DEFAULT_BUDGETS, metavar="FILE",
+                        help="benchmarks/budgets.json: rows whose candidate median is >= (1 - --near-budget) x "
+                             "budget are re-run paired against the baseline binary (7 samples) and merged (D93); "
+                             "needs --baseline-version or --baseline-crux")
+    parser.add_argument("--near-budget", type=float, default=bench_baselines.NEAR_BUDGET, metavar="FRACTION",
+                        help="with --budgets: rerun rows within this fraction of the budget (default 0.05)")
     parser.add_argument("--crux-env", action="append", default=[], metavar="NAME=VALUE",
                         help="environment for --crux builds only, not the baseline (test hook, e.g. "
                              "CRUX_INTERNAL_SLOW_LLVM_IR_MS; recorded in tools.crux.extra_env)")
@@ -1318,6 +1446,12 @@ def main(argv=None):
         args.jobs = process_cpus()
     elif args.jobs < 1:
         parser.error("--jobs must be >= 1")
+    if args.baseline_version and args.baseline_cache is None:
+        args.baseline_cache = bench_baselines.DEFAULT_INDEX
+    if not 0 <= args.near_budget < 1:
+        parser.error("--near-budget must be in [0, 1)")
+    if args.budgets is not None and not (args.baseline_version or args.baseline_crux):
+        parser.error("--budgets needs --baseline-version or --baseline-crux (near-budget rows are re-run paired)")
     crux_env = {}
     for item in args.crux_env:
         name, sep, value = item.partition("=")
@@ -1348,6 +1482,12 @@ def main(argv=None):
 
     preflight_windows_load(args)
     host = host_info()
+    try:
+        budgets = bench_baselines.load_budgets(args.budgets) if args.budgets is not None else None
+        tools, cached = plan_cache(args, tools, host)
+    except (CacheMiss, bench_baselines.BaselineError, OSError, ValueError, KeyError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
     loads, results, generator = [], [], {"format_version": gen_project.FORMAT_VERSION}
     bench = Bench(args, tools)
     rng = random.Random(args.order_seed)
@@ -1378,19 +1518,33 @@ def main(argv=None):
             remove(args.work / size)
     loads.append({"when": "end"} | host_load())
 
+    needed = needed_rows(args)
+    for name, found in cached.items():
+        results += bench_baselines.cached_rows(found, name, needed)
     ab = pair_ratios(results, "crux", "crux-baseline") if args.baseline_crux else []
+    cab = bench_baselines.cached_ab(results)
     document = {
-        "schema_version": SCHEMA, "label": args.label, "invocation": sys.argv,
+        "schema_version": SCHEMA, "label": args.label, "invocation": sys.argv if argv is None else [sys.argv[0], *argv],
         "started_utc": started.isoformat(timespec="seconds"),
         "finished_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
         "harness_sha256": harness, "host": host, "load": loads,
         "settings": {"seed": args.seed, "sizes": args.sizes, "opts": args.opts, "opts_1m": args.opts_1m,
                      "jobs": args.jobs, "scenarios": args.scenarios, "samples": args.samples, "samples_1m": args.samples_1m, "order_seed": args.order_seed,
                      "timeout_s": args.timeout, "wait_idle": args.wait_idle, "max_wait_s": args.max_wait,
-                     "quiet_cpu": args.quiet_cpu, "lease": str(args.lease) if args.lease else None},
+                     "quiet_cpu": args.quiet_cpu, "lease": str(args.lease) if args.lease else None,
+                     "measure_version": bench_baselines.MEASURE_VERSION,
+                     "baseline_cache": str(args.baseline_cache) if args.baseline_cache else None,
+                     "baseline_version": args.baseline_version,
+                     "budgets": str(args.budgets) if args.budgets is not None else None,
+                     "near_budget": args.near_budget if args.budgets is not None else None},
         "lease_events": bench.lease_events,
-        "contended": [[r["size"], r["opt"], r["scenario"], r["tool"]] for r in results if r.get("contended")],
-        "generator": generator, "tools": {t.name: t.describe() for t in tools}, "results": results, "ab": ab,
+        "contended": [[r["size"], r["opt"], r["scenario"], r["tool"]] for r in results
+                      if r.get("contended") and "cached_from" not in r],
+        "generator": generator,
+        "tools": {t.name: t.describe() for t in tools} | {
+            name: {"status": "cached", "reason": None, "version": found.identity,
+                   "cached_from": sorted({e["source"] for e in found.entries})} for name, found in cached.items()},
+        "results": results, "ab": ab, "cached_ab": cab,
     }
     out = args.out or (ROOT / "benchmarks" / "performance" / started.strftime("%Y-%m-%d") /
                        f"{host['os']}-builds-{args.label}.json")
@@ -1409,9 +1563,36 @@ def main(argv=None):
         print(f"WARNING: {len(document['contended'])} results ran on a contended host (see 'contended')")
     for row in ab:
         print(f"A/B {row['size']} {row['opt']} {row['scenario']}: ratio {row['ratio_median']}")
+    for row in cab:
+        print(f"cached A/B {row['size']} {row['opt']} {row['scenario']} vs {row['b']}: ratio {row['ratio_median']}")
     if not args.keep_work:
         for path in args.work.glob("go-std*"):
             remove(path)
+    near = bench_baselines.near_rows(results, budgets, args.near_budget) if budgets is not None else []
+    if near:
+        for row in near:
+            print(f"near budget {row['size']} {row['opt']} {row['scenario']}: {row['median_ms']:.0f} ms of "
+                  f"{row['budget_ms']} ms")
+        try:
+            baseline = args.baseline_crux or bench_baselines.ensure_baseline_binary(
+                cached["crux-baseline"].entries[0])
+        except (bench_baselines.BaselineError, KeyError, OSError) as error:
+            print(f"error: near-budget rerun needs a baseline binary: {error}", file=sys.stderr)
+            return 2
+        code = near_budget_reruns(args, near, out, baseline)
+        if code:
+            return code
+        document = json.loads(out.read_text())  # the merged file: rerun rows replaced the unpaired ones
+        results = document["results"]
+        for row in near:
+            measured = [r for r in results if (r["size"], r["opt"], r["scenario"]) == (row["size"], row["opt"],
+                        row["scenario"]) and r["tool"] == "crux"]
+            pair = [r for r in document["ab"] if (r["size"], r["opt"], r["scenario"]) == (row["size"], row["opt"],
+                    row["scenario"])]
+            if measured and measured[0]["median_ms"] is not None:
+                ratio = pair[-1]["ratio_median"] if pair else None
+                print(f"rerun {row['size']} {row['opt']} {row['scenario']}: crux {measured[0]['median_ms']:.0f} ms "
+                      f"(budget {row['budget_ms']}), paired ratio {ratio}")
     if args.check:
         bad = [r for r in results if r["status"] not in ("ok", "unavailable")]
         if args.lease and (host_lease.read(args.lease) or {}).get("owner") == args.lease_owner:

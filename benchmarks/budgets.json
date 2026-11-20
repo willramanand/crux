@@ -1,0 +1,55 @@
+{
+ "schema": "crux-build-budgets/1",
+ "source": "docs/architecture/fast-builds.md Budgets table (leading integer of each cell)",
+ "unit": "ms",
+ "budgets": {
+  "10k": {
+   "O0": {
+    "noop": 20,
+    "one-body": 100,
+    "public": 150,
+    "cold": 300,
+    "link-only": 30
+   },
+   "O2": {
+    "noop": 20,
+    "one-body": 300,
+    "public": 400,
+    "cold": 700,
+    "link-only": 30
+   }
+  },
+  "100k": {
+   "O0": {
+    "noop": 40,
+    "one-body": 150,
+    "public": 400,
+    "cold": 1000,
+    "link-only": 60
+   },
+   "O2": {
+    "noop": 40,
+    "one-body": 400,
+    "public": 500,
+    "cold": 5000,
+    "link-only": 60
+   }
+  },
+  "1M": {
+   "O0": {
+    "noop": 250,
+    "one-body": 500,
+    "public": 2000,
+    "cold": 5000,
+    "link-only": 300
+   },
+   "O2": {
+    "noop": 250,
+    "one-body": 600,
+    "public": 2500,
+    "cold": 40000,
+    "link-only": 300
+   }
+  }
+ }
+}
