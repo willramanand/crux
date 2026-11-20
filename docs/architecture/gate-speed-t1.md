@@ -95,6 +95,12 @@ The P1c phase end took 5.5 h. Measured parts:
 132. D132 (2, lead call): G3 + G4 run concurrently; G10 (TSan, wall-time-bound tests, D32 class) runs alone after
     both finished (T1.4 Group A follows). D89 bounds and no-retry kept. Cost: G10 wall no longer hidden behind G3 / G4. Alt: timing tests
     out of the concurrent group (rejected: splits one ctest suite across two runs).
+133. D133 (2, lead call b): the ext4 `gen-project` stale c / cpp exes = WSL2 realtime clock stepping back ~0.5 s
+    every ~32 s (not a Crux cache bug: crux hashes content and was right every time). Fixed in the test:
+    `generate()` moves an edited file not newer than the newest twin output past it (logged). Hazard left:
+    `benchmark_builds.py` incremental edits on WSL can hit the same step (ninja / cargo no-op -> wrong timing, not
+    a verdict); T1.3 / T1.4 WSL timing runs must check it. Alt: content-hash the twins (rejected: twins mimic
+    real users' mtime builds).
 
 ## Steps
 ### 1 [S] Bench flags + Windows load from WSL
