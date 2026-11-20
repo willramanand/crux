@@ -7,6 +7,7 @@
 #include <queue>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 namespace crux {
 namespace {
@@ -90,10 +91,11 @@ struct WorkBudgetExceeded : std::exception {
         return "borrow-check work budget exceeded";
     }
 };
-// S1 calibration (borrow-stopgap.md Notes S1): F = slowest Release rate x 0.5 s, k = 16 x the
-// legit corpus's max units per source byte.
+// Calibration (borrow-stopgap.md Notes S1, R4a.5 recalibration, D144): F bounded by D87 (refusal
+// <= 10 s Debug CPU on every over-budget shape; Release ~0.13 s), k = 16 x the legit corpus's max
+// units per source byte (0.378 after R4a.4).
 constexpr uint64_t borrow_work_floor = 5'200'000;
-constexpr uint64_t borrow_work_per_byte = 9;
+constexpr uint64_t borrow_work_per_byte = 7;
 uint64_t saturating_multiply(uint64_t a, uint64_t b) {
     return b != 0 && a > UINT64_MAX / b ? UINT64_MAX : a * b;
 }
@@ -465,6 +467,14 @@ class Locals {
     }
     bool contains(int key) const {
         return find(key) != nullptr;
+    }
+    // Read access: no copy.
+    const Local& at(int key) const {
+        const Local* local = find(key);
+        if (!local) {
+            throw std::out_of_range("internal error: missing local in borrow checking");
+        }
+        return *local;
     }
     // Mutable access: copies the shared path and leaf first.
     Local& at(int key) {
@@ -1014,12 +1024,20 @@ class BorrowChecker {
         return std::any_of(tags->begin(), tags->end(),
                            [&](size_t variant) { return !named.contains(variant); });
     }
+    // The local a place's root names, for writing: Locals::at copies the shared trie path.
     static Local* local_at(State& state, const Path& path) {
         if (!path.root.starts_with("local:")) {
             return nullptr;
         }
         const int id = std::stoi(path.root.substr(6));
         return state.locals().contains(id) ? &state.locals().at(id) : nullptr;
+    }
+    // Read-only: a lookup, no copy of shared nodes (reads must not unshare the CoW state).
+    static const Local* local_find(const State& state, const Path& path) {
+        if (!path.root.starts_with("local:")) {
+            return nullptr;
+        }
+        return state.locals().find(std::stoi(path.root.substr(6)));
     }
     void consume(const Expr& e, State& state) {
         for (const auto& place : places(e, state)) {
@@ -1112,7 +1130,13 @@ class BorrowChecker {
         }
         return result;
     }
-    void access(const Access& place, bool write, const State& state, Span span) {
+    // `site`: the borrow expression this access belongs to (null for a plain access). A loan
+    // taken at that same site and still live is the previous loop iteration's: one id covers
+    // every iteration's loan there, so a conflict with it has lost alias identity (E0902).
+    void access(const Access& place, bool write, const State& state, Span span,
+                const Expr* site = nullptr) {
+        const auto site_loans = site ? identities.find(site) : identities.end();
+        const auto* own = site_loans != identities.end() ? &site_loans->second : nullptr;
         if (!state.reachable) {
             return;
         }
@@ -1137,12 +1161,31 @@ class BorrowChecker {
                 loan.path.fields[place.path.fields.size()] == static_cast<size_t>(-1)) {
                 continue;
             }
-            source.fail(certain && place.certain ? "E0202" : "E0902",
-                        "access conflicts with a live " +
-                            std::string(loan.mut ? "exclusive" : "shared") +
-                            " loan; merged/conditional loans may require a simpler scope",
-                        span);
+            if (own && std::any_of(own->begin(), own->end(),
+                                   [&](const auto& entry) { return entry.second == id; })) {
+                source.fail("E0902",
+                            "loop-carried reborrow identity requires a more precise analysis",
+                            span);
+            }
+            conflict(loan, certain && place.certain, span);
         }
+    }
+    // D109: every may-conflict is E0202 (a borrow error, not "unsupported"); the message says
+    // whether the loan is live on every path to the access (certain) or on some path only (a
+    // loan merged at a join, or a place reached through a reference with several targets). The
+    // note points at the loan. E0902 stays for lost alias identity: a conflict with the site's
+    // own loop-carried loan (access `site`) and the provenance sites.
+    [[noreturn]] void conflict(const Loan& loan, bool certain, Span span) {
+        const auto [line, column] = source.position(loan.span.start);
+        const std::string kind = loan.mut ? "exclusive" : "shared";
+        const std::string at = std::to_string(line) + ":" + std::to_string(column);
+        Diagnostic diagnostic{"E0202",
+                              certain ? "access conflicts with " + kind + " loan at " + at
+                                      : "access may conflict: " + kind +
+                                            " loan live on a path through " + at,
+                              span, source.locate(span)};
+        diagnostic.related.push_back({source.locate(loan.span), kind + " loan taken here"});
+        source.fail(std::move(diagnostic));
     }
     Reference borrow(const Expr& point, const Access& place, bool mut, State& state) {
         if (mut && !place.mut) {
@@ -1157,7 +1200,7 @@ class BorrowChecker {
             source.fail("E0902", "loop-carried reborrow identity requires a more precise analysis",
                         point.span);
         }
-        access(place, mut, state, point.span);
+        access(place, mut, state, point.span, &point);
         if (found == by_path.end()) {
             by_path[std::move(key)] = id;
             add_loan({place.path, mut, point.span, place.handle_read});
@@ -1223,16 +1266,35 @@ class BorrowChecker {
         }
         state.held.clear();
         if (!loaned) {
-            return; // no loan into a closing local: none can outlive it
+            // No loan into a closing local, so none can outlive it. This relies on the scope
+            // lists: every root still in the state at `level` is one of `symbols` (inner scopes
+            // closed theirs; temporaries and arm payloads are listed too, Notes a4). The test
+            // hook re-runs the full scan and turns a skipped E0204 into an internal error.
+            if (close_check()) {
+                if (const auto* missed = outliving_loan(state, level)) {
+                    throw std::logic_error(
+                        "internal error: scope close skipped a loan that outlives its storage "
+                        "(root '" +
+                        missed->path.root + "')");
+                }
+            }
+            return;
         }
+        if (const auto* outliving = outliving_loan(state, level)) {
+            source.fail("E0204", "a reference would outlive its source storage", outliving->span);
+        }
+    }
+    // The first active loan whose root storage is declared at `level` or deeper (closing now).
+    const Loan* outliving_loan(const State& state, int level) const {
         for (const auto& [id, certain] : active(state)) {
             (void)certain;
-            auto root = root_scopes.find(loans.at(static_cast<size_t>(id)).path.root);
+            const auto& loan = loans.at(static_cast<size_t>(id));
+            auto root = root_scopes.find(loan.path.root);
             if (root != root_scopes.end() && root->second >= level) {
-                source.fail("E0204", "a reference would outlive its source storage",
-                            loans[static_cast<size_t>(id)].span);
+                return &loan;
             }
         }
+        return nullptr;
     }
     void store(State& state, int id, Type type, Value value, int level, Span span) {
         if (!state.reachable) {
@@ -1604,7 +1666,7 @@ class BorrowChecker {
                 for (const auto& place : places(e, state)) {
                     access(place, false, state, e.span);
                     if (e.type.contains_result()) {
-                        auto* local = local_at(state, place.path);
+                        const auto* local = local_find(state, place.path);
                         if (!local) {
                             source.fail("E0902",
                                         "result storage provenance could not be established",
@@ -1936,7 +1998,7 @@ class BorrowChecker {
             }
             if (st.place->kind == Expr::Name) {
                 int id = st.place->symbol;
-                if (!state.locals().at(id).pending_results.empty()) {
+                if (!std::as_const(state).locals().at(id).pending_results.empty()) {
                     source.fail("E0301",
                                 "a result cannot be overwritten before it is handled or discarded",
                                 st.span);
@@ -1946,7 +2008,7 @@ class BorrowChecker {
                                 "self-move and overlapping move/reassignment are forbidden",
                                 st.span);
                 }
-                int level = state.locals().at(id).scope;
+                const int level = std::as_const(state).locals().at(id).scope;
                 store(state, id, st.type, std::move(value), level, st.span);
             } else if (st.place->kind != Expr::Index) {
                 // Array elements are copyable values without references or result obligations.
@@ -2236,6 +2298,12 @@ class BorrowChecker {
     // work per function on stderr, so a test can show it stays linear in the body.
     static bool liveness_work_report() {
         static const bool on = environment_value("CRUX_INTERNAL_LIVENESS_WORK").value_or("") == "1";
+        return on;
+    }
+    // Test hook (a5): CRUX_INTERNAL_CLOSE_CHECK=1 makes close() verify its no-loan shortcut
+    // with the full E0204 scan (a consistency check for tests; it changes no verdict).
+    static bool close_check() {
+        static const bool on = environment_value("CRUX_INTERNAL_CLOSE_CHECK").value_or("") == "1";
         return on;
     }
     void compute_liveness() {

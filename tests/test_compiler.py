@@ -1975,7 +1975,8 @@ class CompilerTests(unittest.TestCase):
         # old binary stopped with "did not converge within 256 iterations"). Cubic in N (N rounds
         # of N statements over N references): about a minute per compile in Debug, hence its own
         # ctest that runs beside conformance. 85.8M work units: over the default borrow work
-        # budget (borrow-stopgap.md D54), so it runs with the budget lifted.
+        # budget (borrow-stopgap.md D54; still over after R4a.5: 90.6M units), so it runs with the
+        # budget lifted. A write to y once the loan reached rN is a may-conflict: E0202 (D109).
         def check(text):
             return subprocess.run([str(COMPILER),"check",str(self.fixture(text)),"--format","json",
                                    "--borrow-work-scale","0"],
@@ -1983,15 +1984,16 @@ class CompilerTests(unittest.TestCase):
         accepted=check(self.loan_chain(260))
         self.assertEqual(accepted.returncode,0,accepted.stdout[:2000])
         rejected=self.envelope(check(self.loan_chain(260,"y = 1;")))
-        self.assertIn("E0902",[d["code"] for d in rejected["diagnostics"]],rejected)
+        self.assertIn("E0202",[d["code"] for d in rejected["diagnostics"]],rejected)
 
     def test_nested_loop_verdicts(self):
         # Review finding: re-analysis from the previous head must not change a loop's verdict.
         # The same loop alone and nested inside 1 and 3 enclosing loops gets the same result.
-        # Verdicts, not cost: the borrow work budget is lifted (borrow-stopgap.md D54).
+        # Verdicts at the default budget: the largest (the 40-link chain in 3 loops) spends ~0.42M
+        # units under the a4 engine, inside the floor (R4a.5 re-sorted D54: no longer lifted, D107).
         chain=self.loan_chain
         def verdict(text):
-            result=self.invoke("check",self.fixture(text),"--format","json","--borrow-work-scale","0")
+            result=self.invoke("check",self.fixture(text),"--format","json")
             return result.returncode,sorted(d["code"] for d in self.envelope(result)["diagnostics"])
         def wrapped(prefix,loop,tail,wrap):
             for _ in range(wrap):
@@ -2154,13 +2156,13 @@ class CompilerTests(unittest.TestCase):
 
     def borrow_scaling(self,sizes,cpu_ratio=None):
         # D106: borrow work linear in the body. Each probe at n and 4n: units ratio <= 4.4 and
-        # units / source byte <= 9 (D52 k); with cpu_ratio, CPU time ratio too. The budget is
+        # units / source byte <= 7 (D52 k, recalibrated at R4a.5: D144); with cpu_ratio, CPU time ratio too. The budget is
         # lifted, so the old engine's superlinear shapes report their units instead of E0002.
         for name,n in sizes.items():
             (small,_,cpu_small),(large,size,cpu_large)=(self.scaling_units(name,k) for k in (n,4*n))
             with self.subTest(probe=name,units=(small,large),bytes=size,cpu=(cpu_small,cpu_large)):
                 self.assertLessEqual(large/small,4.4)
-                self.assertLessEqual(large/size,9)
+                self.assertLessEqual(large/size,7)
                 if cpu_ratio: self.assertLessEqual(cpu_large/max(cpu_small,0.05),cpu_ratio)
 
     def borrow_growth(self,sizes):
@@ -2233,20 +2235,22 @@ class CompilerTests(unittest.TestCase):
     def budget_cases(cls):
         """Over-budget shapes under the a4 engine (D142: superlinear, bounded by the budget). The
         borrow-stopgap.md Problem shapes whiles / seqloops / discards now fit (linear, gated by
-        test_borrow_scaling). A loan chain over the floor takes ~10 s Debug to refuse (units
-        ~1.2 us each, D87 edge until the a5 recalibration), so it is pinned by
-        test_borrow_scaling's growth bound instead."""
+        test_borrow_scaling). R4a.5 recalibration (borrow-stopgap.md Notes R4a.5): every
+        over-budget shape refuses within D87's 10 s Debug CPU, the loan chain included (~2.1 s;
+        the ~10 s seen at a4 did not reproduce)."""
         chain="var x: i32 = 0; var y: i32 = 0; "+"".join(f"var r{i}: &i32 = &x; " for i in range(241))
         for i in range(1,241):
             chain+=f"while (c) {{ r{i} = r{i - 1}; "
         chain+="r0 = &y; "+"}"*240+" discard r240;"
         return {
-            # A loan chain carried one level per nested loop (nloops3): ~2 s Debug to refuse.
+            # 160-link loan chain (21.5M units lifted): ~2.1 s Debug to refuse.
+            "loan chain": ("f",cls.loan_chain(160).split(";",1)[1].rsplit(" fn main()",1)[0]),
+            # A loan chain carried one level per nested loop (nloops3): ~0.8 s Debug to refuse.
             "nested loops": ("g","fn g(c: bool) { "+chain+" }"),
-            # One borrow per nesting level (nloops2): ~9.8M units lifted, ~1.3 s Debug to refuse.
+            # One borrow per nesting level (nloops2): ~9.8M units lifted, ~0.6 s Debug to refuse.
             "nested borrows": ("g",cls.nested_borrows(300)),
             # 3000 borrowers all live across 3000 branches: every prune scans them (n^2 units,
-            # refused after ~2 s Debug). Before the scans were metered it was accepted: 10.6 s
+            # refused after ~1 s Debug). Before the scans were metered it was accepted: 10.6 s
             # Debug at 2000, units linear.
             "live borrowers": ("g",cls.live_borrowers(3000)),
         }
@@ -2327,6 +2331,64 @@ class CompilerTests(unittest.TestCase):
         ]
         for body,code in cases:
             self.reject("module ref_flow;"+body,code,"unsupported" if code=="E0902" else "error")
+
+    def test_conflict_messages(self):
+        # D109 (r4-foundations.md a5): every may-conflict is E0202, an error, not E0902
+        # "unsupported". The message says whether the loan is live on every path (certain) or
+        # on some path only, names the loan's line:column and a note points at it. E0902 stays
+        # for lost alias identity: one loan id stands for every iteration's loan at a site.
+        cases=[
+            ("path","fn f(c: bool) { var x: i32 = 1; var y: i32 = 2; var r: &i32 = &y; if (c) { r = &x; } x = 3; discard r; }",
+             "E0202","error","&x","access may conflict: shared loan live on a path through {at}","shared loan taken here"),
+            ("certain","fn f() { var x: i32 = 1; let r: &mut i32 = &mut x; x = 2; discard r; }",
+             "E0202","error","&mut x","access conflicts with exclusive loan at {at}","exclusive loan taken here"),
+            ("identity","fn f(flag: bool) { var x = 1; var r = &mut x; while (flag) { let child = &mut *r; r = move child; } }",
+             "E0902","unsupported",None,"loop-carried reborrow identity requires a more precise analysis",None),
+        ]
+        for name,body,code,status,loan,message,note in cases:
+            with self.subTest(case=name):
+                text="module conflicts; "+body+" fn main() {}"
+                data=self.reject(text,code,status)
+                self.assertEqual(len(data["diagnostics"]),1,data)
+                diagnostic=data["diagnostics"][0]
+                if loan is None:
+                    self.assertEqual(diagnostic["message"],message)
+                    self.assertEqual(diagnostic["related"],[])
+                    continue
+                column=text.index(loan)+1
+                self.assertEqual(diagnostic["message"],message.format(at=f"1:{column}"))
+                self.assertEqual([(r["message"],r["span"]["start_column"]) for r in diagnostic["related"]],
+                                 [(note,column)])
+
+    def test_close_shortcut_holds(self):
+        # close() skips its E0204 scan when no closing local has a loan (a4 review). It relies on
+        # the scope lists naming every local declared at the closing level (bindings, `if let`
+        # and arm payloads, call temporaries). CRUX_INTERNAL_CLOSE_CHECK=1 re-runs the full scan
+        # behind the shortcut and reports a skipped E0204 as an internal error (E9000); verdicts
+        # must not change.
+        cases=[
+            "enum E{data{n:i32},}fn main(){let outer=1;var escaped=&outer;{let e=E.data{n:2};escaped=match &e{.data{n}=>n,};}let x=*escaped;}",
+            "enum E{data{n:i32},}fn get(e:&E):&i32{let local=E.data{n:1};return match &local{.data{n}=>n,};}fn main(){}",
+            "fn main(){var escaped:&i32?=null;{let x=1;escaped=&x;}if let r=escaped{let seen=*r;}}",
+            "struct Item{n:i32;} enum E{a{item:own Item},} fn main(){let e=E.a{item:new Item{n:1}};let r=match move e{.a{item}=>&item.n,};let n=*r;}",
+            "fn main(){var x=1;var r=&x;{let y=2;{let z=3;r=&z;}}discard r;}",
+            "fn main(){var x=1;var r=&x;while(x<3){let y=x;if(y>1){r=&y;break;}x+=1;}discard r;}",
+            "struct P{v:i32;} fn mk():P{return P{v:1};} fn P.get(self:&P):i32{return self.v;} fn main(){var t=0;{let x=mk().get();t=x;}{let y=&t;discard y;}}",
+            "enum O{some{v:i32},none,} fn main(){var x=1;var r=&x;let o=O.some{v:2};match o{.some{v}=>{r=&v;},.none=>{},}discard r;}",
+            "fn main(){var x=1;var r=&x;{var y=2;let s=&y;r=s;}discard r;}",
+            "fn main(){var x=1;{let r=&x;let n=*r;}x=2;}",
+        ]
+        for index,body in enumerate(cases):
+            with self.subTest(body=body[:100]):
+                source=self.fixture("module close_check; "+body,f"close_check_{index}")
+                def codes(**env):
+                    result=subprocess.run([str(COMPILER),"check",str(source),"--format","json"],cwd=WORK,
+                                          capture_output=True,text=True,encoding="utf-8",timeout=120,
+                                          env=dict(os.environ,**env))
+                    return [d["code"] for d in self.envelope(result)["diagnostics"]]
+                plain,checked=codes(),codes(CRUX_INTERNAL_CLOSE_CHECK="1")
+                self.assertNotIn("E9000",checked)
+                self.assertEqual(checked,plain)
 
     def test_runtime_checks(self):
         bodies = [

@@ -8,7 +8,7 @@
   "slow": {
     "seeds": 20000,
     "start": 0,
-    "imprecise": 69,
-    "over_strict": 32
+    "imprecise": 51,
+    "over_strict": 48
   }
 }
