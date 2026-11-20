@@ -2117,29 +2117,23 @@ class BorrowChecker {
 };
 } // namespace
 
-void check_borrows(Program& program, uint64_t& work) {
+namespace {
+// One recovery per function (D201). D100: a refused (or rejected) body's units count too.
+void check_borrow_functions(Program& program, uint64_t& work) {
     const auto add_work = [&] {
         work = borrow_work() > UINT64_MAX - work ? UINT64_MAX : work + borrow_work();
     };
     for (size_t index : program.order) {
         auto& unit = *program.units[index];
-        try {
-            for (auto& function : unit.module.functions) {
-                try {
-                    BorrowChecker(*unit.source, function, program).run();
-                } catch (const Stop&) {
-                    add_work(); // D100: a refused (or rejected) body's units count too
-                    throw;
-                }
+        for (auto& function : unit.module.functions) {
+            try {
+                recover(*unit.source,
+                        [&] { BorrowChecker(*unit.source, function, program).run(); });
+            } catch (const Stop&) {
                 add_work();
+                throw;
             }
-        } catch (const Stop&) {
-            if (index != 0) {
-                auto& entry = *program.units[0]->source;
-                entry.diagnostics.insert(entry.diagnostics.end(), unit.source->diagnostics.begin(),
-                                         unit.source->diagnostics.end());
-            }
-            throw;
+            add_work();
         }
     }
     struct Caller {
@@ -2178,23 +2172,39 @@ void check_borrows(Program& program, uint64_t& work) {
         }
     }
     for (const auto& unit : program.units) {
-        try {
-            for (const auto& function : unit->module.functions) {
+        for (const auto& function : unit->module.functions) {
+            recover(*unit->source, [&] {
                 if (!function.destructor_target.empty() && function.replaces_parameters[0]) {
                     unit->source->fail("E0210",
                                        "a destructor cannot replace the object being destroyed, "
                                        "including through a helper call",
                                        function.replacement_spans[0]);
                 }
-            }
-        } catch (const Stop&) {
-            if (unit.get() != program.units[0].get()) {
-                auto& entry = *program.units[0]->source;
-                entry.diagnostics.insert(entry.diagnostics.end(), unit->source->diagnostics.begin(),
-                                         unit->source->diagnostics.end());
-            }
-            throw;
+            });
         }
+    }
+}
+} // namespace
+
+void check_borrows(Program& program, uint64_t& work) {
+    // Diagnostics reach the entry source once, in report order (D202); any error stops the
+    // build after every function was checked.
+    auto& entry = *program.units[0]->source;
+    const size_t entry_start = entry.diagnostics.size();
+    std::vector<std::pair<const Source*, size_t>> starts;
+    starts.reserve(program.units.size());
+    for (const auto& unit : program.units) {
+        starts.emplace_back(unit->source, unit->source->diagnostics.size());
+    }
+    try {
+        check_borrow_functions(program, work);
+    } catch (const Stop&) {
+        merge_diagnostics(entry, entry_start, starts);
+        throw;
+    }
+    merge_diagnostics(entry, entry_start, starts);
+    if (entry.diagnostics.size() > entry_start) {
+        throw Stop{};
     }
 }
 } // namespace crux

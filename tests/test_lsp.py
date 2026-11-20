@@ -655,6 +655,29 @@ class LspTests(unittest.TestCase):
         client.alive()
         self.assertEqual(client.stop(),0)
 
+    def test_navigation_reaches_a_type_with_a_field_error(self):
+        # A poisoned type (D201) gates checking only: hover and go-to-definition still reach it.
+        text='module main;\n\nstruct Bad {\n    v: Missing;\n}\n\nfn use(b: &Bad) {\n}\n\nfn main() {\n}\n'
+        path=self.write('main.cx',text)
+        client=self.client()
+        client.open(path,text)
+        problems=errors(client.diagnostics(path))
+        self.assertEqual(len(problems),1)
+        self.assertIn('Missing',problems[0]['message'])
+        use=text.index('&Bad')+2
+        request={'textDocument':{'uri':uri(path)},'position':position(text,use,False)}
+        hover=client.result('textDocument/hover',request)
+        self.assertIsNotNone(hover)
+        self.assertIn('struct Bad',hover['contents']['value'])
+        definition=client.result('textDocument/definition',request)
+        self.assertIsNotNone(definition)
+        self.assertEqual(uri_key(definition['uri']),uri_key(uri(path)))
+        declared=text.index('Bad')
+        self.assertEqual(definition['range'],{'start':position(text,declared,False),
+                                              'end':position(text,declared+3,False)})
+        client.alive()
+        self.assertEqual(client.stop(),0)
+
     def test_repeated_type_hovers_keep_the_result_budget(self):
         # S15 holds 2^16 result positions (the 1 MiB layout cap stops the chain at S16). Editor
         # lookups must not spend the program's 4 Mi result budget, or the 65th hover goes blank.

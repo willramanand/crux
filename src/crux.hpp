@@ -33,16 +33,27 @@ struct Diagnostic {
     Span span;
     std::optional<Location> location;
     std::vector<std::pair<Location, std::string>> related = {};
+    // Report order on this thread (Source::fail numbers each diagnostic); merges across units
+    // keep it, so the first diagnostic is the first one reported (editor-tooling-r3.md D202).
+    uint64_t sequence = 0;
 };
 struct Stop final : std::exception {
     const char* what() const noexcept override {
         return "compilation stopped";
     }
 };
+// A use of a declaration that failed to check (`poisoned`): the using declaration stops
+// without a diagnostic of its own (D201). Never escapes check(); recover() absorbs it.
+struct Poisoned final : std::exception {
+    const char* what() const noexcept override {
+        return "use of a declaration that failed to check";
+    }
+};
 struct Source {
     std::string path, text;
     std::vector<Diagnostic> diagnostics;
     [[noreturn]] void fail(std::string code, std::string message, Span span);
+    [[noreturn]] void fail(Diagnostic diagnostic);
     std::pair<size_t, size_t> position(size_t byte) const;
     Location locate(Span span) const;
     void validate();
@@ -77,6 +88,43 @@ size_t error_limit();
 constexpr size_t default_borrow_work_scale = 1;
 void set_borrow_work_scale(size_t scale);
 size_t borrow_work_scale();
+// The E0002 note that ends a file's diagnostics at `limit` (parser and semantic recovery).
+std::string error_limit_note(size_t limit);
+// Failures this thread reported through Source::fail, and the source of the last one.
+struct FailureMark {
+    uint64_t count = 0;
+    Source* source = nullptr;
+};
+FailureMark last_failure();
+// Per-declaration recovery (editor-tooling-r3.md D201, D204). Runs `body`; returns true when it
+// completes. A Poisoned use, or an error `source` reported since entry, returns false: the
+// caller poisons the declaration and moves on. Everything else stays fatal and propagates: a
+// bare Stop (nothing reported), an error reported in another source, an E0002 limit, and the
+// file reaching error_limit() (which first appends the E0002 note).
+template <typename Body> bool recover(Source& source, Body&& body) {
+    const auto before = last_failure().count;
+    try {
+        body();
+        return true;
+    } catch (const Poisoned&) {
+        return false;
+    } catch (const Stop&) {
+        const auto mark = last_failure();
+        if (mark.count == before || mark.source != &source || source.diagnostics.empty() ||
+            source.diagnostics.back().code == "E0002") {
+            throw;
+        }
+    }
+    if (const size_t limit = error_limit(); limit != 0 && source.diagnostics.size() >= limit) {
+        source.fail("E0002", error_limit_note(limit), source.diagnostics.back().span);
+    }
+    return false;
+}
+// Appends each `others` source's diagnostics from its start index to `root`, then orders
+// root's diagnostics from `root_start` on by report order (Diagnostic::sequence). Sources equal
+// to `root` are skipped.
+void merge_diagnostics(Source& root, size_t root_start,
+                       const std::vector<std::pair<const Source*, size_t>>& others);
 // Decimal count without sign or separators; nullopt when malformed or above SIZE_MAX.
 std::optional<size_t> parse_count(const std::string& text);
 std::string json_string(const std::string& value);
@@ -649,6 +697,9 @@ struct Function {
     std::vector<ReplacementCall> replacement_calls;
     S body;
     std::vector<TargetPredicate> target_conditions = {};
+    // The declaration failed to check (editor-tooling-r3.md D201): a use of it aborts the using
+    // declaration silently, so one error never cascades.
+    bool poisoned = false;
 };
 struct Constant {
     std::string name, link_name;
@@ -658,6 +709,7 @@ struct Constant {
     bool public_symbol;
     int symbol = -1;
     std::vector<TargetPredicate> target_conditions = {};
+    bool poisoned = false; // failed to check; uses abort silently (D201)
 };
 struct Import {
     std::string path, alias;
@@ -678,6 +730,7 @@ struct Structure {
     Function* destructor = nullptr;
     std::vector<Field> fields;
     std::vector<TargetPredicate> target_conditions = {};
+    bool poisoned = false; // failed to check; uses abort silently (D201)
 };
 struct Variant {
     std::string name;
@@ -691,6 +744,7 @@ struct Enumeration {
     bool public_symbol = false;
     std::vector<Variant> variants;
     std::vector<TargetPredicate> target_conditions = {};
+    bool poisoned = false; // failed to check; uses abort silently (D201)
 };
 struct GlobalDeclaration {
     std::string name;
@@ -715,6 +769,7 @@ struct TypeAlias {
     size_t depth = 0;
     // Nested result positions of `resolved`, counted with multiplicity (saturating).
     size_t result_positions = 0;
+    bool poisoned = false; // failed to check; uses abort silently (D201)
 };
 struct Module {
     std::string name;
@@ -826,6 +881,10 @@ struct Program {
     // targets are not charged (only their final uses are expanded).
     size_t alias_result_positions = 0;
     size_t alias_targets_resolving = 0;
+    // Set only inside resolve_type_reference (editor navigation): type resolution then returns
+    // poisoned nominal types instead of throwing Poisoned, so hover / definition still reach
+    // them; checking never sees it set.
+    bool navigating = false;
     size_t alias_result_budget = size_t{1} << 22;
     // Result positions per distinct type, by name identity (the TypeName keeps the key alive).
     // Behind a pointer (created on first use), like the maps above, so moving a Program cannot

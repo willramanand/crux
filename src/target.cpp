@@ -143,8 +143,7 @@ void select_target(Source& source, Module& module, const TargetDescription& targ
                                   span, source.locate(span)};
             diagnostic.related.push_back(
                 {source.locate(previous->second.span), "other active definition"});
-            source.diagnostics.push_back(std::move(diagnostic));
-            throw Stop{};
+            source.fail(std::move(diagnostic));
         }
     };
     for (const auto& import : module.imports) {

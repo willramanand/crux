@@ -313,6 +313,69 @@ class Loader {
     }
     // Depth-first over the import graph with an explicit stack, not native recursion: an import
     // chain may be as long as the program, so its length is not limited.
+    // One import of `unit`: resolve, load and record it, then queue the dependency's visit.
+    void follow(Unit& unit, const Import& import, Introduced& introduced,
+                std::vector<Frame>& stack) {
+        if (auto previous = introduced.find(import.alias); previous != introduced.end()) {
+            Diagnostic diagnostic{"E0101",
+                                  "import '" + import_spelling(import.path) +
+                                      "' introduces conflicting name '" + import.alias +
+                                      "'; use 'as Alias' or a qualified name",
+                                  import.span, unit.source->locate(import.span)};
+            diagnostic.related.push_back({unit.source->locate(previous->second.first),
+                                          "conflicts with " + previous->second.second});
+            unit.source->fail(std::move(diagnostic));
+        }
+        introduced.emplace(import.alias,
+                           std::pair{import.span, "import '" + import_spelling(import.path) + "'"});
+        auto selected = request(unit, import, import.path);
+        std::string member;
+        if (!selected.package_entry && !available(unit, import, selected)) {
+            const auto dot = import.path.find_last_of('.');
+            if (dot != std::string::npos) {
+                auto parent = request(unit, import, import.path.substr(0, dot));
+                if (available(unit, import, parent) || parent.package_entry) {
+                    member = import.path.substr(dot + 1);
+                    selected = std::move(parent);
+                }
+            }
+        }
+        const size_t dependency = load(unit, import, selected);
+        if (active.contains(dependency)) {
+            unit.source->fail("E0901",
+                              "cyclic module imports are not implemented: '" +
+                                  import_spelling(import.path) + "'",
+                              import.span);
+        }
+        if (member.empty()) {
+            unit.imports[import.alias] = dependency;
+            if (auto existing = unit.import_paths.find(import.path);
+                existing != unit.import_paths.end() && existing->second != dependency) {
+                unit.source->fail("E0112", "one imported module path selects two identities",
+                                  import.span);
+            }
+            unit.import_paths[import.path] = dependency;
+        } else {
+            auto imported = symbol(unit, import, dependency, member);
+            unit.imported_symbols.emplace(import.alias, imported);
+            unit.symbol_paths.emplace(import.path, std::move(imported));
+        }
+        if (!complete.contains(dependency)) {
+            stack.push_back(enter(dependency));
+        }
+    }
+    // A failed import leaves only its diagnostic (D201): the unit it loaded and the names
+    // resolving to it go, so later imports of that module load it afresh.
+    // An import that failed on a conflicting name never set it: the earlier import keeps it
+    // (D223 first stays).
+    void forget(Unit& unit, const Import& import, size_t loaded, bool alias_taken) {
+        if (!alias_taken) {
+            unit.imports.erase(import.alias);
+        }
+        std::erase_if(names, [&](const auto& entry) { return entry.second >= loaded; });
+        program.units.erase(program.units.begin() + static_cast<ptrdiff_t>(loaded),
+                            program.units.end());
+    }
     void visit(size_t root_index) {
         if (complete.contains(root_index)) {
             return;
@@ -330,55 +393,11 @@ class Loader {
                 continue;
             }
             const auto& import = unit.module.imports[frame.next++];
-            auto& introduced = *frame.introduced;
-            if (auto previous = introduced.find(import.alias); previous != introduced.end()) {
-                Diagnostic diagnostic{"E0101",
-                                      "import '" + import_spelling(import.path) +
-                                          "' introduces conflicting name '" + import.alias +
-                                          "'; use 'as Alias' or a qualified name",
-                                      import.span, unit.source->locate(import.span)};
-                diagnostic.related.push_back({unit.source->locate(previous->second.first),
-                                              "conflicts with " + previous->second.second});
-                unit.source->diagnostics.push_back(std::move(diagnostic));
-                throw Stop{};
-            }
-            introduced.emplace(
-                import.alias,
-                std::pair{import.span, "import '" + import_spelling(import.path) + "'"});
-            auto selected = request(unit, import, import.path);
-            std::string member;
-            if (!selected.package_entry && !available(unit, import, selected)) {
-                const auto dot = import.path.find_last_of('.');
-                if (dot != std::string::npos) {
-                    auto parent = request(unit, import, import.path.substr(0, dot));
-                    if (available(unit, import, parent) || parent.package_entry) {
-                        member = import.path.substr(dot + 1);
-                        selected = std::move(parent);
-                    }
-                }
-            }
-            const size_t dependency = load(unit, import, selected);
-            if (active.contains(dependency)) {
-                unit.source->fail("E0901",
-                                  "cyclic module imports are not implemented: '" +
-                                      import_spelling(import.path) + "'",
-                                  import.span);
-            }
-            if (member.empty()) {
-                unit.imports[import.alias] = dependency;
-                if (auto existing = unit.import_paths.find(import.path);
-                    existing != unit.import_paths.end() && existing->second != dependency) {
-                    unit.source->fail("E0112", "one imported module path selects two identities",
-                                      import.span);
-                }
-                unit.import_paths[import.path] = dependency;
-            } else {
-                auto imported = symbol(unit, import, dependency, member);
-                unit.imported_symbols.emplace(import.alias, imported);
-                unit.symbol_paths.emplace(import.path, std::move(imported));
-            }
-            if (!complete.contains(dependency)) {
-                stack.push_back(enter(dependency)); // invalidates `frame`; the loop re-reads it
+            // One recovery per import (D201); `frame` may move when follow() queues a visit.
+            const size_t loaded = program.units.size();
+            const bool alias_taken = unit.imports.contains(import.alias);
+            if (!recover(*unit.source, [&] { follow(unit, import, *frame.introduced, stack); })) {
+                forget(unit, import, loaded, alias_taken);
             }
         }
     }
@@ -450,21 +469,29 @@ class Loader {
         }
         return prefix + relative.generic_string();
     }
+    // Every unit's diagnostics, once, in report order (D202). Loaded units start empty.
+    void merge(size_t entry_start) {
+        std::vector<std::pair<const Source*, size_t>> loaded;
+        loaded.reserve(program.units.size());
+        for (const auto& unit : program.units) {
+            loaded.emplace_back(unit->source, 0);
+        }
+        merge_diagnostics(entry, entry_start, loaded);
+    }
     Program run() {
+        const size_t entry_start = entry.diagnostics.size();
         try {
             visit(0);
             for (auto& unit : program.units) {
                 unit->runtime_path = runtime_path(*unit);
             }
         } catch (const Stop&) {
-            for (const auto& unit : program.units) {
-                if (unit->source != &entry) {
-                    entry.diagnostics.insert(entry.diagnostics.end(),
-                                             unit->source->diagnostics.begin(),
-                                             unit->source->diagnostics.end());
-                }
-            }
+            merge(entry_start);
             throw;
+        }
+        merge(entry_start);
+        if (entry.diagnostics.size() > entry_start) {
+            throw Stop{};
         }
         return std::move(program);
     }

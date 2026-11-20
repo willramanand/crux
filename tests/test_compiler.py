@@ -4272,6 +4272,77 @@ fn main(): i32 {
         missing=self.envelope(self.invoke("check",WORK/"missing-again.cx","--format","json"))
         self.assertEqual(missing["diagnostics"][0]["code"],"E9000")
 
+    def test_semantic_recovery_per_declaration(self):
+        # R3b.1 (editor-tooling-r3.md D201): every phase keeps checking after a failed
+        # declaration and reports each one; uses of a failed declaration stay silent.
+        def codes(source, *options):
+            data = self.envelope(self.invoke("check", source, "--format", "json", *options))
+            self.assertEqual(data["status"], "error", data)
+            return [d["code"] for d in data["diagnostics"]]
+        phases = {
+            "declare": ("module p; struct A{n:i32;} struct A{n:i32;} fn f(){} fn f(){} fn main(){}",
+                        ["E0101", "E0101"]),
+            # D223: the first declaration stays usable, so a use checks against it.
+            "declare_first": ("module p; fn f():i32{return 1;} fn f():bool{return true;} "
+                              "fn main(){let x:bool=f();}", ["E0101", "E0102"]),
+            "const": ("module p; const A: i32 = nope(); const B: i32 = missing(); "
+                      "fn g(a: u8[A]){} struct S{a:u8[B];} fn main():i32{let c: u8[A] = [0; A]; return A + B;}",
+                      ["E0100", "E0100"]),
+            "signature": ("module p; fn f(x: Unknown1){} fn g(): Unknown2 {} struct S{v:Unknown3;} "
+                          "fn h(s:S){} fn main(){f(1); let s:S=S{v:1};}",
+                          ["E0100", "E0100", "E0100"]),
+            "layout": ("module p; struct A{a:A;} struct B{b:B;} struct C{a:A;} "
+                       "fn use(c:&C){} fn main(){}", ["E0102", "E0102"]),
+            # A user declared before the recursive type: the failing chain is poisoned whole,
+            # so the cycle reports once (D224).
+            "layout_user_first": ("module p; struct C{a:A;} struct A{a:A;} fn main(){}", ["E0102"]),
+            "layout_optional": ("module p; struct C{a:A?;} struct A{a:A?;} fn main(){}", ["E0102"]),
+            "layout_array": ("module p; struct C{a:A[2];} struct A{a:A[2];} fn main(){}", ["E0102"]),
+            "layout_mutual": ("module p; struct C{a:A;} struct A{b:B;} struct B{a:A;} fn main(){}",
+                              ["E0102"]),
+            "body": ("module p; fn a():i32{return true;} fn b(){let x:bool=1;} fn main(){a(); b();}",
+                     ["E0102", "E0102"]),
+            "borrow": ("module p; struct Item{n:i32;} fn take(x:own Item){} "
+                       "fn a():i32{let x=new Item{n:1};take(move x);return x.n;} "
+                       "fn b():i32{let y=new Item{n:2};take(move y);return y.n;} fn main(){}",
+                       ["E0201", "E0201"]),
+        }
+        for phase, (text, expected) in phases.items():
+            with self.subTest(phase=phase):
+                self.assertEqual(codes(self.fixture(text)), expected)
+        # Loader: each failed import reports; later imports still load.
+        source = self.module_fixture({"main.cx": "module app; import missing_one; import data; "
+                                                 "import missing_two; fn main(){}",
+                                      "data.cx": "module data; pub fn answer():i32{return 1;}"})
+        self.assertEqual(codes(source), ["E0110", "E0110"])
+        # An import error recovered from earlier stays ahead of a later unit's E0123 (D202).
+        source = self.module_fixture({"main.cx": "module app; import missing_one; import dep; fn main(){}",
+                                      "dep.cx": 'module dep; @target::family("posix") fn s(){} '
+                                                '@target::os("linux") fn s(){}'})
+        self.assertEqual(codes(source, "--target", "linux-x64"), ["E0110", "E0123"])
+        # An imported unit's errors come first (dependency order); the importer's uses of its
+        # failed declarations stay silent, its own errors still report.
+        source = self.module_fixture({"main.cx": "module app; import dep; "
+                                                 "fn main(){dep::f(1);} fn g(){let x:bool=1;}",
+                                      "dep.cx": "module dep; pub fn f(x: Missing){}"})
+        data = self.envelope(self.invoke("check", source, "--format", "json"))
+        self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0100", "E0102"], data)
+        self.assertTrue(data["diagnostics"][0]["primary_span"]["file"].endswith("dep.cx"), data)
+        # The per-file cutoff (D204) applies to semantic errors too.
+        many = self.fixture("module p; " + "".join(f"fn case{i}(){{let x:bool={i};}} " for i in range(40)))
+        default = codes(many)
+        self.assertEqual(default.count("E0102"), 32, default)
+        self.assertEqual(default[-1], "E0002", default)
+        limited = codes(many, "--error-limit", "3")
+        self.assertEqual(limited, ["E0102"] * 3 + ["E0002"])
+        self.assertEqual(codes(many, "--error-limit", "0"), ["E0102"] * 40)
+        # Any error -> no object (D203).
+        executable = many.parent / "must-not-exist.exe"
+        self.envelope(self.invoke("build", many, "-o", executable, "--format", "json"))
+        self.assertFalse(executable.exists())
+        capabilities = json.loads(self.invoke("capabilities", "--format", "json").stdout)
+        self.assertEqual(capabilities["semantic_recovery"], "declarations")
+
     def test_parser_recovery_never_generates_code(self):
         source=self.fixture("module recovery; fn main(){let first=; let second=; return;}")
         executable=source.parent/"must-not-exist.exe"

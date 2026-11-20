@@ -213,11 +213,7 @@ class Parser {
             throw Stop{};
         }
         if (const size_t limit = error_limit(); limit != 0 && s.diagnostics.size() >= limit) {
-            s.fail("E0002",
-                   "stopped after " + std::to_string(limit) +
-                       " errors in this file; raise or disable the cutoff with --error-limit N "
-                       "(0 = unlimited)",
-                   peek().span);
+            s.fail("E0002", error_limit_note(limit), peek().span);
         }
         if (pos == origin && peek().kind != Token::End) {
             take();

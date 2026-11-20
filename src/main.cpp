@@ -167,7 +167,8 @@ void capabilities(const TargetDescription& selected) {
         << ","
            "\"ownership_analysis\":\"intraprocedural_loans_resource_moves_and_cleanup\","
            "\"conservative_analysis_diagnostic\":\"E0902\",\"parser_recovery\":\"statements_and_"
-           "declarations\",\"cache_scope\":\"whole_local_module_graph\"}\n";
+           "declarations\",\"semantic_recovery\":\"declarations\",\"cache_scope\":\"whole_local_"
+           "module_graph\"}\n";
 }
 // Emptied on creation (a crashed run may have left files) and removed on scope exit.
 struct ScratchDirectory {

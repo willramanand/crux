@@ -23,9 +23,33 @@
 #endif
 
 namespace crux {
+namespace {
+thread_local FailureMark failures;
+} // namespace
 [[noreturn]] void Source::fail(std::string code, std::string message, Span span) {
-    diagnostics.push_back({std::move(code), std::move(message), span, locate(span)});
+    fail(Diagnostic{std::move(code), std::move(message), span, locate(span)});
+}
+[[noreturn]] void Source::fail(Diagnostic diagnostic) {
+    diagnostic.sequence = ++failures.count;
+    failures.source = this;
+    diagnostics.push_back(std::move(diagnostic));
     throw Stop{};
+}
+FailureMark last_failure() {
+    return failures;
+}
+void merge_diagnostics(Source& root, size_t root_start,
+                       const std::vector<std::pair<const Source*, size_t>>& others) {
+    for (const auto& [source, start] : others) {
+        if (source != &root && start < source->diagnostics.size()) {
+            root.diagnostics.insert(root.diagnostics.end(),
+                                    source->diagnostics.begin() + static_cast<ptrdiff_t>(start),
+                                    source->diagnostics.end());
+        }
+    }
+    std::stable_sort(
+        root.diagnostics.begin() + static_cast<ptrdiff_t>(root_start), root.diagnostics.end(),
+        [](const Diagnostic& a, const Diagnostic& b) { return a.sequence < b.sequence; });
 }
 std::pair<size_t, size_t> Source::position(size_t byte) const {
     const size_t end = std::min(byte, text.size());
@@ -108,6 +132,11 @@ void set_error_limit(size_t limit) {
 }
 size_t error_limit() {
     return configured_error_limit.load(std::memory_order_relaxed);
+}
+std::string error_limit_note(size_t limit) {
+    return "stopped after " + std::to_string(limit) +
+           " errors in this file; raise or disable the cutoff with --error-limit N "
+           "(0 = unlimited)";
 }
 std::optional<size_t> parse_count(const std::string& text) {
     if (text.empty()) {

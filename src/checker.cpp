@@ -148,6 +148,9 @@ Wide fold_length_value(Program& program, Unit& unit, const Expr& e, const LocalN
                             "constant '" + e.text + "' is private to module " + target->name,
                             e.span);
             }
+            if (constant.poisoned) {
+                throw Poisoned{};
+            }
             if (!constant.expr->constant) {
                 source.fail("E0102",
                             "array length constant '" + e.text +
@@ -289,6 +292,7 @@ size_t result_positions(Program& program, const Type& type) {
     memo.emplace(type.name.identity(), std::pair{type.name, count});
     return count;
 }
+void finish_alias(Program& program, Unit& owner, TypeAlias& alias, size_t outer_level);
 // Resolves an alias target once, in its declaring unit (imports and constants are the
 // declaring module's). Diagnostics point at the declaration.
 void resolve_alias(Program& program, Unit& owner, TypeAlias& alias) {
@@ -298,8 +302,23 @@ void resolve_alias(Program& program, Unit& owner, TypeAlias& alias) {
     if (alias.active) {
         owner.source->fail("E0102", "cyclic type alias '" + alias.name + "'", alias.span);
     }
+    if (alias.poisoned) {
+        throw Poisoned{};
+    }
     alias.active = true;
     const auto outer_level = std::exchange(program.alias_level, 0);
+    try {
+        finish_alias(program, owner, alias, outer_level);
+    } catch (...) {
+        // Poisoned (D201): uses abort silently, and the stale `active` mark cannot later
+        // report a cycle that is not there.
+        alias.active = false;
+        alias.poisoned = true;
+        program.alias_level = outer_level;
+        throw;
+    }
+}
+void finish_alias(Program& program, Unit& owner, TypeAlias& alias, size_t outer_level) {
     // Scoped like resolve_type's Nesting: a diagnostic thrown from the target must not leave
     // later uses uncharged (recovery continues with other declarations).
     struct Resolving {
@@ -430,6 +449,10 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
     }
     if (TypeAlias* found_alias = find_alias(*target, member)) {
         TypeAlias& alias = *found_alias;
+        // Poison gates checking only: an editor lookup still reaches a resolved target (D224).
+        if (alias.poisoned && !(program.navigating && alias.resolved)) {
+            throw Poisoned{};
+        }
         if (target != &unit.module && !alias.public_symbol) {
             unit.source->fail("E0111",
                               "type alias '" + type.name + "' is private to module " + target->name,
@@ -465,6 +488,9 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
             unit.source->fail(
                 "E0111", "type '" + type.name + "' is private to module " + target->name, span);
         }
+        if (enumeration->second->poisoned && !program.navigating) {
+            throw Poisoned{};
+        }
         return enumeration->second->type;
     }
     if (found == program.structures->end()) {
@@ -476,6 +502,9 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
     if (target != &unit.module && !found->second->public_symbol) {
         unit.source->fail("E0111", "type '" + type.name + "' is private to module " + target->name,
                           span);
+    }
+    if (found->second->poisoned && !program.navigating) {
+        throw Poisoned{};
     }
     return found->second->type;
 }
@@ -504,7 +533,9 @@ Type resolve_type(Program& program, Unit& unit, const Type& type, Span span,
                               "into names that spell the whole type",
                           span);
     }
-    if (program.traits_final) {
+    // Navigation only names the type: storage rules are checking's (a poisoned type has no
+    // layout to check them against).
+    if (program.traits_final && !program.navigating) {
         validate_array_storage(program, *unit.source, resolved, span);
         // One charge per spelled use: the outermost frame, not inside an alias target.
         if (program.type_nesting == 1 && program.alias_targets_resolving == 0) {
@@ -521,6 +552,7 @@ struct Binding {
     WideConstant constant;
     std::optional<double> floating_constant = {};
     std::string link_name;
+    bool poisoned = false;
 };
 // Struct layout arithmetic, saturating just above the storage limit (no overflow).
 constexpr uint64_t saturated_size = storage_limit + 1;
@@ -895,6 +927,9 @@ class Checker {
         if (target != &module && !found->second->public_symbol) {
             s.fail("E0111", "enum '" + name + "' is private to module " + target->name, span);
         }
+        if (found->second->poisoned) {
+            throw Poisoned{};
+        }
         return found->second;
     }
     std::optional<std::pair<Enumeration*, size_t>>
@@ -1171,6 +1206,9 @@ class Checker {
             s.fail("E0102", "type '" + type.name + "' has no fields", span);
         }
         const auto& structure = *found->second;
+        if (structure.poisoned) {
+            throw Poisoned{};
+        }
         if (structure.module_name != module.name && !structure.public_symbol) {
             s.fail("E0111", "containing type is private to module " + structure.module_name, span);
         }
@@ -1201,9 +1239,16 @@ class Checker {
         }
         return *imported;
     }
+    // A failed signature makes every call silent (D201).
+    static Function* usable(Function* function) {
+        if (function->poisoned) {
+            throw Poisoned{};
+        }
+        return function;
+    }
     Function* find_function(const std::string& name, Span span) {
         if (functions.contains(name)) {
-            return functions.at(name);
+            return usable(functions.at(name));
         }
         if (name.find('.') == std::string::npos) {
             const auto* symbol = imported_symbol(unit, name);
@@ -1221,7 +1266,7 @@ class Checker {
                     s.fail("E0111", "function '" + name + "' is private to module " + target->name,
                            span);
                 }
-                return &f;
+                return usable(&f);
             }
         }
         return nullptr;
@@ -1233,6 +1278,9 @@ class Checker {
         auto structure = program.structures->find(type.name);
         if (structure == program.structures->end()) {
             s.fail("E0102", "type '" + type.name + "' has no methods", span);
+        }
+        if (structure->second->poisoned) {
+            throw Poisoned{};
         }
         if (structure->second->module_name != module.name && !structure->second->public_symbol) {
             s.fail("E0111",
@@ -1250,7 +1298,7 @@ class Checker {
                 if (&target->module != &module && !f.public_symbol) {
                     s.fail("E0111", "method '" + qualified_name + "' is private", span);
                 }
-                return &f;
+                return usable(&f);
             }
             for (const auto& f : structure->second->fields) {
                 if (f.name == name) {
@@ -1336,6 +1384,9 @@ class Checker {
                     s.fail("E0111", "constant '" + name + "' is private to module " + target->name,
                            span);
                 }
+                if (c.poisoned) {
+                    throw Poisoned{};
+                }
                 return {c.type,     c.symbol, false, c.expr->constant, c.expr->floating_constant,
                         c.link_name};
             }
@@ -1343,6 +1394,9 @@ class Checker {
         }
         for (auto i = scopes.rbegin(); i != scopes.rend(); ++i) {
             if (i->contains(name)) {
+                if (i->at(name).poisoned) {
+                    throw Poisoned{};
+                }
                 return i->at(name);
             }
         }
@@ -1351,6 +1405,9 @@ class Checker {
             const auto& constants = program.units[symbol->unit]->module.constants;
             for (const auto& constant : constants) {
                 if (constant.name == symbol->name) {
+                    if (constant.poisoned) {
+                        throw Poisoned{};
+                    }
                     return {constant.type,
                             constant.symbol,
                             false,
@@ -2833,74 +2890,111 @@ class Checker {
     // unsupported.
     void constants() {
         for (auto& f : module.functions) {
-            if (!f.destructor_target.empty()) {
+            if (!f.destructor_target.empty() || f.poisoned) {
                 continue;
             }
-            if (functions.contains(f.name)) {
-                s.fail("E0101", "duplicate function '" + f.name + "'", f.span);
+            if (!recover(s, [&] {
+                    if (functions.contains(f.name)) {
+                        s.fail("E0101", "duplicate function '" + f.name + "'", f.span);
+                    }
+                    functions[f.name] = &f;
+                })) {
+                f.poisoned = true;
             }
-            functions[f.name] = &f;
         }
         for (auto& c : module.constants) {
-            if (functions.contains(c.name)) {
-                s.fail("E0101", "constant conflicts with function '" + c.name + "'", c.span);
+            if (c.poisoned || recover(s, [&] { constant(c); })) {
+                continue;
             }
-            c.type = resolve_type(program, unit, c.type, c.span);
-            if (c.type.contains_borrow()) {
-                s.fail("E0204", "borrowed references cannot be stored in globals", c.span);
-            }
-            // This pass runs before struct fields and enum payloads resolve, so composite
-            // values would report misleading type errors: they are unsupported in constants.
-            if (c.type.form != Type::Named || c.type.bits() == 0 || composite_value(*c.expr)) {
-                s.fail("E0901",
-                       "constant requires a scalar constant expression; composite constants are "
-                       "not implemented",
-                       c.span);
-            }
-            constant_initializer = true;
-            expression(c.expr, c.type);
+            // Still bound, so uses abort silently instead of reporting an unknown name.
+            c.poisoned = true;
             constant_initializer = false;
-            if (!c.expr->constant && !c.expr->floating_constant) {
-                s.fail("E0901",
-                       "constant requires a scalar constant expression; function evaluation is not "
-                       "implemented",
-                       c.span);
+            if (!scopes.back().contains(c.name)) {
+                scopes.back()[c.name] = {c.type, -1, false, {}, {}, c.link_name, true};
             }
-            c.symbol =
-                bind(c.name, c.type, false, c.span, c.expr->constant, c.expr->floating_constant);
-            scopes.back()[c.name].link_name = c.link_name;
         }
-        // Unused aliases still report cycles and bounds; importers find them resolved.
+        // Unused aliases still report cycles and bounds; importers find them resolved. A
+        // failure poisons the alias (resolve_alias).
         for (auto& alias : module.aliases) {
-            resolve_alias(program, unit, alias);
+            if (!alias.poisoned) {
+                recover(s, [&] { resolve_alias(program, unit, alias); });
+            }
         }
     }
+    void constant(Constant& c) {
+        if (functions.contains(c.name)) {
+            s.fail("E0101", "constant conflicts with function '" + c.name + "'", c.span);
+        }
+        c.type = resolve_type(program, unit, c.type, c.span);
+        if (c.type.contains_borrow()) {
+            s.fail("E0204", "borrowed references cannot be stored in globals", c.span);
+        }
+        // This pass runs before struct fields and enum payloads resolve, so composite
+        // values would report misleading type errors: they are unsupported in constants.
+        if (c.type.form != Type::Named || c.type.bits() == 0 || composite_value(*c.expr)) {
+            s.fail("E0901",
+                   "constant requires a scalar constant expression; composite constants are "
+                   "not implemented",
+                   c.span);
+        }
+        constant_initializer = true;
+        expression(c.expr, c.type);
+        constant_initializer = false;
+        if (!c.expr->constant && !c.expr->floating_constant) {
+            s.fail("E0901",
+                   "constant requires a scalar constant expression; function evaluation is not "
+                   "implemented",
+                   c.span);
+        }
+        c.symbol = bind(c.name, c.type, false, c.span, c.expr->constant, c.expr->floating_constant);
+        scopes.back()[c.name].link_name = c.link_name;
+    }
+    // Bodies, one recovery each (D201): a failed body restores the checker's block state and
+    // the next function starts clean. Functions whose signature failed are skipped.
     void run(bool executable) {
         if (executable) {
-            auto it = functions.find("main");
-            if (it == functions.end()) {
-                s.fail("E0107", "executable requires fn main() or fn main(): i32", {0, 0});
-            }
-            auto& f = *it->second;
-            if (!f.parameters.empty() || (f.result.name != "void" && f.result.name != "i32")) {
-                s.fail("E0107", "main must take no parameters and return void or i32", f.span);
-            }
+            recover(s, [&] {
+                auto it = functions.find("main");
+                if (it == functions.end()) {
+                    s.fail("E0107", "executable requires fn main() or fn main(): i32", {0, 0});
+                }
+                auto& f = *it->second;
+                if (f.poisoned) {
+                    throw Poisoned{};
+                }
+                if (!f.parameters.empty() || (f.result.name != "void" && f.result.name != "i32")) {
+                    s.fail("E0107", "main must take no parameters and return void or i32", f.span);
+                }
+            });
         }
         for (auto& f : module.functions) {
-            scopes.emplace_back();
-            result = f.result;
-            for (auto& p : f.parameters) {
-                p.symbol = bind(p.name, p.type, p.mutable_binding, p.span);
+            if (f.poisoned) {
+                continue;
             }
-            bool returns = statement(*f.body, false);
-            if (f.result.name != "void" && !returns) {
-                s.fail("E0108",
-                       "non-void function must return on every path (only a literal while "
-                       "(true) without break never completes)",
-                       f.span);
+            const auto depth = scopes.size();
+            const auto loops = loop_breaks.size();
+            if (!recover(s, [&] { body(f); })) {
+                scopes.resize(depth);
+                loop_breaks.resize(loops);
+                constant_initializer = false;
+                allow_unsized = false;
             }
-            scopes.pop_back();
         }
+    }
+    void body(Function& f) {
+        scopes.emplace_back();
+        result = f.result;
+        for (auto& p : f.parameters) {
+            p.symbol = bind(p.name, p.type, p.mutable_binding, p.span);
+        }
+        bool returns = statement(*f.body, false);
+        if (f.result.name != "void" && !returns) {
+            s.fail("E0108",
+                   "non-void function must return on every path (only a literal while "
+                   "(true) without break never completes)",
+                   f.span);
+        }
+        scopes.pop_back();
     }
 };
 // The semantic phases of check(), in order. Each walks every unit (declaration order or
@@ -2920,7 +3014,75 @@ class Phases {
                std::to_string(aggregate_limit) + " levels";
     }
 
+    // Declarations poisoned so far, and how many propagate() has seen.
+    size_t poisonings = 0, propagated = 0;
+    // One declaration under recovery (D201): skipped when poisoned, poisoned when it fails.
+    template <typename Declaration, typename Body>
+    void each(Source& source, Declaration& declaration, Body&& body) {
+        if (!declaration.poisoned && !recover(source, body)) {
+            declaration.poisoned = true;
+            ++poisonings;
+        }
+    }
+    bool poisoned_nominal(const Type& type) const {
+        if (auto found = program.enumerations->find(type.name);
+            found != program.enumerations->end()) {
+            return found->second->poisoned;
+        }
+        auto found = program.structures->find(type.name);
+        return found != program.structures->end() && found->second->poisoned;
+    }
+    // Resolved types are bounded by the type nesting limit, so the recursion is too.
+    bool mentions_poisoned(const Type& type) const {
+        return poisoned_nominal(type) || (type.element && mentions_poisoned(*type.element)) ||
+               (type.error && mentions_poisoned(*type.error));
+    }
+
   public:
+    // A declaration whose resolved signature names a poisoned nominal type is poisoned too, so
+    // later phases and bodies never see a type that failed (declaration order may have resolved
+    // it before it failed). Runs only after new poisonings.
+    void propagate() {
+        if (poisonings == propagated) {
+            return;
+        }
+        const auto fields = [&](const std::vector<Field>& list) {
+            return std::any_of(list.begin(), list.end(),
+                               [&](const Field& field) { return mentions_poisoned(field.type); });
+        };
+        bool changed = true;
+        while (changed) {
+            changed = false;
+            for (auto& unit : program.units) {
+                for (auto& structure : unit->module.structures) {
+                    if (!structure.poisoned && fields(structure.fields)) {
+                        structure.poisoned = changed = true;
+                    }
+                }
+                for (auto& enumeration : unit->module.enumerations) {
+                    if (!enumeration.poisoned &&
+                        std::any_of(
+                            enumeration.variants.begin(), enumeration.variants.end(),
+                            [&](const Variant& variant) { return fields(variant.fields); })) {
+                        enumeration.poisoned = changed = true;
+                    }
+                }
+            }
+        }
+        for (auto& unit : program.units) {
+            for (auto& alias : unit->module.aliases) {
+                alias.poisoned =
+                    alias.poisoned || (alias.resolved && mentions_poisoned(*alias.resolved));
+            }
+            for (auto& function : unit->module.functions) {
+                function.poisoned =
+                    function.poisoned || mentions_poisoned(function.result) ||
+                    std::any_of(function.parameters.begin(), function.parameters.end(),
+                                [&](const Parameter& p) { return mentions_poisoned(p.type); });
+            }
+        }
+        propagated = poisonings;
+    }
     Phases(Program& program, bool executable)
         : program(program), executable(executable), checkers(program.units.size()) {}
     Measured layout(const Type& type, Source& source, Span span) {
@@ -2948,6 +3110,10 @@ class Phases {
                             ? saturated_size
                             : inner.size * type.length;
             return check({{size, inner.align}, depth + 1});
+        }
+        // A by-value use of a type that failed poisons the containing layout (D201).
+        if (poisoned_nominal(type)) {
+            throw Poisoned{};
         }
         if (active.contains(type.name)) {
             source.fail("E0102", "recursive by-value struct layout involving " + type.name, span);
@@ -3017,46 +3183,45 @@ class Phases {
                                 span);
                 }
             };
-            try {
-                for (const auto& import : unit->module.imports) {
-                    declare(import.alias, import.span);
-                }
-                for (auto& structure : unit->module.structures) {
+            for (const auto& import : unit->module.imports) {
+                recover(source, [&] { declare(import.alias, import.span); });
+            }
+            for (auto& structure : unit->module.structures) {
+                each(source, structure, [&] {
                     declare(structure.name, structure.span);
                     structure.module_name = unit->module.name;
                     structure.type = Type{unit->module.name + "." + structure.name};
                     structure.type.traits = std::make_shared<TypeTraits>();
                     (*program.structures)[structure.type.name] = &structure;
-                }
-                for (auto& enumeration : unit->module.enumerations) {
+                });
+            }
+            for (auto& enumeration : unit->module.enumerations) {
+                each(source, enumeration, [&] {
                     declare(enumeration.name, enumeration.span);
                     enumeration.module_name = unit->module.name;
                     enumeration.type = Type{unit->module.name + '.' + enumeration.name};
                     enumeration.type.traits = std::make_shared<TypeTraits>();
                     enumeration.type.traits->enumeration = true;
                     (*program.enumerations)[enumeration.type.name] = &enumeration;
-                }
-                auto& module = unit->module;
-                module.constant_index = std::make_unique<std::map<std::string, size_t>>();
-                module.alias_index = std::make_unique<std::map<std::string, size_t>>();
-                for (size_t i = 0; i < module.constants.size(); ++i) {
+                });
+            }
+            auto& module = unit->module;
+            module.constant_index = std::make_unique<std::map<std::string, size_t>>();
+            module.alias_index = std::make_unique<std::map<std::string, size_t>>();
+            for (size_t i = 0; i < module.constants.size(); ++i) {
+                each(source, module.constants[i], [&] {
                     declare(module.constants[i].name, module.constants[i].span);
                     (*module.constant_index)[module.constants[i].name] = i;
-                }
-                for (size_t i = 0; i < module.aliases.size(); ++i) {
+                });
+            }
+            for (size_t i = 0; i < module.aliases.size(); ++i) {
+                each(source, module.aliases[i], [&] {
                     declare(module.aliases[i].name, module.aliases[i].span);
                     (*module.alias_index)[module.aliases[i].name] = i;
-                }
-                for (const auto& f : unit->module.functions) {
-                    declare(f.name, f.span);
-                }
-            } catch (const Stop&) {
-                if (unit.get() != program.units[0].get()) {
-                    program.units[0]->source->diagnostics.insert(
-                        program.units[0]->source->diagnostics.end(), source.diagnostics.begin(),
-                        source.diagnostics.end());
-                }
-                throw;
+                });
+            }
+            for (auto& f : unit->module.functions) {
+                each(source, f, [&] { declare(f.name, f.span); });
             }
             for (auto& f : unit->module.functions) {
                 f.link_name = "crux_fn_" + unit->module.name + '$' + f.name;
@@ -3071,24 +3236,15 @@ class Phases {
     void constants() {
         for (size_t index : program.order) {
             auto& unit = *program.units[index];
-            try {
-                checkers[index] = std::make_unique<Checker>(program, unit);
-                checkers[index]->constants();
-            } catch (const Stop&) {
-                if (index != 0) {
-                    program.units[0]->source->diagnostics.insert(
-                        program.units[0]->source->diagnostics.end(),
-                        unit.source->diagnostics.begin(), unit.source->diagnostics.end());
-                }
-                throw;
-            }
+            checkers[index] = std::make_unique<Checker>(program, unit);
+            checkers[index]->constants();
         }
     }
     // Resolve all signatures before bodies, including forward-declared value types.
     void signatures() {
         for (auto& unit : program.units) {
-            try {
-                for (auto& structure : unit->module.structures) {
+            for (auto& structure : unit->module.structures) {
+                each(*unit->source, structure, [&] {
                     std::set<std::string> fields;
                     for (auto& field : structure.fields) {
                         if (!fields.insert(field.name).second) {
@@ -3106,8 +3262,10 @@ class Phases {
                                                field.span);
                         }
                     }
-                }
-                for (auto& enumeration : unit->module.enumerations) {
+                });
+            }
+            for (auto& enumeration : unit->module.enumerations) {
+                each(*unit->source, enumeration, [&] {
                     if (enumeration.variants.empty()) {
                         unit->source->fail("E0102", "an enum requires at least one variant",
                                            enumeration.span);
@@ -3144,8 +3302,10 @@ class Phases {
                             }
                         }
                     }
-                }
-                for (auto& f : unit->module.functions) {
+                });
+            }
+            for (auto& f : unit->module.functions) {
+                each(*unit->source, f, [&] {
                     for (auto& parameter : f.parameters) {
                         parameter.type =
                             resolve_type(program, *unit, parameter.type, parameter.span);
@@ -3176,7 +3336,7 @@ class Phases {
                         }
                         found->second->destructor = &f;
                         type.traits->destructor = true;
-                        continue;
+                        return;
                     }
                     auto dot = f.name.find('.');
                     if (dot != std::string::npos) {
@@ -3213,7 +3373,7 @@ class Phases {
                             unit->source->fail("E0204", "'from' requires a borrowed result",
                                                f.span);
                         }
-                        continue;
+                        return;
                     }
                     if (!f.borrow_from.empty()) {
                         for (size_t i = 0; i < f.parameters.size(); ++i) {
@@ -3251,35 +3411,49 @@ class Phases {
                                            "a mutable returned borrow requires an exclusive input",
                                            f.span);
                     }
-                }
-            } catch (const Stop&) {
-                if (unit.get() != program.units[0].get()) {
-                    program.units[0]->source->diagnostics.insert(
-                        program.units[0]->source->diagnostics.end(),
-                        unit->source->diagnostics.begin(), unit->source->diagnostics.end());
-                }
-                throw;
+                });
+            }
+        }
+    }
+    // Every nominal still being measured holds the failed one by value, so the whole chain
+    // fails with it: a later declaration on the chain stays silent instead of reporting the
+    // same cycle again (D224).
+    void poison_active() {
+        for (const auto& name : active) {
+            bool* poisoned = nullptr;
+            if (auto found = program.enumerations->find(name);
+                found != program.enumerations->end()) {
+                poisoned = &found->second->poisoned;
+            } else if (auto record = program.structures->find(name);
+                       record != program.structures->end()) {
+                poisoned = &record->second->poisoned;
+            }
+            if (poisoned && !*poisoned) {
+                *poisoned = true;
+                ++poisonings;
             }
         }
     }
     void layouts() {
         program.nominal_layouts = std::make_unique<std::map<std::string, StorageLayout>>();
+        const auto measure = [&](Source& source, auto& declaration) {
+            each(source, declaration, [&] {
+                active.clear();
+                try {
+                    layout(declaration.type, source, declaration.span);
+                } catch (...) {
+                    poison_active();
+                    throw;
+                }
+            });
+        };
         for (size_t index : program.order) {
             auto& unit = *program.units[index];
-            try {
-                for (const auto& structure : unit.module.structures) {
-                    layout(structure.type, *unit.source, structure.span);
-                }
-                for (const auto& enumeration : unit.module.enumerations) {
-                    layout(enumeration.type, *unit.source, enumeration.span);
-                }
-            } catch (const Stop&) {
-                if (index != 0) {
-                    program.units[0]->source->diagnostics.insert(
-                        program.units[0]->source->diagnostics.end(),
-                        unit.source->diagnostics.begin(), unit.source->diagnostics.end());
-                }
-                throw;
+            for (auto& structure : unit.module.structures) {
+                measure(*unit.source, structure);
+            }
+            for (auto& enumeration : unit.module.enumerations) {
+                measure(*unit.source, enumeration);
             }
         }
     }
@@ -3290,6 +3464,9 @@ class Phases {
             changed = false;
             for (auto& unit : program.units) {
                 for (auto& structure : unit->module.structures) {
+                    if (structure.poisoned) {
+                        continue;
+                    }
                     bool copyable = !structure.type.traits->destructor;
                     bool cleanup = structure.type.traits->destructor;
                     bool results = false;
@@ -3306,6 +3483,9 @@ class Phases {
                     traits.results = results;
                 }
                 for (auto& enumeration : unit->module.enumerations) {
+                    if (enumeration.poisoned) {
+                        continue;
+                    }
                     bool copyable = true, cleanup = false, results = false;
                     for (const auto& variant : enumeration.variants) {
                         for (const auto& field : variant.fields) {
@@ -3329,14 +3509,16 @@ class Phases {
         program.nominal_contains_array = std::make_unique<std::map<std::string, bool>>();
         for (size_t index : program.order) {
             auto& unit = *program.units[index];
-            try {
-                for (const auto& structure : unit.module.structures) {
+            for (auto& structure : unit.module.structures) {
+                each(*unit.source, structure, [&] {
                     for (const auto& field : structure.fields) {
                         validate_array_storage(program, *unit.source, field.type, field.span);
                     }
                     validate_array_storage(program, *unit.source, structure.type, structure.span);
-                }
-                for (const auto& enumeration : unit.module.enumerations) {
+                });
+            }
+            for (auto& enumeration : unit.module.enumerations) {
+                each(*unit.source, enumeration, [&] {
                     for (const auto& variant : enumeration.variants) {
                         for (const auto& field : variant.fields) {
                             validate_array_storage(program, *unit.source, field.type, field.span);
@@ -3344,70 +3526,96 @@ class Phases {
                     }
                     validate_array_storage(program, *unit.source, enumeration.type,
                                            enumeration.span);
-                }
-                for (const auto& function : unit.module.functions) {
+                });
+            }
+            for (auto& function : unit.module.functions) {
+                each(*unit.source, function, [&] {
                     validate_array_storage(program, *unit.source, function.result, function.span);
                     for (const auto& parameter : function.parameters) {
                         validate_array_storage(program, *unit.source, parameter.type,
                                                parameter.span);
                     }
-                }
-                // Shared nominal traits settle after every signature is resolved. Recheck
-                // wrappers here so forward declarations cannot conceal result-bearing storage.
-                for (const auto& structure : unit.module.structures) {
+                });
+            }
+            // Shared nominal traits settle after every signature is resolved. Recheck
+            // wrappers here so forward declarations cannot conceal result-bearing storage.
+            for (auto& structure : unit.module.structures) {
+                each(*unit.source, structure, [&] {
                     for (const auto& field : structure.fields) {
                         validate_result_storage(*unit.source, field.type, field.span);
                     }
-                }
-                for (const auto& enumeration : unit.module.enumerations) {
+                });
+            }
+            for (auto& enumeration : unit.module.enumerations) {
+                each(*unit.source, enumeration, [&] {
                     for (const auto& variant : enumeration.variants) {
                         for (const auto& field : variant.fields) {
                             validate_result_storage(*unit.source, field.type, field.span);
                         }
                     }
-                }
-                for (const auto& function : unit.module.functions) {
+                });
+            }
+            for (auto& function : unit.module.functions) {
+                each(*unit.source, function, [&] {
                     validate_result_storage(*unit.source, function.result, function.span);
                     for (const auto& parameter : function.parameters) {
                         validate_result_storage(*unit.source, parameter.type, parameter.span);
                     }
-                }
-                // Signatures resolved before traits were final; charge their nominal result
-                // positions now (later uses are charged by resolve_type).
-                for (const auto& function : unit.module.functions) {
+                });
+            }
+            // Signatures resolved before traits were final; charge their nominal result
+            // positions now (later uses are charged by resolve_type).
+            for (auto& function : unit.module.functions) {
+                each(*unit.source, function, [&] {
                     charge_nominal_results(program, *unit.source, function.result, function.span);
                     for (const auto& parameter : function.parameters) {
                         charge_nominal_results(program, *unit.source, parameter.type,
                                                parameter.span);
                     }
-                }
-                checkers[index]->run(executable && index == 0);
-                for (const auto& shape : program.result_shapes) {
+                });
+            }
+            propagate();
+            checkers[index]->run(executable && index == 0);
+            for (const auto& shape : program.result_shapes) {
+                recover(*unit.source, [&] {
+                    active.clear();
                     if (shape->module_name == unit.module.name) {
                         layout(shape->type, *unit.source, shape->span);
                     }
-                }
-            } catch (const Stop&) {
-                if (index != 0) {
-                    program.units[0]->source->diagnostics.insert(
-                        program.units[0]->source->diagnostics.end(),
-                        unit.source->diagnostics.begin(), unit.source->diagnostics.end());
-                }
-                throw;
+                });
             }
         }
     }
 };
 } // namespace
 void check(Program& program, bool executable) {
+    // Every unit keeps checking after an error (D201); its diagnostics reach the entry source
+    // once, in report order, so the first is the one a stop-at-first checker would report (D202).
+    auto& root = *program.units[0]->source;
+    const size_t root_start = root.diagnostics.size();
+    std::vector<std::pair<const Source*, size_t>> starts;
+    starts.reserve(program.units.size());
+    for (const auto& unit : program.units) {
+        starts.emplace_back(unit->source, unit->source->diagnostics.size());
+    }
     Phases phases(program, executable);
-    phases.prepare();
-    phases.declare();
-    phases.constants();
-    phases.signatures();
-    phases.layouts();
-    phases.traits();
-    phases.bodies();
+    try {
+        phases.prepare();
+        phases.declare();
+        phases.constants();
+        phases.signatures();
+        phases.layouts();
+        phases.propagate();
+        phases.traits();
+        phases.bodies();
+    } catch (const Stop&) {
+        merge_diagnostics(root, root_start, starts);
+        throw;
+    }
+    merge_diagnostics(root, root_start, starts);
+    if (root.diagnostics.size() > root_start) {
+        throw Stop{};
+    }
 }
 std::string interface_text(const Module& module) {
     std::ostringstream out;
@@ -3576,13 +3784,16 @@ std::optional<SymbolReference> resolve_type_reference(Program& program, size_t u
     const auto preserved = diagnostics.size();
     // An editor query is not a spelled use: it must not spend the program's result budget, or
     // enough hovers would push later lookups over it.
+    // A navigation lookup also reaches poisoned types (D224): poison gates checking only.
     struct BudgetRestore {
         Program& program;
         size_t spent;
         ~BudgetRestore() {
             program.alias_result_positions = spent;
+            program.navigating = false;
         }
     } restore{program, program.alias_result_positions};
+    program.navigating = true;
     try {
         const auto type = resolve_type(program, unit, Type{name}, {0, 0});
         if (type.form != Type::Named) {
@@ -3610,6 +3821,9 @@ std::optional<SymbolReference> resolve_type_reference(Program& program, size_t u
     } catch (const Stop&) {
         diagnostics.erase(diagnostics.begin() + static_cast<std::ptrdiff_t>(preserved),
                           diagnostics.end());
+    } catch (const Poisoned&) {
+        // An alias that failed before it resolved has no target to describe (D201).
+        return {};
     }
     return {};
 }

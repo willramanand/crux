@@ -45,6 +45,9 @@ constexpr size_t max_content_changes = 1024;
 constexpr size_t max_queued_bytes = size_t{64} * 1024 * 1024;
 constexpr size_t max_remembered_cancellations = 4096;
 constexpr size_t max_cancel_id_bytes = 256;
+// Diagnostics per document before the E0002 cutoff note (editor-tooling-r3.md D204; the CLI
+// keeps --error-limit, default 32).
+constexpr size_t max_document_errors = 1000;
 constexpr int exit_protocol_error = 2;
 
 // ---------------------------------------------------------------------------------------------
@@ -1589,6 +1592,7 @@ int run_language_server(int argc, char** argv) {
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
 #endif
+    set_error_limit(max_document_errors);
     Inbox inbox;
     std::thread reader(read_messages, std::ref(inbox));
     reader.detach();
