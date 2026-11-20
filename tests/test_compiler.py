@@ -4870,6 +4870,18 @@ fn main(): i32 {
                   "fn main() { let z: bool = 2; }")
         _, codes, _ = run("check", broken)
         self.assertEqual(codes, ["E0003"] * 5 + ["E0102"])
+        # A placeholder never makes a real declaration of its name a duplicate (no E0101
+        # cascade), before or after it, across kinds; real duplicates still report.
+        for text in ("module p; fn a(: ) {} fn a() {} fn main() { a(); }",
+                     "module p; fn a() {} fn a(: ) {} fn main() { a(); }",
+                     "module p; struct a { v: ; } fn a() {} fn main() {}",
+                     "module p; fn a() {} struct a { v: ; } fn main() {}",
+                     "module p; const a: i32 = ; fn a(: ) {} fn main() {}"):
+            with self.subTest(text=text):
+                _, codes, _ = run("check", text)
+                self.assertTrue(codes and all(code == "E0003" for code in codes), codes)
+        _, codes, _ = run("check", "module p; fn x(: ) {} fn a() {} fn a() {} fn main() {}")
+        self.assertEqual(codes, ["E0003", "E0101"])
         # An incomplete file never produces an object, even when what parsed type-checks.
         for text in ("module p; fn main() { let z: i32 = 2; ",
                      "module p; fn main(): i32 { let z: i32 = ; return 0; }",

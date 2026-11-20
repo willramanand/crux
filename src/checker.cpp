@@ -3103,7 +3103,9 @@ class Checker {
                 continue;
             }
             if (!recover(s, [&] {
-                    if (functions.contains(f.name)) {
+                    // A real function takes a placeholder's name over (D227).
+                    if (const auto found = functions.find(f.name);
+                        found != functions.end() && !found->second->placeholder) {
                         s.fail("E0101", "duplicate function '" + f.name + "'", f.span);
                     }
                     functions[f.name] = &f;
@@ -3395,20 +3397,34 @@ class Phases {
     void declare() {
         for (auto& unit : program.units) {
             auto& source = *unit->source;
-            std::set<std::string> names;
-            auto declare = [&](const std::string& name, Span span) {
-                if (Type{name}.bits() || name == "void" || name == "Result" || name == "Slice" ||
-                    name == "SliceMut" || !names.insert(name).second) {
-                    source.fail("E0101", "duplicate or reserved declaration name '" + name + "'",
-                                span);
+            // name -> registered only by a parser placeholder (D227).
+            std::map<std::string, bool> names;
+            auto declare = [&](const std::string& name, Span span, bool placeholder) {
+                const bool reserved = Type{name}.bits() || name == "void" || name == "Result" ||
+                                      name == "Slice" || name == "SliceMut";
+                if (!reserved) {
+                    auto [found, fresh] = names.try_emplace(name, placeholder);
+                    if (fresh) {
+                        return;
+                    }
+                    // A clash with a placeholder is a cascade of its syntax error: the
+                    // placeholder yields silently, a real declaration takes the name over.
+                    if (placeholder) {
+                        throw Poisoned{};
+                    }
+                    if (found->second) {
+                        found->second = false;
+                        return;
+                    }
                 }
+                source.fail("E0101", "duplicate or reserved declaration name '" + name + "'", span);
             };
             for (const auto& import : unit->module.imports) {
-                recover(source, [&] { declare(import.alias, import.span); });
+                recover(source, [&] { declare(import.alias, import.span, false); });
             }
             for (auto& structure : unit->module.structures) {
                 enter(source, structure, [&] {
-                    declare(structure.name, structure.span);
+                    declare(structure.name, structure.span, structure.placeholder);
                     structure.module_name = unit->module.name;
                     structure.type = Type{unit->module.name + "." + structure.name};
                     structure.type.traits = std::make_shared<TypeTraits>();
@@ -3417,7 +3433,7 @@ class Phases {
             }
             for (auto& enumeration : unit->module.enumerations) {
                 enter(source, enumeration, [&] {
-                    declare(enumeration.name, enumeration.span);
+                    declare(enumeration.name, enumeration.span, enumeration.placeholder);
                     enumeration.module_name = unit->module.name;
                     enumeration.type = Type{unit->module.name + '.' + enumeration.name};
                     enumeration.type.traits = std::make_shared<TypeTraits>();
@@ -3430,18 +3446,20 @@ class Phases {
             module.alias_index = std::make_unique<std::map<std::string, size_t>>();
             for (size_t i = 0; i < module.constants.size(); ++i) {
                 enter(source, module.constants[i], [&] {
-                    declare(module.constants[i].name, module.constants[i].span);
+                    declare(module.constants[i].name, module.constants[i].span,
+                            module.constants[i].placeholder);
                     (*module.constant_index)[module.constants[i].name] = i;
                 });
             }
             for (size_t i = 0; i < module.aliases.size(); ++i) {
                 enter(source, module.aliases[i], [&] {
-                    declare(module.aliases[i].name, module.aliases[i].span);
+                    declare(module.aliases[i].name, module.aliases[i].span,
+                            module.aliases[i].placeholder);
                     (*module.alias_index)[module.aliases[i].name] = i;
                 });
             }
             for (auto& f : unit->module.functions) {
-                enter(source, f, [&] { declare(f.name, f.span); });
+                enter(source, f, [&] { declare(f.name, f.span, f.placeholder); });
             }
             for (auto& f : unit->module.functions) {
                 f.link_name = "crux_fn_" + unit->module.name + '$' + f.name;
