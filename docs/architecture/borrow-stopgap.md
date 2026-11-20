@@ -37,6 +37,10 @@ touched: State copy (sum of locals' facts + held + deferred), `unite(State)` / `
     same verdict); S2 asserts refusal CPU <= 10 s Debug (Debug measured, Release ~0.5 s). Alt: F from Debug rate x
     0.5 s (Release refuses after ~20 ms of work -> legit bodies near the floor refused).
 
+100. D100 (S2, S1 review nit): a body that throws Stop (refused over budget, or any borrow error) still adds
+    its units to `borrow_work` (`check_borrows(program, work)` accumulates before rethrow). Moot today: a failed
+    run writes no timings file. Alt: count finished bodies only.
+
 E0002 text: "borrow analysis of 'g' exceeds its work budget (<units> > <budget> for <n> source bytes); split the
 function or pass --borrow-work-scale 0".
 
@@ -96,3 +100,29 @@ cases are old syntax (not accepted by `cruxc check`), skipped. Perf-gate 10k: co
   it with `--borrow-work-scale 0`; chain fits up to ~100 links), 60 discards over. Refusal Debug CPU 1.5-7.3 s (D87).
 - Meter cost: computing facts walks what the copy / join walks (same order); perf gate counters unchanged except
   the new one; not a perf step (no A/B).
+
+### S2 (branch stopgap-s2-enforce)
+Enforce: `charge()` throws `WorkBudgetExceeded` (borrowing.cpp catches only Stop below `run()`) once the meter passes the thread-local
+`borrow_budget()`; `BorrowChecker::run` sets it (RAII, back to UINT64_MAX on exit) from
+`work_budget(span bytes, scale)` = scale x max(5.2e6, 9 x bytes) (saturating; 0 = UINT64_MAX), catches it, fails
+E0002 (text above) at the function span; `check_borrows` merges diagnostics as before. Bytes = function span
+(declaration start .. body end). Scale: `--borrow-work-scale N` on cruxc (E0005 on bad value) and crux
+check/build/run/test (PKG0001, passed through), global like `--error-limit`; `NoopRequest::borrow_work_scale`
+joins `noop_context_fields` (cruxc fast path + crux in-process D70 path).
+
+Problem cases (Win Debug, wall ~ CPU, single thread; old = 0.3.13 accepted all):
+
+| case (size) | old | new: E0002 at |
+|---|---|---|
+| whiles 30 x `while (c) {}`, `x: L16` | 25.2 s | 3.1 s |
+| seqloops 1500 | 22.2 s | 6.3 s |
+| nested loops 80, loan chain one level per loop | 18.1 s | 4.3 s |
+| discards 40 `discard mk();` of L16 | 15.1 s | 2.3 s |
+| chain 160 links | 14.3 s | 4.2 s |
+
+All <= 10 s Debug (D87; Release ~0.5 s by construction). Tests: `test_borrow_work_budget` (5 cases, message
+regex, CPU < 10 s; 5 temporaries just over the floor refused at scale 1, accepted at 0 / 2; 3 fit; per-body budget;
+bad values E0005), `test_borrow_work_scale_joins_noop_key` (cruxc), `test_borrow_work_scale` (test_project: PKG0001,
+pass-through, in-process no-op miss). Both no-op guards fail with the context field removed (checked). D54:
+`loop-rounds` + `test_nested_loop_verdicts` pass `--borrow-work-scale 0`; legit stress tests
+(`test_reference_analysis_limits`, result-position budgets) pass at default.

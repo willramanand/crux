@@ -764,6 +764,9 @@ Borrow-checker scaling after the removals (Release unless noted, Win):
   -> 5.5 / 10.6 / 21.0 s Debug (~0.26 s per `if`); N empty `while (c) { }`: 20 / 40 -> 15.8 / 31.1 s, 300 > 138 s
   (1.1 KB source at N = 40). Suspect state merge at joins (`unite`, `src/borrowing.cpp`); fix = charge joins /
   loop rounds by live positions, or make the merge cost proportional to changed facts.
+- Bounded since 0.3.14 (borrow stopgap S2, `borrow-stopgap.md`): every case above stops with E0002 after
+  max(5.2e6, 9 x body bytes) work units (~0.5 s Release, 1.5-7 s Debug); `--borrow-work-scale 0` lifts it (the
+  260-link `loop-rounds` chain and `test_nested_loop_verdicts` run that way). Real fix: R4 CFG worklist.
 - Deep alias uses: storage facts (layout, element result / cleanup / copy traits, validation) memoized per
   distinct type; 100 uses of a 4000-deep `A[1]` alias 33 s -> 0.5 s Debug.
 

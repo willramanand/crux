@@ -101,9 +101,10 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
         100k`), edit one private fn body -> rebuild reports 1 CGU built (`--timings` `cgus_built`), correct exit;
         touch a file -> no-op (no cruxc spawned); `python -I scripts/incremental_fuzz.py --crux <crux> --work <dir>
         --sequences 20` -> 0 failed
-- [ ] Stopgap (after P1c, user 2026-11-18): bounded borrow-check work per body -> clear error, no hang on the
+- [x] Stopgap (after P1c, user 2026-11-18): bounded borrow-check work per body -> clear error, no hang on the
       pathological cases below (real fix = R4 CFG worklist); `docs/architecture/borrow-stopgap.md` (D52-D54, D87)
-      - [x] S1 meter + calibration (`borrow_work` counter; F 5.2e6 units, k 9); [ ] S2 enforce + flag + tests
+      - [x] S1 meter + calibration (`borrow_work` counter; F 5.2e6 units, k 9); [x] S2 enforce + flag + tests
+        (0.3.14; E0002, `--borrow-work-scale N`, D100)
 - [ ] T1 gate speed (user 2026-11-19, between stopgap S1 and S2; checks never weakened): `benchmark_builds.py
       --opts-1m` default O0 (1M O2 back on user word); G3 / G4 / G10 concurrent, timed gates after alone; Linux
       gates on WSL ext4 clone (not `/mnt/c`); old-version G9 numbers cached per release, re-measured when a result
