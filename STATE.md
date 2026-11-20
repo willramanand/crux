@@ -16,8 +16,8 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
   resolution index, `crux lsp` (bounded, backpressure, cancel ids), diagnostics/symbols/hover/def/format.
 ## Next
 Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 3 lanes, order = ROADMAP "Order" block.
-**NEXT A:** R4a.6 partial moves + optional matching (`r4-foundations.md` `### R4a` a6, D110). a5 done (`r4a-5-recal`,
-  Notes `### a5`, D144 k 9 -> 7 / F kept, D145 E0202 split + site rule E0902; refusals <= 2.1 s Debug).
+**NEXT A:** R4a.7 results through owners / refs (`r4-foundations.md` `### R4a` a7). a6 done (`r4a-6-partial`,
+  Notes `### a6`: local partial moves + E0206, `if let` on `&o`; model P1-P12 agree; slow 51 / 48 = a5).
 **NEXT B:** R3b.8 phase end (editor-tooling-r3.md `## Steps: R3b` step 8). R3b.7 done (Notes `### R3b.7`:
   `src/lsp/{text_scan,docs,features_signature,features_structure}.cpp`). R3b nits: Notes "Phase-end carry".
   User review: D227-D233, D234 signatureHelp + hover docs, D235 probe_arguments, D236 folding / selection caps.
@@ -31,7 +31,7 @@ Old list (superseded by Order block): H1 debug+san (amend §4) -> R1d `int128.md
 User review (D text lives in each doc's Calls; ids only here): fast-builds D14-D18; p1b-plan D19-D21, D25-D32;
 p1c-plan D33-D73 (D72 one-body/public 100k missed = frontend, budgets kept; D73 Win serial cold +6-9%, unmeasured);
 D87 (refusal <= 10 s Debug CPU); D98-D99 (T1 twins/load); D127 (E0404/E0405); D140 (borrow model over-strict = E02xx);
-D141 (liveness meter), D142-D143 (a4 pins, R4a+), D227-D228 (syntax-errors), editor-tooling-r3 D222-D226 (recovery, poison, loader).
+D141 (liveness meter), D142-D143 (a4 pins, R4a+), D146-D147 (a6 partial-move scope + trace, optional `if let`), D227-D228 (syntax-errors), editor-tooling-r3 D222-D226 (recovery, poison, loader).
 ## Gotchas
 - Crew: max 3 builders (lanes A B C); T1.4 carry: exclude Windows ancestor procs from D99 load (T1.1 nit); agents never run `build/cruxc.exe`; scratch only `C:\repos\tmp\<short>\`. Tiers: `test-tiers`. T1.3 done (D134-D136; baseline cache `C:\repos\tmp\baselines`).
   0.3.10 refuses >128-module projects (A/B baselines need caps lifted). Fail-on-old swap: touch + rebuild.

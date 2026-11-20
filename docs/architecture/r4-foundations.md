@@ -155,6 +155,19 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      may-conflicts become E0202 errors even where the model accepts (slow tier: 18 seeds E0902 -> E0202, baseline
      imprecise 69 -> 51, over-strict 32 -> 48, sum 101 -> 99). Alt: E0202 at the site too (model: `r = &mut *r`
      in a loop is sound, so K4 / K5 / seed 128 would count over-strict).
+146. D146 (a6): D110 scope = `move x.f.g` where every base is a struct value on a chain from a local / parameter /
+     binding Name. Through a reference, an `own` allocation or an index -> E0902 "partial moves through references or
+     owned allocations are not implemented"; a struct with a custom destructor on the chain -> E0206 (spec l.340).
+     The checker records each moved field path per local (`Function::partial_moves`, unreachable code included);
+     lowering gives each path an i1 "moved" flag (false at entry, reset at every (re)initialisation) and drops the
+     rest field by field in reverse declaration order. `--trace-resources` notes no `crux.drop` for an aggregate
+     with a recorded partial move (its drop function never runs, even on paths where it is whole). E0206 also
+     names whole uses of a partly moved value ("field 'a' was moved; reinitialise it ..."). Alt: E0201 / E0203
+     for whole uses (no new code); per-path dynamic note when every flag is clear.
+147. D147 (a6): "optional matching" = `if let v = &o` / `&mut o` (spec l.263, binds `&T` / `&mut T` to the payload
+     in place); the loan is the optional's path + the payload projection, both branches stay possible. No optional
+     `match` patterns exist in the grammar (`match` is enum-only); they stay with R4b surface. K2 / K3 optional
+     forms were already accepted (`return move p`), so they get no new seed.
 
 ## Steps
 ### R4a borrow engine + M2
@@ -176,7 +189,7 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   counters exact. Reviewer high. Stop if: a probe stays > 9 units/byte -> report data (the budget still bounds it).
 - a5 [O] Recalibrate (D107; S1 probes rebuilt in `C:\repos\tmp\r4a\`) + borrow-stopgap.md Notes; E0202 / E0902
   split (D109). Check: one message test per case, RED on old (E0902 on may-conflict); D54 tests re-sorted.
-- a6 [O] Partial moves + optional matching (D110). Check: one test per rule + model cases; RED on old (E0902 :1381).
+- a6 [O] Partial moves + optional matching (D110; done: D146, D147, Notes a6). Check: one test per rule + model cases; RED on old (E0902 :1381).
 - a7 [O] Results through owners / refs: the obligation follows the owner path; a deref-move or match discharges
   it. Check: tests; RED on old (E0902 at checker.cpp:391-406 / :2019-2047).
 - a8 [S] Phase end: G1-G8 + G3 G4 G10 G5 G6, fuzz replay (borrow stage) + a libFuzzer borrow run by run count,
@@ -381,3 +394,23 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   the second line of defence).
 - Backlog (R4a+ or P2): `resolve_and_typecheck` is quadratic on wide matches (32000 arms: 500 ms -> 5.8 s Debug for
   8000 -> 32000 arms, borrow pass linear: `reference_loans` 332 -> 1333 ms; seen in the a4 fix round).
+
+### a6 (branch `r4a-6-partial`; D146, D147)
+- Borrow engine: `Local::moved_fields` (path, certain, span; joins turn one-sided entries into "maybe");
+  `places()` wraps `place_paths()` with `check_moved` (prefix of a moved path -> E0201 / E0203, strict prefix
+  -> E0206 unless overwritten); `move_field` (D146 scope, E0206 destructor, E0902 through ref / own); Assign
+  erases moved paths under the target, E0205 when a moved path is a strict prefix of the target.
+  `if let v = &o / &mut o` (D147): checker types `&T` / `&mut T`; `branch_if` borrows `{optional_payload}` via
+  `borrowed_payload()` (shared with `match_payload`), `scrutinee_value()` shared with `match_scrutinee`.
+- Lowering: per-path "moved" flags (`moved_slots`, `moved_out`, `reset_moved`), `partial_drop` in
+  `guarded_drop` and in Member assignment over a partly moved field. Tests: `test_partial_moves_execute` (13
+  programs x Debug / Release, free order checked), `test_partial_move_rejections` (12, exact code),
+  `test_borrowed_if_let` (5 run + 3 reject). RED on old: E0902 (partial move), E0102 (borrowed if let); the
+  rejections test fails on its first case. `test_owned_rejections` keeps E0902 via `new Wrap` (owned allocation).
+- Model: `pair` aggregate (two owners) + `pfield` / `pwhole` places, `take_field` / `assign_field`; seeds P1-P12
+  are the same bodies as Crux text, RECORDED: model and cruxc agree on all 12 (accept 5, reject 7: E0206 x2,
+  E0201, E0203 x2, E0202 x2). Generator unchanged: fast 110 / 187 / imprecise 3 / over 0; slow 7931 / 11970 /
+  imprecise 51 / over-strict 48 / unsound 0 (= a5).
+- a5 nits: `test_conflict_messages` identity case now `let w = &mut x; *v = 3; v = move w;` in a loop: access()'s
+  site rule (with the rule off it is E0202 "error", shown); `identities.find` moved into the conflict branch;
+  `borrow_scaling` comment rewrapped.
