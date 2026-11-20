@@ -255,14 +255,19 @@ def ensure_baseline_binary(entry, root=None, log=print, run=subprocess.run):
         shutil.rmtree(dest / part, ignore_errors=True)
     (dest / "src").mkdir(parents=True, exist_ok=True)
     archive = subprocess.Popen(git_command() + ["archive", "--format=tar", commit], stdout=subprocess.PIPE)
+    unreadable = None
     try:
         with tarfile.open(fileobj=archive.stdout, mode="r|") as tar:
             tar.extractall(dest / "src", filter="data")
+    except tarfile.TarError as error:   # a failed `git archive` writes nothing: its exit status names the cause
+        unreadable = error
     finally:
         archive.stdout.close()
         status = archive.wait()
     if status:
         raise BaselineError(f"git archive {commit} failed (rc {status})")
+    if unreadable:
+        raise BaselineError(f"git archive {commit} wrote an unreadable archive: {unreadable}")
     done = run(build_command(dest), capture_output=True, text=True)
     (dest / "build.log").write_text(f"{build_command(dest)}\n--- stdout\n{done.stdout}\n--- stderr\n{done.stderr}\n",
                                     encoding="utf-8")

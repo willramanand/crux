@@ -13,6 +13,7 @@ Stages (D89: at most 3 heavy suites at once; D132: G10 alone; D96: fuzz by run c
   A2 G3 + G4          Win Debug ctest | Linux Debug build + ctest (ext4 mirror), concurrent
   A3 G10              Linux TSan build + ctest, alone (wall-time-bound tests)
   B0 build + mirror   Win Release build | worktree -> WSL ext4 mirror, concurrent
+  B1 libFuzzer build  build-linux.sh --fuzz in the mirror, alone (its parallel build must not overlap the suites of B)
   B  Release + fuzz   Win Release ctest | Linux Release build + ctest | incremental fuzz 500 | libFuzzer -runs=N, concurrent
   T1 perf-gate-timed  Win, then Linux, one at a time under the host lease
   T2 G9 builds        Win, then Linux: 10k,100k,1M, crux + c + cpp, --wait-idle 25 --lease, cache + budgets (D93, D94)
@@ -98,6 +99,11 @@ $stages = @(
         (New-Part 'b0-build-release' 'pwsh' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $scripts 'build.ps1'), '-Configuration', 'Release', '-SkipTests')),
         (New-Part 'b0-mirror' 'pwsh' @('-NoProfile', '-File', (Join-Path $scripts 'gates.ps1'), '-MirrorOnly', '-Worktree', $Worktree, '-LogDir', (Join-Path $LogDir 'gates-b0-mirror')) @{} 'mirror'))
     },
+    # The libFuzzer harness is built here, alone (D89): inside Group B its parallel build overlapped the Linux Release build +
+    # suite and the Win Release suite (T1.4 review). b-libfuzzer below then finds it built (a no-op ninja run).
+    @{ Name = 'B1 libFuzzer build (alone)'; Mode = 'serial'; Kind = 'build'; Parts = @(
+        (New-Part 'b1-libfuzzer-build' 'wsl' @('-e', 'bash', '{MIRROR}/scripts/build-linux.sh', '--fuzz')))
+    },
     @{ Name = 'B Release suites + fuzz'; Mode = 'concurrent'; Kind = 'correctness'; Parts = @(
         (Get-GatesPart 'b-g3-release' @('-Gates', 'G3', '-BuildDir', $buildRelease)),
         (New-Part 'b-linux-release' 'wsl' @('-e', 'bash', '{MIRROR}/scripts/build-linux.sh', 'Release')),
@@ -130,6 +136,7 @@ if ($Plan) {
             Write-Output "  part $($part.Name):$environment $($part.Exe) $shown"
         }
     }
+    Write-Output "wsl parts run as: wsl -e setsid -w bash scripts/wsl-pg.sh <pidfile> <command above>; a timeout or Ctrl+C kills that Linux process group"
     Write-Output "plan: $($stages.Count) stages, $(@($stages | ForEach-Object { $_.Parts }).Count) parts, nothing run"
     exit 0
 }
@@ -212,6 +219,14 @@ function Start-Part($Part) {
     $arguments = Expand-Arguments $Part.ArgList
     $log = Join-Path $LogDir "$($Part.Name).log"
     $errLog = Join-Path $LogDir "$($Part.Name).err.log"
+    # A wsl part runs under setsid + scripts/wsl-pg.sh, which records the part's Linux process group id in <name>.pgid
+    # (a timeout kills the group by that id; killing wsl.exe alone leaves the Linux processes running).
+    $pidFile = $null
+    if ($Part.Exe -eq 'wsl' -and $arguments.Count -gt 1 -and $arguments[0] -eq '-e') {
+        $pidFile = Join-Path $LogDir "$($Part.Name).pgid"
+        if (Test-Path -LiteralPath $pidFile) { Remove-Item -LiteralPath $pidFile -Force }
+        $arguments = @('-e', 'setsid', '-w', 'bash', ((Get-WslPath $PSScriptRoot) + '/wsl-pg.sh'), (Get-WslPath $pidFile)) + @($arguments | Select-Object -Skip 1)
+    }
     $start = [Diagnostics.ProcessStartInfo]::new($exe)
     foreach ($argument in $arguments) { $start.ArgumentList.Add($argument) }
     $start.WorkingDirectory = $Worktree
@@ -226,19 +241,31 @@ function Start-Part($Part) {
     $out = [IO.FileStream]::new($log, 'Create', 'Write', 'Read', 1)
     $err = [IO.FileStream]::new($errLog, 'Create', 'Write', 'Read', 1)
     $handle = [pscustomobject]@{
-        Part = $Part; Process = $process; Log = $log; Out = $out; Err = $err; TimedOut = $false
+        Part = $Part; Process = $process; Log = $log; Out = $out; Err = $err; TimedOut = $false; PidFile = $pidFile
         OutTask = $process.StandardOutput.BaseStream.CopyToAsync($out); ErrTask = $process.StandardError.BaseStream.CopyToAsync($err)
         Deadline = [DateTime]::UtcNow.AddMinutes($TimeoutMin); Watch = [Diagnostics.Stopwatch]::StartNew()
     }
     $running.Add($handle)
     return $handle
 }
-# Kills (with children) every running part past its deadline: only processes started here.
+# Kills the Linux process group of a wsl part, by the id wsl-pg.sh recorded for it (nothing else: no name matching).
+function Stop-LinuxGroup($Handle) {
+    if (!$Handle.PidFile -or !(Test-Path -LiteralPath $Handle.PidFile)) { return }
+    $text = "$(@(Get-Content -LiteralPath $Handle.PidFile -ErrorAction SilentlyContinue) | Select-Object -First 1)".Trim()
+    if ($text -notmatch '^[0-9]{2,9}$') { return }   # a pgid of 0 / 1 or garbage: never signal it
+    try { & (Get-ToolPath 'wsl') -e bash -c "kill -TERM -- -$text 2>/dev/null; sleep 3; kill -KILL -- -$text 2>/dev/null; true" | Out-Null } catch { }
+}
+# Stops one running part: its Linux process group first (wsl parts), then the Windows process tree. Only things started here.
+function Stop-Part($Handle) {
+    Stop-LinuxGroup $Handle
+    try { $Handle.Process.Kill($true) } catch { }
+}
+# Kills every running part past its deadline.
 function Stop-ExpiredParts {
     foreach ($handle in @($running)) {
         if (!$handle.TimedOut -and !$handle.Process.HasExited -and [DateTime]::UtcNow -ge $handle.Deadline) {
             $handle.TimedOut = $true
-            try { $handle.Process.Kill($true) } catch { }
+            Stop-Part $handle
         }
     }
 }
@@ -323,7 +350,7 @@ try {
 }
 finally {
     # Interrupted (Ctrl+C) or an error: stop the processes this run started, nothing else.
-    foreach ($handle in @($running)) { if (!$handle.Process.HasExited) { try { $handle.Process.Kill($true) } catch { } } }
+    foreach ($handle in @($running)) { if (!$handle.Process.HasExited) { Stop-Part $handle } }
 }
 Write-Line "stages: $($stageWalls -join ' | ')"
 $totalSeconds = [int][Math]::Round($total.Elapsed.TotalSeconds)

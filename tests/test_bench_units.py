@@ -797,6 +797,48 @@ class ReferenceCacheTests(CacheFixture):
         self.assertEqual(seen[0][:3], ["git", "--git-dir", "/g/.git"])
         self.assertEqual(seen[0][3:], ["archive", "--format=tar", "e" * 40])
 
+    def test_baseline_built_end_to_end_from_the_git_dir_override(self):
+        """The live path of the WSL mirror (T1.5 carry): a real `git archive` of a commit that exists ONLY in the
+        override git dir (never in this tree), extracted to <root>/<version>/src, then that commit's build script
+        runs and ensure_baseline_binary returns the binary it produced. Without the override the commit is unknown
+        to this tree's git and the archive fails."""
+        git = cache.shutil.which("git")
+        if not git:
+            self.skipTest("git not found")
+        repo = self.root / "mirror-source"
+        scripts = repo / "scripts"
+        scripts.mkdir(parents=True)
+        if os.name == "nt":
+            (scripts / "build.ps1").write_text(
+                "param([string]$Configuration, [switch]$SkipTests, [string]$BuildDirectory)\n"
+                "New-Item -ItemType Directory -Force -Path $BuildDirectory | Out-Null\n"
+                "Set-Content -LiteralPath (Join-Path $BuildDirectory 'crux.exe') -Value x\n"
+                "Set-Content -LiteralPath (Join-Path $BuildDirectory 'cruxc.exe') -Value x\n", encoding="utf-8")
+        else:
+            (scripts / "build-linux.sh").write_text(
+                '#!/usr/bin/env bash\nset -e\nroot="$(cd "$(dirname "$0")/.." && pwd)"\n'
+                'mkdir -p "$root/build-linux-release"\n: > "$root/build-linux-release/crux"\n'
+                ': > "$root/build-linux-release/cruxc"\n', encoding="utf-8", newline="\n")
+        identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
+        cache.subprocess.run([git, "-C", str(repo), "init", "-q"], check=True)
+        cache.subprocess.run([git, "-C", str(repo), "add", "-A"], check=True)
+        cache.subprocess.run([git, "-C", str(repo)] + identity + ["commit", "-q", "-m", "stub"], check=True)
+        commit = cache.subprocess.run([git, "-C", str(repo), "rev-parse", "HEAD"], check=True,
+                                      capture_output=True, text=True).stdout.strip()
+        entry = self.index["entries"][0] | {"version": "0.3.99", "commit": commit}
+        with mock.patch.dict(os.environ, {cache.GITDIR_ENV: str(repo / ".git")}):
+            crux = cache.ensure_baseline_binary(entry, self.root / "bins3", log=lambda _m: None)
+        self.assertTrue(crux.is_file())
+        self.assertTrue(crux.with_name("cruxc" + crux.suffix).is_file())
+        self.assertEqual(crux, cache.baseline_crux(self.root / "bins3" / "0.3.99"))
+        marker = json.loads((self.root / "bins3" / "0.3.99" / "baseline.json").read_text(encoding="utf-8"))
+        self.assertEqual(marker["commit"], commit)
+        with mock.patch.dict(os.environ):   # no override: this tree does not know the commit
+            os.environ.pop(cache.GITDIR_ENV, None)
+            with self.assertRaises(cache.BaselineError) as raised:
+                cache.ensure_baseline_binary(entry | {"version": "0.3.98"}, self.root / "bins4", log=lambda _m: None)
+            self.assertIn("git archive", str(raised.exception))
+
     def test_committed_index_entries_match_their_sources(self):
         """The seeded index (0.3.13 = the four P1c JSONs): sources exist, rows ok, each entry hits its own host."""
         with mock.patch.object(cache, "ROOT", ROOT):

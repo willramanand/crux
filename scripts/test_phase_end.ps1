@@ -47,6 +47,11 @@ Assert-That ((Get-PartText 'b-g3-release') -match '-Gates G3 -BuildDir \S*build-
 Assert-That ((Get-PartText 'b-linux-release') -match '<mirror>/scripts/build-linux\.sh Release') 'plan: Linux Release suite = build-linux.sh Release in the mirror'
 Assert-That ((Get-PartText 'b-fuzz-incremental') -match '--sequences 500\b') 'plan: incremental fuzz 500 sequences'
 Assert-That ((Get-Stage 'B0').Mode -eq 'concurrent' -and (Get-Stage 'B0').N -lt $b.N -and (Get-PartText 'b0-mirror') -match '-MirrorOnly') 'plan: Release build + mirror before Group B'
+# D89 (T1.4 review): the libFuzzer build runs alone, between the mirror and Group B, never inside it.
+$b1 = Get-Stage 'B1'
+Assert-That ($b1 -and $b1.Mode -eq 'serial' -and $b1.Kind -eq 'build' -and (& $partNames $b1) -eq 'b1-libfuzzer-build' -and (Get-PartText 'b1-libfuzzer-build') -match '<mirror>/scripts/build-linux\.sh --fuzz$') "plan: libFuzzer build alone in B1: $(& $partNames $b1)"
+Assert-That ($b1.N -gt (Get-Stage 'B0').N -and $b1.N -lt $b.N) 'plan: B1 libFuzzer build between the mirror (B0) and Group B'
+Assert-That ($r.Out -match 'wsl parts run as: wsl -e setsid -w bash scripts/wsl-pg\.sh') 'plan: wsl parts announce the process-group wrapper'
 
 # Timed parts: alone, after every correctness stage, Win before Linux, perf-gate-timed before G9.
 $timed = @($stages | Where-Object { $_.Kind -eq 'timed' })
@@ -81,16 +86,21 @@ Assert-That ($r.Rc -eq 2 -and $r.Out -match 'must be a version') "bad baseline: 
 $stub = Join-Path $root 'stub'
 $stubScripts = Join-Path $stub 'scripts'
 [void](New-Item -ItemType Directory -Force -Path $stubScripts)
-Set-Content -LiteralPath (Join-Path $stubScripts 'gates.ps1') -Value @'
+# A stub mirror on a real WSL path (matches the runner's mirror-path check) whose build + fuzz scripts just succeed.
+function ConvertTo-WslPath([string]$WindowsPath) { return '/mnt/' + $WindowsPath.Substring(0, 1).ToLowerInvariant() + ($WindowsPath.Substring(2) -replace '\\', '/') }
+$stubMirror = Join-Path $stub 'tmp\crux-gates\stub\src'
+[void](New-Item -ItemType Directory -Force -Path (Join-Path $stubMirror 'scripts'))
+foreach ($name in 'build-linux.sh', 'run-libfuzzer.sh') { [IO.File]::WriteAllText((Join-Path $stubMirror "scripts\$name"), "#!/usr/bin/env bash`nexit 0`n") }
+Set-Content -LiteralPath (Join-Path $stubScripts 'gates.ps1') -Value (@'
 param([string[]]$Gates, [string]$Worktree, [string]$BuildDir, [string]$LogDir, [switch]$MirrorOnly, [Parameter(ValueFromRemainingArguments)]$Rest)
-if ($MirrorOnly) { Write-Output '/home/stub/tmp/crux-gates/stub-12345678/src'; exit 0 }
+if ($MirrorOnly) { Write-Output '__MIRROR__'; exit 0 }
 $gate = ($Gates -join ',').ToUpperInvariant()
 Start-Sleep -Seconds 5
 if (Test-Path -LiteralPath (Join-Path $Worktree "fail-$gate.txt")) { Write-Output "$gate stub: FAIL 0/1 passed, failed: x (5s) log=-"; Write-Output "FAIL: $gate"; exit 1 }
 Write-Output "$gate stub: PASS 1/1 tests (5s) log=-"
 Write-Output 'ALL PASS'
 exit 0
-'@
+'@).Replace('__MIRROR__', (ConvertTo-WslPath $stubMirror))
 Set-Content -LiteralPath (Join-Path $stubScripts 'build.ps1') -Value 'param([string]$Configuration, [switch]$SkipTests, [string]$BuildDirectory); Write-Output "stub build $Configuration"; exit 0'
 Set-Content -LiteralPath (Join-Path $stubScripts 'incremental_fuzz.py') -Value 'import sys; print("stub fuzz"); sys.exit(0)'
 Set-Content -LiteralPath (Join-Path $stubScripts 'benchmark_builds.py') -Value 'import sys; print("stub g9"); sys.exit(0)'
@@ -100,7 +110,7 @@ $stubArgs = @('-Baseline', '0.3.13', '-Worktree', $stub, '-OutDir', (Join-Path $
 Set-Content -LiteralPath (Join-Path $stub 'fail-G1.txt') -Value 'x'
 $r = Invoke-Runner ($stubArgs + @('-LogDir', (Join-Path $root 'logs-build')))
 Assert-That ($r.Rc -eq 1 -and $r.Out -match '(?m)^PHASE END FAIL: a1-g1 \(total \d+s\)$') "build fail: rc 1 + verdict: $($r.Out)"
-Assert-That ($r.Out -match '(?m)^a1-g1: FAIL G1 stub: FAIL' -and ([regex]::Matches($r.Out, '(?m)^\S+: SKIP \(a build failed\) \(0s\)$').Count -eq 13)) "build fail: every later part skipped (13): $($r.Out)"
+Assert-That ($r.Out -match '(?m)^a1-g1: FAIL G1 stub: FAIL' -and ([regex]::Matches($r.Out, '(?m)^\S+: SKIP \(a build failed\) \(0s\)$').Count -eq 14)) "build fail: every later part skipped (14): $($r.Out)"
 Remove-Item -LiteralPath (Join-Path $stub 'fail-G1.txt')
 
 # A failed correctness part: the rest of the correctness stages still run, the timed stages are skipped; G3 + G4
@@ -116,6 +126,43 @@ Assert-That ($a2wall -ge 5 -and $a2wall -lt 10) "corr fail: G3 + G4 ran concurre
 Assert-That ($a3wall -ge 5) "corr fail: G10 ran its own 5 s (${a3wall}s)"
 Assert-That ((Test-Path -LiteralPath (Join-Path $root 'logs-corr\summary.txt')) -and (Test-Path -LiteralPath (Join-Path $root 'logs-corr\a2-g3.log'))) 'corr fail: summary.txt + part logs written'
 Assert-That ($r.Out -match '(?m)^stages: .*A1 build \(Win Debug\) \d+s .*T2 G9 build benchmark \(lease\) skipped$' -and $r.Out -match '\(total \d+s\)$') 'corr fail: stage walls + total'
+
+# ---- wsl parts: Linux process group recorded + killed on a timeout (live WSL; skipped without wsl) -----------------------
+if (Get-Command wsl -CommandType Application -ErrorAction SilentlyContinue) {
+    # wsl-pg.sh: the recorded id is the group id of the command (setsid made the wrapper a group leader).
+    $pidFile = Join-Path $root 'wrapper.pgid'
+    $probe = (& wsl -e setsid -w bash (ConvertTo-WslPath (Join-Path $PSScriptRoot 'wsl-pg.sh')) (ConvertTo-WslPath $pidFile) bash -c 'ps -o pgid= -p $$' | Select-Object -First 1)
+    $recorded = "$(@(Get-Content -LiteralPath $pidFile -ErrorAction SilentlyContinue) | Select-Object -First 1)".Trim()
+    Assert-That ($recorded -match '^[0-9]+$' -and "$probe".Trim() -eq $recorded) "wsl-pg: records the group id of the command (file '$recorded', ps pgid '$probe')"
+
+    # A stub mirror on a real WSL path (matches the runner's mirror-path check) whose Release "suite" starts a child
+    # sleeping 3217 s; TimeoutMin 1 kills the part; the child must be gone afterwards (killing wsl.exe alone leaves it).
+    $kill = Join-Path $root 'kill'
+    $killMirror = Join-Path $kill 'tmp\crux-gates\k\src'
+    $killScripts = Join-Path $kill 'scripts'
+    [void](New-Item -ItemType Directory -Force -Path $killScripts, (Join-Path $killMirror 'scripts'))
+    $sleepPidFile = Join-Path $root 'child.pid'
+    Set-Content -LiteralPath (Join-Path $killScripts 'gates.ps1') -Value @"
+param([string[]]`$Gates, [string]`$Worktree, [string]`$BuildDir, [string]`$LogDir, [switch]`$MirrorOnly, [Parameter(ValueFromRemainingArguments)]`$Rest)
+if (`$MirrorOnly) { Write-Output '$(ConvertTo-WslPath $killMirror)'; exit 0 }
+Write-Output "`$(`$Gates -join ',') stub: PASS 1/1 tests (0s) log=-"; exit 0
+"@
+    Set-Content -LiteralPath (Join-Path $killScripts 'build.ps1') -Value 'param([string]$Configuration, [switch]$SkipTests, [string]$BuildDirectory); exit 0'
+    Set-Content -LiteralPath (Join-Path $killScripts 'incremental_fuzz.py') -Value 'import sys; sys.exit(0)'
+    Set-Content -LiteralPath (Join-Path $killScripts 'benchmark_builds.py') -Value 'import sys; sys.exit(0)'
+    [IO.File]::WriteAllText((Join-Path $killMirror 'scripts\build-linux.sh'), "#!/usr/bin/env bash`nif [[ `"`$*`" == *Release* ]]; then sleep 3217 & echo `$! > '$(ConvertTo-WslPath $sleepPidFile)'; wait; fi`nexit 0`n")
+    [IO.File]::WriteAllText((Join-Path $killMirror 'scripts\run-libfuzzer.sh'), "#!/usr/bin/env bash`nexit 0`n")
+    $r = Invoke-Runner @('-Baseline', '0.3.13', '-Worktree', $kill, '-OutDir', (Join-Path $root 'out-kill'), '-LogDir', (Join-Path $root 'logs-kill'), '-TimeoutMin', '1')
+    Assert-That ($r.Rc -eq 1 -and $r.Out -match '(?m)^b-linux-release: FAIL timeout after 1 min') "timeout: the wsl part is killed and reported: $($r.Out)"
+    $childPid = "$(@(Get-Content -LiteralPath $sleepPidFile -ErrorAction SilentlyContinue) | Select-Object -First 1)".Trim()
+    Assert-That ($childPid -match '^[0-9]+$') "timeout: the stub suite started its child (pid file '$childPid')"
+    if ($childPid -match '^[0-9]+$') {
+        & wsl -e bash -c "kill -0 $childPid 2>/dev/null"
+        $alive = ($LASTEXITCODE -eq 0)
+        if ($alive) { & wsl -e bash -c "kill -KILL $childPid" }   # the test's own child: clean up before failing
+        Assert-That (!$alive) "timeout: the Linux child (pid $childPid) of the killed wsl part is gone"
+    }
+}
 
 Remove-Item -LiteralPath $root -Recurse -Force
 if ($problems) {
