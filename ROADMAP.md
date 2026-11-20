@@ -212,8 +212,19 @@ workspace symbols), incremental frontend for per-keystroke latency, measured lat
 - [ ] Formatter CRLF line endings + `newline` setting (audit #11)
 - [ ] Sign-off: user edits a representative `stdlib/` module comfortably in Zed and VS Code
 - [ ] R3b + R3c per `docs/architecture/editor-tooling-r3.md` (D201-D221; covers rows above):
-  - [ ] R3b (8 steps): [x] 1 per-decl recovery (D222-D226; parity 8548 fixtures / 3405 rejecting / 0 diffs), [x] 2 syntax
-    tolerance (D227-D228), [x] 3 formatter CRLF + `newline` key (D206), [x] 4 R1c grammars + Alias kind (D229-D230; grammar script 0 gated failures, was 24/547), [x] 5 LSP split + request table + bench baseline (D231; security review 1), [x] 6 completion (D232-D233), [x] 7 signature help + hover docs + folding + selection (D234-D236), [x] 7b user-reported fixes (package names D237, type slots D238, R3b.7 nits, Zed manifest guard), phase end
+  - [x] R3b (8 steps): [x] 1 per-decl recovery (D222-D226; parity 8548 fixtures / 3405 rejecting / 0 diffs), [x] 2 syntax
+    tolerance (D227-D228), [x] 3 formatter CRLF + `newline` key (D206), [x] 4 R1c grammars + Alias kind (D229-D230; grammar script 0 gated failures, was 24/547), [x] 5 LSP split + request table + bench baseline (D231; security review 1), [x] 6 completion (D232-D233), [x] 7 signature help + hover docs + folding + selection (D234-D236), [x] 7b user-reported fixes (package names D237, type slots D238, R3b.7 nits, Zed manifest guard), [x] 8 phase end (0.3.16, extensions 0.2.0; R3b.2 nit 1 fixed, LSP security review 2: diagnostics cap guard)
+    - [ ] R3b sign-off (pending, user): in Zed and VS Code on `examples/imports/std/*.cx` + a
+      `scripts/gen_project.py` project, check: highlighting; diagnostics while typing (syntax error in one
+      fn + type error in another, both shown); hover (types, `///` docs); completion (locals, members,
+      `module::`, variants, `let` / `const` / parameter / return type slots); go to definition (across
+      modules / packages); rename (VS Code / Zed rename refused or absent until R3c: note it); signature
+      help (`(` `,`, nested calls); folding; smart select (expand / shrink selection); format document;
+      package names shown by name (`vortex-common::...`), never `p_<hash>`. Also decide D237 spelling mix
+      (hover `pkg::mod::Name` vs diagnostics `pkg::mod.Name`). Collect the R3d "feels great" list here.
+    - [ ] Hardening debt (R3b phase end): `main.cpp` sets `checks.types = not_run` after recovered
+      syntax errors although what parsed was type-checked (D227); JSON consumers can misread it. Fix
+      needs a new check value (`partial`) = diagnostics schema change (D205 keeps 1.0) -> decide with R3c.
   - [ ] R3c (8 steps): worker + snapshots, root-unit incremental, workspace refs, rename, semantic tokens + inlay
     hints, code actions + call hierarchy, latency budgets (D209), phase end + LSP fuzz
   - [ ] R3d "feels fantastic" (user 2026-11-20: after R3c, before H1; design doc first, planner, 5-8 steps):

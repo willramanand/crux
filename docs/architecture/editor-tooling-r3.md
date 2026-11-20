@@ -242,7 +242,7 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
    private-hidden and incomplete-text cases; counters.
 7. [x] [O] `signatureHelp` (`(` `,` triggers, active param), `///` docs in hover, `foldingRange`, `selectionRange`
    (syntax only). Check: test_lsp cases incl. nested calls, non-BMP positions, unterminated calls.
-8. [S] Phase end: gates, full Debug + Linux, docs (LSP.md bounds / limitations, editors/README, IMPLEMENTATION),
+8. [x] [S] Phase end: gates, full Debug + Linux, docs (LSP.md bounds / limitations, editors/README, IMPLEMENTATION),
    extension versions, compiler bump, manual check in Zed + VS Code (checklist in ROADMAP).
 
 ## Steps: R3c (E3, incremental, budgets)
@@ -459,8 +459,24 @@ re-pinned after any grammar commit is rewritten.
 - Known: `test_selection_past_the_text_end_clamps_to_the_end` also passes on the old binary (positions were already
   clamped in `LineIndex::offset`; the `value_or` fallback is unreachable after validation): guard, not a RED proof.
 
-### Phase-end carry (R3b.2 review nits, not fixed yet)
-1. `checker.cpp:3040` `Phases::enter` + `parser.cpp:437` `keep_failed`: a placeholder is registered before a later
+### Phase-end carry (R3b.2 review nits; R3b.8: 1 fixed, 2 -> ROADMAP Hardening debt)
+1. Fixed in R3b.8. `checker.cpp:3040` `Phases::enter` + `parser.cpp:437` `keep_failed`: a placeholder is registered before a later
    real declaration of the same name, so `fn a(: ) {} fn a() {}` adds E0101 on the real `a`.
-2. `main.cpp:286-290` sets `checks.types = not_run` after syntax errors although the parsed parts were type-checked
+2. Debt (ROADMAP R3b). `main.cpp:286-290` sets `checks.types = not_run` after syntax errors although the parsed parts were type-checked
    (D227); JSON consumers can misread it.
+
+### R3b.8 phase end (0.3.16)
+- Gates on the code tip (45940a6, before a one-line clang-format fixup): G1, G3 Win Debug 47/47, G4 Linux Debug 46/46, G10 TSan 46/46, G6 ok, G5 2764 IR
+  identical / 0 differ vs main 1244f90 (corpus frozen from this G3 run, 2296 fixtures); exit gate on the rebased tip.
+  `phase_end.ps1` not used: its extra parts (Release, fuzz, timed T1 / T2) are the P1c perf set; R3b changes no
+  codegen and lane C held the host lease. Timed LSP budgets stay R3c.7 (D209).
+- Carry nit 1 fixed: declare pass maps name -> placeholder-only; a clashing placeholder yields (`Poisoned`), a real
+  declaration takes the name over; `constants()` skips the duplicate check against a placeholder. Test fails on
+  the old binary. Nit 2 -> ROADMAP Hardening debt (needs a `partial` check value = schema change vs D205).
+- Security review 2 (LSP trust boundary, untrusted input): framing (length, header, duplicates: fatal, tested),
+  JSON (depth, string, array, members, values, number, UTF-8, ids: tested), documents (size, count, total, edits),
+  params schema + positions, cancellation ids, response caps (symbols, hover, completion + docs, signature label,
+  folding, selection positions / levels), text scan work bound: each with a test. Gap found: `max_document_errors`
+  (1000 per document) had none -> `test_document_diagnostics_are_capped` (fails with the cap at 5000) + LSP.md row.
+- Versions: compiler 0.3.16 (0.3.15 taken by R4a.8 on lane A, D119), Zed + VS Code extensions 0.2.0. Zed grammar
+  `rev` beca845 kept: on main, grammar unchanged since.
