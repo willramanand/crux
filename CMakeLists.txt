@@ -324,6 +324,11 @@ if(BUILD_TESTING)
   target_link_libraries(crux-target-tests PRIVATE crux_frontend)
   target_compile_options(crux-target-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)
   add_test(NAME target-model COMMAND crux-target-tests)
+  # Cancellation polls in recover() and the loader (editor-tooling-r3.md D212, R3c.1 carry).
+  add_executable(crux-cancel-tests tests/analysis_cancel.cpp)
+  target_link_libraries(crux-cancel-tests PRIVATE crux_frontend)
+  target_compile_options(crux-cancel-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)
+  add_test(NAME analysis-cancel COMMAND crux-cancel-tests)
   # BLAKE3 vectors, streaming, cache secret, deep interface hash (fast-builds P1c 14a).
   add_executable(crux-hash-tests tests/hash.cpp)
   target_link_libraries(crux-hash-tests PRIVATE crux_frontend crux_noop)
@@ -509,7 +514,7 @@ if(BUILD_TESTING)
     CompilerTests.test_aggregate_ir_gate CompilerTests.test_aggregate_scratch_reuse
     CompilerTests.test_borrow_work_counter)
   # "fast" = everything but the full conformance run; .githooks/pre-push runs ctest -C Fast -L fast.
-  set_tests_properties(type-parser utf8-core utf8-oracle target-model hash layout-vs-llvm ir-failure ir-builder llvm-smoke llvm-sink process-capture lowering-escapes llvm-vendor runtime-embed build-id project-tool
+  set_tests_properties(type-parser utf8-core utf8-oracle target-model analysis-cancel hash layout-vs-llvm ir-failure ir-builder llvm-smoke llvm-sink process-capture lowering-escapes llvm-vendor runtime-embed build-id project-tool
     formatter lsp lsp-interval-index lsp-bench editor-grammars conformance-smoke host-lease bench-units wsl-mirror runtime-struct-step PROPERTIES LABELS fast)
   # D152: TSan runs every compile ~3-10x slower and unevenly by phase, so tests scale their absolute CPU-time
   # bounds by this factor and gate scaling by work units instead of CPU ratios. Unset (= 1) in every other
