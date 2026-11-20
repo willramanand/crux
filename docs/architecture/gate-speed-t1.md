@@ -214,3 +214,5 @@ Reviewers at medium effort; step 5 at high (phase-end-class verdict claim).
 - GAP (lead call): (a) wall-time-bound tests under TSan (D32 class) fail with G3 + G4 + G10 together, and lower
   `CRUX_TEST_JOBS` did not fix it; D89 forbids retry / looser bounds. Options: G10 after G3 (2 at once), or the
   timing tests out of the concurrent group. (b) `gen-project` cpp flake on ext4 is a verdict change beyond D91.
+- RESOLVED (lead calls): (a) D132 = G3 + G4 concurrent, G10 alone after (`f0cf3b3`). (b) D133 = WSL2 clock step, test
+  fix: `generate()` moves edits past twin outputs. Rebased on main 90feb8f; exit gate on the rebased tip in STATE.md.
