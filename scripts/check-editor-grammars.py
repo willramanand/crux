@@ -23,7 +23,9 @@ formatter files; with --vscode the gated extracted fixtures are tokenized by it 
 (editors/vscode/test/check-grammar.mjs; needs `npm ci` in editors/vscode).
 
 Requires `npm ci` in editors/tree-sitter-crux (local tree-sitter-cli) and a C compiler
-that tree-sitter can find. Exit status: 0 pass, 1 grammar failures, 2 setup error.
+that tree-sitter can find. Exit status: 0 pass, 1 grammar failures, 2 setup error (77 with
+--skip-if-unavailable: the ctest `editor-grammars` reports missing npm dependencies as skipped,
+unvalidated, never as a pass).
 """
 from __future__ import annotations
 
@@ -50,12 +52,32 @@ CRUX_LOOKING = re.compile(r"\b(fn|struct|enum|module)\b")
 MODULE_HEADER = re.compile(r"\A(?:\s|//[^\n]*\n|/\*.*?\*/)*module\b", re.S)
 
 
+SKIP_CODE = 77  # CTest SKIP_RETURN_CODE: missing npm dependencies are unvalidated, never a pass
+skip_on_missing_setup = False
+
+
+def missing_setup(message: str) -> None:
+    """A tool the check needs is not installed: setup error (2), or a CTest skip (77)."""
+    print(f"setup: {message}", file=sys.stderr)
+    sys.exit(SKIP_CODE if skip_on_missing_setup else 2)
+
+
 def tree_sitter_binary() -> Path:
     name = "tree-sitter.exe" if os.name == "nt" else "tree-sitter"
     binary = GRAMMAR / "node_modules" / "tree-sitter-cli" / name
     if not binary.exists():
-        sys.exit(f"setup: {binary} missing; run `npm ci` in {GRAMMAR}")
+        missing_setup(f"{binary} missing; run `npm ci` in {GRAMMAR}")
     return binary
+
+
+def textmate_setup() -> str:
+    """The node binary, after checking the VS Code grammar's npm dependencies are installed."""
+    if not (ROOT / "editors" / "vscode" / "node_modules").exists():
+        missing_setup("editors/vscode/node_modules missing; run `npm ci` in editors/vscode")
+    node = shutil.which("node")
+    if not node:
+        missing_setup("node not found on PATH")
+    return node
 
 
 def literal_text(node: ast.AST) -> str | None:
@@ -217,9 +239,15 @@ def main() -> int:
                         help="additional files that must parse cleanly (negative controls)")
     parser.add_argument("--vscode", action="store_true",
                         help="also tokenize the gated extracted fixtures with the VS Code grammar")
+    parser.add_argument("--skip-if-unavailable", action="store_true",
+                        help=f"exit {SKIP_CODE} (CTest skip) instead of 2 when npm dependencies are missing")
     args = parser.parse_args()
+    global skip_on_missing_setup
+    skip_on_missing_setup = args.skip_if_unavailable
 
     binary = tree_sitter_binary()
+    if args.vscode:
+        textmate_setup()
     files_gate = sorted(ROOT.glob("examples/**/*.cx")) + sorted(TESTS.glob("formatter/*.cx"))
     files_gate += [p.resolve() for p in args.extra]
     extracted_gate, extracted_report = compiler_test_fixtures()
@@ -297,11 +325,7 @@ def main() -> int:
 def check_textmate(files: list[Path]) -> bool:
     """Run the VS Code TextMate corpus check over `files` (plus its own corpus); True on failure."""
     script = ROOT / "editors" / "vscode" / "test" / "check-grammar.mjs"
-    if not (ROOT / "editors" / "vscode" / "node_modules").exists():
-        sys.exit("setup: editors/vscode/node_modules missing; run `npm ci` in editors/vscode")
-    node = shutil.which("node")
-    if not node:
-        sys.exit("setup: node not found on PATH")
+    node = textmate_setup()
     with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as listing:
         listing.write("\n".join(str(f) for f in files))
     try:

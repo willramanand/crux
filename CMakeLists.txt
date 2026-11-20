@@ -396,6 +396,11 @@ if(BUILD_TESTING)
   add_test(NAME formatter COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_formatter.py" "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-formatter-work")
   add_test(NAME lsp COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_lsp.py" "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-lsp-work")
   set_tests_properties(lsp PROPERTIES TIMEOUT 300)
+  # Editor grammars (Tree-sitter + TextMate) parse the syntax corpus without ERROR nodes (R3 D219).
+  # Missing npm dependencies (`npm ci` in editors/tree-sitter-crux and editors/vscode) make the
+  # script exit 77: CTest reports a skip (unvalidated), never a pass.
+  add_test(NAME editor-grammars COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check-editor-grammars.py" --vscode --skip-if-unavailable)
+  set_tests_properties(editor-grammars PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
   # Benchmark project generator (docs/architecture/fast-builds.md step 1): 10 builds, so not "fast".
   # The C twin links with plain clang, so it gets the configured SDK paths ("|"-joined: a CMake
   # list would split into separate arguments; prefixed so an empty value is never dropped) and
@@ -481,5 +486,5 @@ if(BUILD_TESTING)
     CompilerTests.test_borrow_work_counter)
   # "fast" = everything but the full conformance run; .githooks/pre-push runs ctest -C Fast -L fast.
   set_tests_properties(type-parser utf8-core utf8-oracle target-model hash layout-vs-llvm ir-failure ir-builder llvm-smoke llvm-sink process-capture lowering-escapes llvm-vendor runtime-embed build-id project-tool
-    formatter lsp conformance-smoke host-lease bench-units wsl-mirror runtime-struct-step PROPERTIES LABELS fast)
+    formatter lsp editor-grammars conformance-smoke host-lease bench-units wsl-mirror runtime-struct-step PROPERTIES LABELS fast)
 endif()
