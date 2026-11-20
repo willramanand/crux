@@ -18,7 +18,7 @@ Debug-info rule (from H1): every new lowering feature emits debug info + a scrip
 - R4a+ sparse borrow engine (lead D142, right after R4a): sparse def-use propagation + loan interning per place +
   loop-forest liveness; goal: all D106 shapes linear (nloops2 / nloops3 / chain / depth; data `r4-foundations.md`
   Notes `### a4`). Plan + steps when R4a ends.
-- Lane B (parallel, disjoint code): R3 editors (review + merge existing worktrees first) -> H1 -> R1d -> R2 (M moved to lane C).
+- Lane B (parallel, disjoint code): R3 editors (R3b -> R3c -> R3d, user 2026-11-20) -> H1 -> R1d -> R2 (M moved to lane C).
 - Lane C (user 2026-11-19, 3rd builder; tooling / docs only, never compiler core): T1 steps 2-5 -> M -> bench /
   docs nits. Lane A skips T1 (stopgap S1 -> S2 -> R4 ..). Lane C timing runs pause A / B builds.
 - Later: H5, H6, P2, R6b, H8, R7-R9. Lane B items that touch lowering rebase on lane A per step.
@@ -216,6 +216,15 @@ workspace symbols), incremental frontend for per-keystroke latency, measured lat
     tolerance (D227-D228), [x] 3 formatter CRLF + `newline` key (D206), [x] 4 R1c grammars + Alias kind (D229-D230; grammar script 0 gated failures, was 24/547), [x] 5 LSP split + request table + bench baseline (D231; security review 1), [x] 6 completion (D232-D233), signature help + folding, phase end
   - [ ] R3c (8 steps): worker + snapshots, root-unit incremental, workspace refs, rename, semantic tokens + inlay
     hints, code actions + call hierarchy, latency budgets (D209), phase end + LSP fuzz
+  - [ ] R3d "feels fantastic" (user 2026-11-20: after R3c, before H1; design doc first, planner, 5-8 steps):
+    - Ownership visible: move-site inlay markers, loan-region highlight for the reference under the cursor, borrow
+      errors with the conflicting loan as related info + "why" notes
+    - Systems hover: struct size / align / padding, const values, active `@target` branch, allocation sites
+    - Error codes: `Exxxx` hover links to an explanation (`crux explain`), quick fix for every common error
+    - Run / test code lens (VS Code) + Zed tasks / runnables for `crux run` / `crux test`
+    - Go to type definition; go to implementations once R4 interfaces land
+    - DAP debugger (breakpoints, stepping, locals): last step, runs after H1 debug info (may trail into H1)
+    - Polish pass in both editors against a "feels great" checklist (user-defined, collected at R3b.8 sign-off)
 
 ## M Programmer's manual (user 2026-11-18) — living, starts beside R3; design doc first
 
