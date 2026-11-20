@@ -17,7 +17,7 @@ Debug-info rule (from H1): every new lowering feature emits debug info + a scrip
   H2 -> H3 -> H4 -> H7 -> H9 -> G0 + G1 Rhift rewrite (direct Vulkan / D3D12 triangle) -> S2.. / G2.. -> rest.
 - R4a+ sparse borrow engine (lead D142, right after R4a): sparse def-use propagation + loan interning per place +
   loop-forest liveness; goal: all D106 shapes linear (nloops2 / nloops3 / chain / depth; data `r4-foundations.md`
-  Notes `### a4`). Plan + steps when R4a ends.
+  Notes `### a4`). Design + steps sp1-sp8: `docs/architecture/borrow-sparse.md` (D171-D180).
 - Lane B (parallel, disjoint code): R3 editors (R3b -> R3c -> R3d, user 2026-11-20) -> H1 -> R1d -> R2 (M moved to lane C).
 - Lane C (user 2026-11-19, 3rd builder; tooling / docs only, never compiler core): T1 steps 2-5 -> M -> bench /
   docs nits. Lane A skips T1 (stopgap S1 -> S2 -> R4 ..). Lane C timing runs pause A / B builds.
