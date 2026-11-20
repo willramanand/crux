@@ -18,13 +18,15 @@ sys.argv[1:]=sys.argv[4:]
 # script never rewrites it.
 INTERIM='co'+'val'
 INTERIM_EXT='.'+INTERIM
+# D152: the TSan build runs every compile several times slower; wall-clock timeouts scale with it.
+SLOW=float(os.environ.get('CRUX_SANITIZER_CPU_FACTOR','1'))
 
 class ProjectTests(unittest.TestCase):
     def setUp(self):
         self.root=Path(tempfile.mkdtemp(prefix='packages $ & with spaces-',dir=WORK))
 
     def invoke(self,*args,expected=0,tool=TOOL,env=None,timeout=45):
-        run=subprocess.run([str(tool),*map(str,args),'--format','json'],cwd=self.root,capture_output=True,text=True,timeout=timeout,env=env)
+        run=subprocess.run([str(tool),*map(str,args),'--format','json'],cwd=self.root,capture_output=True,text=True,timeout=timeout*SLOW,env=env)
         self.assertEqual(run.returncode,expected,run.stdout+run.stderr)
         data=json.loads(run.stdout)
         self.assertEqual(data['schema_version'],'1.0')
@@ -339,7 +341,7 @@ class ProjectTests(unittest.TestCase):
                 compiler=json.loads(report['compiler_report_json'])
                 self.assertEqual([d['message'] for d in compiler['diagnostics']],[message])
                 text=subprocess.run([str(TOOL),'check','--manifest-path',str(app/'crux.toml'),'--offline','--locked'],
-                                    cwd=self.root,capture_output=True,text=True,timeout=45)
+                                    cwd=self.root,capture_output=True,text=True,timeout=45*SLOW)
                 self.assertEqual(text.returncode,1)
                 self.assertIn('error E0','\n'+text.stdout+text.stderr)
                 self.assertIn(': '+message+'\n',text.stdout+text.stderr)
@@ -595,7 +597,7 @@ class ProjectTests(unittest.TestCase):
         # Human output: the same text as cruxc's hit.
         def human(env=None):
             run=subprocess.run([str(TOOL),'build','--manifest-path',str(app/'crux.toml'),'--offline'],cwd=self.root,
-                               capture_output=True,text=True,timeout=45,env=env)
+                               capture_output=True,text=True,timeout=45*SLOW,env=env)
             self.assertEqual(run.returncode,0,run.stdout+run.stderr)
             return run.stdout,run.stderr
         self.assertEqual(human(),human(spawn))
