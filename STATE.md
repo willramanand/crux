@@ -16,8 +16,9 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
   resolution index, `crux lsp` (bounded, backpressure, cancel ids), diagnostics/symbols/hover/def/format.
 ## Next
 Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 3 lanes, order = ROADMAP "Order" block.
-**NEXT A:** after stopgap S2: R4a.2 reference model (`r4-foundations.md` `### R4a` a2, D108); a1 doc
-  `generics-borrowing.md` done (D120-D129, K1-K22).
+**NEXT A:** R4a.2 reference model in flight (`r4a-2-model`; `r4-foundations.md` `### R4a` a2, D108); a1 doc
+  `generics-borrowing.md` done (D120-D129, K1-K22). Carry to a3 brief: doc nits (D125 `T: Linear` capture = linear
+  + K19 case; table l.22 >120 cols; K16d `?` -> `if let`).
 **NEXT B:** R3b.1 recovery in flight (`r3b-1-recovery`; `editor-tooling-r3.md` `## Steps: R3b`) -> R3b.2..8 -> R3c.
 **NEXT C:** T1.1 done (`t1-1-bench-flags`, WSL bench-builds passed) -> T1.2 ext4 mirror + concurrent gates (`gate-speed-t1.md` `### 2`, D89-D91) -> T1.3-5 -> M manual.
 Overnight lead calls (user 2026-11-19: decide, review in morning): R3a merged via merge commit not ff (Zed pin). Plans saved
@@ -36,7 +37,8 @@ rejected), D57 (BLAKE3-256), D58 (key 0600 / DACL), D59 (--emit-llvm bypasses st
 no-op check in crux.exe, cruxc spawned on miss), D71 (context names cruxc by path/size/mtime), D72 (one-body /
 public totals missed at 100k, frontend; budgets kept), D73 (Win serial cold +6-9% wall, cause unmeasured, accepted
 for 0.3.13, measure next); D44-D54; D87 (stopgap: refusal <= 10 s Debug CPU, not 3 s); D98 (T1: `--jobs` ninja
-twins only), D99 (T1: Windows load = every Windows build tool + CPU %).
+twins only), D99 (T1: Windows load = every Windows build tool + CPU %); D127 (same-interface impls w/ different args
+exempt from D118 E0404; ambiguous `.mul` -> E0405).
 ## Gotchas
 - Crew: max 3 builders (lanes A B C); T1.4 carry: exclude Windows ancestor procs from D99 load (T1.1 nit); agents never run `build/cruxc.exe`; scratch only `C:\repos\tmp\<short>\`. Tiers: `test-tiers`.
   0.3.10 refuses >128-module projects (A/B baselines need caps lifted). Fail-on-old swap: touch + rebuild.
