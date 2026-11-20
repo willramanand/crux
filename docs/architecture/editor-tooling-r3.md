@@ -187,6 +187,20 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
      by first hit; detail `let` / `var` + type). No per-block span table: the probe sees exactly what checking sees,
      and the block-span index is built with R3c.4 rename, which needs it for conflict checks. Alt: span table now
      (unused by anything else in R3b).
+234. D234 (R3b.7): hover shows `///` docs after the code fence (not for locals); signatureHelp answers on a callee
+     from the document's own analysis first (zero probe analyses for a complete call), else exactly ONE probe analysis
+     of the closed call (unterminated call: closers of the open `(` / `[` above the innermost `{` + `;`, rest of the
+     line dropped). `null` in comments / strings / unknown or non-function callees / unterminated outside a body.
+     Label = `display_function`, <= 64 KiB (UTF-8 cut + `...`, parameters past the cut dropped), method receiver
+     not a parameter, `activeSignature` 0, `activeParameter` = commas of that call before the cursor. Alt: up to 3
+     probe attempts like completion (rejected: one closed text covers every case, and costs one analysis).
+235. D235 (R3b.7): in a probe analysis the checker checks the arguments of a wrong-arity call before throwing E0102
+     (`probe_arguments`; root unit, `probing` only), so nested calls (`add(add(1, |`) reach the inner callee.
+     Normal analyses are unchanged.
+236. D236 (R3b.7): foldingRange + selectionRange are syntax only, from a tolerant text scan (no analysis, no wait).
+     Caps: 5000 folding ranges (first in line order + showMessage + `truncated_responses`), 256 selection positions
+     per request (more -> -32602), 64 levels per chain, scan stops at 2M items. Folds are line-based, one per start line
+     (longest). Alt: AST-based ranges (rejected: fail on exactly the broken text editors have most of the time).
 ## Steps: R3b (diagnostics, R1c, CRLF, E2)
 1. [x] [O] Phase-fn split (commit a: no behavior change, ir_snapshot + full Debug identical) -> per-declaration
    recovery, poison, collector, cap, capability key (commit b). Check: multi-error fixtures for each phase (declare,
@@ -210,7 +224,7 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
    privacy) / members / methods / variants / initializer fields, `///` docs, call snippets when the client
    supports them; <= 1000 items, else `isIncomplete`. Check: test_lsp completion matrix incl. alias, shadowing,
    private-hidden and incomplete-text cases; counters.
-7. [O] `signatureHelp` (`(` `,` triggers, active param), `///` docs in hover, `foldingRange`, `selectionRange`
+7. [x] [O] `signatureHelp` (`(` `,` triggers, active param), `///` docs in hover, `foldingRange`, `selectionRange`
    (syntax only). Check: test_lsp cases incl. nested calls, non-BMP positions, unterminated calls.
 8. [S] Phase end: gates, full Debug + Linux, docs (LSP.md bounds / limitations, editors/README, IMPLEMENTATION),
    extension versions, compiler bump, manual check in Zed + VS Code (checklist in ROADMAP).
@@ -378,7 +392,40 @@ re-pinned after any grammar commit is rewritten.
 - Bench `benchmarks/lsp/2026-11-20/windows-release-r3b6.json` (Release, lease held, but 33 cl.exe of another
   project running -> contended; compare ratios only), completion p50 / p95 ms: 10k 32.5 / 36.9, 100k 120.1 / 379.2,
   std 6.6 / 12.4 (= one full analysis per attempt; p95 tail = 3 attempts on positions with no probe). Edit -> diag
-  same run: 10k 40.2 / 42.7, 100k 110.3 / 119.9 (baseline 30.4 / 90.2 p50: load). Budgets gate from R3c (D207, D210).### Phase-end carry (R3b.2 review nits, not fixed yet)
+  same run: 10k 40.2 / 42.7, 100k 110.3 / 119.9 (baseline 30.4 / 90.2 p50: load). Budgets gate from R3c (D207, D210).
+- Probe nit: a `Member` probe on a non-structure receiver (`count.|`, an `i32`) records a `display_type` key and no
+  structure, so `members()` is empty: completion answers only `len` / `slice` where the type has them. Pinned by the
+  `count.|` case in `test_completion_matrix`; no guard (nothing to offer, a dedicated message would be noise).
+
+### R3b.7 signatureHelp, hover docs, folding, selection (D234-D236)
+- `src/lsp/text_scan.{hpp,cpp}`: tolerant bracket / comment / string scanner shared by the three new methods. Frames
+  `{open, start, end | unclosed, parent}`, tokens (strings, `//`, `/* */`), `import ... ;` runs, innermost frame per
+  sorted probe offset, per-frame cuts (`;` `,` `}`) in CSR form. A closer that matches no open frame searches at most 16
+  frames down, else is ignored. Stops at `max_scan_items` (2M frames + tokens + cuts).
+- `src/lsp/docs.{hpp,cpp}`: `Docs` moved out of `features_completion.cpp` (shared by completion, hover, signatureHelp).
+  Completion includes now list what it uses (`<array> <map> <set> <algorithm>`; R3b.6 nit).
+- `src/lsp/features_signature.cpp`: innermost open `(` after an identifier that is not a keyword / `fn name(`; active
+  parameter = commas of that call before the cursor. Callee resolved from the document's own analysis first (a complete
+  call resolves there: zero probe analyses), else ONE probe analysis of the closed call (D235). Label = `display_function`
+  (method receiver dropped from parameters), UTF-16 label offsets, `///` docs. `null` inside comments / strings, on
+  unknown or non-function callees, outside a `{` body when unterminated.
+- `src/lsp/features_structure.cpp`: foldingRange (multi-line brackets, a closer that opens its line stays visible; block
+  comments + runs of whole-line `//`; consecutive imports) and selectionRange (word / literal -> segment -> bracket
+  interior -> brackets -> ... -> document), both from the scan alone (no analysis wait).
+- `checker.cpp`: `probe_arguments` checks the argument expressions of a wrong-arity call in a probe analysis before the
+  E0102 throw, so `add(add(1, |` (outer call closed by the probe text) still reaches the inner callee.
+- Hover appends the `///` block after the code fence (not for locals); the 64 KiB cap covers both (code block cut first).
+- Server: `ParamShape::Positions` (<= 256 positions, each valid, else -32602), `RequestSpec.max_ranges`; capabilities
+  `signatureHelpProvider {["(", ","], retrigger [","]}`, `foldingRangeProvider`, `selectionRangeProvider`.
+- Tests (old R3b.6 binary fails all new ones): `test_signature_help` (functions, methods, static, nested calls, active
+  parameter, null cases, non-BMP block comment before the call in both encodings, counters),
+  `..._uses_the_documents_own_analysis_for_a_complete_call`, `..._label_is_capped`, `test_hover_shows_doc_comments`,
+  `test_folding_ranges`(`_are_capped`), `test_selection_ranges`(`_are_bounded`); capability names added to the lifecycle
+  test, new methods added to the params-validation test.
+- Known: the non-BMP test puts the astral character in a block comment: a string literal in a `let` before the call
+  made the probe analysis fail (language has no string expression yet), so signatureHelp was `null` there.
+
+### Phase-end carry (R3b.2 review nits, not fixed yet)
 1. `checker.cpp:3040` `Phases::enter` + `parser.cpp:437` `keep_failed`: a placeholder is registered before a later
    real declaration of the same name, so `fn a(: ) {} fn a() {}` adds E0101 on the real `a`.
 2. `main.cpp:286-290` sets `checks.types = not_run` after syntax errors although the parsed parts were type-checked

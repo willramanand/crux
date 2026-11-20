@@ -19,6 +19,9 @@ Sources: `src/lsp/` (`transport` framing, `positions` + URIs, `documents` + anal
 | Hover | Rendered declaration (`fn` signature, `struct`, field `name: type`, enum, variant, `const`, `let`/`var` local with type, `module`). Covers locals, parameters, calls, methods, fields, struct initializers and field labels, enum variants, constants, type paths, module qualifiers and imported aliases. |
 | Definition | Location of the defining identifier, across modules and packages. |
 | Formatting | `textDocument/formatting` and `rangeFormatting` call the shared `format_source` with `format_configuration` discovery, the same as `crux fmt`. |
+| Signature help | Triggers `(` and `,` (retrigger `,`). The innermost call whose callee resolves to a function or method: label, one range per parameter (receiver excluded), `///` docs, `activeParameter` = commas before the cursor. Works inside unterminated and nested calls (one probe analysis); `null` in comments / strings or for an unknown callee. Hover also shows the `///` docs under the declaration (D234, D235). |
+| Folding ranges | Multi-line brackets, block comments, runs of `//` / `///` lines, consecutive `import`s; from the text scan, so they work while the file does not parse (D236). |
+| Selection ranges | Word / literal, then statement or argument, bracket interior, brackets, outward to the whole document; syntax only (D236). |
 | Completion | Triggers `.` and `:`. The checker re-analyzes the text with the word at the cursor replaced by `__crux_probe` and records where that name failed to resolve: scope (locals and parameters, shadowing items; module items; imports; `module::` names; body keywords), members and methods of the receiver's type, `Type.` static members and variants, contextual `.variant`, initializer fields not yet given, type positions. Another module's private items are hidden. Items carry kind, detail, `///` docs as Markdown and, when the client supports snippets, call snippets with parameter placeholders. A text that already contains `__crux_probe` gets scope completion only (editor-tooling-r3.md D207, D232, D233). |
 
 ### Hover and definition come from the checker
@@ -111,6 +114,12 @@ All client input is untrusted. A framing error is fatal: the server logs to stde
 | `completion` result | 1000 items | prefix matches kept first, `isIncomplete: true` |
 | `completion` `///` docs per item | 4096 bytes (UTF-8 boundary) | cut + `...` |
 | Probe analyses per completion request | 3 | first attempt that records a probe wins |
+| Probe analyses per `signatureHelp` request | 1 (0 for a complete call) | `null` when the callee does not resolve |
+| `signatureHelp` label | 64 KiB | cut on a UTF-8 boundary + `...`, later parameters dropped |
+| `foldingRange` result | 5000 ranges | first in line order + type 2 `showMessage` |
+| `selectionRange` positions per request | 256 | -32602 |
+| `selectionRange` levels per position | 64 | outermost levels dropped except the whole document |
+| Text scan (folding / selection / signature) | 2M items | scan stops, features answer on what was scanned |
 
 All bounds live in `src/lsp/bounds.hpp`. Test-only requests (`crux/stats`: deterministic work counters `full_analyses`, `position_indexes`, `truncated_responses`, `probe_analyses`, `probe_hits`, `requests` per method, open / analyzed documents, open bytes) answer only when `initializationOptions` sets `crux.testing: true` (or `{"crux": {"testing": true}}`); otherwise -32601 (editor-tooling-r3.md D216).
 
@@ -120,7 +129,7 @@ A refused document gets one error diagnostic (`E0002`) and a type 1 `showMessage
 
 - Semantic checking reports only the first error per analysis. The parser recovers at statement level, so several syntax errors can appear together.
 - Analysis is synchronous on one thread. A long analysis delays request handling. The reader thread keeps framing input meanwhile, and cancellations take effect when the analysis returns.
-- No signature help, references, rename, semantic tokens or code actions yet (R3b.7, R3c). Completion pays one full analysis per probe attempt (D207) until R3c root-unit incremental analysis.
+- No references, rename, semantic tokens or code actions yet (R3c). Signature help, folding and selection ranges work on text that does not parse (tolerant text scan); signature help needs the callee to resolve (a function / method, not a call through a value). Completion pays one full analysis per probe attempt (D207) until R3c root-unit incremental analysis.
 - `tests/test_lsp.py` passes on Windows x64 and on WSL Ubuntu (Linux x64 Debug, clang 23). The rest of the CTest suite was run on Windows only for this stage.
 - Only `file:` URIs are supported. On Windows the frontend keeps narrow (code-page) paths, so a path containing characters outside the active code page gets an `E9000` diagnostic instead of analysis.
 - Recovered syntax errors in the open document no longer stop analysis: what parsed is type-checked, so hover and definition keep working in the other functions (a function whose body needed a resync is not checked; a declaration that failed to parse stays as a silent placeholder). A syntax error in an imported file, or a text with no syntax tree, still stops the analysis. There is no last-good-analysis fallback for hover and definition: they return `null` then, because old positions are never reused (only the document outline is kept).
@@ -128,4 +137,4 @@ A refused document gets one error diagnostic (`E0002`) and a type 1 `showMessage
 
 ## Status (E1b)
 
-Implemented: transport with bounds, lifecycle, sync, overlays, project context, diagnostics with versions, inactive ranges, target configuration, document symbols, hover, definition, formatting and range formatting. Protocol acceptance is covered by `tests/test_lsp.py`. Not yet done: verifying it by editing in Zed and VS Code, and multi-error semantic recovery.
+Implemented: transport with bounds, lifecycle, sync, overlays, project context, diagnostics with versions, inactive ranges, target configuration, document symbols, hover, definition, formatting and range formatting, completion, signature help, folding and selection ranges. Protocol acceptance is covered by `tests/test_lsp.py`. Not yet done: verifying it by editing in Zed and VS Code, and multi-error semantic recovery.
