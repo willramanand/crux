@@ -249,7 +249,37 @@ Type resolve_type(Program& program, Unit& unit, const Type& type, Span span,
 // by stack-derived guards (depth_limits), and the text of distinct type names (which spell out
 // the whole tree, e.g. doubling `type B = Result<A, A>` chains) by a budget relative to the
 // program's source (Program::type_name_budget). Alias uses are interned and cost O(1).
-constexpr size_t type_name_bytes_per_source_byte = 16;
+constexpr size_t type_name_bytes_per_source_byte = Program::type_name_bytes_per_source_byte;
+// What this check (and, for a root recheck, the checks before it: D243) spent on distinct type
+// names. Interning is per thread; a lookup on another thread (editor navigation) sees no spend.
+size_t type_names_spent(const Program& program) {
+    const size_t now = interned_type_name_bytes();
+    const size_t own =
+        now >= program.type_name_bytes_start ? now - program.type_name_bytes_start : 0;
+    return own > SIZE_MAX - program.type_name_bytes_prior ? SIZE_MAX
+                                                          : program.type_name_bytes_prior + own;
+}
+// Spends `amount` positions of the result budget; units[0]'s share is kept apart so a root
+// recheck can give it back (D243).
+void spend_result_positions(Program& program, const Source& source, size_t amount) {
+    const auto add = [](size_t a, size_t b) { return a > SIZE_MAX - b ? SIZE_MAX : a + b; };
+    program.alias_result_positions = add(program.alias_result_positions, amount);
+    if (!program.units.empty() && program.units[0]->source == &source) {
+        program.root_result_positions = add(program.root_result_positions, amount);
+    }
+}
+// Same type and the same alias spellings throughout (display only, so operator== ignores them).
+bool same_spellings(const Type& a, const Type& b) {
+    if (&a == &b) {
+        return true;
+    }
+    if (a.form != b.form || a.name != b.name || a.spelling != b.spelling ||
+        a.length_text != b.length_text || !a.element != !b.element || !a.error != !b.error) {
+        return false;
+    }
+    return (!a.element || a.element == b.element || same_spellings(*a.element, *b.element)) &&
+           (!a.error || a.error == b.error || same_spellings(*a.error, *b.error));
+}
 size_t type_nesting_limit() {
     return depth_limits().type;
 }
@@ -398,7 +428,27 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
         auto result = Type::result(std::move(value), std::move(error));
         if (auto found = program.enumerations->find(result.name);
             found != program.enumerations->end()) {
-            return found->second->type;
+            auto& shape = *found->second;
+            if (!program.navigating) {
+                // D242: who creates a shape (its spellings) is whoever resolves it first.
+                if (&unit != program.units[0].get()) {
+                    shape.import_phase = std::min(shape.import_phase, program.checking_phase);
+                } else if (program.root_rechecking && !shape.root_seen) {
+                    shape.root_seen = true;
+                    const int phase = program.checking_phase;
+                    const bool root_first =
+                        phase < shape.import_phase ||
+                        (phase == shape.import_phase && phase == Program::phase_signatures);
+                    // A full check creates it from the root's spellings when the root is first
+                    // (a reclaimed shape must match them), else from another unit's (which a
+                    // reclaimed shape never holds).
+                    const bool alike =
+                        root_first ? same_spellings(shape.type, result) : !shape.reclaim;
+                    shape.reclaim = false;
+                    program.reclaim_failed = program.reclaim_failed || !alike;
+                }
+            }
+            return shape.type;
         }
         auto shape = std::make_unique<Enumeration>();
         shape->name = result.name;
@@ -406,6 +456,13 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
         shape->span = span;
         shape->type = result;
         shape->public_symbol = true;
+        if (!program.navigating) {
+            if (&unit != program.units[0].get()) {
+                shape->import_phase = program.checking_phase;
+            } else {
+                shape->root_seen = true; // created from the root's own first spellings
+            }
+        }
         Variant ok{"ok", span, {}}, err{"err", span, {}};
         if (result.element->name != "void") {
             ok.fields.push_back({"payload", *result.element, span, true});
@@ -500,10 +557,7 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
             unit.source->fail("E0002", type_nesting_message(), span);
         }
         if (program.alias_targets_resolving == 0) {
-            program.alias_result_positions =
-                alias.result_positions > SIZE_MAX - program.alias_result_positions
-                    ? SIZE_MAX
-                    : program.alias_result_positions + alias.result_positions;
+            spend_result_positions(program, *unit.source, alias.result_positions);
         }
         if (program.alias_result_positions > program.alias_result_budget) {
             unit.source->fail("E0002",
@@ -565,7 +619,7 @@ Type resolve_type(Program& program, Unit& unit, const Type& type, Span span,
         }
     } nesting{program.type_nesting};
     auto resolved = resolve_type_shape(program, unit, type, span, locals);
-    if (interned_type_name_bytes() - program.type_name_bytes_start > program.type_name_budget) {
+    if (type_names_spent(program) > program.type_name_budget) {
         unit.source->fail("E0002",
                           "distinct type names exceed " +
                               std::to_string(type_name_bytes_per_source_byte) +
@@ -761,8 +815,7 @@ void charge_nominal_results(Program& program, Source& source, const Type& type, 
     if (!program.type_facts) {
         program.type_facts = std::make_unique<std::unordered_map<const std::string*, TypeFacts>>();
     }
-    program.alias_result_positions =
-        saturating_add(program.alias_result_positions, nominal_result_positions(program, type));
+    spend_result_positions(program, source, nominal_result_positions(program, type));
     if (program.alias_result_positions > program.alias_result_budget) {
         source.fail("E0002",
                     "type uses reach more nested result positions (through aliases, struct fields "
@@ -782,8 +835,8 @@ void charge_value_results(Program& program, Source& source, const Type& type, Sp
     if (!program.type_facts) {
         program.type_facts = std::make_unique<std::unordered_map<const std::string*, TypeFacts>>();
     }
-    program.alias_result_positions = saturating_add(
-        program.alias_result_positions,
+    spend_result_positions(
+        program, source,
         saturating_add(result_positions(program, type), nominal_result_positions(program, type)));
     if (program.alias_result_positions > program.alias_result_budget) {
         source.fail("E0002",
@@ -3211,11 +3264,24 @@ class Checker {
 class Phases {
     Program& program;
     bool executable;
+    // Editor root recheck (D241): every phase visits units[0] only.
+    bool root_only;
     std::vector<std::unique_ptr<Checker>> checkers;
     // Owning indirection breaks layout recursion; direct by-value cycles remain invalid.
     std::set<std::string> active;
-    // Exact storage per nominal type (shared with lowering) plus its nesting depth.
-    std::map<std::string, size_t> depths;
+    // The units a phase visits, in declaration (index) order or in dependency order.
+    std::vector<size_t> units_in_index_order() const {
+        std::vector<size_t> indices;
+        for (size_t i = 0;
+             i < (root_only ? std::min<size_t>(1, program.units.size()) : program.units.size());
+             ++i) {
+            indices.push_back(i);
+        }
+        return indices;
+    }
+    std::vector<size_t> units_in_order() const {
+        return root_only ? std::vector<size_t>{0} : program.order;
+    }
     using Measured = std::pair<StorageLayout, size_t>;
     const size_t aggregate_limit = depth_limits().aggregate;
     std::string aggregate_message() const {
@@ -3305,8 +3371,9 @@ class Phases {
         }
         propagated = poisonings;
     }
-    Phases(Program& program, bool executable)
-        : program(program), executable(executable), checkers(program.units.size()) {}
+    Phases(Program& program, bool executable, bool root_only = false)
+        : program(program), executable(executable), root_only(root_only),
+          checkers(program.units.size()) {}
     Measured layout(const Type& type, Source& source, Span span) {
         const auto check = [&](const Measured& measured) {
             if (measured.first.size > storage_limit) {
@@ -3342,7 +3409,7 @@ class Phases {
         }
         if (auto found = program.nominal_layouts->find(type.name);
             found != program.nominal_layouts->end()) {
-            return {found->second, depths.at(type.name)};
+            return {found->second, program.nominal_depths->at(type.name)};
         }
         if (active.size() >= aggregate_limit) {
             source.fail("E0002", aggregate_message(), span);
@@ -3373,17 +3440,34 @@ class Phases {
         check({result, depth});
         active.erase(type.name);
         (*program.nominal_layouts)[type.name] = result;
-        depths[type.name] = depth;
+        (*program.nominal_depths)[type.name] = depth;
         return {result, depth};
     }
     void prepare() {
-        // Allocate semantic lookup state after loading. Moving a Program remains allocation-free.
-        program.structures = std::make_unique<std::map<std::string, Structure*>>();
-        program.enumerations = std::make_unique<std::map<std::string, Enumeration*>>();
         size_t source_bytes = 0;
         for (const auto& unit : program.units) {
             source_bytes += unit->source->text.size();
         }
+        program.reclaim_failed = false;
+        program.root_rechecking = root_only;
+        if (root_only) {
+            // D243: the budgets follow the new program's size; the spend carries over (what
+            // the other units spent stays in the counters, forget_root_checking gave back the
+            // root's result positions). The interned types of the earlier check stay shared.
+            program.type_name_budget =
+                std::max(Program::minimum_type_name_budget,
+                         source_bytes > SIZE_MAX / type_name_bytes_per_source_byte
+                             ? SIZE_MAX
+                             : source_bytes * type_name_bytes_per_source_byte);
+            program.alias_result_budget =
+                std::max(Program::minimum_alias_result_budget, source_bytes);
+            program.type_name_bytes_prior = program.type_name_bytes_spent;
+            program.type_name_bytes_start = interned_type_name_bytes();
+            return;
+        }
+        // Allocate semantic lookup state after loading. Moving a Program remains allocation-free.
+        program.structures = std::make_unique<std::map<std::string, Structure*>>();
+        program.enumerations = std::make_unique<std::map<std::string, Enumeration*>>();
         program.type_name_budget = std::max(
             program.type_name_budget, source_bytes > SIZE_MAX / type_name_bytes_per_source_byte
                                           ? SIZE_MAX
@@ -3392,10 +3476,12 @@ class Phases {
         // keep every earlier compilation's interned types.
         reset_type_interning();
         program.type_name_bytes_start = interned_type_name_bytes();
+        program.type_name_bytes_prior = 0;
         program.alias_result_budget = std::max(program.alias_result_budget, source_bytes);
     }
     void declare() {
-        for (auto& unit : program.units) {
+        for (size_t index : units_in_index_order()) {
+            auto& unit = program.units[index];
             auto& source = *unit->source;
             // name -> registered only by a parser placeholder (D227).
             std::map<std::string, bool> names;
@@ -3472,7 +3558,8 @@ class Phases {
     // Constants first (dependencies first): field, parameter and result array lengths may name
     // them. Each unit's checker keeps its constant bindings for the body pass.
     void constants() {
-        for (size_t index : program.order) {
+        program.checking_phase = Program::phase_constants;
+        for (size_t index : units_in_order()) {
             auto& unit = *program.units[index];
             checkers[index] = std::make_unique<Checker>(program, unit);
             checkers[index]->constants();
@@ -3480,7 +3567,9 @@ class Phases {
     }
     // Resolve all signatures before bodies, including forward-declared value types.
     void signatures() {
-        for (auto& unit : program.units) {
+        program.checking_phase = Program::phase_signatures;
+        for (size_t index : units_in_index_order()) {
+            auto& unit = program.units[index];
             for (auto& structure : unit->module.structures) {
                 each(*unit->source, structure, [&] {
                     std::set<std::string> fields;
@@ -3673,7 +3762,11 @@ class Phases {
         }
     }
     void layouts() {
-        program.nominal_layouts = std::make_unique<std::map<std::string, StorageLayout>>();
+        program.checking_phase = Program::phase_other;
+        if (!root_only || !program.nominal_layouts || !program.nominal_depths) {
+            program.nominal_layouts = std::make_unique<std::map<std::string, StorageLayout>>();
+            program.nominal_depths = std::make_unique<std::map<std::string, size_t>>();
+        }
         const auto measure = [&](Source& source, auto& declaration) {
             each(source, declaration, [&] {
                 active.clear();
@@ -3685,7 +3778,7 @@ class Phases {
                 }
             });
         };
-        for (size_t index : program.order) {
+        for (size_t index : units_in_order()) {
             auto& unit = *program.units[index];
             for (auto& structure : unit.module.structures) {
                 measure(*unit.source, structure);
@@ -3700,7 +3793,8 @@ class Phases {
         bool changed;
         do {
             changed = false;
-            for (auto& unit : program.units) {
+            for (size_t index : units_in_index_order()) {
+                auto& unit = program.units[index];
                 for (auto& structure : unit->module.structures) {
                     if (structure.poisoned) {
                         continue;
@@ -3744,8 +3838,9 @@ class Phases {
         program.traits_final = true;
     }
     void bodies() {
+        program.checking_phase = Program::phase_bodies;
         program.nominal_contains_array = std::make_unique<std::map<std::string, bool>>();
-        for (size_t index : program.order) {
+        for (size_t index : units_in_order()) {
             auto& unit = *program.units[index];
             for (auto& structure : unit.module.structures) {
                 each(*unit.source, structure, [&] {
@@ -3800,7 +3895,8 @@ class Phases {
     }
 };
 } // namespace
-void check(Program& program, bool executable) {
+namespace {
+void run_phases(Program& program, bool executable, bool root_only) {
     // Every unit keeps checking after an error (D201); its diagnostics reach the entry source
     // once, in report order, so the first is the one a stop-at-first checker would report (D202).
     auto& root = *program.units[0]->source;
@@ -3810,9 +3906,24 @@ void check(Program& program, bool executable) {
     for (const auto& unit : program.units) {
         starts.emplace_back(unit->source, unit->source->diagnostics.size());
     }
-    Phases phases(program, executable);
+    program.phases_complete = false;
+    Phases phases(program, executable, root_only);
+    // Whatever stops the check, the type names it spelled count for the next recheck (D243),
+    // and later resolutions (navigation, borrows) belong to no phase (D242).
+    struct Spent {
+        Program& program;
+        bool counting = false;
+        ~Spent() {
+            if (counting) {
+                program.type_name_bytes_spent = type_names_spent(program);
+            }
+            program.checking_phase = Program::phase_other;
+            program.root_rechecking = false;
+        }
+    } spent{program};
     try {
         phases.prepare();
+        spent.counting = true;
         phases.declare();
         phases.constants();
         phases.signatures();
@@ -3820,6 +3931,7 @@ void check(Program& program, bool executable) {
         phases.propagate();
         phases.traits();
         phases.bodies();
+        program.phases_complete = true;
     } catch (const Stop&) {
         merge_diagnostics(root, root_start, starts);
         throw;
@@ -3828,6 +3940,86 @@ void check(Program& program, bool executable) {
     if (root.diagnostics.size() > root_start) {
         throw Stop{};
     }
+}
+} // namespace
+void check(Program& program, bool executable) {
+    program.borrows_checked = false;
+    run_phases(program, executable, false);
+}
+void forget_root_checking(Program& program) {
+    if (program.units.empty() || !program.structures || !program.enumerations) {
+        return;
+    }
+    const auto& name = program.units[0]->module.name;
+    std::vector<std::string> dropped;
+    std::set<const Enumeration*> kept;
+    std::erase_if(program.result_shapes, [&](const std::unique_ptr<Enumeration>& shape) {
+        shape->root_seen = false;
+        if (shape->module_name != name) {
+            return false;
+        }
+        if (shape->import_phase != Program::phase_never) {
+            shape->reclaim = true; // D242: the new root must create it again, alike
+            kept.insert(shape.get());
+            return false;
+        }
+        dropped.push_back(shape->name);
+        program.enumerations->erase(shape->name);
+        return true;
+    });
+    std::erase_if(*program.structures, [&](const auto& entry) {
+        if (entry.second->module_name != name) {
+            return false;
+        }
+        dropped.push_back(entry.first);
+        return true;
+    });
+    std::erase_if(*program.enumerations, [&](const auto& entry) {
+        if (entry.second->module_name != name || kept.contains(entry.second)) {
+            return false;
+        }
+        dropped.push_back(entry.first);
+        return true;
+    });
+    for (const auto& key : dropped) {
+        if (program.nominal_layouts) {
+            program.nominal_layouts->erase(key);
+        }
+        if (program.nominal_depths) {
+            program.nominal_depths->erase(key);
+        }
+    }
+    program.nominal_contains_array.reset();
+    program.result_position_memo.reset();
+    program.type_facts.reset();
+    program.deep_interface_hashes.reset();
+    program.alias_result_positions -=
+        std::min(program.alias_result_positions, program.root_result_positions);
+    program.root_result_positions = 0;
+    program.traits_final = false;
+    program.phases_complete = false;
+    program.checking_phase = Program::phase_other;
+    program.type_nesting = 0;
+    program.alias_level = 0;
+    program.alias_targets_resolving = 0;
+    program.navigating = false;
+}
+void recheck_root(Program& program, bool executable, bool& needs_full) {
+    needs_full = false;
+    const auto reclaimed = [&] {
+        if (program.reclaim_failed) {
+            return false;
+        }
+        return std::none_of(program.result_shapes.begin(), program.result_shapes.end(),
+                            [](const auto& shape) { return shape->reclaim; });
+    };
+    try {
+        run_phases(program, executable, true);
+    } catch (const Stop&) {
+        needs_full = !reclaimed();
+        throw;
+    }
+    needs_full = !reclaimed();
 }
 std::string interface_text(const Module& module) {
     std::ostringstream out;
@@ -3999,12 +4191,13 @@ std::optional<SymbolReference> resolve_type_reference(Program& program, size_t u
     // A navigation lookup also reaches poisoned types (D224): poison gates checking only.
     struct BudgetRestore {
         Program& program;
-        size_t spent;
+        size_t spent, root_spent;
         ~BudgetRestore() {
             program.alias_result_positions = spent;
+            program.root_result_positions = root_spent;
             program.navigating = false;
         }
-    } restore{program, program.alias_result_positions};
+    } restore{program, program.alias_result_positions, program.root_result_positions};
     program.navigating = true;
     try {
         // A name that spells a type alias navigates to the alias, not through it to its target

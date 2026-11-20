@@ -785,6 +785,14 @@ struct Enumeration {
     std::vector<TargetPredicate> target_conditions = {};
     bool poisoned = false;    // failed to check; uses abort silently (D201)
     bool placeholder = false; // failed to parse; kept by name, poisoned (R3b.2, D227)
+    // Result shapes only (Program::result_shapes; editor-tooling-r3.md D242). `import_phase`:
+    // the earliest check phase (Program::phase_*) in which a unit other than units[0] resolved
+    // it; a root-created shape with one survives a root recheck, marked `reclaim` by
+    // forget_root_checking until the new root resolves it. `root_seen`: the recheck's root
+    // resolved it (its first resolution decides who a full check would create it with).
+    int import_phase = 5; // Program::phase_never
+    bool reclaim = false;
+    bool root_seen = false;
 };
 struct GlobalDeclaration {
     std::string name;
@@ -939,6 +947,22 @@ struct Program {
     // structs would otherwise be re-walked exponentially.
     std::unique_ptr<std::map<std::string, StorageLayout>> nominal_layouts;
     std::unique_ptr<std::map<std::string, bool>> nominal_contains_array;
+    // Aggregate nesting depth per entry of nominal_layouts (the layout pass's memo).
+    std::unique_ptr<std::map<std::string, size_t>> nominal_depths;
+    // Editor root recheck (editor-tooling-r3.md D241): every check phase ran over every unit /
+    // the borrow pass ran over every unit's functions (their parameter replacement bits are
+    // final). `checking_phase`: the phase resolving types now (D242: constants run root last,
+    // signatures root first, bodies root last, so phase + order say which unit resolves a
+    // shape first). `root_rechecking`: recheck_root runs. `reclaim_failed`: the new root
+    // resolved a shape a full check would have created otherwise (another creator or
+    // spellings).
+    static constexpr int phase_constants = 1, phase_signatures = 2, phase_bodies = 3,
+                         phase_other = 4, phase_never = 5;
+    bool phases_complete = false;
+    bool borrows_checked = false;
+    int checking_phase = phase_other;
+    bool root_rechecking = false;
+    bool reclaim_failed = false;
     // Bounds for untrusted source (see resolve_type): resolve_type frames in progress, and the
     // deepest alias chain referenced by the alias being resolved.
     size_t type_nesting = 0;
@@ -947,23 +971,32 @@ struct Program {
     // make short source name exponentially long types. Uses are free (interned, shared); the
     // text of distinct names this check creates (interned_type_name_bytes past
     // type_name_bytes_start) is bounded relative to the program: check() sets 16 bytes per
-    // source byte, at least 64 MiB. It bounds amplification, never program size.
+    // source byte, at least 64 MiB. It bounds amplification, never program size. A root recheck
+    // (D243) starts from what the checks before it spent (`type_name_bytes_prior`); every check
+    // leaves its total in `type_name_bytes_spent`.
     size_t type_name_bytes_start = 0;
-    size_t type_name_budget = size_t{1} << 26;
+    size_t type_name_bytes_prior = 0;
+    size_t type_name_bytes_spent = 0;
+    static constexpr size_t minimum_type_name_budget = size_t{1} << 26;
+    static constexpr size_t type_name_bytes_per_source_byte = 16;
+    size_t type_name_budget = minimum_type_name_budget;
     // Per-use amplification of result tracking: borrow analysis and lowering enumerate every
     // nested result position of a value, and `type B = Result<A, A>` (or a struct holding two
     // fields of the previous level) doubles them per level while storage stays small. One
     // budget of one position per source byte (at least 2^22) is spent by spelled alias uses
     // (their structural positions), spelled type uses (their nominal positions) and every
     // checked value and pattern binding (all positions, spelled or inferred). Uses inside alias
-    // targets are not charged (only their final uses are expanded).
+    // targets are not charged (only their final uses are expanded). `root_result_positions`: the
+    // part units[0] spent, which a root recheck gives back (D243).
     size_t alias_result_positions = 0;
+    size_t root_result_positions = 0;
     size_t alias_targets_resolving = 0;
     // Set only inside resolve_type_reference (editor navigation): type resolution then returns
     // poisoned nominal types instead of throwing Poisoned, so hover / definition still reach
     // them; checking never sees it set.
     bool navigating = false;
-    size_t alias_result_budget = size_t{1} << 22;
+    static constexpr size_t minimum_alias_result_budget = size_t{1} << 22;
+    size_t alias_result_budget = minimum_alias_result_budget;
     // Result positions per distinct type, by name identity (the TypeName keeps the key alive).
     // Behind a pointer (created on first use), like the maps above, so moving a Program cannot
     // throw.
@@ -993,9 +1026,21 @@ Program load_program(Source& entry, Module module, const std::filesystem::path& 
 void select_target(Source& source, Module& module, const TargetDescription& target,
                    std::vector<Span>& inactive_spans);
 void check(Program& program, bool executable);
+// Editor root recheck (editor-tooling-r3.md D241). forget_root_checking drops what checking
+// units[0] added to the program's shared state (its nominal types, the result shapes only it
+// resolved, its result budget share, the memos) and never reads units[0]->source; it can run
+// again after an interrupted recheck. Then the caller installs the new root text and module,
+// and recheck_root runs every check phase over units[0] only, every other unit staying as
+// checked. Valid only while every other unit checked clean and is unchanged (the caller's
+// rules, analysis_session.hpp). Same diagnostics contract as check(); `needs_full` is set when
+// the result may differ from a full check's (a reclaimed shape, D242).
+void forget_root_checking(Program& program);
+void recheck_root(Program& program, bool executable, bool& needs_full);
 // Returns the borrow-check work units spent, summed over function bodies (borrow-stopgap.md).
 // Adds each checked body's work units to `work` (also a body refused over its budget, D100).
-void check_borrows(Program& program, uint64_t& work);
+// `root_only` (editor root recheck): borrow-checks units[0] alone, the other units' results
+// staying as computed; valid only after a full pass set program.borrows_checked.
+void check_borrows(Program& program, uint64_t& work, bool root_only = false);
 struct LoweringOptions {
     bool trace_resources = false;
     // Fault injection: lowering emits one mistyped store, which the IR builder must reject.

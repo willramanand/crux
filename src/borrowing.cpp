@@ -3066,7 +3066,10 @@ class BorrowLog {
 };
 
 // One recovery per function (D201). D100: a refused (or rejected) body's units count too.
-void check_borrow_functions(Program& program, uint64_t& work) {
+// `root_only` (D241): only units[0]'s functions are checked; the other units' replacement bits
+// are final already, and nothing they call is in units[0] (nothing imports the root), so only
+// the root's bits can still change.
+void check_borrow_functions(Program& program, uint64_t& work, bool root_only) {
     const auto add_work = [&] {
         work = borrow_work() > UINT64_MAX - work ? UINT64_MAX : work + borrow_work();
     };
@@ -3074,7 +3077,9 @@ void check_borrow_functions(Program& program, uint64_t& work) {
     if (log) {
         log->begin_run();
     }
-    for (size_t index : program.order) {
+    const auto visits = [&](size_t index) { return !root_only || index == 0; };
+    const std::vector<size_t> order = root_only ? std::vector<size_t>{0} : program.order;
+    for (size_t index : order) {
         auto& unit = *program.units[index];
         for (auto& function : unit.module.functions) {
             const size_t first = unit.source->diagnostics.size();
@@ -3101,12 +3106,16 @@ void check_borrow_functions(Program& program, uint64_t& work) {
     };
     std::map<std::pair<std::string, size_t>, std::vector<Caller>> callers;
     std::vector<std::pair<Function*, size_t>> pending;
-    for (const auto& unit : program.units) {
+    for (size_t index = 0; index < program.units.size(); ++index) {
+        const auto& unit = program.units[index];
         for (auto& function : unit->module.functions) {
             for (size_t i = 0; i < function.replaces_parameters.size(); ++i) {
                 if (function.replaces_parameters[i]) {
                     pending.emplace_back(&function, i);
                 }
+            }
+            if (!visits(index)) {
+                continue;
             }
             for (const auto& edge : function.replacement_calls) {
                 callers[{edge.callee, edge.callee_parameter}].push_back(
@@ -3129,7 +3138,11 @@ void check_borrow_functions(Program& program, uint64_t& work) {
             }
         }
     }
-    for (const auto& unit : program.units) {
+    for (size_t index = 0; index < program.units.size(); ++index) {
+        if (!visits(index)) {
+            continue;
+        }
+        const auto& unit = program.units[index];
         for (const auto& function : unit->module.functions) {
             recover(*unit->source, [&] {
                 if (!function.destructor_target.empty() && function.replaces_parameters[0]) {
@@ -3144,7 +3157,7 @@ void check_borrow_functions(Program& program, uint64_t& work) {
 }
 } // namespace
 
-void check_borrows(Program& program, uint64_t& work) {
+void check_borrows(Program& program, uint64_t& work, bool root_only) {
     // Diagnostics reach the entry source once, in report order (D202); any error stops the
     // build after every function was checked.
     auto& entry = *program.units[0]->source;
@@ -3155,7 +3168,11 @@ void check_borrows(Program& program, uint64_t& work) {
         starts.emplace_back(unit->source, unit->source->diagnostics.size());
     }
     try {
-        check_borrow_functions(program, work);
+        if (!root_only) {
+            program.borrows_checked = false;
+        }
+        check_borrow_functions(program, work, root_only && program.borrows_checked);
+        program.borrows_checked = true;
     } catch (const Stop&) {
         merge_diagnostics(entry, entry_start, starts);
         throw;
