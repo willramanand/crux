@@ -16,8 +16,8 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
   resolution index, `crux lsp` (bounded, backpressure, cancel ids), diagnostics/symbols/hover/def/format.
 ## Next
 Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 3 lanes, order = ROADMAP "Order" block.
-**NEXT A:** R4 compiler foundations (ROADMAP `## R4` block; needs step-0 design doc: `r4-foundations.md` `### R4a`;
-  a1 doc `generics-borrowing.md`, D120-D129). Stopgap S2 done (0.3.14, `borrow-stopgap.md` `### S2`, D100).
+**NEXT A:** after stopgap S2: R4a.2 reference model (`r4-foundations.md` `### R4a` a2, D108); a1 doc
+  `generics-borrowing.md` done (D120-D129, K1-K22).
 **NEXT B:** R3b.1 recovery in flight (`r3b-1-recovery`; `editor-tooling-r3.md` `## Steps: R3b`) -> R3b.2..8 -> R3c.
 **NEXT C:** T1.1 done (`t1-1-bench-flags`, WSL bench-builds passed) -> T1.2 ext4 mirror + concurrent gates (`gate-speed-t1.md` `### 2`, D89-D91) -> T1.3-5 -> M manual.
 Overnight lead calls (user 2026-11-19: decide, review in morning): R3a merged via merge commit not ff (Zed pin). Plans saved
