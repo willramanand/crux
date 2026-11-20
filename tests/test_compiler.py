@@ -1974,9 +1974,11 @@ class CompilerTests(unittest.TestCase):
         # Review finding: the loop-round cap (256) had no test. 260 links take 261+ rounds (the
         # old binary stopped with "did not converge within 256 iterations"). Cubic in N (N rounds
         # of N statements over N references): about a minute per compile in Debug, hence its own
-        # ctest that runs beside conformance.
+        # ctest that runs beside conformance. 85.8M work units: over the default borrow work
+        # budget (borrow-stopgap.md D54), so it runs with the budget lifted.
         def check(text):
-            return subprocess.run([str(COMPILER),"check",str(self.fixture(text)),"--format","json"],
+            return subprocess.run([str(COMPILER),"check",str(self.fixture(text)),"--format","json",
+                                   "--borrow-work-scale","0"],
                                   cwd=WORK,capture_output=True,text=True,encoding="utf-8",timeout=900)
         accepted=check(self.loan_chain(260))
         self.assertEqual(accepted.returncode,0,accepted.stdout[:2000])
@@ -1986,9 +1988,10 @@ class CompilerTests(unittest.TestCase):
     def test_nested_loop_verdicts(self):
         # Review finding: re-analysis from the previous head must not change a loop's verdict.
         # The same loop alone and nested inside 1 and 3 enclosing loops gets the same result.
+        # Verdicts, not cost: the borrow work budget is lifted (borrow-stopgap.md D54).
         chain=self.loan_chain
         def verdict(text):
-            result=self.invoke("check",self.fixture(text),"--format","json")
+            result=self.invoke("check",self.fixture(text),"--format","json","--borrow-work-scale","0")
             return result.returncode,sorted(d["code"] for d in self.envelope(result)["diagnostics"])
         def wrapped(prefix,loop,tail,wrap):
             for _ in range(wrap):
@@ -2030,6 +2033,92 @@ class CompilerTests(unittest.TestCase):
         double=work(lets(400),"work_c")
         self.assertGreater(double,1.8*once)
         self.assertLess(double,2.2*once)
+
+    BUDGET_LAYERS=("struct L0 { v: Result<u8, u8>; } "
+                   +"".join(f"struct L{i} {{ a: L{i - 1}; b: L{i - 1}; }} " for i in range(1, 17)))
+
+    @classmethod
+    def budget_cases(cls):
+        """The borrow-stopgap.md Problem shapes, each at a size the unbounded checker spent >= 10 s
+        Debug on (S2 commit body: old binary times)."""
+        layers=cls.BUDGET_LAYERS
+        chain="var x: i32 = 0; var y: i32 = 0; "+"".join(f"var r{i}: &i32 = &x; " for i in range(81))
+        for i in range(1,81):
+            chain+=f"while (c) {{ r{i} = r{i - 1}; "
+        chain+="r0 = &y; "+"}"*80+" discard r80;"
+        return {
+            # Joins copy + merge every live result position of x.
+            "whiles": ("g",layers+"fn g(x: L16, c: bool) { "+"while (c) {} "*30+"discard x; }"),
+            # State copy / unite / close O(locals) per loop: quadratic.
+            "seqloops": ("g","fn g(c: bool) { "+"".join(f"var a{i}: i32 = 0; while (c) {{ a{i} += 1; }} " for i in range(1500))+"}"),
+            # A loan chain carried one level per nested loop.
+            "nested loops": ("g","fn g(c: bool) { "+chain+" }"),
+            # Call temporaries of 65536 result positions, under the checker's 2^22 position floor.
+            "discards": ("g",layers+"fn mk(): L16 { return mk(); } fn g() { "+"discard mk(); "*40+"}"),
+            # A 160-link loan chain: 161+ fixpoint rounds of 160 statements.
+            "chain": ("f",None),
+        }
+
+    def test_borrow_work_budget(self):
+        # Borrow stopgap S2 (borrow-stopgap.md, D52-D54, D87): a body whose borrow analysis passes
+        # max(F, k x source bytes) work units is refused with E0002 naming it, within a CPU bound
+        # (Debug <= 10 s, D87; the unbounded checker ran each case >= 10 s and timed out here).
+        # --borrow-work-scale N multiplies the budget, 0 lifts it (a user cutoff, not a cap).
+        for name,(function,text) in self.budget_cases().items():
+            with self.subTest(case=name):
+                if text is None:
+                    text=self.loan_chain(160)
+                else:
+                    text="module budget; "+text+" fn main() {}"
+                data=self.reject(text,"E0002")
+                self.assertLess(self.last_cpu,10,name)
+                messages=[d["message"] for d in data["diagnostics"] if d["code"]=="E0002"]
+                self.assertEqual(len(messages),1,messages)
+                self.assertRegex(messages[0],
+                                 rf"^borrow analysis of '{function}' exceeds its work budget "
+                                 r"\(\d+ > \d+ for \d+ source bytes\); split the function or pass "
+                                 r"--borrow-work-scale 0$")
+                self.assertEqual(data["checks"]["ownership"],"failed")
+        # Just over the floor (5 call temporaries, ~6.2M units): refused at the default, accepted
+        # with the budget doubled or lifted. 3 temporaries (~5.0M) fit the default.
+        over="module budget_small; "+self.BUDGET_LAYERS+"fn mk(): L16 { return mk(); } fn g() { "+"discard mk(); "*5+"} fn main() {}"
+        source=self.fixture(over,"budget_small")
+        def check(*extra):
+            return self.envelope(self.invoke("check",source,"--format","json",*extra))
+        refused=check()
+        self.assertEqual([d["code"] for d in refused["diagnostics"]],["E0002"],refused)
+        for scale in ("0","2"):
+            with self.subTest(scale=scale):
+                self.assertEqual(check("--borrow-work-scale",scale)["status"],"success")
+        self.assertEqual(check("--borrow-work-scale","1")["status"],"error")
+        self.accept("module budget_fits; "+self.BUDGET_LAYERS+"fn mk(): L16 { return mk(); } fn g() { "+"discard mk(); "*3+"} fn main() {}")
+        # The budget is per body: a second over-floor body is refused on its own, a split one fits.
+        split="".join(f"fn g{i}() {{ discard mk(); discard mk(); discard mk(); }} " for i in range(2))
+        self.accept("module budget_split; "+self.BUDGET_LAYERS+"fn mk(): L16 { return mk(); } "+split+"fn main() {}")
+        for bad in ("x","-1","1.5",""):
+            with self.subTest(flag=bad):
+                result=self.envelope(self.invoke("check",source,"--format","json","--borrow-work-scale",bad))
+                self.assertIn("E0005",[d["code"] for d in result["diagnostics"]],result)
+
+    def test_borrow_work_scale_joins_noop_key(self):
+        # D53: --borrow-work-scale joins the input-manifest context, so a build accepted with the
+        # budget lifted must not turn a later default build into a no-op that skips the refusal.
+        source=self.fixture("module budget_noop; "+self.BUDGET_LAYERS+"fn mk(): L16 { return mk(); } fn g() { "
+                            +"discard mk(); "*5+"} fn main(): i32 { return 7; }","budget_noop")
+        exe=".exe" if os.name=="nt" else ""
+        output=source.parent/("budget"+exe)
+        timing=source.parent/"timings.json"
+        def build(*extra):
+            return subprocess.run([str(COMPILER),"build",str(source),"-o",str(output),"--timings",str(timing),
+                                   "--format","json",*extra],cwd=WORK,capture_output=True,text=True,
+                                  encoding="utf-8",timeout=120)
+        lifted=build("--borrow-work-scale","0")
+        self.assertEqual(lifted.returncode,0,lifted.stdout[:2000])
+        hit=build("--borrow-work-scale","0")
+        self.assertEqual(hit.returncode,0,hit.stdout[:2000])
+        self.assertTrue(json.loads(timing.read_text())["cache_hit"])
+        default=self.envelope(build())
+        self.assertEqual([d["code"] for d in default["diagnostics"]],["E0002"],default)
 
     def test_reference_control_flow(self):
         positives=[

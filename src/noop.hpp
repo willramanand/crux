@@ -98,6 +98,8 @@ struct NoopRequest {
     NoopToolchain toolchain;
     bool release = false, trace = false;
     size_t jobs = 0; // 0 = default_workers
+    // --borrow-work-scale (D53): a cached build must not skip the refusal a smaller scale gives.
+    size_t borrow_work_scale = default_borrow_work_scale;
 };
 // The context fields hashed into InputManifest::context (D66).
 std::vector<std::string> noop_context_fields(const NoopRequest& request);

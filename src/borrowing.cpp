@@ -101,9 +101,39 @@ uint64_t& borrow_work() {
     thread_local uint64_t units = 0;
     return units;
 }
+// The current body's budget (D52, S2): charge() throws WorkBudgetExceeded once the meter passes
+// it; BorrowChecker::run turns that into E0002. UINT64_MAX outside run() and under scale 0.
+uint64_t& borrow_budget() {
+    thread_local uint64_t units = UINT64_MAX;
+    return units;
+}
+// borrowing.cpp catches only Stop between charge() and run(), so this always reaches run().
+struct WorkBudgetExceeded : std::exception {
+    const char* what() const noexcept override {
+        return "borrow-check work budget exceeded";
+    }
+};
+// S1 calibration (borrow-stopgap.md Notes S1): F = slowest Release rate x 0.5 s, k = 16 x the
+// legit corpus's max units per source byte.
+constexpr uint64_t borrow_work_floor = 5'200'000;
+constexpr uint64_t borrow_work_per_byte = 9;
+uint64_t saturating_multiply(uint64_t a, uint64_t b) {
+    return b != 0 && a > UINT64_MAX / b ? UINT64_MAX : a * b;
+}
+uint64_t work_budget(uint64_t source_bytes, uint64_t scale) {
+    if (scale == 0) {
+        return UINT64_MAX;
+    }
+    const uint64_t base =
+        std::max(borrow_work_floor, saturating_multiply(borrow_work_per_byte, source_bytes));
+    return saturating_multiply(base, scale);
+}
 void charge(uint64_t units) {
     auto& total = borrow_work();
     total = units > UINT64_MAX - total ? UINT64_MAX : total + units;
+    if (total > borrow_budget()) {
+        throw WorkBudgetExceeded{};
+    }
 }
 
 Live liveness(Source& source, Stmt& st, Live after, const Live& breaks = {},
@@ -2026,6 +2056,33 @@ class BorrowChecker {
     }
     void run() {
         borrow_work() = 0;
+        const uint64_t bytes = function.span.end - function.span.start;
+        const uint64_t budget = work_budget(bytes, borrow_work_scale());
+        struct Budget {
+            explicit Budget(uint64_t units) {
+                borrow_budget() = units;
+            }
+            Budget(const Budget&) = delete;
+            Budget& operator=(const Budget&) = delete;
+            ~Budget() {
+                borrow_budget() = UINT64_MAX;
+            }
+        } scope_budget(budget);
+        try {
+            analyse();
+        } catch (const WorkBudgetExceeded&) {
+            liveness_loops() = {};
+            source.fail("E0002",
+                        "borrow analysis of '" + function.name + "' exceeds its work budget (" +
+                            std::to_string(borrow_work()) + " > " + std::to_string(budget) +
+                            " for " + std::to_string(bytes) +
+                            " source bytes); split the function or pass --borrow-work-scale 0",
+                        function.span);
+        }
+    }
+
+  private:
+    void analyse() {
         liveness_loops() = {};
         liveness(source, *function.body, {});
         liveness_loops() = {};
@@ -2060,14 +2117,21 @@ class BorrowChecker {
 };
 } // namespace
 
-uint64_t check_borrows(Program& program) {
-    uint64_t work = 0;
+void check_borrows(Program& program, uint64_t& work) {
+    const auto add_work = [&] {
+        work = borrow_work() > UINT64_MAX - work ? UINT64_MAX : work + borrow_work();
+    };
     for (size_t index : program.order) {
         auto& unit = *program.units[index];
         try {
             for (auto& function : unit.module.functions) {
-                BorrowChecker(*unit.source, function, program).run();
-                work = borrow_work() > UINT64_MAX - work ? UINT64_MAX : work + borrow_work();
+                try {
+                    BorrowChecker(*unit.source, function, program).run();
+                } catch (const Stop&) {
+                    add_work(); // D100: a refused (or rejected) body's units count too
+                    throw;
+                }
+                add_work();
             }
         } catch (const Stop&) {
             if (index != 0) {
@@ -2132,6 +2196,5 @@ uint64_t check_borrows(Program& program) {
             throw;
         }
     }
-    return work;
 }
 } // namespace crux

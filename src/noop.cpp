@@ -173,6 +173,8 @@ std::vector<std::string> noop_context_fields(const NoopRequest& request) {
                                     target_description_json(*request.target),
                                     request.release ? "-O2" : "-O0",
                                     request.trace ? "trace" : "",
+                                    "borrow-work-scale=" +
+                                        std::to_string(request.borrow_work_scale),
                                     request.source_path,
                                     fs::absolute(request.module_root).lexically_normal().string(),
                                     output.string(),

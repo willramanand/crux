@@ -95,7 +95,14 @@ size_t internal_lowered_limit(const char* name, size_t ceiling) {
 }
 namespace {
 std::atomic<size_t> configured_error_limit{default_error_limit};
+std::atomic<size_t> configured_borrow_work_scale{default_borrow_work_scale};
 } // namespace
+void set_borrow_work_scale(size_t scale) {
+    configured_borrow_work_scale.store(scale, std::memory_order_relaxed);
+}
+size_t borrow_work_scale() {
+    return configured_borrow_work_scale.load(std::memory_order_relaxed);
+}
 void set_error_limit(size_t limit) {
     configured_error_limit.store(limit, std::memory_order_relaxed);
 }

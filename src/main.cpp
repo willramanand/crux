@@ -58,6 +58,9 @@ void help() {
                  "ir/<cgu>.ll), --error-limit N (per-file parser "
                  "errors, default "
               << default_error_limit
+              << ", 0 = unlimited), --borrow-work-scale N (borrow-check work budget per "
+                 "function x N, default "
+              << default_borrow_work_scale
               << ", 0 = unlimited), -j N (codegen threads, default: one per hardware "
                  "thread)\n";
 }
@@ -335,6 +338,14 @@ static int run_compiler(int argc, char** argv) {
                                 {0, 0});
                 }
                 set_error_limit(*limit);
+            } else if (arg == "--borrow-work-scale") {
+                const auto scale = parse_count(value());
+                if (!scale) {
+                    source.fail("E0005",
+                                "--borrow-work-scale takes a decimal multiplier (0 = unlimited)",
+                                {0, 0});
+                }
+                set_borrow_work_scale(*scale);
             } else if (arg == "-j") {
                 const auto count = parse_count(value());
                 if (!count || *count == 0) {
@@ -461,6 +472,7 @@ static int run_compiler(int argc, char** argv) {
         request.release = release;
         request.trace = trace_resources;
         request.jobs = jobs;
+        request.borrow_work_scale = borrow_work_scale();
         const auto request_slot = slot_for(request.requested_output);
         const auto input_manifest_file = noop_manifest_file(request);
         std::optional<BoundedRead> entry_read; // the fast path's read, reused by the frontend
@@ -538,7 +550,7 @@ static int run_compiler(int argc, char** argv) {
         checks[active] = "passed";
         active = "ownership";
         timings.measure("reference_loans",
-                        [&] { timings.counters.borrow_work += check_borrows(program); });
+                        [&] { check_borrows(program, timings.counters.borrow_work); });
         checks[active] = "passed";
         active.clear();
         if (command == "check") {

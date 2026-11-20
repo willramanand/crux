@@ -70,6 +70,13 @@ size_t internal_lowered_limit(const char* name, size_t ceiling);
 constexpr size_t default_error_limit = 32;
 void set_error_limit(size_t limit);
 size_t error_limit();
+// Borrow-check work budget multiplier (borrow-stopgap.md D53): each function body may spend
+// scale x max(F, k x body source bytes) analysis units, then stops with E0002; 0 = unlimited.
+// A user cutoff, not a cap. `--borrow-work-scale N` on cruxc and the crux build commands sets it
+// once, before checking starts; it joins the no-op input-manifest context.
+constexpr size_t default_borrow_work_scale = 1;
+void set_borrow_work_scale(size_t scale);
+size_t borrow_work_scale();
 // Decimal count without sign or separators; nullopt when malformed or above SIZE_MAX.
 std::optional<size_t> parse_count(const std::string& text);
 std::string json_string(const std::string& value);
@@ -850,7 +857,8 @@ void select_target(Source& source, Module& module, const TargetDescription& targ
                    std::vector<Span>& inactive_spans);
 void check(Program& program, bool executable);
 // Returns the borrow-check work units spent, summed over function bodies (borrow-stopgap.md).
-uint64_t check_borrows(Program& program);
+// Adds each checked body's work units to `work` (also a body refused over its budget, D100).
+void check_borrows(Program& program, uint64_t& work);
 struct LoweringOptions {
     bool trace_resources = false;
     // Fault injection: lowering emits one mistyped store, which the IR builder must reject.

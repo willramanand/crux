@@ -71,7 +71,8 @@ void run_stage(crux::Source& source) {
     auto program = load_program(source, std::move(module), empty_module_root());
     check(program, false);
     if constexpr (CRUX_FUZZ_STAGE == 3) {
-        check_borrows(program);
+        uint64_t work = 0;
+        check_borrows(program, work);
     }
 }
 } // namespace

@@ -565,7 +565,8 @@ std::shared_ptr<Analysis> analyze(const Document& document, const SourceProvider
         }
         program.resolutions = &result->index;
         check(program, false);
-        check_borrows(program);
+        uint64_t borrow_work = 0; // the editor reports no timings
+        check_borrows(program, borrow_work);
         result->complete = true;
     } catch (const Stop&) {
         result->complete = false; // first error already recorded in source.diagnostics

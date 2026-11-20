@@ -172,6 +172,8 @@ void help() {
            "threads)\n"
            "  crux check|build|run|test [--error-limit N]  (per-file parser errors, 0 = "
            "unlimited)\n"
+           "  crux check|build|run|test [--borrow-work-scale N]  (borrow-check work budget per "
+           "function x N, 0 = unlimited)\n"
            "  crux test [--release]  (standalone tests/*.cx programs; zero means success)\n"
            "  crux migrate [DIRECTORY]  (explicit legacy format migration)\n"
            "  crux fmt [FILE|DIR|@LIST]... [--check] [--config PATH]  (no operand = package)\n"
@@ -195,6 +197,7 @@ std::optional<InProcessHit> noop_in_process(const fs::path& compiler, const std:
                                             const fs::path& cache_root, const fs::path& destination,
                                             const fs::path& timings_path, bool release,
                                             const std::string& jobs,
+                                            const std::string& borrow_scale,
                                             const crux::TargetDescription& target, bool json) {
     try {
         if (crux::environment_value("CRUX_INTERNAL_NOOP") == std::optional<std::string>("spawn")) {
@@ -214,6 +217,13 @@ std::optional<InProcessHit> noop_in_process(const fs::path& compiler, const std:
         request.target = &target;
         request.release = release;
         request.jobs = jobs.empty() ? 0 : crux::parse_count(jobs).value_or(0);
+        if (!borrow_scale.empty()) {
+            const auto scale = crux::parse_count(borrow_scale);
+            if (!scale) {
+                return std::nullopt;
+            }
+            request.borrow_work_scale = *scale;
+        }
         if (!crux::noop_allowed(request)) {
             return std::nullopt;
         }
@@ -265,7 +275,7 @@ int run_project(int argc, char** argv) {
         fs::path manifest = fs::current_path(), output, path, timings;
         std::vector<std::string> positional;
         bool release = false, library = false;
-        std::string target = host, error_limit, jobs;
+        std::string target = host, error_limit, jobs, borrow_scale;
         for (int i = 2; i < argc; ++i) {
             const std::string arg = argv[i];
             auto value = [&]() -> std::string {
@@ -297,6 +307,13 @@ int run_project(int argc, char** argv) {
                 if (!crux::parse_count(error_limit)) {
                     throw cp::Error("PKG0001",
                                     "--error-limit takes a decimal count (0 = unlimited)");
+                }
+            } else if (arg == "--borrow-work-scale") {
+                borrow_scale = value();
+                if (!crux::parse_count(borrow_scale)) {
+                    throw cp::Error(
+                        "PKG0001",
+                        "--borrow-work-scale takes a decimal multiplier (0 = unlimited)");
                 }
             } else if (arg == "-j") {
                 jobs = value();
@@ -464,9 +481,9 @@ int run_project(int argc, char** argv) {
             // D70: the no-op check cruxc would run first, run here: a hit spawns no compiler.
             start = std::chrono::steady_clock::now();
             if (report.command != "check") {
-                if (auto hit =
-                        noop_in_process(compiler, plan_text, entry.entry, cache_root, destination,
-                                        report_path, release, jobs, *selected, report.json)) {
+                if (auto hit = noop_in_process(compiler, plan_text, entry.entry, cache_root,
+                                               destination, report_path, release, jobs,
+                                               borrow_scale, *selected, report.json)) {
                     report.compiler = std::move(hit->output);
                     report.phases.push_back({"input_manifest", elapsed(start), true});
                     destination = hit->executable;
@@ -491,6 +508,9 @@ int run_project(int argc, char** argv) {
                 }
                 if (!error_limit.empty()) {
                     command.insert(command.end(), {"--error-limit", error_limit});
+                }
+                if (!borrow_scale.empty()) {
+                    command.insert(command.end(), {"--borrow-work-scale", borrow_scale});
                 }
                 if (!jobs.empty() && report.command != "check") {
                     command.insert(command.end(), {"-j", jobs});

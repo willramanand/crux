@@ -329,6 +329,30 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(compiler['diagnostics'][0]['code'],'E0110')
         self.assertEqual(self.snapshot(app),before)
 
+    def test_borrow_work_scale(self):
+        # Borrow stopgap S2 (D53): crux check/build pass --borrow-work-scale to cruxc, refuse a bad
+        # value themselves (PKG0001), and the value joins the in-process no-op check (D70): a
+        # build accepted with the budget lifted does not make a later default build a hit.
+        app=self.new('borrow-budget')
+        manifest=app/'crux.toml'
+        layers=('struct L0 { v: Result<u8, u8>; } '
+                +''.join(f'struct L{i} {{ a: L{i - 1}; b: L{i - 1}; }} ' for i in range(1,17)))
+        (app/'src/main.cx').write_text('module main; '+layers+'fn mk(): L16 { return mk(); } fn g() { '
+                                       +'discard mk(); '*5+'} fn main(): i32 { return 0; }')
+        for value in ('x','-1','1.5'):
+            with self.subTest(value=value):
+                failed=self.invoke('check','--manifest-path',manifest,'--offline','--borrow-work-scale',value,expected=1)
+                self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
+                self.assertNotIn('compiler',failed,failed)
+        def codes(report):
+            return [d['code'] for d in json.loads(report['compiler_report_json'])['diagnostics']]
+        self.assertEqual(codes(self.invoke('check','--manifest-path',manifest,'--offline',expected=1)),['E0002'])
+        self.invoke('check','--manifest-path',manifest,'--offline','--borrow-work-scale','0')
+        self.invoke('build','--manifest-path',manifest,'--offline','--borrow-work-scale','0')
+        hit=self.invoke('build','--manifest-path',manifest,'--offline','--borrow-work-scale','0')
+        self.assertIn('input_manifest',[phase['name'] for phase in hit['phases']],hit['phases'])
+        self.assertEqual(codes(self.invoke('build','--manifest-path',manifest,'--offline',expected=1)),['E0002'])
+
     def test_error_limit_and_large_compiler_reports(self):
         # --error-limit reaches the compiler, and its report is captured whole: 15000 diagnostics
         # are over the old 4 MiB capture cap that cut the envelope mid-string.
