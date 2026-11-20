@@ -10,11 +10,11 @@ description = "Crux language support: syntax highlighting, brackets, indentation
 # grammar and is reachable in that repository; bump it whenever the grammar changes.
 # For local development `repository` points at a local clone (see README.md); switch it to the
 # public git URL once one exists.
-[grammars.cx]
+[grammars.crux]
 repository = "file:///C:/repos/cairn"
 rev = "beca84512c021978a1687bc3f2ea248df553b612"
 path = "editors/tree-sitter-crux"
 
-[language_servers.cx]
+[language_servers.crux]
 name = "Crux Language Server"
 languages = ["Crux"]
