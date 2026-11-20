@@ -112,10 +112,123 @@ class RatioTests(unittest.TestCase):
         self.assertEqual(pair["pairs"], 3)
         self.assertEqual(pair["ratio_median"], 1.0)  # 0.5, 1.0, 1.5
         self.assertEqual(pair["cpu_ratio_median"], 0.75)  # 0.5, 1.0 (None dropped)
+        self.assertEqual(pair["cpu_pairs"], 2, "the dropped pair is visible in the JSON")
+        # The CPU medians cover the two surviving pairs only: a 50, 70 vs b 100, 70 (not a's own 60).
+        self.assertEqual((pair["a_cpu_median_ms"], pair["b_cpu_median_ms"]), (60.0, 85.0))
 
     def test_failed_side_gives_no_pair(self):
         results = [row("crux"), row("crux-baseline", status="failed")]
         self.assertEqual(bench.pair_ratios(results, "crux", "crux-baseline"), [])
+
+    def test_pair_carries_cpu_medians(self):
+        results = [row("crux", cpu=(50.0, 60.0, 70.0), cpu_median_ms=60.0),
+                   row("crux-baseline", cpu=(40.0, 50.0, 60.0), cpu_median_ms=50.0)]
+        (pair,) = bench.pair_ratios(results, "crux", "crux-baseline")
+        self.assertEqual((pair["a_cpu_median_ms"], pair["b_cpu_median_ms"]), (60.0, 50.0))
+
+
+def cpu_pair(scenario="one-body", ratio=1.0, a_cpu=110.0, b_cpu=100.0, size="10k", cpu_pairs=9):
+    return {"size": size, "opt": "O0", "scenario": scenario, "a": "crux", "b": "crux-baseline", "pairs": 9,
+            "cpu_pairs": cpu_pairs, "ratio_median": 1.0, "cpu_ratio_median": ratio, "a_cpu_median_ms": a_cpu,
+            "b_cpu_median_ms": b_cpu}
+
+
+class CpuClockTests(unittest.TestCase):
+    """T1.6 (D194, D195): --clock cpu ratio verdict, the sanitizer factor, the exact Windows tree CPU."""
+
+    def verdict(self, results, ab, **kwargs):
+        return bench.cpu_verdict(document(results, ab), 1.10, **kwargs)
+
+    def test_ratio_under_limit_passes(self):
+        problems, notes = self.verdict([row("crux", scenario="one-body")], [cpu_pair(ratio=1.08)])
+        self.assertEqual(problems, [])
+        self.assertIn("CPU-time ratio 1.08", notes[0])
+
+    def test_ratio_over_limit_fails(self):
+        problems, _ = self.verdict([row("crux", scenario="one-body")], [cpu_pair(ratio=1.12, a_cpu=112.0)])
+        self.assertEqual(len(problems), 1)
+        self.assertIn("CPU-time ratio > 1.1: 1.12", problems[0])
+
+    def test_ratio_over_limit_under_floor_is_a_note(self):
+        problems, notes = self.verdict([row("crux", scenario="noop")],
+                                       [cpu_pair("noop", ratio=1.2, a_cpu=18.0, b_cpu=15.0)])
+        self.assertEqual(problems, [])
+        self.assertIn("under the 5 ms floor", notes[0])
+        problems, _ = self.verdict([row("crux", scenario="noop")],
+                                   [cpu_pair("noop", ratio=1.2, a_cpu=18.0, b_cpu=15.0)], floor_ms=2)
+        self.assertEqual(len(problems), 1, "a lower floor fails the same pair")
+
+    def test_fails_closed(self):
+        # no pair at all, a failed crux row, a pair without CPU samples
+        for results, ab in (([row("crux", scenario="one-body")], []),
+                            ([row("crux", scenario="one-body", status="failed")], [cpu_pair()]),
+                            ([row("crux", scenario="one-body")], [cpu_pair() | {"cpu_ratio_median": None}])):
+            problems, _ = self.verdict(results, ab)
+            self.assertEqual(len(problems), 1, (results, ab))
+            self.assertIn("no paired CPU-time ratio", problems[0])
+
+    def test_a_lost_cpu_sample_fails_the_verdict(self):
+        # One null cpu_ms sample drops its pair: the ratio would be a median over the survivors, outside the
+        # sized noise. Fails even though the surviving ratio is clean; a row without cpu_pairs fails too.
+        results = [row("crux", scenario="one-body", samples=(1.0, 2.0, 3.0), cpu=(50.0, None, 70.0)),
+                   row("crux-baseline", scenario="one-body", samples=(1.0, 2.0, 3.0), cpu=(50.0, 60.0, 70.0))]
+        (pair,) = bench.pair_ratios(results, "crux", "crux-baseline")
+        self.assertEqual((pair["pairs"], pair["cpu_pairs"]), (3, 2))
+        problems, _ = self.verdict([row("crux", scenario="one-body")], [pair])
+        self.assertEqual(len(problems), 1)
+        self.assertIn("only 2 of 3 pairs have CPU samples", problems[0])
+        stale = cpu_pair()
+        del stale["cpu_pairs"]
+        self.assertEqual(len(self.verdict([row("crux", scenario="one-body")], [stale])[0]), 1)
+        self.assertEqual(self.verdict([row("crux", scenario="one-body")], [cpu_pair()])[0], [])
+
+    def test_other_tools_and_scenarios_ignored(self):
+        results = [row("c", scenario="one-body"), row("crux", scenario="cold"), row("crux", scenario="one-body")]
+        problems, notes = self.verdict(results, [cpu_pair()], scenarios={"one-body"})
+        self.assertEqual((problems, len(notes)), ([], 1))
+
+    def test_sanitizer_cpu_factor(self):
+        self.assertEqual(bench.sanitizer_cpu_factor({}), 1.0)
+        self.assertEqual(bench.sanitizer_cpu_factor({"CRUX_SANITIZER_CPU_FACTOR": "3"}), 3.0)
+        for bad in ("0.5", "0", "x", "nan"):
+            with self.assertRaises(ValueError, msg=bad):
+                bench.sanitizer_cpu_factor({"CRUX_SANITIZER_CPU_FACTOR": bad})
+
+    def test_clock_cpu_arguments_validated(self):
+        base = ["--crux", "x", "--work", tempfile.gettempdir()]
+        for extra, message in ((["--clock", "cpu"], "--clock cpu needs --baseline-crux or --baseline-version"),
+                               (["--clock", "cpu", "--baseline-crux", "y", "--budgets"], "--budgets is a wall claim"),
+                               (["--max-cpu-ratio", "1.1"], "--max-cpu-ratio needs --clock cpu"),
+                               (["--clock", "cpu", "--baseline-crux", "y", "--max-cpu-ratio", "0.9"],
+                                "--max-cpu-ratio must be >= 1")):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as err:
+                bench.main(base + extra)
+            self.assertIn(message, err.getvalue(), extra)
+
+    def test_tree_cpu_counts_every_process(self):
+        # python -> python -> python: the grandchild spins ~250 ms of its own CPU time; the tree's cpu_ms holds it.
+        spin = "import time\nstart = time.process_time()\nwhile time.process_time() - start < 0.25: pass\n"
+        mid = f"import subprocess, sys\nsubprocess.run([sys.executable, '-I', '-c', {spin!r}], check=True)\n"
+        top = f"import subprocess, sys\nsubprocess.run([sys.executable, '-I', '-c', {mid!r}], check=True)\n"
+        done = bench.execute([sys.executable, "-I", "-c", top], None, None, 60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIsNotNone(done.cpu_ms)
+        self.assertGreaterEqual(done.cpu_ms, 200.0)
+        self.assertLess(done.cpu_ms, 60_000.0)
+
+    @unittest.skipUnless(os.name == "nt", "Windows job accounting only")
+    def test_windows_tree_cpu_is_not_tick_charged(self):
+        # The job's TotalUserTime + TotalKernelTime moves in 15.625 ms ticks (a 10k noop read 0 or 15.6 ms);
+        # the cycle-time sum is exact, so it lands on a tick multiple only by chance (try 3 runs).
+        self.assertEqual(bench.CPU_METHOD, "windows-process-cycle-time")
+        values = []
+        for _ in range(3):
+            done = bench.execute([sys.executable, "-I", "-c", "pass"], None, None, 60)
+            self.assertIsNotNone(done.cpu_ms)
+            self.assertGreater(done.cpu_ms, 0.0, "a process start costs CPU")
+            values.append(done.cpu_ms)
+        off_tick = [v for v in values if abs(v / 15.625 - round(v / 15.625)) > 1e-3]
+        self.assertTrue(off_tick, f"every reading a 15.625 ms tick multiple: {values}")
 
 
 class ContentionTests(unittest.TestCase):

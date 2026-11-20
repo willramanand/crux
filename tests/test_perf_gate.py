@@ -1,7 +1,8 @@
 """scripts/perf_gate.py (fast-builds P1 step 3): verdict units, then end to end on the 10k project:
 counter gate passes clean and fails on a counter-drift fixture; timed gate fails on a deliberately
 slowed candidate (CRUX_INTERNAL_SLOW_LLVM_IR_MS busy-wait in llvm_ir) and passes on equal binaries
-(opt-in: CRUX_TIMED_TESTS=1, shared host lease; ctest -L perf-timed).
+while a seeded 10% slowdown fails (opt-in: CRUX_TIMED_TESTS=1, ~5 min, no host lease since D194 unless
+CRUX_HOST_LEASE names one, as the phase-end Linux part does (D198); ctest -L perf-timed).
 Usage: test_perf_gate.py CRUX WORK [unittest args]"""
 import copy
 import json
@@ -17,23 +18,25 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import perf_gate  # noqa: E402
 
 CRUX = WORK = None
-# The host's shared lease (docs/architecture/fast-builds.md "Host lease"); CRUX_HOST_LEASE overrides.
-SHARED_LEASE = "C:/repos/tmp/host-lease.json" if sys.platform == "win32" else "/mnt/c/repos/tmp/host-lease.json"
 COUNTERS = {"functions_lowered": 10, "ir_instructions": 100, "cgus_built": 1, "cgus_reused": 0,
             "processes_spawned": 3, "bytes_hashed": 1000, "borrow_work": 500}
+# Absolute time bounds scale with a sanitizer build's CPU factor (D152 env var, D197); the ratio verdicts do not.
+FACTOR = perf_gate.benchmark_builds.sanitizer_cpu_factor()
 
 
 def gate(*args):
     run = subprocess.run([sys.executable, "-I", str(ROOT / "scripts" / "perf_gate.py"), *map(str, args)],
-                         capture_output=True, text=True, timeout=1800)
+                         capture_output=True, text=True, timeout=1800 * FACTOR)
     return run.returncode, run.stdout + run.stderr
 
 
-def ab_document(ratio=1.0, status="ok", contended=False, cpu=True):
+def ab_document(ratio=1.0, status="ok", contended=False, cpu=True, base_cpu=100.0, cpu_pairs=15):
     results = [{"tool": t, "scenario": "one-body", "status": status, "contended": contended, "errors": []}
                for t in ("crux", "crux-baseline")]
-    ab = [{"scenario": "one-body", "cpu_ratio_median": ratio if cpu else None, "ratio_median": ratio,
-           "a_median_ms": 100, "b_median_ms": 100}] if status == "ok" else []
+    ab = [{"scenario": "one-body", "pairs": 15, "cpu_pairs": cpu_pairs,
+           "cpu_ratio_median": ratio if cpu else None, "ratio_median": ratio,
+           "a_median_ms": 100, "b_median_ms": 100, "a_cpu_median_ms": round(ratio * base_cpu, 3),
+           "b_cpu_median_ms": base_cpu}] if status == "ok" else []
     return {"results": results, "ab": ab}
 
 
@@ -59,12 +62,29 @@ class Verdict(unittest.TestCase):
         self.assertIn("CPU-time ratio 1.11 > 1.1", problems[0])
         # Fails closed: no CPU ratio, a failed build or a missing scenario never passes.
         self.assertTrue(perf_gate.timed_verdict(ab_document(cpu=False), 1.10, scenarios)[0])
+        # One lost CPU sample (14 of 15 pairs) fails even with a clean surviving ratio.
+        problems, _ = perf_gate.timed_verdict(ab_document(1.0, cpu_pairs=14), 1.10, scenarios)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("only 14 of 15 pairs have CPU samples", problems[0])
         self.assertTrue(perf_gate.timed_verdict(ab_document(status="failed"), 1.10, scenarios)[0])
         self.assertTrue(perf_gate.timed_verdict(ab_document(), 1.10, ["cold"])[0])
         # Contention is reported; the CPU-time ratio still decides.
         problems, notes = perf_gate.timed_verdict(ab_document(1.0, contended=True), 1.10, scenarios)
         self.assertEqual(problems, [])
         self.assertTrue(any("contended" in n for n in notes))
+
+    def test_timed_verdict_floor_and_defaults(self):
+        # D194: a ratio over the limit fails only when the CPU medians differ by >= the floor (5 ms): a 10k
+        # noop is ~15 ms of process start, where 1 ms is 7%.
+        scenarios = ["one-body"]
+        problems, notes = perf_gate.timed_verdict(ab_document(1.3, base_cpu=15.0), 1.05, scenarios)  # +4.5 ms
+        self.assertEqual(problems, [])
+        self.assertTrue(any("under the 5 ms floor" in n for n in notes), notes)
+        self.assertTrue(perf_gate.timed_verdict(ab_document(1.34, base_cpu=15.0), 1.05, scenarios)[0])  # +5.1 ms
+        self.assertTrue(perf_gate.timed_verdict(ab_document(1.06), 1.05, scenarios)[0])
+        # Defaults: limit 1 + documented noise, 15 samples, 5 ms floor.
+        self.assertEqual((perf_gate.MAX_RATIO, perf_gate.SAMPLES), (1.05, 15))
+        self.assertEqual(perf_gate.benchmark_builds.CPU_FLOOR_MS, 5.0)
 
     def test_record_needs_reason(self):
         for extra in ([], ["--reason", "  "], ["--reason", "x", "--timed"]):
@@ -86,12 +106,17 @@ class Verdict(unittest.TestCase):
         finally:
             perf_gate.subprocess.run = original
 
-    def test_timed_needs_baseline_and_lease(self):
-        for extra, message in ((["--lease", "lease.json"], "--timed needs --baseline-crux"),
-                               (["--baseline-crux", "base"], "--timed needs --lease")):
-            code, output = gate("--crux", "missing", "--timed", *extra)
-            self.assertEqual(code, 2, output)
-            self.assertIn(message, output)
+    def test_timed_needs_baseline_not_lease(self):
+        code, output = gate("--crux", "missing", "--timed", "--lease", "lease.json")
+        self.assertEqual(code, 2, output)
+        self.assertIn("--timed needs --baseline-crux", output)
+        # D194: no lease needed; the run gets past the argument checks to probing the (missing) binaries.
+        missing = Path(WORK).resolve() / "no-such-dir"
+        code, output = gate("--crux", missing / "crux", "--timed", "--baseline-crux", missing / "base",
+                            "--work", Path(WORK) / "nolease")
+        self.assertEqual(code, 2, output)
+        self.assertIn("capabilities", output)
+        self.assertNotIn("--lease", output)
 
 
 class EndToEnd(unittest.TestCase):
@@ -175,7 +200,7 @@ class EndToEnd(unittest.TestCase):
         # Deterministic check of the hook itself (no ratio): llvm_ir time of a tiny program with a
         # fresh cache. A valid value spins at least that long; a malformed or out-of-range one
         # (above 600000, or 7+ digits) must not spin at all - those would take minutes, so the
-        # 120 s timeout fails them.
+        # 120 s timeout (x FACTOR; a 600001 ms spin still outlasts 3 x 120 s) fails them.
         cruxc = Path(CRUX).resolve().with_name("cruxc" + perf_gate.EXE)
         source = self.work / "hook" / "main.cx"
         source.parent.mkdir(exist_ok=True)
@@ -186,7 +211,7 @@ class EndToEnd(unittest.TestCase):
             env = dict(os.environ, CRUX_INTERNAL_SLOW_LLVM_IR_MS=value)
             run = subprocess.run([str(cruxc), "build", str(source), "-o", str(case / ("app" + perf_gate.EXE)),
                                   "--timings", str(case / "t.json"), "--cache-root", str(case / "cache")],
-                                 env=env, capture_output=True, text=True, timeout=120)
+                                 env=env, capture_output=True, text=True, timeout=120 * FACTOR)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             return json.loads((case / "t.json").read_text())["milliseconds"]["llvm_ir"]
 
@@ -204,15 +229,18 @@ class EndToEnd(unittest.TestCase):
                 shutil.copy2(exe, base / exe.name)
         return base / Path(CRUX).name
 
-    def timed(self, *extra, samples=1, lease=None):
+    def timed(self, *extra, samples=1, scenarios="one-body"):
+        # No host lease by default (D194: exact CPU time, paired + interleaved). CRUX_HOST_LEASE opts in: the
+        # phase-end Linux part sets it (D198: the Linux CPU verdict is not stable under load, `### 6`).
+        lease = os.environ.get("CRUX_HOST_LEASE")
+        if lease:
+            extra = ("--lease", lease, "--lease-owner", "ctest", *extra)
         return gate("--crux", CRUX, "--timed", "--baseline-crux", self.baseline(), "--work", self.work / "timed",
-                    "--lease", lease or self.work / "host-lease.json", "--lease-owner", "ctest",
-                    "--scenarios", "one-body", "--samples", samples, *extra)
+                    "--scenarios", scenarios, "--samples", samples, *extra)
 
     def test_timed_gate_fails_on_slowed_build(self):
-        # 3 s of CPU spin in the candidate's llvm_ir: far above 1.10 x a 10k one-body build, so host
-        # load cannot hide it (private lease: per-commit ctest must not queue on the shared host lease).
-        # Both sides build serially (D38): worker threads' contention CPU would hide the spin.
+        # 3 s of CPU spin in the candidate's llvm_ir: far above 1.05 x a 10k one-body build, so host
+        # load cannot hide it. Both sides build serially (D38): worker threads' contention CPU would hide the spin.
         code, output = self.timed("--crux-env", "CRUX_INTERNAL_SLOW_LLVM_IR_MS=3000")
         self.assertEqual(code, 1, output)
         self.assertIn("one-body: CPU-time ratio", output)
@@ -224,12 +252,18 @@ class EndToEnd(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("CRUX_TIMED_TESTS") == "1",
                          "CRUX_TIMED_TESTS=1 not set (host-load sensitive; phase ends, ctest -L perf-timed)")
     def test_timed_gate_passes_clean(self):
-        # Identical binaries must pass; a ratio near 1.0 only holds on a quiet host, so this runs under
-        # the shared host lease (CRUX_HOST_LEASE, default SHARED_LEASE) and only when asked for.
-        lease = os.environ.get("CRUX_HOST_LEASE") or SHARED_LEASE
-        code, output = self.timed(samples=3, lease=lease)
+        # D194, both directions on whatever load the host has (no lease): identical binaries pass at the default
+        # limit (1.05, 15 pairs, every default scenario), and a seeded 10% slowdown of one-body fails. The spin is
+        # sized from this run's own baseline one-body CPU median, so it is 10% under the same load.
+        code, output = self.timed(samples=perf_gate.SAMPLES, scenarios=perf_gate.TIMED_SCENARIOS)
         self.assertEqual(code, 0, output)
-        self.assertIn("every CPU-time ratio <= 1.1", output)
+        self.assertIn(f"every CPU-time ratio <= {perf_gate.MAX_RATIO}", output)
+        document = json.loads((self.work / "timed" / "timed.json").read_text())
+        base_cpu = next(r["b_cpu_median_ms"] for r in document["ab"] if r["scenario"] == "one-body")
+        spin = max(1, round(0.10 * base_cpu))
+        code, output = self.timed("--crux-env", f"CRUX_INTERNAL_SLOW_LLVM_IR_MS={spin}", samples=perf_gate.SAMPLES)
+        self.assertEqual(code, 1, f"10% slowdown ({spin} ms of {base_cpu} ms) passed:\n{output}")
+        self.assertIn("FAIL timed perf gate", output)
 
 
 if __name__ == "__main__":

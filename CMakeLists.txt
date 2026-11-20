@@ -474,10 +474,10 @@ if(BUILD_TESTING)
   add_test(NAME incremental-fuzz-replay COMMAND "${Python3_EXECUTABLE}" -I
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_incremental_fuzz.py" "${CMAKE_CURRENT_BINARY_DIR}/incremental-fuzz-replay-work")
   set_tests_properties(incremental-fuzz-replay PROPERTIES LABELS fast)
-  # The gate's own tests: drift / corrupt fixtures, slow-hook parse, slowed candidate (timed, private
-  # lease), clean counter pass. ~1 min. The host-load-sensitive timed clean pass is always skipped
-  # here; perf-gate-timed (label perf-timed) runs it only with CRUX_TIMED_TESTS=1 (phase ends),
-  # under the shared host lease (CRUX_HOST_LEASE, default C:/repos/tmp/host-lease.json).
+  # The gate's own tests: drift / corrupt fixtures, slow-hook parse, slowed candidate (timed, no
+  # lease), clean counter pass. ~1 min. The timed A/A pass + seeded 10% slowdown (~5 min) is always
+  # skipped here; perf-gate-timed (label perf-timed) runs it only with CRUX_TIMED_TESTS=1 (phase
+  # ends). Exact CPU time, paired: no host lease, any load (D194).
   add_test(NAME perf-gate-tests COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_perf_gate.py"
     "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-perf-gate-work")
   set_tests_properties(perf-gate-tests PROPERTIES ENVIRONMENT CRUX_TIMED_TESTS=0)

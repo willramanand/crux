@@ -19,10 +19,13 @@ Counter gate (default; .githooks/pre-push via the `perf-gate` ctest):
 
 Timed gate (`--timed`; phase ends and by hand, not pre-push):
   Paired interleaved A/B of `--crux` vs `--baseline-crux` through scripts/benchmark_builds.py (crux
-  only, 10k, O0, scenarios noop / one-body / cold by default) under the shared host lease (`--lease`).
-  Fails when a scenario's paired median CPU-time ratio (`cpu_ratio_median`: child-tree user + kernel
-  CPU, robust to host contention unlike wall) exceeds `--max-ratio` (default 1.10), or when a
-  scenario has no ratio (failed build, no CPU sample). Contended samples are reported, not failed.
+  only, 10k, O0, scenarios noop / one-body / cold by default, 15 samples). No quiet host needed
+  (D194): `--lease` is optional. Fails when a scenario's paired median CPU-time ratio
+  (`cpu_ratio_median`: exact child-tree CPU, Windows cycle time / Linux rusage, robust to host
+  contention unlike wall) exceeds `--max-ratio` (default 1.05 = 1 + the documented A/A noise) while
+  the CPU medians differ by >= `--cpu-floor-ms` (default 5), or when a scenario has no ratio (failed
+  build, any pair without a CPU sample on both sides). Contended samples are reported, not failed.
+  The 1.05 limit is validated on Windows under load and on a quiet Linux host only (docs/PERFORMANCE.md).
   Each side with parallel_codegen builds with `-j 1` (D38: CPU gate is serial; -jN is judged on wall).
   `--crux-env NAME=VALUE` (test hook) sets a variable for the candidate's builds only, e.g.
   CRUX_INTERNAL_SLOW_LLVM_IR_MS (busy-waits in llvm_ir; tests/test_perf_gate.py).
@@ -55,6 +58,11 @@ TIMINGS_SCHEMA = "0.2"
 SIZE, SEED = "10k", 1
 SCENARIOS = ("cold", "noop", "one-body")
 TIMED_SCENARIOS = "noop,one-body,cold"
+# D194: exact CPU time (Windows cycle time, Linux rusage) + 15 interleaved pairs keep the A/A median ratio within
+# benchmark_builds.CPU_NOISE (0.05) even under full-core or bursty load, so the limit sits at 1 + that noise and a
+# 10% slowdown fails under load (docs/PERFORMANCE.md "CPU-time gates").
+MAX_RATIO = round(1 + benchmark_builds.CPU_NOISE, 2)
+SAMPLES = 15
 COUNTERS = ("functions_lowered", "ir_instructions", "cgus_built", "cgus_reused", "processes_spawned",
             "bytes_hashed", "borrow_work")
 DEFAULT_EXPECTED = ROOT / "benchmarks" / "perf-gate" / "expected.json"
@@ -206,8 +214,13 @@ def record(args, expected, key, actual, identity):
     print(f"recorded {key} counters in {path}: {args.reason}")
 
 
-def timed_verdict(document, max_ratio, scenarios):
-    """Failure lines for the A/B document of benchmark_builds (empty = pass) + notes."""
+def cpu_delta(pair):
+    return (pair.get("a_cpu_median_ms") or 0.0) - (pair.get("b_cpu_median_ms") or 0.0)
+
+
+def timed_verdict(document, max_ratio, scenarios, floor_ms=benchmark_builds.CPU_FLOOR_MS):
+    """Failure lines for the A/B document of benchmark_builds (empty = pass) + notes. A ratio over `max_ratio`
+    whose CPU medians differ by less than `floor_ms` is a note (D194: a 10k noop is ~15 ms of process start)."""
     problems, notes = [], []
     rows = {(r["tool"], r["scenario"]): r for r in document.get("results", [])}
     pairs = {r["scenario"]: r for r in document.get("ab", [])}
@@ -223,11 +236,14 @@ def timed_verdict(document, max_ratio, scenarios):
         ratio = pair.get("cpu_ratio_median") if pair else None
         if ratio is None:
             problems.append(f"{scenario}: no paired CPU-time ratio")
-        elif ratio > max_ratio:
+        elif benchmark_builds.cpu_pair_problem(pair):
+            problems.append(f"{scenario}: {benchmark_builds.cpu_pair_problem(pair)}")
+        elif ratio > max_ratio and cpu_delta(pair) >= floor_ms:
             problems.append(f"{scenario}: CPU-time ratio {ratio} > {max_ratio} (wall {pair.get('ratio_median')}, "
                             f"{pair.get('a_median_ms')} vs {pair.get('b_median_ms')} ms)")
         else:
-            notes.append(f"{scenario}: CPU-time ratio {ratio} (wall {pair.get('ratio_median')})")
+            notes.append(f"{scenario}: CPU-time ratio {ratio} (wall {pair.get('ratio_median')})" +
+                         (f" under the {floor_ms:g} ms floor" if ratio > max_ratio else ""))
     return problems, notes
 
 
@@ -246,14 +262,14 @@ def serial_args(crux):
 def timed_gate(args):
     if not args.baseline_crux:
         raise GateError("--timed needs --baseline-crux")
-    if not args.lease:
-        raise GateError("--timed needs --lease (shared host lease file, scripts/host_lease.py)")
     work = Path(args.work).resolve()
     out = work / "timed.json"
     argv = ["--crux", str(args.crux), "--baseline-crux", str(args.baseline_crux), "--tools", "crux",
             "--work", str(work / "timed"), "--out", str(out), "--label", "perf-gate", "--sizes", SIZE,
             "--seed", str(SEED), "--opts", "O0", "--scenarios", args.scenarios, "--samples", str(args.samples),
-            "--lease", str(args.lease), "--timeout", "600"]
+            "--timeout", "600"]
+    if args.lease:  # optional since D194: exact CPU time, paired + interleaved, needs no quiet host
+        argv += ["--lease", str(args.lease)]
     if args.lease_owner:
         argv += ["--lease-owner", args.lease_owner]
     for item in args.crux_env:
@@ -265,7 +281,8 @@ def timed_gate(args):
     code = benchmark_builds.main(argv)
     if code or not out.is_file():
         raise GateError(f"benchmark_builds exited {code}")
-    problems, notes = timed_verdict(json.loads(out.read_text()), args.max_ratio, args.scenarios.split(","))
+    problems, notes = timed_verdict(json.loads(out.read_text()), args.max_ratio, args.scenarios.split(","),
+                                    args.cpu_floor_ms)
     for line in notes:
         print(f"  {line}")
     if problems:
@@ -286,10 +303,11 @@ def main(argv=None):
     parser.add_argument("--reason", help="why the counters changed (required with --record)")
     parser.add_argument("--timed", action="store_true", help="paired A/B CPU-time ratio check instead")
     parser.add_argument("--baseline-crux", type=Path, help="--timed: baseline crux (cruxc beside it)")
-    parser.add_argument("--lease", type=Path, help="--timed: shared host lease file")
+    parser.add_argument("--lease", type=Path, help="--timed: shared host lease file (optional, D194)")
     parser.add_argument("--lease-owner", help="--timed: lease owner (default: benchmark_builds')")
-    parser.add_argument("--max-ratio", type=float, default=1.10)
-    parser.add_argument("--samples", type=int, default=5)
+    parser.add_argument("--max-ratio", type=float, default=MAX_RATIO)
+    parser.add_argument("--cpu-floor-ms", type=float, default=benchmark_builds.CPU_FLOOR_MS)
+    parser.add_argument("--samples", type=int, default=SAMPLES)
     parser.add_argument("--scenarios", default=TIMED_SCENARIOS)
     parser.add_argument("--crux-env", action="append", default=[], metavar="NAME=VALUE",
                         help="--timed: environment for the candidate's builds only (test hook)")

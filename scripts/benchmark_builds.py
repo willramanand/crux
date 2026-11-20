@@ -46,7 +46,7 @@ benchmarks/performance/<UTC date>/<os>-builds-<label>.json:
           read them mid-run, sample flagged contended)}] per block
   settings: {seed, sizes, opts, opts_1m, jobs, scenarios, samples, samples_1m, order_seed, timeout_s,
              wait_idle, max_wait_s, quiet_cpu, lease, measure_version, baseline_cache, baseline_version,
-             budgets, near_budget}
+             budgets, near_budget, clock, max_cpu_ratio, cpu_floor_ms, cpu_method}
   contended: [[size, opt, scenario, tool]] results whose load samples saw another build tool or
              CPU > quiet_cpu, or whose lease lapsed during the sample or its restore (re-run those
              with --update)
@@ -63,16 +63,18 @@ benchmarks/performance/<UTC date>/<os>-builds-<label>.json:
   generator: {format_version, <size>: {lines, bytes, modules, packages, functions, expected_exit}}
   tools: {<name>: {status, reason, version, command_template, paths, sha256 (crux)}}
   results: [{size, opt, scenario, tool, status, samples_ms (wall), median_ms, min_ms, max_ms,
-             cpu_ms (per sample: user + kernel CPU of the build's whole process tree; Windows job
-             object, POSIX RUSAGE_CHILDREN; less sensitive to host contention than wall), cpu_median_ms,
+             cpu_ms (per sample: user + kernel CPU of the build's whole process tree; Windows: the
+             cycle time of every job process, exact, null when one was missed; POSIX RUSAGE_CHILDREN;
+             settings.cpu_method names it; less sensitive to host contention than wall), cpu_median_ms,
              sample_contended (per sample: load before or after it was contended, or lease lapsed),
              lease_lapsed (per sample),
              rebuilt (per sample; crux: cache entries whose objects were rewritten, ninja: compile steps,
              cargo: crates compiled, go: packages built, c3: null = always full), salts, exits, errors,
              load (sampled between builds: before each sample + after the last), contended}]
   ab: [{size, opt, scenario, a, b, pairs, ratio_median (median of per-sample a/b wall),
-        cpu_ratio_median (same on cpu_ms; paired + interleaved, so gates prefer these), a_median_ms,
-        b_median_ms, stale (set by --update when a later run re-timed crux without a baseline)}]
+        cpu_ratio_median (same on cpu_ms; paired + interleaved, so gates prefer these), cpu_pairs (samples
+        where BOTH sides have a CPU value; the CPU verdicts fail when it is below `pairs`), a_median_ms,
+        b_median_ms, a_cpu_median_ms, b_cpu_median_ms (medians over those CPU pairs only), stale (set by --update when a later run re-timed crux without a baseline)}]
   cached_ab: [{size, opt, scenario, a, b, ratio_median (a_median / b_median: a live row over a cached
         reference row measured in another run), cpu_ratio_median, a_median_ms, b_median_ms, cached_from,
         stale (set by --update)}]  (additive, T1.3; `ab` stays paired-only)
@@ -100,6 +102,11 @@ Usage (Windows: run from a VS x64 environment or pass --include / --lib for clan
   (scripts/perf_gate.py tests slow the candidate with CRUX_INTERNAL_SLOW_LLVM_IR_MS).
   --crux-arg / --baseline-crux-arg ARG (repeatable) append `crux build` arguments to one side only
   (perf_gate.py --timed passes `-j 1` to each side that has parallel_codegen: D38's serial CPU gate).
+  --clock cpu (D194, D195): the verdict is on CPU time, paired with a LIVE baseline (--baseline-crux, or
+  --baseline-version alone = the binary built from the index commit); no --baseline-cache (rows from another
+  window never pair), no --budgets (a wall claim). --max-cpu-ratio R [--cpu-floor-ms 5] with --check: exit 1
+  when a crux row's paired cpu_ratio_median is above R and its CPU median is >= the floor above the baseline's;
+  a missing pair or CPU sample fails closed. Needs no lease: CPU time barely moves under host load.
 """
 import argparse
 import contextlib
@@ -116,6 +123,7 @@ import signal
 import statistics
 import subprocess
 import sys
+import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -160,9 +168,9 @@ def remove(path):
 
 
 class Completed:
-    def __init__(self, returncode, stdout, stderr, wall_ms, cpu_ms):
+    def __init__(self, returncode, stdout, stderr, wall_ms, cpu_ms, tick_cpu_ms=None):
         self.returncode, self.stdout, self.stderr = returncode, stdout, stderr
-        self.wall_ms, self.cpu_ms = wall_ms, cpu_ms
+        self.wall_ms, self.cpu_ms, self.tick_cpu_ms = wall_ms, cpu_ms, tick_cpu_ms
 
 
 if os.name == "nt":
@@ -199,17 +207,102 @@ if os.name == "nt":
     _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     _ntdll.NtResumeProcess.argtypes = [wintypes.HANDLE]
 
+    class _PortInfo(ctypes.Structure):  # JOBOBJECT_ASSOCIATE_COMPLETION_PORT
+        _fields_ = [("CompletionKey", ctypes.c_void_p), ("CompletionPort", wintypes.HANDLE)]
+
+    _kernel32.CreateIoCompletionPort.restype = wintypes.HANDLE
+    _kernel32.CreateIoCompletionPort.argtypes = [wintypes.HANDLE, wintypes.HANDLE, ctypes.c_size_t, wintypes.DWORD]
+    _kernel32.GetQueuedCompletionStatus.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD),
+                                                    ctypes.POINTER(ctypes.c_size_t),
+                                                    ctypes.POINTER(ctypes.c_size_t), wintypes.DWORD]
+    _kernel32.PostQueuedCompletionStatus.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.c_size_t,
+                                                     ctypes.c_size_t]
+    _kernel32.OpenProcess.restype = wintypes.HANDLE
+    _kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    _kernel32.QueryProcessCycleTime.argtypes = [wintypes.HANDLE, ctypes.POINTER(ctypes.c_uint64)]
+    _kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    _MSG_ACTIVE_PROCESS_ZERO, _MSG_NEW_PROCESS, _MSG_STOP = 4, 6, 0xFFFF
+
+    def tsc_hz():
+        """Cycle-counter rate for QueryProcessCycleTime (the TSC runs at the nominal clock, which
+        Windows records as ~MHz); None if unreadable. Only the ms scale depends on it, never a ratio."""
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as key:
+                mhz = winreg.QueryValueEx(key, "~MHz")[0]
+            return float(mhz) * 1e6 if mhz else None
+        except OSError:
+            return None
+
+    _TSC_HZ = tsc_hz()
+
+    class _CycleWatch:
+        """Precise CPU of a job's process tree. Job accounting (TotalUserTime + TotalKernelTime) is
+        charged per 15.625 ms clock tick, so a 10k noop reads 0 or 15.6 ms and a one-body build moves
+        +-10% per sample: too coarse for a 1.10 ratio gate. The job's completion port names every new
+        process; a handle opened at once outlives the process, and QueryProcessCycleTime sums the
+        cycle time of all its threads, exited ones included (exact, scheduler-charged)."""
+
+        def __init__(self, job):
+            self.handles, self.done = {}, threading.Event()
+            self.port = _kernel32.CreateIoCompletionPort(wintypes.HANDLE(-1), None, 0, 1)
+            if not self.port:
+                raise OSError(ctypes.get_last_error(), "CreateIoCompletionPort")
+            info = _PortInfo(None, self.port)
+            if not _kernel32.SetInformationJobObject(job, 7, ctypes.byref(info), ctypes.sizeof(info)):
+                _kernel32.CloseHandle(self.port)
+                raise OSError(ctypes.get_last_error(), "SetInformationJobObject")  # 7 = completion port
+            self.thread = threading.Thread(target=self.pump, daemon=True)
+            self.thread.start()
+
+        def pump(self):
+            message, key, pid = wintypes.DWORD(), ctypes.c_size_t(), ctypes.c_size_t()
+            while _kernel32.GetQueuedCompletionStatus(self.port, ctypes.byref(message), ctypes.byref(key),
+                                                      ctypes.byref(pid), 0xFFFFFFFF):
+                if message.value == _MSG_STOP:
+                    return
+                if message.value == _MSG_NEW_PROCESS and pid.value not in self.handles:
+                    # 0x1000 PROCESS_QUERY_LIMITED_INFORMATION | 0x100000 SYNCHRONIZE; None = gone (counted)
+                    self.handles[pid.value] = _kernel32.OpenProcess(0x101000, False, pid.value) or None
+                elif message.value == _MSG_ACTIVE_PROCESS_ZERO:
+                    self.done.set()
+
+        def cpu_ms(self, total_processes):
+            """Exact CPU ms of the tree, or None when a process was missed or is still running."""
+            if not self.done.wait(10) or _TSC_HZ is None:
+                return None
+            cycles, total = ctypes.c_uint64(), 0
+            if len(self.handles) != total_processes:
+                return None
+            for handle in self.handles.values():
+                if not handle or _kernel32.WaitForSingleObject(handle, 0) != 0 or \
+                        not _kernel32.QueryProcessCycleTime(handle, ctypes.byref(cycles)):
+                    return None
+                total += cycles.value
+            return total * 1000.0 / _TSC_HZ
+
+        def close(self):
+            _kernel32.PostQueuedCompletionStatus(self.port, _MSG_STOP, 0, 0)
+            self.thread.join(5)
+            for handle in self.handles.values():
+                if handle:
+                    _kernel32.CloseHandle(handle)
+            _kernel32.CloseHandle(self.port)
+
     def execute(command, cwd, env, timeout):
         """Runs `command` in a job object: wall ms + user+kernel CPU ms of the whole process tree
-        (started suspended, so no child escapes the job); a timeout kills the tree."""
+        (started suspended, so no child escapes the job); a timeout kills the tree. cpu_ms = exact
+        cycle time (_CycleWatch); tick_cpu_ms = the job's tick-charged accounting (coarse)."""
         job = _kernel32.CreateJobObjectW(None, None)
         if not job:
             raise OSError(ctypes.get_last_error(), "CreateJobObjectW")
+        watch = None
         try:
             limits = _ExtendedLimits()
             limits.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
             if not _kernel32.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
                 raise OSError(ctypes.get_last_error(), "SetInformationJobObject")  # 9 = extended limits
+            watch = _CycleWatch(job)
             start = time.perf_counter()
             process = subprocess.Popen(command, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                        text=True, creationflags=0x4)  # CREATE_SUSPENDED
@@ -226,12 +319,17 @@ if os.name == "nt":
                 raise
             wall = (time.perf_counter() - start) * 1000.0
             info = _JobAccounting()
-            cpu = None
+            cpu = tick = None
             if _kernel32.QueryInformationJobObject(job, 1, ctypes.byref(info), ctypes.sizeof(info), None):
-                cpu = (info.TotalUserTime + info.TotalKernelTime) / 10_000.0  # 100 ns units
-            return Completed(process.returncode, stdout, stderr, wall, cpu)
+                tick = (info.TotalUserTime + info.TotalKernelTime) / 10_000.0  # 100 ns units
+                cpu = watch.cpu_ms(info.TotalProcesses)
+            return Completed(process.returncode, stdout, stderr, wall, cpu, tick)
         finally:
+            if watch is not None:
+                watch.close()
             _kernel32.CloseHandle(job)
+
+    CPU_METHOD = "windows-process-cycle-time"
 else:
     import resource
 
@@ -252,6 +350,8 @@ else:
         after = resource.getrusage(resource.RUSAGE_CHILDREN)
         cpu = ((after.ru_utime - before.ru_utime) + (after.ru_stime - before.ru_stime)) * 1000.0
         return Completed(process.returncode, stdout, stderr, wall, cpu)
+
+    CPU_METHOD = "posix-rusage-children"  # Linux: scheduler-charged runtime (exact sum), not tick-sampled
 
 
 def ninja_path(path):
@@ -1140,12 +1240,73 @@ def pair_ratios(results, a, b):
         if "cached_from" in record or "cached_from" in other:
             continue  # a cached row was measured in another run: no sample pairs (`cached_ab` holds its ratio)
         pairs = list(zip(record["samples_ms"], other["samples_ms"]))
+        # A one-sided null drops the pair; the CPU medians below cover the same pairs as the ratio.
         cpu = [(x, y) for x, y in zip(record.get("cpu_ms", []), other.get("cpu_ms", [])) if x and y]
         rows.append({"size": size, "opt": opt, "scenario": scenario, "a": a, "b": b, "pairs": len(pairs),
                      "ratio_median": round(median([x / y for x, y in pairs]), 4) if pairs else None,
                      "cpu_ratio_median": round(median([x / y for x, y in cpu]), 4) if cpu else None,
-                     "a_median_ms": record["median_ms"], "b_median_ms": other["median_ms"]})
+                     "cpu_pairs": len(cpu),
+                     "a_median_ms": record["median_ms"], "b_median_ms": other["median_ms"],
+                     "a_cpu_median_ms": median([x for x, _ in cpu]) if cpu else None,
+                     "b_cpu_median_ms": median([y for _, y in cpu]) if cpu else None})
     return rows
+
+
+CPU_NOISE = 0.05  # documented A/A noise of a paired median CPU ratio (docs/PERFORMANCE.md "CPU-time gates", D194)
+CPU_FLOOR_MS = 5.0  # a ratio over the limit fails only when the CPU medians differ by at least this much
+
+
+def cpu_pair_problem(pair):
+    """A CPU ratio is trusted only when every wall pair also has a CPU value on both sides: a missed process
+    gives a null sample (D194), and a median over the few that survived is outside the sized noise. Returns
+    the failure text, or None. A row without `cpu_pairs` (written before it existed) fails too."""
+    have, want = pair.get("cpu_pairs"), pair.get("pairs")
+    if have is None or want is None or have < want:
+        return f"only {have} of {want} pairs have CPU samples on both sides"
+    return None
+
+
+def cpu_verdict(document, max_ratio, floor_ms=CPU_FLOOR_MS, a="crux", b="crux-baseline", scenarios=None):
+    """Ratio verdict of a CPU-clock A/B (D194): (problems, notes). Every ok `a` row needs a paired CPU ratio
+    against `b` (a failed side or any missing CPU sample fails closed: `cpu_pairs` must equal `pairs`); a ratio above `max_ratio` fails unless
+    the CPU medians differ by less than `floor_ms` (a 10k noop is ~15 ms of process start: +-1 ms is 7%)."""
+    problems, notes = [], []
+    pairs = {(r["size"], r["opt"], r["scenario"]): r for r in document.get("ab", []) if r["a"] == a and r["b"] == b}
+    for row in document.get("results", []):
+        if row["tool"] != a or (scenarios is not None and row["scenario"] not in scenarios):
+            continue
+        where = f"{row['size']} {row['opt']} {row['scenario']}"
+        pair = pairs.get((row["size"], row["opt"], row["scenario"]))
+        ratio = pair.get("cpu_ratio_median") if pair else None
+        if row.get("status") != "ok" or ratio is None:
+            problems.append(f"{where}: no paired CPU-time ratio ({a} {row.get('status')}, {b} "
+                            f"{'paired' if pair else 'missing or failed'})")
+            continue
+        lost = cpu_pair_problem(pair)
+        if lost:
+            problems.append(f"{where}: {lost}")
+            continue
+        delta = (pair.get("a_cpu_median_ms") or 0.0) - (pair.get("b_cpu_median_ms") or 0.0)
+        line = (f"{where}: CPU-time ratio {ratio} (CPU {pair.get('a_cpu_median_ms')} vs {pair.get('b_cpu_median_ms')} "
+                f"ms, wall ratio {pair.get('ratio_median')})")
+        if ratio > max_ratio and delta >= floor_ms:
+            problems.append(line.replace("CPU-time ratio", f"CPU-time ratio > {max_ratio}:", 1))
+        else:
+            notes.append(line + (f" under the {floor_ms:g} ms floor" if ratio > max_ratio else ""))
+    return problems, notes
+
+
+def sanitizer_cpu_factor(environ=None):
+    """CRUX_SANITIZER_CPU_FACTOR (D152: the TSan build's ctest environment sets 3; unset = 1). Absolute CPU /
+    wall bounds in tests multiply by it; ratios do not (both sides run under the same sanitizer)."""
+    raw = (os.environ if environ is None else environ).get("CRUX_SANITIZER_CPU_FACTOR", "1")
+    try:
+        factor = float(raw)
+    except ValueError:
+        raise ValueError(f"CRUX_SANITIZER_CPU_FACTOR={raw!r}: not a number") from None
+    if not factor >= 1:
+        raise ValueError(f"CRUX_SANITIZER_CPU_FACTOR={raw!r}: must be >= 1")
+    return factor
 
 
 class MergeError(Exception):
@@ -1326,6 +1487,15 @@ def plan_cache(args, tools, host, log=print):
     return [t for t in tools if t.name not in cached], cached
 
 
+def baseline_binary(version, index_path=None):
+    """crux of release `version` (index commit; built once into the baselines dir) for a live paired run."""
+    index = bench_baselines.load_index(index_path or bench_baselines.DEFAULT_INDEX)
+    entries = [e for e in index["entries"] if e["tool"] == "crux" and e.get("version") == version]
+    if not entries:
+        raise bench_baselines.BaselineError(f"no crux entry for version {version} in the baseline index")
+    return bench_baselines.ensure_baseline_binary(entries[0])
+
+
 def rerun_argv(args, size, opt, scenarios, out, baseline):
     """main() arguments of one near-budget paired rerun (D93): crux against the baseline binary, NEAR_SAMPLES
     samples, merged into `out` with --update. No cache and no budgets (no further rerun)."""
@@ -1424,6 +1594,17 @@ def main(argv=None):
                         help="CPU load above which a load sample counts as contended (default 25)")
     parser.add_argument("--check", action="store_true",
                         help="exit 1 unless every result of an available tool has status ok")
+    parser.add_argument("--clock", choices=("wall", "cpu"), default="wall",
+                        help="cpu (D194): the verdict is the paired CPU-time ratio of crux vs a live baseline in "
+                             "the same window (--baseline-crux, or --baseline-version's binary, built once from "
+                             "the index commit); no reference cache, no near-budget rerun (budgets are wall), "
+                             "no host lease needed. wall (default): as before")
+    parser.add_argument("--max-cpu-ratio", type=float, metavar="R",
+                        help="with --clock cpu --check: exit 1 when a crux row's paired CPU-time ratio is above R "
+                             "(and the CPU medians differ by >= --cpu-floor-ms) or missing")
+    parser.add_argument("--cpu-floor-ms", type=float, default=CPU_FLOOR_MS, metavar="MS",
+                        help=f"with --max-cpu-ratio: ignore a ratio whose CPU medians differ by less (default "
+                             f"{CPU_FLOOR_MS:g})")
     parser.add_argument("--keep-work", action="store_true", help="keep generated projects and build dirs")
     parser.add_argument("--lease", type=Path, metavar="PATH",
                         help="shared host lease file (scripts/host_lease.py): wait for it and hold it per "
@@ -1470,6 +1651,16 @@ def main(argv=None):
         parser.error("--near-budget must be in [0, 1)")
     if args.budgets is not None and not (args.baseline_version or args.baseline_crux):
         parser.error("--budgets needs --baseline-version or --baseline-crux (near-budget rows are re-run paired)")
+    if args.clock == "cpu":
+        if args.budgets is not None:
+            parser.error("--budgets is a wall claim: run it with --clock wall")
+        if not (args.baseline_version or args.baseline_crux):
+            parser.error("--clock cpu needs --baseline-crux or --baseline-version (a live paired baseline)")
+        args.baseline_cache = None  # cached rows were measured in another window: never paired
+    elif args.max_cpu_ratio is not None:
+        parser.error("--max-cpu-ratio needs --clock cpu")
+    if args.max_cpu_ratio is not None and args.max_cpu_ratio < 1:
+        parser.error("--max-cpu-ratio must be >= 1")
     crux_env = {}
     for item in args.crux_env:
         name, sep, value = item.partition("=")
@@ -1481,6 +1672,12 @@ def main(argv=None):
     args.work.mkdir(parents=True, exist_ok=True)
     started = datetime.datetime.now(datetime.timezone.utc)
     harness = sha256(Path(__file__))  # at start: the script may be edited while a long run goes on
+    if args.clock == "cpu" and not args.baseline_crux:
+        try:
+            args.baseline_crux = baseline_binary(args.baseline_version)
+        except (bench_baselines.BaselineError, OSError, ValueError) as error:
+            print(f"error: --clock cpu baseline {args.baseline_version}: {error}", file=sys.stderr)
+            return 2
 
     clang = find_clang(args.clang)
     ninja = find_ninja(args.ninja)
@@ -1554,7 +1751,10 @@ def main(argv=None):
                      "baseline_cache": str(args.baseline_cache) if args.baseline_cache else None,
                      "baseline_version": args.baseline_version,
                      "budgets": str(args.budgets) if args.budgets is not None else None,
-                     "near_budget": args.near_budget if args.budgets is not None else None},
+                     "near_budget": args.near_budget if args.budgets is not None else None,
+                     "clock": args.clock, "max_cpu_ratio": args.max_cpu_ratio,
+                     "cpu_floor_ms": args.cpu_floor_ms if args.max_cpu_ratio is not None else None,
+                     "cpu_method": CPU_METHOD},
         "lease_events": bench.lease_events,
         "contended": [[r["size"], r["opt"], r["scenario"], r["tool"]] for r in results
                       if r.get("contended") and "cached_from" not in r],
@@ -1622,7 +1822,16 @@ def main(argv=None):
         for record in bad:
             print(f"FAIL {record['size']} {record['opt']} {record['scenario']} {record['tool']}: "
                   f"{record['status']} {record['errors']}")
-        return 1 if bad else 0
+        slow = []
+        if args.max_cpu_ratio is not None:
+            slow, notes = cpu_verdict(document, args.max_cpu_ratio, args.cpu_floor_ms)
+            for line in notes:
+                print(f"  {line}")
+            for line in slow:
+                print(f"FAIL {line}")
+            if not slow:
+                print(f"CPU-time verdict: every crux / crux-baseline ratio <= {args.max_cpu_ratio}")
+        return 1 if bad or slow else 0
     return 0
 
 
