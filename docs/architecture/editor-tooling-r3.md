@@ -516,8 +516,12 @@ re-pinned after any grammar commit is rewritten.
   on sanitizer reports in server stderr (TSan child exits via `_Exit`, so its rc never showed them).
 - Test hold: env `CRUX_INTERNAL_ANALYSIS_STALL=<file name>:<ms>` keeps that document's analysis running for at
   least ms (stops early on cancel), so the cancel / supersede / preempt tests do not depend on build speed.
-- Tests (7 new, all fail on the old binary; includes `test_context_cache_sees_entry_changes_without_watchers`): hover during long dependent analysis, superseded analysis stops,
-  cancelled request stops waiting, context cache until manifest change, watched source restales importers,
-  watcher registration.
+- Tests (8 new; all 8 RED on the pre-R3c.1 binary 1a49336, 6 error + 2 fail, rechecked in R3c.2):
+  `test_hover_answers_during_a_long_dependent_analysis`,
+  `test_request_on_another_document_preempts_a_background_job_and_reruns_it`,
+  `test_superseded_analysis_stops_early`, `test_cancelled_request_stops_waiting_for_its_analysis`,
+  `test_project_context_is_cached_until_a_manifest_changes`,
+  `test_context_cache_sees_entry_changes_without_watchers`, `test_watched_source_change_restales_its_importers`,
+  `test_watchers_are_registered_when_the_client_supports_it`.
 - Gates: G1, G2 38/38, G3 Win Debug 47/47, G10 Linux TSan 46/46 (lsp 78 s; first run caught a missing `<utility>`
   on libstdc++), check-cpp rc 0.
