@@ -223,7 +223,12 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
      are never cached (the fallback reason is recomputed); `didChangeWatchedFiles` and `didSave` drop the whole
      cache. Per package, existence-only stamps cover what resolution checks besides the manifest: legacy
      manifest / lock names, the entry, `src/main.cx` and `src/lib.cx` (default entry, PKG0002 / PKG0003, the lock's
-     entry fingerprint); editing those files keeps the cache. Counter
+     entry fingerprint); editing those files keeps the cache. The root stamps are compared before / after
+     `cp::resolve` (a change in between -> graph used once, not cached), but the per-package stamps
+     (`resolved_graph`, documents.cpp) are taken after `cp::resolve` returns: a dependency manifest or entry
+     changed while it ran is stamped in its new state over a graph built from the old one. `didSave` and the
+     watchers (a non-`.cx` change drops the cache) cover that window; without either it lasts until the next
+     change of a stamped file. Counter
      `project_resolutions`. Alt: invalidate only on watcher events (rejected: clients without watchers would keep a
      stale graph forever).
 240. D240 (R3c.1): worker scheduling. Job = immutable snapshot (shared text pointers of every open document, version,
