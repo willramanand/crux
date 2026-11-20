@@ -18,7 +18,7 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
 Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 3 lanes, order = ROADMAP "Order" block.
 **NEXT A:** R4a+ sparse borrow engine sp1 (`docs/architecture/borrow-sparse.md`, D171-D180; ROADMAP Order block R4a+). R4a done
   (0.3.17, `r4a-8-phase-end`, r4-foundations.md Notes `### a8`; audit `docs/audits/2026-11-20-r4a-borrow-security.md`;
-  debt + R4a sign-off: ROADMAP R4 CFG row). User review: D151 (borrow libFuzzer run count).
+  debt + R4a sign-off: ROADMAP R4 CFG row). User review: D151 (borrow libFuzzer run count), D152 (TSan CPU factor).
 **NEXT B:** R3c step 2 (editor-tooling-r3.md `## Steps: R3c` step 2 line 268). R3c.1 done (worker, cancel,
   context cache; Notes `### R3c.1`). R3b sign-off pending (ROADMAP R3b checklist, user in Zed + VS Code).
   User review: D227-D236, D237 package names + spelling mix (hover `::` vs diagnostics `lib.Point`), D238, D239-D240.

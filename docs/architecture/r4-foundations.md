@@ -194,6 +194,12 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      frozen by `ir_snapshot.py freeze`, each <= 16 KiB; `-max_len=16384` (the suite's scaling probes run at ~36
      exec/s and starve mutation; their bounds have own tests). ~500-900 exec/s on WSL -> ~15 min. R4b / R4c ends
      reuse it. Alt: the P1c count (28.2M) = ~10 h at this rate.
+152. D152 (a8, lead call; same class as lane C D193): the TSan build (CMake `CRUX_SANITIZE_THREAD`) gives every
+     ctest `CRUX_SANITIZER_CPU_FACTOR=3`; `test_compiler.py` multiplies its absolute CPU-time bounds (4 / 5 / 10 s
+     and the additive slack of its CPU ratios) by it and drops the `borrow_scaling` CPU-ratio check, where the
+     units ratio <= 4.4 already gates linearity. Unset elsewhere (= 1): no bound moves outside TSan. Evidence:
+     G10 `seqloops` 1000 -> 4000 CPU 0.52 -> 4.18 s (8.0 > 6) under parallel ctest, 0.39 -> 1.52 s (3.9) alone;
+     units 35004 -> 140004 (4.0). Alt: per-test TSan skips (lose coverage) or a host-load retry (masks regressions).
 
 ## Steps
 ### R4a borrow engine + M2
@@ -463,7 +469,7 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
 - Over-strict, recorded: `&mut self` methods reinstate the receiver's results (D149); a match through a
   reference parameter does not discharge the caller's value.
 
-### a8 (branch `r4a-8-phase-end`; D151; 0.3.15)
+### a8 (branch `r4a-8-phase-end`; D151-D152; 0.3.15)
 - a7 nits: one `unidentified_referent` constant for the two E0902 sites; `test_result_indirection_rejections`
   pins reads through returned borrows (`match *pick(&r)`, `let s = *pick(&r)`, `match *getr(&b)`): E0301, the
   owner keeps the obligation (over-strict like a reference parameter); accepted once the owner handles it.
@@ -480,4 +486,6 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   resolve_and_typecheck, quadratic in struct width (43 -> 419 -> 4981 ms at 1000 / 4000 / 16000 fields;
   reference_loans 13.5 -> 63.5 -> 299 ms, linear). The probe drops the CPU ratio, as widematch; units and
   `test_partial_move_bookkeeping_bounded` gate the scans. Checker quadratic -> hardening debt.
+- G10 (TSan): `seqloops` CPU ratio 8.0 > 6 (units 4.0; alone 3.9) and earlier the 10 s loan-chain bound at
+  10.1 s: TSan CPU skew, not engine growth -> D152 (TSan-only CPU factor 3, units gate the scaling).
 - Debt collected: ROADMAP R4 "Hardening debt (R4a phase end)"; manual sign-off: ROADMAP "R4a sign-off".
