@@ -115,7 +115,8 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
       `-jN`, Win + Linux) as benchmark rows beside crux. Plan `docs/architecture/gate-speed-t1.md`. Check: P1c phase-end gate set same verdicts, wall time
       before / after recorded in PERFORMANCE.md, C/C++ twin table published.
       - [x] T1.1 bench flags + Windows load from WSL; [x] T1.2 ext4 mirror + concurrent gates (D132, D133); [x] T1.3 reference
-        cache + near-budget re-measure (D134-D136); [x] T1.4 phase-end runner (D137-D139); [ ] T1.5 validation + publish
+        cache + near-budget re-measure (D134-D136); [x] T1.4 phase-end runner (D137-D139); [ ] T1.5 validation + publish; [ ] T1.6 CPU-time
+        timed gates, paired, no quiet host needed (user 2026-11-20)
 - [ ] Sign-off: user edits a 100k-line generated project; one-body edit rebuild codegen + link part <= 150 ms
       (frontend time reported, its target moves to P2)
 - Moved out (user 2026-11-18 reorder): old P1d borrow-checker scaling -> R4 CFG worklist; old P1d frontend

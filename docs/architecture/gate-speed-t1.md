@@ -196,6 +196,17 @@ The P1c phase end took 5.5 h. Measured parts:
 - ROADMAP tick, STATE NEXT -> S2, brief.md gates line. Lead: memory `bench-1m-o0-only` gets a phase_end.ps1 pointer.
 - Stop if: a verdict differs beyond D91 -> report with the test, both logs, and the load at the time.
 
+### 6 [O] CPU-time timed gates (user 2026-11-20, queued after 5)
+- Problem: timed gates (perf-gate-timed, G9 build bench, budget probes) use wall time -> need a quiet host (lease,
+  A/B paused, Vortex idle); T1.5 took ~6 h under contention.
+- Approach: measure process CPU time (user + sys, child tree: Windows job object accounting, Linux `getrusage`
+  RUSAGE_CHILDREN / cgroup) per run; paired interleaved A/B vs reference binary in the same window, ratio verdict;
+  sanitizer builds use a fixed factor (D193 class). Wall kept only where the claim is wall by nature (parallel link,
+  `-j` scaling): those rows stay leased, everything else drops the lease.
+- Check: CPU verdicts stable under a synthetic load (stress process on all cores) vs quiet: same pass / fail, ratio
+  spread <= the documented noise; a seeded 10% slowdown fails under load (RED); D43 rows still recorded wall +
+  CPU; docs PERFORMANCE.md method note.
+
 ## Verification (T1 done)
 Phase-end set verdicts identical to the serial reference (D91 only). Wall before / after recorded (target total
 ~1-1.5 h vs 5.5 h). Twin table published. Every new guard RED on old code. Scratch removed except baseline binaries
