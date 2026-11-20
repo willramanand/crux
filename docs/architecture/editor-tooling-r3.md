@@ -217,6 +217,25 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
      before the cursor; the probe goes in a synthetic `type __crux_probe_slot = <qualifier>__crux_probe;` after the
      imports (types are module-level only, so the slot's own half-typed declaration never has to parse). Alt: parser
      error recovery per slot (rejected: one rule per slot, still fails on half-typed parameter / field lists).
+239. D239 (R3c.1): project context cache keyed by canonical manifest root: the resolved `cp::Graph` plus a stamp
+     (exists, size, mtime) of the root `crux.toml`, `crux.lock` (and legacy names) and every package root manifest
+     in the graph. Revalidated on every use (a few `stat`s), so a disk change is seen even without a watcher; errors
+     are never cached (the fallback reason is recomputed); `didChangeWatchedFiles` and `didSave` drop the whole
+     cache. Per package, existence-only stamps cover what resolution checks besides the manifest: legacy
+     manifest / lock names, the entry, `src/main.cx` and `src/lib.cx` (default entry, PKG0002 / PKG0003, the lock's
+     entry fingerprint); editing those files keeps the cache. Counter
+     `project_resolutions`. Alt: invalidate only on watcher events (rejected: clients without watchers would keep a
+     stale graph forever).
+240. D240 (R3c.1): worker scheduling. Job = immutable snapshot (shared text pointers of every open document, version,
+     target); one job at a time. A request on document X preempts a job for any other document or an outdated
+     version of X (that document stays stale and reruns), but waits for X's own current analysis; completion /
+     signature probes run on the worker after it. A cancelled request stops waiting (-32800); a document analysis it
+     was waiting for keeps running, a probe stops. Watched `.cx` change -> its importers restale; any other watched
+     file, a malformed list or more than 10000 changes -> every open document restales. Watchers (`**/*.cx`,
+     `**/crux.toml`, `**/crux.lock`) are registered on `initialized` when the client offers
+     `workspace.didChangeWatchedFiles.dynamicRegistration`. Cancel polls: loader module step, each declaration in
+     `recover`, analysis start. Alt: one worker per document (rejected: frontend thread-local state per thread and
+     more memory for no latency gain on one active document).
 ## Steps: R3b (diagnostics, R1c, CRLF, E2)
 1. [x] [O] Phase-fn split (commit a: no behavior change, ir_snapshot + full Debug identical) -> per-declaration
    recovery, poison, collector, cap, capability key (commit b). Check: multi-error fixtures for each phase (declare,
@@ -246,7 +265,7 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
    extension versions, compiler bump, manual check in Zed + VS Code (checklist in ROADMAP).
 
 ## Steps: R3c (E3, incremental, budgets)
-1. [O] Analysis worker + snapshots + cooperative cancel (atomic flag polled at declaration boundaries) + project
+1. [x] [O] Analysis worker + snapshots + cooperative cancel (atomic flag polled at declaration boundaries) + project
    context cache (invalidated on manifest / lock change and `didChangeWatchedFiles`). Check: test_lsp (hover answers
    during a long dependent analysis; superseded work stops); Linux TSan build of `crux` + test_lsp.
 2. [O] `analysis_session` root-unit recheck + fallback rules + counters. Check: `test_lsp_incremental.py`: 300
@@ -480,3 +499,25 @@ re-pinned after any grammar commit is rewritten.
   (1000 per document) had none -> `test_document_diagnostics_are_capped` (fails with the cap at 5000) + LSP.md row.
 - Versions: compiler 0.3.16 (0.3.15 taken by R4a.8 on lane A, D119), Zed + VS Code extensions 0.2.0. Zed grammar
   `rev` beca845 kept: on main, grammar unchanged since.
+### R3c.1 analysis worker + snapshots + cancel (D239, D240)
+- `src/lsp/worker.*`: one thread (`run_on_frontend_threads(1)`, plain-thread fallback), one job at a time; job =
+  shared text snapshots of every open document + version + target + cancel flag; result handed back under a mutex,
+  then `Inbox::wake()` so the main loop collects it. Main thread owns documents, generations and output.
+- Cancel: thread-local `const std::atomic<bool>*` bound by `CancellationScope` (source.cpp); `poll_cancellation()`
+  at analysis start, each loader module step (modules.cpp `visit`), each declaration in `recover` -> throws
+  `AnalysisCancelled`, rethrown past `analyze`'s catch-alls. Type interning, spellings, failure counters were already
+  thread-local; `Type::operator==` compares structurally across interning tables.
+- Scheduling (`documents.cpp`): `invalidate` bumps generation, own edit = urgent, dependent = 200 ms debounce,
+  cancels that document's running job; `current()` -> `make_room` (preempt foreign / outdated, await own) ->
+  `submit` -> `await` (pumps frames; cancelled request -> `Interrupted` -> -32800). Results install only when the
+  generation still matches.
+- Context cache D239 (`resolved_graph`), `didChangeWatchedFiles` + watcher registration D240.
+- New stats: `analyses_started`, `cancelled_analyses`, `project_resolutions`, `analyzing`. test_lsp tearDown fails
+  on sanitizer reports in server stderr (TSan child exits via `_Exit`, so its rc never showed them).
+- Test hold: env `CRUX_INTERNAL_ANALYSIS_STALL=<file name>:<ms>` keeps that document's analysis running for at
+  least ms (stops early on cancel), so the cancel / supersede / preempt tests do not depend on build speed.
+- Tests (7 new, all fail on the old binary; includes `test_context_cache_sees_entry_changes_without_watchers`): hover during long dependent analysis, superseded analysis stops,
+  cancelled request stops waiting, context cache until manifest change, watched source restales importers,
+  watcher registration.
+- Gates: G1, G2 38/38, G3 Win Debug 47/47, G10 Linux TSan 46/46 (lsp 78 s; first run caught a missing `<utility>`
+  on libstdc++), check-cpp rc 0.

@@ -12,7 +12,7 @@ Sources: `src/lsp/` (`transport` framing, `positions` + URIs, `documents` + anal
 | --- | --- |
 | Lifecycle | `initialize`, `initialized`, `shutdown`, `exit`. Exit code 0 after `shutdown`, 1 otherwise. Requests before `initialize` get -32002. A second `initialize` and requests after `shutdown` get -32600. |
 | Sync | `textDocumentSync.change = 2` (incremental); full-text changes are also accepted. `didOpen`, `didChange`, `didClose`, `didSave`. |
-| Cancellation | `$/cancelRequest` is applied as soon as it arrives, ahead of queue order. A cancelled request is answered with -32800 and never also with a result. Cancellation is checked before and after the work; analysis itself is not interrupted mid-run. |
+| Cancellation | `$/cancelRequest` is applied as soon as it arrives, ahead of queue order. A cancelled request is answered with -32800 and never also with a result. Cancellation is checked before and after the work, and a request waiting for an analysis stops waiting at once (the document's analysis keeps running for its diagnostics; a completion / signature probe stops). |
 | Unknown methods | Requests get -32601. Notifications are ignored. |
 | Diagnostics | `textDocument/publishDiagnostics` with `version`. Compiler errors are severity 1 with the compiler code (`E....`). |
 | Document symbols | Hierarchical: module, then structs (fields, methods), enums (variants), functions and constants. Built from the current text's syntax tree only, so a text with recovered syntax errors still lists what parsed (a declaration that failed to parse is listed by name). A text that cannot be parsed keeps the outline of the last text that did; its ranges may trail the edit. |
@@ -49,7 +49,13 @@ Every open document is an overlay. The module loader asks the server's `SourcePr
 
 Each analysis finds the nearest `crux.toml` above the file and resolves the project exactly like `crux check`: offline, with a local path graph, using the existing `crux.lock`. It never writes a lock and never fetches. The open file is analyzed as the root of the package whose source root contains it, so a non-entry module of a package works too. A project that needs preparation falls back to single-file analysis (module root = the file's directory), for example when dependencies exist without a lock, when the lock is stale, or when the manifest is invalid. In that case the server adds a severity 2 diagnostic with code `project-context` that explains why. A file outside every package source root is also analyzed standalone, with the same note.
 
-There is no project or analysis cache: each analysis re-resolves the manifest, so there is nothing to invalidate. A change to an open document marks every open document that loaded it (or whose last analysis failed before loading) for re-analysis. `didSave` re-analyzes all open documents, which picks up disk changes to unopened files.
+The resolved project (package graph) is cached per manifest root. Each use re-checks the size and modification time of the root `crux.toml` and `crux.lock` and of every package manifest in the graph, and whether each package's entry, default entry candidates (`src/main.cx`, `src/lib.cx`) and legacy metadata files exist, so a changed manifest or lock, or a created default entry, is picked up even without file watchers; a resolution error is never cached. `workspace/didChangeWatchedFiles` and `textDocument/didSave` drop the whole cache. The server registers watchers for `**/*.cx`, `**/crux.toml` and `**/crux.lock` on `initialized` when the client supports dynamic registration (editor-tooling-r3.md D239, D240).
+
+A change to an open document marks every open document that loaded it (or whose last analysis failed before loading) for re-analysis. A watched `.cx` change does the same for its importers; any other watched change re-analyzes all open documents, as does `didSave`, which picks up disk changes to unopened files.
+
+### Analysis worker
+
+Analysis runs on one worker thread (D212, D240). The main thread keeps reading messages and answering requests that need no analysis. Each job is an immutable snapshot of the open documents. Edits to the active document start an analysis at once; importers that must rerun because of it wait 200 ms (debounce). A newer edit cancels the running analysis of that document; it stops at the next module load or declaration. A request on a document waits for that document's current analysis; a job for another document in the way is cancelled and rerun later.
 
 ### Errors in other modules
 
@@ -58,7 +64,7 @@ A diagnostic inside an imported module is shown in the importing document on the
 ## Versions and stale results
 
 - A `didChange` whose version is not newer than the stored version is ignored and logged to stderr.
-- Queued `didChange` notifications are applied before any analysis runs. Analysis runs only while no messages are waiting, so a burst of edits produces one analysis of the newest text.
+- Queued `didChange` notifications are applied before a new analysis starts, and each one cancels the running analysis of its document, so a burst of edits produces one finished analysis of the newest text.
 - After an analysis, the server checks the inbox again. If a newer change for that document is already queued, the result is not published.
 - `publishDiagnostics` is never sent for a version older than one already published.
 - `didClose` publishes an empty diagnostic list without a version.
@@ -108,6 +114,7 @@ All client input is untrusted. A framing error is fatal: the server logs to stde
 | Edits in one `didChange` | 1024 | document refused |
 | Queued unread input | 64 MiB | the reader thread blocks (backpressure) |
 | Remembered cancellations | 4096 | oldest forgotten |
+| `didChangeWatchedFiles` changes per notification | 10000 | more (or a malformed list) re-analyzes every open document |
 | Request params (per-method schema in the request table, `src/lsp/server.cpp`): `textDocument.uri` string; `position` / `range` ends `{line, character}` integers 0 .. 2^31 - 1 | — | -32602 before the handler runs |
 | Unknown method name echoed in the -32601 message | 128 bytes (UTF-8 boundary) | cut + `...` |
 | `documentSymbol` result | 1000 nodes (preorder, module root included) | cut + type 2 `showMessage` |
@@ -122,14 +129,14 @@ All client input is untrusted. A framing error is fatal: the server logs to stde
 | `selectionRange` levels per position | 64 | outermost levels dropped except the whole document |
 | Text scan (folding / selection / signature) | 2M items | scan stops, features answer on what was scanned |
 
-All bounds live in `src/lsp/bounds.hpp`. Test-only requests (`crux/stats`: deterministic work counters `full_analyses`, `position_indexes`, `truncated_responses`, `probe_analyses`, `probe_hits`, `requests` per method, open / analyzed documents, open bytes) answer only when `initializationOptions` sets `crux.testing: true` (or `{"crux": {"testing": true}}`); otherwise -32601 (editor-tooling-r3.md D216).
+All bounds live in `src/lsp/bounds.hpp`. Test-only requests (`crux/stats`: deterministic work counters `full_analyses`, `analyses_started`, `cancelled_analyses`, `project_resolutions`, `analyzing` (a job is on the worker), `position_indexes`, `truncated_responses`, `probe_analyses`, `probe_hits`, `requests` per method, open / analyzed documents, open bytes) answer only when `initializationOptions` sets `crux.testing: true` (or `{"crux": {"testing": true}}`); otherwise -32601 (editor-tooling-r3.md D216).
 
 A refused document gets one error diagnostic (`E0002`) and a type 1 `showMessage`, and its requests return `null`. A full-text `didChange` within the limits restores it; incremental edits cannot. The frontend's own limits (16 MiB of loaded modules per program, nesting and expression-tree depth 256) apply unchanged and surface as `E0002` diagnostics.
 
 ## Limitations
 
 - Semantic checking recovers per declaration (D222): each function, struct, constant or alias reports its first error, later errors inside the same declaration wait for the next analysis, and uses of a declaration that failed stay silent. Statement-level semantic recovery comes with R4 (D201). The parser recovers at statement level, so several syntax errors can appear together.
-- Analysis is synchronous on one thread. A long analysis delays request handling. The reader thread keeps framing input meanwhile, and cancellations take effect when the analysis returns.
+- Analysis runs on one worker thread: a request on a document still waits for that document's full analysis (root-unit incremental analysis is R3c step 2). Cancellation is cooperative and checked between module loads and declarations, so one very large function delays it.
 - No references, rename, semantic tokens or code actions yet (R3c). Signature help, folding and selection ranges work on text that does not parse (tolerant text scan); signature help needs the callee to resolve (a function / method, not a call through a value). Completion pays one full analysis per probe attempt (D207) until R3c root-unit incremental analysis.
 - At the R3b phase end the whole CTest suite, `tests/test_lsp.py` included, passes on Windows x64 Debug, Linux x64 Debug and Linux x64 TSan (WSL Ubuntu, clang 23). macOS is unvalidated.
 - Only `file:` URIs are supported. On Windows the frontend keeps narrow (code-page) paths, so a path containing characters outside the active code page gets an `E9000` diagnostic instead of analysis.
