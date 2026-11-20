@@ -84,7 +84,8 @@ The P1c phase end took 5.5 h. Measured parts:
     default workers). Default = `process_cpus()` = crux's default worker count. Alt: `-j` for every twin (rejected:
     those tools have no equal flag, and rust / go / c3 are by-hand rows per D94).
 99. D99 (1): Windows-side contention (WSL runs) counts every Windows `HEAVY` process (no ancestor exclusion: Windows
-    pids are never ours) and Windows CPU % against the same `--quiet-cpu` / `--wait-idle` threshold as the VM's.
+    pids are never ours; D137 later left out the `wsl.exe` chain) and Windows CPU % against the same `--quiet-cpu` /
+    `--wait-idle` threshold as the VM's.
     One `powershell.exe` call per load read (CPU + process table together), not two.
 130. D130 (2): mirror `<label>` = worktree leaf + `-` + 8 hex of SHA-256 of the lower-cased worktree path (e.g.
     `t1-2-mirror-90411463`), not the branch name: two worktrees on one branch / with one leaf, or the self-test stub
@@ -116,6 +117,30 @@ The P1c phase end took 5.5 h. Measured parts:
     {version, commit}; a dir built from another commit is refused, never overwritten.
 136. D136 (2 carry): exec bit of a mirrored file = git index mode 100755 (`--modes`), untracked listed files: `#!`.
     Alt: shebang alone (rejected: marks the two tracked 100644 scripts executable too).
+137. D137 (1 carry, lead-overrulable; refines D99): the Windows load under WSL leaves out every `wsl.exe` process and
+    its Windows ancestors (the pwsh / python / ctest chain that started the run: ctest and cmake are in `HEAVY`, so a
+    ctest-launched run used to read as contended). Our own `wsl.exe` cannot be told from another session's, so another
+    lane's `ctest -> wsl.exe` chain is hidden on the Windows side too; its Linux-side work still shows in the VM's `ps`
+    and its Windows-side builds (`cl`, `link`) are not ancestors of `wsl.exe`, so they still count. Alt: leave only
+    our own chain out (rejected: no Linux -> Windows pid map exists).
+138. D138 (3 carry, lead-overrulable): `--check` gates row status (and the lease checks), not ratios or absolute budgets
+    (doc fixed, behaviour kept): the ratio verdict is perf-gate-timed (D96) and budgets are read by `near_rows`
+    (D93), so a second ratio gate in `--check` would double-fail one regression. `merge` after a near-budget rerun keeps
+    per-row tool provenance: when a run measures a tool with another record than the file's, the old rows that stay get
+    `tool_info` (cached rows already say `cached_from`). A fresh `cached_ab` row whose cached reference row was refused
+    by the measured-never-replaced rule is dropped (logged): it would describe a row not in the file. Alt: make
+    `--check` fail on ratio > threshold (rejected, above).
+139. D139 (4, lead-overrulable): runner shape. Stages run in order, each part one process (`<LogDir>\<part>.log`):
+    A1 build, A2 G3 + G4 concurrent, A3 G10 alone (D132), B0 Release build + mirror concurrent, B (G3 Release, Linux
+    Release suite, incremental fuzz 500, libFuzzer by run count) concurrent, T1 perf-gate-timed Win then Linux, T2 G9
+    Win then Linux (lease, `--wait-idle 25`, `--budgets`, cache). D89's "3 heavy suites" counts the 8-worker suites: B has
+    two (G3 Release, Linux Release), the two fuzzers are single-process. A failed build skips every later part; a failed
+    correctness part skips T1 / T2 (timings of a broken tree prove nothing), the other correctness parts still run.
+    No retry (D89). Seams added: `gates.ps1 -MirrorOnly` (mirror once, print the path; the runner's Linux parts run from
+    it), `scripts/run-libfuzzer.sh RUNS` (`build-linux.sh --fuzz` + `crux-fuzz-manifest -runs=RUNS` over a scratch copy of
+    the seed corpus), `$CRUX_BASELINE_GITDIR` (the mirror has no `.git`: the Linux G9 run builds a missing baseline
+    binary from the main repo's git dir). libFuzzer = the manifest harness only (the P1c count, 28.2 M runs). Alt: Group B
+    through new gates.ps1 gates (rejected: gates.ps1 grows two gates for one caller).
 
 ## Steps
 ### 1 [S] Bench flags + Windows load from WSL
@@ -256,6 +281,18 @@ Reviewers at medium effort; step 5 at high (phase-end-class verdict claim).
   medians 46 / 817 / 767 / 815 / 1043; the large-row misses are D72). Baseline 0.3.13 was not on disk -> built from
   7dd2364 into `C:\repos\tmp\baselines\0.3.13` (kept as cache). Rerun, 7 samples, load 1% uncontended, paired live:
   noop 0.958, link-only 1.023, one-body 1.002, public 0.948, cold 0.994 -> within noise, no regression. `--check`
-  rc 0 (it gates ratios, not absolute budgets).
+  rc 0 (it gates row status + lease, not ratios or budgets; see D138).
 - Not timed on WSL / ext4 (D133 hazard only matters for the incremental edit scenarios; harness flags it as
   `cache-hit`). Exit gate on the rebased tip in STATE.md.
+### 4 (branch t1-4-runner) - done (D137-D139)
+- `scripts/phase_end.ps1` (new): `-Baseline V [-Plan] [-Label] [-LogDir] [-OutDir] [-TimeoutMin]`; 14 parts in 7 stages
+  (D139), logs + `summary.txt` in `C:\repos\tmp\phase-<label>\`, one line per part (detail, wall, log), stages line,
+  verdict line + total. Toolchain args for the Linux parts come from `build-release/CMakeCache.txt`.
+- Seams: `gates.ps1 -MirrorOnly` (test_gates case 9), `scripts/run-libfuzzer.sh` (live: 20000 runs in 4 s on the
+  mirror; 28.2 M ~ 95 min), `CRUX_BASELINE_GITDIR` in `bench_baselines.py`. Carry (a) D137, (b) D138: merge provenance,
+  cached_ab drop; `bench-units` 79 (new tests fail on the old code, except the cached-rows-keep-provenance test, which
+  pins existing behaviour).
+- Tests: `test_phase_end.ps1` 38 checks (-Plan shape, stub worktree: build fail skips 13 parts, G3 fail still runs
+  G4 / G10 and skips timed parts, A2 concurrent wall, summary file; 3 mutants fail 5 checks), `test_gates.ps1` 44.
+- NOT done: a full phase-end run (about 3+ h on a shared host; T1.5 validates it). D133 hazard stands for the WSL timed
+  parts (clock step -> incremental scenarios; T1.5 reruns on a `cache-hit` flag).

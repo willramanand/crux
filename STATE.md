@@ -22,7 +22,7 @@ Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 3 lanes, order = RO
   step 5). R3b.4 done (`r3b-4-grammars`, Notes `### R3b.4`; Zed `rev` = grammar commit, re-pin if rebased; ctest
   `editor-grammars` skips without `npm ci` in both editor dirs). R3b nits: Notes "Phase-end carry". User review:
   D227, D228, D229 Alias hover/definition, D230 grammar script drops concat fragments.
-**NEXT C:** T1.4 phase-end runner (gate-speed-t1.md `### 4`)
+**NEXT C:** T1.5 validation + publish (gate-speed-t1.md `### 5`). T1.4 done (phase_end.ps1, D137-D139: user review; no full run yet)
 Overnight lead calls (user 2026-11-19: decide, review in morning): R3a merged via merge commit not ff (Zed pin). Plans saved
 as written by planners: `editor-tooling-r3.md` (D201-D221), `r4-foundations.md` (D102-D119; 4 sub-phases, R4d =
 closures + `&Interface` added, D103). Range-`for` syntax unspecified (spec l.252) -> std uses `while` + `next()`
