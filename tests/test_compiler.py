@@ -24,6 +24,11 @@ SEEDS = json.loads((ROOT / "docs/conformance_cases.json").read_text())
 C_INTEROP = json.loads((ROOT / "docs/c_interop_cases.json").read_text())
 SYNTAX = json.loads((ROOT / "docs/syntax_adjustment_cases.json").read_text())
 WORK.mkdir(parents=True, exist_ok=True)
+# D152: the TSan build (CMake CRUX_SANITIZE_THREAD) sets 3; every other build leaves it unset = 1, so no
+# bound moves outside the sanitizer build. Absolute CPU bounds scale by it; CPU ratios give way to units.
+CPU_FACTOR = float(os.environ.get("CRUX_SANITIZER_CPU_FACTOR", "1"))
+if CPU_FACTOR < 1:
+    raise SystemExit(f"CRUX_SANITIZER_CPU_FACTOR={CPU_FACTOR}: must be >= 1")
 
 
 INVOKE_LOCK = threading.Lock()
@@ -2424,7 +2429,9 @@ class CompilerTests(unittest.TestCase):
             with self.subTest(probe=name,units=(small,large),bytes=size,cpu=(cpu_small,cpu_large)):
                 self.assertLessEqual(large/small,4.4)
                 self.assertLessEqual(large/size,7)
-                if cpu_ratio: self.assertLessEqual(cpu_large/max(cpu_small,0.05),cpu_ratio)
+                # D152: under TSan the units ratio above gates (instrumentation skews CPU by phase).
+                if cpu_ratio and CPU_FACTOR==1:
+                    self.assertLessEqual(cpu_large/max(cpu_small,0.05),cpu_ratio)
 
     def borrow_growth(self,sizes):
         # D142: nloops2 / nloops3 / chain / depth hold fact sets or need passes that grow with
@@ -2462,14 +2469,14 @@ class CompilerTests(unittest.TestCase):
         source=self.fixture("module bookkeeping; "+self.partial_moves(2000)+" fn main() {}","bookkeeping")
         result=self.invoke("check",source,"--format","json")
         self.assertEqual(result.returncode,0,result.stdout[:2000])
-        self.assertLess(self.last_cpu,4.0)
+        self.assertLess(self.last_cpu,4.0*CPU_FACTOR)
         # Moves in reverse field order shift the sorted moved-field list on every insert: that
         # shift is charged, so a huge reverse-order body meets the work budget (E0002) quickly
         # instead of spending unmetered time.
         reverse=self.partial_moves(4000,order=range(3998,-1,-1))
         data=self.reject("module bookkeeping_reverse; "+reverse+" fn main() {}","E0002")
         self.assertIn("work budget",data["diagnostics"][0]["message"])
-        self.assertLess(self.last_cpu,10.0)
+        self.assertLess(self.last_cpu,10.0*CPU_FACTOR)
         # The same body at n = 400 is far under the budget and accepted.
         self.accept("module bookkeeping_small; "+self.partial_moves(400,order=range(398,-1,-1))+" fn main() {}")
 
@@ -2577,7 +2584,7 @@ class CompilerTests(unittest.TestCase):
             with self.subTest(case=name):
                 text="module budget; "+text+" fn main() {}"
                 data=self.reject(text,"E0002")
-                self.assertLess(self.last_cpu,10,name)
+                self.assertLess(self.last_cpu,10*CPU_FACTOR,name)
                 messages=[d["message"] for d in data["diagnostics"] if d["code"]=="E0002"]
                 self.assertEqual(len(messages),1,messages)
                 self.assertRegex(messages[0],
@@ -5890,7 +5897,7 @@ fn main(): i32 {
                               "fn f(x: &S0) {} fn main(): i32 { " + locals_ + " return 7; }")
         result = self.invoke("check", source, "--format", "json")
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertLess(self.last_cpu, 5.0)
+        self.assertLess(self.last_cpu, 5.0 * CPU_FACTOR)
 
     def test_alias_and_constant_lookups_scale(self):
         # Alias, `Enum.variant` and array-length constant lookups once scanned the whole module
@@ -6639,7 +6646,7 @@ fn main(): i32 {
         for name, declarations in bounds.items():
             with self.subTest(bound=name):
                 self.reject("module main; " + declarations + "fn main() {}", "E0002")
-                self.assertLess(self.last_cpu, 5)  # CPU seconds; Debug: each <= 0.3
+                self.assertLess(self.last_cpu, 5 * CPU_FACTOR)  # CPU seconds; Debug: each <= 0.3
         # An absurd alias chain is refused at the depth guard in time linear in its length:
         # 4x the aliases may cost at most 8x (quadratic would be 16x).
         def absurd_chain(length):
@@ -6648,7 +6655,7 @@ fn main(): i32 {
                         + f"fn f(x: A{length}) {{}} fn main() {{}}", "E0002")
             return self.last_cpu
         short, long = absurd_chain(25000), absurd_chain(100000)
-        self.assertLess(long, 8 * short + 0.5, (short, long))
+        self.assertLess(long, 8 * short + 0.5 * CPU_FACTOR, (short, long))
         # Review finding: each use of a deep alias re-walked its type tree per level (layout,
         # array element traits), so 100 uses of a 4000-deep alias took 33 s. Facts are memoized
         # per distinct type: depth D with U uses costs about depth D alone plus U uses alone
@@ -6666,8 +6673,8 @@ fn main(): i32 {
         # every round.
         rounds = [(alias_uses(4000, 3000), alias_uses(4000, 1) + alias_uses(1, 3000)) for _ in range(3)]
         both, apart = min(r[0] for r in rounds), min(r[1] for r in rounds)
-        self.assertLess(both, 3 * apart + 1, (both, apart))
-        self.assertLess(both, 5)
+        self.assertLess(both, 3 * apart + CPU_FACTOR, (both, apart))
+        self.assertLess(both, 5 * CPU_FACTOR)
         # Alias targets are not charged (only final uses expand): 1600 aliases of 2047-position
         # results pass in a small program.
         self.accept("module main; type R0 = Result<u8, u8>; "
