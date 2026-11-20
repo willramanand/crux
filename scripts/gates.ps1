@@ -24,10 +24,10 @@ Gates (commands as in docs/architecture/fast-builds-p1b-plan.md "Gates" and .git
 Default = exit gate: G1 G8 G2 G7. G3 G4 G5 G6 G10 only when asked. Gates run in the fixed order G1 G8 G2 G7 G3 G6 G4 G10 G5;
 a failed G1 skips the rest. Each command runs in its own process (killed on -TimeoutMin, only the process started
 here); no prompts. Exit code 0 only if every requested gate passed.
-G3, G4 and G10 (the heavy suites) start together once the gates before them are done, each with its own timeout
-and kill; their lines still print in the fixed order with each gate's own seconds (D89). A failure under concurrency
-is a FAIL (no retry); for a load flake lower that gate's CRUX_TEST_JOBS (-GateEnv G4:CRUX_TEST_JOBS=4).
--Serial runs them one after another, as before.
+G3 and G4 (heavy suites) start together once the gates before them are done, each with its own timeout and kill;
+G10 runs alone after both finished (D132: TSan wall-time-bound tests). Lines still print in the fixed order with
+each gate's own seconds (D89). A failure under concurrency is a FAIL (no retry); for a load flake lower that gate's
+CRUX_TEST_JOBS (-GateEnv G4:CRUX_TEST_JOBS=4). -Serial runs all three one after another, as before.
 <mirror> (G4, G10): before the first Linux gate the worktree is copied to WSL ext4 by scripts/wsl_mirror.py,
 ~/tmp/crux-gates/<worktree leaf>-<path hash>/src, kept between runs (incremental Linux builds; D90, D130). The file
 list (git ls-files -c -o --exclude-standard, uncommitted files included) and mirror.log go to the log dir.
@@ -244,9 +244,11 @@ function Invoke-Mirror {
     return @{ Ok = $true; Dst = $dst; Log = $log; Seconds = $step.Seconds }
 }
 
-# G3 / G4 / G10 (the heavy suites): started together after the exit-gate block unless -Serial (D89), waited for in
-# the fixed order. Start returns @{ Handle } or, when it cannot start, @{ Result = @{ Ok; Counts } }.
+# G3 / G4 / G10 (the heavy suites): G3 and G4 start together after the exit-gate block unless -Serial (D89), waited
+# for in the fixed order; G10 runs alone after them (D132: TSan wall-time-bound tests fail beside two heavy suites).
+# Start returns @{ Handle } or, when it cannot start, @{ Result = @{ Ok; Counts } }.
 $heavyGates = @('G3', 'G4', 'G10')
+$concurrentGates = @('G3', 'G4')
 function Start-HeavyGate([string]$Gate, [string]$log) {
     if ($Gate -eq 'G3') { return @{ Handle = (Start-Step (Get-ToolPath 'ctest') @('--test-dir', $BuildDir, '--output-on-failure') $log $Worktree) } }
     if (!$script:mirror) { $script:mirror = Invoke-Mirror }
@@ -358,10 +360,10 @@ try {
             continue
         }
         $isHeavy = $heavyGates -contains $gate
-        if ($isHeavy -and !$Serial -and !$started.Count) {
-            # First heavy gate reached: mirror once, then start every requested heavy gate together.
-            $group = @($selected | Where-Object { $heavyGates -contains $_ })
-            if ($group -contains 'G4' -or $group -contains 'G10') { $script:mirror = Invoke-Mirror }
+        if ($concurrentGates -contains $gate -and !$Serial -and !$started.Count) {
+            # First of G3 / G4 reached: mirror once, then start both (if requested) together. G10 is not in the group.
+            $group = @($selected | Where-Object { $concurrentGates -contains $_ })
+            if ($group -contains 'G4') { $script:mirror = Invoke-Mirror }
             foreach ($member in $group) {
                 $memberLog = Initialize-GateLog $member
                 try { $started[$member] = Start-HeavyGate $member $memberLog }

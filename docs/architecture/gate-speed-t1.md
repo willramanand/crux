@@ -92,6 +92,9 @@ The P1c phase end took 5.5 h. Measured parts:
     moved worktree starts a cold Linux build. Alt: branch label like LogDir (rejected: stub `main` = real `main`).
 131. D131 (2): `-Serial` changes only the order; G4 / G10 still run from the mirror (no `/mnt/c` mode in the new
     runner). The `/mnt/c` reference for D91 is the pre-T1 gates.ps1 (step 5), not a flag.
+132. D132 (2, lead call): G3 + G4 run concurrently; G10 (TSan, wall-time-bound tests, D32 class) runs alone after
+    both finished (T1.4 Group A follows). D89 bounds and no-retry kept. Cost: G10 wall no longer hidden behind G3 / G4. Alt: timing tests
+    out of the concurrent group (rejected: splits one ctest suite across two runs).
 
 ## Steps
 ### 1 [S] Bench flags + Windows load from WSL
