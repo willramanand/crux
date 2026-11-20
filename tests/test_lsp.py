@@ -2130,6 +2130,29 @@ class LspTests(unittest.TestCase):
         self.assertEqual(stats['full_analyses']-base['full_analyses'],1,'other does not import util')
         self.assertEqual(client.stop(),0)
 
+    def test_watched_source_change_keeps_project_contexts(self):
+        # D239: a `.cx` change restales its importers only; resolution never reads source
+        # contents, so the cached package graph stays. A manifest change still re-resolves.
+        examples=Path(__file__).resolve().parent.parent/'examples'/'packages'
+        for name in ('vortex-common','vortex-packer'):
+            shutil.copytree(examples/name,self.root/name,ignore=shutil.ignore_patterns('.crux'))
+        main=self.root/'vortex-packer/src/main.cx'
+        client=self.client(options={'crux':{'testing':True}})
+        client.open(main,main.read_text())
+        self.assertEqual(errors(client.diagnostics(main,1)),[])
+        resolutions=lambda: client.result('crux/stats',{})['project_resolutions']
+        self.assertEqual(resolutions(),1)
+        source=next(p for p in (self.root/'vortex-common').rglob('*.cx'))
+        client.notify('workspace/didChangeWatchedFiles',{'changes':[{'uri':uri(source),'type':2}]})
+        self.assertEqual(errors(client.diagnostics(main,1)),[],'the importer re-analyzes')
+        self.assertEqual(resolutions(),1,'a source change keeps the resolved graph')
+        manifest=uri(self.root/'vortex-common/crux.toml')
+        client.notify('workspace/didChangeWatchedFiles',{'changes':[{'uri':uri(source),'type':2},
+                                                                    {'uri':manifest,'type':2}]})
+        client.diagnostics(main,1)
+        self.assertEqual(resolutions(),2,'a manifest in the batch forgets the contexts')
+        self.assertEqual(client.stop(),0)
+
     def test_watchers_are_registered_when_the_client_supports_it(self):
         client=self.raw_client()
         client.result('initialize',{'processId':None,'rootUri':None,'capabilities':{

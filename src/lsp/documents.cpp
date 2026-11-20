@@ -639,14 +639,15 @@ void Server::did_change_configuration(const Json& params) {
         mark_all_stale();
     }
 }
-// Files changed on disk (D239). Project contexts are resolved again on next use. A `.cx` file
-// restales the documents that read it (an open document's own text stays authoritative);
-// anything else (a manifest, a lock) can change every project context, so every document goes
-// stale, as for more than max_watched_changes changes or a malformed list.
+// Files changed on disk (D239). A `.cx` file restales the documents that read it (an open
+// document's own text stays authoritative) and keeps the project contexts: resolution reads no
+// source contents (the entries it checks for are stamped). Anything else (a manifest, a lock)
+// can change every project context, so the contexts are resolved again on next use and every
+// document goes stale, as for more than max_watched_changes changes or a malformed list.
 void Server::did_change_watched_files(const Json& params) {
-    forget_project_contexts();
     const auto* changes = params.get("changes");
     if (!changes || !changes->is_array() || changes->items().size() > max_watched_changes) {
+        forget_project_contexts();
         mark_all_stale();
         return;
     }
@@ -657,6 +658,7 @@ void Server::did_change_watched_files(const Json& params) {
             continue;
         }
         if (path->extension() != ".cx") {
+            forget_project_contexts();
             mark_all_stale();
             return;
         }
