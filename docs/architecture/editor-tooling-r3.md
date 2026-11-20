@@ -295,6 +295,20 @@ re-pinned after any grammar commit is rewritten.
 - Checks: `test_newline_key_matrix` (LF / CRLF / both mixed orders / no line end x unset / auto / lf / crlf,
   idempotence), `test_newline_check_and_stdin_file_parity`, `test_newline_ignores_line_ends_inside_comments_for_auto`
   (formatter), `test_formatting_keeps_crlf_documents` (lsp); old binary fails both suites.
+### R3b.4 R1c grammars + Alias kind (D229, D230)
+- Tree-sitter: `array_repeat_expression` (`[value; count]`, fields `value` / `count`; parser.c regenerated with
+  tree-sitter-cli 0.27.2). `type` items, `SliceMut<T>` (a `generic_type`) and expression lengths in `T[...]` already
+  parsed; corpus `views.txt` pins them (repeat, nested repeat, `u8[WIDTH * 2 + 1]`, alias with a length, SliceMut).
+  Highlights: `Slice` / `SliceMut` `@type.builtin` (Tree-sitter + Zed), TextMate `storage.type.view.crux` (the old
+  `Slice` scope assertion moved from `entity.name.type` on purpose).
+- Grammar script: 24/547 -> 0 gated failures (7 real `[e; n]`, 17 string fragments, D230); `--vscode` 0 problems;
+  with `--compiler` 690 gated / 0 failures, 0 demoted. ctest `editor-grammars` (D219) did not exist: added (fast,
+  ~4 s, `--skip-if-unavailable` -> exit 77 = CTest skip). Run `npm ci` in both editor dirs to validate.
+- Alias: `describe(Unit, TypeAlias)` in resolution.cpp; `visible_alias` (checker.cpp, no resolving, privacy-aware)
+  feeds `resolve_type_reference`, `index_nominal`, `index_initializer`; imports of `pub type` link in
+  `index_declarations`. `test_type_alias_hover_and_definition` 10 sub-cases, 9 fail on the old binary.
+- Not done: aliases are not in `documentSymbol` (outline); extension versions bump at phase end (step 8).
+- Zed `rev` pinned to the grammar commit (beca845 at the time of writing; re-pin after any rebase).
 ### Phase-end carry (R3b.2 review nits, not fixed yet)
 1. `checker.cpp:3040` `Phases::enter` + `parser.cpp:437` `keep_failed`: a placeholder is registered before a later
    real declaration of the same name, so `fn a(: ) {} fn a() {}` adds E0101 on the real `a`.
