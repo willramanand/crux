@@ -21,7 +21,7 @@ Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 3 lanes, order = RO
 **NEXT B:** R3c step 1 (editor-tooling-r3.md `## Steps: R3c` line 248: worker + snapshots + cancel). R3b done
   (0.3.16, ext 0.2.0; Notes `### R3b.8`); sign-off pending (ROADMAP R3b checklist, user in Zed + VS Code).
   User review: D227-D236, D237 package names + spelling mix (hover `::` vs diagnostics `lib.Point`), D238.
-**NEXT C:** T1.5 validation + publish (gate-speed-t1.md `### 5`). T1.4 done (phase_end.ps1, D137-D139: user review; no full run yet)
+**NEXT C:** T1.6 CPU-time timed gates (gate-speed-t1.md `### 6`), then T1.5 part 2 (timed: G9 publish, PERFORMANCE.md twin tables, Win perf-gate-timed FAIL; command in Notes `### 5`). Part 1 done: verdicts same bar D91-class. User review: D190-D193
 Overnight lead calls (user 2026-11-19: decide, review in morning): R3a merged via merge commit not ff (Zed pin). Plans saved
 as written by planners: `editor-tooling-r3.md` (D201-D221), `r4-foundations.md` (D102-D119; 4 sub-phases, R4d =
 closures + `&Interface` added, D103). Range-`for` syntax unspecified (spec l.252) -> std uses `while` + `next()`

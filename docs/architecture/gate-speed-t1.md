@@ -141,6 +141,24 @@ The P1c phase end took 5.5 h. Measured parts:
     the seed corpus), `$CRUX_BASELINE_GITDIR` (the mirror has no `.git`: the Linux G9 run builds a missing baseline
     binary from the main repo's git dir). libFuzzer = the manifest harness only (the P1c count, 28.2 M runs). Alt: Group B
     through new gates.ps1 gates (rejected: gates.ps1 grows two gates for one caller).
+190. D190 (5, lead-overrulable; T1.4 review carry): the libFuzzer harness build is its own stage B1, alone, before Group
+    B (its parallel build overlapped two 8-worker suites inside B). Every wsl part runs under `setsid -w bash
+    scripts/wsl-pg.sh <pidfile>`; a timeout or Ctrl+C kills the part's Linux process group by the recorded id (then
+    the Windows tree): `Process.Kill` on wsl.exe left the Linux children running (test: a `sleep` child dies). Alt: cap
+    the build jobs (rejected: a build still loads the box while wall-time-bound tests run).
+191. D191 (5, lead-overrulable): `phase_end.ps1 -Only A2,T1,...` runs a stage subset and tags the verdict `[only ...]`
+    (never a phase-end verdict). Why: a red correctness part skips T1 / T2 by design (D139) and G10 is red on main
+    (D193), so no timed verdict could be produced. Alt: run the timed commands by hand (rejected: loses lease, cache,
+    budget args).
+192. D192 (5, lead call; extends D91): `gen-project` `test_edit_after_clock_step_rebuilds` fails on `/mnt/c` (cpp twin
+    stale exe; 5 of 5 `/mnt/c` runs: Debug, Release, TSan) and passes on ext4 (all mirror runs). Same class as the
+    migrate test (drvfs mtime semantics): environment artifact, a second allowed FAIL -> PASS. Alt: fix the test for
+    drvfs (rejected: the mirror is the gate environment).
+193. D193 (5, lead call, needed): G10 is red on main since S2: `test_borrow_work_budget` (case `whiles`) asserts CPU
+    < 10 s (D87, Debug); under TSan it takes 14.7-17.4 s (deterministic: ext4 and drvfs, reference and new runs), so
+    `conformance` + `ir-sink-equivalence` fail in G10 (the last G10 run, P1c, predates S2). No bound loosened here (D89).
+    Lead decision: sanitizer builds scale CPU-time bounds by a fixed factor or gate by work units; the 10 s Debug
+    bound is unchanged. Lane A (R4a.8) implements it in the borrow tests; T1.5 does not touch them.
 
 ## Steps
 ### 1 [S] Bench flags + Windows load from WSL
@@ -307,3 +325,34 @@ Reviewers at medium effort; step 5 at high (phase-end-class verdict claim).
   G4 / G10 and skips timed parts, A2 concurrent wall, summary file; 3 mutants fail 5 checks), `test_gates.ps1` 44.
 - NOT done: a full phase-end run (about 3+ h on a shared host; T1.5 validates it). D133 hazard stands for the WSL timed
   parts (clock step -> incremental scenarios; T1.5 reruns on a `cache-hit` flag).
+### 5 (branch t1-5-validate) - part 1 done (verdicts; D190-D193), part 2 (timed, quiet window) pending
+- Reference = pre-T1 `gates.ps1` (`27e9d73`), serial, G3 / G4 / G10 on `/mnt/c` + Release suites (G3 Release, Linux
+  Release on `/mnt/c`). New = full `phase_end.ps1 -Baseline 0.3.13` (label `t1-5-validate`). Both on a shared host.
+  Per-test verdicts from ctest `LastTest.log` + test_compiler `Ran N` (scratch script, not committed).
+- Verdict diff (ref -> new): Win Debug and Win Release identical (43 tests, 41 passed, 696 `Ran` both). Linux Debug and
+  Linux Release: gen-project FAIL -> PASS (D192), project-tool FAIL -> PASS (D91 migrate; `Ran` 39 -> 62: the ref
+  failfast stopped early). G10 TSan: still FAIL in both (conformance, ir-sink-equivalence: D193; failfast `Ran`
+  differs 1+36 -> 1+90, 1+34 -> 1+84), gen-project / project-tool FAIL -> PASS (ref project-tool = a load timeout on
+  drvfs, passes on ext4). Nothing else differs. The ref summary line also names editor-grammars + perf-gate-timed as
+  failed in G4 / G10; their ctest verdicts are Passed / Skipped in `LastTest.log` (not investigated further).
+- Fuzz verdicts = P1c: incremental fuzz 500 sequences, 1717 ops, 0 failed; libFuzzer manifest 28.2 M runs, no finding.
+- Stop-if (verdicts differ beyond D91): hit twice, both host-independent and not caused by T1: D192 (gen-project on
+  drvfs, new test since the last full run) and D193 (G10 red on main). Reported, logs kept; nothing loosened.
+- Wall (contended, indicative; other lanes' builds ran throughout): ref serial G3 759 s + G4 1837 s + G10 2103 s =
+  4699 s, G3 Release 341 s, Linux Release on `/mnt/c` 1811 s. New A2 (G3 700 s || G4 324 s) 701 s, G10 897 s, B1 38 s,
+  B (G3 Release 368 s, Linux Release 259 s, incremental fuzz 850 s, libFuzzer 28.2 M runs 10311 s) 10311 s. Total
+  11959 s: libFuzzer dominates (single process, run-count-bound, D96); everything else sums to about 1650 s. The
+  target (about 1-1.5 h) needs the libFuzzer run count or its parallelism reconsidered (lead call; not changed here).
+- Timed (`-Only B0,T1,T2`, contended): Windows `perf-gate-timed` first run FAIL, CPU ratio 1.3636; three alone-reruns
+  gave a PASS / FAIL mix (one 1.1111 vs the 1.1 threshold) while other lanes built. Linux (ext4 mirror) PASS. Win timed
+  is load-sensitive near the threshold (wall-ratio gate; T1.6 moves it to CPU time). The contended D43 G9 run
+  (Win, crux only) was stopped by lead order at 100k O2 (host lease released): 10k / 100k O0 / 10k O2 A/B ratios
+  0.96-1.03 vs 0.3.13; no row published.
+- Runner fixes (each with a test; `test_phase_end` 50 checks, `bench-units` 80): B1 stage (D190), setsid + pidfile +
+  group kill (live test: a `sleep` child is dead after a timeout), `-Only` (D191), `ensure_baseline_binary` raises
+  BaselineError on a failed / unreadable `git archive` (the t2-g9-linux baseline-from-mirror path; end-to-end test via
+  `CRUX_BASELINE_GITDIR`; found when the test saw tarfile.ReadError on an empty archive).
+- DEFERRED (lead order 2026-11-20): timed part (G9 publish, PERFORMANCE.md twin / wall tables, Win perf-gate-timed
+  FAIL) moves to after T1.6 (CPU-time timed gates, `### 6`). Then, once G10 is green (D193 fix landed):
+  `pwsh -NoProfile -File scripts\phase_end.ps1 -Baseline 0.3.13 -Only B0,T1,T2 -Label t1-5-quiet -Worktree <worktree>
+  -OutDir C:\repos\tmp\phase-t1-5-quiet\out`.
