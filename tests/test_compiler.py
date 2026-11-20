@@ -2510,8 +2510,12 @@ class CompilerTests(unittest.TestCase):
         # Old prune scan: 5.1 s Debug at n = 2000, 130 s at 8000 (CPU ratio ~25 per 4x).
         self.borrow_scaling({"borrowers":1000},cpu_ratio=6)
         # R4a.8 security review: the old moved-field scans took 1.7 s Debug at n = 1000, 51 s at
-        # 4000 (units linear: the scans were off the meter).
-        self.borrow_scaling({"partialmoves":1000},cpu_ratio=6)
+        # 4000 (units linear: the scans were off the meter). No CPU ratio, as widematch: the
+        # whole-compile time of a 4000-field struct is dominated by resolve and typecheck (field
+        # init / access by name: 43 -> 419 ms Release for 1000 -> 4000, ROADMAP R4 hardening debt;
+        # reference_loans 13.5 -> 63.5 ms), so the scans are gated by units +
+        # test_partial_move_bookkeeping_bounded (old binary: invoke timeout).
+        self.borrow_scaling({"partialmoves":1000})
         # 4n = 120, a4 u/B 85.1 / 243.8 / 2515 / 25.2 (doublings 3.3 / 2.4 / 3.8 / 1.9 at 60 ->
         # 120); largest chain 120, ~7 s Debug.
         self.borrow_growth({"nloops2":(30,128),"nloops3":(30,366),"chain":(30,3773),"depth":(30,38)})
