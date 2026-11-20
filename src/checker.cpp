@@ -442,10 +442,6 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
     }
     if (type.reference()) {
         auto element = resolve_type(program, unit, *type.element, span, locals);
-        if (element.contains_result()) {
-            unit.source->fail("E0902", "result handling through references is not implemented",
-                              span);
-        }
         if (element.name == "void") {
             unit.source->fail("E0102", "reference payload must be a value type", span);
         }
@@ -457,10 +453,6 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
     }
     if (type.form == Type::Owner) {
         auto element = resolve_type(program, unit, *type.element, span, locals);
-        if (element.contains_result()) {
-            unit.source->fail("E0902", "result obligations in owned storage are not implemented",
-                              span);
-        }
         if (element.contains_borrow()) {
             unit.source->fail("E0204", "owned storage cannot contain borrowed references", span);
         }
@@ -682,8 +674,9 @@ TypeFacts& type_facts(const Program& program, const Type& type) {
     const bool error_cleanup = error && error->cleanup;
     TypeFacts facts;
     facts.name = type.name;
-    facts.contains_result = type.form == Type::Result || (type.traits && type.traits->results) ||
-                            (element && element->contains_result);
+    facts.contains_result =
+        !type.reference() && (type.form == Type::Result || (type.traits && type.traits->results) ||
+                              (element && element->contains_result));
     if (type.form == Type::Array) {
         facts.copyable = element_copyable;
         facts.cleanup = element_cleanup;
@@ -718,8 +711,9 @@ size_t saturating_add(size_t a, size_t b) {
 // Result positions reached through struct fields and enum payloads, with multiplicity:
 // `struct L1 { a: L0; b: L0; }` doubles them per level while source grows linearly, the same
 // amplification as a doubling alias (whose own positions result_positions counts). Memoized
-// per distinct type. References and owners hold no results (validate_result_storage), which
-// also keeps recursive nominal types finite.
+// per distinct type. Counting stops at references (they carry no obligation) and owners: the
+// borrow engine keeps the positions behind an owner as one per-type summary, expanded only
+// where a place projects into it (R4a.7, D105), which also keeps recursive nominal types finite.
 size_t nominal_result_positions(Program& program, const Type& type) {
     if (type.reference() || type.form == Type::Owner) {
         return 0;
@@ -894,20 +888,6 @@ void validate_array_storage(const Program& program, Source& source, const Type& 
     }
     facts.storage_valid = true; // unordered_map references survive the rehashes above
 }
-void validate_result_storage(Source& source, const Type& type, Span span) {
-    if ((type.reference() || type.form == Type::Owner) && type.element->contains_result()) {
-        source.fail("E0902",
-                    type.reference() ? "result handling through references is not implemented"
-                                     : "result obligations in owned storage are not implemented",
-                    span);
-    }
-    if (type.element) {
-        validate_result_storage(source, *type.element, span);
-    }
-    if (type.error) {
-        validate_result_storage(source, *type.error, span);
-    }
-}
 // Struct, variant, `new` or array value anywhere in an initializer (iterative: parser-bounded
 // but untrusted depth).
 bool composite_value(const Expr& root) {
@@ -1064,8 +1044,10 @@ class Checker {
                 s.fail("E0311", "a match arm after the catch-all is unreachable", arm->span);
             }
             scopes.emplace_back();
+            // A borrowed scrutinee leaves nested results with their owner (R4a.7, D148): an
+            // ignored or omitted payload discards nothing.
             if (arm->wildcard) {
-                for (size_t v = 0; v < enumeration.variants.size(); ++v) {
+                for (size_t v = 0; v < enumeration.variants.size() && !borrowed; ++v) {
                     if (!covered.contains(v)) {
                         for (const auto& field : enumeration.variants[v].fields) {
                             if (field.type.contains_result()) {
@@ -1111,7 +1093,7 @@ class Checker {
                         arm->bindings[i] == "_"
                             ? -1
                             : bind(arm->bindings[i], binding_type, false, arm->span));
-                    if (arm->bindings[i] == "_" && field->type.contains_result()) {
+                    if (!borrowed && arm->bindings[i] == "_" && field->type.contains_result()) {
                         s.fail("E0301",
                                "a nested result payload must be bound and handled or explicitly "
                                "discarded",
@@ -1120,7 +1102,7 @@ class Checker {
                 }
                 const auto& payload = enumeration.variants[arm->variant_index].fields;
                 for (size_t i = 0; i < payload.size(); ++i) {
-                    if (!fields.contains(i) && payload[i].type.contains_result()) {
+                    if (!borrowed && !fields.contains(i) && payload[i].type.contains_result()) {
                         s.fail(
                             "E0301",
                             "a result-bearing payload field cannot be omitted from a match pattern",
@@ -2150,9 +2132,6 @@ class Checker {
         }
         case Expr::New: {
             auto type = resolve_type(program, unit, Type{e->args[0]->text}, e->span);
-            if (type.contains_result()) {
-                s.fail("E0902", "result obligations in owned storage are not implemented", e->span);
-            }
             expression(e->args[0], type);
             e->type = Type::compose(Type::Owner, std::move(type));
             break;
@@ -2165,9 +2144,6 @@ class Checker {
             allow_unsized = true;
             expression(e->args[0]);
             allow_unsized = false;
-            if (e->args[0]->type.contains_result()) {
-                s.fail("E0902", "result handling through references is not implemented", e->span);
-            }
             if (expected && expected->reference() && e->args[0]->type.form == Type::Owner &&
                 *expected->element == *e->args[0]->type.element) {
                 dereference_one(e->args[0]);
@@ -3756,32 +3732,6 @@ class Phases {
                     for (const auto& parameter : function.parameters) {
                         validate_array_storage(program, *unit.source, parameter.type,
                                                parameter.span);
-                    }
-                });
-            }
-            // Shared nominal traits settle after every signature is resolved. Recheck
-            // wrappers here so forward declarations cannot conceal result-bearing storage.
-            for (auto& structure : unit.module.structures) {
-                each(*unit.source, structure, [&] {
-                    for (const auto& field : structure.fields) {
-                        validate_result_storage(*unit.source, field.type, field.span);
-                    }
-                });
-            }
-            for (auto& enumeration : unit.module.enumerations) {
-                each(*unit.source, enumeration, [&] {
-                    for (const auto& variant : enumeration.variants) {
-                        for (const auto& field : variant.fields) {
-                            validate_result_storage(*unit.source, field.type, field.span);
-                        }
-                    }
-                });
-            }
-            for (auto& function : unit.module.functions) {
-                each(*unit.source, function, [&] {
-                    validate_result_storage(*unit.source, function.result, function.span);
-                    for (const auto& parameter : function.parameters) {
-                        validate_result_storage(*unit.source, parameter.type, parameter.span);
                     }
                 });
             }

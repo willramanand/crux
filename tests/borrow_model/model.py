@@ -45,7 +45,17 @@ from dataclasses import dataclass, field
 #   ('decl', name, type, expr)   ('assign', place, intexpr)   ('assign_own', x, ownexpr)
 #   ('assign_ref', r, refexpr)   ('bump', refexpr)   ('take', x)   ('take_field', x, f)
 #   ('assign_field', x, f, ownexpr)  -- reinitialises pair field f (the old value drops)
+#   ('handle', place) ('discard', x) ('fill', refexpr) ('set_res', place)  -- result obligations
 #   ('if', then, else|None)   ('while', body)   ('block', body)
+#
+# Results (R4a.7, D148): type 'res' is a local `Result` declared with ('mkres',); its value is
+# True while its obligation is pending. A reference to it ('borrow' of ('var', x)) has pointee
+# 'res' and carries no obligation. ('handle', p) matches p: ('var', x) or ('deref', r) whose
+# single referent is a local result discharges that local; a parameter referent belongs to the
+# caller. ('discard', x) discharges x. ('fill', r) passes `&mut` to a callee that may store a
+# new result: a pending local referent is an 'unhandled' reject (the callee may overwrite it),
+# else each local referent is pending again. ('set_res', p) overwrites: a pending target
+# is an 'unhandled' reject. A pending result leaving scope (any exit) is an 'unhandled' reject.
 #   ('break',)   ('continue',)   ('return', refexpr|None)
 
 
@@ -66,7 +76,7 @@ class Program:
 class Reject(Exception):
     def __init__(self, kind, detail):
         super().__init__(f"{kind}: {detail}")
-        self.kind = kind  # 'moved' | 'invalid-ref' | 'escape'
+        self.kind = kind  # 'moved' | 'invalid-ref' | 'escape' | 'unhandled'
         self.detail = detail
 
 
@@ -281,7 +291,12 @@ class Checker:
             mut, p = e[1], e[2]
             locs, held = self.access(st, p, mut)
             lid = st.fresh_loan(locs, mut)
-            pointee = "Item" if p[0] == "whole" or (p[0] == "deref" and self._pointee(st, p[1]) == "Item") else "i32"
+            if p[0] == "var" and st.vars[p[1]][0] == "res":
+                pointee = "res"
+            elif p[0] == "deref" and self._pointee(st, p[1]) in ("Item", "res"):
+                pointee = self._pointee(st, p[1])
+            else:
+                pointee = "Item" if p[0] == "whole" else "i32"
             return Ref(locs, held | {lid}, mut, pointee)
         if k in ("copy", "mover"):
             t, r = self.var(st, e[1])
@@ -305,6 +320,9 @@ class Checker:
             e = ("borrow", True, ("deref", e[1]))
         return self.ref_expr(st, e)
 
+    def _res_loc(self, st, lc):
+        return lc[0] == "v" and len(lc) == 2 and st.vars.get(lc[1], (None,))[0] == "res"
+
     def _pointee(self, st, name):
         return st.vars[name][2].pointee
 
@@ -323,6 +341,9 @@ class Checker:
             elif t == "pair":
                 assert e == ("newpair",), e
                 st.vars[name] = (t, "ok", frozenset())
+            elif t == "res":
+                assert e == ("mkres",), e
+                st.vars[name] = (t, "ok", True)
             else:
                 st.vars[name] = (t, "ok", self.ref_expr(st, e))
             out.append(("n", st))
@@ -362,6 +383,31 @@ class Checker:
             out.append(("n", st))
         elif k == "take":
             self.own_expr(st, ("move", s[1]))
+            out.append(("n", st))
+        elif k in ("handle", "set_res"):
+            locs, _ = self.access(st, s[1], k == "set_res")
+            targets = [lc[1] for lc in locs if self._res_loc(st, lc)]
+            for name in targets:
+                if k == "set_res" and st.vars[name][2]:
+                    raise Reject("unhandled", f"{name} overwritten while pending")
+            # A match discharges only a single identified local referent; a store makes the
+            # target pending (a maybe-target keeps whatever it had).
+            if len(locs) == 1 and targets:
+                st.vars[targets[0]] = ("res", "ok", k == "set_res")
+            out.append(("n", st))
+        elif k == "discard":
+            self.var(st, s[1])
+            st.vars[s[1]] = ("res", "ok", False)
+            out.append(("n", st))
+        elif k == "fill":
+            r = self.arg(st, s[1])
+            self.call_arg(st, r)
+            for lc in r.locs:
+                if self._res_loc(st, lc) and st.vars[lc[1]][2]:
+                    raise Reject("unhandled", f"{lc[1]} may be overwritten by the callee while pending")
+            for lc in r.locs:
+                if self._res_loc(st, lc):
+                    st.vars[lc[1]] = ("res", "ok", True)
             out.append(("n", st))
         elif k == "block":
             out.extend(self.block(st, s[1]))
@@ -427,7 +473,9 @@ class Checker:
     def scope_exit(self, st, before):
         for name in [n for n in st.vars if n not in before]:
             t, s, v = st.vars.pop(name)
-            if t == "int":
+            if t == "res" and v:
+                raise Reject("unhandled", f"{name} leaves scope pending")
+            if t in ("int", "res"):
                 st.kill(frozenset({("v", name)}), True)
             elif t == "own" and s == "ok":
                 st.kill(self.owner_locs(v), True)

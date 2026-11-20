@@ -155,6 +155,8 @@ bool overlaps(const Path& a, const Path& b) {
 }
 
 using Projection = std::vector<size_t>;
+// The payload of an owning handle (`*p`, `p.f` through `own T`).
+constexpr size_t owner_deref = static_cast<size_t>(-1);
 constexpr size_t optional_payload = static_cast<size_t>(-2);
 // Result-position summary marker (D105): a path {base.., every_result, k} stands for every
 // result position of BorrowChecker::summary_types[k] below `base`.
@@ -739,6 +741,8 @@ class BorrowChecker {
     uint64_t forward_runs = 0, forward_steps = 0, forward_scans = 0, prune_scans = 0;
     size_t end_locals = 0; // most locals still in a state when the body ends or returns
     int scope = 0;
+    // Set by `move` for its projected operand: that place evaluation consumes its obligations.
+    bool consume_next = false;
 
     // Every result position of `type` below `prefix`; `one_level` stops after one level and
     // summarizes each child (expanding a summary where a projection needs it).
@@ -760,6 +764,12 @@ class BorrowChecker {
         } else if (type.form == Type::Optional) {
             prefix.push_back(optional_payload);
             descend(*type.element, std::move(prefix), paths, one_level);
+        } else if (type.form == Type::Owner) {
+            // The obligation follows the owner path (R4a.7): positions behind the handle stay
+            // one summary until a place projects into them, so a recursive type (`next: own
+            // Node?`) lists finitely many.
+            prefix.push_back(owner_deref);
+            summarize(*type.element, std::move(prefix), paths);
         } else if (type.form == Type::Named) {
             if (type.traits->enumeration) {
                 const auto& variants = program.enumerations->at(type.name)->variants;
@@ -811,7 +821,8 @@ class BorrowChecker {
     const Type* type_at(const Type& type, const Projection& path, size_t from) const {
         const Type* current = &type;
         for (size_t i = from; i < path.size();) {
-            if (current->form == Type::Optional && path[i] == optional_payload) {
+            if ((current->form == Type::Optional && path[i] == optional_payload) ||
+                (current->form == Type::Owner && path[i] == owner_deref)) {
                 current = current->element.get();
                 ++i;
             } else if (current->form == Type::Result && i + 1 < path.size() && path[i] <= 1 &&
@@ -1080,14 +1091,94 @@ class BorrowChecker {
         }
         return state.locals().find(std::stoi(path.root.substr(6)));
     }
-    void consume(const Expr& e, State& state) {
-        for (const auto& place : places(e, state)) {
-            auto* local = local_at(state, place.path);
-            if (!local) {
-                source.fail("E0902", "result storage provenance could not be established", e.span);
+    // A copy or move out of `e` takes the obligations below it along. Only locals hold
+    // obligations: a referent reached through a reference parameter is the caller's (D148).
+    void consume(const std::vector<Access>& accessed, State& state) {
+        for (const auto& place : accessed) {
+            if (local_find(state, place.path)) {
+                replace_results(local_at(state, place.path)->pending_results, place.path.fields,
+                                {});
             }
-            replace_results(local->pending_results, place.path.fields, {});
         }
+    }
+    // The part of a loan path that names storage of the local: a returned-borrow origin
+    // stands for some subplace of what precedes it, so obligations widen to that prefix.
+    static Projection obligation_prefix(const Projection& fields) {
+        auto origin = std::find_if(fields.begin(), fields.end(), returned_origin);
+        return Projection(fields.begin(), origin);
+    }
+    // `match` through a reference handles the result it designates (D148): the position at the
+    // referent leaves the owner's pending set; results nested in its payloads stay there.
+    void discharge(const Value& scrutinee, State& state, Span span) {
+        for (const auto& reference : scrutinee.references) {
+            const auto& path = loans.at(static_cast<size_t>(reference.loan)).path;
+            if (!local_find(state, path)) {
+                continue; // a reference parameter's referent: the caller keeps its obligation
+            }
+            if (scrutinee.references.size() != 1 || obligation_prefix(path.fields) != path.fields) {
+                source.fail("E0902",
+                            "the result this reference designates could not be identified; match "
+                            "the owner or a reference with one target",
+                            span);
+            }
+            auto& pending = local_at(state, path)->pending_results;
+            expand_toward(pending, path.fields, true);
+            pending.erase_if([&](const Projection& at) { return at == path.fields; });
+        }
+    }
+    // The one local place a borrowed scrutinee designates, when its owner holds obligations.
+    std::optional<Path> borrowed_referent(const Expr& e, const Value& scrutinee,
+                                          const State& state) const {
+        if (!e.args[0]->type.reference() || scrutinee.references.size() != 1) {
+            return {};
+        }
+        const auto& path = loans.at(static_cast<size_t>(scrutinee.references.begin()->loan)).path;
+        const auto* local = local_find(state, path);
+        if (!local || local->pending_results.empty() ||
+            obligation_prefix(path.fields) != path.fields) {
+            return {};
+        }
+        return path;
+    }
+    // In an arm of a borrowed match the referent holds the arm's variant: obligations under the
+    // other variants' payloads do not exist there (D148). A later write re-adds what it stores.
+    void narrow(const Expr& e, const MatchArm& arm, const Path& path, State& state) const {
+        std::unordered_set<size_t> named; // the catch-all holds none of these
+        for (const auto& candidate : e.arms) {
+            if (arm.wildcard && !candidate->wildcard) {
+                named.insert(candidate->variant_index);
+            }
+        }
+        const size_t depth = path.fields.size();
+        auto& pending = local_at(state, path)->pending_results;
+        expand_toward(pending, path.fields, true);
+        pending.erase_if([&](const Projection& at) {
+            if (at.size() <= depth || !within(at, path.fields)) {
+                return false;
+            }
+            return arm.wildcard ? named.contains(at[depth]) : at[depth] != arm.variant_index;
+        });
+    }
+    // A callee given `&mut` to result-bearing storage may store a new result there (D149): the
+    // referent's obligations are pending again and its variant facts are unknown.
+    void reinstate(const Path& path, const Type& referent, State& state) {
+        if (!local_find(state, path)) {
+            return;
+        }
+        auto* local = local_at(state, path);
+        auto prefix = obligation_prefix(path.fields);
+        const Type* type = &referent;
+        if (prefix.size() != path.fields.size()) {
+            type = type_at(local->type, prefix, 0);
+            if (!type) {
+                prefix.clear();
+                type = &local->type;
+            }
+        }
+        auto fresh = unknown(*type);
+        embed(local->value, prefix, fresh);
+        refresh_presence(local->value, local->type);
+        replace_results(local->pending_results, prefix, fresh.results);
     }
 
     static std::string local_root(int id) {
@@ -1191,13 +1282,13 @@ class BorrowChecker {
                 continue;
             }
             if (loan.handle_read && place.path.fields.size() > loan.path.fields.size() &&
-                place.path.fields[loan.path.fields.size()] == static_cast<size_t>(-1)) {
+                place.path.fields[loan.path.fields.size()] == owner_deref) {
                 continue;
             }
             if (place.handle_read && loan.path.fields.size() > place.path.fields.size() &&
                 std::equal(place.path.fields.begin(), place.path.fields.end(),
                            loan.path.fields.begin()) &&
-                loan.path.fields[place.path.fields.size()] == static_cast<size_t>(-1)) {
+                loan.path.fields[place.path.fields.size()] == owner_deref) {
                 continue;
             }
             const auto own = site ? identities.find(site) : identities.end();
@@ -1459,7 +1550,7 @@ class BorrowChecker {
                     path.handle_read = true;
                     access(path, false, state, e.span);
                     path.handle_read = false;
-                    path.path.fields.push_back(static_cast<size_t>(-1));
+                    path.path.fields.push_back(owner_deref);
                     path.mut = e.mutable_place;
                 }
                 return result;
@@ -1710,6 +1801,11 @@ class BorrowChecker {
             if (!scrutinee.results.empty()) {
                 --state.held_results;
             }
+            if (const auto& type = e.args[0]->type;
+                type.reference() && type.element->form == Type::Result) {
+                discharge(scrutinee, state, e.args[0]->span);
+            }
+            const auto referent = borrowed_referent(e, scrutinee, state);
             state.held.resize(outer_held);
             auto held = state.held;
             auto held_results = state.held_results;
@@ -1720,6 +1816,9 @@ class BorrowChecker {
                     continue;
                 }
                 auto branch = state;
+                if (referent) {
+                    narrow(e, *arm, *referent, branch);
+                }
                 ++scope;
                 for (size_t i = 0; i < arm->symbols.size(); ++i) {
                     if (arm->symbols[i] >= 0) {
@@ -1792,9 +1891,15 @@ class BorrowChecker {
             return value;
         }
         case Expr::Move: {
-            auto value = expression(*e.args[0], state, true);
-            if (e.type.contains_result()) {
-                consume(*e.args[0], state);
+            const auto& operand = *e.args[0];
+            const bool projected =
+                e.type.contains_result() && operand.is_place &&
+                (operand.kind == Expr::Dereference || operand.kind == Expr::Member);
+            consume_next = projected;
+            auto value = expression(operand, state, true);
+            consume_next = false;
+            if (e.type.contains_result() && !projected) {
+                consume(places(operand, state), state);
             }
             if (!e.type.copyable()) {
                 if (e.args[0]->kind == Expr::Member) {
@@ -1826,24 +1931,43 @@ class BorrowChecker {
                     e.span);
             }
             if (e.is_place) {
-                std::optional<Value> result;
-                for (const auto& place : places(e, state)) {
-                    access(place, false, state, e.span);
-                    if (e.type.contains_result()) {
+                // Consumed (a copy, or the operand of `move`): its obligations go with the value.
+                // Evaluated once: a second walk would see a pruned reference (R4a.7).
+                const bool take = std::exchange(consume_next, false) || !inspect;
+                const auto accessed = places(e, state);
+                if (take && e.type.contains_result() && accessed.size() > 1) {
+                    // Which referent the copy came from is unknown, so no obligation can be
+                    // cleared: the same rule as `discharge` (D148).
+                    for (const auto& place : accessed) {
                         const auto* local = local_find(state, place.path);
-                        if (!local) {
+                        if (local &&
+                            !project_results(local->pending_results, place.path.fields).empty()) {
                             source.fail("E0902",
-                                        "result storage provenance could not be established",
+                                        "the result this reference designates could not be "
+                                        "identified; match the owner or a reference with one "
+                                        "target",
                                         e.span);
                         }
-                        auto projected = projection(local->value, place.path.fields, e.type);
+                    }
+                }
+                std::optional<Value> result;
+                for (const auto& place : accessed) {
+                    access(place, false, state, e.span);
+                    if (e.type.contains_result()) {
+                        // A copy out of a reference parameter's referent starts fresh
+                        // obligations; the referent's stay with the caller (D148).
+                        const auto* local = local_find(state, place.path);
+                        auto projected =
+                            local && obligation_prefix(place.path.fields) == place.path.fields
+                                ? projection(local->value, place.path.fields, e.type)
+                                : unknown(e.type);
                         result =
                             result ? unite(std::move(*result), projected) : std::move(projected);
                     }
                 }
                 if (result) {
-                    if (!inspect) {
-                        consume(e, state);
+                    if (take) {
+                        consume(accessed, state);
                     }
                     return std::move(*result);
                 }
@@ -1910,6 +2034,8 @@ class BorrowChecker {
             bool capture = registering_defer && registering_defer->expr.get() == &e;
             std::vector<Value> arguments;
             Value returned_input;
+            // `&mut` arguments into result-bearing storage, reinstated once the call runs (D149).
+            std::vector<std::pair<Path, const Type*>> replaced;
             for (size_t argument_index = 0; argument_index < e.args.size(); ++argument_index) {
                 const auto& arg = e.args[argument_index];
                 size_t argument_start = state.held.size();
@@ -1956,6 +2082,21 @@ class BorrowChecker {
                     place.ignore_local = source_local;
                     place.held_limit = argument_start;
                     access(place, loan.mut, state, arg->span);
+                    if (argument_type.form == Type::MutableReference &&
+                        argument_type.element->contains_result()) {
+                        // The callee may overwrite the referent: a result still pending under it
+                        // would be lost, as with a direct store through the reference (D149).
+                        const auto* owner = local_find(state, place.path);
+                        if (owner && !project_results(owner->pending_results,
+                                                      obligation_prefix(place.path.fields))
+                                          .empty()) {
+                            source.fail("E0301",
+                                        "a result may be overwritten by the callee before it is "
+                                        "handled or discarded",
+                                        arg->span);
+                        }
+                        replaced.emplace_back(place.path, argument_type.element.get());
+                    }
                 }
                 result.moves.insert(argument.moves.begin(), argument.moves.end());
                 if (e.borrow_source == argument_index) {
@@ -1981,7 +2122,17 @@ class BorrowChecker {
                 }
             }
             if (capture) {
+                if (!replaced.empty()) {
+                    // It would store a result at scope exit, where nothing can handle it.
+                    source.fail("E0902",
+                                "a deferred call cannot take '&mut' to result-bearing storage",
+                                e.span);
+                }
                 state.deferred.push_back({registering_defer, scope, std::move(arguments)});
+            } else {
+                for (const auto& [path, referent] : replaced) {
+                    reinstate(path, *referent, state);
+                }
             }
             if (e.borrow_source && !capture) {
                 if (!returned_origins.contains(&e) &&
@@ -2127,7 +2278,7 @@ class BorrowChecker {
             // Reserve each owning handle crossed to reach it; payload reads remain permitted.
             for (auto& target : targets) {
                 for (size_t i = 0; i < target.path.fields.size(); ++i) {
-                    if (target.path.fields[i] != static_cast<size_t>(-1)) {
+                    if (target.path.fields[i] != owner_deref) {
                         continue;
                     }
                     auto handle = target;
@@ -2192,11 +2343,22 @@ class BorrowChecker {
                     if (!local) {
                         continue;
                     }
-                    if (!project_results(local->pending_results, target.path.fields).empty()) {
+                    // A returned borrow designates some subplace of `prefix`: a result written
+                    // there may replace any of its results (D149).
+                    const auto prefix = obligation_prefix(target.path.fields);
+                    const bool widened = prefix.size() != target.path.fields.size() &&
+                                         st.place->type.contains_result();
+                    if (!project_results(local->pending_results,
+                                         widened ? prefix : target.path.fields)
+                             .empty()) {
                         source.fail("E0301",
                                     "a result field cannot be overwritten before it is handled or "
                                     "discarded",
                                     st.span);
+                    }
+                    if (widened) {
+                        reinstate(target.path, st.place->type, state);
+                        continue;
                     }
                     embed(local->value, target.path.fields, value);
                     // D110: the field (and every field moved below it) is initialised again.

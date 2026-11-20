@@ -449,9 +449,11 @@ struct Type {
     static Type make_composite(Form form, Type element);
     static Type make_array(Type element, uint64_t length, std::string length_text);
     static Type make_result(Type value, Type error);
+    // Whether a value of this type carries result obligations. A reference does not: the
+    // obligation stays with the owner of the referent (R4a.7, D148).
     bool contains_result() const {
-        return form == Result || (traits && traits->results) ||
-               (element && element->contains_result());
+        return !reference() && (form == Result || (traits && traits->results) ||
+                                (element && element->contains_result()));
     }
     bool reference() const {
         return form == SharedReference || form == MutableReference;

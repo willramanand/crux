@@ -54,7 +54,8 @@ def compile_verdict(cruxc, path):
     codes = [d["code"] for d in data.get("diagnostics", []) if d.get("severity", "error") == "error"]
     if r.returncode == 0 and data.get("status") == "success":
         return "accept", codes, ""
-    if codes and all(c.startswith("E02") or c == "E0902" for c in codes):
+    # E02xx borrow errors and E0301 result obligations (R4a.7 seeds) are model rejects.
+    if codes and all(c.startswith("E02") or c in ("E0301", "E0902") for c in codes):
         if all(c == "E0902" for c in codes):
             return "imprecise", codes, ""
         return "reject", codes, ""

@@ -793,7 +793,7 @@ class CompilerTests(unittest.TestCase):
             for mode in ("debug", "release"):
                 with self.subTest(body=body, mode=mode):
                     self.native("module nested_borrowed_match; " + body, 42, mode=mode)
-        self.reject("module borrowed_results;enum Error{bad,}enum E{data{r:Result<i32,Error>},}fn read(e:&E){match e{.data{r}=>{}}}fn main(){}", "E0902", "unsupported")
+        self.accept("module borrowed_results;enum Error{bad,}enum E{data{r:Result<i32,Error>},}fn read(e:&E){match e{.data{r}=>{}}}fn main(){}")
 
     def test_result_borrow_values(self):
         programs = [
@@ -1035,7 +1035,6 @@ class CompilerTests(unittest.TestCase):
             ("enum E{bad,} fn f():i32 fails E{return ok(1);} fn main(){defer f();}","E0303","error"),
             ("enum E{bad,} fn f():Result<&i32,E>{} fn main(){}","E0204","error"),
             ("fn f():Result<i32,void>{} fn main(){}","E0102","error"),
-            ("enum E{bad,} fn f(r:&Result<i32,E>){} fn main(){}","E0902","unsupported"),
             ("enum E{bad,} fn main(){let r:Result<i32,E>=.ok{payload:1};discard r;}","E0102","error"),
         ]
         for body,code,status in cases:
@@ -1232,20 +1231,131 @@ class CompilerTests(unittest.TestCase):
         self.reject(prefix+"fn main(){let r:Result<Box,E>=ok(Box{r:ok(1)});match r{ok(b)=>{}err(_)=>{}}}","E0301")
         self.reject(prefix+"fn make():Box fails E{return ok(Box{r:null});} fn main(){match make(){ok(b)=>{}err(_)=>{}}}","E0301")
 
-    def test_result_aggregate_indirection_rejections(self):
-        declarations="enum E{bad,} struct Box{r:Result<i32,E>;} struct Outer{box:Box;} "
+    RESULTS = "enum E{bad,} struct B{r:Result<i32,E>;} struct Item{v:i32;} "
+
+    def test_results_through_owners(self):
+        # R4a.7 (D148): the obligation follows the owner path; a match or a deref-move discharges it.
+        programs = [
+            "fn main():i32{let p=new B{r:ok(42)};return match p.r{ok(n)=>n,err(_)=>0,};}",
+            "fn main():i32{let p=new B{r:ok(42)};discard move p;return 42;}",
+            "fn take(b:own B):i32{return match b.r{ok(n)=>n,err(_)=>0,};} fn main():i32{return take(new B{r:ok(42)});}",
+            "fn main():i32{let p=new B{r:ok(42)};let q=move p;return match q.r{ok(n)=>n,err(_)=>0,};}",
+            "fn main():i32{let p=new B{r:ok(42)};let b=move *p;return match b.r{ok(n)=>n,err(_)=>0,};}",
+            "fn main():i32{var p=new B{r:ok(1)};let a=match p.r{ok(n)=>n,err(_)=>0,};p.r=ok(42);"
+            "return match p.r{ok(n)=>n,err(_)=>0,};}",
+            "struct Node{next:own Node?;r:Result<i32,E>;} fn f(n:own Node):i32{let v=match n.r{ok(v)=>v,err(_)=>0,};"
+            "discard move n;return v;} fn main():i32{return f(new Node{next:new Node{next:null,r:ok(1)},r:ok(42)});}",
+            "struct W{r:Result<own Item,E>;} fn main():i32{let p=new W{r:ok(new Item{v:42})};"
+            "return match &p.r{ok(i)=>(*i).v,err(_)=>0,};}",
+            "drop fn B(self:&mut B){} fn main():i32{let b=new B{r:ok(42)};return match b.r{ok(n)=>n,err(_)=>0,};}",
+        ]
+        for mode in ("debug", "release"):
+            for body in programs:
+                with self.subTest(body=body, mode=mode):
+                    self.resources(self.RESULTS + body, mode=mode)
         for body in (
-            "fn inspect(value:&Outer){} fn main(){}",
-            "fn inspect(value:&mut Outer){} fn main(){}",
-            "fn inspect(value:own Outer){discard move value;} fn main(){}",
+            "fn take(p:own Result<i32,E>):i32{return match *p{ok(n)=>n,err(_)=>0,};} fn main(){}",
+            "struct Outer{box:B;} fn inspect(value:own Outer){discard move value;} fn main(){}",
             "struct Node{next:own Node?;r:Result<i32,E>;} fn main(){}",
-            "fn main(){let value=Outer{box:Box{r:ok(1)}};let borrow=&value;}",
-            "fn main(){let value=new Outer{box:Box{r:ok(1)}};discard move value;}",
-            "drop fn Outer(self:&mut Outer){} fn main(){}",
         ):
-            with self.subTest(body=body):self.reject("module indirect_results; "+declarations+body,"E0902","unsupported")
-        # Forward declarations must not hide the result-bearing trait.
-        self.reject("module forward_results; fn f(value:&Outer){} struct Outer{box:Box;} struct Box{r:Result<i32,E>;} enum E{bad,} fn main(){}","E0902","unsupported")
+            with self.subTest(body=body):
+                self.accept("module owner_results; " + self.RESULTS + body)
+
+    def test_results_through_references(self):
+        # R4a.7 (D148): a reference carries no obligation; a match through a single-target local
+        # reference discharges the owner's top position, nested results stay with the owner.
+        programs = [
+            "fn main():i32{let r:Result<i32,E>=ok(42);return match &r{ok(n)=>*n,err(_)=>0,};}",
+            "fn main():i32{let r:Result<i32,E>=ok(42);let q=&r;return match q{ok(n)=>*n,err(_)=>0,};}",
+            "fn main():i32{let r:Result<i32,E>=ok(42);let n=match *(&r){ok(n)=>n,err(_)=>0,};return n;}",
+            "fn check(p:&Result<i32,E>):i32{return match p{ok(n)=>*n,err(_)=>0,};} "
+            "fn main():i32{let r:Result<i32,E>=ok(42);let n=check(&r);discard r;return n;}",
+            "fn fill(out:&mut Result<i32,E>){*out=ok(42);} fn main():i32{var r:Result<i32,E>=err(.bad);"
+            "let a=match r{ok(n)=>n,err(_)=>0,};fill(&mut r);return match r{ok(n)=>n,err(_)=>0,};}",
+            "fn main():i32{var r:Result<i32,E>=ok(40);match &mut r{ok(n)=>{*n=*n+2;}err(_)=>{}} "
+            "return match r{ok(n)=>n,err(_)=>0,};}",
+            "fn main():i32{let r:Result<Result<i32,E>,E>=ok(ok(42));"
+            "return match &r{ok(inner)=>match inner{ok(n)=>*n,err(_)=>0,},err(_)=>0,};}",
+            "enum Ev{a{r:Result<i32,E>},b,} fn main():i32{let e=Ev.a{r:ok(42)};"
+            "let n=match &e{.a{r}=>match r{ok(n)=>*n,err(_)=>0,},.b=>0,};discard e;return n;}",
+            "fn main():i32{let r:Result<i32,E>=ok(42);let q=&r;let s=*q;return match s{ok(n)=>n,err(_)=>0,};}",
+            "fn B.peek(self:&B):i32{return match self.r{ok(n)=>n,err(_)=>0,};} "
+            "fn main():i32{let b=B{r:ok(42)};let n=b.peek();discard b;return n;}",
+        ]
+        for mode in ("debug", "release"):
+            for body in programs:
+                with self.subTest(body=body, mode=mode):
+                    self.native("module reference_results; " + self.RESULTS + body, 42, mode=mode)
+        for body in (
+            "struct Outer{box:B;} fn inspect(value:&Outer){} fn main(){}",
+            "struct Outer{box:B;} fn inspect(value:&mut Outer){} fn main(){}",
+            "fn f(r:&Result<i32,E>){} fn main(){}",
+            "fn main(){let r:Result<i32,E>=ok(42);let o:(&Result<i32,E>)?=&r;discard r;}",
+        ):
+            with self.subTest(body=body):
+                self.accept("module reference_results; " + self.RESULTS + body)
+
+    def test_result_indirection_rejections(self):
+        cases = [
+            # The owner keeps the obligation (E0301 on exit / on overwrite).
+            ("fn main():i32{let p=new B{r:ok(42)};return 0;}", "E0301"),
+            ("fn take(b:own B):i32{return 1;} fn main():i32{return take(new B{r:ok(42)});}", "E0301"),
+            ("fn main():i32{let p=new B{r:ok(42)};let b=move *p;return 0;}", "E0301"),
+            ("fn main():i32{var p=new B{r:ok(1)};p.r=ok(42);return match p.r{ok(n)=>n,err(_)=>0,};}", "E0301"),
+            ("struct Node{next:own Node?;r:Result<i32,E>;} fn f(n:own Node):i32{"
+             "return match n.r{ok(v)=>v,err(_)=>0,};} fn main(){}", "E0301"),
+            ("fn take(p:own Result<i32,E>):i32{return 0;} fn main(){}", "E0301"),
+            ("struct Outer{box:B;} fn main(){let value=Outer{box:B{r:ok(1)}};let borrow=&value;}", "E0301"),
+            # A reference does not discharge the referent unless matched.
+            ("fn main():i32{let r:Result<i32,E>=ok(42);let q=&r;return 0;}", "E0301"),
+            ("fn check(p:&Result<i32,E>):i32{return match p{ok(n)=>*n,err(_)=>0,};} "
+             "fn main():i32{let r:Result<i32,E>=ok(42);return check(&r);}", "E0301"),
+            ("fn main():i32{let r:Result<Result<i32,E>,E>=ok(ok(42));return match &r{ok(inner)=>1,err(_)=>0,};}",
+             "E0301"),
+            ("enum Ev{a{r:Result<i32,E>},b,} fn main():i32{let e=Ev.a{r:ok(42)};"
+             "return match &e{.a{r:_}=>1,_=>0,};}", "E0301"),
+            # Writes through '&mut' reinstate the obligation (D149).
+            ("fn fill(out:&mut Result<i32,E>){*out=ok(42);} fn main():i32{var r:Result<i32,E>=err(.bad);"
+             "let a=match r{ok(n)=>n,err(_)=>0,};fill(&mut r);return a;}", "E0301"),
+            ("fn main():i32{var r:Result<i32,E>=ok(40);match &mut r{ok(n)=>{*n=*n+2;}err(_)=>{}} return 0;}", "E0301"),
+            ("fn main():i32{var r:Result<i32,E>=ok(1);let q=&mut r;*q=ok(42);return match r{ok(n)=>n,err(_)=>0,};}",
+             "E0301"),
+            ("fn pick(p:&mut Result<i32,E>):&mut Result<i32,E> from p{return move p;} fn main():i32{"
+             "var r:Result<i32,E>=ok(1);let a=match r{ok(n)=>n,err(_)=>0,};*pick(&mut r)=ok(42);return a;}", "E0301"),
+            # Over-strict: a '&mut self' call reinstates the whole receiver (D149).
+            ("fn B.touch(self:&mut B){} fn main():i32{var b=B{r:ok(1)};"
+             "let a=match b.r{ok(n)=>n,err(_)=>0,};b.touch();return a;}", "E0301"),
+            # A `&mut` argument to a pending result: the callee may overwrite it (D149).
+            ("fn fill(out:&mut Result<i32,E>){*out=ok(42);} fn main():i32{var r:Result<i32,E>=err(.bad);"
+             "fill(&mut r);return match r{ok(n)=>n,err(_)=>0,};}", "E0301"),
+            ("fn fill(out:&mut Result<i32,E>){*out=ok(42);} fn main():i32{var r:Result<i32,E>=err(.bad);"
+             "let q=&mut r;fill(q);return match r{ok(n)=>n,err(_)=>0,};}", "E0301"),
+            # The referent cannot be identified, or the write cannot be ordered (E0902).
+            # A read through a reference with two possible referents clears neither.
+            ("fn f(c:bool):i32{let r1:Result<i32,E>=ok(1);let r2:Result<i32,E>=ok(2);var q=&r1;if(c){q=&r2;}"
+             "return match *q{ok(n)=>n,err(_)=>0,};} fn main(){}", "E0902"),
+            ("fn f(c:bool){let r1:Result<i32,E>=ok(1);let r2:Result<i32,E>=ok(2);var q=&r1;if(c){q=&r2;}"
+             "let s=*q;discard s;} fn main(){}", "E0902"),
+            ("fn f(c:bool):i32{let b1=B{r:ok(1)};let b2=B{r:ok(2)};var q=&b1;if(c){q=&b2;}"
+             "return match q.r{ok(n)=>n,err(_)=>0,};} fn main(){}", "E0902"),
+            ("fn f(c:bool):i32{let r1:Result<i32,E>=ok(1);let r2:Result<i32,E>=ok(2);var q=&r1;if(c){q=&r2;}"
+             "let n=match q{ok(n)=>*n,err(_)=>0,};discard r1;discard r2;return n;} fn main(){}", "E0902"),
+            ("fn pick(p:&Result<i32,E>):&Result<i32,E> from p{return move p;} fn main():i32{"
+             "let r:Result<i32,E>=ok(42);let n=match pick(&r){ok(n)=>*n,err(_)=>0,};discard r;return n;}", "E0902"),
+            ("fn set(out:&mut Result<i32,E>){*out=ok(1);} fn main(){var r:Result<i32,E>=ok(1);discard r;"
+             "defer set(&mut r);}", "E0902"),
+        ]
+        for body, code in cases:
+            with self.subTest(body=body):
+                data = self.reject("module indirect_results; " + self.RESULTS + body, code,
+                                   "unsupported" if code == "E0902" else "error")
+                self.assertEqual([d["code"] for d in data["diagnostics"]], [code], data)
+                if code == "E0902":
+                    self.assertRegex(data["diagnostics"][0]["message"],
+                                     "could not be identified|deferred call cannot take", data)
+        # Forward declarations must not hide the result-bearing trait behind an owner.
+        self.reject("module forward_results; fn f(value:own Outer){} struct Outer{box:Box;} "
+                    "struct Box{r:Result<i32,E>;} enum E{bad,} fn main(){}", "E0301")
 
     def test_result_projection_budget(self):
         def layers(count):
@@ -1303,9 +1413,11 @@ class CompilerTests(unittest.TestCase):
         dependency.write_text(dependency.read_text().replace("pub r:","r:"))
         data=self.envelope(self.invoke("check",source,"--format","json"))
         self.assertEqual(data["diagnostics"][0]["code"],"E0111")
-        source.write_text('module app; import data as d; fn inspect(x:&d::Box){} fn main(){}')
+        # The result-bearing trait crosses modules even through a private field: an owner of
+        # an imported Box keeps its obligation (R4a.7), a reference carries none.
+        source.write_text('module app; import data as d; fn inspect(x:&d::Box){} fn keep(x:own d::Box){} fn main(){}')
         data=self.envelope(self.invoke("check",source,"--format","json"))
-        self.assertEqual(data["diagnostics"][0]["code"],"E0902")
+        self.assertEqual([d["code"] for d in data["diagnostics"]],["E0301"])
 
     def test_v10_lazy_operand_move_dependencies(self):
         prefix="module lazy_moves; struct Item{} fn take(x:own Item):bool{return false;} fn make(value:bool):own Item{return new Item{};} "

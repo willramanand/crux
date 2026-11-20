@@ -201,8 +201,9 @@ void run() {
     auto reference = Type::compose(Type::SharedReference, container);
     auto owner = Type::compose(Type::Owner, container);
     container.traits->results = true;
-    require(container.contains_result() && reference.contains_result() && owner.contains_result(),
-            "forward nominal traits must expose result storage through references and owners");
+    // R4a.7 (D148): an owner carries its payload's obligations, a reference carries none.
+    require(container.contains_result() && !reference.contains_result() && owner.contains_result(),
+            "forward nominal traits must expose result storage through owners, not references");
     auto error_child = Type::result(Type{"i32"}, resource);
     error_child = *error_child.error;
     require(error_child == resource && error_child.needs_cleanup(),

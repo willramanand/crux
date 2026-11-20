@@ -116,6 +116,49 @@ PM = {
 }
 
 
+# D148 / D149 results through references (R4a.7): a local `var r: Result<i32, E>` in `f(c: bool)`;
+# `fill` takes `&mut` and may store a new result. id -> (model body, Crux body, accept?).
+RES, RES2 = ("decl", "r", "res", ("mkres",)), ("decl", "r2", "res", ("mkres",))
+RS, RM = ("&", "res"), ("&mut", "res")
+HANDLE = "match {0} {{ ok(n) => {1}n, err(_) => 0, }};"
+HR, HQ = HANDLE.format("r", ""), HANDLE.format("q", "*")
+RESULTS = {
+    "R1": ([("handle", V("r"))], f"let v = {HR}", True),
+    "R2": ([], "", False),
+    "R3": ([ref("q", RS, bor(False, V("r"))), ("handle", DEREF("q"))], f"let q = &r; let v = {HQ}", True),
+    "R4": ([ref("q", RS, bor(False, V("r")))], "let q = &r;", False),
+    "R5": ([("handle", V("r")), ("fill", bor(True, V("r")))], f"let v = {HR} fill(&mut r);", False),
+    "R6": ([("handle", V("r")), ("fill", bor(True, V("r"))), ("handle", V("r"))],
+           f"let v = {HR} fill(&mut r); let w = {HR}", True),
+    "R7": ([("if", [("handle", V("r"))], None)], f"if (c) {{ let v = {HR} }}", False),
+    "R8": ([("if", [("handle", V("r"))], [("discard", "r")])],
+           f"if (c) {{ let v = {HR} }} else {{ discard r; }}", True),
+    "R9": ([("set_res", V("r")), ("handle", V("r"))], f"r = ok(2); let v = {HR}", False),
+    "R10": ([("handle", V("r")), ref("q", RM, bor(True, V("r"))), ("set_res", DEREF("q")), ("handle", V("r"))],
+            f"let v = {HR} let q = &mut r; *q = ok(2); let w = {HR}", True),
+    "R11": ([("while", [("handle", V("r")), ("fill", bor(True, V("r")))]), ("handle", V("r"))],
+            f"while (c) {{ let v = {HR} fill(&mut r); }} let w = {HR}", True),
+    "R12": ([ref("q", RS, bor(False, V("r"))), ("while", [("handle", DEREF("q"))])],
+            f"let q = &r; while (c) {{ let v = {HQ} }}", False),
+    # Two possible referents: the model follows each path; cruxc cannot name one (E0902, D148).
+    "R13": ([RES2, ref("q", RS, bor(False, V("r"))), ("if", [("assign_ref", "q", bor(False, V("r2")))], None),
+             ("handle", DEREF("q")), ("discard", "r"), ("discard", "r2")],
+            f"var r2: Result<i32, E> = ok(1); var q = &r; if (c) {{ q = &r2; }} let v = {HQ} discard r; discard r2;",
+            True),
+    # R13's shape read as `*q`, no discards: the model leaves both pending (unhandled); cruxc E0902.
+    "R14": ([RES2, ref("q", RS, bor(False, V("r"))), ("if", [("assign_ref", "q", bor(False, V("r2")))], None),
+             ("handle", DEREF("q"))],
+            f"var r2: Result<i32, E> = ok(1); var q = &r; if (c) {{ q = &r2; }} let v = {HQ}", False),
+    # A `&mut` argument to a still-pending result: the callee may overwrite it (D149).
+    "R15": ([("fill", bor(True, V("r"))), ("handle", V("r"))], f"fill(&mut r); let v = {HR}", False),
+}
+
+
+def rm_text(sid, body):
+    return (f"module {sid.lower()};\nenum E {{ bad, }}\nfn fill(o: &mut Result<i32, E>) {{ *o = ok(2); }}\n"
+            f"fn f(c: bool) {{ var r: Result<i32, E> = ok(1); {body} }}\nfn main() {{ }}\n")
+
+
 def pm_text(sid, body):
     return (f"module {sid.lower()};\nstruct Item {{ n: i32; }}\nstruct Pair {{ a: own Item; b: own Item; }}\n"
             "fn take(x: own Item) { }\nfn eat(x: Pair) { }\n"
@@ -132,6 +175,11 @@ RECORDED = {
     # R4a.6 (D110): partial moves; every reject is the model's 'moved' or a dead loan.
     "P1": "accept", "P2": "E0206", "P3": "E0201", "P4": "E0203", "P5": "accept", "P6": "accept",
     "P7": "E0203", "P8": "accept", "P9": "E0202", "P10": "E0202", "P11": "accept", "P12": "E0206",
+    # R4a.7 (D148, D149): results through references; every reject is the model's 'unhandled'.
+    # R13, R14 are imprecise: two possible referents (E0902). R15: `&mut` to a pending result (E0301).
+    "R1": "accept", "R2": "E0301", "R3": "accept", "R4": "E0301", "R5": "E0301", "R6": "accept",
+    "R7": "E0301", "R8": "accept", "R9": "E0301", "R10": "accept", "R11": "accept", "R12": "E0301",
+    "R13": "E0902", "R14": "E0902", "R15": "E0301",
 }
 
 
@@ -198,6 +246,7 @@ def model_cases():
     ]
     cases += [(k, p, ok) for k, (p, ok) in K.items()]
     cases += [(k, prog(f(PAIR, *body)), ok) for k, (body, _, ok) in PM.items()]
+    cases += [(k, prog(f(RES, *body)), ok) for k, (body, _, ok) in RESULTS.items()]
     return cases
 
 
@@ -205,4 +254,5 @@ def compiler_seeds():
     out = [(k, render(p), "accept" if ok else "E0202 (D129)" if k == "K6" else "reject") for k, (p, ok) in K.items()]
     out += [(k, text, target) for k, (text, target) in RAW.items()]
     out += [(k, pm_text(k, text), "accept" if ok else "reject") for k, (_, text, ok) in PM.items()]
+    out += [(k, rm_text(k, text), "accept" if ok else "reject") for k, (_, text, ok) in RESULTS.items()]
     return sorted(out)
