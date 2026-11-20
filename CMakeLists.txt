@@ -416,6 +416,8 @@ if(BUILD_TESTING)
   add_test(NAME host-lease COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_host_lease.py"
     "${CMAKE_CURRENT_BINARY_DIR}/test-host-lease-work")
   add_test(NAME bench-units COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_bench_units.py")
+  # gates.ps1 ext4 mirror (T1.2, D90): content compare + delete guard (containment, no symlinks, build*/ kept).
+  add_test(NAME wsl-mirror COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_wsl_mirror.py")
   # benchmark_runtime.py struct_step: the kernel loop must call step once per iteration (live
   # -O2 build + an inlined mutant that must fail).
   add_test(NAME runtime-struct-step COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_struct_step.py"
@@ -479,5 +481,5 @@ if(BUILD_TESTING)
     CompilerTests.test_borrow_work_counter)
   # "fast" = everything but the full conformance run; .githooks/pre-push runs ctest -C Fast -L fast.
   set_tests_properties(type-parser utf8-core utf8-oracle target-model hash layout-vs-llvm ir-failure ir-builder llvm-smoke llvm-sink process-capture lowering-escapes llvm-vendor runtime-embed build-id project-tool
-    formatter lsp conformance-smoke host-lease bench-units runtime-struct-step PROPERTIES LABELS fast)
+    formatter lsp conformance-smoke host-lease bench-units wsl-mirror runtime-struct-step PROPERTIES LABELS fast)
 endif()

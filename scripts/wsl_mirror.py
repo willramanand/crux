@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""Mirror a worktree onto WSL ext4 for the Linux gates (dev tooling, never ships; T1.2, D90).
+
+  python3 -I scripts/wsl_mirror.py --src <worktree> --list <NUL-separated file list> --dst <dir>
+
+--list holds `git ls-files -z -c -o --exclude-standard` as written on the Windows side, so the mirror
+sees the same working tree as `/mnt/c` did (uncommitted files included). Files are compared by content:
+an unchanged file keeps its mtime, a changed one is rewritten (temp file + rename, current mtime, so
+ninja always sees the change). Files and directories not in the list are deleted, except the top-level
+`build*/` directories (incremental Linux builds), which are never entered.
+
+Guards (all checked before anything is written or deleted; a violation exits 2 and changes nothing):
+- the destination must lie strictly inside ~/tmp/crux-gates/ (after resolving symlinks and `..`), and
+  must not itself be a symlink;
+- no symlink anywhere: not a listed source file or its parent directories, not in the destination
+  tree (outside the untouched top-level `build*/`), so a delete never follows a link out of the tree;
+- list entries must be relative, without `.` / `..` / empty components, and never under a top-level
+  `build*/` directory.
+Prints the resolved destination on stdout; a one-line summary goes to stderr.
+"""
+import argparse
+import os
+import shutil
+import stat
+import sys
+
+DEFAULT_ROOT = "~/tmp/crux-gates"
+TEMP_SUFFIX = ".wsl-mirror-tmp"
+
+
+class GuardError(Exception):
+    """A data-safety guard refused the run (exit 2, nothing changed)."""
+
+
+def is_build_dir_name(name):
+    return name.startswith("build")
+
+
+def is_within(path, root):
+    """True if `path` is `root` or below it (both absolute, already resolved)."""
+    try:
+        return os.path.commonpath([path, root]) == root
+    except ValueError:  # different drives (Windows)
+        return False
+
+
+def resolve_destination(dst, root):
+    """Absolute real destination strictly inside the real root, else GuardError."""
+    root_real = os.path.realpath(os.path.abspath(os.path.expanduser(root)))
+    dst_abs = os.path.abspath(os.path.expanduser(dst))
+    if os.path.islink(dst_abs):
+        raise GuardError(f"destination {dst_abs} is a symlink")
+    dst_real = os.path.realpath(dst_abs)
+    if dst_real == root_real or not is_within(dst_real, root_real):
+        raise GuardError(f"destination {dst_real} is not inside {root_real}")
+    return dst_real
+
+
+def parse_list(data):
+    """NUL-separated relative paths (bytes) -> sorted unique tuples of components."""
+    entries = set()
+    for raw in data.split(b"\0"):
+        if not raw:
+            continue
+        name = os.fsdecode(raw)
+        if name.startswith(("/", "\\")) or (len(name) > 1 and name[1] == ":"):
+            raise GuardError(f"list entry {name!r} is absolute")
+        parts = tuple(name.split("/"))
+        if any(part in ("", ".", "..") or "\\" in part for part in parts):
+            raise GuardError(f"list entry {name!r} has an empty, '.', '..' or backslash component")
+        if len(parts) > 1 and is_build_dir_name(parts[0]):
+            raise GuardError(f"list entry {name!r} is under a top-level build*/ directory")
+        entries.add(parts)
+    return sorted(entries)
+
+
+def check_source(src, entries):
+    """Listed files that exist in src (regular files only; a symlink anywhere -> GuardError)."""
+    checked_dirs = set()
+    present = []
+    for parts in entries:
+        for depth in range(1, len(parts)):
+            directory = parts[:depth]
+            if directory in checked_dirs:
+                continue
+            path = os.path.join(src, *directory)
+            if os.path.islink(path):
+                raise GuardError(f"source directory {path} is a symlink")
+            checked_dirs.add(directory)
+        path = os.path.join(src, *parts)
+        try:
+            info = os.lstat(path)
+        except FileNotFoundError:
+            continue  # tracked but deleted in the working tree: not mirrored (an old copy is deleted)
+        if not stat.S_ISREG(info.st_mode):
+            kind = "a symlink" if stat.S_ISLNK(info.st_mode) else "not a regular file"
+            raise GuardError(f"source {path} is {kind}")
+        present.append(parts)
+    return present
+
+
+def plan_deletions(dst, wanted_files, wanted_dirs):
+    """Walk dst without following links -> (extra files, extra dirs bottom-up). Symlink -> GuardError."""
+    extra_files, extra_dirs = [], []
+
+    def walk(directory, rel, keep):
+        with os.scandir(directory) as scan:
+            children = sorted(scan, key=lambda entry: entry.name)
+        for entry in children:
+            child = rel + (entry.name,)
+            if not rel and is_build_dir_name(entry.name) and entry.is_dir(follow_symlinks=False):
+                continue  # top-level build*/: never entered, never deleted
+            if entry.is_symlink():
+                raise GuardError(f"destination entry {entry.path} is a symlink")
+            if entry.is_dir(follow_symlinks=False):
+                child_keep = keep and child in wanted_dirs
+                walk(entry.path, child, child_keep)
+                if not child_keep:
+                    extra_dirs.append(entry.path)
+            elif not keep or child not in wanted_files:
+                extra_files.append(entry.path)
+
+    if os.path.isdir(dst):
+        walk(dst, (), True)
+    return extra_files, extra_dirs
+
+
+def same_content(left, right, chunk=1 << 20):
+    with open(left, "rb") as a, open(right, "rb") as b:
+        while True:
+            block = a.read(chunk)
+            if block != b.read(chunk):
+                return False
+            if not block:
+                return True
+
+
+def wanted_mode(src_path):
+    return 0o755 if os.stat(src_path).st_mode & stat.S_IXUSR else 0o644
+
+
+def mirror(src, list_data, dst, root=DEFAULT_ROOT):
+    """Mirror; returns (resolved dst, counts dict). Raises GuardError before any change."""
+    src = os.path.abspath(src)
+    if not os.path.isdir(src) or os.path.islink(src):
+        raise GuardError(f"source {src} is not a directory")
+    dst = resolve_destination(dst, root)
+    entries = parse_list(list_data)
+    present = check_source(src, entries)
+    wanted_files = set(present)
+    wanted_dirs = {parts[:depth] for parts in present for depth in range(1, len(parts))}
+    extra_files, extra_dirs = plan_deletions(dst, wanted_files, wanted_dirs)
+
+    for path in extra_files:
+        os.unlink(path)
+    for path in extra_dirs:  # bottom-up: children were appended first
+        os.rmdir(path)
+    os.makedirs(dst, exist_ok=True)
+    written = unchanged = 0
+    for parts in present:
+        source = os.path.join(src, *parts)
+        target = os.path.join(dst, *parts)
+        mode = wanted_mode(source)
+        if os.path.isfile(target) and os.path.getsize(target) == os.path.getsize(source) and same_content(source, target):
+            if stat.S_IMODE(os.lstat(target).st_mode) != mode:
+                os.chmod(target, mode)
+            unchanged += 1
+            continue
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        temp = target + TEMP_SUFFIX
+        shutil.copyfile(source, temp)
+        os.chmod(temp, mode)
+        os.replace(temp, target)
+        written += 1
+    counts = {"files": len(present), "written": written, "unchanged": unchanged,
+              "deleted_files": len(extra_files), "deleted_dirs": len(extra_dirs)}
+    return dst, counts
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Mirror a worktree onto WSL ext4 (D90).")
+    parser.add_argument("--src", required=True, help="worktree (e.g. its /mnt/c path)")
+    parser.add_argument("--list", required=True, help="file of NUL-separated paths relative to --src")
+    parser.add_argument("--dst", required=True, help="destination, strictly inside ~/tmp/crux-gates/")
+    args = parser.parse_args(argv)
+    try:
+        with open(args.list, "rb") as handle:
+            data = handle.read()
+        dst, counts = mirror(args.src, data, args.dst)
+    except GuardError as error:
+        print(f"wsl_mirror: refused: {error}", file=sys.stderr)
+        return 2
+    print(f"wsl_mirror: {counts['files']} files: {counts['written']} written, {counts['unchanged']} unchanged, "
+          f"{counts['deleted_files']} deleted ({counts['deleted_dirs']} dirs)", file=sys.stderr)
+    print(dst)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
