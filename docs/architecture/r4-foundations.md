@@ -471,9 +471,13 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   bookkeeping scanned every moved field per access / assignment off the meter (2000 fields ~10 s Debug, 4000
   51 s; units linear). Now binary-search lookups, range erase, shifted entries charged (reverse-order 4000 ->
   E0002 in ~1 s), equal-list joins in place: 4000 fields 0.75 s. Tests `test_partial_move_bookkeeping_bounded`
-  (RED on old: invoke timeout), probe `partialmoves` (fast units, slow CPU ratio; G3 on the stale a7 binary
+  (RED on old: invoke timeout), probe `partialmoves` (fast 200, slow 1000, units; G3 on the stale a7 binary
   timed out at 4000 = RED), `test_borrow_stage_at_depth_limits` (limit 680 levels at 256 MiB, 19 at 8 MiB).
 - borrow-model slow (new binary): agree 7931 / 11970, imprecise 51, over-strict 48, unsound 0 (= a7). G5 vs the
   a7 compiler (2297 frozen suite fixtures): 2772 IR files identical, 0 differ. libFuzzer borrow (D151): 600000
   runs, 0 findings, cov 22727 -> 23372, corpus 1224 -> 3362, 36 min WSL (~280 exec/s, 16 KiB max_len).
+- G4 (Linux Release): the slow `partialmoves` CPU ratio failed at 6.4 > 6 because whole-compile CPU is
+  resolve_and_typecheck, quadratic in struct width (43 -> 419 -> 4981 ms at 1000 / 4000 / 16000 fields;
+  reference_loans 13.5 -> 63.5 -> 299 ms, linear). The probe drops the CPU ratio, as widematch; units and
+  `test_partial_move_bookkeeping_bounded` gate the scans. Checker quadratic -> hardening debt.
 - Debt collected: ROADMAP R4 "Hardening debt (R4a phase end)"; manual sign-off: ROADMAP "R4a sign-off".

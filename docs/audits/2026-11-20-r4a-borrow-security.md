@@ -25,4 +25,5 @@ RED = the row's check disabled or the old code, the named test run: it must fail
 ## Notes
 - libFuzzer (row 9): see r4-foundations.md Notes `### a8` for the run count, seeds and result.
 - Out of scope, carried (ROADMAP R4 "Hardening debt (R4a phase end)"): `resolve_and_typecheck` quadratic on wide
-  matches (checker, not the borrow engine); D142 superlinear shapes -> R4a+ sparse engine.
+  matches and wide structs (struct literal init and field access by name: 4000 -> 16000 fields 76 -> 972 ms
+  and 251 -> 2696 ms Release; checker, not the borrow engine); D142 superlinear shapes -> R4a+ sparse engine.

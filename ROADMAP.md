@@ -296,7 +296,8 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
         libFuzzer borrow D151). Not linear yet: D142 shapes (nloops2 / nloops3 / chain / depth) pinned + bounded
         by the S2 budget (kept) -> R4a+; long `::` paths -> R4b b1
       - [ ] Hardening debt (R4a phase end): CoW leaf copy in `Locals::at` uncharged (bounded by the next join's
-        charge; audit #4); `resolve_and_typecheck` quadratic on wide matches (32000 arms 5.8 s Debug; a4 Notes);
+        charge; audit #4); `resolve_and_typecheck` quadratic on wide matches (32000 arms 5.8 s Debug; a4 Notes)
+        and wide structs (field init / access by name: 16000 fields ~5 s Release; a8 Notes);
         borrower prune scans 8 n^2 units (budget-bounded, R4a+ sparse def-use); over-strict, recorded: `&mut self`
         reinstates the receiver's results (D149), a match through a reference parameter or a returned borrow does
         not discharge the caller's value (a7, a8 pins); E0902 sites left: results through multi-target refs,
