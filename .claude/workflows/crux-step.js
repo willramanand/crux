@@ -62,6 +62,8 @@ const built = await agent(
   `PLAN:\n${a.plan}\n` +
   `Gates: run \`scripts/gates.ps1\` (one summary line per gate, logs in its log dir) instead of separate ` +
   `build / ctest / check-cpp calls; open a log only for a failing gate (grep, not whole file).\n` +
+  `Gate scope (user 2026-11-20): per step only G1 G8 G2 G7 + targeted ctest/tests for what changed. Heavy gates ` +
+  `(G3 full ctest, G4 Linux, G10 TSan, G5, G6) only when the step is a phase end or its plan names one.\n` +
   `FINISH: exit gate per brief.md (check-cpp -RequireCommitted rc 0, fast ctest, perf-gate) on rebased tip; ` +
   `tick roadmap; STATE.md <= 40 lines, NEXT = ${a.next || 'next roadmap step with exact doc sections'}.`,
   { label: `build:${step}`, phase: 'Build', agentType: builderType, schema: REPORT })
