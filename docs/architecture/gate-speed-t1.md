@@ -71,7 +71,8 @@ The P1c phase end took 5.5 h. Measured parts:
     `C:\repos\tmp\baselines\<ver>\` / `~/tmp/baselines/<ver>/` (kept as a cache).
 94. D94 (1, 3): phase-end G9 tools = crux + c + cpp (rust / go / c3 only by hand). Twin rows are cached by
     toolchain identity, and their 1M rows follow D88.
-95. D95 (1): with `--wait-idle`, an unreadable Windows load under WSL -> exit 2 (`--allow-no-windows-load` overrides).
+95. D95 (1): with `--wait-idle`, an unreadable Windows load under WSL at startup -> exit 2 (`--allow-no-windows-load`
+    overrides); mid-run it flags the sample contended instead of aborting.
     Without it (ctest `bench-builds`), it is recorded as null with a warning. Windows CPU % counts toward
     `contended`; loadavg stays info only.
 96. D96 (4): libFuzzer runs to a run count (`-runs=28200000`, the P1c count) instead of 10 min, so load cannot cut
@@ -79,6 +80,12 @@ The P1c phase end took 5.5 h. Measured parts:
     perf-gate-timed stays paired, never cached (its verdict is a ratio).
 97. D97: no version bump. Bench schema stays `crux-build-benchmark/1` (additive: `settings.opts_1m`,
     `settings.jobs`, `results[].cached_from`, `cached_ab`, `load[].windows_*`).
+98. D98 (1): `--jobs` sets only the C / C++ ninja twins (cargo / go / c3c keep their own parallelism; crux uses its
+    default workers). Default = `process_cpus()` = crux's default worker count. Alt: `-j` for every twin (rejected:
+    those tools have no equal flag, and rust / go / c3 are by-hand rows per D94).
+99. D99 (1): Windows-side contention (WSL runs) counts every Windows `HEAVY` process (no ancestor exclusion: Windows
+    pids are never ours) and Windows CPU % against the same `--quiet-cpu` / `--wait-idle` threshold as the VM's.
+    One `powershell.exe` call per load read (CPU + process table together), not two.
 
 ## Steps
 ### 1 [S] Bench flags + Windows load from WSL
@@ -145,3 +152,22 @@ only, no untrusted input. The review point is the step 2 mirror delete guard (co
 Reviewers at medium effort; step 5 at high (phase-end-class verdict claim).
 
 ## Notes (filled per step)
+### 1 (branch t1-1-bench-flags)
+- `scripts/benchmark_builds.py`: `is_wsl`, `process_cpus`, `opts_for`, `powershell` (powershell.exe through
+  `shutil.which` under WSL, "" if none), `windows_load` + `windows_unreadable` + `preflight_windows_load` (one probe
+  in `main`, before the first block) + `read_host_load` (used by `gate`), `contended` checks `windows_*`. `--opts-1m` (validated like `--opts`), `--jobs`
+  (< 1 refused), `--allow-no-windows-load`. `Ninja(..., jobs=None)` keeps old positional callers
+  (`tests/test_gen_project.py`) working; its default is `process_cpus()`.
+- Unreadable Windows load: `windows_cpu_percent` or the process table missing (`None`). `--wait-idle` -> exit 2 at
+  startup only (`preflight_windows_load`, before any lease or build); mid-run an unreadable read never exits: `gate`
+  re-reads 3x (10 s apart), then the sample is flagged contended (`windows_unreadable: true`, warning) so one
+  powershell.exe hiccup cannot kill a long run. Without `--wait-idle` (or with the override): one warning, nulls
+  recorded. A load without the `windows_*` keys (Windows / Linux hosts) never triggers it.
+- `bench-units` `BenchFlagTests` (13 tests, 12 RED on old code: AttributeError / TypeError / failing asserts;
+  `test_host_load_adds_windows_fields_under_wsl_only` skips on Windows, runs in WSL).
+- 1M O2 stays reachable: `--opts-1m O0,O2`. No ctest bench-builds change (10k only).
+- WSL run (Linux Debug, `scripts/build-linux.sh`, Ubuntu WSL2, worktree on /mnt/c): `bench-builds` Passed (167 s,
+  generate + build + preflight + gate end to end under WSL), `bench-units` Passed (WSL-only host_load test runs, no skip),
+  `gen-project`, `host-lease`, `perf-gate` Passed. 36/37; the one failure, `project-tool`
+  (`test_migrate_refuses_directories_it_cannot_inspect`), is the /mnt/c 9p mount ignoring `chmod 0` (not root, uid 1000),
+  untouched by this step.
