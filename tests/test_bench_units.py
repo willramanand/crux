@@ -453,6 +453,19 @@ class BenchFlagTests(unittest.TestCase):
         self.assertEqual(load, {"windows_cpu_percent": 80.0, "windows_busy_processes": {"cl": 2}})
         self.assertTrue(bench.contended({"busy_processes": {}, "cpu_percent": 1.0} | load, 25))
 
+    def test_windows_ancestors_of_wsl_exe_are_not_contention(self):
+        # ctest (HEAVY) -> pwsh -> python -> wsl.exe is the chain that started this run; cl.exe beside it and a
+        # ctest of another tree still count (D137).
+        table = ("CPU 3\n1 0 explorer.exe\n20 1 ctest.exe\n21 20 pwsh.exe\n22 21 python.exe\n23 22 wsl.exe\n"
+                 "30 1 cl.exe\n31 1 ctest.exe\n")
+        with self.stub_powershell(table):
+            load = bench.windows_load()
+        self.assertEqual(load["windows_busy_processes"], {"cl": 1, "ctest": 1})
+        self.assertEqual(bench.busy_processes(bench.parse_process_table(table.split("\n", 1)[1]), [23]),
+                         {"cl": 1, "ctest": 1})
+        self.assertEqual(bench.busy_processes([(1, 0, "ctest"), (2, 1, "wsl.exe")], 2), {}, "a single pid still works")
+        self.assertEqual(bench.busy_processes([(1, 0, "ctest")], None), {"ctest": 1})
+
     def test_windows_build_tool_alone_or_windows_cpu_alone_is_contended(self):
         mine = {"busy_processes": {}, "cpu_percent": 1.0}
         self.assertTrue(bench.contended(mine | {"windows_cpu_percent": 5.0, "windows_busy_processes": {"cl": 1}}, 25))
@@ -765,6 +778,25 @@ class ReferenceCacheTests(CacheFixture):
         with self.assertRaises(cache.BaselineError):
             cache.ensure_baseline_binary(entry | {"version": "../escape"}, self.root / "bins")
 
+    def test_baseline_git_dir_override_for_a_tree_without_git(self):
+        """The WSL mirror has no .git: phase_end.ps1 points `git archive` at the main repo's git dir (D139)."""
+        with mock.patch.dict(os.environ):
+            os.environ.pop(cache.GITDIR_ENV, None)
+            self.assertEqual(cache.git_command(), ["git", "-C", str(cache.ROOT)])
+            os.environ[cache.GITDIR_ENV] = "/mnt/c/repos/cairn/.git"
+            self.assertEqual(cache.git_command(), ["git", "--git-dir", "/mnt/c/repos/cairn/.git"])
+        seen = []
+
+        def fake_popen(argv, **_kwargs):
+            seen.append(argv)
+            raise OSError("stop")
+        entry = self.index["entries"][0] | {"commit": "e" * 40}
+        with mock.patch.dict(os.environ, {cache.GITDIR_ENV: "/g/.git"}), \
+                mock.patch.object(cache.subprocess, "Popen", fake_popen), self.assertRaises(OSError):
+            cache.ensure_baseline_binary(entry, self.root / "bins2", log=lambda _m: None)
+        self.assertEqual(seen[0][:3], ["git", "--git-dir", "/g/.git"])
+        self.assertEqual(seen[0][3:], ["archive", "--format=tar", "e" * 40])
+
     def test_committed_index_entries_match_their_sources(self):
         """The seeded index (0.3.13 = the four P1c JSONs): sources exist, rows ok, each entry hits its own host."""
         with mock.patch.object(cache, "ROOT", ROOT):
@@ -913,6 +945,52 @@ class CachedMergeTests(unittest.TestCase):
         self.assertEqual(out["reruns"][-1]["kept_old"], [["10k", "O0", "cold", "crux-baseline"]])
         only_cached = merged(document([row("crux")]), new)
         self.assertEqual(only_cached["contended"], [], "a cached reference's flag describes another run")
+
+
+class MergeProvenanceTests(unittest.TestCase):
+    """T1.4 carry (T1.3 review): per-row tool provenance, and no cached comparison over a refused cached row."""
+
+    CACHED_TOOL = {"status": "cached", "version": "0.3.13", "cached_from": ["s.json"]}
+    LIVE_TOOL = {"status": "ok", "version": "0.3.13", "path": "C:/baselines/0.3.13/crux.exe"}
+
+    def test_live_rerun_keeps_provenance_of_the_cached_rows_that_stay(self):
+        cached = {"source": "s.json", "commit": "a" * 40}
+        old = document([row("crux", scenario="public"), row("crux-baseline", scenario="public", cached_from=cached),
+                        row("crux", scenario="cold"), row("crux-baseline", scenario="cold", cached_from=cached)],
+                       tools={"crux": {"version": "1"}, "crux-baseline": self.CACHED_TOOL})
+        new = document([row("crux", scenario="cold"), row("crux-baseline", scenario="cold")],
+                       tools={"crux": {"version": "1"}, "crux-baseline": self.LIVE_TOOL}, ab=[ab_row("cold")])
+        out = merged(old, new)
+        by = {(r["tool"], r["scenario"]): r for r in out["results"]}
+        self.assertEqual(by[("crux-baseline", "public")]["cached_from"], cached, "the cached row still says where from")
+        self.assertNotIn("tool_info", by[("crux-baseline", "public")])
+        self.assertNotIn("cached_from", by[("crux-baseline", "cold")], "the live row replaced the cached one")
+        self.assertEqual(out["tools"]["crux-baseline"], self.LIVE_TOOL)
+
+    def test_changed_tool_record_is_stamped_on_the_live_rows_that_stay(self):
+        old_tool = {"status": "ok", "version": "0.3.12"}
+        old = document([row("crux-baseline", scenario="public"), row("crux-baseline", scenario="cold")],
+                       tools={"crux-baseline": old_tool})
+        new = document([row("crux-baseline", scenario="cold")], tools={"crux-baseline": self.LIVE_TOOL})
+        out = merged(old, new)
+        by = {r["scenario"]: r for r in out["results"]}
+        self.assertEqual(by["public"]["tool_info"], old_tool, "kept row keeps the record it was measured with")
+        self.assertNotIn("tool_info", by["cold"], "the new row is the file's tool record")
+        self.assertEqual(out["tools"]["crux-baseline"], self.LIVE_TOOL)
+        same = merged(old, document([row("crux-baseline", scenario="cold")], tools={"crux-baseline": old_tool}))
+        self.assertTrue(all("tool_info" not in r for r in same["results"]), "equal records need no stamp")
+
+    def test_cached_comparison_is_dropped_when_its_cached_row_was_not_kept(self):
+        cab = {"size": "10k", "opt": "O0", "scenario": "cold", "a": "crux", "b": "crux-baseline",
+               "ratio_median": 0.5, "cached_from": {"source": "s"}}
+        old = document([row("crux"), row("crux-baseline", samples=(7.0, 8.0, 9.0))]) | {"cached_ab": []}
+        new = document([row("crux"), row("crux-baseline", cached_from={"source": "s"})]) | {"cached_ab": [cab]}
+        out = merged(old, new)
+        (base,) = [r for r in out["results"] if r["tool"] == "crux-baseline"]
+        self.assertEqual(base["samples_ms"], [7.0, 8.0, 9.0], "the measured row stays")
+        self.assertEqual(out["cached_ab"], [], "no comparison against a cached row that is not in the file")
+        kept = merged(document([row("crux")]) | {"cached_ab": []}, new)
+        self.assertEqual(kept["cached_ab"], [cab], "a kept cached row keeps its comparison")
 
 
 class OwnerTests(unittest.TestCase):

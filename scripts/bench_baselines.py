@@ -225,6 +225,16 @@ def build_command(dest):
     return ["bash", str(src / "scripts" / "build-linux.sh"), "--skip-tests", "Release"]
 
 
+GITDIR_ENV = "CRUX_BASELINE_GITDIR"
+
+
+def git_command():
+    """`git` bound to the repo holding the baseline commits: this tree, or $CRUX_BASELINE_GITDIR (a git dir)
+    when this tree has no .git (the WSL mirror of scripts/phase_end.ps1, T1.4 D139)."""
+    gitdir = os.environ.get(GITDIR_ENV)
+    return ["git", "--git-dir", gitdir] if gitdir else ["git", "-C", str(ROOT)]
+
+
 def ensure_baseline_binary(entry, root=None, log=print, run=subprocess.run):
     """crux of the baseline `entry` (version + commit): reused when built before, else `git archive` of the
     commit into <root>/<version>/src and a Release build (a minutes-long build, logged to build.log)."""
@@ -244,7 +254,7 @@ def ensure_baseline_binary(entry, root=None, log=print, run=subprocess.run):
     for part in ("src", "build"):  # an earlier attempt that never wrote its marker
         shutil.rmtree(dest / part, ignore_errors=True)
     (dest / "src").mkdir(parents=True, exist_ok=True)
-    archive = subprocess.Popen(["git", "-C", str(ROOT), "archive", "--format=tar", commit], stdout=subprocess.PIPE)
+    archive = subprocess.Popen(git_command() + ["archive", "--format=tar", commit], stdout=subprocess.PIPE)
     try:
         with tarfile.open(fileobj=archive.stdout, mode="r|") as tar:
             tar.extractall(dest / "src", filter="data")

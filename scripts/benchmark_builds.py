@@ -687,13 +687,14 @@ def heavy_name(name):
 
 
 def busy_processes(table, me):
-    """Counts of build tools in `table` [(pid, ppid, name)], leaving out `me` and its ancestors
-    (ctest / a shell running this harness is not contention)."""
+    """Counts of build tools in `table` [(pid, ppid, name)], leaving out `me` (a pid, an iterable of pids or
+    None) and their ancestors (ctest / a shell running this harness is not contention)."""
     parent = {pid: ppid for pid, ppid, _ in table}
-    ours, pid = set(), me
-    while pid is not None and pid not in ours:
-        ours.add(pid)
-        pid = parent.get(pid)
+    ours = set()
+    for pid in ([] if me is None else [me] if isinstance(me, int) else me):
+        while pid is not None and pid not in ours:
+            ours.add(pid)
+            pid = parent.get(pid)
     counts = {}
     for pid, _, name in table:
         tool = heavy_name(name)
@@ -733,8 +734,9 @@ WINDOWS_LOAD_SCRIPT = ("\"CPU $((Get-CimInstance Win32_Processor | Measure-Objec
 
 def windows_load():
     """The Windows side seen from WSL (one powershell.exe call): {windows_cpu_percent, windows_busy_processes},
-    None for a part that could not be read. Windows pids are never ours, so no process is left out
-    (D95)."""
+    None for a part that could not be read. Windows pids are never ours, but the Windows chain that started this
+    run (pwsh / python / ctest -> wsl.exe) is not contention: every `wsl.exe` and its ancestors are left out
+    (D99, D137; our own wsl.exe cannot be told from another one's)."""
     text = powershell(WINDOWS_LOAD_SCRIPT)
     cpu = None
     first, _, rest = text.partition("\n")
@@ -746,7 +748,8 @@ def windows_load():
     else:
         rest = text
     table = parse_process_table(rest)
-    return {"windows_cpu_percent": cpu, "windows_busy_processes": busy_processes(table, None) if table else None}
+    wsl = [pid for pid, _, name in table if name.strip().lower() == "wsl.exe"]
+    return {"windows_cpu_percent": cpu, "windows_busy_processes": busy_processes(table, wsl) if table else None}
 
 
 def windows_unreadable(load):
@@ -1179,7 +1182,14 @@ def merge(old, new, allow_downgrade=False, log=print):
             continue
         incoming.append(row)
     replaced = {key(r) for r in incoming}
-    results = [r for r in old["results"] if key(r) not in replaced] + incoming
+    # Per-row tool provenance (T1.4): `tools[name]` is one record, so when this run measured a tool with another
+    # record than the file's (a live crux-baseline binary after cached rows, or another version) the rows that stay
+    # keep theirs: a cached row says where it came from (`cached_from`), a live one gets `tool_info`.
+    stamped = {name for name in {k[3] for k in replaced}
+               if name in old["tools"] and name in new["tools"] and old["tools"][name] != new["tools"][name]}
+    results = [r | {"tool_info": r.get("tool_info", old["tools"][r["tool"]])}
+               if r["tool"] in stamped and "cached_from" not in r else r
+               for r in old["results"] if key(r) not in replaced] + incoming
     merged = dict(old)
     merged["results"] = results
     merged["contended"] = [list(key(r)) for r in results if r.get("contended") and "cached_from" not in r]
@@ -1201,7 +1211,15 @@ def merge(old, new, allow_downgrade=False, log=print):
     merged["ab"] = [r for r in ab + new["ab"] if (r["size"], r["opt"], r["scenario"]) in keys]
     # `cached_ab` (T1.3): new comparisons replace the same (scenario, a, b); a live pair of the scenario supersedes
     # its cached ones; the rest stays, marked stale when crux or its baseline was re-timed in this run.
-    fresh = new.get("cached_ab", [])
+    # A fresh comparison whose cached reference row was not kept (a measured row stays, above) would describe a row
+    # that is not in the file: dropped.
+    fresh = []
+    for row in new.get("cached_ab", []):
+        if (row["size"], row["opt"], row["scenario"], row["b"]) in kept_old:
+            log(f"note: dropped cached comparison {row['size']} {row['opt']} {row['scenario']} {row['a']}/{row['b']}; "
+                f"its cached reference row was not kept")
+            continue
+        fresh.append(row)
     fresh_keys = {(r["size"], r["opt"], r["scenario"], r["a"], r["b"]) for r in fresh}
     cached = []
     for row in old.get("cached_ab", []):
