@@ -632,6 +632,58 @@ class LspTests(unittest.TestCase):
         client.alive()
         self.assertEqual(client.stop(),0)
 
+    def test_type_alias_hover_and_definition(self):
+        # R3b.4: an alias is its own symbol kind. A use hovers with both spellings (as written,
+        # then resolved) and goes to the `type` item, not through it to the target struct.
+        library_text='module shapes::geometry;\n\npub struct Box {\n    pub width: i32;\n}\n\npub type Crate = Box;\n'
+        library=self.write('shapes/geometry.cx',library_text)
+        text=('module main;\nimport shapes::geometry::Crate;\n\nstruct Point {\n    x: i32;\n}\n\n'
+              'type Spot = Point;\ntype Bytes = u8[4];\ntype Wide = Bytes;\n\n'
+              'fn read(s: &Spot, w: Wide, c: &Crate): i32 {\n    let q = Spot { x: 1 };\n'
+              '    return s.x + w[0] as i32 + c.width + q.x;\n}\n\n'
+              'fn main(): i32 {\n    let data: Wide = [1; 4];\n    let p = Point { x: 2 };\n'
+              '    let k = Crate { width: 3 };\n    return read(&p, data, &k);\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        def find(source,needle,occurrence):
+            index=-1
+            for _ in range(occurrence+1): index=source.index(needle,index+1)
+            return index
+        def span(source,needle,occurrence):
+            index=find(source,needle,occurrence)
+            return {'start':position(source,index,False),'end':position(source,index+len(needle),False)}
+        # (use needle, occurrence, defining file, declaration needle, occurrence, hover lines)
+        cases=(
+            ('Spot',1,main,'Spot',0,('type Spot = Point','// resolves to main::Point')),    # parameter type
+            ('Spot',2,main,'Spot',0,('type Spot = Point','// resolves to main::Point')),    # initializer
+            ('Spot',0,main,'Spot',0,('type Spot = Point','// resolves to main::Point')),    # the declaration
+            ('Wide',1,main,'Wide',0,('type Wide = Bytes','// resolves to u8[4]')),         # alias of an alias
+            ('Wide',2,main,'Wide',0,('type Wide = Bytes','// resolves to u8[4]')),         # let annotation
+            ('Bytes',1,main,'Bytes',0,('type Bytes = u8[4]',)),                             # same spelling: one line
+            ('Crate',1,library,'Crate',0,('pub type Crate = Box','// resolves to shapes::geometry::Box')),
+            ('Crate',2,library,'Crate',0,('pub type Crate = Box',)),                        # initializer
+            ('Crate',0,library,'Crate',0,('pub type Crate = Box',)),                        # the import line
+            ('Point',2,main,'Point',0,('struct Point',)),                                   # a struct stays a struct
+        )
+        for needle,occurrence,target,declaration,declared,lines in cases:
+            with self.subTest(needle=needle,occurrence=occurrence):
+                request={'textDocument':{'uri':uri(main)},
+                         'position':position(text,find(text,needle,occurrence)+1,False)}
+                hover=client.result('textDocument/hover',request)
+                self.assertIsNotNone(hover)
+                for line in lines: self.assertIn(line,hover['contents']['value'])
+                if needle=='Bytes':
+                    self.assertNotIn('resolves to',hover['contents']['value'])
+                self.assertEqual(hover['range'],span(text,needle,occurrence))
+                definition=client.result('textDocument/definition',request)
+                self.assertEqual(uri_key(definition['uri']),uri_key(uri(target)))
+                source=library_text if target==library else text
+                self.assertEqual(definition['range'],span(source,declaration,declared))
+        client.alive()
+        self.assertEqual(client.stop(),0)
+
     def test_hover_after_a_semantic_error(self):
         self.write('shapes/geometry.cx',self.FEATURE_LIBRARY)
         text=self.FEATURE_MAIN.replace('pick(k);','pick(k) + missing;')

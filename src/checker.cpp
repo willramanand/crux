@@ -253,6 +253,30 @@ Unit& owner_unit(Program& program, const Module& module) {
     }
     throw std::logic_error("type alias module has no unit");
 }
+// The type alias that `name` spells from `unit` (a local, imported or qualified one) with its
+// defining unit; a private alias of another module is not visible. Resolves and reports nothing.
+struct VisibleAlias {
+    const Unit& owner;
+    const TypeAlias& alias;
+};
+std::optional<VisibleAlias> visible_alias(Program& program, Unit& unit, const std::string& name) {
+    Module* target = &unit.module;
+    std::string member = name;
+    if (auto selected = module_member(program, unit, name)) {
+        target = selected->first;
+        member = selected->second;
+    } else if (name.find('.') != std::string::npos) {
+        return {};
+    }
+    if (!target->alias_index) {
+        return {};
+    }
+    const auto* alias = find_alias(*target, member);
+    if (!alias || (target != &unit.module && !alias->public_symbol)) {
+        return {};
+    }
+    return VisibleAlias{owner_unit(program, *target), *alias};
+}
 // Diagnostics show both spellings of an aliased type (top level only): `Bytes (= u8[4])`.
 std::string display(const Type& type) {
     return type.spelling.empty() ? type.name.str() : type.spelling + " (= " + type.name + ")";
@@ -2694,6 +2718,9 @@ class Checker {
         } else if (name.find('.') != std::string::npos) {
             return {};
         }
+        if (const auto alias = visible_alias(program, unit, name); alias && alias->alias.resolved) {
+            return describe(alias->owner, alias->alias);
+        }
         const auto key = target->name + '.' + member;
         if (auto found = program.structures->find(key); found != program.structures->end()) {
             if (const auto* owner = unit_named(found->second->module_name)) {
@@ -2863,7 +2890,11 @@ class Checker {
         if (!e.text.empty()) {
             const auto segments = index_qualifiers(e.text, e.span);
             if (!segments.empty()) {
-                index_link(segments.back(), describe(*owner, *found->second));
+                // `P { .. }` with `type P = Point;` names the alias, as a type position does.
+                const auto alias = visible_alias(program, unit, e.text);
+                index_link(segments.back(), alias && alias->alias.resolved
+                                                ? describe(alias->owner, alias->alias)
+                                                : describe(*owner, *found->second));
             }
         }
         for (size_t i = 0; i < e.args.size() && i < e.field_names.size(); ++i) {
@@ -3817,6 +3848,11 @@ std::optional<SymbolReference> resolve_type_reference(Program& program, size_t u
     } restore{program, program.alias_result_positions};
     program.navigating = true;
     try {
+        // A name that spells a type alias navigates to the alias, not through it to its target
+        // (R3b.4). Only an alias checking resolved: this never resolves one (see above).
+        if (const auto found = visible_alias(program, unit, name); found && found->alias.resolved) {
+            return describe(found->owner, found->alias);
+        }
         const auto type = resolve_type(program, unit, Type{name}, {0, 0});
         if (type.form != Type::Named) {
             return {};

@@ -274,6 +274,23 @@ SymbolReference describe(const Unit& owner, const Constant& constant) {
                      module_line(owner.module) + (constant.public_symbol ? "pub " : "") + "const " +
                          constant.name + ": " + display_type(constant.type));
 }
+SymbolReference describe(const Unit& owner, const TypeAlias& alias) {
+    const auto names = keyword_path(owner.source->text, alias.span, "type");
+    auto detail =
+        module_line(owner.module) + (alias.public_symbol ? "pub " : "") + "type " + alias.name;
+    // A placeholder (D227) kept only the name: nothing was written to show.
+    if (!alias.placeholder) {
+        const auto written = display_type(alias.target);
+        detail += " = " + written;
+        if (alias.resolved) {
+            const auto resolved = display_type(*alias.resolved);
+            if (resolved != written) {
+                detail += "\n// resolves to " + resolved;
+            }
+        }
+    }
+    return described(owner, SymbolReference::Alias, first_or(names, alias.span), std::move(detail));
+}
 SymbolReference describe_module(const Unit& owner) {
     const auto& text = owner.source->text;
     const auto names = keyword_path(text, {0, text.size()}, "module");
@@ -317,6 +334,9 @@ void index_declarations(const Program& program, size_t unit_index, ResolutionInd
     for (const auto& constant : module.constants) {
         add(describe(unit, constant));
     }
+    for (const auto& alias : module.aliases) {
+        add(describe(unit, alias));
+    }
     // Imports link each path segment to the identity selected by the module loader.
     const auto& text = unit.source->text;
     for (const auto& import : module.imports) {
@@ -347,6 +367,11 @@ void index_declarations(const Program& program, size_t unit_index, ResolutionInd
             for (const auto& constant : defining.module.constants) {
                 if (constant.name == symbol.name) {
                     target = describe(defining, constant);
+                }
+            }
+            for (const auto& alias : defining.module.aliases) {
+                if (alias.name == symbol.name) {
+                    target = describe(defining, alias);
                 }
             }
         } else if (auto module_found = unit.imports.find(import.alias);
