@@ -1,0 +1,231 @@
+# R4 compiler foundations (R4a-R4d)
+
+ROADMAP.md:231-258, lane A after stopgap S2 (0.3.14). Seams cite main @b44ba6e (R3a merged). Calls D102-D119
+(D100-D101 left to S2). Generic semantics live in step a1's own doc `generics-borrowing.md`; this doc = phase plan +
+seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit, G3 G4 on the step tip.
+
+## Problem
+- 10 rows (the unsafe row moved to H2) = 30 steps -> 4 sub-phases of 6-8 steps (D102).
+- The borrow engine walks the AST: loop fixpoint borrowing.cpp:1913-1997 + `loop_heads` memo (:612), liveness
+  :109-216 + `LoopHeads` :86-94. `State` copies whole (:452-486), `unite` walks all locals (:507-569), `unknown()`
+  lists every result position (:666). S1 table (borrow-stopgap.md:78-85): ~1.1M units per 15-byte `while` over
+  `L16`, chain + nloops3 cubic. Audit #4: depth 15 -> E0002 on valid code. Generic bodies are checked once
+  (step-0 guarantee) -> the engine comes first.
+- E0202 / E0902 mixed: a may-conflict gives E0902 (:962, audit #7). M2 holes give E0902: partial moves :1381,
+  results through owners / refs at checker.cpp:391-406 and :2019-2047.
+- Frontend: `pub fn leak(): Private` is accepted (audit #10, Crux_Arrays_Text_Amendment.md:59). A 257-term flat
+  sum hits the depth bound (parser.cpp:473, #12). A 400k-segment `::` path takes 15-28 s.
+- No generics: E0901 at parser.cpp:433 / :1030 / :1102. `Type` has no args (crux.hpp:349-462). `interface_text`
+  (checker.cpp:3369) carries no bodies. The CGU key (build_cache.cpp:148) assumes a CGU's code comes from its unit.
+- Surface rows not built: `=>` (spec l.91), `wraps` (l.306), `drop T { }` / defaults / `errdefer` / `linear`
+  (l.318-369), `ref struct` (l.216-240). Destructor today = `drop fn T(self: &mut T)` (parser.cpp:1063,
+  checker.cpp:3063-3083).
+- R5 needs more than the rows: `sort_by`, iterator adaptors and stored handlers need closures + `&Interface` (D103).
+
+## Approach
+- R4a engine: a per-function CFG over the existing AST. Backward liveness and forward loan dataflow run as RPO
+  worklists: a block re-runs only when its entry grows. State is copy-on-write, joins skip shared nodes, and result
+  positions stay per-type summaries until projected (D104-D105). A Python reference model checks verdicts
+  differentially (D108). Then the M2 holes and the E0202 / E0902 split, on the new engine.
+- R4b surface (no generics): frontend nits, `=>`, `wraps`, `drop T { }` + defaults, `errdefer` + `linear`,
+  `ref struct`. Every syntax step ships parser + formatter + tree-sitter + TextMate + corpus cases.
+- R4c generics: parse + represent, interfaces, generic fns checked once (params opaque, only bounds count),
+  instances by clone + substitute, emitted in the CGUs that use them (D114-D117); structs / enums / associated
+  types / const generics; `std::ops`.
+- R4d: `&Interface`, closure stages 1-4 (spec l.541), paper code from a1 compiled as tests (dogfood).
+- Lane B seams (R3 rest edits these; R4 never restructures them): checker.cpp:2581-2877 (resolution record
+  helpers), `src/resolution.cpp`, `src/lsp_*.cpp`, modules.cpp overlay (`Loader::overlay`), crux.hpp:928-985.
+  A new declaration kind adds exactly: one `SymbolReference::Kind` value (appended), one `describe()` overload in
+  resolution.cpp, one `record` call at its lookup site. New checker logic lives in new files. crux.hpp additions
+  go before `struct Module` (:712) or at the end of its members. CMakeLists.txt:213 source list is append-only.
+  Parser additions stay inside declaration branches, so R3's recovery work does not conflict.
+
+## File map (main @b44ba6e)
+- `src/borrowing.cpp`: the sites above + E-sites :850-1150, Defer :1849, `run` :2027-2059, `check_borrows` :2063.
+  New `src/borrow_cfg.{hpp,cpp}` (blocks, edges, RPO, worklists).
+- `src/checker.cpp`: `type_nesting_limit` :238, `resolve_type` :484, E0902 :391-406 / :2019-2047, `find_method`
+  :1229, unary / binary :2312 / :2332, `Checker::run` :2878, `check()` declare pass :2907-2980, signatures
+  :2998-3100 (E0204 :3011, destructor :3063-3083), `interface_text` :3369, `crux-deep-1` :3489.
+- `src/parser.cpp`: `path` :311, `type_atom` :383, `type` :418, `tree_limit` :473, enum :984, struct :1018,
+  drop :1063, fn params :1104, body :1133. `src/formatter.cpp`, `tests/formatter/*.cx`.
+- `src/crux.hpp`: `TypeTraits` :223, `Type` :349, `Expr` :503, `Function` :627, `Field` :660, `Structure` :666,
+  `Variant` :675, `Module` :712, `Program` :785.
+- Lowering: `lowering/module.cpp` drop :62, `linkage` :113-119; `lowering/statements.cpp` Defer :243;
+  `codegen/cgu.cpp` `partition` :14-68; `codegen/llvm_api.def` append-only (linkonce_odr + comdat);
+  `build_cache.cpp:148` `crux-cgu-1`; `noop.hpp:24` Counters; `scripts/perf_gate.py:57` COUNTERS.
+- New: `src/generics.{hpp,cpp}` (substitute, clone, instance worklist), `src/interfaces.cpp` (impl table,
+  coherence, bounds), `src/std_ops.cx` (embedded, D118), `tests/borrow_model/{model,gen}.py` +
+  `tests/test_borrow_model.py`, `tests/r4_paper/*.cx`, `scripts/gen_project.py --generics`.
+- Editors: `editors/tree-sitter-crux/grammar.js` + `test/corpus/`, `editors/vscode/syntaxes/crux.tmLanguage.json`,
+  `scripts/check-editor-grammars.py`. Docs: IMPLEMENTATION.md code table; the `docs/manual/` chapter once M has it.
+
+## Calls (planner defaults; user may overrule)
+102. D102: order R4a engine -> R4b surface -> R4c generics -> R4d closures; each sub-phase ends with gates + a bump.
+     Generics come last because `Linear` / ref-struct bounds and the check-once guarantee need the final engine and
+     types. Alt: generics right after R4a (earlier on the R5 path; the surface rows then rebase on generic code).
+103. D103: R4d is not in the rows: `&Interface` + closure stages 1-4, needed by R5 `sort_by`, adaptors and
+     handlers. Range-`for` syntax is unspecified (spec l.252) -> open question for the user, not built; std loops
+     use `while` + `match it.next()`. Alt: closures as R5 step 0.
+104. D104: CFG = blocks of pointers into the existing AST (no new IR). Transfer = today's `statement` / `evaluate`
+     per node; `live_before` / `live_after` filled as now. Alt: a MIR-style IR (P2 may want one; it doubles the
+     rule surface now).
+105. D105: State copy-on-write (persistent locals map, shared values: copy O(1), `unite` / `==` skip identical
+     nodes). Result positions kept as per-type "all pending" summaries, expanded on projection. Alt: delta sets per
+     edge.
+106. D106: linear gate `test_borrow_scaling`: each S1 probe, the audit #4 depth case and the 260-chain, at n and
+     4n -> units ratio <= 4.4, units / source byte <= 9 (D52 k), Release CPU ratio <= 6. Fast tier at small n,
+     `slow` label at S1 sizes. G9 only at the c8 / d6 ends (in R4a / R4b the perf-gate counters prove codegen is
+     unchanged).
+107. D107: after a4, keep the meter + per-body budget (linear in source; guards against lattice-height worst
+     cases), recalibrate F / k, and drop `--borrow-work-scale 0` from tests that now fit. Alt: delete budget + flag
+     (ROADMAP "if no longer needed").
+108. D108: the model is Python, independent of the C++ (bugs not correlated). Core rules only: init, move,
+     `&` / `&mut`, last use, `from`, if / while / break / return; extensible for H2's provenance model (amendment
+     l.290). Verdict classes: agree / imprecise (model ok, compiler E0902) / over-strict (model ok, compiler
+     E0202) / unsound (compiler accepts, model rejects). Gate: unsound = 0; the other two never above the a2
+     baseline. Alt: a C++ model on the shared parser.
+109. D109: E0202 = any may-conflict, with two messages: certain ("conflicts with loan at <span>") and path ("may
+     conflict: loan live on a path through <span>"). E0902 only when alias identity is lost. Capabilities
+     `conservative_analysis_diagnostic` stays E0902.
+110. D110: partial moves are allowed out of aggregates without a custom destructor. Reinitializing the field
+     restores the aggregate; a whole use names the moved field (E0206); destructor types are rejected (spec l.340).
+     Optional / result rules exactly as spec l.263 / l.308; no new syntax.
+111. D111: `errdefer` runs on every error exit, including `return call()` / `return r` whose value is `err` at run
+     time (tag test), not only a spelled `err(...)` or a failing `try`. Alt: syntactic only (spec l.355 reads
+     both ways; ask the user at b5 review).
+112. D112: `drop fn` is removed with no compat: the old spelling -> E0003 "write `drop T { }`". Examples + tests
+     (~40 uses) migrated by a scratch script (not committed). `self` is passed by address, no copy (spec l.336).
+113. D113: `ref struct` = `TypeTraits::borrowed` + loans held in the value's reference set (as views work today);
+     `Function::borrow_from` becomes a field path. Generic containers of ref structs: rejected by default unless
+     generics-borrowing.md says otherwise (spec l.235).
+114. D114: `Type` gains `args` (shared) + `Form::Parameter`. Canonical name = `module.Name<arg,arg>`, so the
+     name-keyed maps (`program.structures`, `nominal_layouts`, `type_facts`, interning) need no rekey; instances
+     register under that name.
+115. D115: generic bodies are checked and borrow-checked once (params opaque; only bounds give methods / `Copy`).
+     Instances = AST clone + substitution, never re-checked. `CRUX_INTERNAL_RECHECK_INSTANCES=1` re-checks every
+     instance; any diagnostic = ICE (guarantee test, full suite at c8 / d6). Type arguments are inferred from the
+     call's arguments + expected type only; otherwise explicit args (E0401).
+116. D116: instances are lowered in each CGU that uses them: O0 `linkonce_odr hidden` + comdat, O2 `internal`.
+     Private items a public generic body reaches become `external hidden`. Link name = base + `$g` + 32 hex of
+     BLAKE3(canonical args); debug / display keep the spelling. The CGU key folds the source fingerprint of each
+     unit whose generics it instantiates (coarse; a body hash -> P2). Alt: instances in the provider's CGU (the
+     provider then rebuilds on every new use).
+117. D117: instantiation is bounded only by the existing representation limits: depth <= `type_nesting_limit`
+     (checker.cpp:238), new type text inside `type_name_budget` (crux.hpp:803-809) -> E0002. No instance-count
+     cap. New counter `instances` (timings 0.2, additive).
+118. D118: one method name per receiver type across inherent methods + all impls (spec l.95) -> E0404. Two bounds
+     giving `T` the same method name -> E0405 (rename; no qualified-call syntax yet). `Copy`, `Linear` and
+     `std::ops` are declared in `src/std_ops.cx` (Crux, embedded like the runtime), so R4 does not depend on R2's
+     `stdlib/`. Alt: wait for R2's std package.
+119. D119: each sub-phase end takes the next free patch at merge (CMakeLists.txt:2). Lane B's planned numbers
+     (debug-sanitizers.md:89, int128.md) shift; the merging lead edits both docs. R4d end = 0.4.0 (spec M4 entry).
+     Codes: E04xx generics / interfaces / closures, E0116 private type in a pub interface, E0206-E0209 partial
+     move / ref struct / linear, E0211 drop form, E0304-E0305 wraps.
+
+## Steps
+### R4a borrow engine + M2
+- a1 [O] `generics-borrowing.md` (ROADMAP row 1 in full): plain `T`, `Copy` / `Linear` bounds (later `ref`),
+  closure + associated-type borrow rules, `from` defaults, the check-once guarantee (D115), an adversarial catalogue
+  (Rust soundness issues, NLL / Polonius problem cases), paper code (iterators, Map, sort_by, Rhift GPU API, Ptah
+  handlers) each tagged with the step that compiles it, restrictions that can be lifted later. Check: reviewer high.
+- a2 [O] Reference model + generator (D108), ctest `borrow-model` (fast: 300 seeds; `slow`: 20k). Baseline class
+  counts vs today's cruxc go in Notes. Check: unsound = 0 (else blocker -> report). Fail-on-old: a scratch build
+  with one conflict check disabled -> the model flags it.
+- a3 [O] `borrow_cfg`: blocks + edges for if / while / for / break / continue / return / match / try / defer exits;
+  a backward liveness worklist replaces `liveness()` + `LoopHeads`. Check: verdicts unchanged across the suite; new
+  live sets are a subset of the old on the corpus (temporary diff hook, removed in commit 2); unsound 0; liveness
+  work linear at depth 15 / 60.
+- a4 [O] Forward loan worklist + CoW State + result summaries (D105); delete `loop_heads`; remap the meter sites.
+  Check: `test_borrow_scaling` (D106) RED on old (whiles, discards, chain), green on new; every verdict the same
+  or model-justified (listed in Notes); perf gate: `borrow_work` re-recorded with 10k cold <= 191574, other
+  counters exact. Reviewer high. Stop if: a probe stays > 9 units/byte -> report data (the budget still bounds it).
+- a5 [O] Recalibrate (D107; S1 probes rebuilt in `C:\repos\tmp\r4a\`) + borrow-stopgap.md Notes; E0202 / E0902
+  split (D109). Check: one message test per case, RED on old (E0902 on may-conflict); D54 tests re-sorted.
+- a6 [O] Partial moves + optional matching (D110). Check: one test per rule + model cases; RED on old (E0902 :1381).
+- a7 [O] Results through owners / refs: the obligation follows the owner path; a deref-move or match discharges
+  it. Check: tests; RED on old (E0902 at checker.cpp:391-406 / :2019-2047).
+- a8 [S] Phase end: G1-G8 + G3 G4 G10 G5 G6, fuzz replay (borrow stage) + a libFuzzer borrow run by run count,
+  model slow tier, IMPLEMENTATION.md codes, ROADMAP ticks (CFG row, M2 row), bump (D119).
+
+### R4b surface
+- b1 [S] Nits: #10 (pub signature / field / payload naming a non-pub type, aliases followed -> E0116); #12 (a flat
+  chain = one tree level, checked + lowered iteratively); `::` path (profile, fix the quadratic site). Check: each
+  RED on old (accepted / E0002 / > 10 s Debug at 400k segments).
+- b2 [S] `=>` bodies (spec l.91): the parser at :1133 builds `{ return e; }` / `{ e; }` and sets
+  `Function::expression_body` for formatter round trip; `=> {` -> E0003 "use a block body". Formatter, grammars,
+  corpus. Check: void / value / `fails` (`=> ok(v)`, `=> call()`) tests, fmt idempotent, grammar check.
+- b3 [O] `wraps` (spec l.306): parse in the enum loop :984; one-step wrap in `try` / `return call()`; E0304
+  duplicate wrap; E0305 for chains and for optional / ref / Result targets; `match .io { cause }`; traces when H1
+  has them; examples updated; `crux-deep-2`. Check: rejection tests, run tests O0 / O2.
+- b4 [O] `drop T { }` + field defaults (D112): owned `self`; moved-out fields skipped, the rest dropped in reverse
+  order; defaults = const exprs (constant folding), privacy per spec l.322; interface text carries the defaults.
+  Check: `trace_resources` tests for cleanup order, migration script run, G5 diff explained.
+- b5 [O] `errdefer` (D111) + `linear struct`: error-only cleanup entries in the one cleanup list. A linear value
+  must be consumed on every success exit (E0208 names the consumers); aggregates with linear fields are linear,
+  never copyable; `discard` rejected. Check: trace tests on both exit kinds, rejection tests, model cases.
+- b6 [O] `ref struct` I (D113): marker; borrowed fields only there (E0204 :3011); storage limits (E0207);
+  one-scope loans incl. field assignment; copyability; destructor runs before the loans end. Check: a rejection
+  test per storage site; model cases.
+- b7 [O] `ref struct` II: `from self.field`; the spec's `Tokens` example runs; asset-packer + small Rhift-style API
+  test (spec l.240); self-reference rejected. Check: run tests O0 / O2, model differential.
+- b8 [S] Phase end: the a8 set + fuzz seeds for the new syntax, manual chapter list, bump.
+
+### R4c generics
+- c1 [O] Parse + represent (D114): `<T: A + B, const N: usize>` on fn / struct / enum / interface / alias; type args
+  in types; the expression rule of spec l.423 with a parser test per ambiguous form; formatter, grammars. Any use
+  past parsing -> E0901 "not checked yet". Check: parser tests, fmt idempotent, corpus, non-generic counters exact.
+- c2 [O] Interfaces + impls on concrete types: `interface`, `impl I for T`, `Self`, associated `type Item = ..`,
+  coherence (spec l.422), one impl per (I, args, T), completeness, lookup in `find_method` (D118); interface text
+  lists impls (`crux-deep-3`). Check: one rejection test per rule.
+- c3 [O] Generic fns checked once (D115): opaque params, bound methods, `Copy` / `Linear` from bounds, inference,
+  borrow check once. Calls stay E0901 in executables. Check: body errors reported once, at the definition.
+- c4 [O] Monomorphize + lower (D116, D117): instance worklist, clone + substitute, mangling, linkonce + comdat;
+  `partition` places instances in the CGUs that use them; the key folds providers; `crux-cgu-2`; counter
+  `instances`. Check: run tests O0 / O2, Win + Linux. Incremental: editing a provider's generic body rebuilds the
+  using CGU (RED with the fold removed in scratch). `incremental_fuzz.py` with generic edits, 500 seq. Polymorphic
+  recursion -> fast E0002. Reviewer high + verifier (cache key).
+- c5 [O] Generic structs / enums, associated types in generic code, generic aliases: per-instance layout / traits /
+  drop. Check: `tests/layout_probe.cpp` vs clang (`Pair<u8, u64>` ..), drop traces.
+- c6 [O] Const generics: `const N` params, `f32[N]` in signatures, `Mat<R, C>`, folded at instantiation. Check:
+  tests incl. mismatch rejections.
+- c7 [O] Operators: the `std::ops` table + Crux_Systems_Hardware_Amendment.md:390 (D118); binary / unary at
+  checker.cpp:2332 / :2312 dispatch to impls for user types; compound assignment for copyable types; floats get no
+  `Order`. Check: one test per operator incl. a trapping impl -> panic exit; non-overloadable operators rejected.
+- c8 [O] Phase end: the a8 set + G9 with `gen_project.py --generics` (compile time + code size vs a monomorphic
+  twin, spec l.443), recheck-instances over the full suite, friction-log review, bump.
+
+### R4d closures + dyn + dogfood
+- d1 [O] `&I` / `&mut I`: object safety (spec l.445), fat ref {data, vtable}, linkonce vtables per (impl, I). Check:
+  run tests, escape rejections.
+- d2 [O] Closure stage 1: non-capturing `fn(..): R { }` / `=> e`, `fn(A): R` pointer type, named fns coerce. Check:
+  tests, grammars.
+- d3 [O] Stages 2-3: borrowing closures (anonymous ref struct), Fn / FnMut / FnOnce chosen by the body, static
+  dispatch through bounds, `&Fn` through d1. Check: ownership rejections per stage (spec l.541), model cases.
+- d4 [O] Stage 4: `[move x]`, `own Fn..` through `new`, the all-owned rule. Check: trace tests (each capture dropped
+  once).
+- d5 [O] Dogfood: a1's paper code as `tests/r4_paper/` run tests (iterators over Slice, sort_by, fixed-capacity Map
+  with `Hash + Eq`, linear GPU command buffer, `own FnMut` handlers); each pain point -> a friction-log entry.
+  Check: all compile + run O0 / O2.
+- d6 [O] R4 end: the c8 set + spec stage table / IMPLEMENTATION.md status, 0.4.0, ROADMAP R4 ticks, STATE.
+
+## Verification
+- Per step: its named check + the exit gate per commit, G3 G4 on the tip. Fail-on-old shown in the commit body:
+  a2 mutation, a4 scaling, a5 messages, a6 / a7 E0902 sites, b1 nits, c4 stale CGU.
+- Engine: model differential unsound = 0 at every step from a2; recheck-instances (D115) green from c4.
+- Perf counters: a4 re-records `borrow_work` (<= old 10k cold). Every other step: perf-gate counters exact
+  (gen_project uses none of the new syntax). c4 adds `instances` = 0 on gen 10k. G9 at c8 / d6: no D43 row
+  regresses > 5% vs the cached R4a-end baseline; the `--generics` shape is reported.
+- Debug-info rule (ROADMAP:13), once H1 is on main: instances + closures get DISubprograms + a debugger script test.
+
+## Format bump + security
+- Versions (D119): R4a, R4b, R4c ends -> next free patch; R4d end -> 0.4.0. Timings 0.2 additive (`instances`);
+  expected.json re-recorded at a4 and c4. Diagnostics schema unchanged (new codes only).
+- Key prefixes: `crux-deep-1` -> 2 at b3 (interface text gains wraps / defaults / linear / ref / drop form) -> 3 at
+  c2 (generic signatures + impls); `crux-cgu-1` -> 2 at c4 (provider fingerprints). build_id already keeps
+  compilers apart; the bumps record the format change. `crux-input-2`, `crux-cache-5` and the runtime are unchanged.
+  Capabilities JSON (main.cpp:166) lists each new feature at its sub-phase end.
+- Security review (untrusted source): the parser in every syntax step (fuzz seeds + replay, all stages);
+  instantiation DoS (c4, D117 tests); CGU key correctness (c4, reviewer high + verifier: a stale object = wrong
+  code); borrow soundness (a2-a4, the model = mitigation test, reviewer high); cleanup order (b4 / b5 trace tests).
+
+## Notes (filled per step)

@@ -234,6 +234,9 @@ workspace symbols), incremental frontend for per-keystroke latency, measured lat
 
 ## R4 Compiler foundations for library growth
 
+Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 (a1-a8) -> R4b surface (b1-b8)
+-> R4c generics (c1-c8) -> R4d `&Interface` + closures + dogfood (d1-d6, 0.4.0). Rows below map to its steps.
+
 - [ ] R4 step 0 (before any generics code; user 2026-11-18): design doc `docs/architecture/generics-borrowing.md`:
       default meaning of plain `T` (owned, maybe non-copyable, not `ref`, not `linear`; opt-in bounds `Copy`,
       `Linear`, later `ref`), closure + associated-type borrow rules (`from` defaults); guarantee "checked generic

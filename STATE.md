@@ -20,7 +20,10 @@ Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 3 lanes, order = RO
   `docs/architecture/r4-foundations.md` being planned, D102-D119).
 **NEXT B:** R3 rest (doc `docs/architecture/editor-tooling-r3.md` being planned, D201+) -> H1 -> R1d -> R2.
 **NEXT C:** T1.1 (`t1-1-bench-flags`) in review -> T1.2-5 (`gate-speed-t1.md` `### 2`..) -> M manual.
-Overnight lead calls (user 2026-11-19: decide, review in morning): R3a merged via merge commit not ff (Zed pin).
+Overnight lead calls (user 2026-11-19: decide, review in morning): R3a merged via merge commit not ff (Zed pin). Plans saved
+as written by planners: `editor-tooling-r3.md` (D201-D221), `r4-foundations.md` (D102-D119; 4 sub-phases, R4d =
+closures + `&Interface` added, D103). Range-`for` syntax unspecified (spec l.252) -> std uses `while` + `next()`
+until you decide.
 Old list (superseded by Order block): H1 debug+san (amend §4) -> R1d `int128.md` -> R2 -> R3 (rename 1st; `r3-best-editor`) -> R4 -> H2-H7
    (rawmem layout atomics cond codegen SIMD) -> P2 -> R5 -> R6 -> H8 -> H9 -> G/S.
 User review: fast-builds.md "Calls" D14 (speed claims quote `c_byptr`), D15 (timings schema 0.2), D17 (link guard
