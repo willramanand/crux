@@ -38,7 +38,7 @@ no-op check in crux.exe, cruxc spawned on miss), D71 (context names cruxc by pat
 public totals missed at 100k, frontend; budgets kept), D73 (Win serial cold +6-9% wall, cause unmeasured, accepted
 for 0.3.13, measure next); D44-D54; D87 (stopgap: refusal <= 10 s Debug CPU, not 3 s); D98 (T1: `--jobs` ninja
 twins only), D99 (T1: Windows load = every Windows build tool + CPU %); D127 (same-interface impls w/ different args
-exempt from D118 E0404; ambiguous `.mul` -> E0405).
+exempt from D118 E0404; ambiguous `.mul` -> E0405); D140 (model: over-strict = any E02xx; copyable-ref `move` out of subset).
 ## Gotchas
 - Crew: max 3 builders (lanes A B C); T1.4 carry: exclude Windows ancestor procs from D99 load (T1.1 nit); agents never run `build/cruxc.exe`; scratch only `C:\repos\tmp\<short>\`. Tiers: `test-tiers`.
   0.3.10 refuses >128-module projects (A/B baselines need caps lifted). Fail-on-old swap: touch + rebuild.
