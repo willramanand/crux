@@ -15,7 +15,7 @@ ROADMAP.md:174-176; Debug unless noted):
 - Out of scope: long `::` type path (400k segments; parser / resolver, not borrow work) -> stays R4.
 
 ## Approach
-Thread-local meter beside `liveness_loops()` (:86-95); `run()` (:1963) resets it + sets the budget. Units = facts
+Thread-local meter `borrow_work()` / `charge()` (src/borrowing.cpp, top of file); `run()` resets it + sets the budget. Units = facts
 touched: State copy (sum of locals' facts + held + deferred), `unite(State)` / `unite(Value)` (b's facts),
 `State::operator==` (:444-447), `unknown()` (positions built), 1 per `statement` (:1644) / `evaluate` (:1199) visit,
 |Live| per liveness loop round (:178-190). Over budget -> `source.fail("E0002", ...)` at function span; Stop unwinds,
@@ -67,7 +67,7 @@ schema, cache key, capabilities unchanged. Security: untrusted source -> DoS bou
 
 ## Notes (filled per step)
 ### S1 (branch stopgap-s1-meter)
-Meter: `borrow_work()` + `charge()` beside `liveness_loops()` (thread-local, saturating); `run()` resets it,
+Meter: `borrow_work()` + `charge()` (thread-local, saturating; `liveness_loops()` gone since R4a.3, sites remapped R4a.4); `run()` resets it,
 `check_borrows` returns the sum -> `Counters::borrow_work` -> timings `counters.borrow_work`. Sites: State copy ctor
 (`facts(State)`: per local 1 + value facts + pending results, + held + deferred args), `unite(Value)` (b's facts),
 `unite(State)` (b's locals / held / deferred counts + a's held (dedupe scan) + facts of locals only in b),

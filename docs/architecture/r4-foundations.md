@@ -142,7 +142,7 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
 - a3 [O] `borrow_cfg`: blocks + edges for if / while / for / break / continue / return / match / try / defer exits;
   a backward liveness worklist replaces `liveness()` + `LoopHeads`. Check: verdicts unchanged across the suite; new
   live sets are a subset of the old on the corpus (temporary diff hook, removed in commit 2); unsound 0; liveness
-  work linear at depth 15 / 60.
+  work linear at depth 15 / 60 for the nested shape; the loan chain within depth + 3 passes (Notes a3).
 - a4 [O] Forward loan worklist + CoW State + result summaries (D105); delete `loop_heads`; remap the meter sites.
   Check: `test_borrow_scaling` (D106) RED on old (whiles, discards, chain), green on new; every verdict the same
   or model-justified (listed in Notes); perf gate: `borrow_work` re-recorded with 10k cold <= 191574, other
@@ -280,3 +280,46 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   (old 1240 -> 17080). Loan chain d15 1599 / 249, d60 21174 / 924 (old 914 -> 11714): its live sets grow with
   depth and one link crosses one back edge per pass, so the bound is depth + 2 passes, not linear; the forward
   pass (a4) has the same chain shape.
+### a4 (branch `r4a-4-loans`, BLOCKED: D106 gap, see D142 proposal)
+- `borrow_cfg::build_forward(body)`: statement-granular forward graph (Steps: Enter / Simple / Close / Prune / ClearHeld /
+  ArmExpr / Return / End; static scope level per step; Close names the scope's declared symbols: bindings, `if let`
+  and arm payloads, and the call temporaries (`Expr::Temporary`) of its statements). Own graph, not the
+  a3 liveness `Graph` (that one splits at `try` + match-expression arms; expressions stay atomic here). `forward_rank` = RPO.
+- `forward()`: min-heap worklist on RPO; a block re-runs only when its entry changed; entries accumulate (unite) only at
+  loop heads. `loop_heads` / `loop_depth` / `Flow` deleted. CoW State (D105): 16-way persistent trie `Locals`, path
+  copy on write; `merge` / `==` skip shared subtrees + leaves. Result summaries `{base.., every_result, k}`
+  (`summary_types[k]`), expanded one level by `expand_toward`, projected by `type_at`. `close` is O(declared).
+- Meter sites: State copy (1 + held + deferred facts; the borrower set is one vector copy), `unite(State)` (1 per
+  shared-in subtree + leaf unites + the borrower set it takes in), `unite(Value)`, leaf `==`, `unknown()` summaries,
+  statement / expression visits, `prune` (one unit per holder scanned), `close` (the borrower set once, when a closing
+  local held references), liveness |head set| (D141).
+  Test hook: `CRUX_INTERNAL_LIVENESS_WORK=1` also prints `forward-work <fn> runs= steps= scans= prune_scans=
+  end_locals= units=`.
+- Borrower set (`State::borrowers`): ids of the locals that may hold references (a superset), so `prune` visits those,
+  not every local. `prune` drops an id once it cleared the local, so n unused borrowers cost n scans in all, not one
+  per later statement. Before it was every local with a borrow type and its scans were off the meter: n unused
+  `let b_i = &a;` then n `if (c) { }` ran 5.1 s (n = 2000) / 34 s (4000) / 130 s (8000) Debug with units linear (30k /
+  60k / 120k), accepted at the default budget. Now 32k units and 1.0 s at n = 2000. A live holder is scanned at every
+  prune: n borrowers used after n branches are 8 n^2 units (8.0M at 1000, 32M at 2000), refused at the floor from
+  ~800; 3000 is refused in ~2 s (`test_borrow_work_budget` "live borrowers"). Gated by `test_borrower_scans_linear` (`prune_scans`) + the
+  `borrowers` scaling probe. Temporaries: a4's first cut never closed them (the scope lists held only bindings,
+  `if let` and arm symbols), so they stayed in the state for the rest of the body; `test_forward_temporaries_close`
+  pins `end_locals`. An arm of a `match` expression closes its payload bindings only: its temporaries close with the
+  enclosing statement's scope.
+  Join reads each predecessor edge's out slot by (from, successor index): O(in-degree) per run, so a wide `match`
+  (one block, N arms) stays linear; the scans are off the meter, gated by `test_forward_join_scans_linear` +
+  the `widematch` scaling probe.
+- Verdicts: borrow-model fast 110 / 187 / imprecise 3 / over-strict 0 / unsound 0 (= a3); fast ctest green.
+- Units, n -> 4n (u/B at 4n; old in parens): whiles 15->60 281 -> 1091 0.81 (old 23628 u/B), seqloops 454 -> 1804 0.71
+  (old 15.3), discards 115 -> 430 0.31 (old 53908): linear, gated. Open: nloops2 3539 -> 104594 25.7 (old 46), nloops3
+  17917 -> 277462 99.4 (old 3750), chain 27575 -> 1229075 659 (old 654), depth 2938 -> 30568 13.5 (old 372).
+- Why open (plan gap): chain = n + 1 rounds x n statements (lattice height n; block granular worklist cannot beat
+  it, 7883 steps at 60); depth: one ref carries n distinct loans (fact sets size n at n points); nloops2/3: liveness
+  live sets grow per nesting level + nested heads need depth + 2 passes (liveness visits 482 -> 7322). Dense sets ->
+  output itself quadratic; D106 "<= 9 u/B, ratio <= 4.4" unreachable for these without sparse propagation.
+- D142 (proposed, open): gate nloops2 / nloops3 / chain / depth by the budget only (D107) + quadratic bound, or a4b:
+  sparse def-use propagation + loan interning per place + loop-forest liveness (2 passes).
+- Full ctest open: `test_borrow_work_budget` (whiles / seqloops / discards now fit the budget: the a4 win; chain 160
+  reaches 5.2M units in ~10 s Debug = CPU bound D87 at edge: units now ~4x costlier in time -> a5 recalibration),
+  `test_borrow_work_scale_joins_noop_key` (L16 fixture fits). project fixture -> loan chain 150 (~49 s test).
+- perf gate: Win `borrow_work` 191554 -> 93276 re-recorded; Linux not yet.
