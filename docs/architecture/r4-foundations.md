@@ -189,6 +189,11 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      the callee before it is handled" (the callee could store over it, like a direct `*q = ok(..)`).
 150. D150 (a7): `move *p` of a non-copyable payload through an owner stays E0902 (D146 scope: partial / deref
      moves out of owned allocations); a copyable payload moves out with its obligations (`let b = move *p`).
+151. D151 (a8): the phase-end libFuzzer borrow run = `scripts/run-libfuzzer.sh 600000 borrow <frozen suite corpus>`
+     (D96 style: a run count, not a time). Seeds: examples/, tests/fuzz/regressions, the conformance fixtures
+     frozen by `ir_snapshot.py freeze`, each <= 16 KiB; `-max_len=16384` (the suite's scaling probes run at ~36
+     exec/s and starve mutation; their bounds have own tests). ~500-900 exec/s on WSL -> ~15 min. R4b / R4c ends
+     reuse it. Alt: the P1c count (28.2M) = ~10 h at this rate.
 
 ## Steps
 ### R4a borrow engine + M2
@@ -457,3 +462,18 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   imprecise 3 / over 0; slow 7931 / 11970 / imprecise 51 / over-strict 48 / unsound 0 (= a6).
 - Over-strict, recorded: `&mut self` methods reinstate the receiver's results (D149); a match through a
   reference parameter does not discharge the caller's value.
+
+### a8 (branch `r4a-8-phase-end`; D151; 0.3.15)
+- a7 nits: one `unidentified_referent` constant for the two E0902 sites; `test_result_indirection_rejections`
+  pins reads through returned borrows (`match *pick(&r)`, `let s = *pick(&r)`, `match *getr(&b)`): E0301, the
+  owner keeps the obligation (over-strict like a reference parameter); accepted once the owner handles it.
+- Security review `docs/audits/2026-11-20-r4a-borrow-security.md` (10 rows). Finding fixed: partial-move
+  bookkeeping scanned every moved field per access / assignment off the meter (2000 fields ~10 s Debug, 4000
+  51 s; units linear). Now binary-search lookups, range erase, shifted entries charged (reverse-order 4000 ->
+  E0002 in ~1 s), equal-list joins in place: 4000 fields 0.75 s. Tests `test_partial_move_bookkeeping_bounded`
+  (RED on old: invoke timeout), probe `partialmoves` (fast units, slow CPU ratio; G3 on the stale a7 binary
+  timed out at 4000 = RED), `test_borrow_stage_at_depth_limits` (limit 680 levels at 256 MiB, 19 at 8 MiB).
+- borrow-model slow (new binary): agree 7931 / 11970, imprecise 51, over-strict 48, unsound 0 (= a7). G5 vs the
+  a7 compiler (2297 frozen suite fixtures): 2772 IR files identical, 0 differ. libFuzzer borrow (D151): 600000
+  runs, 0 findings, cov 22727 -> 23372, corpus 1224 -> 3362, 36 min WSL (~280 exec/s, 16 KiB max_len).
+- Debt collected: ROADMAP R4 "Hardening debt (R4a phase end)"; manual sign-off: ROADMAP "R4a sign-off".

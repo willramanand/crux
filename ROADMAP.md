@@ -274,8 +274,8 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
       - [x] a1 doc (D120-D129); [x] a2 reference model + generator (ctest `borrow-model` / `borrow-model-slow`,
         unsound 0, D108, D140)
 - [ ] General generics (monomorphized structs/functions), needed by `Array<T>`, `Map`, `Slice<T>` APIs
-- [ ] Remaining M2: ~~optional matching, partial moves~~ (R4a.6: `if let` on `&o` / `&mut o`, local partial
-      moves; D146, D147), result obligations through owners/refs
+- [x] Remaining M2: optional matching, partial moves (R4a.6: `if let` on `&o` / `&mut o`, local partial
+      moves; D146, D147), result obligations through owners/refs (R4a.7, D148-D150)
 - [ ] `ref struct` borrowed structs (spec §6, user 2026-11-18): one scope, `from self.field`, storage limits;
       before R5 collections/iterators. Design pass done: generics+operators + closures specified (§11); implement with R4 generics
 - [ ] Expression bodies `=> expr` (spec §4, user 2026-11-18): named functions first (parser, formatter, LSP/editor
@@ -284,7 +284,7 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
       `return call()`; duplicate-wrap + chain rejection tests, traces, `match .v { cause }`; update fallible examples
 - [ ] Destruction redesign (spec §9, user 2026-11-18): `drop T { }` with owned `self` (fields may move out),
       field defaults (const), `errdefer`, `linear struct` must-finish types; replace `drop fn` (no compat)
-- [ ] CFG worklist borrow/liveness (linear in loop nesting) + E0202/E0902 split (audit #4, #7). Absorbs old P1d
+- [x] CFG worklist borrow/liveness (linear in loop nesting) + E0202/E0902 split (audit #4, #7). Absorbs old P1d
       borrow scaling (fast-builds.md "Step 1c"): sequential loops / many live borrows quadratic, nested loops with
       locals ~d^4, joins x live result positions (40 empty `while` over `L16` param 31 s Debug), just-under-floor
       result budget ~20 s Debug / 2 s Release per 1-2 KB, long `::` type path quadratic (400k segments 15-28 s);
@@ -292,7 +292,20 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
       - [x] a3 `borrow_cfg` + liveness worklist (`test_liveness_work_linear`, D141); [x] a4 loan worklist + CoW
         State (D142 superlinear shapes pinned + budget-bounded, D143); [x] a5 recalibrate (k 9 -> 7, F kept: D144)
         + E0202 / E0902 split (D109, D145); [x] a6 partial moves + optional matching (D146, D147); [x] a7 results through owners / refs
-        (D148-D150); [ ] a8 phase end ..
+        (D148-D150); [x] a8 phase end (0.3.15; security review `docs/audits/2026-11-20-r4a-borrow-security.md`,
+        libFuzzer borrow D151). Not linear yet: D142 shapes (nloops2 / nloops3 / chain / depth) pinned + bounded
+        by the S2 budget (kept) -> R4a+; long `::` paths -> R4b b1
+      - [ ] Hardening debt (R4a phase end): CoW leaf copy in `Locals::at` uncharged (bounded by the next join's
+        charge; audit #4); `resolve_and_typecheck` quadratic on wide matches (32000 arms 5.8 s Debug; a4 Notes);
+        borrower prune scans 8 n^2 units (budget-bounded, R4a+ sparse def-use); over-strict, recorded: `&mut self`
+        reinstates the receiver's results (D149), a match through a reference parameter or a returned borrow does
+        not discharge the caller's value (a7, a8 pins); E0902 sites left: results through multi-target refs,
+        loop-carried reborrow identity, retained loans into owning temporaries, partial moves through refs / owners;
+        model slow tier imprecise 51 / over-strict 48 (unsound 0)
+      - [ ] R4a sign-off (user): `crux check` + `crux run` a small program using partial moves (`move s.f`, then
+        reinitialise), `if let v = &o`, and a `Result` field matched through `&B` / `own B`; confirm each rejection
+        reads well in the editor (E0202 may-conflict note, E0206 partial move, E0301 through an owner, E0902
+        multi-target); `pwsh -NoProfile -File scripts/gates.ps1 -Gates G1,G8,G2,G7,G3` on main passes
 - [ ] Reject private types in `pub` interfaces (audit #10, spec clarified); iterative operator chains (#12)
 - [ ] Operator interfaces (§11 table + amendment §5 rule 10: `BitAnd` `BitOr` `BitXor` `Shl` `Shr` `BitNot`), with
       generics; tests per operator incl. trap behaviour
