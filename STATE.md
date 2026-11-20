@@ -18,10 +18,9 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
 Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 3 lanes, order = ROADMAP "Order" block.
 **NEXT A:** R4a.4 forward loan worklist + CoW State (`r4-foundations.md` `### R4a` a4). a3 done (`r4a-3-cfg`:
   `src/borrow_cfg.*`, Notes a3; user review D141). a4: reuse `borrow_cfg::Graph`; chain shape = depth + 2 passes.
-**NEXT B:** R3b.5 split lsp_server.cpp + request table + security review 1 (`editor-tooling-r3.md` `## Steps: R3b`
-  step 5). R3b.4 done (`r3b-4-grammars`, Notes `### R3b.4`; Zed `rev` = grammar commit, re-pin if rebased; ctest
-  `editor-grammars` skips without `npm ci` in both editor dirs). R3b nits: Notes "Phase-end carry". User review:
-  D227, D228, D229 Alias hover/definition, D230 grammar script drops concat fragments.
+**NEXT B:** R3b.6 completion (editor-tooling-r3.md `## Steps: R3b` step 6). R3b.5 done (`r3b-5-lsp-split`, Notes
+  `### R3b.5`: `src/lsp/*`, request table, bench baseline `benchmarks/lsp/2026-11-20/`). R3b nits: Notes "Phase-end
+  carry". User review: D227-D230, D231 InvalidParams + caps.
 **NEXT C:** T1.5 validation + publish (gate-speed-t1.md `### 5`). T1.4 done (phase_end.ps1, D137-D139: user review; no full run yet)
 Overnight lead calls (user 2026-11-19: decide, review in morning): R3a merged via merge commit not ff (Zed pin). Plans saved
 as written by planners: `editor-tooling-r3.md` (D201-D221), `r4-foundations.md` (D102-D119; 4 sub-phases, R4d =

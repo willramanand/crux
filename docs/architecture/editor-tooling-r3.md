@@ -171,6 +171,11 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
      real: `[value; count]`. R3b.5: a constant operand whose brackets balance (outside strings / comments) is a whole
      source joined to a runtime prefix / suffix and stays a fixture; only cut operands drop. Gated 455 -> 495
      (= 512 - the 17 fragments), report-only 889, 0 gated failures, `--vscode` clean.
+231. D231 (R3b.5): request params that miss the table's shape (no `textDocument.uri` string, position / range
+     members not integers in 0..2^31-1) answer -32602 InvalidParams naming the member; before they answered `null`
+     or an empty result. An unknown method's -32601 message echoes at most 128 bytes of the name. Caps:
+     documentSymbol 1000 symbols counting children (first 1000 in pre-order + showMessage warning), hover 64 KiB (cut at a UTF-8
+     boundary + `// ... hover truncated` line). A refused document (too large / outside roots) still answers `null`.
 
 ## Steps: R3b (diagnostics, R1c, CRLF, E2)
 1. [x] [O] Phase-fn split (commit a: no behavior change, ir_snapshot + full Debug identical) -> per-declaration
@@ -187,7 +192,7 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
 4. [S] R1c grammars (Tree-sitter + TextMate: `type` item, `SliceMut`, `[e; n]`, expressions in type `[...]`),
    corpus cases, Zed `rev` re-pin; `Alias` symbol kind (hover shows both spellings, definition). Check: grammar
    script 0 gated failures (was 24/547) + `--vscode`; ctest `editor-grammars`; test_lsp alias case.
-5. [O] Split `lsp_server.cpp` -> `src/lsp/*` (moves only) + per-method request table (params validated, response
+5. [x] Split `lsp_server.cpp` -> `src/lsp/*` (moves only) + per-method request table (params validated, response
    caps) + interval index for `resolve_at` + `crux/stats` + `lsp_bench.py` baseline (10k / 100k / std examples, JSON
    in `benchmarks/lsp/<date>/`). **Security review 1** (table + new bounds). Check: test_lsp unchanged and green;
    `test_lsp_bench.py`; baseline committed.
@@ -311,6 +316,33 @@ re-pinned after any grammar commit is rewritten.
   `index_declarations`. `test_type_alias_hover_and_definition` 10 sub-cases, 9 fail on the old binary.
 - Not done: aliases are not in `documentSymbol` (outline); extension versions bump at phase end (step 8).
 - Zed `rev` pinned to the grammar commit (beca845 at the time of writing; re-pin after any rebase).
+### R3b.5 split + request table + bench (D231)
+- Split by script (own commit, moves only; line-multiset diff = signatures / decls / reflow): `src/lsp/` `common.hpp`,
+  `bounds.hpp`, `transport.*`, `positions.*`, `documents.*`, `diagnostics.cpp`, `features_{symbols,navigation,
+  format}.cpp`, `protocol.*`, `server.*`, `interval_index.*`. `Server` methods out-of-line.
+- Request table (`server.cpp` `request_table()`): method, param shape (None / Document / Position / Range),
+  symbol cap, refused-document policy, testing-only flag, handler. Dispatch validates params first (D231), counts
+  `stats.requests[method]`, applies caps in `capped()`.
+- `IntervalIndex` (sorted starts + max-end segment tree, `containing(offset)`) built once per analysis for reference
+  and type-path spans (`index_positions`); `resolve_at` picks the innermost, ties = first recorded (old linear-scan
+  order). Unit test `lsp-interval-index` = brute force on random intervals.
+- `crux/stats` (D216): `full_analyses`, `position_indexes`, `truncated_responses`, `requests`; -32601 unless
+  `initializationOptions` `crux.testing` (flat or nested) is true.
+- Security review 1 (table + new bounds), each with a test that fails on the R3b.4 binary (30 subtests):
+  params schema -> -32602 (`test_request_params_are_validated`); unknown-method echo <= 128 B
+  (`test_unknown_method_echo_is_bounded`); symbols 1000 (`test_document_symbols_are_capped`, 1502 -> 1000 + warning);
+  hover 64 KiB (`test_hover_is_capped`); stats gated (`test_stats_request_only_in_testing_mode`). URIs not separately
+  bounded: parsing is linear and the 16 MiB message cap bounds them. Alias test +2 sub-cases (`Sort.small`,
+  `geo::Crate`; R3b.4 nit, pass on old too = coverage).
+- `scripts/lsp_bench.py` (ctest `lsp-bench` smoke: std + 10k). Baseline `benchmarks/lsp/2026-11-20/windows-release.json`
+  (Release, lease held), p50 / p95 ms:
+
+  | case | cold diag | hover | definition | symbols | format | edit -> diag | RSS MiB |
+  | --- | --- | --- | --- | --- | --- | --- | --- |
+  | 10k | 36.2 / 38.2 | 0.09 / 0.18 | 0.15 / 0.24 | 1.47 / 1.64 | 3.45 / 3.93 | 30.4 / 31.9 | 43.7 |
+  | 100k | 94.5 / 116.4 | 0.10 / 0.17 | 0.14 / 0.20 | 1.14 / 1.22 | 2.67 / 2.83 | 90.2 / 96.6 | 106.3 |
+  | std | 10.2 / 10.3 | 0.11 / 0.16 | 0.11 / 0.18 | 0.18 / 0.22 | 0.30 / 0.35 | 4.08 / 4.52 | 6.7 |
+- R3b.4 nit 1: grammar script keeps balanced constant concat operands (D230 updated); nit 3: editors/README wrap.
 ### Phase-end carry (R3b.2 review nits, not fixed yet)
 1. `checker.cpp:3040` `Phases::enter` + `parser.cpp:437` `keep_failed`: a placeholder is registered before a later
    real declaration of the same name, so `fn a(: ) {} fn a() {}` adds E0101 on the real `a`.
