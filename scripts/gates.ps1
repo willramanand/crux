@@ -30,7 +30,8 @@ each gate's own seconds (D89). A failure under concurrency is a FAIL (no retry);
 CRUX_TEST_JOBS (-GateEnv G4:CRUX_TEST_JOBS=4). -Serial runs all three one after another, as before.
 <mirror> (G4, G10): before the first Linux gate the worktree is copied to WSL ext4 by scripts/wsl_mirror.py,
 ~/tmp/crux-gates/<worktree leaf>-<path hash>/src, kept between runs (incremental Linux builds; D90, D130). The file
-list (git ls-files -c -o --exclude-standard, uncommitted files included) and mirror.log go to the log dir.
+list (git ls-files -c -o --exclude-standard, uncommitted files included), the index modes (git ls-files -s: exec bit
+of each file) and mirror.log go to the log dir.
 #>
 param(
     [string[]]$Gates = @('G1', 'G8', 'G2', 'G7'),
@@ -203,10 +204,11 @@ function Get-MirrorLabel {
     return "$leaf-" + [Convert]::ToHexString($hash).Substring(0, 8).ToLowerInvariant()
 }
 
-# `git ls-files -z -c -o --exclude-standard` of the worktree, raw bytes into $Path (D90). Returns '' or why it failed.
-function Write-FileList([string]$Path) {
+# `git ls-files <args>` of the worktree, raw bytes into $Path (D90): the mirror's file list (-z -c -o --exclude-standard)
+# and its index modes (-s -z, T1.3). Returns '' or why it failed.
+function Write-GitList([string]$Path, [string[]]$ListArgs) {
     $start = [Diagnostics.ProcessStartInfo]::new((Get-ToolPath 'git'))
-    foreach ($argument in @('-C', $Worktree, 'ls-files', '-z', '-c', '-o', '--exclude-standard')) { $start.ArgumentList.Add($argument) }
+    foreach ($argument in (@('-C', $Worktree, 'ls-files') + $ListArgs)) { $start.ArgumentList.Add($argument) }
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
     $start.RedirectStandardOutput = $true
@@ -221,18 +223,21 @@ function Write-FileList([string]$Path) {
 }
 
 # Mirrors the worktree to WSL ext4 (scripts/wsl_mirror.py next to this runner) once per run, before G4 / G10.
-# Returns @{ Ok; Dst; Why; Log }. Output in $LogDir\mirror.log; the file list in $LogDir\mirror-files.nul.
+# Returns @{ Ok; Dst; Why; Log }. Output in $LogDir\mirror.log; the file list in $LogDir\mirror-files.nul, the index
+# modes (exec bit: drvfs shows every file executable) in $LogDir\mirror-modes.nul.
 function Invoke-Mirror {
     $log = Join-Path $LogDir 'mirror.log'
     if (Test-Path -LiteralPath $log) { Remove-Item -LiteralPath $log -Force }
     $list = Join-Path $LogDir 'mirror-files.nul'
-    $why = Write-FileList $list
+    $modes = Join-Path $LogDir 'mirror-modes.nul'
+    $why = Write-GitList $list @('-z', '-c', '-o', '--exclude-standard')
+    if (!$why) { $why = Write-GitList $modes @('-s', '-z') }
     if ($why) { return @{ Ok = $false; Why = "mirror: $why"; Log = $log } }
     $saved = $script:stepEnvironment
     $script:stepEnvironment = [ordered]@{}   # the mirror is not a gate: no -GateEnv
     try {
         $arguments = @('-e', 'python3', '-I', (Get-WslPath (Join-Path $PSScriptRoot 'wsl_mirror.py')), '--src', (Get-WslPath $Worktree),
-            '--list', (Get-WslPath $list), '--dst', "~/tmp/crux-gates/$(Get-MirrorLabel)/src")
+            '--list', (Get-WslPath $list), '--modes', (Get-WslPath $modes), '--dst', "~/tmp/crux-gates/$(Get-MirrorLabel)/src")
         $step = Invoke-Step (Get-ToolPath 'wsl') $arguments $log $Worktree
     }
     finally { $script:stepEnvironment = $saved }

@@ -101,6 +101,21 @@ The P1c phase end took 5.5 h. Measured parts:
     `benchmark_builds.py` incremental edits on WSL can hit the same step (ninja / cargo no-op -> wrong timing, not
     a verdict); T1.3 / T1.4 WSL timing runs must check it. Alt: content-hash the twins (rejected: twins mimic
     real users' mtime builds).
+134. D134 (3, lead-overrulable): cache semantics beyond D92. Index + loader in `scripts/bench_baselines.py` (CLI
+    `add` builds an entry from a result JSON; entries carry `version` for crux and `source_tool`). Hit = every key
+    field equal AND an ok source row for every requested (size, opt, scenario); a partial cover is a miss (no mixed
+    paired / cached block). Cached rows drop `load`, never count as `contended`, never enter `ab`, and never replace a
+    measured row under `--update`. A twin miss is measured live; a baseline miss needs `--baseline-crux` (paired run)
+    else exit 2. `--baseline-crux` beside a hit must be the cached release (identity), else exit 2. Alt: per-row mixing
+    (rejected: ratios of a half-cached block mislead).
+135. D135 (3): a near-budget rerun is `main()` re-entered per (size, opt) block with `--update` into the run's own
+    JSON (so `merge`, `reruns` and stale marking apply), `--tools crux`, 7 samples (also at 1M), the run's lease /
+    wait-idle flags, no cache and no budgets. Rows already paired live (`--baseline-crux` miss path) are never
+    re-run. Missing baseline binary: `git archive <index commit>` into `<baselines>/<version>/src` (no worktree
+    registered), Release build there (`build.ps1 -BuildDirectory` / `build-linux.sh Release`), `baseline.json` marker
+    {version, commit}; a dir built from another commit is refused, never overwritten.
+136. D136 (2 carry): exec bit of a mirrored file = git index mode 100755 (`--modes`), untracked listed files: `#!`.
+    Alt: shebang alone (rejected: marks the two tracked 100644 scripts executable too).
 
 ## Steps
 ### 1 [S] Bench flags + Windows load from WSL
@@ -186,7 +201,7 @@ Reviewers at medium effort; step 5 at high (phase-end-class verdict claim).
   `gen-project`, `host-lease`, `perf-gate` Passed. 36/37; the one failure, `project-tool`
   (`test_migrate_refuses_directories_it_cannot_inspect`), is the /mnt/c 9p mount ignoring `chmod 0` (not root, uid 1000),
   untouched by this step.
-### 2 (branch t1-2-mirror) - built, check BLOCKED
+### 2 (branch t1-2-mirror) - done (check RESOLVED: D132, D133)
 - `scripts/wsl_mirror.py` (D90): plan (all guards) before any write / delete; exit 2 on a guard: dst realpath strictly
   inside `~/tmp/crux-gates/`, dst not a symlink (even to a dir inside the root), list entries relative without
   `.` / `..` / empty / backslash parts and never under top-level `build*/`, every listed source file regular and its
@@ -200,9 +215,15 @@ Reviewers at medium effort; step 5 at high (phase-end-class verdict claim).
   (list via `git ls-files -z` raw bytes into `LogDir\mirror-files.nul`, `mirror.log`; `wsl_mirror.py` from the
   runner's own dir). Label D130, `-Serial` keeps the mirror D131. Heavy gate seconds = process start -> exit.
   Fix: failed-test names only from ctest's FAILED list (a skipped perf-gate-timed was named as failed).
-- `test_gates.ps1` case 8 (sleep-8 stubs): concurrent ~12 s, `-Serial` >= 24 s, G4 / G10 from
-  `~/tmp/crux-gates/conc-<hash>/src`, mirror unchanged on 2nd run. 38 checks; old runner: 6 fail (case 8), case 2
-  names fix: 2 fail.
+- `test_gates.ps1` case 8 (sleep-8 stubs, after D132): concurrent wall >= 16 s (G3 + G4 together, G10 alone after
+  G4 ended), `-Serial` >= 24 s, concurrent <= serial - 5 s, G4 / G10 from `~/tmp/crux-gates/conc-<hash>/src`, mirror
+  unchanged on 2nd run. 41 checks (T1.3: + mirrored shebang script executable); at the T1.2 tip: 38 checks, old
+  runner 6 fail (case 8), case 2 names fix 2 fail.
+- Mirror modes (T1.3 carry nit, D136): `wanted_mode` copied the owner x bit from drvfs (0777, so every mirrored file
+  0755). Now `gates.ps1` also writes `git ls-files -s -z` to `LogDir\mirror-modes.nul` and `wsl_mirror.py --modes`
+  sets 0755 only for index mode 100755, else 0644; an untracked listed file is 0755 only with a `#!`. Tests: pure
+  `parse_modes` / `wanted_mode`, POSIX mirror run with source bits 0777 (skipped on Windows, run in WSL), CLI
+  `--modes` + a malformed file -> exit 2.
 - Check on tip (host shared with lanes A / B, no timing claims). Serial: G3 40/40, G4 39/39, G10 39/39 ALL PASS.
   `project-tool` passes on ext4 (D91 delta: drvfs-only migrate test FAIL -> PASS). Concurrent run 1: G3 40/40, G4
   39/39, G10 38/39 (`conformance` test_type_aliases 5.81 s vs bound 5). Run 2 (`-GateEnv G10:CRUX_TEST_JOBS=4`): G3,
@@ -216,3 +237,25 @@ Reviewers at medium effort; step 5 at high (phase-end-class verdict claim).
   timing tests out of the concurrent group. (b) `gen-project` cpp flake on ext4 is a verdict change beyond D91.
 - RESOLVED (lead calls): (a) D132 = G3 + G4 concurrent, G10 alone after (`f0cf3b3`). (b) D133 = WSL2 clock step, test
   fix: `generate()` moves edits past twin outputs. Rebased on main 90feb8f; exit gate on the rebased tip in STATE.md.
+### 3 (branch t1-3-refcache) - done (D134-D136)
+- `scripts/bench_baselines.py` (new): index `benchmarks/performance/baselines.json` (crux-baseline-index/1), `resolve`
+  (every key field equal + ok source row per requested cell, else miss naming the field), `cached_rows` (renamed
+  `crux-baseline`, `cached_from`, no `load`, never contended / `ab` / replacing a measured row), `cached_ab`,
+  `near_rows` (>= 0.95 x budget, rows already paired skipped), `ensure_baseline_binary` (`git archive <commit>` +
+  Release build into `<baselines>/<ver>`, marker `baseline.json`, other-commit dir refused), CLI `add`.
+- `benchmark_builds.py`: `--baseline-cache [INDEX]` / `--baseline-version V` / `--budgets [FILE]` / `--near-budget F`;
+  `plan_cache` after host info (miss without `--baseline-crux` -> exit 2 naming the field), `near_budget_reruns`
+  re-enter `main()` per (size, opt) block (7 samples, `--update`, no cache / budgets). New top-level `cached_ab`,
+  `reruns` (D97 additive). `benchmarks/budgets.json` = fast-builds.md Budgets table (leading int per cell).
+- Tests: `bench-units` 74 (new: cache fixture, key-field misses, near-budget edge `0.95 - 1e-9`, merge / update
+  keeps measured rows), `wsl-mirror` 16, `test_gates.ps1` 41. Index entry 0.3.13 = commit 7dd2364 (4 entries).
+- Check (Windows Release crux 0.3.14-prototype, 100k O0, `--budgets`, host shared with lanes A / B). Cache run: 5
+  samples, one block `contended` (waited 600 s, cpu 21% at start, ctest of other lanes), so cached A/B is
+  indicative only: noop 1.37 (46 vs 33 ms cached, tiny absolute), link-only 0.98, one-body 1.01, public 1.09, cold
+  1.07. Near budget: all 5 rows (100k O0 budgets noop 40 / link-only 60 / one-body 150 / public 400 / cold 1000 ms;
+  medians 46 / 817 / 767 / 815 / 1043; the large-row misses are D72). Baseline 0.3.13 was not on disk -> built from
+  7dd2364 into `C:\repos\tmp\baselines\0.3.13` (kept as cache). Rerun, 7 samples, load 1% uncontended, paired live:
+  noop 0.958, link-only 1.023, one-body 1.002, public 0.948, cold 0.994 -> within noise, no regression. `--check`
+  rc 0 (it gates ratios, not absolute budgets).
+- Not timed on WSL / ext4 (D133 hazard only matters for the incremental edit scenarios; harness flags it as
+  `cache-hit`). Exit gate on the rebased tip in STATE.md.

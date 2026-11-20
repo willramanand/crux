@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """Mirror a worktree onto WSL ext4 for the Linux gates (dev tooling, never ships; T1.2, D90).
 
-  python3 -I scripts/wsl_mirror.py --src <worktree> --list <NUL-separated file list> --dst <dir>
+  python3 -I scripts/wsl_mirror.py --src <worktree> --list <NUL-separated file list> [--modes <file>] --dst <dir>
 
 --list holds `git ls-files -z -c -o --exclude-standard` as written on the Windows side, so the mirror
 sees the same working tree as `/mnt/c` did (uncommitted files included). Files are compared by content:
 an unchanged file keeps its mtime, a changed one is rewritten (temp file + rename, current mtime, so
 ninja always sees the change). Files and directories not in the list are deleted, except the top-level
 `build*/` directories (incremental Linux builds), which are never entered.
+
+Modes: a mirrored file is 0755 when git's index says 100755 (--modes holds `git ls-files -s -z`, written on
+the Windows side), else 0644. A listed file git does not track (new, uncommitted) is 0755 only when it starts
+with `#!`. The mode never comes from the source file's own bits: drvfs reports 0777 / 0755 for every file.
 
 Guards (all checked before anything is written or deleted; a violation exits 2 and changes nothing):
 - the destination must lie strictly inside ~/tmp/crux-gates/ (after resolving symlinks and `..`), and
@@ -135,17 +139,41 @@ def same_content(left, right, chunk=1 << 20):
                 return True
 
 
-def wanted_mode(src_path):
-    return 0o755 if os.stat(src_path).st_mode & stat.S_IXUSR else 0o644
+def parse_modes(data):
+    """`git ls-files -s -z` output (bytes: `<mode> <sha> <stage>`, a tab, `<path>`, NUL) -> {path parts: mode}.
+    An unmerged path lists stages 1-3; the first listed wins (none is a mode we could trust more)."""
+    modes = {}
+    for raw in data.split(b"\0"):
+        if not raw:
+            continue
+        meta, separator, name = raw.partition(b"\t")
+        fields = meta.split()
+        if not separator or len(fields) != 3:
+            raise GuardError(f"modes entry {raw[:60]!r} is not `git ls-files -s -z` output")
+        modes.setdefault(tuple(os.fsdecode(name).split("/")), fields[0].decode("ascii", "replace"))
+    return modes
 
 
-def mirror(src, list_data, dst, root=DEFAULT_ROOT):
+def has_shebang(src_path):
+    with open(src_path, "rb") as handle:
+        return handle.read(2) == b"#!"
+
+
+def wanted_mode(src_path, parts=None, modes=None):
+    """0755 / 0644: the git index mode when `modes` knows the file, else 0755 only for a `#!` file."""
+    if modes is not None and parts in modes:
+        return 0o755 if modes[parts] == "100755" else 0o644
+    return 0o755 if has_shebang(src_path) else 0o644
+
+
+def mirror(src, list_data, dst, root=DEFAULT_ROOT, modes_data=None):
     """Mirror; returns (resolved dst, counts dict). Raises GuardError before any change."""
     src = os.path.abspath(src)
     if not os.path.isdir(src) or os.path.islink(src):
         raise GuardError(f"source {src} is not a directory")
     dst = resolve_destination(dst, root)
     entries = parse_list(list_data)
+    modes = parse_modes(modes_data) if modes_data is not None else None
     present = check_source(src, entries)
     wanted_files = set(present)
     wanted_dirs = {parts[:depth] for parts in present for depth in range(1, len(parts))}
@@ -160,7 +188,7 @@ def mirror(src, list_data, dst, root=DEFAULT_ROOT):
     for parts in present:
         source = os.path.join(src, *parts)
         target = os.path.join(dst, *parts)
-        mode = wanted_mode(source)
+        mode = wanted_mode(source, parts, modes)
         if os.path.isfile(target) and os.path.getsize(target) == os.path.getsize(source) and same_content(source, target):
             if stat.S_IMODE(os.lstat(target).st_mode) != mode:
                 os.chmod(target, mode)
@@ -181,12 +209,17 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Mirror a worktree onto WSL ext4 (D90).")
     parser.add_argument("--src", required=True, help="worktree (e.g. its /mnt/c path)")
     parser.add_argument("--list", required=True, help="file of NUL-separated paths relative to --src")
+    parser.add_argument("--modes", help="file with `git ls-files -s -z` (index modes; default: `#!` decides)")
     parser.add_argument("--dst", required=True, help="destination, strictly inside ~/tmp/crux-gates/")
     args = parser.parse_args(argv)
     try:
         with open(args.list, "rb") as handle:
             data = handle.read()
-        dst, counts = mirror(args.src, data, args.dst)
+        modes_data = None
+        if args.modes:
+            with open(args.modes, "rb") as handle:
+                modes_data = handle.read()
+        dst, counts = mirror(args.src, data, args.dst, modes_data=modes_data)
     except GuardError as error:
         print(f"wsl_mirror: refused: {error}", file=sys.stderr)
         return 2

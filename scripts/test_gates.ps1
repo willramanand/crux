@@ -152,6 +152,10 @@ else {
     $g10Start = if ($g10Log -match 'stub start=([0-9.]+)') { [double]$Matches[1] } else { 0 }
     Assert-That ($g4End -gt 0 -and $g10Start -ge $g4End) "conc: G10 starts after G4 ended (D132): G4 end $g4End, G10 start $g10Start"
     Assert-That ((Read-Log (Join-Path $root 'logs-conc\mirror.log')) -match '1 files: 1 written') 'conc: mirror.log summary'
+    if ($mirrorDst) {   # untracked file with a shebang: executable in the mirror (the exec bit is not drvfs's 0777)
+        & $wsl.Source -e test -x "$mirrorDst/scripts/build-linux.sh"
+        Assert-That ($LASTEXITCODE -eq 0) 'conc: mirrored shebang script is executable'
+    }
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $r = Invoke-Gates ($concArgs + @('-LogDir', (Join-Path $root 'logs-serial'), '-Serial'))
     $serialSeconds = $watch.Elapsed.TotalSeconds

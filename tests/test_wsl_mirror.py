@@ -117,6 +117,52 @@ class MirrorTests(unittest.TestCase):
         self.assertEqual((self.dst / "a.txt" / "inner.txt").read_text(), "now a dir")
         self.assertEqual((self.dst / "dir" / "b.txt").read_text(), "beta")
 
+    # --- modes (T1.3 carry nit: drvfs reports every file executable, so the source's own bits mean nothing) ---
+    @staticmethod
+    def index(*entries):
+        """`git ls-files -s -z` bytes for (mode, path) pairs."""
+        return b"".join(f"{mode} {'0' * 40} 0\t{name}".encode() + b"\0" for mode, name in entries)
+
+    def test_parse_modes_reads_git_ls_files_stage_output(self):
+        modes = wsl_mirror.parse_modes(self.index(("100755", "scripts/run.sh"), ("100644", "a.txt")))
+        self.assertEqual(modes, {("scripts", "run.sh"): "100755", ("a.txt",): "100644"})
+        with self.assertRaises(wsl_mirror.GuardError):
+            wsl_mirror.parse_modes(b"scripts/run.sh\0")
+
+    def test_wanted_mode_follows_the_index_then_the_shebang(self):
+        write(self.src / "tool.sh", "#!/bin/sh\n")
+        write(self.src / "plain.sh", "echo hi\n")
+        modes = {("tool.sh",): "100644", ("plain.sh",): "100755"}
+        self.assertEqual(wsl_mirror.wanted_mode(str(self.src / "tool.sh"), ("tool.sh",), modes), 0o644,
+                         "tracked 100644 stays 0644 even with a shebang")
+        self.assertEqual(wsl_mirror.wanted_mode(str(self.src / "plain.sh"), ("plain.sh",), modes), 0o755,
+                         "tracked 100755 is executable without a shebang")
+        self.assertEqual(wsl_mirror.wanted_mode(str(self.src / "tool.sh"), ("new.sh",), modes), 0o755,
+                         "untracked: shebang decides")
+        self.assertEqual(wsl_mirror.wanted_mode(str(self.src / "plain.sh"), ("new.sh",), modes), 0o644)
+        self.assertEqual(wsl_mirror.wanted_mode(str(self.src / "tool.sh")), 0o755, "no modes file: shebang decides")
+
+    @unittest.skipIf(os.name == "nt", "POSIX permission bits")
+    def test_mirrored_files_take_their_mode_from_the_index_not_the_source_bits(self):
+        write(self.src / "run.sh", "#!/bin/sh\n")
+        write(self.src / "untracked.sh", "#!/bin/sh\n")
+        write(self.src / "data.txt", "d")
+        for name in ("run.sh", "untracked.sh", "data.txt", "a.txt"):
+            os.chmod(self.src / name, 0o777)                    # what drvfs shows: everything executable
+        modes = self.index(("100755", "run.sh"), ("100644", "data.txt"), ("100644", "a.txt"))
+        self.run_mirror_modes(listing("run.sh", "untracked.sh", "data.txt", "a.txt"), modes)
+        got = {name: os.stat(self.dst / name).st_mode & 0o777 for name in ("run.sh", "untracked.sh", "data.txt", "a.txt")}
+        self.assertEqual(got, {"run.sh": 0o755, "untracked.sh": 0o755, "data.txt": 0o644, "a.txt": 0o644})
+        # An unchanged file whose index mode changed is chmod-ed in place (content kept, mtime kept).
+        self.stamp_old("data.txt")
+        self.run_mirror_modes(listing("run.sh", "untracked.sh", "data.txt", "a.txt"),
+                              self.index(("100755", "data.txt"), ("100755", "run.sh"), ("100644", "a.txt")))
+        self.assertEqual(os.stat(self.dst / "data.txt").st_mode & 0o777, 0o755)
+        self.assertEqual(self.mtime("data.txt"), OLD)
+
+    def run_mirror_modes(self, data, modes):
+        return wsl_mirror.mirror(str(self.src), data, str(self.dst), root=str(self.root), modes_data=modes)
+
     # --- guards: each refuses before any change ---
     def assert_refused(self, data, dst=None):
         with self.assertRaises(wsl_mirror.GuardError):
@@ -187,9 +233,22 @@ class CliTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def run_cli(self, dst):
+    def run_cli(self, dst, *extra):
         return subprocess.run([sys.executable, "-I", str(SCRIPT), "--src", str(self.src), "--list", str(self.list),
-                               "--dst", dst], capture_output=True, text=True, env=self.env, timeout=60)
+                               *extra, "--dst", dst], capture_output=True, text=True, env=self.env, timeout=60)
+
+    @unittest.skipIf(os.name == "nt", "POSIX permission bits")
+    def test_modes_flag_sets_the_exec_bit_from_the_index(self):
+        modes = self.base / "modes.nul"
+        modes.write_bytes(f"100755 {'0' * 40} 0\ta.txt".encode() + b"\0")
+        result = self.run_cli("~/tmp/crux-gates/lbl/src", "--modes", str(modes))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        target = self.home / "tmp" / "crux-gates" / "lbl" / "src" / "a.txt"
+        self.assertEqual(os.stat(target).st_mode & 0o777, 0o755)
+        bad = self.base / "bad.nul"
+        bad.write_bytes(b"a.txt\0")
+        result = self.run_cli("~/tmp/crux-gates/lbl/src", "--modes", str(bad))
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
 
     def test_tilde_destination_mirrors_and_prints_it(self):
         result = self.run_cli("~/tmp/crux-gates/lbl/src")
