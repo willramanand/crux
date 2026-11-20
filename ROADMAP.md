@@ -15,7 +15,9 @@ Debug-info rule (from H1): every new lowering feature emits debug info + a scrip
 **Order (user 2026-11-19, critical path to self-hosting + Rhift; supersedes older order notes):**
 - Lane A: stopgap S1 -> T1 -> stopgap S2 -> R4 -> R5 -> R6a -> S1 `crux fmt` in Crux -> H2 -> H3 -> H4 -> H7 ->
   H9 -> G0 + G1 Rhift rewrite (direct Vulkan / D3D12 triangle) -> S2.. / G2.. -> rest.
-- Lane B (parallel, disjoint code): R3 editors (review + merge existing worktrees first) -> H1 -> R1d -> R2 -> M.
+- Lane B (parallel, disjoint code): R3 editors (review + merge existing worktrees first) -> H1 -> R1d -> R2 (M moved to lane C).
+- Lane C (user 2026-11-19, 3rd builder; tooling / docs only, never compiler core): T1 steps 2-5 -> M -> bench /
+  docs nits. Lane A skips T1 (stopgap S1 -> S2 -> R4 ..). Lane C timing runs pause A / B builds.
 - Later: H5, H6, P2, R6b, H8, R7-R9. Lane B items that touch lowering rebase on lane A per step.
 - R6a = minimum for fmt + compiler: files, dirs, args, env, process spawn / exit codes, C interop M3a-c. R6b = rest.
 - Dogfood: from R4 generics, new std code (R5, R6a wrappers) is written in Crux, not C++; pain -> `docs/friction-log.md`.
