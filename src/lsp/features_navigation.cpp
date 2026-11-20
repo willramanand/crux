@@ -1,4 +1,5 @@
 // textDocument/hover and textDocument/definition.
+#include "docs.hpp"
 #include "server.hpp"
 
 namespace crux::lsp {
@@ -84,9 +85,19 @@ Json Server::hover(Document& document, const Json& params) {
         return {};
     }
     auto detail = std::move(found->detail);
-    if (detail.size() > max_hover_bytes) {
+    // `///` lines above the declaration (D234), after the code block; not for a local.
+    std::string documentation;
+    if (found->kind != SymbolReference::Local && found->declaration.end > found->declaration.start) {
+        if (const auto* owner = unit_text(*analysis, found->target)) {
+            Docs docs;
+            documentation = docs(*owner, found->declaration);
+        }
+    }
+    // The 64 KiB response cap covers the documentation too, so the code block gives way.
+    const auto budget = max_hover_bytes - documentation.size();
+    if (detail.size() > budget) {
         // Response cap: cut on a UTF-8 boundary and say so inside the block.
-        size_t cut = max_hover_bytes;
+        size_t cut = budget;
         while (cut > 0 && (static_cast<unsigned char>(detail[cut]) & 0xc0) == 0x80) {
             --cut;
         }
@@ -94,9 +105,11 @@ Json Server::hover(Document& document, const Json& params) {
         detail += "\n// ... hover truncated at " + std::to_string(max_hover_bytes) + " bytes";
     }
     return Json::object()
-        .set("contents", Json::object()
-                             .set("kind", Json::string("markdown"))
-                             .set("value", Json::string("```crux\n" + detail + "\n```")))
+        .set("contents",
+             Json::object()
+                 .set("kind", Json::string("markdown"))
+                 .set("value", Json::string("```crux\n" + detail + "\n```" +
+                                            (documentation.empty() ? "" : "\n\n" + documentation))))
         .set("range", lines.range(found->span, utf8));
 }
 Json Server::definition(Document& document, const Json& params) {

@@ -200,8 +200,11 @@ class LspTests(unittest.TestCase):
         self.assertEqual(capabilities['positionEncoding'],'utf-16')
         self.assertEqual(capabilities['textDocumentSync']['change'],2)
         for name in ('hoverProvider','definitionProvider','documentSymbolProvider','completionProvider',
-                     'documentFormattingProvider','documentRangeFormattingProvider'):
+                     'documentFormattingProvider','documentRangeFormattingProvider','signatureHelpProvider',
+                     'foldingRangeProvider','selectionRangeProvider'):
             self.assertTrue(capabilities[name],name)
+        self.assertEqual(capabilities['signatureHelpProvider'],
+                         {'triggerCharacters':['(',','],'retriggerCharacters':[',']})
         self.assertEqual(client.request('initialize',{'capabilities':{}})['error']['code'],-32600)
         self.assertEqual(client.request('workspace/symbol',{'query':''})['error']['code'],-32601)
         client.notify('crux/unknownNotification',{})
@@ -1064,6 +1067,7 @@ class LspTests(unittest.TestCase):
             ('let r = add(1, pt.|);',{'x','y'},{'count'}),
             # incomplete text: no ';', an unterminated call
             ('let r = pt.|',{'x','y','sum'},{'count'}),
+            ('let r = count.|;',set(),{'x','y','sum','count','len','slice'}),   # non-structure value: no members
             ('let r = add(1, pt.|',{'x','y','sum'},{'count'}),
             ('let r = geo::|',{'limit','area'},{'secret','hidden'}),
             ('let r = |',{'pt','count','add'},{'secret'}),
@@ -1168,6 +1172,348 @@ class LspTests(unittest.TestCase):
         self.assertEqual(client.stop(),0)
 
     # ----- request table (R3b.5): params schemas, response caps, test-only requests -----
+    # ----- signatureHelp, hover docs, folding, selection (R3b.7) -----
+    @staticmethod
+    def offset_of(text,pos,utf8=False):
+        """Character offset in a Python string of an LSP position."""
+        lines=text.split('\n')
+        base=sum(len(l)+1 for l in lines[:pos['line']])
+        units=0
+        for index,char in enumerate(lines[pos['line']]):
+            if units>=pos['character']: return base+index
+            units+=len(char.encode('utf-8')) if utf8 else len(char.encode('utf-16-le'))//2
+        return base+len(lines[pos['line']])
+
+    def slice_of(self,text,rng,utf8=False):
+        return text[self.offset_of(text,rng['start'],utf8):self.offset_of(text,rng['end'],utf8)]
+
+    SIGNATURE_MAIN=('module main;\n\n/// Adds two numbers.\nfn add(a: i32, b: i32): i32 {\n    return a + b;\n}\n\n'
+                    'struct Point {\n    x: i32;\n    y: i32;\n}\n\n'
+                    '/// Scales the point.\nfn Point.scale(self: &Point, factor: i32): i32 {\n'
+                    '    return self.x * factor;\n}\n\n'
+                    'fn Point.origin(): Point {\n    return Point { x: 0, y: 0 };\n}\n\n'
+                    'fn main(): i32 {\n    let pt = Point { x: 1, y: 2 };\n    //BODY\n    return 0;\n}\n')
+
+    def signature_client(self,**initialize):
+        path=self.write('main.cx',self.SIGNATURE_MAIN)
+        client=self.client(**initialize)
+        client.open(path,self.SIGNATURE_MAIN)
+        self.assertEqual(errors(client.diagnostics(path)),[])
+        client.version=1
+        return client,path
+
+    def signature(self,client,path,fragment,utf8=False):
+        """signatureHelp at '|' in `fragment`, written over the anchor line of SIGNATURE_MAIN."""
+        text=self.SIGNATURE_MAIN.replace('//BODY',fragment.replace('|',''))
+        offset=self.SIGNATURE_MAIN.index('//BODY')+fragment.index('|')
+        client.version+=1
+        client.notify('textDocument/didChange',{'textDocument':{'uri':uri(path),'version':client.version},
+                                                'contentChanges':[{'text':text}]})
+        return client.result('textDocument/signatureHelp',{'textDocument':{'uri':uri(path)},
+                                                          'position':position(text,offset,utf8)})
+
+    def parameters(self,result):
+        signature=result['signatures'][0]
+        return [signature['label'][a:b] for a,b in (p['label'] for p in signature['parameters'])]
+
+    def test_signature_help(self):
+        client,path=self.signature_client(options={'crux':{'testing':True}})
+        before=client.result('crux/stats',{})
+        add=['a: i32','b: i32']
+        # (fragment with '|' = cursor, active parameter); the text is mid-edit in most of them
+        cases=(
+            ('let r = add(|',0),('let r = add(1, |',1),('let r = add(|);',0),('let r = add(1, |);',1),
+            ('let r = add(1, 2|);',1),('let r = add(1|, 2);',0),('let r = add(1, 2, |);',2),
+            ('let r = add(add(1, |',1),('let r = add(add(1, 2), |',1),('let r = add(add(1, 2)|, 3);',0),
+            ('let r = add(pt.x, add(|',0),('let r = add(\n        1,\n        |',1),
+            ('let r = add(1, [2, 3|',1),('let r = add(1, "a, b"|',1),('let r = add (1, |',1),
+        )
+        for fragment,active in cases:
+            with self.subTest(fragment=fragment):
+                result=self.signature(client,path,'    '+fragment)
+                self.assertEqual(result['signatures'][0]['label'],'fn add(a: i32, b: i32): i32')
+                self.assertEqual(self.parameters(result),add)
+                self.assertEqual((result['activeSignature'],result['activeParameter']),(0,active))
+                self.assertEqual(result['signatures'][0]['documentation'],
+                                 {'kind':'markdown','value':'Adds two numbers.'})
+        with self.subTest('method: the receiver is not an argument'):
+            result=self.signature(client,path,'    let r = pt.scale(1, |')
+            self.assertEqual(result['signatures'][0]['label'],'fn Point.scale(self: &main::Point, factor: i32): i32')
+            self.assertEqual(self.parameters(result),['factor: i32'])
+            self.assertEqual(result['signatures'][0]['documentation']['value'],'Scales the point.')
+            self.assertEqual(self.parameters(self.signature(client,path,'    let r = pt.scale(|);')),['factor: i32'])
+        with self.subTest('static method, no parameters'):
+            result=self.signature(client,path,'    let r = Point.origin(|')
+            self.assertEqual(result['signatures'][0]['label'],'fn Point.origin(): main::Point')
+            self.assertEqual((self.parameters(result),result['activeParameter']),([],0))
+            self.assertNotIn('documentation',result['signatures'][0])
+        for fragment in ('let r = (1 + |','let r = add("a, |','// add(1, |','/* add(1, |','if (|\n    return 0;',
+                         'while (pt.x < |','let r = nope(|','let r = pt.x(|','let r = 1 + |;'):
+            with self.subTest(null=fragment):
+                self.assertIsNone(self.signature(client,path,'    '+fragment))
+        with self.subTest('non-BMP text before the call, both position encodings'):
+            fragment='    /* a😀b */ let r = add(1, |'
+            for encodings,utf8 in ((None,False),(['utf-8'],True)):
+                other,other_path=self.signature_client(encodings=encodings) if encodings else (client,path)
+                result=self.signature(other,other_path,fragment,utf8)
+                self.assertEqual((self.parameters(result),result['activeParameter']),(add,1))
+        stats=client.result('crux/stats',{})
+        self.assertGreater(stats['probe_analyses'],before['probe_analyses'])
+        self.assertGreater(stats['probe_hits'],before['probe_hits'])
+        self.assertLessEqual(stats['probe_hits'],stats['probe_analyses'])
+        self.assertEqual(client.stop(),0)
+
+    def test_signature_help_uses_the_documents_own_analysis_for_a_complete_call(self):
+        client,path=self.signature_client(options={'crux':{'testing':True}})
+        before=client.result('crux/stats',{})
+        result=self.signature(client,path,'    let r = add(1, 2|);')
+        self.assertEqual(result['activeParameter'],1)
+        after=client.result('crux/stats',{})
+        self.assertEqual(after['probe_analyses'],before['probe_analyses'],'resolved by the edit analysis')
+        result=self.signature(client,path,'    let r = add(1, |')
+        self.assertEqual(result['activeParameter'],1)
+        again=client.result('crux/stats',{})
+        self.assertEqual(again['probe_analyses']-after['probe_analyses'],1,'one probe analysis of the closed call')
+        self.assertEqual(again['probe_hits']-after['probe_hits'],1)
+        self.assertEqual(client.stop(),0)
+
+    def test_signature_help_label_is_capped(self):
+        params=', '.join(f'p{i:05}: u8' for i in range(8000))
+        text=(f'module main;\n\n/// Wide.\nfn wide({params}): i32 {{\n    return 0;\n}}\n\n'
+              'fn main(): i32 {\n    return wide(1, 2);\n}\n')
+        path=self.write('main.cx',text)
+        client=self.client()
+        client.open(path,text)
+        client.diagnostics(path) # the call has the wrong argument count: the callee still resolves
+        offset=text.index('wide(1, 2')+len('wide(1, ')
+        result=client.result('textDocument/signatureHelp',{'textDocument':{'uri':uri(path)},
+                                                          'position':position(text,offset,False)})
+        signature=result['signatures'][0]
+        self.assertLessEqual(len(signature['label'].encode()),64*1024+3)
+        self.assertTrue(signature['label'].endswith('...'))
+        self.assertEqual(result['activeParameter'],1)
+        self.assertEqual(signature['parameters'][0]['label'],[8,18])
+        self.assertTrue(0<len(signature['parameters'])<8000)
+        self.assertTrue(all(p['label'][1]<=len(signature['label']) for p in signature['parameters']))
+        self.assertEqual(client.stop(),0)
+
+    def test_hover_shows_doc_comments(self):
+        client,path=self.completion_client()
+        fragment=('    let r = add(local_limit, geo::limit);\n    let b = Crate { width: 1 };\n'
+                  '    let c = geo::gauge();')
+        text=self.COMPLETION_MAIN.replace('//BODY',fragment)
+        client.version+=1
+        client.notify('textDocument/didChange',{'textDocument':{'uri':uri(path),'version':client.version},
+                                                'contentChanges':[{'text':text}]})
+        def hover(needle,shift=0):
+            at=text.index(needle)+shift
+            return client.result('textDocument/hover',{'textDocument':{'uri':uri(path)},
+                                                      'position':position(text,at,False)})['contents']['value']
+        with self.subTest('function, constant, imported constant, field'):
+            self.assertTrue(hover('add(local').endswith('\n```\n\nAdds two numbers.\nSecond line.'))
+            self.assertTrue(hover('local_limit,').endswith('\n```\n\nLocal limit doc.'))
+            self.assertTrue(hover('limit)',0).endswith('\n```\n\nDefault upper bound.'))
+            self.assertTrue(hover('width: 1').endswith('\n```\n\nWidth in cells.'))
+        with self.subTest('no docs: the code block only'):
+            self.assertTrue(hover('geo::gauge').endswith('\n```'),hover('geo::gauge'))
+            self.assertTrue(hover('r = add').endswith('\n```'))
+            self.assertTrue(hover('Point { x: 1').endswith('\n```'))
+        self.assertEqual(client.stop(),0)
+
+    FOLDING_TEXT=('module main;\nimport a::b;\nimport a::c;\n\n/// Doc line one.\n/// Doc line two.\n'
+                  'fn main(): i32 {\n    let x = [\n        1,\n        2,\n    ];\n    /* block\n       comment */\n'
+                  '    // single\n    return 0;\n}\n\nfn short() { }\nfn call(a: i32) {\n    call(\n        1\n    );\n}\n')
+
+    def fold(self,client,path,text,version=1):
+        client.notify('textDocument/didChange',{'textDocument':{'uri':uri(path),'version':version},
+                                                'contentChanges':[{'text':text}]})
+        return client.result('textDocument/foldingRange',{'textDocument':{'uri':uri(path)}})
+
+    def test_folding_ranges(self):
+        path=self.write('main.cx',self.FOLDING_TEXT)
+        client=self.client()
+        client.open(path,self.FOLDING_TEXT)
+        client.diagnostics(path)
+        expected=[{'startLine':1,'endLine':2,'kind':'imports'},{'startLine':4,'endLine':5,'kind':'comment'},
+                  {'startLine':6,'endLine':14},{'startLine':7,'endLine':9},
+                  {'startLine':11,'endLine':12,'kind':'comment'},
+                  {'startLine':18,'endLine':21},{'startLine':19,'endLine':20}]
+        with self.subTest('lf'):
+            self.assertEqual(client.result('textDocument/foldingRange',{'textDocument':{'uri':uri(path)}}),expected)
+        with self.subTest('crlf'):
+            self.assertEqual(self.fold(client,path,self.FOLDING_TEXT.replace('\n','\r\n'),2),expected)
+        with self.subTest('mid-edit text still folds what closed'):
+            broken='fn a() {\n    if x {\n        let s = "abc\n        call(\n    }\n}\nfn b( {\n    /* open\n'
+            ranges=self.fold(client,path,broken,3)
+            self.assertIn({'startLine':0,'endLine':4},ranges)
+            self.assertTrue(all(r['endLine']>r['startLine'] for r in ranges))
+            self.assertEqual(self.fold(client,path,'',4),[])
+        with self.subTest('stray closers and a deep unclosed stack'):
+            self.assertEqual(self.fold(client,path,'}\n)\n]\n{{{{{{{{\n',5),[])
+        client.alive()
+        self.assertEqual(client.stop(),0)
+
+    def test_folding_ranges_are_capped(self):
+        text=''.join(f'fn f{i}() {{\n    return;\n}}\n' for i in range(6000))
+        path=self.write('main.cx',text)
+        client=self.client(options={'crux':{'testing':True}})
+        client.open(path,text)
+        client.diagnostics(path)
+        ranges=client.result('textDocument/foldingRange',{'textDocument':{'uri':uri(path)}})
+        self.assertEqual(len(ranges),5000)
+        self.assertEqual(ranges[0],{'startLine':0,'endLine':1})
+        notice=client.wait(lambda m: m.get('method')=='window/showMessage')
+        self.assertIn('6000 results, showing the first 5000',notice['params']['message'])
+        self.assertEqual(client.result('crux/stats',{})['truncated_responses'],1)
+        self.assertEqual(client.stop(),0)
+
+    def test_folding_ranges_cap_the_work_not_just_the_response(self):
+        depth=500000
+        text='(\n'*depth+')'*depth
+        path=self.write('main.cx',text)
+        client=self.client(options={'crux':{'testing':True}})
+        client.open(path,text)
+        client.diagnostics(path)
+        ranges=client.result('textDocument/foldingRange',{'textDocument':{'uri':uri(path)}})
+        self.assertEqual(len(ranges),5000)
+        self.assertEqual(ranges[0],{'startLine':0,'endLine':depth})
+        notice=client.wait(lambda m: m.get('method')=='window/showMessage')['params']['message']
+        self.assertRegex(notice,r'^textDocument/foldingRange: (\d+) results, showing the first 5000$')
+        self.assertGreater(int(notice.split()[1]),400000)
+        self.assertEqual(client.result('crux/stats',{})['truncated_responses'],1)
+        self.assertEqual(client.stop(),0)
+
+    SELECTION_TEXT='module main;\n\nfn main(): i32 {\n    let total = add(1, "é😀x");\n    return total;\n}\n'
+
+    def chain(self,client,path,text,needle,shift=0,utf8=False,nth=0):
+        at=-1
+        for _ in range(nth+1): at=text.index(needle,at+1)
+        result=client.result('textDocument/selectionRange',{'textDocument':{'uri':uri(path)},
+                             'positions':[position(text,at+shift,utf8)]})
+        self.assertEqual(len(result),1)
+        node,levels=result[0],[]
+        while node:
+            levels.append(self.slice_of(text,node['range'],utf8))
+            node=node.get('parent')
+        return levels
+
+    def test_selection_ranges(self):
+        text=self.SELECTION_TEXT
+        path=self.write('main.cx',text)
+        client=self.client()
+        client.open(path,text)
+        client.diagnostics(path)
+        body='let total = add(1, "é😀x");\n    return total;'
+        function='fn main(): i32 {\n    '+body+'\n}'
+        with self.subTest('argument'):
+            self.assertEqual(self.chain(client,path,text,'1, ',0),
+                             ['1','1, "é😀x"','(1, "é😀x")','let total = add(1, "é😀x")',body,'{\n    '+body+'\n}',
+                              function,text])
+        with self.subTest('inside a text literal, after a non-BMP character'):
+            for encodings,utf8 in ((None,False),(['utf-8'],True)):
+                other=client if encodings is None else self.client(encodings=encodings)
+                if encodings: other.open(path,text); other.diagnostics(path)
+                levels=self.chain(other,path,text,'x"',0,utf8)
+                self.assertEqual(levels[:4],['x','é😀x','"é😀x"','1, "é😀x"'])
+        with self.subTest('statement keyword and identifier'):
+            self.assertEqual(self.chain(client,path,text,'return total',3)[:3],['return','return total',body])
+            self.assertEqual(self.chain(client,path,text,'total;',2)[:2],['total','return total'])
+        with self.subTest('whitespace and the end of the text'):
+            levels=self.chain(client,path,text,'    let',2)
+            self.assertEqual(levels[0],'')
+            self.assertEqual(levels[-1],text)
+            self.assertEqual(self.chain(client,path,text,'}\n',2)[-1],text)
+        with self.subTest('several positions, in request order'):
+            result=client.result('textDocument/selectionRange',{'textDocument':{'uri':uri(path)},
+                'positions':[position(text,text.index('return'),False),position(text,text.index('main'),False),
+                             position(text,text.index('return'),False)]})
+            self.assertEqual([self.slice_of(text,r['range']) for r in result],['return','main','return'])
+            self.assertEqual(client.result('textDocument/selectionRange',{'textDocument':{'uri':uri(path)},
+                                                                         'positions':[]}),[])
+        with self.subTest('text that does not parse'):
+            broken='fn a( {\n    let q = add(1, "unclosed\n    /* open\n'
+            client.notify('textDocument/didChange',{'textDocument':{'uri':uri(path),'version':2},
+                                                    'contentChanges':[{'text':broken}]})
+            levels=self.chain(client,path,broken,'add',1)
+            self.assertEqual(levels[0],'add')
+            self.assertEqual(levels[-1],broken)
+        client.alive()
+        self.assertEqual(client.stop(),0)
+
+    def test_selection_ranges_are_bounded(self):
+        depth=500
+        text='fn main() {\n    let v = '+'('*depth+'7'+')'*depth+';\n}\n'
+        path=self.write('main.cx',text)
+        client=self.client()
+        client.open(path,text)
+        client.diagnostics(path)
+        chain=self.chain(client,path,text,'7')
+        self.assertEqual(len(chain),64)
+        self.assertEqual(chain[0],'7')
+        self.assertEqual(chain[-1],text)
+        for inner,outer in zip(chain,chain[1:]):
+            self.assertIn(inner,outer)
+        at=position(text,text.index('7'),False)
+        for positions in ([at]*256,):
+            self.assertEqual(len(client.result('textDocument/selectionRange',
+                             {'textDocument':{'uri':uri(path)},'positions':positions})),256)
+        for bad in ([at]*257,None,{},'x',[at,{'line':-1,'character':0}],[at,{'line':0}],[7]):
+            with self.subTest(positions=bad):
+                params={'textDocument':{'uri':uri(path)}}
+                if bad is not None: params['positions']=bad
+                self.assertEqual(client.request('textDocument/selectionRange',params)['error']['code'],-32602)
+        client.alive()
+        self.assertEqual(client.stop(),0)
+
+    def test_selection_ranges_stop_climbing_at_the_level_cap(self):
+        # A deep unclosed stack: work must be positions x levels, not positions x depth.
+        # (One bracket per line: a single huge line makes every position conversion O(line).)
+        depth=500000
+        text='(\n'*depth
+        path=self.write('main.cx',text)
+        client=self.client()
+        client.open(path,text)
+        client.diagnostics(path)
+        positions=[position(text,2*(depth-i)-1,False) for i in range(256)]
+        started=time.monotonic()
+        result=client.result('textDocument/selectionRange',
+                             {'textDocument':{'uri':uri(path)},'positions':positions})
+        elapsed=time.monotonic()-started
+        self.assertEqual(len(result),256)
+        for node in result:
+            levels=0
+            while node:
+                levels+=1
+                node=node.get('parent')
+            self.assertEqual(levels,64)
+        self.assertLess(elapsed,8) # ~2 s fixed, ~13 s without the climb stop (Debug)
+        client.alive()
+        self.assertEqual(client.stop(),0)
+
+    def test_selection_ranges_trim_blank_frames_in_constant_time(self):
+        # A frame that is only whitespace, filling the document: trimming it must not walk the
+        # whitespace per position (was ~0.4 s per position at 4 MiB, ~12 s for 256 positions).
+        blanks=4*1024*1024-16 # the largest document the server keeps (4 MiB)
+        text='fn f() {('+'\n'*blanks+')}'
+        path=self.write('main.cx',text)
+        client=self.client()
+        client.open(path,text)
+        client.diagnostics(path)
+        positions=[{'line':1+i*1000,'character':0} for i in range(256)]
+        started=time.monotonic()
+        result=client.result('textDocument/selectionRange',
+                             {'textDocument':{'uri':uri(path)},'positions':positions})
+        elapsed=time.monotonic()-started
+        self.assertEqual(len(result),256)
+        for node in result:
+            while node.get('parent'):
+                node=node['parent']
+            self.assertEqual(node['range']['start'],{'line':0,'character':0})
+            self.assertEqual(node['range']['end'],{'line':blanks,'character':2})
+        self.assertLess(elapsed,4) # ~12 s with a byte walk per position (Debug)
+        client.alive()
+        self.assertEqual(client.stop(),0)
+
     def test_request_params_are_validated(self):
         text='module main;\n\nfn main(): i32 {\n    return 0;\n}\n'
         path=self.write('main.cx',text)
@@ -1179,7 +1525,8 @@ class LspTests(unittest.TestCase):
         bad_positions=[None,{},{'line':2},{'line':-1,'character':0},{'line':2,'character':-5},
                        {'line':'2','character':4},{'line':2.5,'character':4},
                        {'line':2,'character':2**31},{'line':2**63,'character':0},[2,4]]
-        for method in ('textDocument/hover','textDocument/definition','textDocument/completion'):
+        for method in ('textDocument/hover','textDocument/definition','textDocument/completion',
+                       'textDocument/signatureHelp'):
             for bad in bad_positions:
                 with self.subTest(method=method,position=bad):
                     params={'textDocument':document}
@@ -1195,7 +1542,8 @@ class LspTests(unittest.TestCase):
                 if bad is not None: params['range']=bad
                 response=client.request('textDocument/rangeFormatting',params)
                 self.assertEqual(response.get('error',{}).get('code'),-32602,response)
-        for method in ('textDocument/documentSymbol','textDocument/formatting'):
+        for method in ('textDocument/documentSymbol','textDocument/formatting','textDocument/foldingRange',
+                       'textDocument/selectionRange'):
             for bad in ({},{'textDocument':{}},{'textDocument':{'uri':7}},{'textDocument':'x'}):
                 with self.subTest(method=method,params=bad):
                     self.assertEqual(client.request(method,bad)['error']['code'],-32602)

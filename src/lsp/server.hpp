@@ -77,6 +77,9 @@ class Server {
     static size_t line_start(const std::string& text, size_t offset);
     static size_t line_rest(const std::string& text, size_t offset);
     Json completion(Document& document, const Json& params);
+    Json signature_help(Document& document, const Json& params);
+    Json folding_ranges(Document& document); // counts + announces its own truncation
+    Json selection_ranges(Document& document, const Json& params) const;
     Json stats_result(const Json& params);
     // ----- dispatch -----
     struct RequestSpec;

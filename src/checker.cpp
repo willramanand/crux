@@ -2358,6 +2358,7 @@ class Checker {
             e->link_name = f.link_name;
             e->borrow_source = f.borrow_source;
             if (e->args.size() != f.parameters.size()) {
+                probe_arguments(e, instance);
                 s.fail("E0102", "wrong argument count for '" + e->text + "'", e->span);
             }
             for (size_t i = 0; i < e->args.size(); ++i) {
@@ -3019,6 +3020,22 @@ class Checker {
         probe->array = type.form == Type::Array;
         probe->type =
             program.structures->contains(type.name) ? std::string(type.name) : display_type(type);
+    }
+    // Signature help (D234) re-analyzes the text with the call being typed closed, so the outer
+    // calls around it have too few arguments. In a probe analysis the arguments of a call with
+    // the wrong argument count are still checked (their errors dropped), so a nested call is
+    // indexed before the count error ends the declaration.
+    void probe_arguments(E& e, bool instance) {
+        if (!program.resolutions || !program.resolutions->probing || program.units.empty() ||
+            program.units.front().get() != &unit) {
+            return;
+        }
+        for (size_t i = instance ? 1 : 0; i < e->args.size(); ++i) {
+            try {
+                expression(e->args[i]);
+            } catch (const Stop&) {
+            }
+        }
     }
     void probe_variant(const Enumeration& enumeration, const std::string& name) {
         if (auto* probe = open_probe(program, unit, name)) {

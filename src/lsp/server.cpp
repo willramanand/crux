@@ -119,6 +119,13 @@ Json Server::initialize(const Json& params) {
                      .set("triggerCharacters",
                           Json::array().push(Json::string(".")).push(Json::string(":")))
                      .set("resolveProvider", Json::boolean(false)))
+            .set("signatureHelpProvider",
+                 Json::object()
+                     .set("triggerCharacters",
+                          Json::array().push(Json::string("(")).push(Json::string(",")))
+                     .set("retriggerCharacters", Json::array().push(Json::string(","))))
+            .set("foldingRangeProvider", Json::boolean(true))
+            .set("selectionRangeProvider", Json::boolean(true))
             .set("documentSymbolProvider", Json::boolean(true))
             .set("documentFormattingProvider", Json::boolean(true))
             .set("documentRangeFormattingProvider", Json::boolean(true));
@@ -136,6 +143,7 @@ enum class ParamShape {
     Document, // textDocument.uri: string
     Position, // + position: {line, character}
     Range,    // + range: {start, end} positions
+    Positions, // + positions: [position], at most max_selection_positions (D236)
 };
 bool valid_position(const Json* position) {
     if (!position || !position->is_object()) {
@@ -159,6 +167,19 @@ std::string params_problem(ParamShape shape, const Json& params) {
     }
     if (shape == ParamShape::Position && !valid_position(params.get("position"))) {
         return "params.position must be {line, character} with integers 0 .. 2^31 - 1";
+    }
+    if (shape == ParamShape::Positions) {
+        const auto* positions = params.get("positions");
+        if (!positions || !positions->is_array() ||
+            positions->items().size() > max_selection_positions) {
+            return "params.positions must be an array of at most " +
+                   std::to_string(max_selection_positions) + " positions";
+        }
+        for (const auto& position : positions->items()) {
+            if (!valid_position(&position)) {
+                return "params.positions must hold {line, character} with integers 0 .. 2^31 - 1";
+            }
+        }
     }
     if (shape == ParamShape::Range) {
         const auto* range = params.get("range");
@@ -239,6 +260,22 @@ const std::vector<Server::RequestSpec>& Server::request_table() {
          .document_handler =
              [](Server& server, Document& document, const Json& params) {
                  return server.completion(document, params);
+             }},
+        {.method = "textDocument/signatureHelp",
+         .params = ParamShape::Position,
+         .document_handler =
+             [](Server& server, Document& document, const Json& params) {
+                 return server.signature_help(document, params);
+             }},
+        {.method = "textDocument/foldingRange",
+         .params = ParamShape::Document,
+         .document_handler = [](Server& server, Document& document,
+                                const Json&) { return server.folding_ranges(document); }},
+        {.method = "textDocument/selectionRange",
+         .params = ParamShape::Positions,
+         .document_handler =
+             [](Server& server, Document& document, const Json& params) {
+                 return server.selection_ranges(document, params);
              }},
         {.method = "textDocument/documentSymbol",
          .params = ParamShape::Document,

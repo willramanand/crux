@@ -22,6 +22,13 @@ class LineIndex {
             }
         }
     }
+    size_t line_of(size_t byte) const {
+        return static_cast<size_t>(std::upper_bound(starts.begin(), starts.end(), byte) -
+                                   starts.begin() - 1);
+    }
+    size_t line_start(size_t line) const {
+        return starts[line];
+    }
     size_t content_end(size_t line) const {
         auto end = line + 1 < starts.size() ? starts[line + 1] : text.size();
         if (end > starts[line] && text[end - 1] == '\n') {

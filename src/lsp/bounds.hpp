@@ -26,7 +26,19 @@ constexpr size_t max_echoed_method_bytes = 128;
 constexpr size_t max_document_symbols = 1000; // nodes of the outline tree, module root included
 constexpr size_t max_hover_bytes = size_t{64} * 1024;
 // Completion (D232): items per list (more -> prefix matches first, cut, isIncomplete), and the
-// `///` documentation per item (cut on a UTF-8 boundary + `...`).
+// `///` documentation per item (cut on a UTF-8 boundary + `...`). Hover and signatureHelp cut
+// their `///` documentation at the same size (D234).
 constexpr size_t max_completion_items = 1000;
 constexpr size_t max_completion_doc_bytes = 4096;
+// signatureHelp (D234): the label is cut on a UTF-8 boundary (+ `...`); parameters past the cut
+// are dropped.
+constexpr size_t max_signature_label_bytes = size_t{64} * 1024;
+// foldingRange / selectionRange (D236): folding ranges per response (the first by start line),
+// positions per selectionRange request (one result each, so more is InvalidParams), levels per
+// selection chain (the innermost, then the whole document), and the work bound of the tolerant
+// text scan (frames + segment cuts + tokens; the rest of the text stays unseen).
+constexpr size_t max_folding_ranges = 5000;
+constexpr size_t max_selection_positions = 256;
+constexpr size_t max_selection_levels = 64;
+constexpr size_t max_scan_items = size_t{2} * 1024 * 1024;
 } // namespace crux::lsp
