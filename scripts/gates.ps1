@@ -180,7 +180,9 @@ function Get-CtestCounts($Step) {
     if ($text -match '(\d+)% tests passed, (\d+) tests? failed out of (\d+)') {
         $failed = [int]$Matches[2]; $total = [int]$Matches[3]
         if ($failed -eq 0) { return "$total/$total tests" }
-        $failedNames = @([regex]::Matches($text, '(?m)^\s*\d+\s+-\s+(\S+)\s+\(') | ForEach-Object { $_.Groups[1].Value })
+        # Names only from the "FAILED" list: the "did not run" list above it (skipped / disabled) has the same shape.
+        $failedList = if ($text -match '(?s)The following tests FAILED:(.*)$') { $Matches[1] } else { '' }
+        $failedNames = @([regex]::Matches($failedList, '(?m)^\s*\d+\s+-\s+(\S+)\s+\(') | ForEach-Object { $_.Groups[1].Value })
         $shown = ($failedNames | Select-Object -First 5) -join ', '
         if ($failedNames.Count -gt 5) { $shown += " (+$($failedNames.Count - 5) more)" }
         return "$($total - $failed)/$total passed, failed: $shown"

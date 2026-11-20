@@ -36,6 +36,8 @@ foreach(n f1 f2 f3 f4 f5 f6 f7)
   set_tests_properties(${n} PROPERTIES LABELS fast)
 endforeach()
 add_test(NAME ok COMMAND ${CMAKE_COMMAND} -E true)
+add_test(NAME skipme COMMAND ${CMAKE_COMMAND} -E true)
+set_tests_properties(skipme PROPERTIES LABELS fast DISABLED TRUE)
 '@
 $unlabelled = "add_test(NAME u COMMAND `${CMAKE_COMMAND} -E true)`n"
 $projPass = Join-Path $root 'pass'; New-CtestProject $projPass $pass
@@ -56,6 +58,7 @@ $r = Invoke-Gates @('-Gates', 'G2', '-Worktree', $root, '-BuildDir', (Join-Path 
 Assert-That ($r.Rc -ne 0) "fail: rc nonzero (got $($r.Rc))"
 Assert-That ($r.Out -match 'G2 fast-ctest: FAIL 0/7 passed, failed: \S+(, \S+){4} \(\+2 more\)') "fail: names capped: $($r.Out)"
 Assert-That ($r.Out -match '(?m)^FAIL: G2$') "fail: last line FAIL: G2"
+Assert-That ($r.Out -notmatch 'skipme') "fail: a disabled (not run) test is not named as failed: $($r.Out)"
 
 # 3. no matching tests (bogus label) fails through --no-tests=error
 $r = Invoke-Gates @('-Gates', 'G2,G7', '-Worktree', $root, '-BuildDir', (Join-Path $projNone 'build'), '-LogDir', (Join-Path $root 'logs-none'))
