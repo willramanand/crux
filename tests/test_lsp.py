@@ -637,12 +637,14 @@ class LspTests(unittest.TestCase):
         # then resolved) and goes to the `type` item, not through it to the target struct.
         library_text='module shapes::geometry;\n\npub struct Box {\n    pub width: i32;\n}\n\npub type Crate = Box;\n'
         library=self.write('shapes/geometry.cx',library_text)
-        text=('module main;\nimport shapes::geometry::Crate;\n\nstruct Point {\n    x: i32;\n}\n\n'
-              'type Spot = Point;\ntype Bytes = u8[4];\ntype Wide = Bytes;\n\n'
+        text=('module main;\nimport shapes::geometry::Crate;\nimport shapes::geometry as geo;\n\n'
+              'struct Point {\n    x: i32;\n}\n\nenum Kind {\n    small,\n    large,\n}\n\n'
+              'type Spot = Point;\ntype Bytes = u8[4];\ntype Wide = Bytes;\ntype Sort = Kind;\n\n'
               'fn read(s: &Spot, w: Wide, c: &Crate): i32 {\n    let q = Spot { x: 1 };\n'
               '    return s.x + w[0] as i32 + c.width + q.x;\n}\n\n'
               'fn main(): i32 {\n    let data: Wide = [1; 4];\n    let p = Point { x: 2 };\n'
-              '    let k = Crate { width: 3 };\n    return read(&p, data, &k);\n}\n')
+              '    let k = Crate { width: 3 };\n    let g = geo::Crate { width: 4 };\n'
+              '    let order = Sort.small;\n    return read(&p, data, &k) + g.width;\n}\n')
         main=self.write('main.cx',text)
         client=self.client()
         client.open(main,text)
@@ -666,6 +668,8 @@ class LspTests(unittest.TestCase):
             ('Crate',2,library,'Crate',0,('pub type Crate = Box',)),                        # initializer
             ('Crate',0,library,'Crate',0,('pub type Crate = Box',)),                        # the import line
             ('Point',2,main,'Point',0,('struct Point',)),                                   # a struct stays a struct
+            ('Crate',3,library,'Crate',0,('pub type Crate = Box',)),                        # module-qualified geo::Crate
+            ('Sort',1,main,'Sort',0,('type Sort = Kind','// resolves to main::Kind')),      # `Sort.` variant qualifier
         )
         for needle,occurrence,target,declaration,declared,lines in cases:
             with self.subTest(needle=needle,occurrence=occurrence):
