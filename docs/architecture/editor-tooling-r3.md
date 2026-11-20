@@ -138,9 +138,21 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
      marks std. Tree-sitter / TextMate stay the base colouring.
 221. D221: inlay hints: inferred binding types, parameter names (skipped when the argument is a same-named
      identifier), inferred `from p` on borrow-returning signatures. Each has its own setting, all on by default.
+222. D222 (R3b.1): recovery catches only an error reported in the declaration's own source. E0002 (limits, cap
+     note), a bare `Stop` (nothing reported) and an error reported in another source stay fatal.
+223. D223 (R3b.1): a duplicate declaration poisons the later one only; the first stays usable, so uses of the
+     name type-check against it.
+224. D224 (R3b.1): poison granularity = whole function body / constant / alias / nominal type. A use of a
+     poisoned declaration throws `Poisoned` (silent) and ends that body's checking, so later errors in the same
+     body are not reported. Statement-level continuation needs the error type (R4, D201).
+225. D225 (R3b.1): type errors anywhere -> borrow checking does not run (check() throws after merging). Borrow
+     errors recover per function once types pass.
+226. D226 (R3b.1): loader recovers per import: a failed import (missing file, bad module, conflict) truncates
+     the units / names it introduced and the next import continues. Parse errors stay per-file (parser recovery);
+     loader errors stop before check, so no partial-program checking.
 
 ## Steps: R3b (diagnostics, R1c, CRLF, E2)
-1. [O] Phase-fn split (commit a: no behavior change, ir_snapshot + full Debug identical) -> per-declaration
+1. [x] [O] Phase-fn split (commit a: no behavior change, ir_snapshot + full Debug identical) -> per-declaration
    recovery, poison, collector, cap, capability key (commit b). Check: multi-error fixtures for each phase (declare,
    const, signature, layout, body, borrow, loader) fail on the old binary and pass on the new one;
    `first_diag_parity.py` 0 diffs; full Debug ctest.
@@ -214,3 +226,27 @@ capabilities: `semantic_recovery` (R3b-1). `crux capabilities`: `lsp_features` l
 `crux-fmt.toml`: additive `newline` key (an older crux rejects it, as documented). Diagnostics schema 1.0 unchanged
 (D205). VS Code `package.json` and Zed `extension.toml` versions bump at each phase end; Zed grammar `rev` is
 re-pinned after any grammar commit is rewritten.
+
+## Notes (filled per step)
+### R3b.1 per-declaration recovery (D222-D226)
+- Commit a: `check()` -> `class Phases` (prepare, declare, constants, signatures, layouts, traits, bodies) in
+  checker.cpp, code moved verbatim. G5 2362 IR identical, G3 39/39.
+- Commit b: `recover(source, body)` (crux.hpp) = the only catch site. `Source::fail` stamps a global
+  `Diagnostic::sequence` + a thread-local `FailureMark`; `merge_diagnostics` appends imported units' entries and
+  stable-sorts by sequence -> the first diagnostic is the one the stop-at-first checker reported (D202).
+- Poison: `poisoned` flag on Function / Constant / Structure / Enumeration / TypeAlias + scoped `Binding`. Lookups
+  (`resolve_type_shape`, `enum_named`, `field`, `find_function` / `find_method`, `lookup`) throw `Poisoned`.
+  `Phases::propagate()` = fixpoint: nominal types mentioning poisoned ones, then aliases / signatures.
+- Cap: `recover` appends the E0002 note at `error_limit()` (CLI 32 default, `--error-limit`; LSP
+  `max_document_errors` 1000). Parser + checker share `error_limit_note`.
+- Borrow: only the `check_borrows` driver loop changed (per function + E0210 destructor loop). Loader:
+  `follow()` per import, `forget()` truncates units / names on failure.
+- Checks: `test_semantic_recovery_per_declaration` (7 phases + cross-module order + cap + no exe + capability)
+  -> 7 FAIL on old binary (failfast off), PASS new. `scripts/first_diag_parity.py` old vs new over docs cases +
+  IR corpus: 2092 fixtures, 883 rejecting, 0 diffs, 3 with more diagnostics. G3 39/39.
+- Review round 3: a layout failure poisons every nominal still in `active` (`poison_active`), so a user declared
+  before a recursive type (`C{a:A;} A{a:A;}`, `A?`, `A[2]`, A<->B) reports the cycle once. Poison gates checking
+  only: `Program::navigating` (set inside `resolve_type_reference`) lets type resolution return poisoned nominals
+  (and resolved poisoned aliases) and skips storage checks, so hover / definition reach a type with a field
+  error. `forget()` keeps an alias an earlier import set (conflict E0101); not observable outside the loader
+  today (loader errors stop before check, D226), so no black-box test.

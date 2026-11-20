@@ -19,7 +19,7 @@ Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 3 lanes, order = RO
 **NEXT A:** R4a.3 borrow_cfg + liveness worklist (`r4-foundations.md` `### R4a` a3). a2 done (model, ctest
   `borrow-model`, Notes a2; user review D140). Carry to a3 brief: doc nits (D125 `T: Linear` capture = linear
   + K19 case; table l.22 >120 cols; K16d `?` -> `if let`).
-**NEXT B:** R3b.1 recovery in flight (`r3b-1-recovery`; `editor-tooling-r3.md` `## Steps: R3b`) -> R3b.2..8 -> R3c.
+**NEXT B:** R3b.2 syntax tolerance (`editor-tooling-r3.md` `## Steps: R3b` step 2)
 **NEXT C:** T1.1 done (`t1-1-bench-flags`, WSL bench-builds passed) -> T1.2 ext4 mirror + concurrent gates (`gate-speed-t1.md` `### 2`, D89-D91) -> T1.3-5 -> M manual.
 Overnight lead calls (user 2026-11-19: decide, review in morning): R3a merged via merge commit not ff (Zed pin). Plans saved
 as written by planners: `editor-tooling-r3.md` (D201-D221), `r4-foundations.md` (D102-D119; 4 sub-phases, R4d =
@@ -38,7 +38,9 @@ no-op check in crux.exe, cruxc spawned on miss), D71 (context names cruxc by pat
 public totals missed at 100k, frontend; budgets kept), D73 (Win serial cold +6-9% wall, cause unmeasured, accepted
 for 0.3.13, measure next); D44-D54; D87 (stopgap: refusal <= 10 s Debug CPU, not 3 s); D98 (T1: `--jobs` ninja
 twins only), D99 (T1: Windows load = every Windows build tool + CPU %); D127 (same-interface impls w/ different args
-exempt from D118 E0404; ambiguous `.mul` -> E0405); D140 (model: over-strict = any E02xx; copyable-ref `move` out of subset).
+exempt from D118 E0404; ambiguous `.mul` -> E0405); D140 (model: over-strict = any E02xx; copyable-ref `move` out of subset);
+editor-tooling-r3 D222 (recover own-source errors only), D223 (dup: later poisoned, first usable), D224 (poison per
+body/decl; nav sees poisoned), D225 (type errors -> no borrowck), D226 (loader recovers per import, no partial check).
 ## Gotchas
 - Crew: max 3 builders (lanes A B C); T1.4 carry: exclude Windows ancestor procs from D99 load (T1.1 nit); agents never run `build/cruxc.exe`; scratch only `C:\repos\tmp\<short>\`. Tiers: `test-tiers`.
   0.3.10 refuses >128-module projects (A/B baselines need caps lifted). Fail-on-old swap: touch + rebuild.
