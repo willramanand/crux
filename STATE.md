@@ -12,14 +12,15 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
   codegen, per-CGU cache (keyed BLAKE3), input-manifest no-op in crux.exe, differential fuzz (500 seq, 0 fail).
   G9 `PERFORMANCE.md` "P1c phase end": D43 met; one-body / public 100k miss = frontend (D72 -> P2). Sign-off
   pending (ROADMAP P1c). Debt: ROADMAP P1 "Hardening debt (P1c phase end)". 12a..16 unpushed.
-- R3 editors (`worktree-agent-a444167fd8d926c81`, Zed `rev` if 350116e rewritten) + LSP (`...a414fa39c8e133a83`,
-  54c0b72) unreviewed. Merge: `Program` + `resolutions`, `traits_final`; `display_type` Array; IMPL.md l.45 + 336.
+- R3a merged 3426906 (merge commit: Zed `rev` a65061d must survive): grammars, Zed + VS Code, overlays,
+  resolution index, `crux lsp` (bounded, backpressure, cancel ids), diagnostics/symbols/hover/def/format.
 ## Next
-Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 2 lanes, order = ROADMAP "Order" block.
-**NEXT A:** stopgap S1 DONE (`borrow_work` meter, F 5.2e6 / k 9, doc `## Notes` `### S1`) -> T1 (ROADMAP T1 row,
-  plan `docs/architecture/gate-speed-t1.md` (D88-D97, steps 1-5)) -> stopgap S2 (`borrow-stopgap.md` `### S2`, D52-D54, D87).
-**NEXT B:** R3a merge-prep done (`r3a-editors-lsp`, ROADMAP R3 first row), review fix round 1 done (backpressure,
-  cancel ids, hover budget test) -> merge -> H1 (`docs/architecture/debug-sanitizers.md`).
+Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 3 lanes, order = ROADMAP "Order" block.
+**NEXT A:** stopgap S2 (`borrow-stopgap.md` `### S2`, D52-D54, D87; branch `stopgap-s2-enforce`) -> R4 (doc
+  `docs/architecture/r4-foundations.md` being planned, D102-D119).
+**NEXT B:** R3 rest (doc `docs/architecture/editor-tooling-r3.md` being planned, D201+) -> H1 -> R1d -> R2.
+**NEXT C:** T1.1 (`t1-1-bench-flags`) in review -> T1.2-5 (`gate-speed-t1.md` `### 2`..) -> M manual.
+Overnight lead calls (user 2026-11-19: decide, review in morning): R3a merged via merge commit not ff (Zed pin).
 Old list (superseded by Order block): H1 debug+san (amend §4) -> R1d `int128.md` -> R2 -> R3 (rename 1st; `r3-best-editor`) -> R4 -> H2-H7
    (rawmem layout atomics cond codegen SIMD) -> P2 -> R5 -> R6 -> H8 -> H9 -> G/S.
 User review: fast-builds.md "Calls" D14 (speed claims quote `c_byptr`), D15 (timings schema 0.2), D17 (link guard
