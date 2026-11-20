@@ -6,7 +6,6 @@
 
 namespace crux {
 namespace {
-using Live = std::set<int>;
 
 // These small analysis sets move without allocating, including with MSVC's debug STL.
 template <class T> class Facts {
@@ -58,48 +57,6 @@ template <class T> class Facts {
     }
 };
 
-// Temporary (a3 diff hook): nodes the old walk visits, for the linear-work comparison.
-uint64_t& old_liveness_visits() {
-    thread_local uint64_t visits = 0;
-    return visits;
-}
-Live expression_liveness(Source& source, Expr& e, Live live, bool address = false) {
-    ++old_liveness_visits();
-    e.live_after.assign(live.begin(), live.end());
-    if (e.kind == Expr::Match) {
-        Live branches;
-        for (auto& arm : e.arms) {
-            auto branch = expression_liveness(source, *arm->expr, live);
-            arm->live_before.assign(branch.begin(), branch.end());
-            for (int symbol : arm->symbols) {
-                branch.erase(symbol);
-            }
-            branches.insert(branch.begin(), branch.end());
-        }
-        return expression_liveness(source, *e.args[0], std::move(branches));
-    }
-    for (auto it = e.args.rbegin(); it != e.args.rend(); ++it) {
-        bool child_address = (address && e.kind == Expr::Member) || e.kind == Expr::Borrow;
-        live = expression_liveness(source, **it, std::move(live), child_address);
-    }
-    if (e.kind == Expr::Name && e.link_name.empty() && e.type.contains_borrow() && !address) {
-        live.insert(e.symbol);
-    }
-    return live;
-}
-
-// Loop heads of the function whose liveness is being computed (reset around each function's
-// analysis in BorrowChecker::run), so nested loops restart from their previous fixpoint.
-struct LoopHeads {
-    std::unordered_map<const Stmt*, Live> heads;
-    int depth = 0;
-};
-// Function-local so a throwing first construction reaches the caller (not thread start-up).
-LoopHeads& liveness_loops() {
-    thread_local LoopHeads heads;
-    return heads;
-}
-
 // Borrow-check work meter (borrow-stopgap.md, D52): units = analysis facts touched by the
 // operations whose cost grows with the analysed body (State copies, joins, equality tests,
 // unknown() positions, statement / expression visits, liveness loop rounds). Reset per function
@@ -141,116 +98,6 @@ void charge(uint64_t units) {
     if (total > borrow_budget()) {
         throw WorkBudgetExceeded{};
     }
-}
-
-Live liveness(Source& source, Stmt& st, Live after, const Live& breaks = {},
-              const Live& continues = {}) {
-    ++old_liveness_visits();
-    st.live_after.assign(after.begin(), after.end());
-    auto add = [&](const E& e, bool address = false) {
-        if (e) {
-            after = expression_liveness(source, *e, std::move(after), address);
-        }
-    };
-    switch (st.kind) {
-    case Stmt::Block:
-        for (auto it = st.statements.rbegin(); it != st.statements.rend(); ++it) {
-            after = liveness(source, **it, std::move(after), breaks, continues);
-        }
-        break;
-    case Stmt::Binding:
-        after.erase(st.symbol);
-        add(st.expr);
-        break;
-    case Stmt::Assign:
-        if (st.place->kind == Expr::Name && st.op == "=") {
-            after.erase(st.place->symbol);
-        }
-        add(st.expr);
-        add(st.place, st.op == "=");
-        break;
-    case Stmt::Expression:
-    case Stmt::Defer:
-    case Stmt::Discard:
-        add(st.expr);
-        break;
-    case Stmt::Match: {
-        Live branches;
-        for (auto& arm : st.expr->arms) {
-            auto branch = arm->body ? liveness(source, *arm->body, after, breaks, continues)
-                                    : expression_liveness(source, *arm->expr, after);
-            arm->live_before.assign(branch.begin(), branch.end());
-            for (int symbol : arm->symbols) {
-                branch.erase(symbol);
-            }
-            branches.insert(branch.begin(), branch.end());
-        }
-        after = expression_liveness(source, *st.expr->args[0], std::move(branches));
-        break;
-    }
-    case Stmt::Return:
-        after.clear();
-        add(st.expr);
-        break;
-    case Stmt::Break:
-        after = breaks;
-        break;
-    case Stmt::Continue:
-        after = continues;
-        break;
-    case Stmt::If:
-    case Stmt::IfLet: {
-        auto yes = liveness(source, *st.body, after, breaks, continues);
-        if (st.kind == Stmt::IfLet) {
-            yes.erase(st.symbol);
-        }
-        auto no = st.otherwise ? liveness(source, *st.otherwise, after, breaks, continues) : after;
-        after.insert(yes.begin(), yes.end());
-        after.insert(no.begin(), no.end());
-        add(st.condition);
-        break;
-    }
-    case Stmt::While:
-    case Stmt::For: {
-        // Backward fixpoint at the loop head. Joining each result into the previous head makes
-        // the chain ascending by construction; each non-final round adds at least one binding
-        // of this function, so it ends within (bindings + 1) rounds, without an iteration cap.
-        // A loop inside another restarts from the head it reached on the enclosing loop's
-        // previous round: liveness is monotone and that input only grew, so the old head lies
-        // below the new fixpoint, and nested loops stay polynomial instead of 2^depth rounds.
-        Live exit = after, head = after;
-        LoopHeads& loops = liveness_loops();
-        const bool nested = loops.depth > 0;
-        if (nested) {
-            if (auto cached = loops.heads.find(&st); cached != loops.heads.end()) {
-                head.insert(cached->second.begin(), cached->second.end());
-            }
-        }
-        ++loops.depth;
-        for (;;) {
-            auto step = st.increment ? liveness(source, *st.increment, head, exit, head) : head;
-            auto body = liveness(source, *st.body, step, exit, step);
-            body.insert(exit.begin(), exit.end());
-            if (st.condition) {
-                body = expression_liveness(source, *st.condition, std::move(body));
-            }
-            body.insert(head.begin(), head.end());
-            charge(body.size());
-            if (body == head) {
-                break;
-            }
-            head = std::move(body);
-        }
-        --loops.depth;
-        if (nested) {
-            loops.heads.insert_or_assign(&st, head);
-        }
-        after = st.init ? liveness(source, *st.init, head, breaks, continues) : head;
-        break;
-    }
-    }
-    st.live_before.assign(after.begin(), after.end());
-    return after;
 }
 
 struct Path {
@@ -2079,7 +1926,6 @@ class BorrowChecker {
         try {
             analyse();
         } catch (const WorkBudgetExceeded&) {
-            liveness_loops() = {};
             source.fail("E0002",
                         "borrow analysis of '" + function.name + "' exceeds its work budget (" +
                             std::to_string(borrow_work()) + " > " + std::to_string(budget) +
@@ -2090,13 +1936,6 @@ class BorrowChecker {
     }
 
   private:
-    // Temporary a3 diff hook (removed with the old walk): CRUX_INTERNAL_LIVENESS_DIFF=<file> runs
-    // the old recursive liveness first, unmetered, and fails when a worklist set is not a subset
-    // of the old one; one summary line per function is appended to <file>.
-    static const std::optional<std::string>& liveness_diff_file() {
-        static const auto file = environment_value("CRUX_INTERNAL_LIVENESS_DIFF");
-        return file;
-    }
     // Test hook (r4-foundations.md a3): CRUX_INTERNAL_LIVENESS_WORK=1 prints the worklist's
     // work per function on stderr, so a test can show it stays linear in the body.
     static bool liveness_work_report() {
@@ -2105,66 +1944,11 @@ class BorrowChecker {
     }
     void compute_liveness() {
         auto graph = borrow_cfg::build(*function.body);
-        const auto& diff = liveness_diff_file();
-        std::vector<std::pair<const std::vector<int>*, std::vector<int>>> old_sets;
-        if (diff) {
-            const uint64_t units = borrow_work(), budget = borrow_budget();
-            borrow_budget() = UINT64_MAX;
-            liveness_loops() = {};
-            old_liveness_visits() = 0;
-            liveness(source, *function.body, {});
-            liveness_loops() = {};
-            borrow_work() = units;
-            borrow_budget() = budget;
-            for (const auto& block : graph.blocks) {
-                for (const auto& instruction : block.instructions) {
-                    using I = borrow_cfg::Instruction;
-                    const std::vector<int>* set = nullptr;
-                    switch (instruction.kind) {
-                    case I::Evaluate:
-                        set = &instruction.expr->live_after;
-                        break;
-                    case I::Before:
-                        set = &instruction.stmt->live_before;
-                        break;
-                    case I::After:
-                        set = &instruction.stmt->live_after;
-                        break;
-                    case I::Arm:
-                        set = &instruction.arm->live_before;
-                        break;
-                    case I::Kill:
-                        break;
-                    }
-                    if (set) {
-                        old_sets.emplace_back(set, *set);
-                    }
-                }
-            }
-        }
         const auto work = borrow_cfg::liveness(graph, charge);
         if (liveness_work_report()) {
             std::cerr << "liveness-work " << function.name << " blocks=" << work.blocks
                       << " instructions=" << work.instructions << " visits=" << work.visits
-                      << " transfers=" << work.transfers;
-            if (diff) {
-                std::cerr << " old_visits=" << old_liveness_visits();
-            }
-            std::cerr << "\n";
-        }
-        if (diff) {
-            size_t equal = 0, smaller = 0;
-            for (const auto& [set, old] : old_sets) {
-                if (!std::includes(old.begin(), old.end(), set->begin(), set->end())) {
-                    std::ofstream(*diff, std::ios::app)
-                        << "SUPERSET " << source.path << " " << function.name << "\n";
-                    throw std::logic_error("internal error: liveness exceeds the old walk");
-                }
-                (*set == old ? equal : smaller) += 1;
-            }
-            std::ofstream(*diff, std::ios::app)
-                << source.path << " " << function.name << " sets=" << old_sets.size()
-                << " equal=" << equal << " smaller=" << smaller << "\n";
+                      << " transfers=" << work.transfers << "\n";
         }
     }
     void analyse() {

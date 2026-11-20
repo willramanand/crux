@@ -260,3 +260,23 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   the `if let m.get_mut` form needs optionals + maps, a6). K4 E0902 (target accept a4). K5 E0902 (target
   accept a4). K6 E0202 (target E0202 + hint, D129; `g(&mut n1, &n1)`). K7 E0901 (cannot arise: no generics /
   fn types). K8 E0902 (target E0204, D128; `*x = y` through `&mut &i32`).
+- K verdicts asserted since a3 prep (`seeds.RECORDED`; any change fails, the moving step updates it).
+
+### a3 (branch `r4a-3-cfg`)
+- `src/borrow_cfg.{hpp,cpp}`: `build(body)` -> blocks of `Instruction`s (Evaluate / Kill / Before / After /
+  Arm) pointing into the AST, block 0 entry, 1 exit. Edges: if / if let / while / for (head block marked, no
+  condition keeps the exit edge), break / continue, return, match stmt + expr arms, `try` failure -> exit. Code
+  after a jump sits in a block with no predecessors that still flows on, so its sets equal the syntactic ones.
+  `defer`: no edge (arguments evaluated at the `defer`; their loans live in the forward pass's deferred list).
+- `liveness(graph, charge)`: sorted-vector sets, min-heap worklist on forward-graph postorder rank (reverse-graph
+  RPO); a block re-runs only when a successor's entry set grew; a last pass writes `live_before` / `live_after`.
+  Meter: |head set| per loop-head visit (D141). `CRUX_INTERNAL_LIVENESS_WORK=1` -> `liveness-work <fn> blocks=
+  instructions= visits= transfers=` on stderr (test hook).
+- Diff hook (commit 1 only, removed in commit 2): full Win ctest, 201041 bodies, 15.3M sets, 0 supersets, 1111
+  strictly smaller (generated model bodies: the old `If` join kept the fall-through set when both arms
+  return). Verdicts unchanged; borrow-model fast 110 / 187 / imprecise 3 / over-strict 0 / unsound 0 (= a2),
+  slow passes (<= baseline 69 / 32, unsound 0).
+- Work (transfers vs instructions; old = old walk node visits): nested shape d15 284 / 228, d60 1049 / 858
+  (old 1240 -> 17080). Loan chain d15 1599 / 249, d60 21174 / 924 (old 914 -> 11714): its live sets grow with
+  depth and one link crosses one back edge per pass, so the bound is depth + 2 passes, not linear; the forward
+  pass (a4) has the same chain shape.
