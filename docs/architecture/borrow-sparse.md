@@ -103,6 +103,15 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
 - D180: bump = next free patch at merge (D119, after R4a.8's). No cache-key bump (CGU key folds build id,
   build_cache.cpp:149). Timings schema unchanged; `borrow_work` re-recorded at sp2 / sp3 / sp7 (reason per commit);
   hook lines internal.
+- D153 (sp1, builder call): the log key is (source BLAKE3, function name, function start byte): a function name
+  may repeat in one source (several modules), the start byte makes the key unique per body. Soft / hard split as D171; units never a
+  difference (a candidate engine changes them by design), only counted. `borrow_diff --logs A B` compares two log
+  directories (full ctest runs with the variable set: it passes through ctest to every compiler call). New fast
+  ctest `borrow-harness` (hook, compare rules, shapes + bench, same-compiler diff 0). A body checked under several
+  flags (borrow-work scale: accept + E0002) keeps every record; per key the sides compare as multisets of verdicts
+  (pid / file order irrelevant, a different repeat count soft, an unmatched verdict hard `missing`). ctest-log mode
+  excludes `lsp` + `lsp-bench` (`ctest -L fast -E "^(lsp|lsp-bench)$"`): timing-driven, they analyse different
+  document versions per run (base vs base shows ~5-54 missing bodies); the rest: 2 runs, 2652 bodies, 0 diffs.
 
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
@@ -175,3 +184,40 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
 - A shape stays superlinear after its step -> report data, gate moves to the next step, never loosened.
 
 ## Notes (filled per step)
+### sp1 (branch `r4ap-1-harness`; nits 522e7fe, harness 2291c06)
+- Hook: `CRUX_INTERNAL_BORROW_LOG=<dir>` -> `<dir>/<pid>.jsonl`, one line per body in `check_borrow_functions` (normal
+  and `Stop` paths): source BLAKE3, function, start, verdict, code, span, message, related, units. Log key is
+  (hash, function, start), not (hash, function): same-named bodies (methods, impls) collide on the name (D153).
+- Shapes: builders moved by script (`tests/borrow_shapes.py`), `test_compiler.py` calls `shapes.X`; new `breaks`,
+  `indirect`, `reborrows`, `defers`. `scaling_probes(n)` = 14 shapes. No test value or pin changed; ctest
+  `borrow-harness` added (fast ctest 38 -> 39).
+- Corpora: fast 411 programs / 2168 bodies; slow 20111 programs / 127377 bodies (accept 112524, reject 14853).
+- Checks: base vs base fast 0 hard / 0 soft, 0 unit diffs; slow 0 hard / 0 soft, 0 unit diffs. a2 fail-on-old
+  mutation (E0202 related set) vs base, fast: hard 32 (code 4, span 19, verdict 9), soft 16, units differ 28 -> > 0.
+  Bench units == `scaling_units` (what `borrow_scaling` / `borrow_growth` read): 56 rows, 0 mismatches.
+- Base = sp1 tip (REV 2291c06) Debug build in `C:\repos\tmp\r4ap\base\` (`cruxc.exe`, `crux.exe`), kept to sp8.
+- Bench (base, units exact; CPU columns via `borrow_bench.py --cpu` under host lease, not recorded at sp1):
+
+| shape | n | units n / 2n / 4n / 8n | u/B n / 2n / 4n / 8n | 4n/n |
+|---|---|---|---|---|
+| whiles | 2 | 57 / 103 / 195 / 379 | 0.10 / 0.17 / 0.29 / 0.49 | 3.42 |
+| seqloops | 50 | 1754 / 3504 / 7004 / 14004 | 0.83 / 0.83 / 0.81 / 0.80 | 3.99 |
+| discards | 3 | 31 / 52 / 94 / 178 | 0.05 / 0.08 / 0.13 / 0.20 | 3.03 |
+| widematch | 200 | 2410 / 4810 / 9610 / 19210 | 0.43 / 0.42 / 0.42 / 0.40 | 3.99 |
+| borrowers | 200 | 3208 / 6408 / 12808 / 25608 | 0.51 / 0.50 / 0.50 / 0.49 | 3.99 |
+| partialmoves | 200 | 3006 / 6006 / 12006 / 24006 | 0.17 / 0.17 / 0.17 / 0.16 | 3.99 |
+| nloops2 | 15 | 3539 / 17649 / 104594 / 702384 | 3.48 / 8.67 / 25.66 / 85.08 | 29.55 |
+| nloops3 | 15 | 17917 / 65732 / 277462 / 1354322 | 23.36 / 45.58 / 99.38 / 243.80 | 15.49 |
+| chain | 15 | 27575 / 174050 / 1229075 / 9222425 | 49.33 / 175.10 / 659.38 / 2514.98 | 44.57 |
+| depth | 15 | 2938 / 8998 / 30568 / 111508 | 4.52 / 7.56 / 13.47 / 25.17 | 10.40 |
+| breaks | 15 | 2536 / 9316 / 35701 / 139771 | 3.09 / 5.87 / 11.46 / 22.49 | 14.08 |
+| indirect | 50 | 802 / 1602 / 3202 / 6402 | 0.31 / 0.31 / 0.30 / 0.29 | 3.99 |
+| reborrows | 50 | 309 / 609 / 1209 / 2409 | 0.19 / 0.19 / 0.19 / 0.18 | 3.91 |
+| defers | 50 | 208 / 408 / 808 / 1608 | 0.24 / 0.24 / 0.25 / 0.25 | 3.88 |
+
+- Findings: `breaks` is superlinear on base (4n/n 14.08, u/B 22.49 at 8n) -> joins nloops2 / nloops3 / chain / depth as
+  an sp3 target (its `borrow_scaling` gate lands with sp3, as the Steps line says). `indirect`, `reborrows`, `defers`
+  are already linear on base (4n/n <= 4), so sp2 passing them is a no-regression guard, not a RED-on-base check.
+  Gate placement unchanged.
+- Also: R4a.8 review nits carried in 522e7fe (unite comment merge, `move_field` `replaces` charge, audit + D151 text,
+  `test_project.py`).

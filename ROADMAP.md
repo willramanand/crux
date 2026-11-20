@@ -309,6 +309,11 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
         reinitialise), `if let v = &o`, and a `Result` field matched through `&B` / `own B`; confirm each rejection
         reads well in the editor (E0202 may-conflict note, E0206 partial move, E0301 through an owner, E0902
         multi-target); `pwsh -NoProfile -File scripts/gates.ps1 -Gates G1,G8,G2,G7,G3` on main passes
+- [ ] R4a+ sparse borrow engine (`docs/architecture/borrow-sparse.md`, D171-D180, right after R4a): every D106 shape
+      linear, verdicts equal to the a4 engine
+      - [x] sp1 harness (log hook, `borrow_shapes` / `borrow_diff` / `borrow_bench`; Notes `### sp1`); [ ] sp2 interning;
+        [ ] sp3 loop forest + versions + liveness; [ ] sp4 seam; [ ] sp5 sparse shadow; [ ] sp6 switch; [ ] sp7 meter +
+        budget + perf; [ ] sp8 phase end (sign-off + bump, D180)
 - [ ] Reject private types in `pub` interfaces (audit #10, spec clarified); iterative operator chains (#12)
 - [ ] Operator interfaces (§11 table + amendment §5 rule 10: `BitAnd` `BitOr` `BitXor` `Shl` `Shr` `BitNot`), with
       generics; tests per operator incl. trap behaviour
