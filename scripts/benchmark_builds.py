@@ -22,7 +22,8 @@ Tool settings (debug info off everywhere; O0 / O2 per twin):
   crux       `crux build --offline [--release]` (cruxc -O0 / -O2; cache root <project>/.crux)
   c, cpp     generated build.ninja (outside the tree): one object per module, `-MD` depfiles,
              link through the clang driver with lld (as cruxc links); -O0 / -O2, no -g;
-             C: -std=c11, C++: -std=c++20 (clang++ next to --clang)
+             C: -std=c11, C++: -std=c++20 (clang++ next to --clang); `ninja -j N`, N = --jobs
+             (default: this process's CPUs, crux's default worker count; not ninja's nproc + 2)
   rust       cargo workspace profiles from the generator: dev = opt-level 0, debug 0,
              incremental; release = opt-level 2, debug 0; `cargo build --offline [--release]`,
              CARGO_TARGET_DIR outside the tree
@@ -40,9 +41,11 @@ benchmarks/performance/<UTC date>/<os>-builds-<label>.json:
   harness_sha256 (sha256 of this script file at run start; reruns record their own)
   host: {os, platform, machine, cpu_model, logical_cpus, memory_bytes, python, wsl}
   load: [{when, size, opt, cpu_percent, loadavg (Linux, info only), busy_processes, contended,
-          waited_s}] per block
-  settings: {seed, sizes, opts, scenarios, samples, samples_1m, order_seed, timeout_s, wait_idle,
-             max_wait_s, quiet_cpu, lease}
+          waited_s, windows_cpu_percent, windows_busy_processes (WSL only: read through powershell.exe;
+          null = unreadable; both count toward `contended`; windows_unreadable: true = --wait-idle could not
+          read them mid-run, sample flagged contended)}] per block
+  settings: {seed, sizes, opts, opts_1m, jobs, scenarios, samples, samples_1m, order_seed, timeout_s,
+             wait_idle, max_wait_s, quiet_cpu, lease}
   contended: [[size, opt, scenario, tool]] results whose load samples saw another build tool or
              CPU > quiet_cpu, or whose lease lapsed during the sample or its restore (re-run those
              with --update)
@@ -74,7 +77,12 @@ benchmarks/performance/<UTC date>/<os>-builds-<label>.json:
 
 Usage (Windows: run from a VS x64 environment or pass --include / --lib for clang):
   python -I scripts/benchmark_builds.py --crux PATH/crux.exe [--baseline-crux PATH/crux.exe]
-      --work DIR [--sizes 10k,100k] [--opts O0,O2] [--samples 5] [--samples-1m 1] [--check]
+      --work DIR [--sizes 10k,100k] [--opts O0,O2] [--opts-1m O0] [--jobs N] [--samples 5] [--samples-1m 1]
+      [--check]
+  --opts-1m: opt levels at 1M (default O0; 1M O2 builds take ~5 min Windows / ~9 min Linux each).
+  Under WSL, --wait-idle needs the Windows load (powershell.exe interop): unreadable at startup -> exit 2
+  unless --allow-no-windows-load (without --wait-idle it is recorded as null with a warning). Unreadable
+  mid-run never exits: re-read, then the sample is flagged contended.
   --crux-env NAME=VALUE (repeatable) sets a variable for --crux builds only, never the baseline
   (scripts/perf_gate.py tests slow the candidate with CRUX_INTERNAL_SLOW_LLVM_IR_MS).
   --crux-arg / --baseline-crux-arg ARG (repeatable) append `crux build` arguments to one side only
@@ -365,11 +373,12 @@ class Crux(Tool):
 class Ninja(Tool):
     """C / C++: per-module objects + depfiles through ninja, linked by the clang driver + lld."""
 
-    def __init__(self, name, compiler, ninja, std, include, lib):
+    def __init__(self, name, compiler, ninja, std, include, lib, jobs=None):
         super().__init__(name)
         self.twin = name
         self.compiler, self.ninja, self.std = compiler, ninja, std
         self.include, self.lib = include, lib
+        self.jobs = jobs or process_cpus()  # ninja's own default (nproc + 2) is not crux's worker count
         if not compiler or not Path(compiler).is_file():
             self.unavailable(f"compiler not found ({compiler})")
         elif not ninja:
@@ -414,7 +423,7 @@ class Ninja(Tool):
         return self.build_dir
 
     def command(self):
-        return [self.ninja]
+        return [self.ninja, "-j", str(self.jobs)]
 
     def exe(self):
         return self.build_dir / ("app" + EXE)
@@ -429,9 +438,10 @@ class Ninja(Tool):
 
     def describe(self):
         info = super().describe()
-        info["command_template"] = (f"ninja: {Path(self.compiler or '?').name} -MD -O0|-O2 -std={self.std} -w -c; "
-                                    f"link {Path(self.compiler or '?').name} {self.ldflags()}")
+        info["command_template"] = (f"ninja -j {self.jobs}: {Path(self.compiler or '?').name} -MD -O0|-O2 "
+                                    f"-std={self.std} -w -c; link {Path(self.compiler or '?').name} {self.ldflags()}")
         info["paths"] = {"compiler": self.compiler, "ninja": self.ninja}
+        info["jobs"] = self.jobs
         return info
 
 
@@ -572,10 +582,39 @@ class C3(Tool):
 # Host.
 
 
-def powershell(script):
+def is_wsl():
+    """True inside WSL (the kernel version names Microsoft)."""
     try:
-        run = subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, text=True,
-                             timeout=120)
+        return os.name != "nt" and "microsoft" in Path("/proc/version").read_text().lower()
+    except OSError:
+        return False
+
+
+def process_cpus():
+    """CPUs this process may use (crux's default worker count): os.process_cpu_count (3.13+), else the
+    scheduler affinity, else os.cpu_count."""
+    counter = getattr(os, "process_cpu_count", None)
+    if counter is not None and (count := counter()):
+        return count
+    affinity = getattr(os, "sched_getaffinity", None)
+    if affinity is not None and (cpus := affinity(0)):
+        return len(cpus)
+    return os.cpu_count() or 1
+
+
+def opts_for(size, args):
+    """Opt levels timed at `size`: --opts-1m at 1M (D88: O0 only by default), else --opts."""
+    return args.opts_1m if size == "1M" else args.opts
+
+
+def powershell(script):
+    """Output of a PowerShell script: Windows PowerShell on Windows, powershell.exe (WSL interop) under
+    WSL; "" if there is none or it fails."""
+    exe = "powershell" if os.name == "nt" else (shutil.which("powershell.exe") if is_wsl() else None)
+    if exe is None:
+        return ""
+    try:
+        run = subprocess.run([exe, "-NoProfile", "-Command", script], capture_output=True, text=True, timeout=120)
         return run.stdout.strip()
     except (OSError, subprocess.TimeoutExpired):
         return ""
@@ -596,9 +635,9 @@ def host_info():
             info["cpu_model"] = match.group(1) if match else None
             match = re.search(r"^MemTotal:\s*(\d+) kB", Path("/proc/meminfo").read_text(), re.M)
             info["memory_bytes"] = int(match.group(1)) * 1024 if match else None
-            info["wsl"] = "microsoft" in Path("/proc/version").read_text().lower()
         except OSError:
             pass
+        info["wsl"] = is_wsl()
     return info
 
 
@@ -649,6 +688,16 @@ def busy_processes(table, me):
     return counts
 
 
+def parse_process_table(text):
+    """[(pid, ppid, name)] from lines `pid ppid name`."""
+    table = []
+    for line in text.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
+            table.append((int(parts[0]), int(parts[1]), parts[2].strip()))
+    return table
+
+
 def process_table():
     """[(pid, ppid, name)] of every process now ([] if unavailable)."""
     if os.name == "nt":
@@ -660,12 +709,36 @@ def process_table():
                                   timeout=60).stdout
         except (OSError, subprocess.TimeoutExpired):
             return []
-    table = []
-    for line in text.splitlines():
-        parts = line.split(None, 2)
-        if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
-            table.append((int(parts[0]), int(parts[1]), parts[2]))
-    return table
+    return parse_process_table(text)
+
+
+WINDOWS_LOAD_SCRIPT = ("\"CPU $((Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage "
+                       "-Average).Average)\"; Get-CimInstance Win32_Process | ForEach-Object "
+                       "{ \"$($_.ProcessId) $($_.ParentProcessId) $($_.Name)\" }")
+
+
+def windows_load():
+    """The Windows side seen from WSL (one powershell.exe call): {windows_cpu_percent, windows_busy_processes},
+    None for a part that could not be read. Windows pids are never ours, so no process is left out
+    (D95)."""
+    text = powershell(WINDOWS_LOAD_SCRIPT)
+    cpu = None
+    first, _, rest = text.partition("\n")
+    if first.strip().startswith("CPU"):
+        try:
+            cpu = float(first.strip()[3:])
+        except ValueError:
+            pass
+    else:
+        rest = text
+    table = parse_process_table(rest)
+    return {"windows_cpu_percent": cpu, "windows_busy_processes": busy_processes(table, None) if table else None}
+
+
+def windows_unreadable(load):
+    """A WSL load whose Windows side could not be read (hosts without the Windows fields: False)."""
+    return "windows_cpu_percent" in load and (load["windows_cpu_percent"] is None or
+                                              load.get("windows_busy_processes") is None)
 
 
 def host_load():
@@ -683,32 +756,88 @@ def host_load():
         load["loadavg"] = list(os.getloadavg())
         load["cpu_percent"] = proc_stat_busy()
     load["busy_processes"] = busy_processes(process_table(), os.getpid())
+    if os.name != "nt" and is_wsl():  # Windows-side builds (Vortex cl.exe) load the same CPUs
+        load.update(windows_load())
     return load
 
 
 def contended(load, threshold):
     """A build tool (`HEAVY`, versioned names included; not this harness or its ancestors) runs, or
     busy CPU % right now (Windows: processor LoadPercentage; Linux: /proc/stat over 1 s) is over
-    `threshold`. Sampled only between our builds, so no process counted is one of our builds."""
-    if load["busy_processes"]:
+    `threshold`; under WSL the same two checks on the Windows side (windows_*). Sampled only between
+    our builds, so no process counted is one of our builds."""
+    if load["busy_processes"] or load.get("windows_busy_processes") or load.get("windows_unreadable"):
         return True
-    if load.get("cpu_percent") is not None:
-        return load["cpu_percent"] > threshold
+    for key in ("cpu_percent", "windows_cpu_percent"):
+        if load.get(key) is not None and load[key] > threshold:
+            return True
     return False
+
+
+_warned_windows_load = []
+WINDOWS_LOAD_RETRIES = 3  # extra reads of an unreadable Windows load before a sample is flagged contended
+WINDOWS_LOAD_RETRY_S = 10
+
+
+def strict_windows_load(args):
+    """--wait-idle under WSL without --allow-no-windows-load: a Windows load must be readable."""
+    return args.wait_idle is not None and not getattr(args, "allow_no_windows_load", False)
+
+
+def preflight_windows_load(args):
+    """D95 refusal, once at startup (never mid-run: a multi-hour run must not die on one powershell.exe
+    hiccup). Under WSL a Windows load that cannot be read makes a --wait-idle run blind to Windows-side
+    builds, so it exits 2 (--allow-no-windows-load overrides). Without --wait-idle the run goes on and
+    records null with a warning. Returns the probed Windows load (None off WSL)."""
+    if not is_wsl():
+        return None
+    started = time.monotonic()
+    load = windows_load()
+    if windows_unreadable(load):
+        if strict_windows_load(args):
+            print("error: windows load unreadable from WSL (powershell.exe missing or failed); --wait-idle cannot "
+                  "see Windows-side builds. Fix interop or pass --allow-no-windows-load", flush=True)
+            sys.exit(2)
+    else:
+        print(f"windows load readable from WSL ({time.monotonic() - started:.1f}s): {load}", flush=True)
+    return load
+
+
+def read_host_load(args):
+    """host_load() for a gate. An unreadable Windows load never exits mid-run: --wait-idle re-reads a few
+    times, then the sample is flagged contended (blind to Windows-side builds) with a warning; without
+    --wait-idle (or with --allow-no-windows-load) it is recorded as null with one warning."""
+    load = host_load()
+    strict = strict_windows_load(args)
+    for _ in range(WINDOWS_LOAD_RETRIES if strict else 0):
+        if not windows_unreadable(load):
+            break
+        time.sleep(WINDOWS_LOAD_RETRY_S)
+        load = host_load()
+    if windows_unreadable(load):
+        if strict:
+            load["windows_unreadable"] = True
+            print("WARNING: windows load unreadable from WSL mid-run; sample flagged contended", flush=True)
+        elif not _warned_windows_load:
+            _warned_windows_load.append(True)
+            print("WARNING: windows load unreadable from WSL; recorded as null, Windows-side builds are not seen",
+                  flush=True)
+    return load
 
 
 def gate(args):
     """Host load before a sample; with --wait-idle, first waits until the host is quiet (at most
     --max-wait seconds, then the sample runs anyway and is flagged contended)."""
     waited = 0
-    load = host_load()
+    load = read_host_load(args)
     limit = getattr(args, "max_wait", None)
-    while args.wait_idle is not None and contended(load, args.wait_idle) and (limit is None or waited < limit):
+    while (args.wait_idle is not None and contended(load, args.wait_idle) and not load.get("windows_unreadable") and
+           (limit is None or waited < limit)):
         if waited % 300 == 0:
             print(f"  host busy {load}; waiting", flush=True)
         time.sleep(15)
         waited += 15
-        load = host_load()
+        load = read_host_load(args)
     load["contended"] = contended(load, args.quiet_cpu)
     load["waited_s"] = waited
     return load
@@ -1120,6 +1249,9 @@ def main(argv=None):
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--sizes", default="10k,100k")
     parser.add_argument("--opts", default="O0,O2")
+    parser.add_argument("--opts-1m", default="O0", help="opt levels at 1M (default O0: D88, 1M O2 only on request)")
+    parser.add_argument("--jobs", type=int, help="ninja -j for the C / C++ twins (default: this process's CPUs = "
+                                                 "crux's default worker count)")
     parser.add_argument("--scenarios", default=",".join(SCENARIOS))
     parser.add_argument("--tools", default=",".join(TOOLS))
     parser.add_argument("--samples", type=int, default=5)
@@ -1139,6 +1271,9 @@ def main(argv=None):
     parser.add_argument("--max-wait", type=float, metavar="S",
                         help="with --wait-idle: wait at most S seconds per sample, then run it flagged contended "
                              "(default: wait as long as it takes)")
+    parser.add_argument("--allow-no-windows-load", action="store_true",
+                        help="under WSL with --wait-idle: carry on when the Windows CPU / process load cannot be "
+                             "read (default: exit 2; without --wait-idle it is recorded as null)")
     parser.add_argument("--quiet-cpu", type=float, default=25.0, metavar="PCT",
                         help="CPU load above which a load sample counts as contended (default 25)")
     parser.add_argument("--check", action="store_true",
@@ -1168,15 +1303,21 @@ def main(argv=None):
         signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(128 + signum))
     args.sizes = args.sizes.split(",")
     args.opts = args.opts.split(",")
+    args.opts_1m = args.opts_1m.split(",")
     args.scenarios = args.scenarios.split(",")
     selected = args.tools.split(",")
     for value, allowed, name in ((args.sizes, gen_project.SIZES, "size"), (args.opts, ("O0", "O2"), "opt"),
+                                 (args.opts_1m, ("O0", "O2"), "opt"),
                                  (args.scenarios, SCENARIOS, "scenario"), (selected, TOOLS, "tool")):
         bad = [v for v in value if v not in allowed]
         if bad:
             parser.error(f"unknown {name}: {', '.join(bad)}")
     if args.samples < 1 or args.samples_1m < 1:
         parser.error("samples must be >= 1")
+    if args.jobs is None:
+        args.jobs = process_cpus()
+    elif args.jobs < 1:
+        parser.error("--jobs must be >= 1")
     crux_env = {}
     for item in args.crux_env:
         name, sep, value = item.partition("=")
@@ -1195,8 +1336,8 @@ def main(argv=None):
     makers = {
         "crux": lambda: [Crux("crux", args.crux, crux_env, args.crux_arg)] + (
             [Crux("crux-baseline", args.baseline_crux, extra_args=args.baseline_crux_arg)] if args.baseline_crux else []),
-        "c": lambda: [Ninja("c", clang, ninja, "c11", include, lib)],
-        "cpp": lambda: [Ninja("cpp", cxx_for(clang), ninja, "c++20", include, lib)],
+        "c": lambda: [Ninja("c", clang, ninja, "c11", include, lib, args.jobs)],
+        "cpp": lambda: [Ninja("cpp", cxx_for(clang), ninja, "c++20", include, lib, args.jobs)],
         "rust": lambda: [Cargo("rust", args.cargo)],
         "go": lambda: [Go("go", args.go, args.work)],
         "c3": lambda: [C3("c3", args.c3c)],
@@ -1205,6 +1346,7 @@ def main(argv=None):
     for tool in tools:
         print(f"{tool.name}: {tool.status} {tool.version or tool.reason}", flush=True)
 
+    preflight_windows_load(args)
     host = host_info()
     loads, results, generator = [], [], {"format_version": gen_project.FORMAT_VERSION}
     bench = Bench(args, tools)
@@ -1221,7 +1363,7 @@ def main(argv=None):
             if tool.status != "unavailable":
                 write_files(dirs[tool.name], base, tool.twin)
         samples = args.samples_1m if size == "1M" else args.samples
-        for opt in args.opts:
+        for opt in opts_for(size, args):
             bench.take_lease(f"crux build benchmark {size} {opt} ({args.label})")
             try:
                 load = gate(args)
@@ -1242,8 +1384,8 @@ def main(argv=None):
         "started_utc": started.isoformat(timespec="seconds"),
         "finished_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
         "harness_sha256": harness, "host": host, "load": loads,
-        "settings": {"seed": args.seed, "sizes": args.sizes, "opts": args.opts, "scenarios": args.scenarios,
-                     "samples": args.samples, "samples_1m": args.samples_1m, "order_seed": args.order_seed,
+        "settings": {"seed": args.seed, "sizes": args.sizes, "opts": args.opts, "opts_1m": args.opts_1m,
+                     "jobs": args.jobs, "scenarios": args.scenarios, "samples": args.samples, "samples_1m": args.samples_1m, "order_seed": args.order_seed,
                      "timeout_s": args.timeout, "wait_idle": args.wait_idle, "max_wait_s": args.max_wait,
                      "quiet_cpu": args.quiet_cpu, "lease": str(args.lease) if args.lease else None},
         "lease_events": bench.lease_events,

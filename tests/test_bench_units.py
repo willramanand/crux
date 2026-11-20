@@ -1,5 +1,6 @@
 """scripts/benchmark_builds.py units: --update merge, A/B ratios, contention, per-sample flags,
-/proc/stat busy %, build-tool process matching, lease keeping (temp lease file), default owner.
+/proc/stat busy %, build-tool process matching, lease keeping (temp lease file), default owner,
+T1 flags (--opts-1m, ninja -j, Windows load seen from WSL).
 Usage: test_bench_units.py [unittest args]"""
 import contextlib
 import datetime
@@ -399,6 +400,171 @@ class CruxEnvTests(unittest.TestCase):
     def test_crux_env_needs_name_and_value(self):
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
             bench.main(["--crux", "x", "--work", tempfile.gettempdir(), "--crux-env", "NOVALUE"])
+
+
+class BenchFlagTests(unittest.TestCase):
+    """T1 step 1 (D88, D95, D97): --opts-1m, ninja -j, Windows load seen from WSL."""
+
+    def test_opts_for_1m_is_o0_only_by_default(self):
+        args = types.SimpleNamespace(opts=["O0", "O2"], opts_1m=["O0"])
+        self.assertEqual(bench.opts_for("1M", args), ["O0"])
+        self.assertEqual(bench.opts_for("100k", args), ["O0", "O2"])
+        self.assertEqual(bench.opts_for("10k", args), ["O0", "O2"])
+        args.opts_1m = ["O0", "O2"]
+        self.assertEqual(bench.opts_for("1M", args), ["O0", "O2"], "O2 at 1M only on request")
+
+    def test_opts_1m_flag_defaults_to_o0_and_is_validated(self):
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as err:
+            bench.main(["--crux", "x", "--work", tempfile.gettempdir(), "--opts-1m", "O3"])
+        self.assertIn("unknown opt: O3", err.getvalue())
+
+    def test_ninja_argv_carries_jobs(self):
+        ninja = bench.Ninja("c", "clang", "ninja", "c11", None, None, jobs=6)
+        self.assertEqual(ninja.command(), ["ninja", "-j", "6"])
+        self.assertEqual(ninja.describe()["jobs"], 6)
+        default = bench.Ninja("cpp", "clang++", "ninja", "c++20", None, None)
+        self.assertEqual(default.command(), ["ninja", "-j", str(bench.process_cpus())])
+
+    def test_process_cpus_falls_back_in_order(self):
+        from unittest import mock
+        with mock.patch.object(bench.os, "process_cpu_count", lambda: 7, create=True):
+            self.assertEqual(bench.process_cpus(), 7)
+        with mock.patch.object(bench.os, "process_cpu_count", None, create=True), \
+                mock.patch.object(bench.os, "sched_getaffinity", lambda _pid: {0, 1, 2}, create=True):
+            self.assertEqual(bench.process_cpus(), 3)
+        with mock.patch.object(bench.os, "process_cpu_count", None, create=True), \
+                mock.patch.object(bench.os, "sched_getaffinity", None, create=True), \
+                mock.patch.object(bench.os, "cpu_count", lambda: 5):
+            self.assertEqual(bench.process_cpus(), 5)
+        self.assertGreaterEqual(bench.process_cpus(), 1)
+
+    def test_jobs_flag_must_be_positive(self):
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as err:
+            bench.main(["--crux", "x", "--work", tempfile.gettempdir(), "--jobs", "0"])
+        self.assertIn("--jobs must be >= 1", err.getvalue())
+
+    def stub_powershell(self, text):
+        from unittest import mock
+        return mock.patch.object(bench, "powershell", lambda _script: text)
+
+    def test_windows_load_reads_cpu_and_build_tools(self):
+        with self.stub_powershell("CPU 80\n10 1 explorer.exe\n11 10 cl.exe\n12 10 CL.EXE\n13 1 python.exe\n"):
+            load = bench.windows_load()
+        self.assertEqual(load, {"windows_cpu_percent": 80.0, "windows_busy_processes": {"cl": 2}})
+        self.assertTrue(bench.contended({"busy_processes": {}, "cpu_percent": 1.0} | load, 25))
+
+    def test_windows_build_tool_alone_or_windows_cpu_alone_is_contended(self):
+        mine = {"busy_processes": {}, "cpu_percent": 1.0}
+        self.assertTrue(bench.contended(mine | {"windows_cpu_percent": 5.0, "windows_busy_processes": {"cl": 1}}, 25))
+        self.assertTrue(bench.contended(mine | {"windows_cpu_percent": 80.0, "windows_busy_processes": {}}, 25))
+        self.assertFalse(bench.contended(mine | {"windows_cpu_percent": 25.0, "windows_busy_processes": {}}, 25))
+        self.assertFalse(bench.contended(mine | {"windows_cpu_percent": None, "windows_busy_processes": None}, 25))
+
+    def test_unreadable_windows_load_is_none(self):
+        for text in ("", "CPU \n", "CPU 12\n"):  # nothing / no cpu value / cpu but no process table
+            with self.subTest(text=text), self.stub_powershell(text):
+                load = bench.windows_load()
+                self.assertEqual(set(load), {"windows_cpu_percent", "windows_busy_processes"})
+                self.assertTrue(bench.windows_unreadable(load))
+
+    @unittest.skipIf(os.name == "nt", "WSL / Linux branch of host_load")
+    def test_host_load_adds_windows_fields_under_wsl_only(self):
+        from unittest import mock
+        quiet = [mock.patch.object(bench, "proc_stat_busy", lambda: 1.0),
+                 mock.patch.object(bench, "process_table", lambda: [])]
+        with contextlib.ExitStack() as stack:
+            for patch in quiet:
+                stack.enter_context(patch)
+            stack.enter_context(mock.patch.object(bench, "is_wsl", lambda: True))
+            stack.enter_context(self.stub_powershell("CPU 80\n11 1 cl.exe\n"))
+            load = bench.host_load()
+            self.assertEqual(load["windows_cpu_percent"], 80.0)
+            self.assertEqual(load["windows_busy_processes"], {"cl": 1})
+            self.assertEqual(load["busy_processes"], {}, "the Linux table stays separate")
+            stack.enter_context(mock.patch.object(bench, "is_wsl", lambda: False))
+            self.assertNotIn("windows_cpu_percent", bench.host_load())
+
+    def gate_args(self, wait_idle, allow=False):
+        return types.SimpleNamespace(wait_idle=wait_idle, quiet_cpu=25, max_wait=None, allow_no_windows_load=allow)
+
+    BLIND = {"busy_processes": {}, "cpu_percent": 1.0, "windows_cpu_percent": None, "windows_busy_processes": None}
+    SEEN = {"busy_processes": {}, "cpu_percent": 1.0, "windows_cpu_percent": 3.0, "windows_busy_processes": {}}
+
+    def test_unreadable_windows_load_with_wait_idle_exits_2_at_preflight(self):
+        from unittest import mock
+        bench._warned_windows_load.clear()
+        with mock.patch.object(bench, "is_wsl", lambda: True), \
+                mock.patch.object(bench, "windows_load", lambda: {"windows_cpu_percent": None,
+                                                                  "windows_busy_processes": None}):
+            with self.assertRaises(SystemExit) as caught, contextlib.redirect_stdout(io.StringIO()):
+                bench.preflight_windows_load(self.gate_args(25.0))
+            self.assertEqual(caught.exception.code, 2)
+            with contextlib.redirect_stdout(io.StringIO()):  # D95: --allow-no-windows-load overrides
+                bench.preflight_windows_load(self.gate_args(25.0, allow=True))
+                bench.preflight_windows_load(self.gate_args(None))  # no --wait-idle: warn later, no exit
+
+    def test_preflight_is_a_noop_off_wsl(self):
+        from unittest import mock
+        with mock.patch.object(bench, "is_wsl", lambda: False), mock.patch.object(
+                bench, "windows_load", lambda: self.fail("no probe off WSL")):
+            self.assertIsNone(bench.preflight_windows_load(self.gate_args(25.0)))
+
+    def test_gate_never_exits_when_windows_load_goes_unreadable_mid_run(self):
+        """A readable preflight then an unreadable gate with --wait-idle: contended, not SystemExit."""
+        from unittest import mock
+        reads = iter([dict(self.SEEN)] + [dict(self.BLIND)] * 50)
+        sleeps = []
+        with mock.patch.object(bench, "host_load", lambda: next(reads)), \
+                mock.patch.object(bench.time, "sleep", sleeps.append), contextlib.redirect_stdout(io.StringIO()) as out:
+            first = bench.gate(self.gate_args(25.0))
+            second = bench.gate(self.gate_args(25.0))
+        self.assertFalse(first["contended"])
+        self.assertTrue(second["contended"])
+        self.assertTrue(second["windows_unreadable"])
+        self.assertEqual(len(sleeps), bench.WINDOWS_LOAD_RETRIES, "re-read before giving up, no endless wait")
+        self.assertIn("flagged contended", out.getvalue())
+
+    def test_mid_run_hiccup_that_clears_on_reread_is_not_contended(self):
+        from unittest import mock
+        reads = iter([dict(self.BLIND), dict(self.SEEN)])
+        with mock.patch.object(bench, "host_load", lambda: next(reads)), \
+                mock.patch.object(bench.time, "sleep", lambda _s: None), contextlib.redirect_stdout(io.StringIO()):
+            load = bench.gate(self.gate_args(25.0))
+        self.assertFalse(load["contended"])
+        self.assertNotIn("windows_unreadable", load)
+
+    def test_unreadable_windows_load_with_allow_flag_is_recorded_null(self):
+        from unittest import mock
+        bench._warned_windows_load.clear()
+        with mock.patch.object(bench, "host_load", lambda: dict(self.BLIND)), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            load = bench.gate(self.gate_args(25.0, allow=True))
+        self.assertIsNone(load["windows_cpu_percent"])
+        self.assertFalse(load["contended"])
+        self.assertIn("windows load unreadable", out.getvalue())
+
+    def test_unreadable_windows_load_without_wait_idle_is_recorded_null(self):
+        from unittest import mock
+        blind = {"busy_processes": {}, "cpu_percent": 1.0, "windows_cpu_percent": None,
+                 "windows_busy_processes": None}
+        bench._warned_windows_load.clear()
+        with mock.patch.object(bench, "host_load", lambda: dict(blind)), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            load = bench.gate(self.gate_args(None))
+        self.assertIsNone(load["windows_cpu_percent"])
+        self.assertIn("WARNING", out.getvalue())
+
+    def test_readable_windows_load_never_exits(self):
+        from unittest import mock
+        seen = {"busy_processes": {}, "cpu_percent": 1.0, "windows_cpu_percent": 3.0, "windows_busy_processes": {}}
+        with mock.patch.object(bench, "host_load", lambda: dict(seen)):
+            self.assertFalse(bench.gate(self.gate_args(25.0))["contended"])
+
+    def test_non_wsl_load_has_no_windows_fields_to_require(self):
+        from unittest import mock
+        plain = {"busy_processes": {}, "cpu_percent": 1.0}
+        with mock.patch.object(bench, "host_load", lambda: dict(plain)):
+            self.assertFalse(bench.gate(self.gate_args(25.0))["contended"])
 
 
 class OwnerTests(unittest.TestCase):
