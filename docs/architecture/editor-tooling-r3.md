@@ -160,6 +160,15 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
 228. D228 (R3b.2): "keep the last analysis while there is no Program" applies to documentSymbol only: a text
      with no syntax tree answers with the outline of the last text that parsed (ranges may trail the edit).
      Hover / definition never answer from an older version's positions (D212), so they stay `null` then.
+229. D229 (R3b.4): `SymbolReference::Alias`: a name that spells a `type` alias (type position, initializer, `Alias.`
+     qualifier, import of a `pub type`) navigates to the alias declaration, not through it to the target. Hover =
+     `module m` / `[pub ]type Name = <as written>` / `// resolves to <resolved>` (second line only when the two
+     spellings differ). Only an alias checking already resolved is described; one left unresolved by an earlier
+     fatal error stays blank (navigation never resolves, D224). A private alias of another module is not visible.
+230. D230 (R3b.4): `scripts/check-editor-grammars.py` no longer extracts the constant operands of a
+     `"..." + runtime + "..."` concatenation as sources (they are fragments: 17 of the 24 failures were cuts such as
+     `fn main() { var a: u8[4096] = [`). Gated extracted fixtures 512 -> 455; report-only 963 -> 761. The other 7 were
+     real: `[value; count]`.
 
 ## Steps: R3b (diagnostics, R1c, CRLF, E2)
 1. [x] [O] Phase-fn split (commit a: no behavior change, ir_snapshot + full Debug identical) -> per-declaration
