@@ -192,8 +192,9 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
 151. D151 (a8): the phase-end libFuzzer borrow run = `scripts/run-libfuzzer.sh 600000 borrow <frozen suite corpus>`
      (D96 style: a run count, not a time). Seeds: examples/, tests/fuzz/regressions, the conformance fixtures
      frozen by `ir_snapshot.py freeze`, each <= 16 KiB; `-max_len=16384` (the suite's scaling probes run at ~36
-     exec/s and starve mutation; their bounds have own tests). ~500-900 exec/s on WSL -> ~15 min. R4b / R4c ends
-     reuse it. Alt: the P1c count (28.2M) = ~10 h at this rate.
+     exec/s and starve mutation; their bounds have own tests). Measured at a8 (WSL, 16 KiB max_len): ~280 exec/s
+     -> 600000 runs = 36 min (the ~500-900 exec/s first estimate was too high). R4b / R4c ends reuse it. Alt: the
+     P1c count (28.2M) = ~28 h at this rate.
 152. D152 (a8, lead call; same class as lane C D193): the TSan build (CMake `CRUX_SANITIZE_THREAD`) gives every
      ctest `CRUX_SANITIZER_CPU_FACTOR=3`; `test_compiler.py` multiplies its absolute CPU-time bounds (4 / 5 / 10 s
      and the additive slack of its CPU ratios) by it and drops the `borrow_scaling` CPU-ratio check, where the

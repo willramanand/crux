@@ -358,8 +358,6 @@ struct Local {
 uint64_t facts(const Local& local) {
     return 1 + facts(local.value) + local.pending_results.size() + local.moved_fields.size();
 }
-// Join of two locals' moved fields: a field moved on one side only is maybe moved. Entries
-// of the two sides may nest (x.a on one, x.a.b on the other): both are kept, each checked.
 // Lower bound of `path` in a sorted moved-field list: `path` itself when it is moved, else the
 // first moved path under it (all of them are contiguous from here), else a later entry or end.
 std::vector<MovedField>::const_iterator moved_at(const std::vector<MovedField>& moved,
@@ -373,8 +371,10 @@ std::vector<MovedField>::iterator moved_at(std::vector<MovedField>& moved, const
         moved.begin(), moved.end(), path,
         [](const MovedField& field, const Projection& key) { return field.path < key; });
 }
-// Join: a path moved on one side only becomes "maybe moved". When both sides moved the same paths
-// (a branch that moved nothing new) only the flags change, in place: no copy of every path.
+// Join of two locals' moved fields: a path moved on one side only becomes "maybe moved". Entries
+// of the two sides may nest (x.a on one, x.a.b on the other): both are kept, each checked. When
+// both sides moved the same paths (a branch that moved nothing new) only the flags change, in
+// place: no copy of every path.
 void unite(std::vector<MovedField>& a, const std::vector<MovedField>& b) {
     if (std::ranges::equal(a, b, {}, &MovedField::path, &MovedField::path)) {
         for (size_t i = 0; i < a.size(); ++i) {
@@ -1774,9 +1774,11 @@ class BorrowChecker {
         auto& moved = state.locals().at(at->symbol).moved_fields;
         auto slot = moved_at(moved, path);
         // The insert shifts every later entry: charged, so moves in reverse field order stay
-        // within the work budget (R4a.8 security review).
-        charge(1 + static_cast<uint64_t>(moved.end() - slot));
-        if (slot != moved.end() && slot->path == path) {
+        // within the work budget (R4a.8 security review). A path already moved is replaced in
+        // place (nothing shifts): 1 unit.
+        const bool replaces = slot != moved.end() && slot->path == path;
+        charge(1 + (replaces ? 0 : static_cast<uint64_t>(moved.end() - slot)));
+        if (replaces) {
             *slot = {std::move(path), true, e.span};
         } else {
             moved.insert(slot, {std::move(path), true, e.span});

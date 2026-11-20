@@ -20,6 +20,8 @@ INTERIM='co'+'val'
 INTERIM_EXT='.'+INTERIM
 # D152: the TSan build runs every compile several times slower; wall-clock timeouts scale with it.
 SLOW=float(os.environ.get('CRUX_SANITIZER_CPU_FACTOR','1'))
+if SLOW<1:
+    raise SystemExit(f'CRUX_SANITIZER_CPU_FACTOR={SLOW}: must be >= 1')
 
 class ProjectTests(unittest.TestCase):
     def setUp(self):
