@@ -1,0 +1,333 @@
+<#
+Phase-end runner (dev tooling, never ships; docs/architecture/gate-speed-t1.md `### 4`). Runs the whole P1c phase-end set
+and prints one line per part with its wall time, then the total and a verdict.
+
+  pwsh -NoProfile -File scripts/phase_end.ps1 -Baseline <version> [-Plan] [-Label <name>] [-Worktree <path>]
+                                               [-LogDir <dir>] [-OutDir <dir>] [-TimeoutMin <n>]
+
+-Baseline: the reference crux release of the G9 cache (benchmarks/performance/baselines.json, e.g. 0.3.13).
+-Plan: print the stages and the exact command of every part, run nothing, create nothing.
+
+Stages (D89: at most 3 heavy suites at once; D132: G10 alone; D96: fuzz by run count; D88: 1M at O0 only):
+  A1 build            G1 Win Debug build
+  A2 G3 + G4          Win Debug ctest | Linux Debug build + ctest (ext4 mirror), concurrent
+  A3 G10              Linux TSan build + ctest, alone (wall-time-bound tests)
+  B0 build + mirror   Win Release build | worktree -> WSL ext4 mirror, concurrent
+  B  Release + fuzz   Win Release ctest | Linux Release build + ctest | incremental fuzz 500 | libFuzzer -runs=N, concurrent
+  T1 perf-gate-timed  Win, then Linux, one at a time under the host lease
+  T2 G9 builds        Win, then Linux: 10k,100k,1M, crux + c + cpp, --wait-idle 25 --lease, cache + budgets (D93, D94)
+A failed build skips everything after it; a failed correctness part skips the timed stages (T1, T2) - timings of a
+broken tree are not a verdict. Logs: <LogDir>\<part>.log (+ .err.log), gates.ps1's own logs in <LogDir>\gates-<part>\,
+summary in <LogDir>\summary.txt (default C:\repos\tmp\phase-<label>). G9 result JSONs go to <OutDir>
+(default <worktree>\benchmarks\performance\<date>\{windows,linux}-builds-<label>.json). Exit 0 only if every part passed.
+The exit gate (check-cpp, fast ctest, perf-gate) is not part of this runner: run scripts/gates.ps1 for it.
+#>
+param(
+    [Parameter(Mandatory)][string]$Baseline,
+    [switch]$Plan,
+    [string]$Label,
+    [string]$Worktree,
+    [string]$LogDir,
+    [string]$OutDir,
+    [int]$TimeoutMin = 300
+)
+$ErrorActionPreference = 'Stop'
+if ($PSVersionTable.PSVersion.Major -lt 7) {
+    [Console]::Error.WriteLine("phase_end: needs PowerShell 7+ (pwsh), this is $($PSVersionTable.PSEdition) $($PSVersionTable.PSVersion); run: pwsh -NoProfile -File scripts/phase_end.ps1 ...")
+    exit 2
+}
+if ($Baseline -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { [Console]::Error.WriteLine("phase_end: -Baseline must be a version like 0.3.13, got '$Baseline'"); exit 2 }
+
+# Fixed by the plan, not parameters: a phase end that quietly runs less would be a weaker verdict.
+$FuzzRuns = 28200000        # D96: the P1c libFuzzer count (10 min then), by count so load cannot cut it
+$FuzzSequences = 500        # D96: the P1c differential fuzz size
+$WinLease = 'C:\repos\tmp\host-lease.json'
+$WslLease = '/mnt/c/repos/tmp/host-lease.json'
+
+if (!$Worktree) { $Worktree = Split-Path -Parent $PSScriptRoot }
+$Worktree = [IO.Path]::GetFullPath($Worktree).TrimEnd('\', '/')
+if (!$Label) {
+    $Label = (& git -C $Worktree rev-parse --abbrev-ref HEAD 2>$null)
+    if ($LASTEXITCODE -ne 0 -or !$Label -or $Label -eq 'HEAD') { $Label = Split-Path -Leaf $Worktree }
+}
+$Label = ($Label -replace '[^A-Za-z0-9._-]', '-')
+if (!$LogDir) { $LogDir = "C:\repos\tmp\phase-$Label" }
+$LogDir = [IO.Path]::GetFullPath($LogDir)
+if (!$OutDir) { $OutDir = Join-Path $Worktree ('benchmarks\performance\' + (Get-Date -Format 'yyyy-MM-dd')) }
+$OutDir = [IO.Path]::GetFullPath($OutDir)
+$scripts = Join-Path $Worktree 'scripts'
+$buildRelease = Join-Path $Worktree 'build-release'
+
+function Get-WslPath([string]$WindowsPath) {
+    $full = [IO.Path]::GetFullPath($WindowsPath)
+    return '/mnt/' + $full.Substring(0, 1).ToLowerInvariant() + ($full.Substring(2) -replace '\\', '/')
+}
+
+# A part = one process. Exe is a symbol (pwsh | python | wsl | ctest), resolved when it starts. Tokens in ArgList,
+# expanded when the part starts: {MIRROR} (the WSL ext4 mirror, set by the mirror part), {HOME} (the WSL home),
+# {GITDIR} (the main repo's git dir as a WSL path), {TOOLCHAIN} (clang / SDK flags of the Win Release build).
+function New-Part([string]$Name, [string]$Exe, [string[]]$ArgList, [hashtable]$Env = @{}, [string]$Capture = '') {
+    return @{ Name = $Name; Exe = $Exe; ArgList = $ArgList; Env = $Env; Capture = $Capture }
+}
+function Get-GatesPart([string]$Name, [string[]]$GateArgs) {
+    $arguments = @('-NoProfile', '-File', (Join-Path $scripts 'gates.ps1'), '-Worktree', $Worktree, '-LogDir', (Join-Path $LogDir "gates-$Name")) + $GateArgs
+    return New-Part $Name 'pwsh' $arguments
+}
+
+# G9 flags shared by both hosts (D88 1M O0 only = no --opts-1m; D93 cache + budgets; D94 tools; D95 / D99 load; lease).
+function Get-G9Args([string]$OutJson, [string]$Work, [string]$LeaseFile) {
+    return @('--baseline-cache', '--baseline-version', $Baseline, '--budgets', '--sizes', '10k,100k,1M', '--tools', 'crux,c,cpp',
+        '--wait-idle', '25', '--max-wait', '600', '--timeout', '1800', '--lease', $LeaseFile, '--label', "phase-$Label",
+        '--work', $Work, '--out', $OutJson, '--check')
+}
+
+$winG9Out = Join-Path $OutDir "windows-builds-$Label.json"
+$linuxG9Out = Join-Path $OutDir "linux-builds-$Label.json"
+$stages = @(
+    @{ Name = 'A1 build (Win Debug)'; Mode = 'serial'; Kind = 'build'; Parts = @(
+        (Get-GatesPart 'a1-g1' @('-Gates', 'G1')))
+    },
+    @{ Name = 'A2 G3 + G4 (Debug)'; Mode = 'concurrent'; Kind = 'correctness'; Parts = @(
+        (Get-GatesPart 'a2-g3' @('-Gates', 'G3')),
+        (Get-GatesPart 'a2-g4' @('-Gates', 'G4')))
+    },
+    @{ Name = 'A3 G10 (TSan, alone)'; Mode = 'serial'; Kind = 'correctness'; Parts = @(
+        (Get-GatesPart 'a3-g10' @('-Gates', 'G10')))
+    },
+    @{ Name = 'B0 Win Release build + mirror'; Mode = 'concurrent'; Kind = 'build'; Parts = @(
+        (New-Part 'b0-build-release' 'pwsh' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $scripts 'build.ps1'), '-Configuration', 'Release', '-SkipTests')),
+        (New-Part 'b0-mirror' 'pwsh' @('-NoProfile', '-File', (Join-Path $scripts 'gates.ps1'), '-MirrorOnly', '-Worktree', $Worktree, '-LogDir', (Join-Path $LogDir 'gates-b0-mirror')) @{} 'mirror'))
+    },
+    @{ Name = 'B Release suites + fuzz'; Mode = 'concurrent'; Kind = 'correctness'; Parts = @(
+        (Get-GatesPart 'b-g3-release' @('-Gates', 'G3', '-BuildDir', $buildRelease)),
+        (New-Part 'b-linux-release' 'wsl' @('-e', 'bash', '{MIRROR}/scripts/build-linux.sh', 'Release')),
+        (New-Part 'b-fuzz-incremental' 'python' @('-I', (Join-Path $scripts 'incremental_fuzz.py'), '--crux', (Join-Path $buildRelease 'crux.exe'),
+            '--work', (Join-Path $LogDir 'fuzz-incremental-work'), '--seed', '1', '--sequences', "$FuzzSequences", '--max-ops', '6', '--size', '10k',
+            '--log', (Join-Path $LogDir 'fuzz-incremental-sequences.log'), '--regressions', (Join-Path $LogDir 'fuzz-incremental-regressions.json'))),
+        (New-Part 'b-libfuzzer' 'wsl' @('-e', 'bash', '{MIRROR}/scripts/run-libfuzzer.sh', "$FuzzRuns")))
+    },
+    @{ Name = 'T1 perf-gate-timed (lease)'; Mode = 'serial'; Kind = 'timed'; Parts = @(
+        (New-Part 't1-perf-timed-win' 'ctest' @('--test-dir', $buildRelease, '-R', '^perf-gate-timed$', '--no-tests=error', '--output-on-failure') @{ CRUX_TIMED_TESTS = '1' }),
+        (New-Part 't1-perf-timed-linux' 'wsl' @('-e', 'env', 'CRUX_TIMED_TESTS=1', 'ctest', '--test-dir', '{MIRROR}/build-linux-release', '-R', '^perf-gate-timed$', '--no-tests=error', '--output-on-failure')))
+    },
+    @{ Name = 'T2 G9 build benchmark (lease)'; Mode = 'serial'; Kind = 'timed'; Parts = @(
+        (New-Part 't2-g9-win' 'python' (@('-I', (Join-Path $scripts 'benchmark_builds.py'), '--crux', (Join-Path $buildRelease 'crux.exe')) +
+            (Get-G9Args $winG9Out (Join-Path $LogDir 'g9-win-work') $WinLease) + @('{TOOLCHAIN}'))),
+        (New-Part 't2-g9-linux' 'wsl' (@('-e', 'env', 'CRUX_BASELINE_GITDIR={GITDIR}', 'python3', '-I', '{MIRROR}/scripts/benchmark_builds.py', '--crux', '{MIRROR}/build-linux-release/crux', '--clang', '/usr/bin/clang-23') +
+            (Get-G9Args (Get-WslPath $linuxG9Out) "{HOME}/tmp/phase-$Label/g9-work" $WslLease))))
+    }
+)
+
+if ($Plan) {
+    Write-Output "phase_end plan: baseline $Baseline, label $Label, worktree $Worktree, logs $LogDir, results $OutDir"
+    $number = 0
+    foreach ($stage in $stages) {
+        $number++
+        Write-Output "stage $number $($stage.Name) [$($stage.Mode)] [$($stage.Kind)]"
+        foreach ($part in $stage.Parts) {
+            $shown = ($part.ArgList | ForEach-Object { $_ -replace '\{MIRROR\}', '<mirror>' -replace '\{HOME\}', '~' -replace '\{GITDIR\}', '<git-dir>' -replace '\{TOOLCHAIN\}', '<toolchain flags from build-release/CMakeCache.txt>' }) -join ' '
+            $environment = if ($part.Env.Count) { ' env ' + (($part.Env.Keys | Sort-Object | ForEach-Object { "$_=$($part.Env[$_])" }) -join ' ') + ';' } else { '' }
+            Write-Output "  part $($part.Name):$environment $($part.Exe) $shown"
+        }
+    }
+    Write-Output "plan: $($stages.Count) stages, $(@($stages | ForEach-Object { $_.Parts }).Count) parts, nothing run"
+    exit 0
+}
+
+# ---------------------------------------------------------------------------------------------------------------
+# Run.
+
+function Get-ToolPath([string]$Name) {
+    $command = Get-Command $Name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (!$command) { throw "$Name not found on PATH" }
+    return $command.Source
+}
+function Get-PythonPath {
+    $local = Get-ChildItem -Path "$env:USERPROFILE\AppData\Local\Programs\Python\Python*\python.exe", "$env:LOCALAPPDATA\Programs\Python\Python*\python.exe" -ErrorAction SilentlyContinue |
+        Sort-Object FullName -Descending | Select-Object -First 1
+    if ($local) { return $local.FullName }
+    return Get-ToolPath 'python'
+}
+function Resolve-Exe([string]$Symbol) {
+    if ($Symbol -eq 'python') { return Get-PythonPath }
+    return Get-ToolPath $Symbol
+}
+
+$script:tokens = @{}
+# Arguments of a part with its tokens expanded ({TOOLCHAIN} may become several arguments or none).
+function Expand-Arguments([string[]]$ArgList) {
+    $expanded = @()
+    foreach ($argument in $ArgList) {
+        if ($argument -eq '{TOOLCHAIN}') { $expanded += @(Get-ToolchainArgs); continue }
+        if ($argument -match '\{MIRROR\}' -and !$script:tokens.ContainsKey('MIRROR')) { throw 'no WSL mirror (the mirror part failed)' }
+        if ($argument -match '\{HOME\}' -and !$script:tokens.ContainsKey('HOME')) {
+            $home1 = @(& (Get-ToolPath 'wsl') -e printenv HOME) | Select-Object -First 1
+            if ($LASTEXITCODE -ne 0 -or !$home1 -or "$home1".Trim() -notmatch '^/') { throw 'cannot read the WSL home directory' }
+            $script:tokens['HOME'] = "$home1".Trim()
+        }
+        if ($argument -match '\{GITDIR\}' -and !$script:tokens.ContainsKey('GITDIR')) {
+            $common = (& git -C $Worktree rev-parse --path-format=absolute --git-common-dir) | Select-Object -First 1
+            if ($LASTEXITCODE -ne 0 -or !$common) { throw 'cannot find the git dir' }
+            $script:tokens['GITDIR'] = Get-WslPath $common
+        }
+        foreach ($name in $script:tokens.Keys) { $argument = $argument.Replace("{$name}", $script:tokens[$name]) }
+        $expanded += $argument
+    }
+    return $expanded
+}
+# clang + the Windows SDK paths the C / C++ twins need, as the Win Release build was configured with them
+# (CMakeCache.txt of build-release; ';' lists become the harness's '|').
+function Get-ToolchainArgs {
+    $cache = Join-Path $buildRelease 'CMakeCache.txt'
+    if (!(Test-Path -LiteralPath $cache)) { return @() }
+    $values = @{}
+    foreach ($line in (Get-Content -LiteralPath $cache)) {
+        if ($line -match '^(CRUX_CLANG|CRUX_HOST_INCLUDE|CRUX_HOST_LIB):[A-Z]+=(.*)$') { $values[$Matches[1]] = $Matches[2] }
+    }
+    $found = @()
+    if ($values['CRUX_CLANG']) { $found += @('--clang', $values['CRUX_CLANG']) }
+    if ($values['CRUX_HOST_INCLUDE']) { $found += "--include=$($values['CRUX_HOST_INCLUDE'] -replace ';', '|')" }
+    if ($values['CRUX_HOST_LIB']) { $found += "--lib=$($values['CRUX_HOST_LIB'] -replace ';', '|')" }
+    return $found
+}
+
+function Get-LastLine([string]$Text) {
+    $line = ($Text -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -Last 1)
+    if (!$line) { return '' }
+    $line = $line.Trim()
+    if ($line.Length -gt 140) { $line = $line.Substring(0, 140) + '...' }
+    return $line
+}
+function Read-Tail([string]$Path) {
+    if (!(Test-Path -LiteralPath $Path)) { return '' }
+    $lines = @(Get-Content -LiteralPath $Path -Tail 40 -ErrorAction SilentlyContinue)
+    return ($lines -join "`n")
+}
+
+$running = [Collections.Generic.List[object]]::new()
+
+# Starts a part: its own process (stdin closed), stdout / stderr streamed to <LogDir>\<name>.log / .err.log while it runs.
+function Start-Part($Part) {
+    $exe = Resolve-Exe $Part.Exe
+    $arguments = Expand-Arguments $Part.ArgList
+    $log = Join-Path $LogDir "$($Part.Name).log"
+    $errLog = Join-Path $LogDir "$($Part.Name).err.log"
+    $start = [Diagnostics.ProcessStartInfo]::new($exe)
+    foreach ($argument in $arguments) { $start.ArgumentList.Add($argument) }
+    $start.WorkingDirectory = $Worktree
+    foreach ($name in $Part.Env.Keys) { $start.Environment[$name] = $Part.Env[$name] }
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $process = [Diagnostics.Process]::Start($start)
+    $process.StandardInput.Close()
+    $out = [IO.FileStream]::new($log, 'Create', 'Write', 'Read', 1)
+    $err = [IO.FileStream]::new($errLog, 'Create', 'Write', 'Read', 1)
+    $handle = [pscustomobject]@{
+        Part = $Part; Process = $process; Log = $log; Out = $out; Err = $err; TimedOut = $false
+        OutTask = $process.StandardOutput.BaseStream.CopyToAsync($out); ErrTask = $process.StandardError.BaseStream.CopyToAsync($err)
+        Deadline = [DateTime]::UtcNow.AddMinutes($TimeoutMin); Watch = [Diagnostics.Stopwatch]::StartNew()
+    }
+    $running.Add($handle)
+    return $handle
+}
+# Kills (with children) every running part past its deadline: only processes started here.
+function Stop-ExpiredParts {
+    foreach ($handle in @($running)) {
+        if (!$handle.TimedOut -and !$handle.Process.HasExited -and [DateTime]::UtcNow -ge $handle.Deadline) {
+            $handle.TimedOut = $true
+            try { $handle.Process.Kill($true) } catch { }
+        }
+    }
+}
+function Wait-Part($Handle) {
+    $process = $Handle.Process
+    while (!$process.WaitForExit(500)) { Stop-ExpiredParts }
+    $process.WaitForExit()
+    [void]$Handle.OutTask.Wait(30000)
+    [void]$Handle.ErrTask.Wait(30000)
+    $Handle.Out.Dispose(); $Handle.Err.Dispose()
+    [void]$running.Remove($Handle)
+    try { $seconds = ($process.ExitTime - $process.StartTime).TotalSeconds } catch { $seconds = $Handle.Watch.Elapsed.TotalSeconds }
+    return @{ Part = $Handle.Part; Rc = $process.ExitCode; TimedOut = $Handle.TimedOut; Seconds = $seconds; Log = $Handle.Log }
+}
+
+# One summary line (without its name and seconds) for a finished part.
+function Get-PartDetail($Result) {
+    $text = if (Test-Path -LiteralPath $Result.Log) { Get-Content -Raw -LiteralPath $Result.Log } else { '' }
+    if ($Result.TimedOut) { return "timeout after $TimeoutMin min" }
+    if ($Result.Part.Exe -eq 'pwsh' -and $text -match '(?m)^G\d+ ') {   # gates.ps1: its gate lines, without log paths
+        $gates = @([regex]::Matches($text, '(?m)^(G\d+ \S+: (?:PASS|FAIL|SKIP).*?\(\d+s\))') | ForEach-Object { $_.Groups[1].Value })
+        return ($gates -join '; ')
+    }
+    $last = Get-LastLine $text
+    if ($Result.Rc -ne 0 -and !$last) { $last = Get-LastLine (Read-Tail ($Result.Log -replace '\.log$', '.err.log')) }
+    return "rc=$($Result.Rc) $last".Trim()
+}
+
+New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
+$summaryLines = [Collections.Generic.List[string]]::new()
+function Write-Line([string]$Line) { Write-Output $Line; $summaryLines.Add($Line) }
+
+$total = [Diagnostics.Stopwatch]::StartNew()
+$failedParts = @()
+$buildFailed = $false
+$correctnessFailed = $false
+$stageWalls = @()
+try {
+    foreach ($stage in $stages) {
+        if ($buildFailed -or ($correctnessFailed -and $stage.Kind -eq 'timed')) {
+            $why = if ($buildFailed) { 'a build failed' } else { 'a correctness part failed' }
+            foreach ($part in $stage.Parts) { Write-Line "$($part.Name): SKIP ($why) (0s)" }
+            $stageWalls += "$($stage.Name) skipped"
+            continue
+        }
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        $results = @()
+        if ($stage.Mode -eq 'concurrent') {
+            $handles = @()
+            foreach ($part in $stage.Parts) {
+                try { $handles += Start-Part $part }
+                catch { $results += @{ Part = $part; Rc = 1; TimedOut = $false; Seconds = 0; Log = (Join-Path $LogDir "$($part.Name).log"); StartError = $_.Exception.Message } }
+            }
+            foreach ($handle in $handles) { $results += Wait-Part $handle }
+        }
+        else {
+            foreach ($part in $stage.Parts) {
+                try { $results += Wait-Part (Start-Part $part) }
+                catch { $results += @{ Part = $part; Rc = 1; TimedOut = $false; Seconds = 0; Log = (Join-Path $LogDir "$($part.Name).log"); StartError = $_.Exception.Message } }
+            }
+        }
+        foreach ($result in $results) {
+            $part = $result.Part
+            $ok = ($result.Rc -eq 0 -and !$result.TimedOut)
+            if ($ok -and $part.Capture -eq 'mirror') {
+                $text = if (Test-Path -LiteralPath $result.Log) { Get-Content -Raw -LiteralPath $result.Log } else { '' }
+                $dst = Get-LastLine $text
+                if ($dst -match '^/.*/tmp/crux-gates/[A-Za-z0-9._-]+/src$') { $script:tokens['MIRROR'] = $dst }
+                else { $ok = $false; $result.StartError = "unexpected mirror path '$dst'" }
+            }
+            $detail = if ($result.StartError) { "error: $($result.StartError)" } else { Get-PartDetail $result }
+            $verdict = if ($ok) { 'PASS' } else { 'FAIL' }
+            if (!$ok) {
+                $failedParts += $part.Name
+                if ($stage.Kind -eq 'build') { $buildFailed = $true } else { $correctnessFailed = $true }
+            }
+            $seconds = [int][Math]::Round($result.Seconds)
+            Write-Line ("$($part.Name): $verdict $detail (${seconds}s) log=$($result.Log)").Replace('  ', ' ')
+        }
+        $stageWalls += "$($stage.Name) $([int][Math]::Round($watch.Elapsed.TotalSeconds))s"
+    }
+}
+finally {
+    # Interrupted (Ctrl+C) or an error: stop the processes this run started, nothing else.
+    foreach ($handle in @($running)) { if (!$handle.Process.HasExited) { try { $handle.Process.Kill($true) } catch { } } }
+}
+Write-Line "stages: $($stageWalls -join ' | ')"
+$totalSeconds = [int][Math]::Round($total.Elapsed.TotalSeconds)
+$verdictLine = if ($failedParts) { "PHASE END FAIL: $($failedParts -join ',') (total ${totalSeconds}s)" } else { "PHASE END ALL PASS (total ${totalSeconds}s)" }
+Write-Line $verdictLine
+[IO.File]::WriteAllText((Join-Path $LogDir 'summary.txt'), ($summaryLines -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
+exit $(if ($failedParts) { 1 } else { 0 })
