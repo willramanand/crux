@@ -1,0 +1,62 @@
+"""Editor manifests agree on the grammar name (R3b.7b).
+
+Zed compiles the grammar named by an `[grammars.<name>]` table in editors/zed/extension.toml and
+looks for the C symbol `tree_sitter_<name>`; each languages/*/config.toml picks its grammar by
+that name, and `[language_servers.<name>]` serves the language listed there. A mismatch (02ce471:
+`[grammars.cx]` vs grammar "crux") makes the dev-extension install fail at wasm link time, long
+after any repository check. Pure stdlib, no npm or Zed needed.
+Usage: test_editor_manifests.py [unittest args]"""
+import json
+from pathlib import Path
+import re
+import tomllib
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+GRAMMAR = ROOT / "editors" / "tree-sitter-crux"
+ZED = ROOT / "editors" / "zed"
+
+
+def toml(path):
+    with open(path, "rb") as file:
+        return tomllib.load(file)
+
+
+class EditorManifestTests(unittest.TestCase):
+    def grammar_name(self):
+        js = re.search(r"grammar\(\{\s*name:\s*'([^']+)'", (GRAMMAR / "grammar.js").read_text(encoding="utf-8"))
+        self.assertIsNotNone(js, "grammar.js: no `name:` in grammar({...})")
+        name = js.group(1)
+        generated = json.loads((GRAMMAR / "src" / "grammar.json").read_text(encoding="utf-8"))
+        self.assertEqual(generated["name"], name, "src/grammar.json is stale: regenerate the parser")
+        cli = json.loads((GRAMMAR / "tree-sitter.json").read_text(encoding="utf-8"))
+        self.assertEqual([g["name"] for g in cli["grammars"]], [name], "tree-sitter.json grammars")
+        parser = (GRAMMAR / "src" / "parser.c").read_text(encoding="utf-8", errors="replace")
+        self.assertRegex(parser, rf"\btree_sitter_{re.escape(name)}\s*\(", "parser.c export")
+        return name
+
+    def test_zed_extension_names_the_tree_sitter_grammar(self):
+        name = self.grammar_name()
+        extension = toml(ZED / "extension.toml")
+        self.assertEqual(list(extension.get("grammars", {})), [name], "[grammars.<name>] in extension.toml")
+        self.assertEqual(Path(extension["grammars"][name]["path"]).as_posix(), "editors/tree-sitter-crux")
+        self.assertEqual(list(extension.get("language_servers", {})), [name],
+                         "[language_servers.<name>] in extension.toml")
+
+    def test_zed_languages_use_the_extension_grammar_and_server(self):
+        name = self.grammar_name()
+        extension = toml(ZED / "extension.toml")
+        configs = sorted((ZED / "languages").glob("*/config.toml"))
+        self.assertTrue(configs, "no editors/zed/languages/*/config.toml")
+        served = {language for server in extension.get("language_servers", {}).values()
+                  for language in server.get("languages", [])}
+        for path in configs:
+            with self.subTest(config=path.parent.name):
+                config = toml(path)
+                self.assertEqual(config.get("grammar"), name, "config.toml grammar")
+                self.assertIn(config.get("grammar"), extension.get("grammars", {}))
+                self.assertIn(config.get("name"), served, "no language server lists this language")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

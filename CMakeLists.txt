@@ -416,6 +416,10 @@ if(BUILD_TESTING)
   # script exit 77: CTest reports a skip (unvalidated), never a pass.
   add_test(NAME editor-grammars COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check-editor-grammars.py" --vscode --skip-if-unavailable)
   set_tests_properties(editor-grammars PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+  # Zed extension.toml grammar / language-server names match the language configs and the
+  # Tree-sitter grammar name (R3b.7b; stdlib only, so it never skips).
+  add_test(NAME editor-manifests COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_editor_manifests.py")
+  set_tests_properties(editor-manifests PROPERTIES LABELS fast)
   # Benchmark project generator (docs/architecture/fast-builds.md step 1): 10 builds, so not "fast".
   # The C twin links with plain clang, so it gets the configured SDK paths ("|"-joined: a CMake
   # list would split into separate arguments; prefixed so an empty value is never dropped) and
