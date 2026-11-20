@@ -17,8 +17,8 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
 ## Next
 Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 3 lanes, order = ROADMAP "Order" block.
 **NEXT A:** stopgap S2 (`borrow-stopgap.md` `### S2`, D52-D54, D87; branch `stopgap-s2-enforce`) -> R4 (doc
-  `docs/architecture/r4-foundations.md` being planned, D102-D119).
-**NEXT B:** R3 rest (doc `docs/architecture/editor-tooling-r3.md` being planned, D201+) -> H1 -> R1d -> R2.
+  `docs/architecture/r4-foundations.md` `### R4a`; a1 doc `generics-borrowing.md` being drafted, D120-D129).
+**NEXT B:** R3b.1 recovery in flight (`r3b-1-recovery`; `editor-tooling-r3.md` `## Steps: R3b`) -> R3b.2..8 -> R3c.
 **NEXT C:** T1.1 done (`t1-1-bench-flags`, WSL bench-builds passed) -> T1.2 ext4 mirror + concurrent gates (`gate-speed-t1.md` `### 2`, D89-D91) -> T1.3-5 -> M manual.
 Overnight lead calls (user 2026-11-19: decide, review in morning): R3a merged via merge commit not ff (Zed pin). Plans saved
 as written by planners: `editor-tooling-r3.md` (D201-D221), `r4-foundations.md` (D102-D119; 4 sub-phases, R4d =
@@ -38,7 +38,7 @@ public totals missed at 100k, frontend; budgets kept), D73 (Win serial cold +6-9
 for 0.3.13, measure next); D44-D54; D87 (stopgap: refusal <= 10 s Debug CPU, not 3 s); D98 (T1: `--jobs` ninja
 twins only), D99 (T1: Windows load = every Windows build tool + CPU %).
 ## Gotchas
-- Crew: max 2 builders; agents never run `build/cruxc.exe`; scratch only `C:\repos\tmp\<short>\`. Tiers: `test-tiers`.
+- Crew: max 3 builders (lanes A B C); T1.4 carry: exclude Windows ancestor procs from D99 load (T1.1 nit); agents never run `build/cruxc.exe`; scratch only `C:\repos\tmp\<short>\`. Tiers: `test-tiers`.
   0.3.10 refuses >128-module projects (A/B baselines need caps lifted). Fail-on-old swap: touch + rebuild.
 - Stash `659cf830860a62874c3042baff7de083be069f0c` = old text prototype; never apply unchanged (amendment rules).
   WSL `/mnt/c`: `project-tool` migrate-uninspectable fails (drvfs). `CRUX_INTERNAL_SINK_CHECK=1` = sink + count check.
