@@ -16,9 +16,8 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
   resolution index, `crux lsp` (bounded, backpressure, cancel ids), diagnostics/symbols/hover/def/format.
 ## Next
 Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 3 lanes, order = ROADMAP "Order" block.
-**NEXT A:** R4a.3 borrow_cfg + liveness worklist (`r4-foundations.md` `### R4a` a3). a2 done (model, ctest
-  `borrow-model`, Notes a2; user review D140). Carry to a3 brief: doc nits (D125 `T: Linear` capture = linear
-  + K19 case; table l.22 >120 cols; K16d `?` -> `if let`).
+**NEXT A:** R4a.4 forward loan worklist + CoW State (`r4-foundations.md` `### R4a` a4). a3 done (`r4a-3-cfg`:
+  `src/borrow_cfg.*`, Notes a3; user review D141). a4: reuse `borrow_cfg::Graph`; chain shape = depth + 2 passes.
 **NEXT B:** R3b.2 syntax tolerance (`editor-tooling-r3.md` `## Steps: R3b` step 2)
 **NEXT C:** T1.2 done (`t1-2-mirror`, D130-D133; WSL clock-step hazard for T1.3/T1.4 timing runs: D133) -> T1.3 reference cache + near-budget re-measure (`gate-speed-t1.md` `### 3`, D92-D93) -> T1.4-5 -> M.
 Overnight lead calls (user 2026-11-19: decide, review in morning): R3a merged via merge commit not ff (Zed pin). Plans saved
@@ -39,6 +38,7 @@ public totals missed at 100k, frontend; budgets kept), D73 (Win serial cold +6-9
 for 0.3.13, measure next); D44-D54; D87 (stopgap: refusal <= 10 s Debug CPU, not 3 s); D98 (T1: `--jobs` ninja
 twins only), D99 (T1: Windows load = every Windows build tool + CPU %); D127 (same-interface impls w/ different args
 exempt from D118 E0404; ambiguous `.mul` -> E0405); D140 (model: over-strict = any E02xx; copyable-ref `move` out of subset);
+D141 (a3: liveness meter per loop-head visit, `borrow_work` re-recorded -20 at a3, not a4);
 editor-tooling-r3 D222 (recover own-source errors only), D223 (dup: later poisoned, first usable), D224 (poison per
 body/decl; nav sees poisoned), D225 (type errors -> no borrowck), D226 (loader recovers per import, no partial check).
 ## Gotchas
