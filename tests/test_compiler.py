@@ -2013,6 +2013,42 @@ class CompilerTests(unittest.TestCase):
             for text in nested:
                 with self.subTest(text=text[:120]): self.assertEqual(verdict(text),expected)
 
+    @staticmethod
+    def liveness_depth_cases(depth):
+        """Audit #4 shapes (r4-foundations.md a3): one reference carried through `depth` nested
+        loops, and a loan chain one link per loop level (borrow-stopgap.md "nested loops")."""
+        nested=("module lw_nested; fn f(flag: bool) { var x: i32 = 0; var y: i32 = 0; var r: &i32 = &x;"
+                +"while (flag) { discard r; r = &y; "*depth+"discard r; "+"} "*depth+"} fn main() {}")
+        chain=("module lw_chain; fn f(c: bool) { var x: i32 = 0; var y: i32 = 0; "
+               +"".join(f"var r{i}: &i32 = &x; " for i in range(depth+1))
+               +"".join(f"while (c) {{ r{i} = r{i - 1}; " for i in range(1,depth+1))
+               +"r0 = &y; "+"} "*depth+f"discard r{depth}; }} fn main() {{}}")
+        return {"nested":nested,"chain":chain}
+
+    def test_liveness_work_linear(self):
+        # r4-foundations.md a3: the CFG liveness worklist re-runs a block only when a successor's
+        # entry set grew, so its transfers stay linear in the body from loop depth 15 to 60 (the
+        # old recursive walk re-walked every inner loop on each outer round: audit #4).
+        # CRUX_INTERNAL_LIVENESS_WORK=1 prints the work per function before the forward pass,
+        # so the line is there even when the forward pass stops at its own budget.
+        def work(text,name):
+            result=subprocess.run([str(COMPILER),"check",str(self.fixture(text,name)),"--format","json"],
+                                  cwd=WORK,capture_output=True,text=True,encoding="utf-8",timeout=300,
+                                  env=dict(os.environ,CRUX_INTERNAL_LIVENESS_WORK="1"))
+            line=next((l for l in result.stderr.splitlines() if l.startswith("liveness-work f ")),None)
+            self.assertIsNotNone(line,result.stderr[:2000])
+            fields=dict(item.split("=") for item in line.split()[2:])
+            return int(fields["instructions"]),int(fields["transfers"])
+        cases={depth:self.liveness_depth_cases(depth) for depth in (15,60)}
+        (size15,work15),(size60,work60)=(work(cases[d]["nested"],f"lw_nested_{d}") for d in (15,60))
+        self.assertLessEqual(work60,3*size60)
+        self.assertLessEqual(work60/work15,4.4)
+        # The chain's live sets themselves grow with depth (head k holds k links), and one link
+        # crosses one back edge per pass: iterative dataflow's bound is depth + 2 passes.
+        for depth in (15,60):
+            size,transfers=work(cases[depth]["chain"],f"lw_chain_{depth}")
+            with self.subTest(depth=depth): self.assertLessEqual(transfers,(depth+3)*size)
+
     def test_borrow_work_counter(self):
         # Borrow stopgap S1 (borrow-stopgap.md): the timings counter `borrow_work` is
         # deterministic (the S2 budget compares it, so every host must reach the same verdict)

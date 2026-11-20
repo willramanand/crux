@@ -24,7 +24,7 @@
      "cgus_reused": 0,
      "processes_spawned": 1,
      "bytes_hashed": 1088486,
-     "borrow_work": 191574
+     "borrow_work": 191554
     },
     "noop": {
      "functions_lowered": 0,
@@ -42,12 +42,12 @@
      "cgus_reused": 20,
      "processes_spawned": 1,
      "bytes_hashed": 1088498,
-     "borrow_work": 191578
+     "borrow_work": 191558
     }
    },
-   "recorded_utc": "2026-11-19T19:58:04+00:00",
-   "reason": "borrow stopgap S1: new borrow_work counter (borrow-check work units)",
-   "crux_version": "crux 0.3.13-prototype"
+   "recorded_utc": "2026-11-20T07:09:47+00:00",
+   "reason": "R4a a3 (D141): CFG liveness worklist charges one loop-head visit where the old walk charged two rounds (accumulate loops, -20)",
+   "crux_version": "crux 0.3.14-prototype"
   },
   "windows-amd64": {
    "project": {
@@ -62,7 +62,7 @@
      "cgus_reused": 0,
      "processes_spawned": 1,
      "bytes_hashed": 1088486,
-     "borrow_work": 191574
+     "borrow_work": 191554
     },
     "noop": {
      "functions_lowered": 0,
@@ -80,12 +80,12 @@
      "cgus_reused": 20,
      "processes_spawned": 1,
      "bytes_hashed": 1088498,
-     "borrow_work": 191578
+     "borrow_work": 191558
     }
    },
-   "recorded_utc": "2026-11-19T19:55:51+00:00",
-   "reason": "borrow stopgap S1: new borrow_work counter (borrow-check work units)",
-   "crux_version": "crux 0.3.13-prototype"
+   "recorded_utc": "2026-11-20T06:44:09+00:00",
+   "reason": "R4a a3 (D141): CFG liveness worklist charges one loop-head visit where the old walk charged two rounds (accumulate loops, -20)",
+   "crux_version": "crux 0.3.14-prototype"
   }
  },
  "history": [
@@ -183,6 +183,16 @@
    "platform": "linux-x86_64",
    "recorded_utc": "2026-11-19T19:58:04+00:00",
    "reason": "borrow stopgap S1: new borrow_work counter (borrow-check work units)"
+  },
+  {
+   "platform": "windows-amd64",
+   "recorded_utc": "2026-11-20T06:44:09+00:00",
+   "reason": "R4a a3 (D141): CFG liveness worklist charges one loop-head visit where the old walk charged two rounds (accumulate loops, -20)"
+  },
+  {
+   "platform": "linux-x86_64",
+   "recorded_utc": "2026-11-20T07:09:47+00:00",
+   "reason": "R4a a3 (D141): CFG liveness worklist charges one loop-head visit where the old walk charged two rounds (accumulate loops, -20)"
   }
  ]
 }

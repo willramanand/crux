@@ -125,6 +125,10 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      model-accepted program count too); both-reject is agree whatever the codes. `move` on a copyable shared
      reference stays out of the generated subset: cruxc treats it as a copy (source stays usable), the spec
      leaves the spelling open. Alt: model `move r` as moving `r` (would flag today's copy as unsound).
+141. D141 (a3): the liveness meter site charges |head set| per loop-head visit of the worklist (old: per
+     fixpoint round). gen 10k `accumulate` loops converge in one head visit, not two rounds -> `borrow_work`
+     re-recorded at a3 (cold 191574 -> 191554, one-body 191578 -> 191558, Win + Linux), not only at a4; other
+     counters exact. Alt: charge a fake confirming round to keep the old number until a4.
 
 ## Steps
 ### R4a borrow engine + M2
