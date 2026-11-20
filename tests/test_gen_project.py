@@ -67,12 +67,39 @@ for _tool in TOOLS:
         print(f"twin {_tool.name}: SKIPPED ({_tool.reason})", file=sys.stderr, flush=True)
 
 
-def generate(out, *args, edit="none"):
+def generate(out, *args, edit="none", before_settle=None):
     run = subprocess.run([sys.executable, "-I", str(GENERATOR), "--out", str(out), "--edit", edit, *args],
                          capture_output=True, text=True, timeout=600)
     if run.returncode:
         raise AssertionError(run.stdout + run.stderr)
-    return json.loads(run.stdout)
+    reported = json.loads(run.stdout)
+    if before_settle:
+        before_settle(reported)  # test hook: simulates a wall-clock step back
+    settle_mtimes(Path(out), reported["changed"])
+    return reported
+
+
+def settle_mtimes(out, changed):
+    """mtime-based twins (ninja, cargo) rebuild only inputs newer than their outputs. A wall clock
+    that steps back between a build and the next edit (WSL2: realtime -0.5 s seen; gate-speed-t1.md
+    Notes `### 2`) leaves edited files older -> "no work to do" -> stale exe. Moves such files to
+    just past the newest output under WORK/build/<project>-*. Crux hashes content: unaffected."""
+    if not isinstance(changed, list):  # fresh directory: the generator reports a count
+        return 0
+    outputs = [p for d in (WORK / "build").glob(f"{out.name}-*") for p in d.rglob("*") if p.is_file()]
+    if not outputs:
+        return 0
+    floor = max(p.stat().st_mtime_ns for p in outputs)
+    bumped = 0
+    for path in changed:
+        stat = (out / path).stat()
+        if stat.st_mtime_ns <= floor:
+            os.utime(out / path, ns=(stat.st_atime_ns, floor + 1_000_000))
+            bumped += 1
+    if bumped:
+        print(f"{out.name}: {bumped} edited files not newer than build outputs (clock stepped back); mtime moved",
+              file=sys.stderr, flush=True)
+    return bumped
 
 
 def tree(root):
@@ -246,6 +273,34 @@ class GeneratorTests(unittest.TestCase):
                 reported = generate(project, *shape, edit=op)
                 self.assertEqual(reported["functions_reached"], reported["shape"]["functions"])
         self.build_and_run(project, "tiny-leaf")
+
+    def test_edit_after_clock_step_rebuilds(self):
+        # Regression (T1.2, WSL2 ext4): the wall clock stepped back between a twin build and the
+        # next edit, the edited files got mtimes older than the objects, ninja did no work and the
+        # c / cpp exes stayed stale. Simulated here by backdating the edited files below every output.
+        ninja = [t for t in AVAILABLE if isinstance(t, bench.Ninja)]
+        if not ninja:
+            self.skipTest("no ninja twin available")
+        shape = ("--lines", "100", "--modules", "8")
+        project = fresh("step")
+        base = generate(project, *shape)
+        for tool in ninja:
+            tool.setup(project, WORK / "build" / f"step-{tool.name}", "O0")
+            subprocess.run(tool.command(), cwd=tool.cwd(), env=tool.env(), capture_output=True, check=True,
+                           timeout=600)
+        oldest = min(p.stat().st_mtime_ns for d in (WORK / "build").glob("step-*") for p in d.rglob("*")
+                     if p.is_file())
+        backdated = []
+
+        def step_back(reported):
+            for path in reported["changed"]:
+                os.utime(project / path, ns=(oldest - 10**9, oldest - 10**9))
+                backdated.append(path)
+
+        edited = generate(project, *shape, edit="leaf", before_settle=step_back)
+        self.assertNotEqual(edited["expected_exit"], base["expected_exit"], "the edit must move the exit")
+        self.assertTrue(any(p.startswith(("c/", "cpp/")) for p in backdated), backdated)
+        self.build_and_run(project, "step-leaf")
 
     def test_cgu_objects_deterministic(self):
         # P1c 12a (D33): an O0 build makes one object per module, each from its own module, and
