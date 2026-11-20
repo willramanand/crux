@@ -18,9 +18,9 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
 Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 3 lanes, order = ROADMAP "Order" block.
 **NEXT A:** R4a.8 phase end (`r4-foundations.md` `### R4a` a8), then the R4a+ plan. a7 done (`r4a-7-results`,
   Notes `### a7`: results through owners / refs, D148-D150 user review; model R1-R15; slow 51 / 48 = a6).
-**NEXT B:** R3b.8 phase end (editor-tooling-r3.md `## Steps: R3b` step 8). R3b.7 done (Notes `### R3b.7`:
-  `src/lsp/{text_scan,docs,features_signature,features_structure}.cpp`). R3b nits: Notes "Phase-end carry".
-  User review: D227-D233, D234 signatureHelp + hover docs, D235 probe_arguments, D236 folding / selection caps.
+**NEXT B:** R3b.8 phase end (editor-tooling-r3.md `## Steps: R3b` step 8). R3b.7 + 7b done (Notes `### R3b.7`,
+  `### R3b.7b`; editor-feedback rows 2-3 fixed). R3b nits: Notes "Phase-end carry".
+  User review: D227-D236, D237 package names (no `p_` ids), D238 type-slot completion.
 **NEXT C:** T1.5 validation + publish (gate-speed-t1.md `### 5`). T1.4 done (phase_end.ps1, D137-D139: user review; no full run yet)
 Overnight lead calls (user 2026-11-19: decide, review in morning): R3a merged via merge commit not ff (Zed pin). Plans saved
 as written by planners: `editor-tooling-r3.md` (D201-D221), `r4-foundations.md` (D102-D119; 4 sub-phases, R4d =

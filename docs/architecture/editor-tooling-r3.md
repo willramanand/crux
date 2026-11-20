@@ -201,6 +201,22 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
      Caps: 5000 folding ranges (first in line order + showMessage + `truncated_responses`), 256 selection positions
      per request (more -> -32602), 64 levels per chain, scan stops at 2M items. Folds are line-based, one per start line
      (longest). Alt: AST-based ranges (rejected: fail on exactly the broken text editors have most of the time).
+237. D237 (R3b.7b): users never read `p_<hash>` package identities. Spellings (id -> label, entry flag) belong to
+     one plan, never the process: the entry package differs per plan (the editor makes the open file's package the
+     entry), so a global last-writer map respelled a document by another document's plan. The LSP binds each
+     analysis's own spellings (`Analysis::spellings`, `PackageSpellingScope`) around analysis, requests and publish;
+     the CLI, one plan per process, registers a default (`register_package_names`, main.cpp). `user_text` rewrites messages at the output boundaries (CLI text + JSON, LSP diagnostics,
+     related info, notes): entry package -> nothing (`main.Mine`), dependency -> `label::` (`dep::lib.Point`); hover /
+     symbols / signature use `display_name` (id mapped, then `.` -> `::`). Label = package name (`name@version` when
+     two versions load); a label that is empty or the id itself -> `name@version#n` / `package#n`. The label is the package name
+     (`vortex-common`), not the import alias (`vortex_common`); hover uses `::` (`vortex-common::lib::Point`) while diagnostics
+     keep `.` after the module (`vortex-common::lib.Point`), a mix noted for user review. Internal names (object / metadata files, cache keys) unchanged. Alt: carry
+     display names through checker types (rejected: every printer site; boundary rewrite covers all of them).
+238. D238 (R3b.7b): type completion in every type slot (binding, parameter, field, variant field, return, `fails`,
+     `as`, alias right side, generic / Slice args, `&`, `own`, `?`, parentheses), recognized lexically from the text
+     before the cursor; the probe goes in a synthetic `type __crux_probe_slot = <qualifier>__crux_probe;` after the
+     imports (types are module-level only, so the slot's own half-typed declaration never has to parse). Alt: parser
+     error recovery per slot (rejected: one rule per slot, still fails on half-typed parameter / field lists).
 ## Steps: R3b (diagnostics, R1c, CRLF, E2)
 1. [x] [O] Phase-fn split (commit a: no behavior change, ir_snapshot + full Debug identical) -> per-declaration
    recovery, poison, collector, cap, capability key (commit b). Check: multi-error fixtures for each phase (declare,
@@ -425,6 +441,23 @@ re-pinned after any grammar commit is rewritten.
   test, new methods added to the params-validation test.
 - Known: the non-BMP test puts the astral character in a block comment: a string literal in a `let` before the call
   made the probe analysis fail (language has no string expression yet), so signatureHelp was `null` there.
+
+### R3b.7b user-reported fixes (D237, D238)
+- Package names (D237): `source.cpp` per-plan `PackageSpellings` + thread-local `PackageSpellingScope` (process default
+  for the CLI) + `user_text` / `display_name`; `assign_package_labels` split out of
+  `read_source_plan` (LSP plans label too); `Source::report`
+  and `lsp/diagnostics.cpp` rewrite messages, related info, notes. LSP binds `Analysis::spellings` in `analyze`,
+  `request`, `current`, `publish`. Tests: `type-parser` (two plans disagreeing on the entry, nested scopes, default),
+  `test_package_spelling_follows_each_documents_plan` (dependency module analyzed after the app), `test_package_identities_never_reach_the_user`
+  (vortex example: hover, symbols, completion, signature, diagnostics), `test_diagnostics_spell_packages_by_name`
+  (CLI text + JSON). Not user messages, so unchanged: default output name of a non-entry `entry_module`, metadata.json.
+- Type slots (D238): `features_completion.cpp` `type_slot` / `slot_probe_text`; probe-alias label filtered from items.
+  Test: `test_type_completion_in_every_type_slot` (~37 slots + value-position negatives + `geo::`; old binary 22 fails).
+- Review nits: `Checker::Unwind` RAII (scopes, loop_breaks, constant_initializer, allow_unsized) per probe argument and
+  per body; `TextScan::unseen` for probes past a truncated scan; a string ends at the newline after `\`; selection
+  offsets clamp to the text end, `trimmed` clamps start. Zed guard: ctest `editor-manifests` (fast, stdlib).
+- Known: `test_selection_past_the_text_end_clamps_to_the_end` also passes on the old binary (positions were already
+  clamped in `LineIndex::offset`; the `value_or` fallback is unreachable after validation): guard, not a RED proof.
 
 ### Phase-end carry (R3b.2 review nits, not fixed yet)
 1. `checker.cpp:3040` `Phases::enter` + `parser.cpp:437` `keep_failed`: a placeholder is registered before a later
