@@ -44,6 +44,7 @@ constexpr size_t max_open_bytes = size_t{64} * 1024 * 1024;
 constexpr size_t max_content_changes = 1024;
 constexpr size_t max_queued_bytes = size_t{64} * 1024 * 1024;
 constexpr size_t max_remembered_cancellations = 4096;
+constexpr size_t max_cancel_id_bytes = 256;
 constexpr int exit_protocol_error = 2;
 
 // ---------------------------------------------------------------------------------------------
@@ -643,7 +644,12 @@ class Server {
     std::optional<int> exit_code;
 
     // ----- inbox -----
+    // Only ids a request may carry (integer, or a string of at most 256 bytes) are remembered;
+    // any other id could never match, and long ones would hold up to 4096 x 16 MiB.
     void remember_cancellation(const Json& id) {
+        if (!(id.integer() || (id.is_string() && id.text().size() <= max_cancel_id_bytes))) {
+            return;
+        }
         auto key = id.dump();
         if (cancelled.insert(key).second) {
             cancelled_order.push_back(std::move(key));

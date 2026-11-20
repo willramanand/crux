@@ -403,6 +403,26 @@ class LspTests(unittest.TestCase):
                                                                      'position':{'line':1,'character':4}}))
         self.assertEqual(client.stop(),0)
 
+    def test_cancellation_ignores_ids_no_request_can_carry(self):
+        path=self.root/'main.cx'
+        client=self.client()
+        client.open(path,'module main;\nfn main(): i32 { return 0; }\n')
+        client.diagnostics(path)
+        cancel=lambda id: {'jsonrpc':'2.0','method':'$/cancelRequest','params':{'id':id}}
+        hover=lambda id: {'jsonrpc':'2.0','id':id,'method':'textDocument/hover','params':{
+            'textDocument':{'uri':uri(path)},'position':{'line':1,'character':4}}}
+        # Object ids and over-long strings are never remembered: 4096 of them would otherwise take
+        # every slot and evict the real cancellation sent first.
+        junk={'object':[{'k':i} for i in range(4096)],'long string':['x'*300+str(i) for i in range(4096)]}
+        for id,(kind,ids) in zip((7001,7002),junk.items()):
+            with self.subTest(kind):
+                client.send(cancel(id),*[cancel(j) for j in ids])
+                client.send(hover(id))
+                self.assertEqual(client.response(id).get('error',{}).get('code'),-32800)
+        client.send(cancel('y'*(8*1024*1024)),cancel([1,2]),cancel(None),cancel(1.5))
+        client.alive()
+        self.assertEqual(client.stop(),0)
+
     def test_flood_is_bounded_by_backpressure(self):
         # Each change is ~1 MiB of source that every following hover re-analyzes, so the server
         # dispatches far slower than it can read. Queued bytes must stay near the 64 MiB inbox
