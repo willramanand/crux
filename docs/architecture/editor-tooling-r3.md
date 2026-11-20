@@ -273,3 +273,21 @@ re-pinned after any grammar commit is rewritten.
   FAIL on the old binary (`['E0003'] != ['E0003', 'E0102']`), PASS new. `first_diag_parity.py` old vs new over
   docs cases + test-work / test-sink-work corpora (5 batches): 4635 fixtures, 1994 rejecting, 0 diffs, 4 with
   more diagnostics. G3 41/41.
+### R3b.3 formatter CRLF + `newline` key (D206)
+- `FormatOptions::newline` (Auto / Lf / Crlf), key `newline` in formatter_config.cpp (`auto` / `lf` / `crlf`, else
+  FMT0001). `Writer` emits the chosen terminator itself (`line_ends` counter replaces the old trailing-`\n` scan);
+  no post-hoc replace, so block comment bytes (embedded CRLF / LF) stay verbatim.
+- `comment_text`: a `//` comment drops its trailing `\r`s (lexer keeps them: the span runs to `\n`); used for the
+  items and the token signature, so `lf` rewrites and the lossless check agree.
+- Auto = `detect_newline`: first line end in whitespace / after a `//` comment (never one inside a block comment).
+  `format_source` resolves it per text, so the idempotence reformat re-detects on the output.
+- LSP: no code change; `format_source` gets the document text, so CRLF docs get CRLF edits (range formatting
+  still compares whole lines, CRLF kept).
+- Checks: `test_newline_key_matrix` (LF / CRLF / both mixed orders / no line end x unset / auto / lf / crlf,
+  idempotence), `test_newline_check_and_stdin_file_parity`, `test_newline_ignores_line_ends_inside_comments_for_auto`
+  (formatter), `test_formatting_keeps_crlf_documents` (lsp); old binary fails both suites.
+### Phase-end carry (R3b.2 review nits, not fixed yet)
+1. `checker.cpp:3040` `Phases::enter` + `parser.cpp:437` `keep_failed`: a placeholder is registered before a later
+   real declaration of the same name, so `fn a(: ) {} fn a() {}` adds E0101 on the real `a`.
+2. `main.cpp:286-290` sets `checks.types = not_run` after syntax errors although the parsed parts were type-checked
+   (D227); JSON consumers can misread it.

@@ -34,6 +34,7 @@ line_width = 100
 brace_style = "attached"
 wrap = "width"
 trailing_commas = "preserve"
+newline = "auto"
 ```
 
 | Setting | Accepted values |
@@ -44,10 +45,11 @@ trailing_commas = "preserve"
 | `brace_style` | `attached` or `next_line` for declaration/control/block bodies; initializer and payload braces stay attached |
 | `wrap` | `width`, `preserve` or `always` for parameter, argument, initializer and named-payload lists |
 | `trailing_commas` | `preserve` or `multiline`; the latter adds optional commas to nonempty multiline lists and enum declarations |
+| `newline` | `auto`, `lf` or `crlf`: the line end written outside comments. `auto` (default) = the first line end outside block comments in the input, LF when there is none; a mixed file takes the first. An older `crux` rejects the key as unknown |
 
 Missing settings use defaults. Invalid types/ranges, unknown keys/tables, malformed TOML and missing explicit configs are errors; no silent fallback occurs. General expression wrapping, comment reflow, import sorting and semantic refactoring are outside these settings. Width uses a conservative flat-list estimate; indivisible names/literals/comments and expressions may exceed it. `preserve` retains a list's existing single/multiline choice; `always` wraps nonempty supported lists. Existing trailing commas are retained in all modes, including mandatory match-arm commas. Added optional commas occur before trailing comments. Positional `ok`/`err` patterns and grouping parentheses are not argument lists.
 
-Default style uses four spaces, attached body braces, one space around binary/assignment operators and after colons/commas, compact reference/unary/member/module syntax, multiline nonempty bodies and enum declarations, and padded inline initializers/payloads. It preserves at most one existing blank line between line-oriented items. Whitespace line endings become LF; comment contents, including any embedded CRLF and trailing comment spaces, are kept byte-for-byte. UTF-8 BOM, numeric spelling, declaration/expression order, import order and aliases are preserved. Literals and comments are not rewritten to satisfy line width.
+Default style uses four spaces, attached body braces, one space around binary/assignment operators and after colons/commas, compact reference/unary/member/module syntax, multiline nonempty bodies and enum declarations, and padded inline initializers/payloads. It preserves at most one existing blank line between line-oriented items. Line ends outside comments become the `newline` setting (`\r\n` counts as one line end), so a CRLF file stays CRLF under `auto`; the `\r` of a CRLF end after a `//` comment is its terminator, not comment content. Block comment contents, including any embedded CRLF or LF, and trailing comment spaces are kept byte-for-byte. The language server returns the same text, so formatting a CRLF document yields CRLF edits. UTF-8 BOM, numeric spelling, declaration/expression order, import order and aliases are preserved. Literals and comments are not rewritten to satisfy line width.
 
 ## Safety and supported syntax
 
