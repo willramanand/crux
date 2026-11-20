@@ -459,6 +459,12 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
                               span);
         }
         if (!alias.resolved) {
+            // Navigation reads checker state only: resolving here would report into the
+            // alias's unit and poison or level it outside checking. Checking that stopped
+            // before the alias resolved leaves the path blank.
+            if (program.navigating) {
+                throw Poisoned{};
+            }
             resolve_alias(program, owner_unit(program, *target), alias);
         }
         program.alias_level = std::max(program.alias_level, alias.level);
@@ -3822,7 +3828,8 @@ std::optional<SymbolReference> resolve_type_reference(Program& program, size_t u
         diagnostics.erase(diagnostics.begin() + static_cast<std::ptrdiff_t>(preserved),
                           diagnostics.end());
     } catch (const Poisoned&) {
-        // An alias that failed before it resolved has no target to describe (D201).
+        // An alias that failed, or never ran, before it resolved has no target to describe
+        // (D201).
         return {};
     }
     return {};

@@ -678,6 +678,27 @@ class LspTests(unittest.TestCase):
         client.alive()
         self.assertEqual(client.stop(),0)
 
+    def test_navigation_never_resolves_an_alias_checking_left_unresolved(self):
+        # A fatal E0002 (D222) in BIG stops checking before the aliases resolve. Navigation is a
+        # read of checker state: it must not run alias resolution itself (no diagnostics, no
+        # poison or chain-level side effects), so the type path through P stays blank.
+        text=('module main;\n\nstruct Point {\n    x: i32;\n}\n\n'
+              'const BIG: u8[9223372036854775808] = 0;\n\ntype P = Point;\n\n'
+              'fn use(p: &P) {\n}\n\nfn main() {\n}\n')
+        path=self.write('main.cx',text)
+        client=self.client()
+        client.open(path,text)
+        problems=errors(client.diagnostics(path))
+        self.assertEqual([p.get('code') for p in problems],['E0002'])
+        request={'textDocument':{'uri':uri(path)},'position':position(text,text.index('&P')+1,False)}
+        for method in ('textDocument/hover','textDocument/definition','textDocument/hover'):
+            self.assertIsNone(client.result(method,request),method)
+        hover=client.result('textDocument/hover',{'textDocument':{'uri':uri(path)},
+            'position':position(text,text.index('Point',text.index('type P'))+1,False)})
+        self.assertIsNotNone(hover,'a declared struct still resolves')
+        client.alive()
+        self.assertEqual(client.stop(),0)
+
     def test_repeated_type_hovers_keep_the_result_budget(self):
         # S15 holds 2^16 result positions (the 1 MiB layout cap stops the chain at S16). Editor
         # lookups must not spend the program's 4 Mi result budget, or the 65th hover goes blank.
