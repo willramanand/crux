@@ -2362,6 +2362,18 @@ class CompilerTests(unittest.TestCase):
                 +"".join(f"let b{i}: &i32 = &a; " for i in range(n))+"if (c) { } "*n+"}")
 
     @staticmethod
+    def partial_moves(n, order=None):
+        """`g`: a struct of n noncopyable fields, the first n - 1 moved out one by one (in `order`,
+        default ascending), then the last read n times (scaling probe partialmoves; R4a.8 security
+        review: every access scanned every moved field, n^2 off the meter)."""
+        fields="".join(f"f{i}: own Item; " for i in range(n))
+        init=", ".join(f"f{i}: new Item {{ v: {i} }}" for i in range(n))
+        moves="".join(f"discard move s.f{i}; " for i in (order or range(n-1)))
+        reads="".join(f"let r{i}: i32 = s.f{n-1}.v; " for i in range(n))
+        return (f"struct Item {{ v: i32; }} struct Many {{ {fields}}} "
+                f"fn g() {{ let s = Many {{ {init} }}; {moves}{reads}discard move s.f{n-1}; }}")
+
+    @staticmethod
     def live_borrowers(n):
         """`g`: borrowers(n) with every b_i used after the branches: all n stay live, so each
         prune scans them all (units quadratic in n: a budget shape, not a scaling probe)."""
@@ -2386,6 +2398,7 @@ class CompilerTests(unittest.TestCase):
             "seqloops":"fn g(c: bool) { "+"".join(f"var a{i}: i32 = 0; while (c) {{ a{i} += 1; }} " for i in range(n))+"} fn main() {}",
             "widematch":cls.wide_match(n)+" fn main() {}",
             "borrowers":cls.borrowers(n)+" fn main() {}",
+            "partialmoves":cls.partial_moves(n)+" fn main() {}",
             "nloops2":cls.nested_borrows(n)+" fn main() {}",
             "nloops3":depth["chain"].split(";",1)[1],
             "discards":layers+"fn mk(): L16 { return mk(); } fn g() { "+"discard mk(); "*n+"} fn main() {}",
@@ -2437,9 +2450,54 @@ class CompilerTests(unittest.TestCase):
 
     def test_borrow_scaling(self):
         # Sizes keep the old engine under the 20 s invoke timeout (whiles 8: ~10 s Debug).
-        self.borrow_scaling({"whiles":2,"seqloops":50,"discards":3,"widematch":200,"borrowers":200})
+        self.borrow_scaling({"whiles":2,"seqloops":50,"discards":3,"widematch":200,"borrowers":200,
+                             "partialmoves":200})
         # 4n = 60, a4 u/B 25.7 / 99.4 / 659 / 13.5; largest chain 60, ~0.8 s Debug.
         self.borrow_growth({"nloops2":(15,39),"nloops3":(15,149),"chain":(15,990),"depth":(15,21)})
+
+    def test_partial_move_bookkeeping_bounded(self):
+        # R4a.8 security review (docs/audits/2026-11-20-r4a-borrow-security.md #1). Each access
+        # scanned every moved field of its local, off the work meter: 2000 fields moved then read
+        # took ~10 s Debug (D87 bound). Lookups now: well under a second.
+        source=self.fixture("module bookkeeping; "+self.partial_moves(2000)+" fn main() {}","bookkeeping")
+        result=self.invoke("check",source,"--format","json")
+        self.assertEqual(result.returncode,0,result.stdout[:2000])
+        self.assertLess(self.last_cpu,4.0)
+        # Moves in reverse field order shift the sorted moved-field list on every insert: that
+        # shift is charged, so a huge reverse-order body meets the work budget (E0002) quickly
+        # instead of spending unmetered time.
+        reverse=self.partial_moves(4000,order=range(3998,-1,-1))
+        data=self.reject("module bookkeeping_reverse; "+reverse+" fn main() {}","E0002")
+        self.assertIn("work budget",data["diagnostics"][0]["message"])
+        self.assertLess(self.last_cpu,10.0)
+        # The same body at n = 400 is far under the budget and accepted.
+        self.accept("module bookkeeping_small; "+self.partial_moves(400,order=range(398,-1,-1))+" fn main() {}")
+
+    def test_borrow_stage_at_depth_limits(self):
+        # R4a.8 security review (#2): the borrow engine (CFG build, liveness, loan worklist)
+        # recurses per nesting level under the parser's stack-derived guards. At every depth around
+        # the 8 MiB stack's limit (19 levels here, 680 at 256 MiB) each shape is accepted or
+        # refused with E0002, never a stack overflow, with loans live at every level.
+        small={"CRUX_INTERNAL_STACK_SIZE":str(8<<20)}
+        shapes={
+            "if":lambda n:"fn f(c: bool) { var x: i32 = 1; "+"if (c) { let r: &mut i32 = &mut x; *r = 1; "*n+"} "*n+"}",
+            "while":lambda n:"fn f(c: bool) { var x: i32 = 1; "+"while (c) { let r: &i32 = &x; discard *r; "*n+"} "*n+"}",
+            "expr":lambda n:"fn f(r: &i32): i32 { return "+"(*r + "*n+"1"+")"*n+"; }",
+            "result":lambda n:("enum E { bad, } fn g(): Result<i32, E> { return ok(1); } fn f(c: bool) { let q = g(); "
+                               +"if (c) { let p = &q; "*n+"} "*n+"discard q; }"),
+        }
+        for name,shape in shapes.items():
+            seen=set()
+            for n in range(10,31):
+                source=self.fixture(f"module depth_{name}; "+shape(n)+" fn main() {}",f"depth_{name}_{n}")
+                result=self.invoke("check",source,"--format","json",env=small)
+                data=self.envelope(result)
+                codes=[d["code"] for d in data["diagnostics"]]
+                with self.subTest(shape=name,depth=n,codes=codes):
+                    self.assertIn(data["status"],("success","error"))
+                    self.assertIn(codes,([],["E0002"]))
+                    seen.add(data["status"])
+            self.assertEqual(seen,{"success","error"},name)
 
     @unittest.skipUnless(os.environ.get("CRUX_SLOW_TESTS"),"slow: its own ctest (borrow-scaling)")
     def test_borrow_scaling_slow(self):
@@ -2451,6 +2509,9 @@ class CompilerTests(unittest.TestCase):
         self.borrow_scaling({"widematch":2000})
         # Old prune scan: 5.1 s Debug at n = 2000, 130 s at 8000 (CPU ratio ~25 per 4x).
         self.borrow_scaling({"borrowers":1000},cpu_ratio=6)
+        # R4a.8 security review: the old moved-field scans took 1.7 s Debug at n = 1000, 51 s at
+        # 4000 (units linear: the scans were off the meter).
+        self.borrow_scaling({"partialmoves":1000},cpu_ratio=6)
         # 4n = 120, a4 u/B 85.1 / 243.8 / 2515 / 25.2 (doublings 3.3 / 2.4 / 3.8 / 1.9 at 60 ->
         # 120); largest chain 120, ~7 s Debug.
         self.borrow_growth({"nloops2":(30,128),"nloops3":(30,366),"chain":(30,3773),"depth":(30,38)})

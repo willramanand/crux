@@ -360,7 +360,28 @@ uint64_t facts(const Local& local) {
 }
 // Join of two locals' moved fields: a field moved on one side only is maybe moved. Entries
 // of the two sides may nest (x.a on one, x.a.b on the other): both are kept, each checked.
-std::vector<MovedField> unite(const std::vector<MovedField>& a, const std::vector<MovedField>& b) {
+// Lower bound of `path` in a sorted moved-field list: `path` itself when it is moved, else the
+// first moved path under it (all of them are contiguous from here), else a later entry or end.
+std::vector<MovedField>::const_iterator moved_at(const std::vector<MovedField>& moved,
+                                                 const Projection& path) {
+    return std::lower_bound(
+        moved.begin(), moved.end(), path,
+        [](const MovedField& field, const Projection& key) { return field.path < key; });
+}
+std::vector<MovedField>::iterator moved_at(std::vector<MovedField>& moved, const Projection& path) {
+    return std::lower_bound(
+        moved.begin(), moved.end(), path,
+        [](const MovedField& field, const Projection& key) { return field.path < key; });
+}
+// Join: a path moved on one side only becomes "maybe moved". When both sides moved the same paths
+// (a branch that moved nothing new) only the flags change, in place: no copy of every path.
+void unite(std::vector<MovedField>& a, const std::vector<MovedField>& b) {
+    if (std::ranges::equal(a, b, {}, &MovedField::path, &MovedField::path)) {
+        for (size_t i = 0; i < a.size(); ++i) {
+            a[i].certain = a[i].certain && b[i].certain;
+        }
+        return;
+    }
     std::vector<MovedField> out;
     size_t i = 0, j = 0;
     while (i < a.size() || j < b.size()) {
@@ -375,7 +396,7 @@ std::vector<MovedField> unite(const std::vector<MovedField>& a, const std::vecto
             out.back().certain = a[i++].certain && b[j++].certain;
         }
     }
-    return out;
+    a = std::move(out);
 }
 
 // Persistent map symbol -> Local (D105): a 16-way trie whose nodes and leaves are shared between
@@ -690,7 +711,7 @@ State unite(State a, const State& b) {
         mine.pending_results.insert(theirs.pending_results.begin(), theirs.pending_results.end());
         if (!mine.moved_fields.empty() || !theirs.moved_fields.empty()) {
             charge(mine.moved_fields.size() + theirs.moved_fields.size());
-            mine.moved_fields = unite(mine.moved_fields, theirs.moved_fields);
+            unite(mine.moved_fields, theirs.moved_fields);
         }
     });
     if (!b.borrowers.empty()) {
@@ -1482,26 +1503,40 @@ class BorrowChecker {
         if (!local || local->moved_fields.empty()) {
             return;
         }
-        for (const auto& moved : local->moved_fields) {
-            const auto name = "'" + field_name(local->type, moved.path) + "'";
-            if (prefix_of(moved.path, path.fields)) {
-                if (overwrite && moved.path == path.fields) {
-                    continue;
-                }
-                fail_moved(moved.certain ? "E0201" : "E0203",
-                           "field " + name +
-                               (moved.certain ? " was moved" : " may have been moved") +
-                               (overwrite ? "; reinitialise the field as a whole" : ""),
-                           span, moved.span);
+        // Lookups, not a scan (R4a.8 security review: n moved fields x n accesses was quadratic
+        // and off the meter): the moved prefixes of `path` are exact entries, one probe per prefix
+        // length (shortest first, the order a sorted scan met them); the moved paths below `path`
+        // start at its lower bound.
+        const auto& moved_fields = local->moved_fields;
+        Projection prefix;
+        prefix.reserve(path.fields.size());
+        for (size_t length = 0; length <= path.fields.size(); ++length) {
+            if (length > 0) {
+                prefix.push_back(path.fields[length - 1]);
             }
-            if (!overwrite && prefix_of(path.fields, moved.path)) {
-                fail_moved("E0206",
-                           std::string(moved.certain ? "value is partially moved: field "
-                                                     : "value may be partially moved: field ") +
-                               name + (moved.certain ? " was moved" : " may have been moved") +
-                               "; reinitialise it before using the whole value",
-                           span, moved.span);
+            const auto moved = moved_at(moved_fields, prefix);
+            if (moved == moved_fields.end() || moved->path != prefix ||
+                (overwrite && length == path.fields.size())) {
+                continue;
             }
+            fail_moved(moved->certain ? "E0201" : "E0203",
+                       "field '" + field_name(local->type, moved->path) + "'" +
+                           (moved->certain ? " was moved" : " may have been moved") +
+                           (overwrite ? "; reinitialise the field as a whole" : ""),
+                       span, moved->span);
+        }
+        if (overwrite) {
+            return;
+        }
+        const auto below = moved_at(moved_fields, path.fields);
+        if (below != moved_fields.end() && prefix_of(path.fields, below->path)) {
+            fail_moved("E0206",
+                       std::string(below->certain ? "value is partially moved: field '"
+                                                  : "value may be partially moved: field '") +
+                           field_name(local->type, below->path) + "'" +
+                           (below->certain ? " was moved" : " may have been moved") +
+                           "; reinitialise it before using the whole value",
+                       span, below->span);
         }
     }
     [[noreturn]] void fail_moved(const std::string& code, const std::string& message, Span span,
@@ -1736,11 +1771,11 @@ class BorrowChecker {
         if (!state.reachable || !state.locals().contains(at->symbol)) {
             return;
         }
-        charge(1);
         auto& moved = state.locals().at(at->symbol).moved_fields;
-        auto slot = std::lower_bound(
-            moved.begin(), moved.end(), path,
-            [](const MovedField& field, const Projection& key) { return field.path < key; });
+        auto slot = moved_at(moved, path);
+        // The insert shifts every later entry: charged, so moves in reverse field order stay
+        // within the work budget (R4a.8 security review).
+        charge(1 + static_cast<uint64_t>(moved.end() - slot));
         if (slot != moved.end() && slot->path == path) {
             *slot = {std::move(path), true, e.span};
         } else {
@@ -2305,10 +2340,15 @@ class BorrowChecker {
                 }
                 // D110: the right side moved a field the target lies in (`x.a.b = f(move x.a)`):
                 // the destination is no longer the local's storage.
-                if (const auto* local = local_find(state, place.path)) {
-                    for (const auto& moved : local->moved_fields) {
-                        if (moved.path.size() < place.path.fields.size() &&
-                            prefix_of(moved.path, place.path.fields)) {
+                if (const auto* local = local_find(state, place.path);
+                    local && !local->moved_fields.empty()) {
+                    // One probe per strict prefix of the target, not a scan (R4a.8 review).
+                    const auto& fields = place.path.fields;
+                    for (size_t length = 0; length < fields.size(); ++length) {
+                        const Projection prefix(fields.begin(),
+                                                fields.begin() + static_cast<ptrdiff_t>(length));
+                        const auto moved = moved_at(local->moved_fields, prefix);
+                        if (moved != local->moved_fields.end() && moved->path == prefix) {
                             source.fail("E0205", "overlapping move/reassignment is forbidden",
                                         st.span);
                         }
@@ -2360,9 +2400,18 @@ class BorrowChecker {
                     }
                     embed(local->value, target.path.fields, value);
                     // D110: the field (and every field moved below it) is initialised again.
-                    std::erase_if(local->moved_fields, [&](const MovedField& moved) {
-                        return prefix_of(target.path.fields, moved.path);
-                    });
+                    // They are contiguous from the target's lower bound; the erase shifts the
+                    // later entries, charged like the insert in move_field.
+                    auto& moved = local->moved_fields;
+                    const auto first = moved_at(moved, target.path.fields);
+                    auto last = first;
+                    while (last != moved.end() && prefix_of(target.path.fields, last->path)) {
+                        ++last;
+                    }
+                    if (first != last) {
+                        charge(static_cast<uint64_t>(moved.end() - first));
+                        moved.erase(first, last);
+                    }
                     if (!local->value.references.empty()) {
                         state.borrowers.insert(std::stoi(target.path.root.substr(6)));
                     }
