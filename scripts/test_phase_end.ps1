@@ -78,6 +78,13 @@ $fuzzScript = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'run-libfuz
 Assert-That ((Get-PartText 'b-libfuzzer') -match 'run-libfuzzer\.sh 28200000$') 'plan: libFuzzer gets the P1c run count 28200000'
 Assert-That ($fuzzScript.Contains('"-runs=$runs"') -and $fuzzScript -notmatch 'max_total_time') 'plan: run-libfuzzer.sh passes -runs=N and no time cap'
 
+# -Only: a stage subset (the timed stages alone), unknown ids refused.
+$r = Invoke-Runner @('-Baseline', '0.3.13', '-Plan', '-Only', 'B0,t1,T2', '-Label', 'selftest', '-LogDir', $planLogs)
+$only = @($r.Lines | Where-Object { $_ -match '^stage \d+ ' } | ForEach-Object { ($_ -split ' ')[2] })
+Assert-That ($r.Rc -eq 0 -and ($only -join ',') -eq 'B0,T1,T2' -and $r.Out -match 'plan: 3 stages, 6 parts') "plan -Only B0,T1,T2: just those stages: $($only -join ',') / $($r.Out)"
+$r = Invoke-Runner @('-Baseline', '0.3.13', '-Plan', '-Only', 'A2,Z9')
+Assert-That ($r.Rc -eq 2 -and $r.Out -match "unknown stage 'Z9'") "plan -Only: unknown stage refused: $($r.Out)"
+
 # argument checks
 $r = Invoke-Runner @('-Baseline', 'abc', '-Plan')
 Assert-That ($r.Rc -eq 2 -and $r.Out -match 'must be a version') "bad baseline: rc 2: $($r.Out)"
@@ -126,6 +133,14 @@ Assert-That ($a2wall -ge 5 -and $a2wall -lt 10) "corr fail: G3 + G4 ran concurre
 Assert-That ($a3wall -ge 5) "corr fail: G10 ran its own 5 s (${a3wall}s)"
 Assert-That ((Test-Path -LiteralPath (Join-Path $root 'logs-corr\summary.txt')) -and (Test-Path -LiteralPath (Join-Path $root 'logs-corr\a2-g3.log'))) 'corr fail: summary.txt + part logs written'
 Assert-That ($r.Out -match '(?m)^stages: .*A1 build \(Win Debug\) \d+s .*T2 G9 build benchmark \(lease\) skipped$' -and $r.Out -match '\(total \d+s\)$') 'corr fail: stage walls + total'
+
+# -Only: the selected timed stage runs without the correctness stages before it (a full run with a red part skips it) and
+# the verdict is tagged partial.
+$r = Invoke-Runner ($stubArgs + @('-LogDir', (Join-Path $root 'logs-only'), '-Only', 'B0,T1'))
+Assert-That ($r.Out -notmatch '(?m)^a[123]-' -and $r.Out -notmatch '(?m)^b-') "only: A / B stages not run: $($r.Out)"
+# the stub tree has no build-release, so the ctest of T1 fails: what matters is that it was attempted, not skipped
+Assert-That ($r.Out -match '(?m)^t1-perf-timed-win: FAIL ' -and $r.Out -notmatch '(?m)^t1-perf-timed-win: SKIP') "only: the timed stage ran despite the red G3 elsewhere: $($r.Out)"
+Assert-That ($r.Out -match '(?m)^PHASE END \[only B0,T1\] FAIL: t1-perf-timed-win') "only: verdict tagged partial: $($r.Out)"
 
 # ---- wsl parts: Linux process group recorded + killed on a timeout (live WSL; skipped without wsl) -----------------------
 if (Get-Command wsl -CommandType Application -ErrorAction SilentlyContinue) {

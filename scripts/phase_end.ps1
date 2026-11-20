@@ -3,8 +3,10 @@ Phase-end runner (dev tooling, never ships; docs/architecture/gate-speed-t1.md `
 and prints one line per part with its wall time, then the total and a verdict.
 
   pwsh -NoProfile -File scripts/phase_end.ps1 -Baseline <version> [-Plan] [-Label <name>] [-Worktree <path>]
-                                               [-LogDir <dir>] [-OutDir <dir>] [-TimeoutMin <n>]
+                                               [-LogDir <dir>] [-OutDir <dir>] [-TimeoutMin <n>] [-Only A2,T1,...]
 
+-Only: run just those stages (first word of the stage name below); the verdict line then says "[only ...]" (never a
+phase-end verdict). Use: the timed stages alone in a quiet window (-Only B0,T1,T2: B0 re-syncs the mirror), or one stage again.
 -Baseline: the reference crux release of the G9 cache (benchmarks/performance/baselines.json, e.g. 0.3.13).
 -Plan: print the stages and the exact command of every part, run nothing, create nothing.
 
@@ -30,7 +32,8 @@ param(
     [string]$Worktree,
     [string]$LogDir,
     [string]$OutDir,
-    [int]$TimeoutMin = 300
+    [int]$TimeoutMin = 300,
+    [string[]]$Only = @()
 )
 $ErrorActionPreference = 'Stop'
 if ($PSVersionTable.PSVersion.Major -lt 7) {
@@ -123,6 +126,19 @@ $stages = @(
             (Get-G9Args (Get-WslPath $linuxG9Out) "{HOME}/tmp/phase-$Label/g9-work" $WslLease))))
     }
 )
+
+# -Only B0,T1,T2: run just those stages (the first word of a stage name) - e.g. the timed stages alone in a quiet window
+# while a known-red correctness part (which skips T1 / T2 in a full run) is being fixed. The verdict line says "[only ...]":
+# a partial run is never a phase-end verdict.
+$onlyIds = @($Only | ForEach-Object { $_ -split '[,\s]+' } | Where-Object { $_ } | ForEach-Object { $_.ToUpperInvariant() })
+if ($onlyIds) {
+    $known = @($stages | ForEach-Object { $_.Name.Split(' ')[0].ToUpperInvariant() })
+    foreach ($id in $onlyIds) {
+        if ($known -notcontains $id) { [Console]::Error.WriteLine("phase_end: unknown stage '$id' in -Only (known: $($known -join ','))"); exit 2 }
+    }
+    $stages = @($stages | Where-Object { $onlyIds -contains $_.Name.Split(' ')[0].ToUpperInvariant() })
+}
+$partialTag = if ($onlyIds) { " [only $($onlyIds -join ',')]" } else { '' }
 
 if ($Plan) {
     Write-Output "phase_end plan: baseline $Baseline, label $Label, worktree $Worktree, logs $LogDir, results $OutDir"
@@ -354,7 +370,7 @@ finally {
 }
 Write-Line "stages: $($stageWalls -join ' | ')"
 $totalSeconds = [int][Math]::Round($total.Elapsed.TotalSeconds)
-$verdictLine = if ($failedParts) { "PHASE END FAIL: $($failedParts -join ',') (total ${totalSeconds}s)" } else { "PHASE END ALL PASS (total ${totalSeconds}s)" }
+$verdictLine = if ($failedParts) { "PHASE END$partialTag FAIL: $($failedParts -join ',') (total ${totalSeconds}s)" } else { "PHASE END$partialTag ALL PASS (total ${totalSeconds}s)" }
 Write-Line $verdictLine
 [IO.File]::WriteAllText((Join-Path $LogDir 'summary.txt'), ($summaryLines -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
 exit $(if ($failedParts) { 1 } else { 0 })
