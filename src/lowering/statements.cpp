@@ -5,7 +5,107 @@ std::string Backend::live(int symbol) {
     return "%live" + std::to_string(symbol);
 }
 Backend::ResourceSlot Backend::local_resource(int symbol, const Type& type) {
-    return {place(symbol), locals.at(symbol).live, type};
+    const auto& local = locals.at(symbol);
+    return {place(symbol), local.live, type, local.moved};
+}
+void Backend::moved_slots(int symbol) {
+    if (!partial_moves) {
+        return;
+    }
+    auto first = std::lower_bound(partial_moves->begin(), partial_moves->end(), symbol,
+                                  [](const auto& entry, int key) { return entry.first < key; });
+    auto& local = locals.at(symbol);
+    local.moved.clear();
+    for (; first != partial_moves->end() && first->first == symbol; ++first) {
+        const auto& path = first->second;
+        auto name = live(symbol) + ".moved";
+        for (size_t index : path) {
+            name += "." + std::to_string(index);
+        }
+        local.moved.emplace_back(path, fn.flag(name));
+    }
+}
+void Backend::reset_moved(int symbol, const std::vector<size_t>& prefix) {
+    auto found = locals.find(symbol);
+    if (found == locals.end()) {
+        return;
+    }
+    for (const auto& [path, flag] : found->second.moved) {
+        if (path.size() >= prefix.size() &&
+            std::equal(prefix.begin(), prefix.end(), path.begin())) {
+            fn.store(fn.boolean(false), flag);
+        }
+    }
+}
+bool Backend::field_chain(const Expr& place, int& symbol, std::vector<size_t>& path) {
+    path.clear();
+    const Expr* at = &place;
+    for (; at->kind == Expr::Member; at = at->args[0].get()) {
+        path.push_back(at->field_indices[0]);
+    }
+    if (at->kind != Expr::Name || !at->link_name.empty() || path.empty()) {
+        return false;
+    }
+    std::reverse(path.begin(), path.end());
+    symbol = at->symbol;
+    return true;
+}
+void Backend::moved_out(const Expr& place) {
+    if (!place.type.needs_cleanup()) {
+        return;
+    }
+    int symbol = -1;
+    std::vector<size_t> path;
+    if (!field_chain(place, symbol, path)) {
+        fn.store(fn.boolean(false), locals.at(place.symbol).live);
+        return;
+    }
+    for (const auto& [moved, flag] : locals.at(symbol).moved) {
+        if (moved == path) {
+            fn.store(fn.boolean(true), flag);
+            return;
+        }
+    }
+    throw std::logic_error("internal error: a partial move has no drop flag");
+}
+// Fields on a moved path are skipped by their flag; an aggregate above a moved field is
+// dropped field by field in reverse declaration order, as its drop function would (no custom
+// destructor: the checker rejects partial moves out of those, D110).
+void Backend::partial_drop(const Type& type, const Addr& pointer, std::vector<size_t>& prefix,
+                           const MovedFlags& moved) {
+    if (!type.needs_cleanup()) {
+        return;
+    }
+    std::string skip;
+    bool nested = false;
+    for (const auto& [path, flag] : moved) {
+        if (path == prefix) {
+            auto keep = label();
+            skip = label();
+            fn.br(fn.load(flag), skip, keep);
+            begin(keep);
+        } else if (path.size() > prefix.size() &&
+                   std::equal(prefix.begin(), prefix.end(), path.begin())) {
+            nested = true;
+        }
+    }
+    if (!nested) {
+        drop_at(type, pointer);
+    } else {
+        const auto& structure = *program.structures->at(type.name);
+        for (size_t field = structure.fields.size(); field > 0; --field) {
+            const auto& member = structure.fields[field - 1];
+            if (member.type.needs_cleanup()) {
+                prefix.push_back(field - 1);
+                partial_drop(member.type, fn.field(pointer, field - 1), prefix, moved);
+                prefix.pop_back();
+            }
+        }
+    }
+    if (!skip.empty()) {
+        jump(skip);
+        begin(skip);
+    }
 }
 void Backend::drop_at(const Type& type, const Addr& pointer) {
     if (type.needs_cleanup()) {
@@ -18,7 +118,12 @@ void Backend::guarded_drop(const ResourceSlot& resource) {
     fn.br(active, yes, end);
     begin(yes);
     fn.store(fn.boolean(false), resource.flag);
-    drop_at(resource.type, resource.pointer);
+    if (resource.moved.empty()) {
+        drop_at(resource.type, resource.pointer);
+    } else {
+        std::vector<size_t> prefix;
+        partial_drop(resource.type, resource.pointer, prefix, resource.moved);
+    }
     jump(end);
     begin(end);
 }
@@ -105,6 +210,7 @@ void Backend::local_slot(int symbol, const Type& type) {
     local.slot = fn.stack_slot(slot(symbol), ir(type));
     if (type.needs_cleanup()) {
         local.live = fn.flag(live(symbol));
+        moved_slots(symbol);
     }
 }
 // A local that dies within its statement (an `if let` or arm binding, a checker temporary): a
@@ -122,6 +228,7 @@ void Backend::statement_local(int symbol, const Type& type) {
     local.slot = statement_slot(type);
     if (type.needs_cleanup()) {
         local.live = fn.flag(live(symbol));
+        moved_slots(symbol);
     }
 }
 // The slot that keeps an owned (non-place) value droppable until it is consumed. A memory value
@@ -190,6 +297,7 @@ void Backend::lower_statement(const Stmt& st) {
         consume(*st.expr);
         if (st.type.needs_cleanup()) {
             fn.store(fn.boolean(true), local.live);
+            reset_moved(st.symbol);
             scopes.back().push_back(local_resource(st.symbol, st.type));
         }
         flush_temporaries();
@@ -212,10 +320,18 @@ void Backend::lower_statement(const Stmt& st) {
             value = arithmetic(*st.expr, old, rhs);
         }
         if (st.type.needs_cleanup()) {
+            int symbol = -1;
+            std::vector<size_t> path;
             if (st.place->kind == Expr::Name) {
                 auto resource = local_resource(st.place->symbol, st.type);
                 guarded_drop(resource);
                 fn.store(fn.boolean(true), resource.flag);
+                reset_moved(st.place->symbol);
+            } else if (field_chain(*st.place, symbol, path) && !locals.at(symbol).moved.empty()) {
+                // D110: the old field value may be (partly) moved out; it is whole again after.
+                const auto moved = locals.at(symbol).moved;
+                partial_drop(st.type, target, path, moved);
+                reset_moved(symbol, path);
             } else {
                 drop_at(st.type, target);
             }
@@ -292,7 +408,12 @@ void Backend::lower_statement(const Stmt& st) {
             statement_local(st.symbol, st.type);
         }
         Value cond;
-        if (st.kind == Stmt::IfLet) {
+        if (st.kind == Stmt::IfLet && st.condition->type.reference()) {
+            // A borrowed scrutinee (`if let v = &o`) binds a reference to the payload in place.
+            auto optional = referent(*st.condition, *st.condition->type.element);
+            cond = fn.load(fn.field(optional, 0));
+            fn.store(fn.field(optional, 1).value(types), place(st.symbol));
+        } else if (st.kind == Stmt::IfLet) {
             // The payload is copied before temporaries are flushed, present or not; it only
             // becomes live on the present edge.
             auto optional = view(*st.condition);
@@ -311,6 +432,7 @@ void Backend::lower_statement(const Stmt& st) {
             if (st.type.needs_cleanup()) {
                 auto resource = local_resource(st.symbol, st.type);
                 fn.store(fn.boolean(true), resource.flag);
+                reset_moved(st.symbol);
                 scopes.back().push_back(std::move(resource));
             }
         }

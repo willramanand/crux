@@ -32,8 +32,9 @@ PATTERNS = {
 # Per file: the most escapes of each kind allowed (`value` is 0 everywhere since fast-builds 9a).
 MAXIMUM = {
     "abi.cpp": {},
-    # Assume: dereference, slice data, crux_allocate result, borrowed match scrutinee.
-    "expressions.cpp": {"assume": 4},
+    # Assume: referent() (dereference, borrowed match / if-let scrutinee), slice data,
+    # crux_allocate result.
+    "expressions.cpp": {"assume": 3},
     "ir.cpp": {},
     # Assume: an Owner's payload in its drop helper.
     "module.cpp": {"assume": 1},

@@ -272,7 +272,7 @@ class CompilerTests(unittest.TestCase):
             ("fn main(){let x=new Item{value:1};let a:own Item?=x;}", "E0205", "error"),
             ("fn main(){let x:own Item?=new Item{value:1};if let a=x{}}", "E0205", "error"),
             ("struct Wrap{item:own Item;} fn main(){let p:Wrap={item:new Item{value:1}};let copy=p;}", "E0205", "error"),
-            ("struct Wrap{item:own Item;} fn main(){let p:Wrap={item:new Item{value:1}};let item=move p.item;}", "E0902", "unsupported"),
+            ("struct Wrap{item:own Item;} fn main(){let p=new Wrap{item:new Item{value:1}};let item=move p.item;}", "E0902", "unsupported"),
             ("struct Wrap{item:own Item;} fn main(){let item=(Wrap{item:new Item{value:1}}).item;}", "E0902", "unsupported"),
             ("fn main(){let r=&(new Item{value:1}).value;let x=*r;}", "E0902", "unsupported"),
             ("fn main(){var x=new Item{value:1};x=move x;}", "E0205", "error"),
@@ -284,6 +284,115 @@ class CompilerTests(unittest.TestCase):
         for body, code, status in cases:
             with self.subTest(body=body):
                 self.reject(prefix + body, code, status)
+
+    PARTIAL = ("struct Item{value:i32;} struct Pair{a:own Item;b:own Item;} fn take(x:own Item){} "
+               "fn pair(a:i32,b:i32):Pair{return {a:new Item{value:a},b:new Item{value:b}};} ")
+
+    def test_partial_moves_execute(self):
+        # D110: a field moves out of an aggregate without a custom destructor; the rest drops at
+        # scope end, a reassigned field or whole value is whole again. Before R4a.6 every one
+        # of these was E0902 (partial moves of noncopyable places).
+        programs = [
+            # The other field stays usable and drops at scope end; Pair itself never drops whole.
+            ("fn main():i32{let p=pair(1,42);take(move p.a);return p.b.value;}", [1, 2], []),
+            # Reinitialising the field makes the value whole again: dropped in field order b, a.
+            ("fn main():i32{var p=pair(1,2);take(move p.a);p.a=new Item{value:40};"
+             "return p.a.value+p.b.value;}", [1, 2, 3], []),
+            # Reassigning the whole value drops only the field that is still there.
+            ("fn main():i32{var p=pair(1,2);take(move p.a);p=pair(40,2);"
+             "return p.a.value+p.b.value;}", [1, 2, 4, 3], []),
+            # `x = f(move x.a)`: the rest of the old value drops at the assignment.
+            ("fn wrap(x:own Item):Pair{return {a:move x,b:new Item{value:2}};} fn main():i32{"
+             "var p=pair(40,9);p=wrap(move p.a);return p.a.value+p.b.value;}", [2, 3, 1], []),
+            # Nested: only inner.b and c drop, in reverse field order.
+            ("struct Outer{inner:Pair;c:own Item;} fn main():i32{let o:Outer={inner:pair(1,2),"
+             "c:new Item{value:40}};take(move o.inner.a);return o.inner.b.value+o.c.value;}",
+             [1, 3, 2], []),
+            # A conditional move: the drop flag decides at scope end and on the early return.
+            ("fn work(flag:bool):i32{let p=pair(1,21);if(flag){take(move p.a);return 21;}"
+             "return p.b.value;} fn main():i32{return work(true)+work(false);}",
+             [1, 2, 4, 3], []),
+            ("fn work(flag:bool):i32{let p=pair(1,21);if(flag){take(move p.a);}return p.b.value;}"
+             " fn main():i32{return work(true)+work(false);}", [1, 2, 4, 3], []),
+            # Loops: a body local is whole again on each iteration; a field reinitialised per
+            # iteration is moved again.
+            ("fn main():i32{for(var i=0;i<3;i+=1){let p=pair(i,i);if(i==1){take(move p.a);"
+             "continue;}}return 42;}", [2, 1, 3, 4, 6, 5], []),
+            ("fn main():i32{var p=pair(0,42);for(var i=0;i<3;i+=1){take(move p.a);"
+             "p.a=new Item{value:i};}return p.b.value;}", [1, 3, 4, 2, 5], []),
+            # Partial moves out of a parameter, an `if let` binding and a match arm binding.
+            ("fn sum(p:Pair):i32{take(move p.a);return p.b.value;} fn main():i32{"
+             "return sum(pair(1,42));}", [1, 2], []),
+            ("fn main():i32{let o:Pair?=pair(1,42);if let p=move o{take(move p.a);"
+             "return p.b.value;}return 0;}", [1, 2], []),
+            ("enum E{one{p:Pair},} fn main():i32{let e=E.one{p:pair(1,42)};"
+             "match move e{.one{p}=>{take(move p.a);return p.b.value;},}}", [1, 2], []),
+            # An optional field moves out like any other.
+            ("struct Slot{o:own Item?;n:own Item;} fn main():i32{let s:Slot={o:new Item{value:40},"
+             "n:new Item{value:2}};if let v=move s.o{return v.value+s.n.value;}return 0;}",
+             [1, 2], []),
+        ]
+        for mode in ("debug", "release"):
+            for body, frees, drops in programs:
+                with self.subTest(body=body, mode=mode):
+                    self.resources(self.PARTIAL + body, frees=frees, drops=drops, mode=mode)
+
+    def test_partial_move_rejections(self):
+        prefix = "module partial; " + self.PARTIAL
+        cases = [
+            # A whole use, borrow, move or return names the moved field (E0206).
+            ("fn main(){let p=pair(1,2);take(move p.a);let q=move p;}", "E0206"),
+            ("fn main(){let p=pair(1,2);take(move p.a);let r=&p;}", "E0206"),
+            ("fn f():Pair{let p=pair(1,2);take(move p.a);return move p;}", "E0206"),
+            ("fn f(c:bool){let p=pair(1,2);if(c){take(move p.a);}let q=move p;}", "E0206"),
+            # The moved field itself: moved, maybe moved, moved on a loop's back edge.
+            ("fn main(){let p=pair(1,2);take(move p.a);take(move p.a);}", "E0201"),
+            ("fn main(){let p=pair(1,2);take(move p.a);let n=p.a.value;}", "E0201"),
+            ("fn f(c:bool){let p=pair(1,2);if(c){take(move p.a);}take(move p.a);}", "E0203"),
+            ("fn main(){let p=pair(1,2);for(var i=0;i<2;i+=1){take(move p.a);}}", "E0203"),
+            # A custom destructor sees the whole value: no partial moves (spec l.340).
+            ("struct D{a:own Item;} drop fn D(self:&mut D){} fn main(){"
+             "let d:D={a:new Item{value:1}};take(move d.a);}", "E0206"),
+            # Through a reference or an owned allocation: not implemented.
+            ("fn f(p:&mut Pair){take(move p.a);}", "E0902"),
+            ("fn main(){let p=new Pair{a:new Item{value:1},b:new Item{value:2}};take(move p.a);}",
+             "E0902"),
+            # The target's base is the moved value: overlapping move / reassignment.
+            ("struct Outer{inner:Pair;} fn first(p:Pair):own Item{return move p.a;} fn main(){"
+             "var o:Outer={inner:pair(1,2)};o.inner.a=first(move o.inner);}", "E0205"),
+        ]
+        for body, code in cases:
+            with self.subTest(body=body):
+                data = self.reject(prefix + body, code, "unsupported" if code == "E0902" else "error")
+                self.assertEqual([d["code"] for d in data["diagnostics"]], [code], data)
+
+    def test_borrowed_if_let(self):
+        # Spec l.263: `if let` on a borrowed optional binds `&T` / `&mut T` to the payload in place.
+        programs = [
+            ("struct Item{value:i32;} fn main():i32{var o:own Item?=new Item{value:42};"
+             "if let v=&o{return v.value;}return 0;}", 42),
+            ("struct Item{value:i32;} fn main():i32{var o:own Item?=new Item{value:1};"
+             "if let v=&mut o{v.value=42;}if let w=&o{return w.value;}return 0;}", 42),
+            ("fn main():i32{var x:i32?=3;if let v=&mut x{*v=42;}if let w=x{return w;}return 0;}", 42),
+            ("fn main():i32{let x:i32?=null;if let v=&x{return 1;}else{return 42;}}", 42),
+            ("struct Item{value:i32;} fn get(o:&(own Item?)):i32{if let v=o{return v.value;}"
+             "return 0;} fn main():i32{let o:own Item?=new Item{value:42};return get(&o);}", 42),
+        ]
+        for mode in ("debug", "release"):
+            for body, exit_code in programs:
+                with self.subTest(body=body, mode=mode):
+                    self.resources(body, exit_code=exit_code, mode=mode)
+        prefix = "module borrowed_if_let; struct Item{value:i32;} "
+        cases = [
+            ("fn main(){var o:own Item?=new Item{value:1};if let v=&mut o{o=null;v.value=2;}}", "E0202"),
+            ("fn main(){var o:own Item?=new Item{value:1};if let v=&o{let t=move o;let n=v.value;}}",
+             "E0202"),
+            ("fn main(){let x:i32?=1;if let v=&mut x{}}", "E0104"),
+        ]
+        for body, code in cases:
+            with self.subTest(body=body):
+                data = self.reject(prefix + body, code)
+                self.assertEqual([d["code"] for d in data["diagnostics"]], [code], data)
 
     def test_resource_trace_cache_mode(self):
         for mode in ("debug", "release"):
@@ -2163,8 +2272,9 @@ class CompilerTests(unittest.TestCase):
 
     def borrow_scaling(self,sizes,cpu_ratio=None):
         # D106: borrow work linear in the body. Each probe at n and 4n: units ratio <= 4.4 and
-        # units / source byte <= 7 (D52 k, recalibrated at R4a.5: D144); with cpu_ratio, CPU time ratio too. The budget is
-        # lifted, so the old engine's superlinear shapes report their units instead of E0002.
+        # units / source byte <= 7 (D52 k, recalibrated at R4a.5: D144); with cpu_ratio, CPU time
+        # ratio too. The budget is lifted, so the old engine's superlinear shapes report their units
+        # instead of E0002.
         for name,n in sizes.items():
             (small,_,cpu_small),(large,size,cpu_large)=(self.scaling_units(name,k) for k in (n,4*n))
             with self.subTest(probe=name,units=(small,large),bytes=size,cpu=(cpu_small,cpu_large)):
@@ -2349,7 +2459,9 @@ class CompilerTests(unittest.TestCase):
              "E0202","error","&x","access may conflict: shared loan live on a path through {at}","shared loan taken here"),
             ("certain","fn f() { var x: i32 = 1; let r: &mut i32 = &mut x; x = 2; discard r; }",
              "E0202","error","&mut x","access conflicts with exclusive loan at {at}","exclusive loan taken here"),
-            ("identity","fn f(flag: bool) { var x = 1; var r = &mut x; while (flag) { let child = &mut *r; r = move child; } }",
+            # The previous iteration's `&mut x` (held by v) meets this iteration's loan at the same
+            # site: access()'s site rule, not borrow()'s permits check (a reborrow through itself).
+            ("identity","fn f(flag: bool) { var x = 1; var y = 2; var v: &mut i32 = &mut y; while (flag) { let w = &mut x; *v = 3; v = move w; } }",
              "E0902","unsupported",None,"loop-carried reborrow identity requires a more precise analysis",None),
         ]
         for name,body,code,status,loan,message,note in cases:

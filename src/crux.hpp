@@ -705,6 +705,11 @@ struct Function {
     // the body needed a resync; the signature checks and stays callable, the body is not checked.
     bool placeholder = false;
     bool partial_body = false;
+    // D110 partial moves: local symbol -> field paths (field indices from the local) that some
+    // `move local.f..` in the body moves out, for fields that need cleanup. Recorded by the
+    // checker for every such move, reachable or not; lowering gives each a drop flag. Sorted,
+    // unique (a vector: a std::map member would make Function's moves throwing).
+    std::vector<std::pair<int, std::vector<size_t>>> partial_moves;
 };
 struct Constant {
     std::string name, link_name;

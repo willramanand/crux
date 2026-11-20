@@ -37,9 +37,13 @@ class Backend {
     // Addr is trivially copyable now, so the implicit copy assignment is noexcept, while
     // Type's by-value `operator=` copies (and may throw bad_alloc) at the call.
     // NOLINTNEXTLINE(bugprone-exception-escape)
+    // D110: drop flags of the fields move local.f.. can take out of a local, by field path;
+    // a set flag means moved out (they start clear, as fn.flag() slots do).
+    using MovedFlags = std::vector<std::pair<std::vector<size_t>, Addr>>;
     struct ResourceSlot {
         Addr pointer, flag;
         Type type;
+        MovedFlags moved = {};
     };
     struct CleanupAction {
         ResourceSlot resource;
@@ -57,7 +61,10 @@ class Backend {
     // and, when it needs cleanup, its drop flag.
     struct Local {
         Addr slot, live;
+        MovedFlags moved = {};
     };
+    // The function being lowered's partial-move paths (Function::partial_moves).
+    const std::vector<std::pair<int, std::vector<size_t>>>* partial_moves = nullptr;
     std::map<int, Local> locals;
     std::vector<std::vector<CleanupAction>> scopes;
     std::map<const Stmt*, DeferredSlot> deferred_calls;
@@ -188,6 +195,17 @@ class Backend {
     const ResourceSlot& owned_temporary(const Expr& e, bool pooled = true);
     void drop_at(const Type& type, const Addr& pointer);
     void guarded_drop(const ResourceSlot& resource);
+    // D110: per-field drop flags for a local some move local.f.. takes fields out of.
+    void moved_slots(int symbol);
+    // Drops the value at pointer (the local's subvalue at prefix), skipping fields moved out.
+    void partial_drop(const Type& type, const Addr& pointer, std::vector<size_t>& prefix,
+                      const MovedFlags& moved);
+    // The fields at or below prefix are initialised again: their moved flags clear.
+    void reset_moved(int symbol, const std::vector<size_t>& prefix = {});
+    // `move place`: the source local, or the moved field's flag, no longer owns the value.
+    void moved_out(const Expr& place);
+    // `local.f..` (field accesses only, from a local) -> the local and the field path.
+    static bool field_chain(const Expr& place, int& symbol, std::vector<size_t>& path);
     void cleanup_from(size_t depth);
     void cleanup_deferred(const Stmt& st);
     void flush_temporaries();
@@ -208,6 +226,8 @@ class Backend {
     void repeat(const Expr& e, const Addr& dest);
     std::optional<Init> constant_init(const Expr& e);
     Addr address(const Expr& e);
+    // The referent of reference expression `reference`, typed `type` (the IR erases it).
+    Addr referent(const Expr& reference, const Type& type);
     std::pair<Addr, Value> array_storage(const Expr& base);
     Value subslice(const Expr& e);
     // Producers return the value with the IR type of the instruction that made it; expression()

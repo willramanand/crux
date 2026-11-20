@@ -4,14 +4,16 @@
 #include <limits>
 
 namespace crux::lowering {
+Addr Backend::referent(const Expr& reference, const Type& type) {
+    // A reference erases its referent's type in the IR.
+    return Addr::assume(expression(reference), ir(type));
+}
 Addr Backend::address(const Expr& e) {
     switch (e.kind) {
     case Expr::Name:
         return e.link_name.empty() ? place(e.symbol) : constant(e.link_name);
-    case Expr::Dereference: {
-        // A reference erases its referent's type in the IR.
-        return Addr::assume(expression(*e.args[0]), ir(e.type));
-    }
+    case Expr::Dereference:
+        return referent(*e.args[0], e.type);
     case Expr::Member: {
         auto base = address(*e.args[0]);
         return fn.field(base, e.field_indices[0]);
@@ -343,9 +345,7 @@ void Backend::construct(const Expr& e, const Addr& dest) {
         return;
     case Expr::Move:
         into(*e.args[0], dest);
-        if (e.type.needs_cleanup()) {
-            fn.store(fn.boolean(false), locals.at(e.args[0]->symbol).live);
-        }
+        moved_out(*e.args[0]);
         return;
     case Expr::Member:
         copy(dest, e.is_place ? address(e) : field(e));
@@ -526,9 +526,7 @@ Value Backend::expression_value(const Expr& e) {
         return fn.load(address(e));
     case Expr::Move: {
         auto value = expression(*e.args[0]);
-        if (e.type.needs_cleanup()) {
-            fn.store(fn.boolean(false), locals.at(e.args[0]->symbol).live);
-        }
+        moved_out(*e.args[0]);
         return value;
     }
     case Expr::Temporary:
@@ -707,7 +705,7 @@ Value Backend::matching(const Expr& e, const Addr& dest) {
     Addr scrutinee;
     if (borrowed) {
         // A reference erases its referent's type in the IR.
-        scrutinee = Addr::assume(expression(*e.args[0]), ir(enumeration.type));
+        scrutinee = referent(*e.args[0], enumeration.type);
     } else {
         scrutinee = storage->pointer;
         into(*e.args[0], scrutinee);
@@ -775,6 +773,7 @@ Value Backend::matching(const Expr& e, const Addr& dest) {
                     }
                     if (!borrowed && fields[i].type.needs_cleanup()) {
                         fn.store(fn.boolean(true), locals.at(symbol).live);
+                        reset_moved(symbol);
                         scopes.back().push_back(local_resource(symbol, fields[i].type));
                     }
                 } else if (!borrowed && fields[i].type.needs_cleanup()) {

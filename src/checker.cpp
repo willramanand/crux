@@ -953,6 +953,30 @@ class Checker {
     std::vector<bool> loop_breaks;
     bool constant_initializer = false;
     Type result;
+    // The function whose body is being checked (null outside bodies: constants, defaults).
+    Function* current_function = nullptr;
+    // D110: `move local.f..` of a field that needs cleanup -> record its path for lowering's
+    // per-field drop flags. Whether the move is allowed is the borrow checker's call.
+    void record_partial_move(const Expr& moved) {
+        if (!current_function || moved.kind != Expr::Member || !moved.type.needs_cleanup()) {
+            return;
+        }
+        std::vector<size_t> path;
+        const Expr* at = &moved;
+        for (; at->kind == Expr::Member; at = at->args[0].get()) {
+            path.push_back(at->field_indices[0]);
+        }
+        if (at->kind != Expr::Name || !at->link_name.empty() || at->symbol < 0) {
+            return;
+        }
+        std::reverse(path.begin(), path.end());
+        auto& moves = current_function->partial_moves;
+        std::pair<int, std::vector<size_t>> entry{at->symbol, std::move(path)};
+        auto place = std::lower_bound(moves.begin(), moves.end(), entry);
+        if (place == moves.end() || *place != entry) {
+            moves.insert(place, std::move(entry));
+        }
+    }
     Enumeration* enum_named(const std::string& name, Span span) {
         Module* target = &module;
         auto member = name;
@@ -2192,6 +2216,7 @@ class Checker {
             e->type = e->args[0]->type;
             e->constant = e->args[0]->constant;
             e->floating_constant = e->args[0]->floating_constant;
+            record_partial_move(*e->args[0]);
             break;
         case Expr::Null:
             if (!expected || expected->form != Type::Optional) {
@@ -2649,11 +2674,17 @@ class Checker {
         }
         case Stmt::IfLet: {
             expression(st.condition);
-            if (st.condition->type.form != Type::Optional) {
+            const auto& scrutinee = st.condition->type;
+            // Spec l.263: a borrowed scrutinee (`&opt`, `&mut opt`, or any `&T?` / `&mut T?`
+            // value) binds the payload as `&T` / `&mut T`; a value scrutinee binds it by value.
+            const bool borrowed =
+                scrutinee.reference() && scrutinee.element->form == Type::Optional;
+            if (scrutinee.form != Type::Optional && !borrowed) {
                 s.fail("E0102", "if let requires an optional scrutinee", st.condition->span);
             }
             scopes.emplace_back();
-            st.type = *st.condition->type.element;
+            st.type = borrowed ? Type::compose(scrutinee.form, *scrutinee.element->element)
+                               : *scrutinee.element;
             charge_value_results(program, s, st.type, st.span);
             st.symbol = bind(st.name, st.type, false, st.span);
             bool a = statement(*st.body, false);
@@ -3160,10 +3191,12 @@ class Checker {
     void body(Function& f) {
         scopes.emplace_back();
         result = f.result;
+        current_function = &f;
         for (auto& p : f.parameters) {
             p.symbol = bind(p.name, p.type, p.mutable_binding, p.span);
         }
         bool returns = statement(*f.body, false);
+        current_function = nullptr;
         if (f.result.name != "void" && !returns) {
             s.fail("E0108",
                    "non-void function must return on every path (only a literal while "

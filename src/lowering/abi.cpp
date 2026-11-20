@@ -62,6 +62,7 @@ Value Backend::widen_bool(const Value& value) {
 }
 void Backend::begin_function(const Function& f) {
     const auto result = returning(f.result);
+    partial_moves = &f.partial_moves;
     std::vector<Parameter> parameters;
     for (size_t i = 0; i < f.parameters.size(); ++i) {
         const auto& p = f.parameters[i];
@@ -133,6 +134,7 @@ void Backend::begin_function(const Function& f) {
         if (p.type.needs_cleanup()) {
             local.live = fn.stack_slot(live(p.symbol), types.i1());
             fn.frame_store(fn.boolean(true), local.live);
+            moved_slots(p.symbol);
             scopes.back().push_back(local_resource(p.symbol, p.type));
         }
     }

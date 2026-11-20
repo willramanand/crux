@@ -322,16 +322,53 @@ Value unite(Value a, const Value& b) {
     return a;
 }
 
+// D110: a field moved out of a local (a pure field path below it), on every incoming path
+// (`certain`) or on some only. `span` is one move site, for the diagnostic note.
+struct MovedField {
+    Projection path;
+    bool certain = true;
+    Span span;
+    bool operator==(const MovedField& other) const {
+        return path == other.path && certain == other.certain && span.start == other.span.start &&
+               span.end == other.span.end;
+    }
+};
+bool prefix_of(const Projection& prefix, const Projection& path) {
+    return prefix.size() <= path.size() && std::equal(prefix.begin(), prefix.end(), path.begin());
+}
+
 struct Local {
     enum Status { Ready, Moved, MaybeMoved } status = Ready;
     Type type;
     Value value;
     int scope = 0;
     Facts<Projection> pending_results;
+    // Sorted by path. One path never nests another (moving x.a requires all of x.a) except
+    // after a join, where x.a from one side and x.a.b from the other are both kept.
+    std::vector<MovedField> moved_fields;
     bool operator==(const Local&) const = default;
 };
 uint64_t facts(const Local& local) {
-    return 1 + facts(local.value) + local.pending_results.size();
+    return 1 + facts(local.value) + local.pending_results.size() + local.moved_fields.size();
+}
+// Join of two locals' moved fields: a field moved on one side only is maybe moved. Entries
+// of the two sides may nest (x.a on one, x.a.b on the other): both are kept, each checked.
+std::vector<MovedField> unite(const std::vector<MovedField>& a, const std::vector<MovedField>& b) {
+    std::vector<MovedField> out;
+    size_t i = 0, j = 0;
+    while (i < a.size() || j < b.size()) {
+        if (j == b.size() || (i < a.size() && a[i].path < b[j].path)) {
+            out.push_back(a[i++]);
+            out.back().certain = false;
+        } else if (i == a.size() || b[j].path < a[i].path) {
+            out.push_back(b[j++]);
+            out.back().certain = false;
+        } else {
+            out.push_back(a[i]);
+            out.back().certain = a[i++].certain && b[j++].certain;
+        }
+    }
+    return out;
 }
 
 // Persistent map symbol -> Local (D105): a 16-way trie whose nodes and leaves are shared between
@@ -644,6 +681,10 @@ State unite(State a, const State& b) {
         }
         mine.value = unite(std::move(mine.value), theirs.value);
         mine.pending_results.insert(theirs.pending_results.begin(), theirs.pending_results.end());
+        if (!mine.moved_fields.empty() || !theirs.moved_fields.empty()) {
+            charge(mine.moved_fields.size() + theirs.moved_fields.size());
+            mine.moved_fields = unite(mine.moved_fields, theirs.moved_fields);
+        }
     });
     if (!b.borrowers.empty()) {
         a.borrowers.merge(b.borrowers);
@@ -1135,8 +1176,6 @@ class BorrowChecker {
     // every iteration's loan there, so a conflict with it has lost alias identity (E0902).
     void access(const Access& place, bool write, const State& state, Span span,
                 const Expr* site = nullptr) {
-        const auto site_loans = site ? identities.find(site) : identities.end();
-        const auto* own = site_loans != identities.end() ? &site_loans->second : nullptr;
         if (!state.reachable) {
             return;
         }
@@ -1161,8 +1200,10 @@ class BorrowChecker {
                 loan.path.fields[place.path.fields.size()] == static_cast<size_t>(-1)) {
                 continue;
             }
-            if (own && std::any_of(own->begin(), own->end(),
-                                   [&](const auto& entry) { return entry.second == id; })) {
+            const auto own = site ? identities.find(site) : identities.end();
+            if (own != identities.end() &&
+                std::any_of(own->second.begin(), own->second.end(),
+                            [&](const auto& entry) { return entry.second == id; })) {
                 source.fail("E0902",
                             "loop-carried reborrow identity requires a more precise analysis",
                             span);
@@ -1326,10 +1367,72 @@ class BorrowChecker {
             state.borrowers.insert(id);
         }
         state.locals().set(
-            id, {Local::Ready, std::move(type), std::move(value), level, std::move(pending)});
+            id, {Local::Ready, std::move(type), std::move(value), level, std::move(pending), {}});
         root_scopes[local_root(id)] = level;
     }
+    // A place's paths after one top-level use of it, checked against its root's moved fields.
     std::vector<Access> places(const Expr& e, State& state, bool overwrite = false) {
+        auto result = place_paths(e, state, overwrite);
+        if (state.reachable) {
+            for (const auto& place : result) {
+                check_moved(place.path, state, overwrite, e.span);
+            }
+        }
+        return result;
+    }
+    // D110: a moved field, or anything under it, is gone: E0201 (moved on every incoming path)
+    // or E0203 (on some). A use of an aggregate above a moved field names that field (E0206).
+    // `overwrite` (`place = value`) reinitialises exactly a moved field or an aggregate above
+    // one; writing into a moved field stays E0201 / E0203.
+    void check_moved(const Path& path, const State& state, bool overwrite, Span span) const {
+        const auto* local = local_find(state, path);
+        if (!local || local->moved_fields.empty()) {
+            return;
+        }
+        for (const auto& moved : local->moved_fields) {
+            const auto name = "'" + field_name(local->type, moved.path) + "'";
+            if (prefix_of(moved.path, path.fields)) {
+                if (overwrite && moved.path == path.fields) {
+                    continue;
+                }
+                fail_moved(moved.certain ? "E0201" : "E0203",
+                           "field " + name +
+                               (moved.certain ? " was moved" : " may have been moved") +
+                               (overwrite ? "; reinitialise the field as a whole" : ""),
+                           span, moved.span);
+            }
+            if (!overwrite && prefix_of(path.fields, moved.path)) {
+                fail_moved("E0206",
+                           std::string(moved.certain ? "value is partially moved: field "
+                                                     : "value may be partially moved: field ") +
+                               name + (moved.certain ? " was moved" : " may have been moved") +
+                               "; reinitialise it before using the whole value",
+                           span, moved.span);
+            }
+        }
+    }
+    [[noreturn]] void fail_moved(const std::string& code, const std::string& message, Span span,
+                                 Span moved) const {
+        Diagnostic diagnostic{code, message, span, source.locate(span)};
+        diagnostic.related.push_back({source.locate(moved), "field moved here"});
+        source.fail(std::move(diagnostic));
+    }
+    // `a.b` for a field path below a value of `type` (struct fields only).
+    std::string field_name(const Type& type, const Projection& path) const {
+        std::string out;
+        const Type* current = &type;
+        for (size_t index : path) {
+            auto found = program.structures->find(current->name);
+            if (found == program.structures->end() || index >= found->second->fields.size()) {
+                return out.empty() ? "?" : out;
+            }
+            const auto& field = found->second->fields[index];
+            out += (out.empty() ? "" : ".") + field.name;
+            current = &field.type;
+        }
+        return out;
+    }
+    std::vector<Access> place_paths(const Expr& e, State& state, bool overwrite = false) {
         switch (e.kind) {
         case Expr::Name:
             if (!e.link_name.empty()) {
@@ -1343,7 +1446,7 @@ class BorrowChecker {
             }
             return {{{local_root(e.symbol), {}}, {}, e.mutable_place, true}};
         case Expr::Member: {
-            auto result = places(*e.args[0], state);
+            auto result = place_paths(*e.args[0], state);
             for (auto& path : result) {
                 path.path.fields.push_back(e.field_indices[0]);
             }
@@ -1351,7 +1454,7 @@ class BorrowChecker {
         }
         case Expr::Dereference: {
             if (e.args[0]->type.form == Type::Owner) {
-                auto result = places(*e.args[0], state);
+                auto result = place_paths(*e.args[0], state);
                 for (auto& path : result) {
                     path.handle_read = true;
                     access(path, false, state, e.span);
@@ -1381,7 +1484,7 @@ class BorrowChecker {
             // Element writes and reads conservatively access the whole array or slice referent.
             // The base address is computed before the index, so the base must stay unchanged
             // while the index runs: hold a shared reservation on every base path meanwhile.
-            auto result = places(*e.args[0], state);
+            auto result = place_paths(*e.args[0], state);
             // Pop exactly what was pushed: an outer expression may hold an equal entry.
             const size_t before = state.held.size();
             for (const auto& path : result) {
@@ -1460,7 +1563,11 @@ class BorrowChecker {
         return result;
     }
     Value match_scrutinee(const Expr& e, State& state) {
-        const auto& arg = *e.args[0];
+        return scrutinee_value(*e.args[0], state);
+    }
+    // A `match` / `if let` scrutinee. A `&mut` variable is reborrowed, not moved, so the
+    // payload loans derive from the reborrow and the variable stays usable after the match.
+    Value scrutinee_value(const Expr& arg, State& state) {
         if (arg.kind != Expr::Name || arg.type.form != Type::MutableReference) {
             return expression(arg, state);
         }
@@ -1483,16 +1590,69 @@ class BorrowChecker {
             return projection(scrutinee, {arm.variant_index, arm.field_indices[index]},
                               arm.types[index]);
         }
-        auto result = unknown(arm.types[index]);
+        return borrowed_payload(*e.args[0], scrutinee,
+                                {arm.variant_index, arm.field_indices[index]}, arm.types[index],
+                                state);
+    }
+    // A payload binding of a borrowed scrutinee: a loan on `suffix` below each referent (a
+    // variant loan: replacing or mutating the scrutinee conflicts while the binding lives).
+    Value borrowed_payload(const Expr& arg, const Value& scrutinee, const Projection& suffix,
+                           const Type& type, State& state) {
+        auto result = unknown(type);
         for (const auto& reference : scrutinee.references) {
             const auto loan = loans.at(static_cast<size_t>(reference.loan));
             Access place{loan.path, reference.permits, loan.mut, scrutinee.references.size() == 1};
-            place.path.fields.push_back(arm.variant_index);
-            place.path.fields.push_back(arm.field_indices[index]);
+            place.path.fields.insert(place.path.fields.end(), suffix.begin(), suffix.end());
             result.references.insert(
-                borrow(*e.args[0], place, arm.types[index].form == Type::MutableReference, state));
+                borrow(arg, place, type.form == Type::MutableReference, state));
         }
         return result;
+    }
+    // D110: `move x.f..` out of a local aggregate. Every aggregate on the path must be a struct
+    // without a custom destructor (spec l.340). Through a reference or an owned allocation the
+    // move stays unsupported (E0902; b7 adds the restore-before-exit rule through `&mut self`).
+    void move_field(const Expr& e, State& state) {
+        Projection path;
+        const Expr* at = e.args[0].get();
+        for (; at->kind == Expr::Member; at = at->args[0].get()) {
+            const auto& base = at->args[0]->type;
+            auto found = base.reference() || base.form == Type::Owner
+                             ? program.structures->end()
+                             : program.structures->find(base.name);
+            if (found == program.structures->end()) {
+                source.fail("E0902",
+                            "partial moves through references or owned allocations are not "
+                            "implemented",
+                            e.span);
+            }
+            if (found->second->destructor) {
+                source.fail("E0206",
+                            "cannot move a field out of '" + found->second->name +
+                                "': it has a custom destructor (move the whole value instead)",
+                            e.span);
+            }
+            path.push_back(at->field_indices[0]);
+        }
+        if (at->kind != Expr::Name || !at->link_name.empty()) {
+            source.fail("E0902", "partial moves of noncopyable places are not implemented", e.span);
+        }
+        std::reverse(path.begin(), path.end());
+        for (const auto& place : places(*e.args[0], state)) {
+            access(place, true, state, e.span);
+        }
+        if (!state.reachable || !state.locals().contains(at->symbol)) {
+            return;
+        }
+        charge(1);
+        auto& moved = state.locals().at(at->symbol).moved_fields;
+        auto slot = std::lower_bound(
+            moved.begin(), moved.end(), path,
+            [](const MovedField& field, const Projection& key) { return field.path < key; });
+        if (slot != moved.end() && slot->path == path) {
+            *slot = {std::move(path), true, e.span};
+        } else {
+            moved.insert(slot, {std::move(path), true, e.span});
+        }
     }
     Value expression(const Expr& e, State& state, bool inspect = false) {
         if (!state.reachable) {
@@ -1637,6 +1797,10 @@ class BorrowChecker {
                 consume(*e.args[0], state);
             }
             if (!e.type.copyable()) {
+                if (e.args[0]->kind == Expr::Member) {
+                    move_field(e, state);
+                    return value;
+                }
                 if (e.args[0]->kind != Expr::Name || !e.args[0]->link_name.empty()) {
                     source.fail("E0902", "partial moves of noncopyable places are not implemented",
                                 e.span);
@@ -1990,6 +2154,17 @@ class BorrowChecker {
                         source.fail("E0205", "overlapping move/reassignment is forbidden", st.span);
                     }
                 }
+                // D110: the right side moved a field the target lies in (`x.a.b = f(move x.a)`):
+                // the destination is no longer the local's storage.
+                if (const auto* local = local_find(state, place.path)) {
+                    for (const auto& moved : local->moved_fields) {
+                        if (moved.path.size() < place.path.fields.size() &&
+                            prefix_of(moved.path, place.path.fields)) {
+                            source.fail("E0205", "overlapping move/reassignment is forbidden",
+                                        st.span);
+                        }
+                    }
+                }
                 access(place, true, state, st.span);
                 if (auto parameter = whole_parameter(place.path, st.place->type)) {
                     function.replaces_parameters[*parameter] = true;
@@ -2024,6 +2199,10 @@ class BorrowChecker {
                                     st.span);
                     }
                     embed(local->value, target.path.fields, value);
+                    // D110: the field (and every field moved below it) is initialised again.
+                    std::erase_if(local->moved_fields, [&](const MovedField& moved) {
+                        return prefix_of(target.path.fields, moved.path);
+                    });
                     if (!local->value.references.empty()) {
                         state.borrowers.insert(std::stoi(target.path.root.substr(6)));
                     }
@@ -2133,12 +2312,25 @@ class BorrowChecker {
         }
     }
     void branch_if(const Stmt& st, State state, std::vector<std::optional<State>>& outs) {
-        auto value = expression(*st.condition, state);
+        // Spec l.263: `if let v = &opt` / `&mut opt` binds `&T` / `&mut T` to the payload.
+        const bool borrowed = st.kind == Stmt::IfLet && st.condition->type.reference();
+        auto value =
+            borrowed ? scrutinee_value(*st.condition, state) : expression(*st.condition, state);
         if (!state.reachable) {
             return;
         }
         state.held.clear();
         state.held_results = 0;
+        if (borrowed) {
+            // The referent's presence is not tracked: both edges stay possible.
+            auto branch = state;
+            auto payload =
+                borrowed_payload(*st.condition, value, {optional_payload}, st.type, branch);
+            store(branch, st.symbol, st.type, std::move(payload), scope + 1, st.span);
+            outs[0] = std::move(branch);
+            outs[1] = std::move(state);
+            return;
+        }
         if (st.kind == Stmt::IfLet) {
             if (value.present()) {
                 auto present = projection(value, {optional_payload}, st.type);

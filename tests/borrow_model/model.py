@@ -30,17 +30,21 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 # ---------------------------------------------------------------- AST
-# Types: 'int', 'own', or ('&' | '&mut', 'i32' | 'Item').
+# Types: 'int', 'own', 'pair' (a local struct of two owners a / b, D110), or
+#        ('&' | '&mut', 'i32' | 'Item').
 # Places: ('var', n) int local, ('field', x, f) owner field, ('whole', x) owner payload,
-#         ('deref', r) referent of r, ('rfield', r, f) field through an Item reference.
+#         ('deref', r) referent of r, ('rfield', r, f) field through an Item reference,
+#         ('pfield', x, f) owner field f of pair x, ('pwhole', x) all of pair x.
 # Expressions:
 #   ('lit', k) | ('read', place) | ('readcall', refexpr)                       -> int
-#   ('new',) | ('move', x)                                                     -> own
+#   ('new',) | ('move', x) | ('movef', x, f)                                   -> own
+#   ('newpair',)                                                               -> pair
 #   ('borrow', mut, place) | ('copy', r) | ('mover', r) | ('first', e1, e2)
 #   | ('g', e1, e2)                                                            -> ref
 # Statements:
 #   ('decl', name, type, expr)   ('assign', place, intexpr)   ('assign_own', x, ownexpr)
-#   ('assign_ref', r, refexpr)   ('bump', refexpr)   ('take', x)
+#   ('assign_ref', r, refexpr)   ('bump', refexpr)   ('take', x)   ('take_field', x, f)
+#   ('assign_field', x, f, ownexpr)  -- reinitialises pair field f (the old value drops)
 #   ('if', then, else|None)   ('while', body)   ('block', body)
 #   ('break',)   ('continue',)   ('return', refexpr|None)
 
@@ -72,7 +76,8 @@ class Budget(Exception):
 
 # ---------------------------------------------------------------- state
 # vars: name -> (type, status, value); status 'ok' | 'moved'.
-#   int value None; own value alloc id; ref value Ref.
+#   int value None; own value alloc id; ref value Ref; pair value frozenset of moved fields
+#   (partial moves, D110: a whole use of a partly moved pair is a 'moved' reject).
 # loans: id -> (locs frozenset, mut bool, killed bool)
 # locations: ('v', name) | ('h', alloc, field) | ('e', param, field|None)
 
@@ -212,6 +217,17 @@ class Checker:
     def owner_locs(self, alloc):
         return frozenset({("h", alloc, "a"), ("h", alloc, "b")})
 
+    def pair_locs(self, name, fields=("a", "b")):
+        return frozenset(("v", name, f) for f in fields)
+
+    def pair(self, st, name, fields):
+        """Check that pair `name` and its `fields` are not moved; -> the moved-field set."""
+        _, moved = self.var(st, name)
+        for f in fields:
+            if f in moved:
+                raise Reject("moved", f"{name}.{f}")
+        return moved
+
     def place(self, st, p):
         """-> (locs, held loans, mutable-through) after checking the access path."""
         kind = p[0]
@@ -224,6 +240,10 @@ class Checker:
             if kind == "field":
                 locs = frozenset({("h", alloc, p[2])})
             return locs, frozenset(), True
+        if kind in ("pfield", "pwhole"):
+            fields = (p[2],) if kind == "pfield" else ("a", "b")
+            self.pair(st, p[1], fields)
+            return self.pair_locs(p[1], fields), frozenset(), True
         if kind in ("deref", "rfield"):
             _, r = self.var(st, p[1])
             self.use_ref(st, r)
@@ -300,6 +320,9 @@ class Checker:
                 st.vars[name] = (t, "ok", None)
             elif t == "own":
                 st.vars[name] = (t, "ok", self.own_expr(st, e))
+            elif t == "pair":
+                assert e == ("newpair",), e
+                st.vars[name] = (t, "ok", frozenset())
             else:
                 st.vars[name] = (t, "ok", self.ref_expr(st, e))
             out.append(("n", st))
@@ -310,9 +333,23 @@ class Checker:
         elif k == "assign_own":
             alloc = self.own_expr(st, s[2])
             t, status, old = st.vars[s[1]]
-            if status == "ok":
+            if t == "pair":
+                st.kill(self.pair_locs(s[1]), True)
+                alloc = frozenset()
+            elif status == "ok":
                 st.kill(self.owner_locs(old), True)
             st.vars[s[1]] = (t, "ok", alloc)
+            out.append(("n", st))
+        elif k == "assign_field":
+            self.own_expr(st, s[3])
+            t, status, moved = st.vars[s[1]]
+            if status != "ok":
+                raise Reject("moved", s[1])
+            st.kill(self.pair_locs(s[1], (s[2],)), True)
+            st.vars[s[1]] = (t, "ok", moved - {s[2]})
+            out.append(("n", st))
+        elif k == "take_field":
+            self.own_expr(st, ("movef", s[1], s[2]))
             out.append(("n", st))
         elif k == "assign_ref":
             r = self.ref_expr(st, s[2])
@@ -351,8 +388,18 @@ class Checker:
     def own_expr(self, st, e):
         if e[0] == "new":
             return st.fresh_alloc()
+        if e[0] == "movef":
+            moved = self.pair(st, e[1], (e[2],))
+            st.kill(self.pair_locs(e[1], (e[2],)), True)
+            st.vars[e[1]] = ("pair", "ok", moved | {e[2]})
+            return st.fresh_alloc()
         if e[0] == "move":
             t, alloc = self.var(st, e[1])
+            if t == "pair":
+                self.pair(st, e[1], ("a", "b"))
+                st.kill(self.pair_locs(e[1]), True)
+                st.vars[e[1]] = (t, "moved", None)
+                return st.fresh_alloc()
             st.kill(self.owner_locs(alloc), True)
             st.vars[e[1]] = (t, "moved", None)
             return alloc
@@ -384,6 +431,8 @@ class Checker:
                 st.kill(frozenset({("v", name)}), True)
             elif t == "own" and s == "ok":
                 st.kill(self.owner_locs(v), True)
+            elif t == "pair" and s == "ok":
+                st.kill(self.pair_locs(name), True)
         return st
 
     def loop(self, st, body):
