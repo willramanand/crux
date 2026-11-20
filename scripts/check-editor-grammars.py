@@ -91,6 +91,65 @@ def literal_text(node: ast.AST) -> str | None:
     return None
 
 
+def concat_constants(node: ast.AST) -> list[str]:
+    """The constant runs of a `+` chain with runtime operands: `"a" + "b" + x + "c"` -> ["ab", "c"]."""
+    leaves: list[ast.AST] = []
+
+    def flatten(item: ast.AST) -> None:
+        if literal_text(item) is None and isinstance(item, ast.BinOp) and isinstance(item.op, ast.Add):
+            flatten(item.left)
+            flatten(item.right)
+        else:
+            leaves.append(item)
+
+    flatten(node)
+    runs: list[str] = []
+    current: str | None = None
+    for leaf in leaves:
+        text = literal_text(leaf)
+        if text is None:
+            if current is not None:
+                runs.append(current)
+            current = None
+        else:
+            current = text if current is None else current + text
+    if current is not None:
+        runs.append(current)
+    return runs
+
+
+def balanced(text: str) -> bool:
+    """True when (), [] and {} pair up outside strings, char literals and comments."""
+    closing = {")": "(", "]": "[", "}": "{"}
+    stack: list[str] = []
+    i = 0
+    while i < len(text):
+        c = text[i]
+        if text.startswith("//", i):
+            end = text.find("\n", i)
+            i = len(text) if end < 0 else end
+            continue
+        if text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            if end < 0:
+                return False
+            i = end + 2
+            continue
+        if c in "\"'":
+            i += 1
+            while i < len(text) and text[i] != c and text[i] != "\n":
+                i += 2 if text[i] == "\\" else 1
+            if i >= len(text) or text[i] != c:
+                return False
+        elif c in "([{":
+            stack.append(c)
+        elif c in closing:
+            if not stack or stack.pop() != closing[c]:
+                return False
+        i += 1
+    return not stack
+
+
 def compiler_test_fixtures() -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
     """Return (gate, report) lists of (label, source) from tests/test_compiler.py.
 
@@ -112,10 +171,18 @@ def compiler_test_fixtures() -> tuple[list[tuple[str, str]], list[tuple[str, str
                 continue
             text = literal_text(node)
             if text is None and isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-                # `"fn f() { " + body + " }"`: a concatenation with a runtime part. Its constant
-                # operands are fragments of one source, not sources.
+                # A concatenation with a runtime part. A constant operand cut inside a bracket
+                # (`"fn f() { " + body + " }"`) is a fragment; one whose brackets balance is a
+                # whole source joined to a runtime prefix / suffix and stays a fixture (D230).
                 for child in ast.walk(node):
                     seen.add(id(child))
+                for part in concat_constants(node):
+                    if not balanced(part) or not CRUX_LOOKING.search(part) or (
+                            "{" not in part and ";" not in part):
+                        continue
+                    index += 1
+                    label = f"tests/test_compiler.py::{function.name}#{index}"
+                    (gate if accepted else report).append((label, part))
                 continue
             if isinstance(node, ast.JoinedStr):
                 # f-strings substitute runtime values; never treat their pieces as sources.

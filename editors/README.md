@@ -37,8 +37,9 @@ Details, including a development host and Restricted Mode behaviour:
 - `.cx` file association, syntax highlighting for current and planned syntax (modules,
   imports, `fn ... fails E`, `from` borrow clauses, structs, enums and `.variant` patterns,
   `match`, `if let`, ownership and reference types, optionals, `T*`, `T[N]` (constant length
-  expressions), `[value; count]`, `type` aliases, `Slice<T>` / `SliceMut<T>`, generics, `@target::...` annotations, numeric literals with separators, hex/binary bodies,
-  exponents and type suffixes, string escapes, `//`, `///` and `/* */` comments).
+  expressions), `[value; count]`, `type` aliases, `Slice<T>` / `SliceMut<T>`, generics,
+  `@target::...` annotations, numeric literals with separators, hex/binary bodies, exponents
+  and type suffixes, string escapes, `//`, `///` and `/* */` comments).
 - Bracket matching, auto-closing pairs, comment toggling, indentation (4 spaces, attached
   braces per docs/FORMATTING.md).
 - Zed only: outline / symbol list from tree-sitter (`outline.scm`).
