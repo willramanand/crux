@@ -484,6 +484,28 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
 - [ ] Small game loop demo on Rhift (input, timing, arena/frame allocators); perf vs C on game-like workload
 - [ ] Hot reload of game module (shared library swap via `std::dylib`, H9) for fast iteration
 
+## V Vortex adoption (backlog, user 2026-11-20; after G4 + the prerequisites per item; design doc first)
+
+ProjectVortex (`C:/repos/ProjectVortex`, C++) modules -> Crux, one leaf at a time behind its existing C++ seam.
+Ranking from line counts only (2026-11-20); V0 checks the real include / dependency graph before any port.
+Rule per port: C++ module stays as the reference until golden / differential checks show 0 diffs; swap behind a
+build flag; perf vs C++ on Vortex's own scenarios.
+- [ ] V0 Design doc: dependency graph per candidate (true leaves?), C ABI seam per module, CMake integration of a Crux
+      library, mixed C++ / Crux debug info, verification per module
+- [ ] V1 Pilot `VortexGlyphRaster` (~1.8k): pure, pixel-exact golden compare. Needs R6 C interop, H3, R5 buffers
+- [ ] V2 `VortexVFS` (~1.4k): untrusted paths + file I/O on the R6a OS layer
+- [ ] V3 `VortexNetProto` (~28k): untrusted packet parsing; differential fuzz C++ vs Crux; flag swap (wire format
+      risk). Needs H4 / R8 if buffers cross threads
+- [ ] V4 `VortexWorldGen` (~44k): deterministic seed -> chunk, golden by seed; perf showcase. Needs H7 SIMD; start
+      with one noise / biome pass
+- [ ] V5 Later: `VortexAI` + `VortexNavigation`, then `VortexPhysics` (determinism parity is the hard part)
+- [ ] V6 RHI / Renderer = Rhift (user plan): once Rhift passes G3 parity + G4 C ABI, `VortexRHI` (~0.8k, thin)
+      becomes Rhift via its C ABI; then `VortexRenderer` (~69k) moves onto Rhift natively, ported to Crux pass by
+      pass (frame-image compare per pass)
+- Avoid early: `VortexMath` / `VortexVoxelDef` (hot inlined code; the language boundary blocks inlining until
+  cross-language LTO, P2 era); `VortexServerWorld` (~312k), `VortexUI` (~119k), `VortexClientWorld` (central,
+  high churn) last
+
 ## R7 Applications
 
 - [ ] JSON, hashing, compression; Vortex asset packer with independent archive verification
