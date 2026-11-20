@@ -493,6 +493,7 @@ module.exports = grammar({
       $.null_literal,
       $.parenthesized_expression,
       $.array_expression,
+      $.array_repeat_expression,
       $.initializer_list,
       $.variant_expression,
       $.new_expression,
@@ -522,6 +523,15 @@ module.exports = grammar({
     parenthesized_expression: $ => seq('(', $._expression, ')'),
 
     array_expression: $ => seq('[', commaSep($._expression), ']'),
+
+    // `[value; count]` (R1c): `count` is a constant expression the compiler folds.
+    array_repeat_expression: $ => seq(
+      '[',
+      field('value', $._expression),
+      ';',
+      field('count', $._expression),
+      ']',
+    ),
 
     // Unnamed `{ field: value }` initializer (needs an expected type).
     initializer_list: $ => seq('{', commaSep($.field_initializer), '}'),

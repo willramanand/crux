@@ -243,6 +243,11 @@
           "match": "\\b(bool|void|char|byte|u8|u16|u32|u64|u128|usize|i8|i16|i32|i64|i128|isize|f32|f64|c_[a-z_]+)\\b"
         },
         {
+          "comment": "Compiler-known views `Slice<T>` and `SliceMut<T>` (R1c).",
+          "name": "storage.type.view.crux",
+          "match": "\\b(?:Slice|SliceMut)\\b(?=\\s*<)"
+        },
+        {
           "comment": "`std::collection::Array`, `target::os` - path prefixes",
           "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(::)",
           "captures": {

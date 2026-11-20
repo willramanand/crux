@@ -89,6 +89,12 @@ def compiler_test_fixtures() -> tuple[list[tuple[str, str]], list[tuple[str, str
             if id(node) in seen:
                 continue
             text = literal_text(node)
+            if text is None and isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+                # `"fn f() { " + body + " }"`: a concatenation with a runtime part. Its constant
+                # operands are fragments of one source, not sources.
+                for child in ast.walk(node):
+                    seen.add(id(child))
+                continue
             if isinstance(node, ast.JoinedStr):
                 # f-strings substitute runtime values; never treat their pieces as sources.
                 for child in ast.walk(node):

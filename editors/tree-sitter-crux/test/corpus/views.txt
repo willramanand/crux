@@ -1,0 +1,166 @@
+================================================================================
+Array repeat expressions and constant lengths (R1c)
+================================================================================
+
+const WIDTH: usize = 4;
+type Bytes = u8[WIDTH * 2 + 1];
+
+fn main(): i32 {
+    var table: u8[WIDTH] = [0; WIDTH];
+    let grid: u8[2][3] = [[0; 3]; 2];
+    let sized: u8[(WIDTH + 1) * 2] = [7; (WIDTH + 1) * 2];
+    return table[0] as i32;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (const_declaration
+    (identifier)
+    (type_identifier)
+    (integer_literal))
+  (type_alias_declaration
+    (type_identifier)
+    (array_type
+      (type_identifier)
+      (binary_expression
+        (binary_expression
+          (identifier)
+          (integer_literal))
+        (integer_literal))))
+  (function_declaration
+    (identifier)
+    (parameter_list)
+    (type_identifier)
+    (block
+      (let_declaration
+        (identifier)
+        (array_type
+          (type_identifier)
+          (identifier))
+        (array_repeat_expression
+          (integer_literal)
+          (identifier)))
+      (let_declaration
+        (identifier)
+        (array_type
+          (array_type
+            (type_identifier)
+            (integer_literal))
+          (integer_literal))
+        (array_repeat_expression
+          (array_repeat_expression
+            (integer_literal)
+            (integer_literal))
+          (integer_literal)))
+      (let_declaration
+        (identifier)
+        (array_type
+          (type_identifier)
+          (binary_expression
+            (parenthesized_expression
+              (binary_expression
+                (identifier)
+                (integer_literal)))
+            (integer_literal)))
+        (array_repeat_expression
+          (integer_literal)
+          (binary_expression
+            (parenthesized_expression
+              (binary_expression
+                (identifier)
+                (integer_literal)))
+            (integer_literal))))
+      (return_statement
+        (cast_expression
+          (index_expression
+            (identifier)
+            (integer_literal))
+          (type_identifier))))))
+
+================================================================================
+Slice and SliceMut views
+================================================================================
+
+fn fill(window: SliceMut<u8>, value: u8) {
+    window[0] = value;
+}
+
+fn total(values: Slice<u8>): usize {
+    return values.len();
+}
+
+fn main(): i32 {
+    var buffer: u8[4] = [0; 4];
+    fill(&mut buffer, 1);
+    return total(&buffer) as i32;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier))))
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (block
+      (expression_statement
+        (assignment_expression
+          (index_expression
+            (identifier)
+            (integer_literal))
+          (identifier)))))
+  (function_declaration
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier)))))
+    (type_identifier)
+    (block
+      (return_statement
+        (call_expression
+          (member_expression
+            (identifier)
+            (field_identifier))
+          (arguments)))))
+  (function_declaration
+    (identifier)
+    (parameter_list)
+    (type_identifier)
+    (block
+      (let_declaration
+        (identifier)
+        (array_type
+          (type_identifier)
+          (integer_literal))
+        (array_repeat_expression
+          (integer_literal)
+          (integer_literal)))
+      (expression_statement
+        (call_expression
+          (identifier)
+          (arguments
+            (reference_expression
+              (mutable_specifier)
+              (identifier))
+            (integer_literal))))
+      (return_statement
+        (cast_expression
+          (call_expression
+            (identifier)
+            (arguments
+              (reference_expression
+                (identifier))))
+          (type_identifier))))))

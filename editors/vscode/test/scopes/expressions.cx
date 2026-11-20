@@ -74,7 +74,12 @@ fn main(): i32 fails Error {
 //  ^^^^ variable.other.crux
 //             ^ keyword.operator.assignment.crux
     let view: Slice<u8> = values;
-//            ^^^^^ entity.name.type.crux
+//            ^^^^^ storage.type.view.crux
+    var window: SliceMut<u8> = &mut table;
+//              ^^^^^^^^ storage.type.view.crux
+    var table: u8[WIDTH * 2] = [0; WIDTH * 2];
+//                ^^^^^ entity.name.type.crux
+//                                 ^^^^^ entity.name.type.crux
     for (var i: usize = 0; i < values.len(); i += 1) {
 //  ^^^ keyword.control.loop.crux
 //              ^^^^^ storage.type.primitive.crux

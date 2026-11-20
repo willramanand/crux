@@ -9,7 +9,7 @@
 (type_identifier) @type
 
 ((type_identifier) @type.builtin
-  (#match? @type.builtin "^(bool|void|char|byte|u8|u16|u32|u64|u128|usize|i8|i16|i32|i64|i128|isize|f32|f64|c_[a-z_]+|Self)$"))
+  (#match? @type.builtin "^(bool|void|char|byte|u8|u16|u32|u64|u128|usize|i8|i16|i32|i64|i128|isize|f32|f64|c_[a-z_]+|Self|Slice|SliceMut)$"))
 
 ((identifier) @type.builtin
   (#eq? @type.builtin "Self"))
