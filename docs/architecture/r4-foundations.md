@@ -140,6 +140,21 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      holds it. Budget fixtures move to nloops2 (refused ~1.3 s Debug) + nloops3 240 (~2 s) + 3000 live borrowers;
      a chain over the floor takes ~10 s Debug to refuse (D87 edge, a5). Alt: ratio-only pin (passes on the a3
      engine).
+144. D144 (a5): recalibration keeps F = 5.2e6 and sets k = 7 (16 x 0.378, the legit corpus max after a4: lowering_mix
+     100 KB). D52's "slowest Release rate x 0.5 s" now gives ~20M (superlinear shapes 40-240M units/s Release),
+     which breaks D87 (Debug 1.4-9.7M units/s on the same shapes -> up to ~15 s); D87 binds, so F stays where every
+     over-budget shape refuses in <= 3.8 s Debug / ~0.13 s Release. No weight change: the a4 "chain refuses in ~10 s
+     Debug" did not reproduce (2.1 s CPU, 3 runs). Linear shapes (0.25-0.4M units/s Debug) stay far under k
+     (<= 1.8 u/B). Alt: F = 6.8M (D87 with 2x margin) -> moves every budget fixture for 30% headroom.
+145. D145 (a5): D109 applied in `access()`: may-conflict = a loan live on some path only, or a place reached through
+     a reference with several targets -> E0202 "access may conflict: <kind> loan live on a path through L:C"; a
+     certain conflict -> E0202 "access conflicts with <kind> loan at L:C"; both carry a related note "<kind> loan
+     taken here". A conflict with a loan taken at the same borrow site (any of its `identities`: one id stands
+     for every loop iteration's loan there; `m = m.slice(1, n)` in a loop hits it through the shared base
+     reservation) is lost alias identity -> E0902 "loop-carried reborrow identity ...". Other path-insensitive
+     may-conflicts become E0202 errors even where the model accepts (slow tier: 18 seeds E0902 -> E0202, baseline
+     imprecise 69 -> 51, over-strict 32 -> 48, sum 101 -> 99). Alt: E0202 at the site too (model: `r = &mut *r`
+     in a loop is sound, so K4 / K5 / seed 128 would count over-strict).
 
 ## Steps
 ### R4a borrow engine + M2
@@ -155,7 +170,8 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   live sets are a subset of the old on the corpus (temporary diff hook, removed in commit 2); unsound 0; liveness
   work linear at depth 15 / 60 for the nested shape; the loan chain within depth + 3 passes (Notes a3).
 - a4 [O] Forward loan worklist + CoW State + result summaries (D105); delete `loop_heads`; remap the meter sites.
-  Check: `test_borrow_scaling` (D106) RED on old (whiles, discards, chain), green on new; every verdict the same
+  Check: `test_borrow_scaling` (D106) RED on old (whiles, discards), green on new; chain / nloops2 / nloops3 /
+  depth pinned by the growth bound, not linear (D142, D143; R4a+ aims at linear); every verdict the same
   or model-justified (listed in Notes); perf gate: `borrow_work` re-recorded with 10k cold <= 191574, other
   counters exact. Reviewer high. Stop if: a probe stays > 9 units/byte -> report data (the budget still bounds it).
 - a5 [O] Recalibrate (D107; S1 probes rebuilt in `C:\repos\tmp\r4a\`) + borrow-stopgap.md Notes; E0202 / E0902
@@ -345,3 +361,23 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
 - a5 input (borrower scans): a live holder costs one unit per prune, so n live borrowers over n statements are 8 n^2
   units (budget at ~800). A sparse def-use set (R4a+) would visit only the holders whose liveness ends at the
   statement.
+
+### a5 (branch `r4a-5-recal`; D144, D145)
+- Recalibration: borrow-stopgap.md Notes `### R4a.5` (table). F 5.2e6 kept (D87 binds, D144), k 9 -> 7 (corpus max
+  0.378 u/B); `test_borrow_scaling` u/B bound 9 -> 7 with it. Every over-budget shape refuses <= 2.1 s Debug CPU;
+  the a4 chain-160 ~10.4 s did not reproduce. `test_borrow_work_budget` gains the 160-chain case.
+- E0202 / E0902 split (D109, D145): `access()` -> `conflict()` (certain / path message + related note at the loan);
+  `site` = the borrow expression: a conflict with a loan taken there -> E0902 loop-carried identity. `test_conflict_messages` (path,
+  certain, identity): RED on old (path: E0902 "unsupported"). D54: `test_nested_loop_verdicts` at the default
+  budget; `loop-rounds` lifted, expects E0202.
+- borrow-model: fast 110 / 187 / imprecise 3 / over-strict 0 (unchanged; K4 / K5 stay E0902 via the site rule);
+  slow 7931 / 11970 / imprecise 51 / over-strict 48 / unsound 0, re-recorded (was 69 / 32: 18 path conflicts moved
+  E0902 -> E0202 per D109, 2 now agree). Conformance: `m = m.slice(1, n)` loop stays E0902 (site rule).
+- Review nits (a4): `local_find` + `Locals::at() const` (reads no longer path-copy shared trie nodes: the result
+  projection read, the E0301 / scope reads before `store`); close() `loaned` shortcut pinned by the test hook
+  `CRUX_INTERNAL_CLOSE_CHECK=1` (full E0204 scan behind the shortcut, a skipped loan -> internal error E9000) +
+  `test_close_shortcut_holds` (10 scope shapes, verdicts equal with and without the hook). Shown to fail with the
+  shortcut forced on and store's escape check off (store's check reaches every holder first, so close's E0204 is
+  the second line of defence).
+- Backlog (R4a+ or P2): `resolve_and_typecheck` is quadratic on wide matches (32000 arms: 500 ms -> 5.8 s Debug for
+  8000 -> 32000 arms, borrow pass linear: `reference_loans` 332 -> 1333 ms; seen in the a4 fix round).

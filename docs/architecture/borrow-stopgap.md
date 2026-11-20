@@ -126,3 +126,34 @@ bad values E0005), `test_borrow_work_scale_joins_noop_key` (cruxc), `test_borrow
 pass-through, in-process no-op miss). Both no-op guards fail with the context field removed (checked). D54:
 `loop-rounds` + `test_nested_loop_verdicts` pass `--borrow-work-scale 0`; legit stress tests
 (`test_reference_analysis_limits`, result-position budgets) pass at default.
+
+### R4a.5 recalibration (branch `r4a-5-recal`; r4-foundations.md D107, D144)
+Engine = R4a.4 (loan worklist + CoW State, D142 / D143). Probes rebuilt in `C:\repos\tmp\r4a\` (`calibrate.py`,
+`corpus.py`; removed after): the S1 shapes + a4's (widematch, borrowers, live borrowers, depth). Win, Debug `build/` +
+Release scratch, `cruxc check --borrow-work-scale 0`; rate = units / `reference_loans` phase seconds (best of 2).
+
+| probe | Release n: units, borrow ms | Release units/s | Debug n: units, borrow ms | Debug units/s |
+|---|---|---|---|---|
+| whiles (linear, 1.77 u/B) | 40000: 0.92M, 115 | 8.0e6 | 10000: 0.23M, 566 | 4.1e5 |
+| seqloops (linear, 0.75) | 20000: 0.70M, 187 | 3.7e6 | 5000: 0.18M, 529 | 3.3e5 |
+| widematch (linear, 0.35) | 32000: 0.38M, 93 | 4.1e6 | 8000: 96k, 332 | 2.9e5 |
+| borrowers (linear, 0.47) | 40000: 0.64M, 171 | 3.7e6 | 10000: 0.16M, 630 | 2.5e5 |
+| discards (linear, 0.31 at 60) | 60: 430, < 1 | - | - | - |
+| live borrowers (8 n^2) | 2000: 32.0M, 358 | 9.0e7 | 1000: 8.0M, 1465 | 5.5e6 |
+| nloops2 | 600: 75.1M, 316 | 2.4e8 | 300: 9.8M, 1005 | 9.7e6 |
+| nloops3 | 300: 13.7M, 252 | 5.4e7 | 200: 4.8M, 2279 | 2.1e6 |
+| depth | 600: 2.57M, 60 | 4.3e7 | 600: 2.57M, 1786 | 1.4e6 |
+| chain | 260: 90.6M, 2084 | 4.3e7 | 120: 9.2M, 6170 | 1.5e6 |
+
+- Legit corpus (Release): examples/*.cx, `lowering_mix` 100 KB / 1 MB, `gen_project.py` 100k (`crux build`, 3.63 MB,
+  1.00M units = 0.276 u/B): max 0.378 u/B (lowering_mix 100 KB; was 0.537 before a4) -> k = 16 x 0.378 = 6.05 ->
+  **k = 7** (D144).
+- F: D52 (slowest Release rate of a shape that can pass the budget x 0.5 s) gives ~20M, but Debug runs these
+  shapes at 1.4-9.7M units/s (Debug / Release 17-86x since a4), so ~20M breaks D87 (depth ~15 s). F stays
+  **5.2e6** (D144). Linear shapes cannot reach the budget (u/B <= 1.8 < k), so their lower rates do not set F.
+- Refusal at the floor, Debug CPU (D87 <= 10 s): chain 160 2.1 s (3 runs; the a4 ~10.4 s did not reproduce), chain
+  200 1.8 s, nloops2 300 0.6 s, nloops3 240 0.8 s, live borrowers 1000 1.1 s; depth hits the nesting limit (E0002)
+  near 700 before the budget (650: 3.0M units, accepted). Release ~0.05-0.13 s. No meter weight change.
+- D54 re-sorted (D107): `test_nested_loop_verdicts` runs at the default budget (largest 0.42M units);
+  `loop-rounds` (260-chain, 90.6M) stays lifted, its conflict verdict now E0202 (D109). `test_borrow_work_budget`
+  gains the 160-link chain case (pinned before only by the a4 growth bound).

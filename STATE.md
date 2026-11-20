@@ -16,8 +16,8 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
   resolution index, `crux lsp` (bounded, backpressure, cancel ids), diagnostics/symbols/hover/def/format.
 ## Next
 Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 3 lanes, order = ROADMAP "Order" block.
-**NEXT A:** R4a.5 recalibrate + E0202 / E0902 split (`r4-foundations.md` `### R4a` a5, D107, D109). a4 done
-  (Notes `### a4`, D142-D143): units ~4x costlier, ~8x spread by shape (chain floor refusal ~10 s Debug = D87 edge).
+**NEXT A:** R4a.6 partial moves + optional matching (`r4-foundations.md` `### R4a` a6, D110). a5 done (`r4a-5-recal`,
+  Notes `### a5`, D144 k 9 -> 7 / F kept, D145 E0202 split + site rule E0902; refusals <= 2.1 s Debug).
 **NEXT B:** R3b.7 signatureHelp + folding + selectionRange (editor-tooling-r3.md `## Steps: R3b` step 7). R3b.6
   done (`r3b-6-completion`, Notes `### R3b.6`: probe hook, `src/lsp/features_completion.cpp`). R3b nits: Notes
   "Phase-end carry". User review: D227-D231, D232 completion caps + probe order, D233 scope index = probe snapshot.

@@ -277,7 +277,8 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
       result budget ~20 s Debug / 2 s Release per 1-2 KB, long `::` type path quadratic (400k segments 15-28 s);
       gate: each case linear-time test; remove the P1 stopgap bound if no longer needed
       - [x] a3 `borrow_cfg` + liveness worklist (`test_liveness_work_linear`, D141); [x] a4 loan worklist + CoW
-        State (D142 superlinear shapes pinned + budget-bounded, D143); [ ] a5 recalibrate + E0202 / E0902 ..
+        State (D142 superlinear shapes pinned + budget-bounded, D143); [x] a5 recalibrate (k 9 -> 7, F kept: D144)
+        + E0202 / E0902 split (D109, D145); [ ] a6 partial moves + optional matching ..
 - [ ] Reject private types in `pub` interfaces (audit #10, spec clarified); iterative operator chains (#12)
 - [ ] Operator interfaces (§11 table + amendment §5 rule 10: `BitAnd` `BitOr` `BitXor` `Shl` `Shr` `BitNot`), with
       generics; tests per operator incl. trap behaviour
