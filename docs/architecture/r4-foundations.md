@@ -488,4 +488,8 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   `test_partial_move_bookkeeping_bounded` gate the scans. Checker quadratic -> hardening debt.
 - G10 (TSan): `seqloops` CPU ratio 8.0 > 6 (units 4.0; alone 3.9) and earlier the 10 s loan-chain bound at
   10.1 s: TSan CPU skew, not engine growth -> D152 (TSan-only CPU factor 3, units gate the scaling).
+  G10 alone on head 43eced4 (D132, quiet host): run 1 45/46, `conformance` `test_large_aggregate_values` died with
+  a TSan stack-overflow on the frontend thread (`main.cpp:515`, null-module pc; passes alone twice in the same
+  build, 72 s / 85 s, so a load-dependent flake in a test D152 did not touch); run 2 PASS 46/46 (1165 s). The D152
+  tests (seqloops, loan-chain bounds) passed in both runs. Unexplained TSan stack-overflow -> hardening debt.
 - Debt collected: ROADMAP R4 "Hardening debt (R4a phase end)"; manual sign-off: ROADMAP "R4a sign-off".

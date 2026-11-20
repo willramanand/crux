@@ -302,7 +302,9 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
         reinstates the receiver's results (D149), a match through a reference parameter or a returned borrow does
         not discharge the caller's value (a7, a8 pins); E0902 sites left: results through multi-target refs,
         loop-carried reborrow identity, retained loans into owning temporaries, partial moves through refs / owners;
-        model slow tier imprecise 51 / over-strict 48 (unsound 0)
+        model slow tier imprecise 51 / over-strict 48 (unsound 0); one unexplained TSan stack-overflow on the
+        frontend thread in `test_large_aggregate_values` under 8 parallel workers (G10 run 1; a8 Notes), alone
+        and on the re-run it passes
       - [ ] R4a sign-off (user): `crux check` + `crux run` a small program using partial moves (`move s.f`, then
         reinitialise), `if let v = &o`, and a `Result` field matched through `&B` / `own B`; confirm each rejection
         reads well in the editor (E0202 may-conflict note, E0206 partial move, E0301 through an owner, E0902
