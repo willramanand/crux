@@ -20,7 +20,7 @@ bool space(char c) {
 }
 // Words that precede a parenthesis without calling anything.
 constexpr std::array<std::string_view, 18> not_callees = {
-    "if",   "while", "match", "return", "else", "let",   "var",     "as",   "try",
+    "if",   "while", "match", "return",  "else", "let",   "var",      "as",   "try",
     "move", "new",   "defer", "discard", "drop", "break", "continue", "true", "false"};
 // The identifier a `(` at `open` applies to, unless it is a keyword's or a declaration's
 // parameter list (`fn name(`).
@@ -228,9 +228,8 @@ Json Server::signature_help(Document& document, const Json& params) {
                                             .push(Json::number(static_cast<int64_t>(start)))
                                             .push(Json::number(static_cast<int64_t>(end)))));
     }
-    auto signature = Json::object()
-                         .set("label", Json::string(label))
-                         .set("parameters", std::move(parameters));
+    auto signature =
+        Json::object().set("label", Json::string(label)).set("parameters", std::move(parameters));
     Docs docs;
     const auto& documentation = docs(resolved->owner->source->text, resolved->declaration);
     if (!documentation.empty()) {

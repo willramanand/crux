@@ -139,10 +139,10 @@ namespace {
 // What a request's params must hold before its handler runs (security: every method declares
 // its schema here; positions are then read through LineIndex::offset, URIs through uri_path).
 enum class ParamShape {
-    None,     // anything (unused)
-    Document, // textDocument.uri: string
-    Position, // + position: {line, character}
-    Range,    // + range: {start, end} positions
+    None,      // anything (unused)
+    Document,  // textDocument.uri: string
+    Position,  // + position: {line, character}
+    Range,     // + range: {start, end} positions
     Positions, // + positions: [position], at most max_selection_positions (D236)
 };
 bool valid_position(const Json* position) {

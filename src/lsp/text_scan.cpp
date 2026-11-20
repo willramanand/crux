@@ -115,7 +115,8 @@ TextScan scan_text(const std::string& text, const std::vector<size_t>& probes) {
                     auto& frame = out.frames[static_cast<size_t>(stack[stack.size() - 1 - depth])];
                     if (closer_of(frame.open) == c) {
                         frame.end = static_cast<uint32_t>(i);
-                        stack.resize(stack.size() - 1 - depth); // unclosed inner frames stay open-ended
+                        stack.resize(stack.size() - 1 -
+                                     depth); // unclosed inner frames stay open-ended
                         if (c == '}') {
                             cut(i + 1, i + 1, false); // the block ends a statement of its parent
                         }
@@ -139,7 +140,7 @@ TextScan scan_text(const std::string& text, const std::vector<size_t>& probes) {
     // Group the cuts by frame (stable: still in text order within a frame).
     out.cut_begin.assign(out.frames.size() + 2, 0);
     for (const auto& entry : raw) {
-        ++out.cut_begin[static_cast<size_t>(entry.frame + 2)];
+        ++out.cut_begin[static_cast<size_t>(entry.frame) + 2];
     }
     for (size_t f = 1; f < out.cut_begin.size(); ++f) {
         out.cut_begin[f] += out.cut_begin[f - 1];
@@ -147,7 +148,7 @@ TextScan scan_text(const std::string& text, const std::vector<size_t>& probes) {
     out.sorted_cuts.resize(raw.size());
     std::vector<uint32_t> fill(out.cut_begin.begin(), out.cut_begin.end() - 1);
     for (const auto& entry : raw) {
-        out.sorted_cuts[fill[static_cast<size_t>(entry.frame + 1)]++] = entry.cut;
+        out.sorted_cuts[fill[static_cast<size_t>(entry.frame) + 1]++] = entry.cut;
     }
     return out;
 }

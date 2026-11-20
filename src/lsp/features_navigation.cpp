@@ -87,7 +87,8 @@ Json Server::hover(Document& document, const Json& params) {
     auto detail = std::move(found->detail);
     // `///` lines above the declaration (D234), after the code block; not for a local.
     std::string documentation;
-    if (found->kind != SymbolReference::Local && found->declaration.end > found->declaration.start) {
+    if (found->kind != SymbolReference::Local &&
+        found->declaration.end > found->declaration.start) {
         if (const auto* owner = unit_text(*analysis, found->target)) {
             Docs docs;
             documentation = docs(*owner, found->declaration);

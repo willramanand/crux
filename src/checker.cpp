@@ -3033,7 +3033,7 @@ class Checker {
         for (size_t i = instance ? 1 : 0; i < e->args.size(); ++i) {
             try {
                 expression(e->args[i]);
-            } catch (const Stop&) {
+            } catch (const Stop&) { // NOLINT(bugprone-empty-catch): errors dropped on purpose
             }
         }
     }

@@ -9,10 +9,10 @@
 
 namespace crux::lsp {
 struct ScanFrame {
-    char open = '(';       // '(', '[' or '{'
-    uint32_t start = 0;    // offset of the opener
-    uint32_t end = 0;      // offset of the closer; `TextScan::unclosed` when it never closed
-    int32_t parent = -1;   // enclosing frame; -1 = document level
+    char open = '(';     // '(', '[' or '{'
+    uint32_t start = 0;  // offset of the opener
+    uint32_t end = 0;    // offset of the closer; `TextScan::unclosed` when it never closed
+    int32_t parent = -1; // enclosing frame; -1 = document level
 };
 // A place where a frame's current segment ends: `;` and `,` (end = the offset, next = after
 // it), or the `}` that closes a child block (end = next = after it).
@@ -22,21 +22,22 @@ struct ScanCut {
 };
 struct ScanToken {
     enum Kind : char { String = 's', LineComment = 'l', BlockComment = 'b' } kind = String;
-    Span span;           // a string includes its quotes; a line comment stops before the newline
-    bool closed = true;  // false: unterminated string / block comment (runs to the line / text end)
+    Span span;          // a string includes its quotes; a line comment stops before the newline
+    bool closed = true; // false: unterminated string / block comment (runs to the line / text end)
 };
 struct TextScan {
     static constexpr uint32_t unclosed = UINT32_MAX;
-    std::vector<ScanFrame> frames;      // in opener order
-    std::vector<ScanToken> tokens;      // strings and comments in text order
-    std::vector<Span> imports;          // `import ... ;` at document level
-    std::vector<int32_t> innermost;     // per requested probe offset: innermost open frame or -1
-    bool truncated = false;             // the work bound was hit; the rest of the text is unseen
-    std::vector<uint32_t> cut_begin;    // CSR over `sorted_cuts`: frame f -> [f + 1, f + 2)
+    std::vector<ScanFrame> frames;   // in opener order
+    std::vector<ScanToken> tokens;   // strings and comments in text order
+    std::vector<Span> imports;       // `import ... ;` at document level
+    std::vector<int32_t> innermost;  // per requested probe offset: innermost open frame or -1
+    bool truncated = false;          // the work bound was hit; the rest of the text is unseen
+    std::vector<uint32_t> cut_begin; // CSR over `sorted_cuts`: frame f -> [f + 1, f + 2)
     std::vector<ScanCut> sorted_cuts;
     std::span<const ScanCut> cuts(int32_t frame) const {
-        const auto from = cut_begin[static_cast<size_t>(frame + 1)];
-        const auto to = cut_begin[static_cast<size_t>(frame + 2)];
+        const auto slot = static_cast<size_t>(frame) + 1;
+        const auto from = cut_begin[slot];
+        const auto to = cut_begin[slot + 1];
         return {sorted_cuts.data() + from, to - from};
     }
     // The string / comment token that holds a cursor placed at `offset` (typing there would

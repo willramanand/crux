@@ -118,8 +118,8 @@ Json Server::folding_ranges(Document& document) {
             }
             continue;
         }
-        const bool whole_line = text.find_first_not_of(" \t", lines.line_start(first)) ==
-                                token.span.start;
+        const bool whole_line =
+            text.find_first_not_of(" \t", lines.line_start(first)) == token.span.start;
         if (!whole_line) {
             flush();
         } else if (run && first == run->second + 1) {
@@ -190,8 +190,8 @@ Json Server::selection_ranges(Document& document, const Json& params) const {
     const BlankRuns blanks(text);
     auto result = Json::array();
     for (const auto offset : offsets) {
-        const auto rank = static_cast<size_t>(std::lower_bound(sorted.begin(), sorted.end(), offset) -
-                                              sorted.begin());
+        const auto rank = static_cast<size_t>(
+            std::lower_bound(sorted.begin(), sorted.end(), offset) - sorted.begin());
         std::vector<Span> chain;
         // Each level must hold the one before it, and a level may not repeat.
         const auto push = [&](size_t start, size_t end, bool last_level = false) {
@@ -236,10 +236,9 @@ Json Server::selection_ranges(Document& document, const Json& params) const {
         const auto climb = [&](int32_t frame_id) {
             const bool document_level = frame_id < 0;
             const auto cuts = scan.cuts(frame_id);
-            const auto here = std::lower_bound(cuts.begin(), cuts.end(), offset,
-                                               [](const ScanCut& cut, size_t at) {
-                                                   return cut.end < at;
-                                               });
+            const auto here =
+                std::lower_bound(cuts.begin(), cuts.end(), offset,
+                                 [](const ScanCut& cut, size_t at) { return cut.end < at; });
             const auto index = static_cast<size_t>(here - cuts.begin());
             size_t open = 0, close = text.size();
             if (!document_level) {
