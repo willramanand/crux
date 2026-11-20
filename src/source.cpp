@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <iomanip>
 #include <limits>
+#include <mutex>
 #include <thread>
 #include <unordered_map>
 #ifdef _WIN32
@@ -34,6 +35,133 @@ thread_local FailureMark failures;
     failures.source = this;
     diagnostics.push_back(std::move(diagnostic));
     throw Stop{};
+}
+namespace {
+// D237: identity -> spelling. A request or analysis binds the spellings of its own plan
+// (PackageSpellingScope): which package is the entry depends on the open document, so one
+// process-wide last-writer map spelled a document's types by another document's plan. The
+// process default (register_package_names) serves the CLI, which holds exactly one plan.
+struct DefaultSpellings {
+    std::mutex lock;
+    std::shared_ptr<const PackageSpellings> spellings;
+};
+DefaultSpellings& default_spellings() {
+    static DefaultSpellings names;
+    return names;
+}
+std::shared_ptr<const PackageSpellings>& bound_spellings() {
+    thread_local std::shared_ptr<const PackageSpellings> bound;
+    return bound;
+}
+std::shared_ptr<const PackageSpellings> active_spellings() {
+    if (auto& bound = bound_spellings()) {
+        return bound;
+    }
+    auto& names = default_spellings();
+    std::lock_guard guard(names.lock);
+    return names.spellings;
+}
+bool name_char(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+// The package spelling for the identity that `text` starts with at `at` (a whole identifier),
+// and its end; nullopt when none.
+std::optional<std::pair<PackageSpelling, size_t>>
+registered_identity(const PackageSpellings* spellings, std::string_view text, size_t at) {
+    if (!spellings || text.compare(at, 2, "p_") != 0 || (at > 0 && name_char(text[at - 1]))) {
+        return std::nullopt;
+    }
+    auto end = at + 2;
+    while (end < text.size() && name_char(text[end])) {
+        ++end;
+    }
+    const auto found = spellings->find(text.substr(at, end - at));
+    if (found == spellings->end()) {
+        return std::nullopt;
+    }
+    return std::pair{found->second, end};
+}
+} // namespace
+std::shared_ptr<const PackageSpellings> package_spellings(const SourcePlan& plan) {
+    // A label equal to the identity (no usable name, or name and version both repeat) gets a
+    // readable stand-in, numbered in identity order.
+    std::map<std::string, size_t> repeats;
+    auto spellings = std::make_shared<PackageSpellings>();
+    for (const auto& [id, package] : plan.packages) {
+        auto label = package.label;
+        if (label.empty() || label == id) {
+            auto base = package.name.empty() ? std::string("package") : package.name;
+            if (!package.name.empty() && !package.version.empty()) {
+                base += '@' + package.version;
+            }
+            label = base + '#' + std::to_string(++repeats[base]);
+        }
+        spellings->emplace(id, PackageSpelling{std::move(label), id == plan.entry_package});
+    }
+    return spellings;
+}
+void register_package_names(const SourcePlan& plan) {
+    auto spellings = package_spellings(plan);
+    auto& names = default_spellings();
+    std::lock_guard guard(names.lock);
+    names.spellings = std::move(spellings);
+}
+void set_package_spellings(std::shared_ptr<const PackageSpellings> spellings) {
+    bound_spellings() = std::move(spellings);
+}
+PackageSpellingScope::PackageSpellingScope(std::shared_ptr<const PackageSpellings> spellings)
+    : previous(bound_spellings()) {
+    bound_spellings() = std::move(spellings);
+}
+PackageSpellingScope::~PackageSpellingScope() {
+    bound_spellings() = std::move(previous);
+}
+std::string user_text(std::string_view text) {
+    const auto spellings = active_spellings();
+    std::string result;
+    size_t copied = 0;
+    for (auto at = text.find("p_"); at != std::string_view::npos; at = text.find("p_", at + 1)) {
+        const auto found = registered_identity(spellings.get(), text, at);
+        if (!found) {
+            continue;
+        }
+        const auto& [spelling, end] = *found;
+        result.append(text.substr(copied, at - copied));
+        const bool dotted = end < text.size() && text[end] == '.';
+        if (!(spelling.entry && dotted)) {
+            result += spelling.label;
+            result += dotted ? "::" : "";
+        }
+        copied = dotted ? end + 1 : end;
+        at = copied - 1;
+    }
+    if (copied == 0) {
+        return std::string(text);
+    }
+    result.append(text.substr(copied));
+    return result;
+}
+std::string display_name(std::string_view internal) {
+    const auto spellings = active_spellings();
+    std::string result;
+    size_t at = 0;
+    if (const auto found = registered_identity(spellings.get(), internal, 0)) {
+        const auto& [spelling, end] = *found;
+        const bool dotted = end < internal.size() && internal[end] == '.';
+        if (!(spelling.entry && dotted)) {
+            result = spelling.label;
+            result += dotted ? "::" : "";
+        }
+        at = dotted ? end + 1 : end;
+    }
+    for (; at < internal.size(); ++at) {
+        if (internal[at] == '.') {
+            result += "::";
+        } else {
+            result += internal[at];
+        }
+    }
+    return result;
 }
 FailureMark last_failure() {
     return failures;
@@ -279,10 +407,10 @@ void Source::report(bool json, const std::map<std::string, std::string>& checks,
             auto location = d.location.value_or(locate(d.span));
             auto [line, col] = location.start;
             err << location.file << ':' << line << ':' << col << ": error " << d.code << ": "
-                << d.message << '\n';
+                << user_text(d.message) << '\n';
             for (const auto& [related, message] : d.related) {
                 err << related.file << ':' << related.start.first << ':' << related.start.second
-                    << ": note: " << message << '\n';
+                    << ": note: " << user_text(message) << '\n';
             }
         }
         return;
@@ -308,14 +436,14 @@ void Source::report(bool json, const std::map<std::string, std::string>& checks,
         auto [line, col] = location.start;
         auto [endline, endcol] = location.end;
         out << (i ? "," : "") << "{\"code\":" << json_string(d.code)
-            << ",\"severity\":\"error\",\"message\":" << json_string(d.message)
+            << ",\"severity\":\"error\",\"message\":" << json_string(user_text(d.message))
             << ",\"primary_span\":{\"file\":" << json_string(location.file)
             << ",\"start_byte\":" << d.span.start << ",\"end_byte\":" << d.span.end
             << ",\"start_line\":" << line << ",\"start_column\":" << col
             << ",\"end_line\":" << endline << ",\"end_column\":" << endcol << "},\"related\":[";
         for (size_t j = 0; j < d.related.size(); ++j) {
             const auto& [related, message] = d.related[j];
-            out << (j ? "," : "") << "{\"message\":" << json_string(message)
+            out << (j ? "," : "") << "{\"message\":" << json_string(user_text(message))
                 << ",\"span\":{\"file\":" << json_string(related.file)
                 << ",\"start_byte\":" << related.bytes.start
                 << ",\"end_byte\":" << related.bytes.end

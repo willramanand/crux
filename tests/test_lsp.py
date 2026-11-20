@@ -970,6 +970,148 @@ class LspTests(unittest.TestCase):
         del before['app/crux.lock'.replace('/',os.sep)]
         self.assertEqual(after,before,'analysis writes no lock, cache or build output')
 
+    def test_package_identities_never_reach_the_user(self):
+        # D237: project builds prefix module and type names with `p_<hash>` package identities.
+        # Hover, completion, signature help, symbols and diagnostics spell a dependency by its
+        # package name and the document's own package not at all (as in a single-file build).
+        examples=Path(__file__).resolve().parent.parent/'examples'/'packages'
+        for name in ('vortex-common','vortex-packer'):
+            shutil.copytree(examples/name,self.root/name,ignore=shutil.ignore_patterns('.crux'))
+        lib_text=('module lib;\n\n/// The answer.\npub fn value(): i32 {\n    return 42;\n}\n\n'
+                  'pub struct Point {\n    pub x: i32;\n}\n\n'
+                  'pub fn origin(): Point {\n    return Point { x: 0 };\n}\n\n'
+                  'pub fn take(at: Point, n: i32): i32 {\n    return at.x + n;\n}\n')
+        (self.root/'vortex-common/src/lib.cx').write_text(lib_text)
+        text=('module main;\nimport vortex_common;\n\nstruct Mine {\n    m: i32;\n}\n\n'
+              'fn main(): i32 {\n    let at = vortex_common::origin();\n    let mine = Mine { m: 1 };\n'
+              '    if (vortex_common::value() == 42) {\n        return vortex_common::take(at, mine.m);\n'
+              '    }\n    //BODY\n    return 1;\n}\n')
+        main=self.root/'vortex-packer/src/main.cx'
+        main.write_text(text)
+        client=self.client(options={'crux':{'testing':True}})
+        client.open(main,text)
+        self.assertEqual(client.diagnostics(main)['diagnostics'],[])
+        def hover(source,offset):
+            return client.result('textDocument/hover',{'textDocument':{'uri':uri(main)},
+                                                       'position':position(source,offset,False)})
+        def clean(result):
+            self.assertNotRegex(json.dumps(result),'p_[0-9a-f]{32}') # paths may hold `p_`
+            return result
+        value=clean(hover(text,text.index('value')))
+        self.assertIn('module vortex-common::lib\npub fn value(): i32',value['contents']['value'])
+        self.assertIn('let at: vortex-common::lib::Point',
+                      clean(hover(text,text.index('at =')))['contents']['value'])
+        self.assertIn('module main\nstruct Mine',clean(hover(text,text.index('Mine')))['contents']['value'])
+        # Every identifier of the document hovers without an identity.
+        for offset in range(len(text)):
+            if text[offset].isalpha() and not text[offset-1].isalnum():
+                with self.subTest(hover=offset):
+                    clean(hover(text,offset))
+        clean(client.result('textDocument/documentSymbol',{'textDocument':{'uri':uri(main)}}))
+        version=1
+        def edit(fragment):
+            nonlocal version
+            version+=1
+            edited=text.replace('//BODY',fragment.replace('|',''))
+            client.notify('textDocument/didChange',{'textDocument':{'uri':uri(main),'version':version},
+                                                    'contentChanges':[{'text':edited}]})
+            return edited,text.index('//BODY')+fragment.index('|')
+        for fragment in ('vortex_common::|','let r = |;','let r = at.|;','let r: |= 1;'):
+            with self.subTest(completion=fragment):
+                edited,offset=edit(fragment)
+                result=clean(client.result('textDocument/completion',{'textDocument':{'uri':uri(main)},
+                                                                      'position':position(edited,offset,False)}))
+                self.assertTrue(result['items'])
+        edited,offset=edit('let r = vortex_common::take(at, |')
+        signature=clean(client.result('textDocument/signatureHelp',{'textDocument':{'uri':uri(main)},
+                                                                    'position':position(edited,offset,False)}))
+        self.assertEqual(signature['signatures'][0]['label'],'pub fn take(at: vortex-common::lib::Point, n: i32): i32')
+        # Diagnostics naming a dependency type and a type of the document's own package.
+        for fragment,message in (('let bad: i32 = vortex_common::origin();|','expected i32, found vortex-common::lib.Point'),
+                                 ('let bad: Mine = 1;|','expected main.Mine, found i32')):
+            with self.subTest(diagnostic=fragment):
+                edit(fragment)
+                published=clean(client.diagnostics(main,version))
+                self.assertEqual([d['message'] for d in published['diagnostics']],[message])
+        self.assertEqual(client.stop(),0)
+
+    def test_completion_before_any_analysis_spells_packages_by_name(self):
+        # D237: completion right after didOpen (analysis deferred to idle) runs on a probe
+        # analysis alone; its details must still be spelled by the document's own plan.
+        examples=Path(__file__).resolve().parent.parent/'examples'/'packages'
+        for name in ('vortex-common','vortex-packer'):
+            shutil.copytree(examples/name,self.root/name,ignore=shutil.ignore_patterns('.crux'))
+        lib_text=('module lib;\n\npub struct Point {\n    pub x: i32;\n}\n\n'
+                  'pub fn origin(): Point {\n    return Point { x: 0 };\n}\n')
+        (self.root/'vortex-common/src/lib.cx').write_text(lib_text)
+        main=self.root/'vortex-packer/src/main.cx'
+        for fragment,detail in (('let r = vortex_common::|;','vortex-common::lib::Point'),
+                                ('let r = at.|;','x'),('let r = |;','vortex-common::lib::Point')):
+            with self.subTest(completion=fragment):
+                text=('module main;\nimport vortex_common;\n\nfn main(): i32 {\n'
+                      '    let at = vortex_common::origin();\n    '+fragment.replace('|','')+'\n    return 1;\n}\n')
+                main.write_text(text)
+                client=self.client(options={'crux':{'testing':True}})
+                client.open(main,text) # no diagnostics wait: the document has no analysis yet
+                offset=text.index(fragment.replace('|',''),text.index('let at'))+fragment.index('|')
+                result=client.result('textDocument/completion',{'textDocument':{'uri':uri(main)},
+                                                                'position':position(text,offset,False)})
+                self.assertTrue(result['items'])
+                self.assertNotRegex(json.dumps(result),'p_[0-9a-f]{32}')
+                self.assertIn(detail,json.dumps(result))
+                self.assertEqual(client.stop(),0)
+
+    def test_package_spelling_follows_each_documents_plan(self):
+        # D237: which package is the entry depends on the open document, so spellings are bound to
+        # each analysis's own plan. Analyzing a dependency's own module (where the dependency is
+        # the entry package) must not respell the app's cached hover or diagnostics, and the
+        # dependency's module must not pick up its own package name.
+        examples=Path(__file__).resolve().parent.parent/'examples'/'packages'
+        for name in ('vortex-common','vortex-packer'):
+            shutil.copytree(examples/name,self.root/name,ignore=shutil.ignore_patterns('.crux'))
+        lib_text=('module lib;\n\npub fn value(): i32 {\n    return 42;\n}\n\n'
+                  'pub struct Point {\n    pub x: i32;\n}\n\n'
+                  'pub fn origin(): Point {\n    return Point { x: 0 };\n}\n\n'
+                  'pub fn take(at: Point, n: i32): i32 {\n    return at.x + n;\n}\n')
+        (self.root/'vortex-common/src/lib.cx').write_text(lib_text)
+        # Not imported by the app, so opening it leaves the app's analysis fresh.
+        extra_text='module extra;\nimport lib;\n\npub fn probe(): lib::Point {\n    return lib::origin();\n}\n//TAIL\n'
+        extra=self.root/'vortex-common/src/extra.cx'
+        extra.write_text(extra_text)
+        text=('module main;\nimport vortex_common;\n\nfn main(): i32 {\n'
+              '    let at = vortex_common::origin();\n    return vortex_common::take(at, 1);\n}\n')
+        main=self.root/'vortex-packer/src/main.cx'
+        main.write_text(text)
+        client=self.client(options={'crux':{'testing':True}})
+        def hover(path,source,needle):
+            return client.result('textDocument/hover',{'textDocument':{'uri':uri(path)},
+                                                       'position':position(source,source.index(needle),False)}
+                                 )['contents']['value']
+        def app_keeps_dependency_prefix(label):
+            with self.subTest(app=label):
+                self.assertIn('module vortex-common::lib\npub fn origin(): vortex-common::lib::Point',
+                              hover(main,text,'origin'))
+                self.assertIn('let at: vortex-common::lib::Point',hover(main,text,'at ='))
+        client.open(main,text)
+        self.assertEqual(client.diagnostics(main)['diagnostics'],[])
+        app_keeps_dependency_prefix('before the dependency module opens')
+        client.open(extra,extra_text)
+        self.assertEqual(client.diagnostics(extra)['diagnostics'],[])
+        # The dependency's module was analyzed last, with its own package as the entry.
+        with self.subTest('dependency module'):
+            self.assertIn('module extra\npub fn probe(): lib::Point',hover(extra,extra_text,'probe'))
+            shown=hover(extra,extra_text,'Point')
+            self.assertIn('module lib\n',shown)
+            self.assertNotIn('vortex-common',shown)
+        app_keeps_dependency_prefix('after the dependency module analysis')
+        broken=extra_text.replace('//TAIL','pub fn broken(): i32 {\n    let bad: i32 = lib::origin();\n    return 0;\n}\n')
+        client.notify('textDocument/didChange',{'textDocument':{'uri':uri(extra),'version':2},
+                                                'contentChanges':[{'text':broken}]})
+        published=client.diagnostics(extra,2)
+        self.assertEqual([d['message'] for d in published['diagnostics']],['expected i32, found lib.Point'])
+        app_keeps_dependency_prefix('after the dependency module edit')
+        self.assertEqual(client.stop(),0)
+
     def test_non_ascii_path(self):
         path=self.root/'数é'/'main.cx'
         path.parent.mkdir()

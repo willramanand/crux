@@ -61,7 +61,7 @@ Json Server::diagnostics(const Analysis& analysis) const {
     for (const auto& diagnostic : source.diagnostics) {
         const auto where = diagnostic.location.value_or(source.locate(diagnostic.span));
         auto item = Json::object();
-        auto message = diagnostic.message;
+        auto message = user_text(diagnostic.message); // D237: no package identities
         auto related = Json::array();
         if (where.file == source.path || path_key(where.file) == path_key(source.path)) {
             item.set("range", lines.range(diagnostic.span, utf8));
@@ -82,12 +82,12 @@ Json Server::diagnostics(const Analysis& analysis) const {
             }
             related.push(Json::object()
                              .set("location", location(analysis, where))
-                             .set("message", Json::string(diagnostic.message)));
+                             .set("message", Json::string(user_text(diagnostic.message))));
         }
         for (const auto& [at, note] : diagnostic.related) {
             related.push(Json::object()
                              .set("location", location(analysis, at))
-                             .set("message", Json::string(note)));
+                             .set("message", Json::string(user_text(note))));
         }
         item.set("severity", Json::number(1))
             .set("code", Json::string(diagnostic.code))
@@ -124,6 +124,7 @@ void Server::publish(Document& document) {
         return;
     }
     document.published = document.version;
+    const PackageSpellingScope spelling(document.analysis->spellings); // D237
     send(notification("textDocument/publishDiagnostics",
                       Json::object()
                           .set("uri", Json::string(document.uri))

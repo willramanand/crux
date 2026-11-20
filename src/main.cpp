@@ -517,6 +517,9 @@ static int run_compiler(int argc, char** argv) {
         auto module = timings.measure("parse", [&] { return parse(source, tokens); });
         // Recovered syntax errors: what parsed still loads and type-checks (D203, D227).
         const bool syntax_failed = !source.diagnostics.empty();
+        if (source_plan) {
+            register_package_names(*source_plan); // D237: the CLI holds one plan
+        }
         auto program = timings.measure("load_modules", [&] {
             return load_program(source, std::move(module), module_root,
                                 source_plan ? &*source_plan : nullptr, *selected);

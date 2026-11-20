@@ -320,6 +320,31 @@ class ProjectTests(unittest.TestCase):
         self.invoke('check','--manifest-path',app/'crux.toml','--offline','--locked')
         self.assertEqual(self.snapshot(app),before)
 
+    def test_diagnostics_spell_packages_by_name(self):
+        # D237: compiler names carry `p_<hash>` package identities; diagnostics (text and JSON)
+        # spell a dependency by its package name and the entry package not at all.
+        app=self.new('spell-app')
+        library=self.new('spell-lib',True)
+        self.invoke('add','dep','--path',library,'--manifest-path',app/'crux.toml','--offline')
+        (library/'src/lib.cx').write_text('module lib; pub struct Point{pub x:i32;} pub fn origin():Point{return Point{x:0};} struct Hidden{h:i32;}')
+        cases=(('let p:i32=dep::origin();','expected i32, found spell-lib::lib.Point'),
+               ('let p:dep::Hidden=dep::origin();',"type 'dep.Hidden' is private to module spell-lib::lib"),
+               ('let q:Mine=1;','expected main.Mine, found i32'))
+        for body,message in cases:
+            with self.subTest(body=body):
+                (app/'src/main.cx').write_text('module main; import dep; struct Mine{m:i32;} fn main():i32{'+body+' return 0;}')
+                report=self.invoke('check','--manifest-path',app/'crux.toml','--offline','--locked',expected=1)
+                # Temporary paths may hold `p_`; an identity is `p_` + 32 hex digits.
+                self.assertNotRegex(report['compiler_report_json'],'p_[0-9a-f]{32}')
+                compiler=json.loads(report['compiler_report_json'])
+                self.assertEqual([d['message'] for d in compiler['diagnostics']],[message])
+                text=subprocess.run([str(TOOL),'check','--manifest-path',str(app/'crux.toml'),'--offline','--locked'],
+                                    cwd=self.root,capture_output=True,text=True,timeout=45)
+                self.assertEqual(text.returncode,1)
+                self.assertIn('error E0','\n'+text.stdout+text.stderr)
+                self.assertIn(': '+message+'\n',text.stdout+text.stderr)
+                self.assertNotRegex(text.stdout+text.stderr,'p_[0-9a-f]{32}')
+
     def test_missing_symbol_import_does_not_acquire_dependency(self):
         app=self.new('import-app')
         (app/'src/main.cx').write_text('module main; import std::collection::Array; fn main(){}')

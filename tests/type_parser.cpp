@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdio>
+#include <memory>
 #include <utility>
 
 static_assert(alignof(decltype(crux::Expr::constant)) >= 16,
@@ -228,11 +229,70 @@ void run() {
     require(kept == rebuilt && kept.name.str() == rebuilt.name.str(),
             "types built before a reset stay valid and equal to rebuilt ones");
 }
+// D237: the entry package differs per plan (the editor makes the open file's package the entry),
+// so package spellings are bound per plan and never leak between plans or scopes.
+std::unique_ptr<crux::SourcePlan> spelling_plan(const std::string& entry) {
+    auto plan = std::make_unique<crux::SourcePlan>();
+    plan->entry_package = entry;
+    for (const auto& [id, name] : {std::pair{"p_app", "app"}, std::pair{"p_lib", "lib"}}) {
+        crux::CompilerPackage package;
+        package.name = package.label = name;
+        plan->packages.emplace(id, package);
+    }
+    return plan;
+}
+void package_spellings_follow_their_plan() {
+    const auto app_entry = spelling_plan("p_app");
+    const auto lib_entry = spelling_plan("p_lib");
+    const auto app_spellings = crux::package_spellings(*app_entry);
+    const auto lib_spellings = crux::package_spellings(*lib_entry);
+    const auto message = std::string("expected p_lib.lib.Point, found p_app.main.Mine");
+    // No plan bound and none registered: identities pass through untouched.
+    require(crux::display_name("p_lib.lib.Point") == "p_lib::lib::Point",
+            "unbound names stay as is");
+    {
+        const crux::PackageSpellingScope scope(app_spellings);
+        require(crux::display_name("p_lib.lib.Point") == "lib::lib::Point",
+                "dependency spells by label");
+        require(crux::display_name("p_app.main.Mine") == "main::Mine", "entry package spells bare");
+        require(crux::user_text(message) == "expected lib::lib.Point, found main.Mine",
+                "diagnostic text uses the bound plan");
+        {
+            // Another plan is bound for its own work, then the first binding is back.
+            const crux::PackageSpellingScope inner(lib_spellings);
+            require(crux::display_name("p_lib.lib.Point") == "lib::Point",
+                    "inner scope: lib is the entry");
+            require(crux::display_name("p_app.main.Mine") == "app::main::Mine",
+                    "inner scope: app is a dependency");
+            require(crux::user_text(message) == "expected lib.Point, found app::main.Mine",
+                    "inner scope diagnostic text");
+        }
+        require(crux::display_name("p_lib.lib.Point") == "lib::lib::Point",
+                "scope restores the outer plan");
+        crux::set_package_spellings(lib_spellings); // a request re-binds after re-analysis
+        require(crux::display_name("p_lib.lib.Point") == "lib::Point",
+                "set_package_spellings rebinds");
+    }
+    require(crux::display_name("p_lib.lib.Point") == "p_lib::lib::Point",
+            "leaving a scope unbinds");
+    // The process default (CLI) applies only while nothing is bound, and a scope beats it.
+    crux::register_package_names(*lib_entry);
+    require(crux::display_name("p_app.main.Mine") == "app::main::Mine",
+            "default spells the CLI plan");
+    {
+        const crux::PackageSpellingScope scope(app_spellings);
+        require(crux::display_name("p_app.main.Mine") == "main::Mine",
+                "a bound plan beats the default");
+    }
+    require(crux::display_name("p_app.main.Mine") == "app::main::Mine",
+            "default is back after the scope");
+}
 } // namespace
 
 int main() {
     try {
         run();
+        package_spellings_follow_their_plan();
         std::puts("Type and compiler-storage tests passed.");
         return 0;
     } catch (const std::exception& error) {

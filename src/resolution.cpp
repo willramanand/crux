@@ -39,17 +39,6 @@ size_t identifier_end(const std::string& text, size_t at, size_t end) {
     }
     return at;
 }
-std::string display_name(const std::string& internal) {
-    std::string result;
-    for (char c : internal) {
-        if (c == '.') {
-            result += "::";
-        } else {
-            result += c;
-        }
-    }
-    return result;
-}
 std::string display_field(const Field& field) {
     return std::string(field.public_symbol ? "pub " : "") + field.name + ": " +
            display_type(field.type);
@@ -72,7 +61,7 @@ std::string module_line(const Module& module) {
 std::string display_type(const Type& type) {
     switch (type.form) {
     case Type::Named:
-        return display_name(type.name);
+        return display_name(type.name.str());
     case Type::Optional:
         return type.element->form == Type::Optional ? '(' + display_type(*type.element) + ")?"
                                                     : display_type(*type.element) + '?';
@@ -104,7 +93,7 @@ std::string display_type(const Type& type) {
     case Type::Result:
         return "Result<" + display_type(*type.element) + ", " + display_type(*type.error) + '>';
     }
-    return display_name(type.name);
+    return display_name(type.name.str());
 }
 std::string display_function(const Function& function) {
     std::string result = function.public_symbol ? "pub fn " : "fn ";

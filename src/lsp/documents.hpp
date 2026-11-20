@@ -23,6 +23,9 @@ struct Analysis {
     std::set<std::string> inputs;
     bool depends_on_everything = true;
     std::string context_note;
+    // How this analysis's plan spells packages (D237); null for a standalone file. Requests and
+    // publishing bind it, so a later analysis of another document never respells this one.
+    std::shared_ptr<const PackageSpellings> spellings;
     std::string target;
     bool complete = false; // every stage ran; otherwise checking stopped at the first error
     // Position lookups (resolve_at): built on first use, then reused for this analysis.

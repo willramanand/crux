@@ -497,6 +497,9 @@ Json Server::completion(Document& document, const Json& params) {
         !analyzed->program->structures) {
         analyzed = current(document) ? document.analysis : nullptr;
     }
+    // D237: details are spelled by the chosen analysis's own plan; a probe analysis may be the
+    // only one (analysis is deferred to idle, and refuse() drops it).
+    const PackageSpellingScope spelling(analyzed ? analyzed->spellings : nullptr);
     std::vector<Candidate> candidates;
     if (analyzed && analyzed->program && !analyzed->program->units.empty() &&
         analyzed->program->structures) {

@@ -34,6 +34,35 @@ bool label_part(const std::string& value, std::string_view extra) {
            });
 }
 } // namespace
+void assign_package_labels(SourcePlan& plan) {
+    // Only labels: text outside the safe form drops back to the identity, never fails.
+    for (auto& [id, package] : plan.packages) {
+        (void)id;
+        if (!label_part(package.name, "")) {
+            package.name.clear();
+        }
+        if (!label_part(package.version, ".+")) {
+            package.version.clear();
+        }
+    }
+    // Runtime path prefix: the name, `name@version` when names repeat, else the identity.
+    std::map<std::string, size_t> names, versions;
+    for (const auto& [id, package] : plan.packages) {
+        (void)id;
+        ++names[package.name];
+        ++versions[package.name + '@' + package.version];
+    }
+    for (auto& [id, package] : plan.packages) {
+        const auto both = package.name + '@' + package.version;
+        if (!package.name.empty() && names[package.name] == 1) {
+            package.label = package.name;
+        } else if (!package.name.empty() && !package.version.empty() && versions[both] == 1) {
+            package.label = both;
+        } else {
+            package.label = id;
+        }
+    }
+}
 std::unique_ptr<SourcePlan> read_source_plan(Source& diagnostics, const fs::path& path,
                                              const std::string* text) {
     Source input{path.string(), {}, {}};
@@ -97,13 +126,6 @@ std::unique_ptr<SourcePlan> read_source_plan(Source& diagnostics, const fs::path
             CompilerPackage package;
             package.name = (*table)["name"].value_or(std::string{});
             package.version = (*table)["version"].value_or(std::string{});
-            // Only labels: text outside the safe form drops back to the identity, never fails.
-            if (!label_part(package.name, "")) {
-                package.name.clear();
-            }
-            if (!label_part(package.version, ".+")) {
-                package.version.clear();
-            }
             package.root = fs::canonical(root);
             auto source_root = (*table)["source_root"].value_or(std::string{"src"});
             const auto entry = (*table)["entry"].value_or(std::string{});
@@ -140,23 +162,7 @@ std::unique_ptr<SourcePlan> read_source_plan(Source& diagnostics, const fs::path
         if (!result->packages.contains(result->entry_package)) {
             throw std::runtime_error("source plan does not define its entry package");
         }
-        // Runtime path prefix: the name, `name@version` when names repeat, else the identity.
-        std::map<std::string, size_t> names, versions;
-        for (const auto& [id, package] : result->packages) {
-            (void)id;
-            ++names[package.name];
-            ++versions[package.name + '@' + package.version];
-        }
-        for (auto& [id, package] : result->packages) {
-            const auto both = package.name + '@' + package.version;
-            if (!package.name.empty() && names[package.name] == 1) {
-                package.label = package.name;
-            } else if (!package.name.empty() && !package.version.empty() && versions[both] == 1) {
-                package.label = both;
-            } else {
-                package.label = id;
-            }
-        }
+        assign_package_labels(*result);
         for (const auto& [id, package] : result->packages) {
             (void)id;
             for (const auto& [alias, target] : package.dependencies) {

@@ -64,8 +64,11 @@ ProjectContext project_context(const fs::path& file) {
             // The open document is analyzed as the root of its own package.
             compiler.entry = &package == owner ? file : normal(package.entry);
             compiler.dependencies = package.dependencies;
+            compiler.name = package.name;
+            compiler.version = package.version;
             plan->packages.emplace(id, compiler);
         }
+        assign_package_labels(*plan); // hover / diagnostics spell packages by name (D237)
         context.root = normal(owner->source_root);
         context.plan = std::move(plan);
     } catch (const cp::Error& error) {
@@ -96,6 +99,7 @@ std::shared_ptr<Analysis> analyze(const Document& document, const SourceProvider
         return result;
     }
     auto& source = *result->source;
+    std::optional<PackageSpellingScope> spelling; // bound for the checker's detail strings
     try {
         source.validate();
         auto tokens = lex(source);
@@ -108,6 +112,10 @@ std::shared_ptr<Analysis> analyze(const Document& document, const SourceProvider
         const bool syntax_failed = !source.diagnostics.empty();
         auto context = project_context(document.path);
         result->context_note = std::move(context.note);
+        if (context.plan) {
+            result->spellings = package_spellings(*context.plan);
+        }
+        spelling.emplace(result->spellings);
         // Selecting here keeps inactive ranges even when loading later stops.
         select_target(source, module, target, result->inactive);
         result->program.emplace(load_program(source, std::move(module), context.root,
@@ -202,6 +210,9 @@ Analysis* Server::current(Document& document) {
     }
     if (document.stale || !document.analysis || document.analysis->version != document.version) {
         run_analysis(document);
+    }
+    if (document.analysis) {
+        set_package_spellings(document.analysis->spellings); // D237: spelled by its own plan
     }
     return document.analysis.get();
 }

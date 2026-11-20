@@ -385,6 +385,9 @@ void Server::request(const Json& id, const std::string& method, const Json& para
             return;
         }
         ++stats.requests[method];
+        // D237: spelled by the document's own plan; current() rebinds after a re-analysis.
+        const PackageSpellingScope spelling(document->analysis ? document->analysis->spellings
+                                                               : nullptr);
         if (document->refused.empty() || spec->answers_refused) {
             result = capped(*spec, spec->document_handler(*this, *document, params));
         }
