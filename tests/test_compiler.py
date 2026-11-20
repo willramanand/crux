@@ -1322,6 +1322,14 @@ class CompilerTests(unittest.TestCase):
              "E0301"),
             ("fn pick(p:&mut Result<i32,E>):&mut Result<i32,E> from p{return move p;} fn main():i32{"
              "var r:Result<i32,E>=ok(1);let a=match r{ok(n)=>n,err(_)=>0,};*pick(&mut r)=ok(42);return a;}", "E0301"),
+            # Reads through a returned borrow do not discharge the referent: its owner keeps the
+            # obligation (over-strict like a reference parameter, D148).
+            ("fn pick(p:&Result<i32,E>):&Result<i32,E> from p{return move p;} fn main():i32{"
+             "let r:Result<i32,E>=ok(42);return match *pick(&r){ok(n)=>n,err(_)=>0,};}", "E0301"),
+            ("fn pick(p:&Result<i32,E>):&Result<i32,E> from p{return move p;} fn main(){"
+             "let r:Result<i32,E>=ok(42);let s=*pick(&r);discard s;}", "E0301"),
+            ("fn getr(b:&B):&Result<i32,E> from b{return &b.r;} fn main():i32{"
+             "let b=B{r:ok(42)};return match *getr(&b){ok(n)=>n,err(_)=>0,};}", "E0301"),
             # Over-strict: a '&mut self' call reinstates the whole receiver (D149).
             ("fn B.touch(self:&mut B){} fn main():i32{var b=B{r:ok(1)};"
              "let a=match b.r{ok(n)=>n,err(_)=>0,};b.touch();return a;}", "E0301"),
@@ -1353,6 +1361,17 @@ class CompilerTests(unittest.TestCase):
                 if code == "E0902":
                     self.assertRegex(data["diagnostics"][0]["message"],
                                      "could not be identified|deferred call cannot take", data)
+        # The same reads are accepted once the owner handles its result.
+        for body in (
+            "fn pick(p:&Result<i32,E>):&Result<i32,E> from p{return move p;} fn main():i32{"
+            "let r:Result<i32,E>=ok(42);let n=match *pick(&r){ok(n)=>n,err(_)=>0,};discard r;return n;}",
+            "fn pick(p:&Result<i32,E>):&Result<i32,E> from p{return move p;} fn main(){"
+            "let r:Result<i32,E>=ok(42);let s=*pick(&r);discard s;discard r;}",
+            "fn getr(b:&B):&Result<i32,E> from b{return &b.r;} fn main():i32{"
+            "let b=B{r:ok(42)};let n=match *getr(&b){ok(n)=>n,err(_)=>0,};discard b;return n;}",
+        ):
+            with self.subTest(body=body):
+                self.accept("module returned_reads; " + self.RESULTS + body)
         # Forward declarations must not hide the result-bearing trait behind an owner.
         self.reject("module forward_results; fn f(value:own Outer){} struct Outer{box:Box;} "
                     "struct Box{r:Result<i32,E>;} enum E{bad,} fn main(){}", "E0301")

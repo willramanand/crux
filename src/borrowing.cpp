@@ -161,6 +161,11 @@ constexpr size_t optional_payload = static_cast<size_t>(-2);
 // Result-position summary marker (D105): a path {base.., every_result, k} stands for every
 // result position of BorrowChecker::summary_types[k] below `base`.
 constexpr size_t every_result = static_cast<size_t>(-4);
+// E0902 when a result is matched or read through a reference with more than one possible
+// referent: which obligation to clear is unknown (D148; `discharge` and place reads).
+constexpr const char* unidentified_referent =
+    "the result this reference designates could not be identified; match the owner or a "
+    "reference with one target";
 bool summary(const Projection& path) {
     return path.size() >= 2 && path[path.size() - 2] == every_result;
 }
@@ -1116,10 +1121,7 @@ class BorrowChecker {
                 continue; // a reference parameter's referent: the caller keeps its obligation
             }
             if (scrutinee.references.size() != 1 || obligation_prefix(path.fields) != path.fields) {
-                source.fail("E0902",
-                            "the result this reference designates could not be identified; match "
-                            "the owner or a reference with one target",
-                            span);
+                source.fail("E0902", unidentified_referent, span);
             }
             auto& pending = local_at(state, path)->pending_results;
             expand_toward(pending, path.fields, true);
@@ -1942,11 +1944,7 @@ class BorrowChecker {
                         const auto* local = local_find(state, place.path);
                         if (local &&
                             !project_results(local->pending_results, place.path.fields).empty()) {
-                            source.fail("E0902",
-                                        "the result this reference designates could not be "
-                                        "identified; match the owner or a reference with one "
-                                        "target",
-                                        e.span);
+                            source.fail("E0902", unidentified_referent, e.span);
                         }
                     }
                 }
