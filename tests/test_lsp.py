@@ -592,6 +592,25 @@ class LspTests(unittest.TestCase):
         client.alive()
         self.assertEqual(client.stop(),0)
 
+    def test_repeated_type_hovers_keep_the_result_budget(self):
+        # S15 holds 2^16 result positions (the 1 MiB layout cap stops the chain at S16). Editor
+        # lookups must not spend the program's 4 Mi result budget, or the 65th hover goes blank.
+        parts=['module main;\n\nstruct S0 {\n    a: Result<u8, u8>;\n    b: Result<u8, u8>;\n}\n']
+        parts+=[f'\nstruct S{k} {{\n    a: S{k-1};\n    b: S{k-1};\n}}\n' for k in range(1,17)]
+        parts.append('\nfn main(): i32 {\n    return 0;\n}\n')
+        text=''.join(parts)
+        path=self.write('main.cx',text)
+        client=self.client()
+        client.open(path,text)
+        self.assertEqual(errors(client.diagnostics(path)),[])
+        request={'textDocument':{'uri':uri(path)},'position':position(text,text.rindex('S15')+1,False)}
+        for attempt in range(80):
+            hover=client.result('textDocument/hover',request)
+            self.assertIsNotNone(hover,f'hover {attempt} went blank')
+            self.assertIn('struct S15',hover['contents']['value'])
+        client.alive()
+        self.assertEqual(client.stop(),0)
+
     def test_document_symbols(self):
         text=('module app::shapes;\n\nconst limit: i32 = 4;\n\nstruct Point {\n    x: i32;\n    y: i32;\n}\n\n'
               'fn Point.sum(self: &Point): i32 {\n    return self.x + self.y;\n}\n\n'

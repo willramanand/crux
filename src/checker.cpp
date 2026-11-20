@@ -3531,6 +3531,15 @@ std::optional<SymbolReference> resolve_type_reference(Program& program, size_t u
     auto& unit = *program.units[unit_index];
     auto& diagnostics = unit.source->diagnostics;
     const auto preserved = diagnostics.size();
+    // An editor query is not a spelled use: it must not spend the program's result budget, or
+    // enough hovers would push later lookups over it.
+    struct BudgetRestore {
+        Program& program;
+        size_t spent;
+        ~BudgetRestore() {
+            program.alias_result_positions = spent;
+        }
+    } restore{program, program.alias_result_positions};
     try {
         const auto type = resolve_type(program, unit, Type{name}, {0, 0});
         if (type.form != Type::Named) {
