@@ -86,6 +86,12 @@ The P1c phase end took 5.5 h. Measured parts:
 99. D99 (1): Windows-side contention (WSL runs) counts every Windows `HEAVY` process (no ancestor exclusion: Windows
     pids are never ours) and Windows CPU % against the same `--quiet-cpu` / `--wait-idle` threshold as the VM's.
     One `powershell.exe` call per load read (CPU + process table together), not two.
+130. D130 (2): mirror `<label>` = worktree leaf + `-` + 8 hex of SHA-256 of the lower-cased worktree path (e.g.
+    `t1-2-mirror-90411463`), not the branch name: two worktrees on one branch / with one leaf, or the self-test stub
+    (`git init` -> `main`), never share a mirror, so one run's extra-file delete never hits another's tree. Cost: a
+    moved worktree starts a cold Linux build. Alt: branch label like LogDir (rejected: stub `main` = real `main`).
+131. D131 (2): `-Serial` changes only the order; G4 / G10 still run from the mirror (no `/mnt/c` mode in the new
+    runner). The `/mnt/c` reference for D91 is the pre-T1 gates.ps1 (step 5), not a flag.
 
 ## Steps
 ### 1 [S] Bench flags + Windows load from WSL
@@ -171,3 +177,31 @@ Reviewers at medium effort; step 5 at high (phase-end-class verdict claim).
   `gen-project`, `host-lease`, `perf-gate` Passed. 36/37; the one failure, `project-tool`
   (`test_migrate_refuses_directories_it_cannot_inspect`), is the /mnt/c 9p mount ignoring `chmod 0` (not root, uid 1000),
   untouched by this step.
+### 2 (branch t1-2-mirror) - built, check BLOCKED
+- `scripts/wsl_mirror.py` (D90): plan (all guards) before any write / delete; exit 2 on a guard: dst realpath strictly
+  inside `~/tmp/crux-gates/`, dst not a symlink (even to a dir inside the root), list entries relative without
+  `.` / `..` / empty / backslash parts and never under top-level `build*/`, every listed source file regular and its
+  parent dirs not links, any symlink in the dst tree (outside top-level `build*/`, never entered) refuses the run.
+  Content compare (unchanged -> mtime kept, mode 0755 / 0644 from the owner x bit), changed -> temp + `os.replace`.
+- `tests/test_wsl_mirror.py` (ctest `wsl-mirror`, fast; 12 tests Win + WSL, symlink tests run on both). Guard
+  mutants (`C:\repos\tmp\t1b\mutate.py`, each guard replaced by `if False`): containment, dst-is-link, dotdot entry,
+  build entry, src dir link, src file link / non-regular, dst-tree link, build kept, content compare -> all 9 RED.
+- `gates.ps1`: `Start-Step` / `Wait-Step` (own deadline per step, `Stop-ExpiredSteps` while any step is waited on,
+  `finally` kills only our running steps), `Start-HeavyGate` / `Complete-HeavyGate`, `-Serial`, `Invoke-Mirror`
+  (list via `git ls-files -z` raw bytes into `LogDir\mirror-files.nul`, `mirror.log`; `wsl_mirror.py` from the
+  runner's own dir). Label D130, `-Serial` keeps the mirror D131. Heavy gate seconds = process start -> exit.
+  Fix: failed-test names only from ctest's FAILED list (a skipped perf-gate-timed was named as failed).
+- `test_gates.ps1` case 8 (sleep-8 stubs): concurrent ~12 s, `-Serial` >= 24 s, G4 / G10 from
+  `~/tmp/crux-gates/conc-<hash>/src`, mirror unchanged on 2nd run. 38 checks; old runner: 6 fail (case 8), case 2
+  names fix: 2 fail.
+- Check on tip (host shared with lanes A / B, no timing claims). Serial: G3 40/40, G4 39/39, G10 39/39 ALL PASS.
+  `project-tool` passes on ext4 (D91 delta: drvfs-only migrate test FAIL -> PASS). Concurrent run 1: G3 40/40, G4
+  39/39, G10 38/39 (`conformance` test_type_aliases 5.81 s vs bound 5). Run 2 (`-GateEnv G10:CRUX_TEST_JOBS=4`): G3,
+  G4 pass, G10 36/39: `conformance` test_alias_and_constant_lookups_scale 7.39 vs 6.77, `ir-sink-equivalence`
+  test_type_aliases 5.09 vs 5, `gen-project` test_multi_package multi-public exits {crux 132, c 132, cpp 125}.
+- `gen-project` alone in the mirror TSan build, host idle (`ctest --repeat until-fail:4`): 3 pass, 4th fails ->
+  not concurrency: C++ twin incremental rebuild flake on ext4 (stale cpp exe after `--edit public`; suspect ninja
+  mtime vs ext4 coarse timestamps). Never seen on `/mnt/c`. Not root-caused.
+- GAP (lead call): (a) wall-time-bound tests under TSan (D32 class) fail with G3 + G4 + G10 together, and lower
+  `CRUX_TEST_JOBS` did not fix it; D89 forbids retry / looser bounds. Options: G10 after G3 (2 at once), or the
+  timing tests out of the concurrent group. (b) `gen-project` cpp flake on ext4 is a verdict change beyond D91.

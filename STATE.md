@@ -20,7 +20,7 @@ Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 3 lanes, order = RO
   `borrow-model`, Notes a2; user review D140). Carry to a3 brief: doc nits (D125 `T: Linear` capture = linear
   + K19 case; table l.22 >120 cols; K16d `?` -> `if let`).
 **NEXT B:** R3b.2 syntax tolerance (`editor-tooling-r3.md` `## Steps: R3b` step 2)
-**NEXT C:** T1.1 done (`t1-1-bench-flags`, WSL bench-builds passed) -> T1.2 ext4 mirror + concurrent gates (`gate-speed-t1.md` `### 2`, D89-D91) -> T1.3-5 -> M manual.
+**NEXT C:** T1.2 built, check BLOCKED (`t1-2-mirror`; gap in `gate-speed-t1.md` Notes `### 2`: TSan timing tests fail with 3 heavy gates at once, gen-project cpp flake on ext4; D130-D131) -> lead call -> T1.3 reference cache + near-budget re-measure (`gate-speed-t1.md` `### 3`, D92-D93) -> T1.4-5 -> M.
 Overnight lead calls (user 2026-11-19: decide, review in morning): R3a merged via merge commit not ff (Zed pin). Plans saved
 as written by planners: `editor-tooling-r3.md` (D201-D221), `r4-foundations.md` (D102-D119; 4 sub-phases, R4d =
 closures + `&Interface` added, D103). Range-`for` syntax unspecified (spec l.252) -> std uses `while` + `next()`
