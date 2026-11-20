@@ -2,7 +2,7 @@
 
 `crux lsp [--stdio]` is a stdio Language Server Protocol server inside the installed `crux` executable (editor stage E1b in `Crux_Editor_Tooling_Requirements.md`). It reuses the compiler's C++ frontend: lexer, parser, module loader, target selection, checker and ownership analysis, plus the shared formatter. It never runs LLVM code generation, linking, dependency fetching, lock writing or native build recipes, and it writes no files.
 
-Sources: `src/lsp_server.cpp` (transport, documents, analysis, requests), `src/lsp_json.cpp` (bounded JSON), `src/resolution.cpp` plus the checker's optional `Program::resolutions` output (hover/definition index), and the `SourceProvider` overlay hook in `src/modules.cpp`. Tests: `tests/test_lsp.py` (CTest `lsp`).
+Sources: `src/lsp/` (`transport` framing, `positions` + URIs, `documents` + analysis, `diagnostics`, `features_*` requests, `server` dispatch, `bounds.hpp` = every bound), `src/lsp_json.cpp` (bounded JSON), `src/resolution.cpp` plus the checker's optional `Program::resolutions` output (hover/definition index), and the `SourceProvider` overlay hook in `src/modules.cpp`. Tests: `tests/test_lsp.py` (CTest `lsp`).
 
 ## Capabilities
 

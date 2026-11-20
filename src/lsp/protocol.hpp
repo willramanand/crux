@@ -1,0 +1,19 @@
+#pragma once
+// Protocol helpers.
+#include "transport.hpp"
+
+namespace crux::lsp {
+Json error_response(const Json& id, int code, const std::string& message);
+Json result_response(const Json& id, Json result);
+Json notification(const std::string& method, Json params);
+void show_message(int type, const std::string& message);
+enum : int {
+    ParseError = -32700,
+    InvalidRequest = -32600,
+    MethodNotFound = -32601,
+    InvalidParams = -32602,
+    ServerNotInitialized = -32002,
+    RequestCancelled = -32800,
+};
+const std::string* target_setting(const Json* settings);
+} // namespace crux::lsp

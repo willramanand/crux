@@ -1,0 +1,148 @@
+// Diagnostics: compiler diagnostics as LSP publishDiagnostics.
+#include "server.hpp"
+
+namespace crux::lsp {
+const std::string* Server::unit_text(const Analysis& analysis, const std::string& file) const {
+    if (analysis.program) {
+        for (const auto& unit : analysis.program->units) {
+            if (unit->source->path == file) {
+                return &unit->source->text;
+            }
+        }
+    }
+    if (analysis.source && analysis.source->path == file) {
+        return &analysis.source->text;
+    }
+    return nullptr;
+}
+Json Server::location(const Analysis& analysis, const Location& where) const {
+    Json range;
+    if (const auto* text = unit_text(analysis, where.file)) {
+        range = LineIndex(*text).range(where.bytes, utf8);
+    } else {
+        auto point = [](std::pair<size_t, size_t> at) {
+            return Json::object()
+                .set("line", Json::number(static_cast<int64_t>(at.first ? at.first - 1 : 0)))
+                .set("character",
+                     Json::number(static_cast<int64_t>(at.second ? at.second - 1 : 0)));
+        };
+        range = Json::object().set("start", point(where.start)).set("end", point(where.end));
+    }
+    auto key = path_key(where.file);
+    auto uri = path_uri(fs::path(where.file));
+    if (auto found = documents.find(key); found != documents.end()) {
+        uri = found->second.uri;
+    }
+    return Json::object().set("uri", Json::string(uri)).set("range", std::move(range));
+}
+// An error inside another module is shown on the import that reaches it.
+Span Server::foreign_anchor(const Analysis& analysis, const std::string& file) const {
+    auto stem = from_u8(fs::path(file).replace_extension().generic_u8string());
+    for (const auto& [path, span] : analysis.imports) {
+        auto candidate = path;
+        std::replace(candidate.begin(), candidate.end(), '.', '/');
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            if (stem.ends_with('/' + candidate)) {
+                return span;
+            }
+            const auto slash = candidate.find_last_of('/');
+            if (slash == std::string::npos) {
+                break;
+            }
+            candidate.erase(slash);
+        }
+    }
+    return analysis.imports.empty() ? Span{} : analysis.imports.front().second;
+}
+Json Server::diagnostics(const Analysis& analysis) const {
+    const auto& source = *analysis.source;
+    const LineIndex lines(source.text);
+    auto diagnostics = Json::array();
+    for (const auto& diagnostic : source.diagnostics) {
+        const auto where = diagnostic.location.value_or(source.locate(diagnostic.span));
+        auto item = Json::object();
+        auto message = diagnostic.message;
+        auto related = Json::array();
+        if (where.file == source.path || path_key(where.file) == path_key(source.path)) {
+            item.set("range", lines.range(diagnostic.span, utf8));
+        } else {
+            item.set("range", lines.range(foreign_anchor(analysis, where.file), utf8));
+            if (const auto* reason = refusal(where.file)) {
+                message = "imported module " + where.file +
+                          " is open with editor analysis disabled: " + *reason;
+            } else {
+                std::string prefix = "in ";
+                prefix += where.file;
+                prefix += ':';
+                prefix += std::to_string(where.start.first);
+                prefix += ':';
+                prefix += std::to_string(where.start.second);
+                prefix += ": ";
+                message.insert(0, prefix);
+            }
+            related.push(Json::object()
+                             .set("location", location(analysis, where))
+                             .set("message", Json::string(diagnostic.message)));
+        }
+        for (const auto& [at, note] : diagnostic.related) {
+            related.push(Json::object()
+                             .set("location", location(analysis, at))
+                             .set("message", Json::string(note)));
+        }
+        item.set("severity", Json::number(1))
+            .set("code", Json::string(diagnostic.code))
+            .set("source", Json::string("crux"))
+            .set("message", Json::string(message));
+        if (!related.items().empty()) {
+            item.set("relatedInformation", std::move(related));
+        }
+        diagnostics.push(std::move(item));
+    }
+    if (!analysis.context_note.empty()) {
+        diagnostics.push(Json::object()
+                             .set("range", lines.range({0, 0}, utf8))
+                             .set("severity", Json::number(2))
+                             .set("code", Json::string("project-context"))
+                             .set("source", Json::string("crux"))
+                             .set("message", Json::string(analysis.context_note)));
+    }
+    for (const auto& span : analysis.inactive) {
+        diagnostics.push(
+            Json::object()
+                .set("range", lines.range(span, utf8))
+                .set("severity", Json::number(4))
+                .set("code", Json::string("inactive-target"))
+                .set("source", Json::string("crux"))
+                .set("message", Json::string("inactive for target '" + analysis.target + "'"))
+                .set("tags", Json::array().push(Json::number(1))));
+    }
+    return diagnostics;
+}
+void Server::publish(Document& document) {
+    if (!document.analysis || document.analysis->version != document.version ||
+        (document.published && *document.published > document.version)) {
+        return;
+    }
+    document.published = document.version;
+    send(notification("textDocument/publishDiagnostics",
+                      Json::object()
+                          .set("uri", Json::string(document.uri))
+                          .set("version", Json::number(document.version))
+                          .set("diagnostics", diagnostics(*document.analysis))));
+}
+void Server::publish_refused(Document& document) {
+    document.published = document.version;
+    send(notification(
+        "textDocument/publishDiagnostics",
+        Json::object()
+            .set("uri", Json::string(document.uri))
+            .set("version", Json::number(document.version))
+            .set("diagnostics",
+                 Json::array().push(Json::object()
+                                        .set("range", LineIndex(document.text).range({0, 0}, utf8))
+                                        .set("severity", Json::number(1))
+                                        .set("code", Json::string("E0002"))
+                                        .set("source", Json::string("crux"))
+                                        .set("message", Json::string(document.refused))))));
+}
+} // namespace crux::lsp

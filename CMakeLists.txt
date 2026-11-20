@@ -229,7 +229,9 @@ target_compile_options(crux_codegen PRIVATE -Wall -Wextra -Wconversion -Wshadow)
 add_executable(cruxc src/main.cpp "${CMAKE_CURRENT_BINARY_DIR}/generated/build_id.hpp")
 target_link_libraries(cruxc PRIVATE crux_frontend crux_codegen crux_runtime)
 target_compile_options(cruxc PRIVATE -Wall -Wextra -Wconversion -Wshadow)
-add_executable(crux src/project_main.cpp src/project.cpp src/format_main.cpp src/lsp_json.cpp src/lsp_server.cpp)
+add_executable(crux src/project_main.cpp src/project.cpp src/format_main.cpp src/lsp_json.cpp
+  src/lsp/diagnostics.cpp src/lsp/documents.cpp src/lsp/features_format.cpp src/lsp/features_navigation.cpp
+  src/lsp/features_symbols.cpp src/lsp/positions.cpp src/lsp/protocol.cpp src/lsp/server.cpp src/lsp/transport.cpp)
 target_link_libraries(crux PRIVATE crux_frontend crux_noop)
 target_include_directories(crux SYSTEM PRIVATE third_party/tomlplusplus)
 target_compile_options(crux PRIVATE -Wall -Wextra -Wconversion -Wshadow)
