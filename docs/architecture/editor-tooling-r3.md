@@ -1,0 +1,216 @@
+# R3b / R3c editor tooling: recovery, E2, E3, incremental analysis
+
+ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 inside R3). Seams cite branch
+`r3a-editors-lsp` @489d968. Calls D201-D221. Two sub-phases of 8 steps each; each step <= 2 commits, one builder.
+
+## Problem
+- Semantic checking stops at the first error. `Source::fail` throws `Stop` (source.cpp:26-29). Every driver loop
+  rethrows: checker.cpp:2966-2973, :2989-2996, :3157-3164, :3252-3259, :3359-3366; borrowing.cpp:2072-2079;
+  modules.cpp:459-466. The parser already resyncs at statement / declaration level with a cap (parser.cpp:210-235,
+  `--error-limit`, default 32 at crux.hpp:70). But the driver (main.cpp:505-507) and the LSP (lsp_server.cpp:552-554)
+  never check a file that has syntax errors, so typing in one fn turns off hover / definition everywhere.
+  Audit #3 (docs/audits/2026-11-16-project-audit.md:12).
+- The formatter turns CRLF into LF (FORMATTING.md:50). There is no `newline` setting (formatter.hpp:6-13). Audit #11.
+- R1c syntax is missing from the grammars: `scripts/check-editor-grammars.py` fails on 24 of 547 gated files.
+  r1c-array-view.md:268-275 has the checklist. `SymbolReference::Kind` (crux.hpp:940-950) has no alias kind.
+- No E2 / E3. Capabilities are limited to hover, definition, symbols and formatting (lsp_server.cpp:1115-1122).
+  The request set is fixed at :1444-1446. `resolve_at` does a linear scan (:1236). The index has no scopes, no
+  mutability kinds and no stable declaration identity beyond (target file, declaration span) (crux.hpp:939-959).
+- Every analysis is a full reload. `analyze` (lsp_server.cpp:526-579) runs `project_context` (cp::resolve, :470-525),
+  `load_program`, `check` and `check_borrows`, all synchronously on the main loop (:1541-1574). Each open document
+  owns a whole `Program`. Cost is the P1c 100k one-body frontend: Linux 418-428 ms (load 215, check 111, borrow 94;
+  fast-builds-p1c-plan.md:132-136, D72) per keystroke, and requests queue behind it (LSP.md:112).
+- No latency harness or budgets. LSP.md:116: hover on text that fails early returns null.
+
+## Approach
+- **Recovery = per declaration** (D201). The check / borrow / loader drivers become per-unit phase functions with
+  try/catch around each declaration. A failed declaration is *poisoned*: any use of it aborts the using body
+  silently, so there are no cascades. The parser marks fns whose bodies it had to resync, and keeps a poisoned
+  placeholder for each declaration it dropped. Any diagnostic -> no lowering, as today.
+- **Formatter**: `\r\n` counts as one line end. Output uses `newline = auto|lf|crlf` (D206).
+- **E2 without a second semantic implementation** (D207): completion re-analyzes the text with a probe identifier at
+  the cursor. When the checker fails to look up the probe (name / member / `::` / variant / initializer field), a
+  hook records the context (scope, base type, module) and stops. A scope index (block spans plus bindings with
+  `mut`) is recorded next to `index_binding` (checker.cpp:2690). Docs come from `///` lines above the declaration,
+  scanned server-side (D208).
+- **Incremental = root-unit recheck** (D211). In a per-document `Program`, the open document is `units[0]`, and no
+  unit in that program imports it (cycles are rejected). So any edit that leaves the import set, the imported texts,
+  the target and the plan identity unchanged only needs `units[0]` re-lexed, parsed and checked against frozen
+  imports. Its own memo entries are dropped by module prefix, and type interning is not reset (source.cpp:532).
+  Other open documents that import it rerun fully in the background. The seam lives in the frontend library
+  (`src/analysis_session.*`, not in LSP code), so P2's "Function-level incremental" row grows it instead of
+  rebuilding it. P2 steps 17-18 (throughput, parallel frontend) speed up the full tier and are not done here.
+- **Threading** (D212): one analysis worker on the frontend stack (`run_on_frontend_threads`, stack.hpp). The main
+  thread serves immutable snapshots. A semantic request waits for the analysis of its own document version, never
+  answers from shifted positions, and can be cancelled while it waits. A superseded analysis stops cooperatively at
+  a declaration boundary.
+- **E3 on a workspace program**: one background `Program` per package holds every `.cx` under its source roots (a
+  new loader mode), and its resolution index serves references, rename, workspace symbols, call hierarchy and
+  auto-import. Results are keyed by declaration identity (target file + declaration span), checked against the
+  document versions it was built from.
+- **Measure first**: `scripts/lsp_bench.py` drives `crux lsp` over stdio on gen_project 10k / 100k and the std-like
+  examples. Budgets in D209. Deterministic counters (`crux/stats`) gate every commit; wall budgets gate phase ends.
+
+## File map
+- `src/checker.cpp`: `check` :2907-3368 split into per-unit phase fns; declaration loops :2924-2980, consts
+  :2984-2997, signatures :2999-3165, layout :3243-3260, traits fixpoint :3262-3300, bodies :3302-3367 (`run` :2878-2904).
+  Index hooks :2581-2833 (scopes, probe, alias kind). The probe hook goes on the lookup failure paths
+  `field` :1168-1188, `qualified` :1190-1262, and the binding / function lookups at :1363, :2185, :2237.
+- `src/borrowing.cpp`: `check_borrows` :2063-2136 (per-fn try at :2068-2071). `src/modules.cpp`: `run` :453-468,
+  import failures (`fail` :59-412), plus the new all-modules loader. `src/parser.cpp`: `recover` :210-235, catches at
+  :775 / :1136 (poison marks). `src/source.cpp`: collector + cap :97-104. `src/main.cpp`: :505-507 continue after
+  syntax errors, capabilities :166.
+- `src/crux.hpp`: additive fields only: `poisoned` on decl structs (:603-724), `SymbolReference::Kind::Alias` +
+  `mutable_binding` (:939-956), `ResolutionIndex` scopes / probe (:957-959), session API next to `SourceProvider`
+  (:928-938).
+- New: `src/analysis_session.{hpp,cpp}` (frontend lib; CMakeLists `crux_frontend`).
+- `src/lsp_server.cpp` (1605 lines) -> `src/lsp/` {`server` (dispatch, request table), `transport` (`Inbox` :66,
+  framing :124-220), `positions` (`LineIndex` :242-326, URIs :363-415), `documents` (:417-525, :719-811), `features_*`
+  (symbols :1145, hover / def :1234-1319, format :1321-1418, completion, signature, navigation, tokens, hints, actions)}.
+  Bounds stay in one table (:39-48 + new).
+- `src/formatter.cpp` (:89, :106-132 line ends), `src/formatter_config.cpp` (:60-90 new key), `src/formatter.hpp`.
+- `src/resolution.cpp`: `display_type` :72-108, `describe*` :241-283, `index_declarations` :284+.
+- Editors: `editors/tree-sitter-crux/{grammar.js,queries,test/corpus}`, `editors/zed/{extension.toml rev,languages}`,
+  `editors/vscode/{syntaxes,src/extension.ts,package.json}`.
+- Tests / tools: `tests/test_lsp.py` (25 tests), new `tests/test_lsp_incremental.py`, `scripts/lsp_bench.py` +
+  `tests/test_lsp_bench.py`, `scripts/first_diag_parity.py`, `tests/fuzz/fuzz_lsp.cpp` (+ `fuzz-replay-lsp`),
+  ctest `editor-grammars`, CMakeLists.txt:397-398 / :473 labels. `tests/formatter/` fixtures.
+- Docs: docs/LSP.md (Bounds :83-107, Limitations :109-117), FORMATTING.md, editors/README.md, IMPLEMENTATION.md,
+  ROADMAP R3 / R4 / P2 rows, STATE.md, fast-builds.md P2 note (D211).
+
+## Calls (planner defaults; user may overrule)
+201. D201: recovery is per declaration + poisoned silence. Statement-level recovery with an error type goes to R4
+     general generics (lane A rewrites expression typing anyway). Alt: R3 adds the error type now (2nd checker-core
+     edit that collides with R4).
+202. D202: the first diagnostic (code, span) of every rejecting fixture in `tests/test_compiler.py` and
+     `docs/*_cases.json` equals the pre-change binary's. Phase order is kept, and imported units' diagnostics are
+     merged once at the end.
+203. D203: the CLI also continues past syntax errors (same diagnostics as the editor, one frontend). Any error ->
+     no lowering, non-zero exit.
+204. D204: caps: CLI keeps 32 per file (`--error-limit`), LSP 1000 per document; the cap note stays E0002.
+205. D205: diagnostics JSON `schema_version` stays 1.0 (same shape, more entries). New `cruxc` capability key
+     `semantic_recovery: "declarations"`.
+206. D206: `newline` default `auto` = first line end in the input, LF if there is none (rustfmt style). CRLF inside
+     comments stays byte-for-byte. The LSP uses the same configuration discovery.
+207. D207: probe identifier `__crux_probe` (a document that contains it -> plain scope completion only). Until
+     R3c-2, R3b completion pays a full analysis; budgets gate from R3c.
+208. D208: `///` docs are raw Markdown. `crux doc` JSON (ROADMAP M) supersedes them when it lands.
+209. D209 budgets: p95, Release, 100k gen project, active doc mid-DAG, Win + Linux.
+     | metric | budget |
+     | --- | --- |
+     | hover / definition / signature / highlight | 15 ms |
+     | completion | 40 ms |
+     | edit -> active-doc diagnostics (any non-import edit) | 60 ms |
+     | import-set change / full analysis | 500 ms (re-gated at P2) |
+     | importing open docs refreshed | 1 s |
+     | semantic tokens, full 2k-line file / range | 20 / 5 ms |
+     | references / prepareRename (warm index) | 100 ms |
+     | cold start -> first diagnostics | 1.5 s |
+     | workspace index warm (background) | 5 s |
+     | RSS, 8 open docs + index | 2 GiB |
+     Never loosened without user OK. A miss -> fix or record a call.
+210. D210: wall budgets run paired under the host lease (memory `shared-bench-host`) at phase ends. Per commit:
+     counters (`units_rechecked`, `bodies_checked`, `full_analyses`) with exact expected values. Debug not budgeted.
+211. D211: incremental tier = root-unit recheck inside per-document Programs (seam `analysis_session`). Sharing
+     checked import units across Programs and fn-level reuse -> P2 "Function-level incremental", built on this API.
+212. D212: one analysis worker. Requests never answer from another version's positions; they wait, cancellable.
+     Debounce 0 ms for the active doc, 200 ms for background dependents.
+213. D213: workspace index covers every package source root under the open folders' manifests. No file-count cap
+     (memory `no-arbitrary-limits`); frontend limits apply and are reported; symlinks are not followed outside the
+     roots; the scan can be cancelled.
+214. D214: rename refuses keywords, non-identifiers, names that collide in any affected scope (scope index), and
+     declarations outside workspace roots (dependencies, toolchain std). Edits = versioned `documentChanges`. Through
+     an `as` alias it renames only the alias binding (Crux_Std_Imports_Amendment.md).
+215. D215: code actions: E0310 fill match arms, E0100 import the pub symbol (one action per candidate), E0104
+     `let` -> `var`, E0204 `from NAME` per candidate param, E0111 make `pub`. All are computed in the server from
+     its own diagnostics + index; the checker gets no fix-it API.
+216. D216: test-only requests `crux/stats` and `crux/dumpAnalysis` exist only when `initializationOptions`
+     `crux.testing: true`; otherwise -32601.
+217. D217: R3b runs in lane B right after the R3a merge, before H1. Step 1 must land before R4 general-generics code
+     (R4 step 0 is doc only), so lane A rebases once. Lane A's S2 touches `borrowing.cpp` internals; step 1 touches
+     only the `check_borrows` driver loop. R3c follows R3b; then H1.
+218. D218: generic-type hover / completion / signature help / inlay hints and type hierarchy (interfaces) belong to
+     R4 steps (general generics, operator interfaces), with `test_lsp.py` cases. R3 code reads checked `Type`s
+     only, so it extends without rework.
+219. D219: ctest `editor-grammars` (label fast) wraps the grammar script. Missing npm deps -> CTest skip, reported
+     as unvalidated, never as a pass. Steps 3-4 are tooling-only -> may run in lane C.
+220. D220: semantic token legend uses standard types plus custom modifiers `mutable`, `public`; `defaultLibrary`
+     marks std. Tree-sitter / TextMate stay the base colouring.
+221. D221: inlay hints: inferred binding types, parameter names (skipped when the argument is a same-named
+     identifier), inferred `from p` on borrow-returning signatures. Each has its own setting, all on by default.
+
+## Steps: R3b (diagnostics, R1c, CRLF, E2)
+1. [O] Phase-fn split (commit a: no behavior change, ir_snapshot + full Debug identical) -> per-declaration
+   recovery, poison, collector, cap, capability key (commit b). Check: multi-error fixtures for each phase (declare,
+   const, signature, layout, body, borrow, loader) fail on the old binary and pass on the new one;
+   `first_diag_parity.py` 0 diffs; full Debug ctest.
+2. [O] Syntax tolerance: parser poison marks + placeholders; main.cpp:505 / lsp:552 continue; LSP keeps the last
+   complete analysis for symbols while the current one has no Program. Check: test_lsp cases (syntax error in fn A
+   + type error in fn B both shown; hover in B works; a broken signature gives no E0100 cascade); an incomplete
+   file never produces an object (CLI test).
+3. [S] Formatter `\r\n` + `newline` key (formatter.cpp :89 / :106-132, formatter_config.cpp :60-90, FORMATTING.md).
+   Check: fixtures LF / CRLF / mixed x auto / lf / crlf, idempotence, `--check`, stdin parity, LSP formatting on a
+   CRLF doc returns CRLF edits.
+4. [S] R1c grammars (Tree-sitter + TextMate: `type` item, `SliceMut`, `[e; n]`, expressions in type `[...]`),
+   corpus cases, Zed `rev` re-pin; `Alias` symbol kind (hover shows both spellings, definition). Check: grammar
+   script 0 gated failures (was 24/547) + `--vscode`; ctest `editor-grammars`; test_lsp alias case.
+5. [O] Split `lsp_server.cpp` -> `src/lsp/*` (moves only) + per-method request table (params validated, response
+   caps) + interval index for `resolve_at` + `crux/stats` + `lsp_bench.py` baseline (10k / 100k / std examples, JSON
+   in `benchmarks/lsp/<date>/`). **Security review 1** (table + new bounds). Check: test_lsp unchanged and green;
+   `test_lsp_bench.py`; baseline committed.
+6. [O] Completion: scope index, probe hook, locals / params / module items / imports / keywords / `module::` (pub +
+   privacy) / members / methods / variants / initializer fields, `///` docs, call snippets when the client
+   supports them; <= 1000 items, else `isIncomplete`. Check: test_lsp completion matrix incl. alias, shadowing,
+   private-hidden and incomplete-text cases; counters.
+7. [O] `signatureHelp` (`(` `,` triggers, active param), `///` docs in hover, `foldingRange`, `selectionRange`
+   (syntax only). Check: test_lsp cases incl. nested calls, non-BMP positions, unterminated calls.
+8. [S] Phase end: gates, full Debug + Linux, docs (LSP.md bounds / limitations, editors/README, IMPLEMENTATION),
+   extension versions, compiler bump, manual check in Zed + VS Code (checklist in ROADMAP).
+
+## Steps: R3c (E3, incremental, budgets)
+1. [O] Analysis worker + snapshots + cooperative cancel (atomic flag polled at declaration boundaries) + project
+   context cache (invalidated on manifest / lock change and `didChangeWatchedFiles`). Check: test_lsp (hover answers
+   during a long dependent analysis; superseded work stops); Linux TSan build of `crux` + test_lsp.
+2. [O] `analysis_session` root-unit recheck + fallback rules + counters. Check: `test_lsp_incremental.py`: 300
+   seeded edit sequences (gen_project edit ops + random in-body edits), and after each edit the incremental
+   `crux/dumpAnalysis` == a fresh full analysis; counters show units_rechecked == 1 for non-import edits. If R4
+   generics landed first, the recheck also drops root-owned instantiations.
+3. [O] Workspace program (all-modules loader mode) + background refresh + `workspace/symbol` (query <= 256 B,
+   <= 1000 results) + `references` + `documentHighlight`. Check: test_lsp cross-package cases, privacy, alias
+   identities, stale-version refusal.
+4. [O] `prepareRename` / `rename` per D214. Check: test_lsp alias, shadowing, collision refusal, cross-module,
+   open-but-unsaved files carry versions, refusal outside roots.
+5. [O] Semantic tokens (full / range / delta, one resultId per doc) + inlay hints (D221). Check: golden token
+   streams on examples; delta == full after random edits; hint cases; extension settings round-trip.
+6. [O] Code actions (D215) + auto-import completion items + `callHierarchy` (incoming / outgoing; client `data`
+   re-resolved, never trusted). Check: test_lsp per action (applied edit re-checks clean), hierarchy cases.
+7. [O] Latency pass: profile `lsp_bench.py` against D209, fix the hot spots, then the budget check mode
+   (`--check benchmarks/budgets.json` `lsp` section). Check: all D209 rows met paired on Win + Linux Release, or a
+   call recorded.
+8. [S] Phase end: `fuzz_lsp` (framed byte streams + edit / request sequences; 1 h per host, 0 crashes, corpus
+   committed, `fuzz-replay-lsp` ctest), **security review 2** (all new request types, workspace scan, rename
+   scope), gates, docs, bumps, user sign-off.
+
+## Verification
+- Per commit: targeted tests -> fast tier (`lsp`, `formatter`, `editor-grammars`, `lsp-bench` units) -> full Debug
+  at step end (memory `test-tiers`). Each new guard is shown failing on the old code.
+- Recovery: first-diagnostic parity over the corpus; multi-error fixtures; no lowering after any error.
+- Incremental: differential dumps (R3c-2) are rerun at R3c-8; counters exact; TSan on Linux.
+- Budgets: D209 paired, host lease, phase ends only; JSON committed.
+- Editors: Zed + VS Code manual checklist on `examples/imports/std/*.cx` (no `stdlib/` yet) + gen 100k project.
+  Highlighting, diagnostics, hover, definition, format, completion, signature help (R3b); + references, rename,
+  tokens, hints, actions, hierarchy (R3c). Untested editors / platforms are reported unvalidated.
+
+## Security (LSP input untrusted)
+Every new method declares its param schema + caps in the request table. Positions go through `LineIndex::offset`;
+URIs through `uri_path`. Client-sent `diagnostics` / `data` / `previousResultId` are never trusted (the server
+re-derives them). Response caps: completion 1000, symbols 1000, references / rename edits / hints 100000 (then
+truncate + showMessage). `didChangeWatchedFiles` > 10000 changes -> mark_all_stale. Edits only target files under
+the workspace roots or open documents. Reviews at R3b-5 and R3c-8; each mitigation has a test.
+
+## Version / format bumps
+Compiler: next free 0.3.x at each phase end (lead assigns at merge; H1 / R1d may take numbers). `cruxc`
+capabilities: `semantic_recovery` (R3b-1). `crux capabilities`: `lsp_features` list (project_main.cpp:332-338).
+`crux-fmt.toml`: additive `newline` key (an older crux rejects it, as documented). Diagnostics schema 1.0 unchanged
+(D205). VS Code `package.json` and Zed `extension.toml` versions bump at each phase end; Zed grammar `rev` is
+re-pinned after any grammar commit is rewritten.
