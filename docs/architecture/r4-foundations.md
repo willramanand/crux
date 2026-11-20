@@ -121,6 +121,10 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      (debug-sanitizers.md:89, int128.md) shift; the merging lead edits both docs. R4d end = 0.4.0 (spec M4 entry).
      Codes: E04xx generics / interfaces / closures, E0116 private type in a pub interface, E0206-E0209 partial
      move / ref struct / linear, E0211 drop form, E0304-E0305 wraps.
+140. D140 (a2): verdict classes widen D108's "over-strict = E0202" to any E02xx (E0203 / E0204 / E0205 on a
+     model-accepted program count too); both-reject is agree whatever the codes. `move` on a copyable shared
+     reference stays out of the generated subset: cruxc treats it as a copy (source stays usable), the spec
+     leaves the spelling open. Alt: model `move r` as moving `r` (would flag today's copy as unsound).
 
 ## Steps
 ### R4a borrow engine + M2
@@ -229,3 +233,25 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   code); borrow soundness (a2-a4, the model = mitigation test, reviewer high); cleanup order (b4 / b5 trace tests).
 
 ## Notes (filled per step)
+### a2 (branch `r4a-2-model`)
+- Model `tests/borrow_model/model.py`: explicit-state, exact. Every trace (each `c` both ways) runs; a
+  conflicting access kills the overlapping loans the accessor does not hold (write: all, read: exclusive);
+  move / reassign / scope end of an owner or local kills loans into it; using a value that holds a killed loan,
+  touching a moved place, or returning a borrow not from the `from` param = reject. Loop heads reach a fixpoint
+  on canonical states (allocs renamed, unheld loans dropped, equal loans merged) -> finite, no unroll bound.
+  `&mut` var as call arg = fresh reborrow loan. Generator `gen.py` (seeded, well-typed: any non-E02xx /
+  non-E0902 diagnostic = `invalid`, gated 0); hand cases + K seeds `seeds.py` (28 self-test cases).
+- ctest `borrow-model` (fast, 300 seeds, ~1.3 s Debug, 8 threads), `borrow-model-slow` (slow, 20k, ~63 s).
+  Baseline `tests/borrow_model/baseline.json` (cruxc @6994072, `--borrow-work-scale 0`):
+  fast agree 110 accept + 187 reject, imprecise 3, over-strict 0, unsound 0; slow agree 7929 + 11970,
+  imprecise 69 (E0902: loop-carried reborrow identity, merged loans), over-strict 32 (mostly E0204 on a block
+  local's loan held by an outer ref never used again; E0202 on a loan whose later use only lies on paths that
+  return first), unsound 0. Verdict classes D140.
+- Fail-on-old: scratch cruxc (`C:\repos\tmp\r4a2\mut`) with `(!write && !loan.mut)` -> `!write` in
+  borrowing.cpp `access` (reads ignore exclusive loans) -> fast tier unsound 7, rc 1.
+- K seeds, today's cruxc (subset analogues rendered from `seeds.py`; K7 / K8 raw text):
+  K1 accept (target accept). K2 accept (target accept; `if` arm reborrow of `&mut` param, returned).
+  K3 accept (target accept; the subset form: reborrow before the `if`, returned in the arm, `*p = 1` after —
+  the `if let m.get_mut` form needs optionals + maps, a6). K4 E0902 (target accept a4). K5 E0902 (target
+  accept a4). K6 E0202 (target E0202 + hint, D129; `g(&mut n1, &n1)`). K7 E0901 (cannot arise: no generics /
+  fn types). K8 E0902 (target E0204, D128; `*x = y` through `&mut &i32`).

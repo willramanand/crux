@@ -247,6 +247,8 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
       (differential vs compiler on generated programs); adversarial catalogue (Rust soundness bugs, Polonius
       cases); paper code first (std iterators, Map, sort, Rhift-style GPU API, Ptah-style handlers); restrictions
       liftable without breakage
+      - [x] a1 doc (D120-D129); [x] a2 reference model + generator (ctest `borrow-model` / `borrow-model-slow`,
+        unsound 0, D108, D140)
 - [ ] General generics (monomorphized structs/functions), needed by `Array<T>`, `Map`, `Slice<T>` APIs
 - [ ] Remaining M2: optional matching, partial moves, result obligations through owners/refs
 - [ ] `ref struct` borrowed structs (spec §6, user 2026-11-18): one scope, `from self.field`, storage limits;
