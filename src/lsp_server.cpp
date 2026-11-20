@@ -446,6 +446,9 @@ struct Document {
     int64_t version = 0;
     std::string refused; // non-empty: features disabled for this document state
     std::shared_ptr<Analysis> analysis;
+    // Outline of the last text that parsed; answers documentSymbol while the current text has
+    // no syntax tree (D227).
+    std::optional<Json> symbols;
     bool stale = true;
     std::optional<int64_t> published;
 };
@@ -552,9 +555,9 @@ std::shared_ptr<Analysis> analyze(const Document& document, const SourceProvider
         for (const auto& import : module.imports) {
             result->imports.emplace_back(import.path, import.span);
         }
-        if (!source.diagnostics.empty()) {
-            throw Stop{};
-        }
+        // Recovered syntax errors: what parsed still loads and type-checks, so hover and
+        // definition keep working while one function is mid-edit (D227).
+        const bool syntax_failed = !source.diagnostics.empty();
         auto context = project_context(document.path);
         result->context_note = std::move(context.note);
         // Selecting here keeps inactive ranges even when loading later stops.
@@ -568,6 +571,9 @@ std::shared_ptr<Analysis> analyze(const Document& document, const SourceProvider
         }
         program.resolutions = &result->index;
         check(program, false);
+        if (syntax_failed) {
+            throw Stop{}; // an incomplete file is never borrow-checked (D227)
+        }
         uint64_t borrow_work = 0; // the editor reports no timings
         check_borrows(program, borrow_work);
         result->complete = true;
@@ -762,6 +768,7 @@ class Server {
         document.refused = reason;
         document.text.clear();
         document.analysis.reset();
+        document.symbols.reset();
         document.stale = true;
         show_message(1, document.uri + ": " + reason);
     }
@@ -1146,7 +1153,7 @@ class Server {
         }
         return result;
     }
-    Json document_symbols(const Document& document) const {
+    Json document_symbols(Document& document) const {
         Source source{display_path(document.path), document.text, {}};
         Module module;
         try {
@@ -1154,7 +1161,9 @@ class Server {
             auto tokens = lex(source);
             module = parse(source, tokens);
         } catch (const Stop&) {
-            return Json::array(); // no syntax tree for this text; never reuse stale spans
+            // No syntax tree for this text: keep the outline of the last text that parsed, so
+            // it does not flicker away mid-edit (D227; its ranges may trail the edit).
+            return document.symbols ? *document.symbols : Json::array();
         }
         const auto& text = document.text;
         const LineIndex lines(text);
@@ -1180,7 +1189,8 @@ class Server {
             }
             const auto names = keyword_path(text, function.span, "fn");
             const auto dot = function.name.find('.');
-            auto detail = display_function(function);
+            // A placeholder's signature did not parse (D227): no detail to show.
+            auto detail = function.placeholder ? std::string() : display_function(function);
             if (dot != std::string::npos) {
                 auto owner = structures.find(function.name.substr(0, dot));
                 auto item = symbol(function.name.substr(dot + 1), 6, detail, lines, function.span,
@@ -1232,7 +1242,8 @@ class Server {
         auto root = symbol(display_type(Type{module.name}), 2, "", lines, {0, text.size()},
                            module_name, utf8);
         root.set("children", std::move(symbols));
-        return Json::array().push(std::move(root));
+        document.symbols = Json::array().push(std::move(root));
+        return *document.symbols;
     }
     // The checker-recorded link under `offset`, else a type path resolved by the checker.
     static std::optional<SymbolReference> resolve_at(Analysis& analysis, size_t offset) {

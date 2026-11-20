@@ -2896,7 +2896,8 @@ class Checker {
     // unsupported.
     void constants() {
         for (auto& f : module.functions) {
-            if (!f.destructor_target.empty() || f.poisoned) {
+            // A parser placeholder (D227) registers poisoned: calls to it abort silently.
+            if (!f.destructor_target.empty() || (f.poisoned && !f.placeholder)) {
                 continue;
             }
             if (!recover(s, [&] {
@@ -2909,7 +2910,7 @@ class Checker {
             }
         }
         for (auto& c : module.constants) {
-            if (c.poisoned || recover(s, [&] { constant(c); })) {
+            if (!c.placeholder && (c.poisoned || recover(s, [&] { constant(c); }))) {
                 continue;
             }
             // Still bound, so uses abort silently instead of reporting an unknown name.
@@ -2974,7 +2975,9 @@ class Checker {
             });
         }
         for (auto& f : module.functions) {
-            if (f.poisoned) {
+            // A body the parser resynced (D227) lost statements: checking it would report
+            // their missing bindings, so only its signature is checked.
+            if (f.poisoned || f.partial_body) {
                 continue;
             }
             const auto depth = scopes.size();
@@ -3028,6 +3031,19 @@ class Phases {
         if (!declaration.poisoned && !recover(source, body)) {
             declaration.poisoned = true;
             ++poisonings;
+        }
+    }
+    // The declare pass: a parser placeholder (D227) registers like any declaration and stays
+    // poisoned, so uses abort silently. One that fails to register (a duplicate) is an ordinary
+    // poisoned duplicate from then on.
+    template <typename Declaration, typename Body>
+    void enter(Source& source, Declaration& declaration, Body&& body) {
+        if (!declaration.placeholder) {
+            each(source, declaration, body);
+        } else if (recover(source, body)) {
+            ++poisonings;
+        } else {
+            declaration.placeholder = false;
         }
     }
     bool poisoned_nominal(const Type& type) const {
@@ -3193,7 +3209,7 @@ class Phases {
                 recover(source, [&] { declare(import.alias, import.span); });
             }
             for (auto& structure : unit->module.structures) {
-                each(source, structure, [&] {
+                enter(source, structure, [&] {
                     declare(structure.name, structure.span);
                     structure.module_name = unit->module.name;
                     structure.type = Type{unit->module.name + "." + structure.name};
@@ -3202,7 +3218,7 @@ class Phases {
                 });
             }
             for (auto& enumeration : unit->module.enumerations) {
-                each(source, enumeration, [&] {
+                enter(source, enumeration, [&] {
                     declare(enumeration.name, enumeration.span);
                     enumeration.module_name = unit->module.name;
                     enumeration.type = Type{unit->module.name + '.' + enumeration.name};
@@ -3215,19 +3231,19 @@ class Phases {
             module.constant_index = std::make_unique<std::map<std::string, size_t>>();
             module.alias_index = std::make_unique<std::map<std::string, size_t>>();
             for (size_t i = 0; i < module.constants.size(); ++i) {
-                each(source, module.constants[i], [&] {
+                enter(source, module.constants[i], [&] {
                     declare(module.constants[i].name, module.constants[i].span);
                     (*module.constant_index)[module.constants[i].name] = i;
                 });
             }
             for (size_t i = 0; i < module.aliases.size(); ++i) {
-                each(source, module.aliases[i], [&] {
+                enter(source, module.aliases[i], [&] {
                     declare(module.aliases[i].name, module.aliases[i].span);
                     (*module.alias_index)[module.aliases[i].name] = i;
                 });
             }
             for (auto& f : unit->module.functions) {
-                each(source, f, [&] { declare(f.name, f.span); });
+                enter(source, f, [&] { declare(f.name, f.span); });
             }
             for (auto& f : unit->module.functions) {
                 f.link_name = "crux_fn_" + unit->module.name + '$' + f.name;

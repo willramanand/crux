@@ -4400,6 +4400,44 @@ fn main(): i32 {
         self.assertEqual(len(data["diagnostics"]),2)
         self.assertTrue(all(Path(d["primary_span"]["file"]).name=="dep.cx" for d in data["diagnostics"]))
 
+    def test_syntax_recovery_checks_what_parsed(self):
+        # R3b.2 (editor-tooling-r3.md D203, D227): past recovered syntax errors the file still
+        # type-checks; a resynced body is skipped, a declaration that failed to parse stays as a
+        # silent placeholder, and nothing is ever lowered.
+        def run(command, text, *options):
+            source = self.fixture(text)
+            data = self.envelope(self.invoke(command, source, "--format", "json", *options))
+            self.assertEqual(data["status"], "error", data)
+            return source, [d["code"] for d in data["diagnostics"]], data["checks"]
+        # A syntax error in a() and a type error in b(): both report, syntax first (D202);
+        # b() still calls a() through its signature.
+        _, codes, checks = run("check", "module p; fn a(): i32 { let x = ; return x; } "
+                                        "fn b() { let n: i32 = a(); let y: bool = n; } fn main() {}")
+        self.assertEqual(codes, ["E0003", "E0102"])
+        self.assertEqual((checks["syntax"], checks["types"], checks["ownership"]),
+                         ("failed", "failed", "not_run"))
+        # Broken signatures and declarations: uses stay silent (no E0100 cascade); an
+        # unrelated body still reports.
+        broken = ("module p; fn a(x: ): i32 { return 1; } struct S { v: ; } const C: i32 = ; "
+                  "type T = ; enum E { , } fn use() { let r: i32 = a(1); } fn s() { let s = S{v: 1}; } "
+                  "fn c(): i32 { return C; } fn t(v: T) {} fn e(): E { return E::q; } "
+                  "fn main() { let z: bool = 2; }")
+        _, codes, _ = run("check", broken)
+        self.assertEqual(codes, ["E0003"] * 5 + ["E0102"])
+        # An incomplete file never produces an object, even when what parsed type-checks.
+        for text in ("module p; fn main() { let z: i32 = 2; ",
+                     "module p; fn main(): i32 { let z: i32 = ; return 0; }",
+                     "module p; fn helper( fn main() {}"):
+            with self.subTest(text=text):
+                source = self.fixture(text)
+                executable = source.parent / "must-not-exist.exe"
+                data = self.envelope(self.invoke("build", source, "-o", executable, "--format", "json"))
+                self.assertEqual(data["status"], "error", data)
+                self.assertTrue(all(d["code"] == "E0003" for d in data["diagnostics"]), data)
+                self.assertEqual(data["checks"]["types"], "not_run", data)
+                self.assertNotEqual(data["checks"].get("code_generation"), "passed", data)
+                self.assertFalse(executable.exists())
+
     def test_syntax_addendum_seeds(self):
         capabilities=json.loads(self.invoke("capabilities","--format","json").stdout)
         self.assertEqual(capabilities["syntax_addendum_version"],"0.3-draft")

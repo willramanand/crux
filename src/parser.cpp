@@ -157,6 +157,26 @@ class Parser {
         mark(ts[pos - 1], role);
     }
     size_t pos = 0;
+    // Statement-level resyncs so far: a function body that needed one is marked partial (D227).
+    size_t resyncs = 0;
+    // The declaration being parsed, from its name on: when it fails, a poisoned placeholder keeps
+    // the name, so uses stay silent instead of reporting an unknown name (R3b.2, D227).
+    struct Pending {
+        enum class Kind {
+            None,
+            Function,
+            Constant,
+            Alias,
+            Structure,
+            Enumeration
+        } kind = Kind::None;
+        std::string name;
+        size_t start = 0;
+        bool visible = false;
+        std::vector<TargetPredicate> conditions;
+    } pending;
+    // A function whose signature parsed and whose body then failed at declaration level.
+    std::optional<Function> partial;
     std::optional<Token> type_remainder;
     size_t depth = 0;
     // Recursion guards derived from this thread's stack (stack.hpp). Later passes recurse once
@@ -225,7 +245,7 @@ class Parser {
         while (peek().kind != Token::End) {
             if (braces == 0) {
                 if (declaration && (at("fn") || at("pub") || at("public") || at("const") ||
-                                    at("struct") || at("enum") || at("drop"))) {
+                                    at("type") || at("struct") || at("enum") || at("drop"))) {
                     return;
                 }
                 if (!declaration && (at("}") || statement_starts.contains(peek().text))) {
@@ -770,6 +790,7 @@ class Parser {
                 b->statements.push_back(stmt());
             } catch (const Stop&) {
                 recover(origin, false);
+                ++resyncs;
             }
         }
         b->span.end = need("}").span.end;
@@ -912,10 +933,14 @@ class Parser {
         bool declarations_started = false;
         while (peek().kind != Token::End) {
             auto origin = pos;
+            pending = {};
+            partial.reset();
             try {
                 auto conditions = target_annotations();
                 auto declaration_start =
                     conditions.empty() ? peek().span.start : conditions.front().span.start;
+                pending.start = declaration_start;
+                pending.conditions = conditions;
                 if (eat("import")) {
                     if (declarations_started) {
                         s.fail("E0003", "imports must precede other declarations",
@@ -943,6 +968,7 @@ class Parser {
                 f.span.start = declaration_start;
                 f.target_conditions = std::move(conditions);
                 f.public_symbol = visibility();
+                pending.visible = f.public_symbol;
                 if (at("inline") || at("noinline")) {
                     f.inline_hint = take().text;
                     if (!at("fn")) {
@@ -952,6 +978,7 @@ class Parser {
                 }
                 if (eat("const")) {
                     auto name = identifier();
+                    expect(Pending::Kind::Constant, name.text);
                     need(":");
                     auto ty = type();
                     need("=");
@@ -968,6 +995,7 @@ class Parser {
                 }
                 if (eat("type")) {
                     auto name = identifier();
+                    expect(Pending::Kind::Alias, name.text);
                     need("=");
                     auto target = type();
                     auto end = need(";");
@@ -981,6 +1009,7 @@ class Parser {
                     Enumeration enumeration;
                     enumeration.span.start = f.span.start;
                     enumeration.name = identifier().text;
+                    expect(Pending::Kind::Enumeration, enumeration.name);
                     enumeration.module_name = m.name;
                     enumeration.public_symbol = f.public_symbol;
                     enumeration.target_conditions = std::move(f.target_conditions);
@@ -1015,6 +1044,7 @@ class Parser {
                     Structure structure;
                     structure.span.start = f.span.start;
                     structure.name = identifier().text;
+                    expect(Pending::Kind::Structure, structure.name);
                     structure.module_name = m.name;
                     structure.public_symbol = f.public_symbol;
                     structure.target_conditions = std::move(f.target_conditions);
@@ -1093,6 +1123,8 @@ class Parser {
                 if (!f.destructor_target.empty()) {
                     f.destructor_target = f.name;
                     f.name = "$drop." + f.name;
+                } else {
+                    expect(Pending::Kind::Function, f.name); // destructors are never named
                 }
                 if (at("<")) {
                     s.fail("E0901", "generic functions are not implemented", peek().span);
@@ -1126,14 +1158,99 @@ class Parser {
                     }
                     f.borrow_from = identifier().text;
                 }
-                f.body = block();
+                const size_t resyncs_before = resyncs;
+                try {
+                    f.body = block();
+                } catch (const Stop&) {
+                    if (f.destructor_target.empty()) {
+                        partial = std::move(f);
+                    }
+                    throw;
+                }
+                f.partial_body = resyncs != resyncs_before;
                 f.span.end = f.body->span.end;
                 m.functions.push_back(std::move(f));
             } catch (const Stop&) {
                 recover(origin, true);
+                keep_failed(m);
             }
         }
         return m;
+    }
+    void expect(Pending::Kind kind, const std::string& name) {
+        pending.kind = kind;
+        pending.name = name;
+    }
+    // After a declaration-level resync: a function whose signature parsed stays, its body
+    // partial; any other named declaration leaves a poisoned placeholder (D227).
+    void keep_failed(Module& m) {
+        const Span span{pending.start, pos > 0 ? ts[pos - 1].span.end : pending.start};
+        auto empty_body = [&] {
+            auto body = std::make_unique<Stmt>();
+            body->kind = Stmt::Block;
+            body->span = {span.end, span.end};
+            return body;
+        };
+        if (partial) {
+            partial->partial_body = true;
+            partial->body = empty_body();
+            partial->span.end = span.end;
+            m.functions.push_back(std::move(*partial));
+            partial.reset();
+            return;
+        }
+        switch (pending.kind) {
+        case Pending::Kind::None:
+            return;
+        case Pending::Kind::Function: {
+            Function f;
+            f.name = pending.name;
+            f.span = span;
+            f.public_symbol = pending.visible;
+            f.result = Type{"void"};
+            f.body = empty_body();
+            f.target_conditions = std::move(pending.conditions);
+            f.poisoned = f.placeholder = true;
+            m.functions.push_back(std::move(f));
+            return;
+        }
+        case Pending::Kind::Constant: {
+            Constant c{pending.name, {}, Type{}, nullptr, span, pending.visible};
+            c.target_conditions = std::move(pending.conditions);
+            c.poisoned = c.placeholder = true;
+            m.constants.push_back(std::move(c));
+            return;
+        }
+        case Pending::Kind::Alias: {
+            TypeAlias alias{pending.name, Type{}, span, pending.visible};
+            alias.target_conditions = std::move(pending.conditions);
+            alias.poisoned = alias.placeholder = true;
+            m.aliases.push_back(std::move(alias));
+            return;
+        }
+        case Pending::Kind::Structure: {
+            Structure structure;
+            structure.name = pending.name;
+            structure.module_name = m.name;
+            structure.span = span;
+            structure.public_symbol = pending.visible;
+            structure.target_conditions = std::move(pending.conditions);
+            structure.poisoned = structure.placeholder = true;
+            m.structures.push_back(std::move(structure));
+            return;
+        }
+        case Pending::Kind::Enumeration: {
+            Enumeration enumeration;
+            enumeration.name = pending.name;
+            enumeration.module_name = m.name;
+            enumeration.span = span;
+            enumeration.public_symbol = pending.visible;
+            enumeration.target_conditions = std::move(pending.conditions);
+            enumeration.poisoned = enumeration.placeholder = true;
+            m.enumerations.push_back(std::move(enumeration));
+            return;
+        }
+        }
     }
 };
 Module parse(Source& source, const std::vector<Token>& tokens, SyntaxLayout* layout) {

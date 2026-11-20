@@ -700,6 +700,11 @@ struct Function {
     // The declaration failed to check (editor-tooling-r3.md D201): a use of it aborts the using
     // declaration silently, so one error never cascades.
     bool poisoned = false;
+    // Parser recovery (R3b.2, D227). placeholder: the signature failed to parse; the name is
+    // kept (poisoned) so uses abort silently instead of reporting an unknown name. partial_body:
+    // the body needed a resync; the signature checks and stays callable, the body is not checked.
+    bool placeholder = false;
+    bool partial_body = false;
 };
 struct Constant {
     std::string name, link_name;
@@ -709,7 +714,8 @@ struct Constant {
     bool public_symbol;
     int symbol = -1;
     std::vector<TargetPredicate> target_conditions = {};
-    bool poisoned = false; // failed to check; uses abort silently (D201)
+    bool poisoned = false;    // failed to check; uses abort silently (D201)
+    bool placeholder = false; // failed to parse; kept by name, poisoned (R3b.2, D227)
 };
 struct Import {
     std::string path, alias;
@@ -730,7 +736,8 @@ struct Structure {
     Function* destructor = nullptr;
     std::vector<Field> fields;
     std::vector<TargetPredicate> target_conditions = {};
-    bool poisoned = false; // failed to check; uses abort silently (D201)
+    bool poisoned = false;    // failed to check; uses abort silently (D201)
+    bool placeholder = false; // failed to parse; kept by name, poisoned (R3b.2, D227)
 };
 struct Variant {
     std::string name;
@@ -744,7 +751,8 @@ struct Enumeration {
     bool public_symbol = false;
     std::vector<Variant> variants;
     std::vector<TargetPredicate> target_conditions = {};
-    bool poisoned = false; // failed to check; uses abort silently (D201)
+    bool poisoned = false;    // failed to check; uses abort silently (D201)
+    bool placeholder = false; // failed to parse; kept by name, poisoned (R3b.2, D227)
 };
 struct GlobalDeclaration {
     std::string name;
@@ -769,7 +777,8 @@ struct TypeAlias {
     size_t depth = 0;
     // Nested result positions of `resolved`, counted with multiplicity (saturating).
     size_t result_positions = 0;
-    bool poisoned = false; // failed to check; uses abort silently (D201)
+    bool poisoned = false;    // failed to check; uses abort silently (D201)
+    bool placeholder = false; // failed to parse; kept by name, poisoned (R3b.2, D227)
 };
 struct Module {
     std::string name;

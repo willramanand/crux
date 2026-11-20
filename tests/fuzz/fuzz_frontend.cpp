@@ -65,11 +65,16 @@ void run_stage(crux::Source& source) {
         return;
     }
     auto module = parse(source, tokens);
-    if (CRUX_FUZZ_STAGE == 1 || !source.diagnostics.empty()) {
+    if (CRUX_FUZZ_STAGE == 1) {
         return;
     }
+    // Recovered syntax errors still load and check, as in the driver and the editor (D227).
+    const bool syntax_failed = !source.diagnostics.empty();
     auto program = load_program(source, std::move(module), empty_module_root());
     check(program, false);
+    if (syntax_failed) {
+        throw Stop{}; // a diagnosed input; never borrow-checked
+    }
     if constexpr (CRUX_FUZZ_STAGE == 3) {
         uint64_t work = 0;
         check_borrows(program, work);

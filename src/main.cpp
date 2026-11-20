@@ -515,14 +515,13 @@ static int run_compiler(int argc, char** argv) {
             return lex(source);
         });
         auto module = timings.measure("parse", [&] { return parse(source, tokens); });
-        if (!source.diagnostics.empty()) {
-            throw Stop{};
-        }
+        // Recovered syntax errors: what parsed still loads and type-checks (D203, D227).
+        const bool syntax_failed = !source.diagnostics.empty();
         auto program = timings.measure("load_modules", [&] {
             return load_program(source, std::move(module), module_root,
                                 source_plan ? &*source_plan : nullptr, *selected);
         });
-        checks[active] = "passed";
+        checks[active] = syntax_failed ? "failed" : "passed";
         const auto& entry_module = program.units[0]->module;
         auto protects_input = [&](const fs::path& destination) {
             if (!source_plan_path.empty() && same_path(destination, source_plan_path)) {
@@ -548,6 +547,12 @@ static int run_compiler(int argc, char** argv) {
         }
         active = "types";
         timings.measure("resolve_and_typecheck", [&] { check(program, command != "check"); });
+        if (syntax_failed) {
+            // Types covered only what parsed (it stays not_run unless it failed); an incomplete
+            // file is never borrow-checked or lowered (D227).
+            active.clear();
+            throw Stop{};
+        }
         checks[active] = "passed";
         active = "ownership";
         timings.measure("reference_loans",

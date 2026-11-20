@@ -15,7 +15,7 @@ Sources: `src/lsp_server.cpp` (transport, documents, analysis, requests), `src/l
 | Cancellation | `$/cancelRequest` is applied as soon as it arrives, ahead of queue order. A cancelled request is answered with -32800 and never also with a result. Cancellation is checked before and after the work; analysis itself is not interrupted mid-run. |
 | Unknown methods | Requests get -32601. Notifications are ignored. |
 | Diagnostics | `textDocument/publishDiagnostics` with `version`. Compiler errors are severity 1 with the compiler code (`E....`). |
-| Document symbols | Hierarchical: module, then structs (fields, methods), enums (variants), functions and constants. Built from the current text's syntax tree only, so a text with recovered syntax errors still lists what parsed and a text that cannot be parsed lists nothing. |
+| Document symbols | Hierarchical: module, then structs (fields, methods), enums (variants), functions and constants. Built from the current text's syntax tree only, so a text with recovered syntax errors still lists what parsed (a declaration that failed to parse is listed by name). A text that cannot be parsed keeps the outline of the last text that did; its ranges may trail the edit. |
 | Hover | Rendered declaration (`fn` signature, `struct`, field `name: type`, enum, variant, `const`, `let`/`var` local with type, `module`). Covers locals, parameters, calls, methods, fields, struct initializers and field labels, enum variants, constants, type paths, module qualifiers and imported aliases. |
 | Definition | Location of the defining identifier, across modules and packages. |
 | Formatting | `textDocument/formatting` and `rangeFormatting` call the shared `format_source` with `format_configuration` discovery, the same as `crux fmt`. |
@@ -113,7 +113,7 @@ A refused document gets one error diagnostic (`E0002`) and a type 1 `showMessage
 - No completion, signature help, references, rename, semantic tokens or code actions. Those are stages E2/E3.
 - `tests/test_lsp.py` passes on Windows x64 and on WSL Ubuntu (Linux x64 Debug, clang 23). The rest of the CTest suite was run on Windows only for this stage.
 - Only `file:` URIs are supported. On Windows the frontend keeps narrow (code-page) paths, so a path containing characters outside the active code page gets an `E9000` diagnostic instead of analysis.
-- No last-good-analysis fallback: hover and definition on text that fails early return `null`.
+- Recovered syntax errors in the open document no longer stop analysis: what parsed is type-checked, so hover and definition keep working in the other functions (a function whose body needed a resync is not checked; a declaration that failed to parse stays as a silent placeholder). A syntax error in an imported file, or a text with no syntax tree, still stops the analysis. There is no last-good-analysis fallback for hover and definition: they return `null` then, because old positions are never reused (only the document outline is kept).
 - Requirements for the editor packages (`editors/`) and acceptance in real editors are tracked separately. Protocol tests alone do not pass the E1a/E1b milestone.
 
 ## Status (E1b)

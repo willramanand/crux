@@ -524,7 +524,7 @@ class LspTests(unittest.TestCase):
             self.assertTrue(errors(client.diagnostics(path,version)),text[:40])
             for method in ('textDocument/hover','textDocument/definition'):
                 client.request(method,{'textDocument':{'uri':uri(path)},'position':{'line':1,'character':3}})
-            # Recovered syntax trees still list symbols; an unparseable text lists none.
+            # Recovered syntax trees still list symbols; an unparseable text keeps the last outline.
             symbols=client.result('textDocument/documentSymbol',{'textDocument':{'uri':uri(path)}})
             self.assertIsInstance(symbols,list)
             self.assertEqual(client.result('textDocument/formatting',{'textDocument':{'uri':uri(path)},
@@ -696,6 +696,49 @@ class LspTests(unittest.TestCase):
         hover=client.result('textDocument/hover',{'textDocument':{'uri':uri(path)},
             'position':position(text,text.index('Point',text.index('type P'))+1,False)})
         self.assertIsNotNone(hover,'a declared struct still resolves')
+        client.alive()
+        self.assertEqual(client.stop(),0)
+
+    def test_syntax_error_keeps_semantic_analysis(self):
+        # R3b.2 (D227): a syntax error in one function no longer switches off checking, hover
+        # or definition in the others.
+        text=('module main;\n\nstruct Point {\n    x: i32;\n}\n\n'
+              'fn a(): i32 {\n    let broken = ;\n    return 1;\n}\n\n'
+              'fn b(p: Point): i32 {\n    let total: i32 = a() + p.x;\n    let flag: bool = total;\n    return total;\n}\n\n'
+              'fn main() {\n}\n')
+        path=self.write('main.cx',text)
+        client=self.client()
+        client.open(path,text)
+        problems=errors(client.diagnostics(path))
+        self.assertEqual([p['code'] for p in problems],['E0003','E0102'],problems)
+        self.assertEqual(problems[0]['range']['start']['line'],7)
+        self.assertEqual(problems[1]['range']['start']['line'],13)
+        def request(needle,occurrence=0):
+            index=-1
+            for _ in range(occurrence+1): index=text.index(needle,index+1)
+            return {'textDocument':{'uri':uri(path)},'position':position(text,index+1,False)}
+        hover=client.result('textDocument/hover',request('total',1))
+        self.assertIsNotNone(hover)
+        self.assertIn('let total: i32',hover['contents']['value'])
+        self.assertIn('struct Point',client.result('textDocument/hover',request('Point',1))['contents']['value'])
+        definition=client.result('textDocument/definition',request(' a() +'))
+        self.assertIsNotNone(definition)
+        self.assertEqual(definition['range']['start'],position(text,text.index('fn a')+3,False))
+        # A broken signature or declaration leaves a silent placeholder: no E0100 cascade.
+        broken=text.replace('fn a(): i32','fn a(: i32').replace('    x: i32;','    x: ;')
+        client.notify('textDocument/didChange',{'textDocument':{'uri':uri(path),'version':2},
+                                                'contentChanges':[{'text':broken}]})
+        problems=errors(client.diagnostics(path,2))
+        self.assertEqual([p['code'] for p in problems],['E0003','E0003'],problems)
+        # A text with no syntax tree keeps the last outline instead of an empty one.
+        outline=client.result('textDocument/documentSymbol',{'textDocument':{'uri':uri(path)}})
+        names=[s['name'] for s in outline[0]['children']]
+        self.assertEqual(sorted(names),['Point','a','b','main'])
+        fatal='module main;\n\nfn a() { '+'('*5000+' }\n'
+        client.notify('textDocument/didChange',{'textDocument':{'uri':uri(path),'version':3},
+                                                'contentChanges':[{'text':fatal}]})
+        self.assertTrue(errors(client.diagnostics(path,3)))
+        self.assertEqual(client.result('textDocument/documentSymbol',{'textDocument':{'uri':uri(path)}}),outline)
         client.alive()
         self.assertEqual(client.stop(),0)
 
