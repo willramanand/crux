@@ -15,6 +15,7 @@ bool identifier_char(char c) {
 // The part of [start, end) without leading / trailing whitespace.
 Span trimmed(const std::string& text, size_t start, size_t end) {
     end = std::min(end, text.size());
+    start = std::min(start, end);
     while (start < end && blank(text[start])) {
         ++start;
     }
@@ -43,6 +44,7 @@ class BlankRuns {
     // The part of [start, end) without leading / trailing whitespace; same result as trimmed().
     Span trimmed(size_t start, size_t end) const {
         end = std::min(end, size_);
+        start = std::min(start, end);
         if (const auto* run = covering(start); run != nullptr && start < end) {
             start = std::min(run->end, end);
         }
@@ -182,7 +184,9 @@ Json Server::selection_ranges(Document& document, const Json& params) const {
     const LineIndex lines(text);
     std::vector<size_t> offsets;
     for (const auto& position : params.get("positions")->items()) {
-        offsets.push_back(lines.offset(&position, utf8).value_or(0));
+        // Positions were validated; a past-the-end one clamps to the text end, never to 0.
+        offsets.push_back(
+            std::min(lines.offset(&position, utf8).value_or(text.size()), text.size()));
     }
     auto sorted = offsets;
     std::sort(sorted.begin(), sorted.end());

@@ -34,6 +34,7 @@ TextScan scan_text(const std::string& text, const std::vector<size_t>& probes) {
     const size_t size = text.size();
     if (size >= TextScan::unclosed - 1) {
         out.truncated = true;
+        out.innermost.assign(probes.size(), TextScan::unseen);
         out.cut_begin.assign(2, 0);
         return out;
     }
@@ -84,7 +85,11 @@ TextScan scan_text(const std::string& text, const std::vector<size_t>& probes) {
         } else if (c == '"') {
             size_t j = i + 1;
             while (j < size && text[j] != '"' && text[j] != '\n' && text[j] != '\r') {
-                j += text[j] == '\\' ? 2 : 1;
+                // An escape never takes the line break: the literal ends at the newline, as
+                // in the lexer.
+                const bool escape =
+                    text[j] == '\\' && j + 1 < size && text[j + 1] != '\n' && text[j + 1] != '\r';
+                j += escape ? 2 : 1;
             }
             j = std::min(j, size);
             const bool closed = j < size && text[j] == '"';
@@ -133,7 +138,14 @@ TextScan scan_text(const std::string& text, const std::vector<size_t>& probes) {
         }
         i = next;
     }
-    settle(SIZE_MAX);
+    if (out.truncated) {
+        // Past the stop the frames are unknown: not "document level", which would let a caller
+        // treat a probe deep inside unseen brackets as top-level text.
+        std::fill(out.innermost.begin() + static_cast<std::ptrdiff_t>(probe), out.innermost.end(),
+                  TextScan::unseen);
+    } else {
+        settle(SIZE_MAX);
+    }
     if (import_start && !out.truncated) {
         out.imports.push_back({*import_start, size});
     }

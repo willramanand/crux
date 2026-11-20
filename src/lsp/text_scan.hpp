@@ -27,12 +27,13 @@ struct ScanToken {
 };
 struct TextScan {
     static constexpr uint32_t unclosed = UINT32_MAX;
-    std::vector<ScanFrame> frames;   // in opener order
-    std::vector<ScanToken> tokens;   // strings and comments in text order
-    std::vector<Span> imports;       // `import ... ;` at document level
-    std::vector<int32_t> innermost;  // per requested probe offset: innermost open frame or -1
-    bool truncated = false;          // the work bound was hit; the rest of the text is unseen
-    std::vector<uint32_t> cut_begin; // CSR over `sorted_cuts`: frame f -> [f + 1, f + 2)
+    static constexpr int32_t unseen = -2; // `innermost` for a probe past a truncated scan
+    std::vector<ScanFrame> frames;        // in opener order
+    std::vector<ScanToken> tokens;        // strings and comments in text order
+    std::vector<Span> imports;            // `import ... ;` at document level
+    std::vector<int32_t> innermost;       // per probe offset: innermost open frame, -1, or `unseen`
+    bool truncated = false;               // the work bound was hit; the rest of the text is unseen
+    std::vector<uint32_t> cut_begin;      // CSR over `sorted_cuts`: frame f -> [f + 1, f + 2)
     std::vector<ScanCut> sorted_cuts;
     std::span<const ScanCut> cuts(int32_t frame) const {
         const auto slot = static_cast<size_t>(frame) + 1;

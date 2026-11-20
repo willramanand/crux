@@ -932,6 +932,31 @@ class Checker {
     // One entry per enclosing loop: whether a `break` targets it.
     std::vector<bool> loop_breaks;
     bool constant_initializer = false;
+    // The per-expression state a Stop can leave behind mid-expression, restored on scope exit
+    // (a balanced expression already restored it, so restoring again is a no-op).
+    class Unwind {
+        Checker& checker;
+        size_t depth, loops;
+        bool constant, unsized;
+
+      public:
+        explicit Unwind(Checker& owner)
+            : checker(owner), depth(owner.scopes.size()), loops(owner.loop_breaks.size()),
+              constant(owner.constant_initializer), unsized(owner.allow_unsized) {}
+        Unwind(const Unwind&) = delete;
+        Unwind& operator=(const Unwind&) = delete;
+        ~Unwind() {
+            // pop_back, not resize: shrinking never allocates, and a destructor must not throw.
+            while (checker.scopes.size() > depth) {
+                checker.scopes.pop_back();
+            }
+            while (checker.loop_breaks.size() > loops) {
+                checker.loop_breaks.pop_back();
+            }
+            checker.constant_initializer = constant;
+            checker.allow_unsized = unsized;
+        }
+    };
     Type result;
     // The function whose body is being checked (null outside bodies: constants, defaults).
     Function* current_function = nullptr;
@@ -3038,6 +3063,9 @@ class Checker {
             return;
         }
         for (size_t i = instance ? 1 : 0; i < e->args.size(); ++i) {
+            // A Stop mid-argument (a match arm's scope, a loop, a slice base) must not leak
+            // into the next argument.
+            const Unwind restore(*this);
             try {
                 expression(e->args[i]);
             } catch (const Stop&) { // NOLINT(bugprone-empty-catch): errors dropped on purpose
@@ -3154,14 +3182,8 @@ class Checker {
             if (f.poisoned || f.partial_body) {
                 continue;
             }
-            const auto depth = scopes.size();
-            const auto loops = loop_breaks.size();
-            if (!recover(s, [&] { body(f); })) {
-                scopes.resize(depth);
-                loop_breaks.resize(loops);
-                constant_initializer = false;
-                allow_unsized = false;
-            }
+            const Unwind restore(*this);
+            recover(s, [&] { body(f); });
         }
     }
     void body(Function& f) {

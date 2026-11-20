@@ -415,7 +415,8 @@ re-pinned after any grammar commit is rewritten.
 - `checker.cpp`: `probe_arguments` checks the argument expressions of a wrong-arity call in a probe analysis before the
   E0102 throw, so `add(add(1, |` (outer call closed by the probe text) still reaches the inner callee.
 - Hover appends the `///` block after the code fence (not for locals); the 64 KiB cap covers both (code block cut first).
-- Server: `ParamShape::Positions` (<= 256 positions, each valid, else -32602), `RequestSpec.max_ranges`; capabilities
+- Server: `ParamShape::Positions` (<= 256 positions, each valid, else -32602); caps in bounds.hpp (`max_folding_ranges`, `max_selection_positions`,
+  `max_selection_levels`, `max_scan_items`); capabilities
   `signatureHelpProvider {["(", ","], retrigger [","]}`, `foldingRangeProvider`, `selectionRangeProvider`.
 - Tests (old R3b.6 binary fails all new ones): `test_signature_help` (functions, methods, static, nested calls, active
   parameter, null cases, non-BMP block comment before the call in both encodings, counters),

@@ -1470,6 +1470,29 @@ class LspTests(unittest.TestCase):
         self.assertEqual(again['probe_hits']-after['probe_hits'],1)
         self.assertEqual(client.stop(),0)
 
+    def test_signature_help_probe_arguments_do_not_leak_state(self):
+        # D235 review: a failed argument of a wrong-arity call (here a match arm that binds `add`
+        # and then fails) must not leave its scope for the next argument, where `add` would
+        # shadow the function and end the probe before the call under the cursor is indexed.
+        text=('module main;\n\n/// Adds two numbers.\nfn add(a: i32, b: i32): i32 {\n    return a + b;\n}\n\n'
+              'enum Kind {\n    small,\n    large { add: i32 },\n}\n\n'
+              'fn main(): i32 {\n    let k = Kind.small;\n    //BODY\n    return 0;\n}\n')
+        path=self.write('main.cx',text)
+        client=self.client()
+        client.open(path,text)
+        self.assertEqual(errors(client.diagnostics(path)),[])
+        fragment='let r = add(match k { .large { add } => add + nope, .small => 0, }, 7, add(1, |'
+        edited=text.replace('//BODY',fragment.replace('|',''))
+        offset=text.index('//BODY')+fragment.index('|')
+        client.notify('textDocument/didChange',{'textDocument':{'uri':uri(path),'version':2},
+                                                'contentChanges':[{'text':edited}]})
+        result=client.result('textDocument/signatureHelp',{'textDocument':{'uri':uri(path)},
+                                                          'position':position(edited,offset,False)})
+        self.assertIsNotNone(result)
+        self.assertEqual(result['signatures'][0]['label'],'fn add(a: i32, b: i32): i32')
+        self.assertEqual(result['activeParameter'],1)
+        self.assertEqual(client.stop(),0)
+
     def test_signature_help_label_is_capped(self):
         params=', '.join(f'p{i:05}: u8' for i in range(8000))
         text=(f'module main;\n\n/// Wide.\nfn wide({params}): i32 {{\n    return 0;\n}}\n\n'
@@ -1704,6 +1727,54 @@ class LspTests(unittest.TestCase):
             self.assertEqual(node['range']['start'],{'line':0,'character':0})
             self.assertEqual(node['range']['end'],{'line':blanks,'character':2})
         self.assertLess(elapsed,4) # ~12 s with a byte walk per position (Debug)
+        client.alive()
+        self.assertEqual(client.stop(),0)
+
+    def test_scan_probes_past_the_work_bound_see_no_brackets(self):
+        # The text scan stops after max_scan_items (2 Mi) items; a probe past the stop has no
+        # known frame, so selection gives the word and the document, never the frame the scan
+        # happened to be in when it stopped.
+        text='fn main() {\n    let v = f('+','*(2*1024*1024+64)+' tail);\n}\n'
+        path=self.write('main.cx',text)
+        client=self.client()
+        client.open(path,text)
+        client.diagnostics(path)
+        self.assertEqual(self.chain(client,path,text,'tail'),['tail',text])
+        client.alive()
+        self.assertEqual(client.stop(),0)
+
+    def test_folding_sees_past_a_backslash_at_a_string_line_end(self):
+        # A text literal ends at the line break even after a backslash (the lexer does the same),
+        # so the brackets on the next lines still fold.
+        text='fn a() {\n    let s = "x\\\n    call(\n        1,\n    );\n}\n'
+        path=self.write('main.cx',text)
+        client=self.client()
+        client.open(path,text)
+        client.diagnostics(path)
+        ranges=self.fold(client,path,text,2)
+        self.assertEqual(ranges,[{'startLine':0,'endLine':4},{'startLine':2,'endLine':3}])
+        client.alive()
+        self.assertEqual(client.stop(),0)
+
+    def test_selection_past_the_text_end_clamps_to_the_end(self):
+        text='fn main() {\n    return;\n}\n'
+        path=self.write('main.cx',text)
+        client=self.client()
+        client.open(path,text)
+        client.diagnostics(path)
+        for at in ({'line':99,'character':0},{'line':2,'character':99},{'line':3,'character':7}):
+            with self.subTest(position=at):
+                result=client.result('textDocument/selectionRange',
+                                     {'textDocument':{'uri':uri(path)},'positions':[at]})
+                node=result[0]
+                self.assertEqual(node['range']['start'],node['range']['end'])
+                self.assertGreaterEqual(node['range']['start']['line'],2)
+                while node.get('parent'):
+                    inner=node['range']
+                    node=node['parent']
+                    self.assertLessEqual((node['range']['start']['line'],node['range']['start']['character']),
+                                         (inner['start']['line'],inner['start']['character']))
+                self.assertEqual(node['range']['start'],{'line':0,'character':0})
         client.alive()
         self.assertEqual(client.stop(),0)
 
