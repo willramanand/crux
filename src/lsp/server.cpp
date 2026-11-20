@@ -94,6 +94,7 @@ Json Server::initialize(const Json& params) {
                                 "'");
         }
     }
+    testing = testing_setting(params.get("initializationOptions"));
     initialized = true;
     auto sync = Json::object()
                     .set("openClose", Json::boolean(true))
@@ -112,6 +113,165 @@ Json Server::initialize(const Json& params) {
         .set("serverInfo", Json::object()
                                .set("name", Json::string("crux-lsp"))
                                .set("version", Json::string(CRUX_COMPILER_VERSION)));
+}
+namespace {
+// What a request's params must hold before its handler runs (security: every method declares
+// its schema here; positions are then read through LineIndex::offset, URIs through uri_path).
+enum class ParamShape {
+    None,     // anything (unused)
+    Document, // textDocument.uri: string
+    Position, // + position: {line, character}
+    Range,    // + range: {start, end} positions
+};
+bool valid_position(const Json* position) {
+    if (!position || !position->is_object()) {
+        return false;
+    }
+    for (const auto* key : {"line", "character"}) {
+        const auto value = position->integer_at(key);
+        if (!value || *value < 0 || *value > max_position_value) {
+            return false;
+        }
+    }
+    return true;
+}
+std::string params_problem(ParamShape shape, const Json& params) {
+    if (shape == ParamShape::None) {
+        return {};
+    }
+    const auto* document = params.get("textDocument");
+    if (!document || !document->is_object() || !document->string_at("uri")) {
+        return "params.textDocument.uri must be a string";
+    }
+    if (shape == ParamShape::Position && !valid_position(params.get("position"))) {
+        return "params.position must be {line, character} with integers 0 .. 2^31 - 1";
+    }
+    if (shape == ParamShape::Range) {
+        const auto* range = params.get("range");
+        if (!range || !range->is_object() || !valid_position(range->get("start")) ||
+            !valid_position(range->get("end"))) {
+            return "params.range must be {start, end} positions with integers 0 .. 2^31 - 1";
+        }
+    }
+    return {};
+}
+// A method name echoed in an error, cut on a UTF-8 boundary.
+std::string echoed(const std::string& method) {
+    if (method.size() <= max_echoed_method_bytes) {
+        return method;
+    }
+    size_t cut = max_echoed_method_bytes;
+    while (cut > 0 && (static_cast<unsigned char>(method[cut]) & 0xc0) == 0x80) {
+        --cut;
+    }
+    return method.substr(0, cut) + "...";
+}
+// The first `budget` nodes of a DocumentSymbol tree in preorder; children of a kept node that
+// do not fit are dropped.
+Json first_symbols(const Json& symbols, size_t& budget) {
+    auto kept = Json::array();
+    for (const auto& symbol : symbols.items()) {
+        if (budget == 0) {
+            break;
+        }
+        --budget;
+        auto copy = Json::object();
+        for (const auto& [key, value] : symbol.members()) {
+            copy.set(key, key == "children" ? first_symbols(value, budget) : value);
+        }
+        kept.push(std::move(copy));
+    }
+    return kept;
+}
+size_t count_symbols(const Json& symbols) {
+    size_t total = 0;
+    for (const auto& symbol : symbols.items()) {
+        total += 1;
+        if (const auto* children = symbol.get("children"); children && children->is_array()) {
+            total += count_symbols(*children);
+        }
+    }
+    return total;
+}
+} // namespace
+
+// One row per request method after the lifecycle (initialize / shutdown): its params schema,
+// its response cap, and whether a refused document (over a bound) still answers.
+struct Server::RequestSpec {
+    std::string_view method;
+    ParamShape params = ParamShape::None;
+    size_t max_symbols = 0;       // response cap on a DocumentSymbol tree; 0 = not a list
+    bool answers_refused = false; // false: a refused document answers null
+    bool testing_only = false;    // D216: unknown (-32601) unless crux.testing was set
+    Json (*document_handler)(Server&, Document&, const Json&) = nullptr;
+    Json (*handler)(Server&, const Json&) = nullptr; // no document
+};
+const std::vector<Server::RequestSpec>& Server::request_table() {
+    static const std::vector<RequestSpec> table = {
+        {.method = "textDocument/hover",
+         .params = ParamShape::Position,
+         .answers_refused = true,
+         .document_handler = [](Server& server, Document& document,
+                                const Json& params) { return server.hover(document, params); }},
+        {.method = "textDocument/definition",
+         .params = ParamShape::Position,
+         .answers_refused = true,
+         .document_handler =
+             [](Server& server, Document& document, const Json& params) {
+                 return server.definition(document, params);
+             }},
+        {.method = "textDocument/documentSymbol",
+         .params = ParamShape::Document,
+         .max_symbols = max_document_symbols,
+         .document_handler = [](Server& server, Document& document,
+                                const Json&) { return server.document_symbols(document); }},
+        {.method = "textDocument/formatting",
+         .params = ParamShape::Document,
+         .document_handler = [](Server& server, Document& document,
+                                const Json&) { return server.formatting(document); }},
+        {.method = "textDocument/rangeFormatting",
+         .params = ParamShape::Range,
+         .document_handler =
+             [](Server& server, Document& document, const Json& params) {
+                 return server.range_formatting(document, params);
+             }},
+        {.method = "crux/stats",
+         .testing_only = true,
+         .handler = [](Server& server, const Json& params) { return server.stats_result(params); }},
+    };
+    return table;
+}
+Json Server::capped(const RequestSpec& spec, Json result) {
+    if (!spec.max_symbols || !result.is_array()) {
+        return result;
+    }
+    const auto total = count_symbols(result);
+    if (total <= spec.max_symbols) {
+        return result;
+    }
+    size_t budget = spec.max_symbols;
+    ++stats.truncated_responses;
+    show_message(2, std::string(spec.method) + ": " + std::to_string(total) +
+                        " results, showing the first " + std::to_string(spec.max_symbols));
+    return first_symbols(result, budget);
+}
+Json Server::stats_result(const Json&) {
+    auto requests = Json::object();
+    for (const auto& [method, count] : stats.requests) {
+        requests.set(method, Json::number(count));
+    }
+    size_t analyzed = 0;
+    for (const auto& [key, document] : documents) {
+        analyzed += document.analysis ? 1 : 0;
+    }
+    return Json::object()
+        .set("full_analyses", Json::number(stats.full_analyses))
+        .set("position_indexes", Json::number(stats.position_indexes))
+        .set("truncated_responses", Json::number(stats.truncated_responses))
+        .set("requests", std::move(requests))
+        .set("open_documents", Json::number(static_cast<int64_t>(documents.size())))
+        .set("analyzed_documents", Json::number(static_cast<int64_t>(analyzed)))
+        .set("open_bytes", Json::number(static_cast<int64_t>(open_bytes())));
 }
 void Server::request(const Json& id, const std::string& method, const Json& params) {
     if (method == "initialize") {
@@ -135,31 +295,31 @@ void Server::request(const Json& id, const std::string& method, const Json& para
         send(result_response(id, Json{}));
         return;
     }
-    static const std::set<std::string> document_requests = {
-        "textDocument/hover", "textDocument/definition", "textDocument/documentSymbol",
-        "textDocument/formatting", "textDocument/rangeFormatting"};
-    if (!document_requests.contains(method)) {
-        send(error_response(id, MethodNotFound, "unsupported request: " + method));
+    const auto& table = request_table();
+    const auto spec = std::find_if(table.begin(), table.end(), [&](const RequestSpec& entry) {
+        return entry.method == method && (!entry.testing_only || testing);
+    });
+    if (spec == table.end()) {
+        send(error_response(id, MethodNotFound, "unsupported request: " + echoed(method)));
         return;
     }
-    auto* document = find(&params);
-    if (!document) {
-        send(error_response(id, InvalidParams, "textDocument is not open"));
+    if (const auto problem = params_problem(spec->params, params); !problem.empty()) {
+        send(error_response(id, InvalidParams, problem));
         return;
     }
+    ++stats.requests[method];
     Json result;
-    if (method == "textDocument/hover") {
-        result = hover(*document, params);
-    } else if (method == "textDocument/definition") {
-        result = definition(*document, params);
-    } else if (!document->refused.empty()) {
-        result = Json{};
-    } else if (method == "textDocument/documentSymbol") {
-        result = document_symbols(*document);
-    } else if (method == "textDocument/formatting") {
-        result = formatting(*document);
+    if (spec->handler) {
+        result = spec->handler(*this, params);
     } else {
-        result = range_formatting(*document, params);
+        auto* document = find(&params);
+        if (!document) {
+            send(error_response(id, InvalidParams, "textDocument is not open"));
+            return;
+        }
+        if (document->refused.empty() || spec->answers_refused) {
+            result = capped(*spec, spec->document_handler(*this, *document, params));
+        }
     }
     // A cancellation that arrived during the work still wins; never send both.
     if (take_cancellation(id)) {

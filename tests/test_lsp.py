@@ -988,5 +988,111 @@ class LspTests(unittest.TestCase):
         client.alive()
         self.assertEqual(client.stop(),0)
 
+    # ----- request table (R3b.5): params schemas, response caps, test-only requests -----
+    def test_request_params_are_validated(self):
+        text='module main;\n\nfn main(): i32 {\n    return 0;\n}\n'
+        path=self.write('main.cx',text)
+        client=self.client()
+        client.open(path,text)
+        client.diagnostics(path)
+        document={'uri':uri(path)}
+        good={'line':2,'character':4}
+        bad_positions=[None,{},{'line':2},{'line':-1,'character':0},{'line':2,'character':-5},
+                       {'line':'2','character':4},{'line':2.5,'character':4},
+                       {'line':2,'character':2**31},{'line':2**63,'character':0},[2,4]]
+        for method in ('textDocument/hover','textDocument/definition'):
+            for bad in bad_positions:
+                with self.subTest(method=method,position=bad):
+                    params={'textDocument':document}
+                    if bad is not None: params['position']=bad
+                    response=client.request(method,params)
+                    self.assertEqual(response.get('error',{}).get('code'),-32602,response)
+            self.assertNotIn('error',client.request(method,{'textDocument':document,'position':good}))
+            self.assertNotIn('error',client.request(method,{'textDocument':document,
+                             'position':{'line':2**31-1,'character':2**31-1}}))
+        for bad in (None,{},{'start':good},{'start':good,'end':{'line':-1,'character':0}},'0-1'):
+            with self.subTest(range=bad):
+                params={'textDocument':document,'options':{'tabSize':4,'insertSpaces':True}}
+                if bad is not None: params['range']=bad
+                response=client.request('textDocument/rangeFormatting',params)
+                self.assertEqual(response.get('error',{}).get('code'),-32602,response)
+        for method in ('textDocument/documentSymbol','textDocument/formatting'):
+            for bad in ({},{'textDocument':{}},{'textDocument':{'uri':7}},{'textDocument':'x'}):
+                with self.subTest(method=method,params=bad):
+                    self.assertEqual(client.request(method,bad)['error']['code'],-32602)
+        client.alive()
+        self.assertEqual(client.stop(),0)
+
+    def test_unknown_method_echo_is_bounded(self):
+        client=self.client()
+        response=client.request('x'*100000,{})
+        self.assertEqual(response['error']['code'],-32601)
+        self.assertLess(len(response['error']['message']),200)
+        # A cut never splits a UTF-8 sequence (the reply must stay valid JSON text).
+        response=client.request('é'*1000,{})
+        self.assertLess(len(response['error']['message'].encode()),200)
+        client.alive()
+        self.assertEqual(client.stop(),0)
+
+    def test_document_symbols_are_capped(self):
+        text='module main;\n\n'+''.join(f'const c{i}: i32 = {i};\n' for i in range(1500))
+        text+='\nfn main(): i32 {\n    return 0;\n}\n'
+        path=self.write('main.cx',text)
+        client=self.client()
+        client.open(path,text)
+        client.diagnostics(path)
+        symbols=client.result('textDocument/documentSymbol',{'textDocument':{'uri':uri(path)}})
+        def count(items): return sum(1+count(s.get('children',[])) for s in items)
+        self.assertEqual(count(symbols),1000)
+        self.assertEqual(symbols[0]['name'],'main')
+        notice=client.wait(lambda m: m.get('method')=='window/showMessage')
+        self.assertIn('1502 results, showing the first 1000',notice['params']['message'])
+        client.alive()
+        self.assertEqual(client.stop(),0)
+
+    def test_hover_is_capped(self):
+        params=', '.join(f'p{i:05}: u8' for i in range(8000))
+        text=f'module main;\n\nfn wide({params}): i32 {{\n    return 0;\n}}\n\nfn main(): i32 {{\n    return 0;\n}}\n'
+        path=self.write('main.cx',text)
+        client=self.client()
+        client.open(path,text)
+        self.assertEqual(errors(client.diagnostics(path)),[])
+        hover=client.result('textDocument/hover',{'textDocument':{'uri':uri(path)},
+                            'position':position(text,text.index('wide')+1,False)})
+        value=hover['contents']['value']
+        self.assertLess(len(value.encode()),64*1024+200)
+        self.assertIn('fn wide(p00000: u8',value)
+        self.assertIn('hover truncated at 65536 bytes',value)
+        self.assertTrue(value.endswith('\n```'))
+        self.assertEqual(client.stop(),0)
+
+    def test_stats_request_only_in_testing_mode(self):
+        text='module main;\n\nfn main(): i32 {\n    let value = 1;\n    return value;\n}\n'
+        path=self.write('main.cx',text)
+        plain=self.client()
+        self.assertEqual(plain.request('crux/stats',{})['error']['code'],-32601)
+        disabled=self.client(options={'crux':{'testing':False}})
+        self.assertEqual(disabled.request('crux/stats',{})['error']['code'],-32601)
+        for options in ({'crux':{'testing':True}},{'crux.testing':True}):
+            with self.subTest(options=options):
+                client=self.client(options=options)
+                client.open(path,text)
+                client.diagnostics(path)
+                at={'textDocument':{'uri':uri(path)},'position':position(text,text.rindex('value'),False)}
+                for _ in range(3):
+                    self.assertIn('let value',client.result('textDocument/hover',at)['contents']['value'])
+                client.result('textDocument/definition',at)
+                stats=client.result('crux/stats',{})
+                self.assertEqual(stats['full_analyses'],1)
+                self.assertEqual(stats['position_indexes'],1,'one interval index per analysis')
+                self.assertEqual(stats['requests'],{'textDocument/hover':3,'textDocument/definition':1,
+                                                    'crux/stats':1})
+                self.assertEqual((stats['open_documents'],stats['analyzed_documents']),(1,1))
+                self.assertEqual(stats['open_bytes'],len(text))
+                self.assertEqual(stats['truncated_responses'],0)
+                self.assertEqual(client.stop(),0)
+        self.assertEqual(plain.stop(),0)
+        self.assertEqual(disabled.stop(),0)
+
 if __name__=='__main__':
     unittest.main(verbosity=2)

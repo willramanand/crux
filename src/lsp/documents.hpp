@@ -1,5 +1,6 @@
 #pragma once
 // Documents and analysis.
+#include "interval_index.hpp"
 #include "positions.hpp"
 
 namespace crux::lsp {
@@ -24,6 +25,8 @@ struct Analysis {
     std::string context_note;
     std::string target;
     bool complete = false; // every stage ran; otherwise checking stopped at the first error
+    // Position lookups (resolve_at): built on first use, then reused for this analysis.
+    std::optional<IntervalIndex> reference_spans, type_path_spans;
 };
 struct Document {
     std::string uri, key;

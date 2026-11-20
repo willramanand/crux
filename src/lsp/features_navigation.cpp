@@ -2,14 +2,35 @@
 #include "server.hpp"
 
 namespace crux::lsp {
-// The checker-recorded link under `offset`, else a type path resolved by the checker.
-std::optional<SymbolReference> Server::resolve_at(Analysis& analysis, size_t offset) {
-    const SymbolReference* best = nullptr;
-    for (const auto& reference : analysis.index.references) {
-        if (reference.file != analysis.source->path || offset < reference.span.start ||
-            offset > reference.span.end) {
-            continue;
+// Interval indexes over this document's references and type paths, built once per analysis.
+void Server::index_positions(Analysis& analysis) {
+    if (analysis.reference_spans) {
+        return;
+    }
+    std::vector<IntervalIndex::Entry> references;
+    for (size_t i = 0; i < analysis.index.references.size(); ++i) {
+        const auto& reference = analysis.index.references[i];
+        if (reference.file == analysis.source->path) {
+            references.push_back({reference.span.start, reference.span.end, i});
         }
+    }
+    std::vector<IntervalIndex::Entry> type_paths;
+    type_paths.reserve(analysis.layout.type_paths.size());
+    for (size_t i = 0; i < analysis.layout.type_paths.size(); ++i) {
+        type_paths.push_back(
+            {analysis.layout.type_paths[i].start, analysis.layout.type_paths[i].end, i});
+    }
+    analysis.reference_spans.emplace(std::move(references));
+    analysis.type_path_spans.emplace(std::move(type_paths));
+    ++stats.position_indexes;
+}
+// The checker-recorded link under `offset` (the innermost; ties -> the first recorded), else a
+// type path resolved by the checker.
+std::optional<SymbolReference> Server::resolve_at(Analysis& analysis, size_t offset) {
+    index_positions(analysis);
+    const SymbolReference* best = nullptr;
+    for (const auto i : analysis.reference_spans->containing(offset)) {
+        const auto& reference = analysis.index.references[i];
         if (!best ||
             reference.span.end - reference.span.start < best->span.end - best->span.start) {
             best = &reference;
@@ -22,10 +43,8 @@ std::optional<SymbolReference> Server::resolve_at(Analysis& analysis, size_t off
         return {};
     }
     const auto& text = analysis.source->text;
-    for (const auto& type_path : analysis.layout.type_paths) {
-        if (offset < type_path.start || offset > type_path.end) {
-            continue;
-        }
+    for (const auto path : analysis.type_path_spans->containing(offset)) {
+        const auto& type_path = analysis.layout.type_paths[path];
         const auto segments = path_spans(text, type_path.start, type_path.end);
         std::string name;
         for (size_t i = 0; i < segments.size(); ++i) {
@@ -64,10 +83,20 @@ Json Server::hover(Document& document, const Json& params) {
     if (!found) {
         return {};
     }
+    auto detail = std::move(found->detail);
+    if (detail.size() > max_hover_bytes) {
+        // Response cap: cut on a UTF-8 boundary and say so inside the block.
+        size_t cut = max_hover_bytes;
+        while (cut > 0 && (static_cast<unsigned char>(detail[cut]) & 0xc0) == 0x80) {
+            --cut;
+        }
+        detail.resize(cut);
+        detail += "\n// ... hover truncated at " + std::to_string(max_hover_bytes) + " bytes";
+    }
     return Json::object()
         .set("contents", Json::object()
                              .set("kind", Json::string("markdown"))
-                             .set("value", Json::string("```crux\n" + found->detail + "\n```")))
+                             .set("value", Json::string("```crux\n" + detail + "\n```")))
         .set("range", lines.range(found->span, utf8));
 }
 Json Server::definition(Document& document, const Json& params) {

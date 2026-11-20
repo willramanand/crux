@@ -231,7 +231,8 @@ target_link_libraries(cruxc PRIVATE crux_frontend crux_codegen crux_runtime)
 target_compile_options(cruxc PRIVATE -Wall -Wextra -Wconversion -Wshadow)
 add_executable(crux src/project_main.cpp src/project.cpp src/format_main.cpp src/lsp_json.cpp
   src/lsp/diagnostics.cpp src/lsp/documents.cpp src/lsp/features_format.cpp src/lsp/features_navigation.cpp
-  src/lsp/features_symbols.cpp src/lsp/positions.cpp src/lsp/protocol.cpp src/lsp/server.cpp src/lsp/transport.cpp)
+  src/lsp/features_symbols.cpp src/lsp/interval_index.cpp src/lsp/positions.cpp src/lsp/protocol.cpp src/lsp/server.cpp
+  src/lsp/transport.cpp)
 target_link_libraries(crux PRIVATE crux_frontend crux_noop)
 target_include_directories(crux SYSTEM PRIVATE third_party/tomlplusplus)
 target_compile_options(crux PRIVATE -Wall -Wextra -Wconversion -Wshadow)
@@ -310,6 +311,10 @@ if(BUILD_TESTING)
   target_include_directories(crux-utf8-tests PRIVATE src)
   target_compile_options(crux-utf8-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)
   add_test(NAME utf8-core COMMAND crux-utf8-tests)
+  add_executable(crux-lsp-index-tests tests/lsp_interval_index.cpp src/lsp/interval_index.cpp)
+  target_include_directories(crux-lsp-index-tests PRIVATE src)
+  target_compile_options(crux-lsp-index-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)
+  add_test(NAME lsp-interval-index COMMAND crux-lsp-index-tests)
   add_executable(crux-utf8-probe tests/utf8_probe.cpp)
   target_include_directories(crux-utf8-probe PRIVATE src)
   target_compile_options(crux-utf8-probe PRIVATE -Wall -Wextra -Wconversion -Wshadow)
@@ -488,5 +493,5 @@ if(BUILD_TESTING)
     CompilerTests.test_borrow_work_counter)
   # "fast" = everything but the full conformance run; .githooks/pre-push runs ctest -C Fast -L fast.
   set_tests_properties(type-parser utf8-core utf8-oracle target-model hash layout-vs-llvm ir-failure ir-builder llvm-smoke llvm-sink process-capture lowering-escapes llvm-vendor runtime-embed build-id project-tool
-    formatter lsp editor-grammars conformance-smoke host-lease bench-units wsl-mirror runtime-struct-step PROPERTIES LABELS fast)
+    formatter lsp lsp-interval-index editor-grammars conformance-smoke host-lease bench-units wsl-mirror runtime-struct-step PROPERTIES LABELS fast)
 endif()

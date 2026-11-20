@@ -16,4 +16,13 @@ constexpr size_t max_cancel_id_bytes = 256;
 // keeps --error-limit, default 32).
 constexpr size_t max_document_errors = 1000;
 constexpr int exit_protocol_error = 2;
+// Request params (server.cpp request table): LSP positions are uinteger, 0 .. 2^31 - 1; any
+// other value, or a missing / mistyped field, is InvalidParams before a handler runs.
+constexpr int64_t max_position_value = 2147483647;
+// An unknown method name is echoed in its error at most this long.
+constexpr size_t max_echoed_method_bytes = 128;
+// Response caps (editor-tooling-r3.md "Security"): longer results are cut and the client is told
+// (window/showMessage for lists, a note inside the hover).
+constexpr size_t max_document_symbols = 1000; // nodes of the outline tree, module root included
+constexpr size_t max_hover_bytes = size_t{64} * 1024;
 } // namespace crux::lsp

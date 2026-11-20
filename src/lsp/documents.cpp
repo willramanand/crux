@@ -212,6 +212,7 @@ void Server::run_analysis(Document& document) {
     Overlays sources;
     collect_overlays(sources);
     document.analysis = analyze(document, sources, *target);
+    ++stats.full_analyses;
     document.stale = false;
     // Results for a version with queued edits are superseded; never publish them.
     pull(false);

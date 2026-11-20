@@ -38,4 +38,15 @@ const std::string* target_setting(const Json* settings) {
     }
     return settings->string_at("target");
 }
+bool testing_setting(const Json* settings) {
+    if (!settings || !settings->is_object()) {
+        return false;
+    }
+    if (const auto* flat = settings->get("crux.testing")) {
+        return flat->as_boolean();
+    }
+    const auto* crux = settings->get("crux");
+    const auto* nested = crux && crux->is_object() ? crux->get("testing") : nullptr;
+    return nested && nested->as_boolean();
+}
 } // namespace crux::lsp

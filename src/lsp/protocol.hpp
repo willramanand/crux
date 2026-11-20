@@ -16,4 +16,6 @@ enum : int {
     RequestCancelled = -32800,
 };
 const std::string* target_setting(const Json* settings);
+// `crux.testing: true` (flat or nested): enables the test-only requests (D216).
+bool testing_setting(const Json* settings);
 } // namespace crux::lsp

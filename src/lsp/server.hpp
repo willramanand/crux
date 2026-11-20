@@ -20,6 +20,15 @@ class Server {
     const TargetDescription* target = &host_target();
     bool utf8 = false, initialized = false, shutting_down = false;
     std::optional<int> exit_code;
+    // `crux/stats` (D216): deterministic work counters, answered only when the client set
+    // initializationOptions `crux.testing: true`.
+    bool testing = false;
+    struct Stats {
+        int64_t full_analyses = 0;
+        int64_t position_indexes = 0; // interval indexes built for resolve_at
+        int64_t truncated_responses = 0;
+        std::map<std::string, int64_t> requests; // served by method (table methods only)
+    } stats;
 
     // ----- inbox -----
     void remember_cancellation(const Json& id);
@@ -54,7 +63,8 @@ class Server {
     static Json symbol(const std::string& name, int kind, const std::string& detail,
                        const LineIndex& lines, Span range, Span selection, bool utf8_positions);
     Json document_symbols(Document& document) const;
-    static std::optional<SymbolReference> resolve_at(Analysis& analysis, size_t offset);
+    void index_positions(Analysis& analysis);
+    std::optional<SymbolReference> resolve_at(Analysis& analysis, size_t offset);
     Json hover(Document& document, const Json& params);
     Json definition(Document& document, const Json& params);
     std::optional<std::string> formatted(const Document& document);
@@ -63,7 +73,11 @@ class Server {
     Json range_formatting(const Document& document, const Json& params);
     static size_t line_start(const std::string& text, size_t offset);
     static size_t line_rest(const std::string& text, size_t offset);
+    Json stats_result(const Json& params);
     // ----- dispatch -----
+    struct RequestSpec;
+    static const std::vector<RequestSpec>& request_table();
+    Json capped(const RequestSpec& spec, Json result);
     void request(const Json& id, const std::string& method, const Json& params);
     void notify(const std::string& method, const Json& params);
     void dispatch(Pending& item);

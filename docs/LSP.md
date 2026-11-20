@@ -103,6 +103,12 @@ All client input is untrusted. A framing error is fatal: the server logs to stde
 | Edits in one `didChange` | 1024 | document refused |
 | Queued unread input | 64 MiB | the reader thread blocks (backpressure) |
 | Remembered cancellations | 4096 | oldest forgotten |
+| Request params (per-method schema in the request table, `src/lsp/server.cpp`): `textDocument.uri` string; `position` / `range` ends `{line, character}` integers 0 .. 2^31 - 1 | — | -32602 before the handler runs |
+| Unknown method name echoed in the -32601 message | 128 bytes (UTF-8 boundary) | cut + `...` |
+| `documentSymbol` result | 1000 nodes (preorder, module root included) | cut + type 2 `showMessage` |
+| `hover` text | 64 KiB | cut on a UTF-8 boundary + a note inside the block |
+
+All bounds live in `src/lsp/bounds.hpp`. Test-only requests (`crux/stats`: deterministic work counters `full_analyses`, `position_indexes`, `truncated_responses`, `requests` per method, open / analyzed documents, open bytes) answer only when `initializationOptions` sets `crux.testing: true` (or `{"crux": {"testing": true}}`); otherwise -32601 (editor-tooling-r3.md D216).
 
 A refused document gets one error diagnostic (`E0002`) and a type 1 `showMessage`, and its requests return `null`. A full-text `didChange` within the limits restores it; incremental edits cannot. The frontend's own limits (16 MiB of loaded modules per program, nesting and expression-tree depth 256) apply unchanged and surface as `E0002` diagnostics.
 
