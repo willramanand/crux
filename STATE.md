@@ -15,9 +15,12 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
 - R3 editors (`worktree-agent-a444167fd8d926c81`, Zed `rev` if 350116e rewritten) + LSP (`...a414fa39c8e133a83`,
   54c0b72) unreviewed. Merge: `Program` + `resolutions`, `traits_final`; `display_type` Array; IMPL.md l.45 + 336.
 ## Next
-0. Autorun (memory `autorun-active`, target R6) paused at clean point for /clear; resume `/autorun through R6`.
-1. NOW: borrow stopgap, `docs/architecture/borrow-stopgap.md` (D52-D54) step S1 (`### S1`: meter + calibration).
-2. Then: H1 debug+san (amend §4) -> R1d `int128.md` -> R2 -> R3 (rename 1st; `r3-best-editor`) -> R4 -> H2-H7
+Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 2 lanes, order = ROADMAP "Order" block.
+**NEXT A:** stopgap S1 built (`stopgap-s1-meter`, fdcb76b b48d82a) in review -> T1 (ROADMAP l.104) -> stopgap S2
+  (`borrow-stopgap.md` `### S2`).
+**NEXT B:** R3a merge-prep in flight (`r3a-editors-lsp`: editors ported, LSP cherry-pick series mid-way) -> review
+  -> H1 (`docs/architecture/debug-sanitizers.md`).
+Old list (superseded by Order block): H1 debug+san (amend §4) -> R1d `int128.md` -> R2 -> R3 (rename 1st; `r3-best-editor`) -> R4 -> H2-H7
    (rawmem layout atomics cond codegen SIMD) -> P2 -> R5 -> R6 -> H8 -> H9 -> G/S.
 User review: fast-builds.md "Calls" D14 (speed claims quote `c_byptr`), D15 (timings schema 0.2), D17 (link guard
 name-surrogate only), D18 (step 7 `llvm_ir` 0.83x, target 0.70 missed); p1b-plan "Calls" D19-D21, D25, D26, D29,
