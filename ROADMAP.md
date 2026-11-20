@@ -209,7 +209,7 @@ workspace symbols), incremental frontend for per-keystroke latency, measured lat
 - [ ] Formatter CRLF line endings + `newline` setting (audit #11)
 - [ ] Sign-off: user edits a representative `stdlib/` module comfortably in Zed and VS Code
 - [ ] R3b + R3c per `docs/architecture/editor-tooling-r3.md` (D201-D221; covers rows above):
-  - [ ] R3b (8 steps): [x] 1 per-decl recovery (D222-D226; parity 0 diffs / 883 rejecting), [ ] 2 syntax
+  - [ ] R3b (8 steps): [x] 1 per-decl recovery (D222-D226; parity 8548 fixtures / 3405 rejecting / 0 diffs), [ ] 2 syntax
     tolerance, CRLF, R1c grammars + alias, LSP split + bench, E2 completion, signature help + folding, phase end
   - [ ] R3c (8 steps): worker + snapshots, root-unit incremental, workspace refs, rename, semantic tokens + inlay
     hints, code actions + call hierarchy, latency budgets (D209), phase end + LSP fuzz

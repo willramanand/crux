@@ -243,7 +243,7 @@ re-pinned after any grammar commit is rewritten.
   `follow()` per import, `forget()` truncates units / names on failure.
 - Checks: `test_semantic_recovery_per_declaration` (7 phases + cross-module order + cap + no exe + capability)
   -> 7 FAIL on old binary (failfast off), PASS new. `scripts/first_diag_parity.py` old vs new over docs cases +
-  IR corpus: 2092 fixtures, 883 rejecting, 0 diffs, 3 with more diagnostics. G3 39/39.
+  IR corpus, final tip: 8548 fixtures, 3405 rejecting, 0 diffs, 32 with more diagnostics. G3 39/39.
 - Review round 3: a layout failure poisons every nominal still in `active` (`poison_active`), so a user declared
   before a recursive type (`C{a:A;} A{a:A;}`, `A?`, `A[2]`, A<->B) reports the cycle once. Poison gates checking
   only: `Program::navigating` (set inside `resolve_type_reference`) lets type resolution return poisoned nominals
