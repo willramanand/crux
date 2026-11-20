@@ -1,13 +1,22 @@
 #include "borrow_cfg.hpp"
 #include "crux.hpp"
+#include "hash.hpp"
 
 #include <array>
+#include <filesystem>
+#include <fstream>
 #include <iterator>
 #include <memory>
+#include <mutex>
 #include <queue>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace crux {
 namespace {
@@ -2752,22 +2761,97 @@ class BorrowChecker {
 } // namespace
 
 namespace {
+// Test hook (borrow-sparse.md sp1): CRUX_INTERNAL_BORROW_LOG=<dir> appends one JSON line per
+// checked body to <dir>/<pid>.jsonl, so tests/borrow_diff.py can compare two compilers body by
+// body: BLAKE3 of the source text, function name + start byte, verdict, number of errors, the
+// first error (code, primary span, message, related notes) and the body's work units. Output
+// only: the pass reads nothing back, so no verdict can change.
+class BorrowLog {
+  public:
+    static BorrowLog* instance() {
+        static BorrowLog* log = []() -> BorrowLog* {
+            const auto directory = environment_value("CRUX_INTERNAL_BORROW_LOG");
+            if (!directory || directory->empty()) {
+                return nullptr;
+            }
+            static BorrowLog single{*directory};
+            return &single;
+        }();
+        return log;
+    }
+    // `first` = index of the body's first diagnostic in source.diagnostics (before the body ran).
+    void record(const Source& source, const Function& function, size_t first, uint64_t units) {
+        std::lock_guard guard(lock);
+        auto [found, fresh] = hashes.try_emplace(&source);
+        if (fresh) {
+            found->second = hash_hex(source.text);
+        }
+        const size_t errors =
+            source.diagnostics.size() > first ? source.diagnostics.size() - first : 0;
+        std::string line = "{\"hash\":" + json_string(found->second) +
+                           ",\"function\":" + json_string(function.name) +
+                           ",\"start\":" + std::to_string(function.span.start) +
+                           ",\"verdict\":" + (errors ? "\"reject\"" : "\"accept\"") +
+                           ",\"errors\":" + std::to_string(errors);
+        if (errors) {
+            const auto& d = source.diagnostics[first];
+            line += ",\"code\":" + json_string(d.code) + ",\"span\":[" +
+                    std::to_string(d.span.start) + "," + std::to_string(d.span.end) +
+                    "],\"message\":" + json_string(d.message) + ",\"related\":[";
+            for (size_t i = 0; i < d.related.size(); ++i) {
+                const auto& [at, message] = d.related[i];
+                line += (i ? "," : "") + std::string("{\"span\":[") +
+                        std::to_string(at.bytes.start) + "," + std::to_string(at.bytes.end) +
+                        "],\"message\":" + json_string(message) + "}";
+            }
+            line += ']';
+        }
+        line += ",\"units\":" + std::to_string(units) + "}\n";
+        out << line;
+        out.flush();
+    }
+
+  private:
+    explicit BorrowLog(const std::string& directory) {
+        const std::filesystem::path folder(directory);
+        std::error_code ignored;
+        std::filesystem::create_directories(folder, ignored);
+#ifdef _WIN32
+        const auto pid = static_cast<unsigned long long>(_getpid());
+#else
+        const auto pid = static_cast<unsigned long long>(getpid());
+#endif
+        out.open(folder / (std::to_string(pid) + ".jsonl"), std::ios::app | std::ios::binary);
+    }
+    std::mutex lock;
+    std::ofstream out;
+    std::unordered_map<const Source*, std::string> hashes;
+};
+
 // One recovery per function (D201). D100: a refused (or rejected) body's units count too.
 void check_borrow_functions(Program& program, uint64_t& work) {
     const auto add_work = [&] {
         work = borrow_work() > UINT64_MAX - work ? UINT64_MAX : work + borrow_work();
     };
+    BorrowLog* const log = BorrowLog::instance();
     for (size_t index : program.order) {
         auto& unit = *program.units[index];
         for (auto& function : unit.module.functions) {
+            const size_t first = unit.source->diagnostics.size();
             try {
                 recover(*unit.source,
                         [&] { BorrowChecker(*unit.source, function, program).run(); });
             } catch (const Stop&) {
                 add_work();
+                if (log) {
+                    log->record(*unit.source, function, first, borrow_work());
+                }
                 throw;
             }
             add_work();
+            if (log) {
+                log->record(*unit.source, function, first, borrow_work());
+            }
         }
     }
     struct Caller {

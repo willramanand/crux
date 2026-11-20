@@ -13,6 +13,7 @@ import threading
 import time
 import unittest
 
+import borrow_shapes as shapes
 from schema_check import validate
 from legacy_syntax import canonical_source
 
@@ -2208,19 +2209,6 @@ class CompilerTests(unittest.TestCase):
         nested="var x: i32 = 0; var y: i32 = 0; var r: &i32 = &x;"+"while (x > 1) { discard r; r = &y;"*64+"discard r;"+"}"*64
         self.accept("module nested_loops; fn main(): i32 {"+nested+"return 0; }")
 
-    @staticmethod
-    def loan_chain(n, tail="", wrap=0):
-        """Each round of this loop carries the loan of y one link further down the chain
-        r0 <- r1 <- ... <- rN, so it takes N + 1 rounds to converge, and the verdict depends on
-        reaching the end: writing y while rN is live is a conflict only once the loan reached rN.
-        `wrap` nests the loop in that many enclosing loops; `tail` follows them."""
-        loop="while (x < 10) {"+"".join(f"r{i} = r{i-1};" for i in range(n,0,-1))+"r0 = &y;}"
-        for _ in range(wrap):
-            loop="while (flag) {"+loop+"}"
-        return ("module loop_rounds; fn f(flag: bool): i32 { var x: i32 = 0; var y: i32 = 0;"
-                +"".join(f"var r{i}: &i32 = &x;" for i in range(n+1))+loop+tail
-                +f"discard r{n}; return 0; }} fn main() {{}}")
-
     @unittest.skipUnless(os.environ.get("CRUX_SLOW_TESTS"),"slow: its own ctest (loop-rounds)")
     def test_loop_rounds_above_old_cap(self):
         # Review finding: the loop-round cap (256) had no test. 260 links take 261+ rounds (the
@@ -2233,9 +2221,9 @@ class CompilerTests(unittest.TestCase):
             return subprocess.run([str(COMPILER),"check",str(self.fixture(text)),"--format","json",
                                    "--borrow-work-scale","0"],
                                   cwd=WORK,capture_output=True,text=True,encoding="utf-8",timeout=900)
-        accepted=check(self.loan_chain(260))
+        accepted=check(shapes.loan_chain(260))
         self.assertEqual(accepted.returncode,0,accepted.stdout[:2000])
-        rejected=self.envelope(check(self.loan_chain(260,"y = 1;")))
+        rejected=self.envelope(check(shapes.loan_chain(260,"y = 1;")))
         self.assertIn("E0202",[d["code"] for d in rejected["diagnostics"]],rejected)
 
     def test_nested_loop_verdicts(self):
@@ -2243,7 +2231,7 @@ class CompilerTests(unittest.TestCase):
         # The same loop alone and nested inside 1 and 3 enclosing loops gets the same result.
         # Verdicts at the default budget: the largest (the 40-link chain in 3 loops) spends ~0.42M
         # units under the a4 engine, inside the floor (R4a.5 re-sorted D54: no longer lifted, D107).
-        chain=self.loan_chain
+        chain=shapes.loan_chain
         def verdict(text):
             result=self.invoke("check",self.fixture(text),"--format","json")
             return result.returncode,sorted(d["code"] for d in self.envelope(result)["diagnostics"])
@@ -2267,18 +2255,6 @@ class CompilerTests(unittest.TestCase):
             for text in nested:
                 with self.subTest(text=text[:120]): self.assertEqual(verdict(text),expected)
 
-    @staticmethod
-    def liveness_depth_cases(depth):
-        """Audit #4 shapes (r4-foundations.md a3): one reference carried through `depth` nested
-        loops, and a loan chain one link per loop level (borrow-stopgap.md "nested loops")."""
-        nested=("module lw_nested; fn f(flag: bool) { var x: i32 = 0; var y: i32 = 0; var r: &i32 = &x;"
-                +"while (flag) { discard r; r = &y; "*depth+"discard r; "+"} "*depth+"} fn main() {}")
-        chain=("module lw_chain; fn f(c: bool) { var x: i32 = 0; var y: i32 = 0; "
-               +"".join(f"var r{i}: &i32 = &x; " for i in range(depth+1))
-               +"".join(f"while (c) {{ r{i} = r{i - 1}; " for i in range(1,depth+1))
-               +"r0 = &y; "+"} "*depth+f"discard r{depth}; }} fn main() {{}}")
-        return {"nested":nested,"chain":chain}
-
     def test_liveness_work_linear(self):
         # r4-foundations.md a3: the CFG liveness worklist re-runs a block only when a successor's
         # entry set grew, so its transfers stay linear in the body from loop depth 15 to 60 (the
@@ -2293,7 +2269,7 @@ class CompilerTests(unittest.TestCase):
             self.assertIsNotNone(line,result.stderr[:2000])
             fields=dict(item.split("=") for item in line.split()[2:])
             return int(fields["instructions"]),int(fields["transfers"])
-        cases={depth:self.liveness_depth_cases(depth) for depth in (15,60)}
+        cases={depth:shapes.liveness_depth_cases(depth) for depth in (15,60)}
         (size15,work15),(size60,work60)=(work(cases[d]["nested"],f"lw_nested_{d}") for d in (15,60))
         self.assertLessEqual(work60,3*size60)
         self.assertLessEqual(work60/work15,4.4)
@@ -2310,7 +2286,7 @@ class CompilerTests(unittest.TestCase):
         # n successors) scans O(n) edges, 4x the arms -> 4x the scans (an edge scan over the
         # predecessor's successors made it n^2: 8000 arms 265 ms -> 32000 arms 5.2 s).
         def scans(n):
-            return self.forward_work(self.wide_match(n),f"wide_scans_{n}")["scans"]
+            return self.forward_work(shapes.wide_match(n),f"wide_scans_{n}")["scans"]
         small,large=scans(250),scans(1000)
         self.assertLessEqual(large,5*1000)
         self.assertLessEqual(large/small,4.4)
@@ -2334,7 +2310,7 @@ class CompilerTests(unittest.TestCase):
         # budget accepted it). The scans are on the work meter too (a live holder is scanned at
         # each prune: test_borrow_work_budget "live borrowers"), and the counter gates the set.
         def scans(n):
-            return self.forward_work(self.borrowers(n),f"prune_scans_{n}")["prune_scans"]
+            return self.forward_work(shapes.borrowers(n),f"prune_scans_{n}")["prune_scans"]
         small,large=scans(250),scans(1000)
         self.assertLessEqual(large,3*1000)
         self.assertLessEqual(large/small,4.4)
@@ -2351,69 +2327,9 @@ class CompilerTests(unittest.TestCase):
         for n in (1,60):
             with self.subTest(blocks=n): self.assertEqual(left(n),1)
 
-    @staticmethod
-    def nested_borrows(n):
-        """`g`: n nested loops, loop i reading b_i = &a_i declared just before it (scaling probe
-        nloops2): borrow work units cubic in n under the a4 engine (D142)."""
-        return ("fn g(c: bool) { "
-                +"".join(f"var a{i}: i32 = {i}; let b{i}: &i32 = &a{i}; while (c) {{ discard b{i}; " for i in range(n))
-                +"} "*n+"}")
-
-    @staticmethod
-    def borrowers(n):
-        """`g`: n locals `let b_i: &i32 = &a;`, none used later, then n `if (c) { }` (scaling probe
-        borrowers): every branch prunes the borrowers."""
-        return ("fn g(c: bool) { var a: i32 = 0; "
-                +"".join(f"let b{i}: &i32 = &a; " for i in range(n))+"if (c) { } "*n+"}")
-
-    @staticmethod
-    def partial_moves(n, order=None):
-        """`g`: a struct of n noncopyable fields, the first n - 1 moved out one by one (in `order`,
-        default ascending), then the last read n times (scaling probe partialmoves; R4a.8 security
-        review: every access scanned every moved field, n^2 off the meter)."""
-        fields="".join(f"f{i}: own Item; " for i in range(n))
-        init=", ".join(f"f{i}: new Item {{ v: {i} }}" for i in range(n))
-        moves="".join(f"discard move s.f{i}; " for i in (order or range(n-1)))
-        reads="".join(f"let r{i}: i32 = s.f{n-1}.v; " for i in range(n))
-        return (f"struct Item {{ v: i32; }} struct Many {{ {fields}}} "
-                f"fn g() {{ let s = Many {{ {init} }}; {moves}{reads}discard move s.f{n-1}; }}")
-
-    @staticmethod
-    def live_borrowers(n):
-        """`g`: borrowers(n) with every b_i used after the branches: all n stay live, so each
-        prune scans them all (units quadratic in n: a budget shape, not a scaling probe)."""
-        return ("fn g(c: bool) { var a: i32 = 0; "
-                +"".join(f"let b{i}: &i32 = &a; " for i in range(n))+"if (c) { } "*n
-                +"".join(f"discard b{i}; " for i in range(n))+"}")
-
-    @staticmethod
-    def wide_match(n):
-        """`g`: a statement `match` of n arms over an n-variant enum (scaling probe widematch): one
-        block with n successors, each arm block joining the one predecessor edge."""
-        return ("enum W { "+"".join(f"v{i}, " for i in range(n))+"} fn g(e: W) { var t: i32 = 0; match e { "
-                +"".join(f".v{i} => {{ t += {i}; }} " for i in range(n))+"} }")
-
-    @classmethod
-    def scaling_probes(cls,n):
-        """D106 shapes (borrow-stopgap.md S1 table + audit #4) at size n: (function, source)."""
-        layers=cls.BUDGET_LAYERS
-        depth=cls.liveness_depth_cases(n)
-        return {
-            "whiles":layers+"fn g(x: L16, c: bool) { "+"while (c) {} "*n+"discard x; } fn main() {}",
-            "seqloops":"fn g(c: bool) { "+"".join(f"var a{i}: i32 = 0; while (c) {{ a{i} += 1; }} " for i in range(n))+"} fn main() {}",
-            "widematch":cls.wide_match(n)+" fn main() {}",
-            "borrowers":cls.borrowers(n)+" fn main() {}",
-            "partialmoves":cls.partial_moves(n)+" fn main() {}",
-            "nloops2":cls.nested_borrows(n)+" fn main() {}",
-            "nloops3":depth["chain"].split(";",1)[1],
-            "discards":layers+"fn mk(): L16 { return mk(); } fn g() { "+"discard mk(); "*n+"} fn main() {}",
-            "chain":cls.loan_chain(n).split(";",1)[1],
-            "depth":depth["nested"].split(";",1)[1],
-        }
-
     def scaling_units(self,name,n):
         """(borrow work units, source bytes, CPU seconds) of probe `name` at size n, budget lifted."""
-        source=self.fixture("module scaling; "+self.scaling_probes(n)[name],f"scaling_{name}_{n}")
+        source=self.fixture("module scaling; "+shapes.scaling_probes(n)[name],f"scaling_{name}_{n}")
         timing=source.parent/"timings.json"
         result=self.invoke("check",source,"--timings",timing,"--format","json","--borrow-work-scale","0")
         self.assertEqual(result.returncode,0,result.stdout[:2000])
@@ -2466,19 +2382,19 @@ class CompilerTests(unittest.TestCase):
         # R4a.8 security review (docs/audits/2026-11-20-r4a-borrow-security.md #1). Each access
         # scanned every moved field of its local, off the work meter: 2000 fields moved then read
         # took ~10 s Debug (D87 bound). Lookups now: well under a second.
-        source=self.fixture("module bookkeeping; "+self.partial_moves(2000)+" fn main() {}","bookkeeping")
+        source=self.fixture("module bookkeeping; "+shapes.partial_moves(2000)+" fn main() {}","bookkeeping")
         result=self.invoke("check",source,"--format","json")
         self.assertEqual(result.returncode,0,result.stdout[:2000])
         self.assertLess(self.last_cpu,4.0*CPU_FACTOR)
         # Moves in reverse field order shift the sorted moved-field list on every insert: that
         # shift is charged, so a huge reverse-order body meets the work budget (E0002) quickly
         # instead of spending unmetered time.
-        reverse=self.partial_moves(4000,order=range(3998,-1,-1))
+        reverse=shapes.partial_moves(4000,order=range(3998,-1,-1))
         data=self.reject("module bookkeeping_reverse; "+reverse+" fn main() {}","E0002")
         self.assertIn("work budget",data["diagnostics"][0]["message"])
         self.assertLess(self.last_cpu,10.0*CPU_FACTOR)
         # The same body at n = 400 is far under the budget and accepted.
-        self.accept("module bookkeeping_small; "+self.partial_moves(400,order=range(398,-1,-1))+" fn main() {}")
+        self.accept("module bookkeeping_small; "+shapes.partial_moves(400,order=range(398,-1,-1))+" fn main() {}")
 
     def test_borrow_stage_at_depth_limits(self):
         # R4a.8 security review (#2): the borrow engine (CFG build, liveness, loan worklist)
@@ -2548,39 +2464,12 @@ class CompilerTests(unittest.TestCase):
         self.assertGreater(double,1.8*once)
         self.assertLess(double,2.2*once)
 
-    BUDGET_LAYERS=("struct L0 { v: Result<u8, u8>; } "
-                   +"".join(f"struct L{i} {{ a: L{i - 1}; b: L{i - 1}; }} " for i in range(1, 17)))
-
-    @classmethod
-    def budget_cases(cls):
-        """Over-budget shapes under the a4 engine (D142: superlinear, bounded by the budget). The
-        borrow-stopgap.md Problem shapes whiles / seqloops / discards now fit (linear, gated by
-        test_borrow_scaling). R4a.5 recalibration (borrow-stopgap.md Notes R4a.5): every
-        over-budget shape refuses within D87's 10 s Debug CPU, the loan chain included (~2.1 s;
-        the ~10 s seen at a4 did not reproduce)."""
-        chain="var x: i32 = 0; var y: i32 = 0; "+"".join(f"var r{i}: &i32 = &x; " for i in range(241))
-        for i in range(1,241):
-            chain+=f"while (c) {{ r{i} = r{i - 1}; "
-        chain+="r0 = &y; "+"}"*240+" discard r240;"
-        return {
-            # 160-link loan chain (21.5M units lifted): ~2.1 s Debug to refuse.
-            "loan chain": ("f",cls.loan_chain(160).split(";",1)[1].rsplit(" fn main()",1)[0]),
-            # A loan chain carried one level per nested loop (nloops3): ~0.8 s Debug to refuse.
-            "nested loops": ("g","fn g(c: bool) { "+chain+" }"),
-            # One borrow per nesting level (nloops2): ~9.8M units lifted, ~0.6 s Debug to refuse.
-            "nested borrows": ("g",cls.nested_borrows(300)),
-            # 3000 borrowers all live across 3000 branches: every prune scans them (n^2 units,
-            # refused after ~1 s Debug). Before the scans were metered it was accepted: 10.6 s
-            # Debug at 2000, units linear.
-            "live borrowers": ("g",cls.live_borrowers(3000)),
-        }
-
     def test_borrow_work_budget(self):
         # Borrow stopgap S2 (borrow-stopgap.md, D52-D54, D87): a body whose borrow analysis passes
         # max(F, k x source bytes) work units is refused with E0002 naming it, within a CPU bound
         # (Debug <= 10 s, D87).
         # --borrow-work-scale N multiplies the budget, 0 lifts it (a user cutoff, not a cap).
-        for name,(function,text) in self.budget_cases().items():
+        for name,(function,text) in shapes.budget_cases().items():
             with self.subTest(case=name):
                 text="module budget; "+text+" fn main() {}"
                 data=self.reject(text,"E0002")
@@ -2594,7 +2483,7 @@ class CompilerTests(unittest.TestCase):
                 self.assertEqual(data["checks"]["ownership"],"failed")
         # Just over the floor (260 nested borrows, ~6.4M units): refused at the default, accepted
         # with the budget doubled or lifted. 240 (~5.1M) fit the default.
-        over="module budget_small; "+self.nested_borrows(260)+" fn main() {}"
+        over="module budget_small; "+shapes.nested_borrows(260)+" fn main() {}"
         source=self.fixture(over,"budget_small")
         def check(*extra):
             return self.envelope(self.invoke("check",source,"--format","json",*extra))
@@ -2604,9 +2493,9 @@ class CompilerTests(unittest.TestCase):
             with self.subTest(scale=scale):
                 self.assertEqual(check("--borrow-work-scale",scale)["status"],"success")
         self.assertEqual(check("--borrow-work-scale","1")["status"],"error")
-        self.accept("module budget_fits; "+self.nested_borrows(240)+" fn main() {}")
+        self.accept("module budget_fits; "+shapes.nested_borrows(240)+" fn main() {}")
         # The budget is per body: two bodies of 240 (~10.2M units together) each fit on their own.
-        split=" ".join(self.nested_borrows(240).replace("fn g(",f"fn g{i}(",1) for i in range(2))
+        split=" ".join(shapes.nested_borrows(240).replace("fn g(",f"fn g{i}(",1) for i in range(2))
         self.accept("module budget_split; "+split+" fn main() {}")
         for bad in ("x","-1","1.5",""):
             with self.subTest(flag=bad):
@@ -2616,7 +2505,7 @@ class CompilerTests(unittest.TestCase):
     def test_borrow_work_scale_joins_noop_key(self):
         # D53: --borrow-work-scale joins the input-manifest context, so a build accepted with the
         # budget lifted must not turn a later default build into a no-op that skips the refusal.
-        source=self.fixture("module budget_noop; "+self.nested_borrows(260)+" fn main(): i32 { return 7; }","budget_noop")
+        source=self.fixture("module budget_noop; "+shapes.nested_borrows(260)+" fn main(): i32 { return 7; }","budget_noop")
         exe=".exe" if os.name=="nt" else ""
         output=source.parent/("budget"+exe)
         timing=source.parent/"timings.json"

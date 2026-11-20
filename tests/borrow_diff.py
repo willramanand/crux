@@ -1,0 +1,285 @@
+"""Borrow verdict differential between two compilers (borrow-sparse.md sp1, D171).
+
+    python -I tests/borrow_diff.py --reference <cruxc> --candidate <cruxc> --work <dir>
+                                   [--tier fast|slow] [--seeds N] [--jobs J] [--only a,b]
+                                   [--reference-env K=V ...] [--candidate-env K=V ...]
+    python -I tests/borrow_diff.py --logs <dir A> <dir B>
+
+Both compilers check the same programs with CRUX_INTERNAL_BORROW_LOG=<dir> set (one JSON line per borrow-checked
+body, written by `check_borrow_functions`); the two logs are compared body by body, key (source hash, function,
+function start). Corpora (--only picks by name, default all):
+  model      borrow-model generator seeds (tests/borrow_model): fast = baseline.json fast seeds, slow = its slow tier
+  seeds      seeds.py compiler seeds (K / P / R)
+  examples   every examples/**/*.cx and tests/**/*.cx, as entry files
+  shapes     borrow_shapes.scaling_probes at n = 15 and 60 (budget lifted), the loan chain with a rejecting tail,
+             the nested-loop depth cases
+  budget     borrow_shapes.budget_cases at the default budget (the E0002 refusals)
+`--logs` compares two existing log directories instead (e.g. the CRUX_INTERNAL_BORROW_LOG directories of two full
+ctest runs: the variable passes through ctest to every compiler invocation). Run those with
+`ctest -L fast -E "^(lsp|lsp-bench)$"`: the language-server tests are timing driven (which intermediate document
+versions get analysed varies run to run), so their bodies differ even base against base.
+
+A body checked several times (different flags, e.g. the borrow-work scale) keeps every record: per key the two sides
+are compared as multisets of verdicts, so log / pid order never matters (a different repeat count is soft).
+
+Hard differences (exit 1): a body on one side only, a different verdict (accept / reject), and for bodies with
+exactly one error on both sides a different code or primary span (D171). Soft, listed: error count, message,
+related notes (multi-error bodies may name another real error). Work units are summarised, never a difference:
+a candidate engine changes them by design.
+Prints the counts and the first 20 differences.
+"""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import json
+import os
+import subprocess
+import sys
+from collections import Counter
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.dont_write_bytecode = True  # no __pycache__ in the source tree
+sys.path.insert(0, str(ROOT / "tests"))
+sys.path.insert(0, str(ROOT / "tests" / "borrow_model"))
+
+import borrow_shapes  # noqa: E402
+import gen  # noqa: E402
+import seeds  # noqa: E402
+
+TIMEOUT_S = 600
+SHAPE_SIZES = (15, 60)
+SHOWN = 20
+CORPORA = ("model", "seeds", "examples", "shapes", "budget")
+
+
+def baseline_tier(tier):
+    data = json.loads((ROOT / "tests" / "borrow_model" / "baseline.json").read_text(encoding="utf-8"))
+    return data[tier]
+
+
+def build_corpus(names, work, tier, seed_count):
+    """-> [(label, path, extra check args)]; programs are written under `work`/corpus."""
+    corpus = []
+    folder = work / "corpus"
+    folder.mkdir(parents=True, exist_ok=True)
+    lifted = ["--borrow-work-scale", "0"]
+
+    def program(label, text, args):
+        path = folder / f"{label.replace('/', '_').replace(':', '_')}.cx"
+        path.write_text(text, encoding="utf-8")
+        corpus.append((label, path, args))
+
+    if "model" in names:
+        info = baseline_tier(tier)
+        count = seed_count or info["seeds"]
+        for seed in range(info.get("start", 0), info.get("start", 0) + count):
+            program(f"model/s{seed}", gen.render(gen.generate(seed)), lifted)
+    if "seeds" in names:
+        for sid, text, _target in seeds.compiler_seeds():
+            program(f"seeds/{sid}", text, lifted)
+    if "examples" in names:
+        for top in ("examples", "tests"):
+            for path in sorted((ROOT / top).rglob("*.cx")):
+                corpus.append((f"{top}/{path.relative_to(ROOT / top).as_posix()}", path, []))
+    if "shapes" in names:
+        for n in SHAPE_SIZES:
+            for name, body in borrow_shapes.scaling_probes(n).items():
+                program(f"shapes/{name}-{n}", "module scaling; " + body, lifted)
+            program(f"shapes/chain-reject-{n}", borrow_shapes.loan_chain(n, "y = 1;"), lifted)
+            program(f"shapes/chain-wrapped-{n}", borrow_shapes.loan_chain(n, "", 2), lifted)
+            for name, text in borrow_shapes.liveness_depth_cases(n).items():
+                program(f"shapes/depth-{name}-{n}", text, lifted)
+    if "budget" in names:
+        for name, (_function, text) in borrow_shapes.budget_cases().items():
+            program("budget/" + name.replace(" ", "-"), "module budget; " + text + " fn main() {}", [])
+    return corpus
+
+
+def parse_env(pairs):
+    env = {}
+    for pair in pairs or []:
+        key, _, value = pair.partition("=")
+        if not key or not _:
+            raise SystemExit(f"bad --*-env {pair!r}: expected NAME=VALUE")
+        env[key] = value
+    return env
+
+
+def run_side(cruxc, env_extra, logs, item):
+    label, path, args = item
+    env = dict(os.environ, CRUX_INTERNAL_BORROW_LOG=str(logs), **env_extra)
+    process = subprocess.Popen([str(cruxc), "check", str(path), "--format", "json", *args], stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", env=env,
+                               cwd=str(path.parent))
+    try:
+        process.communicate(timeout=TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.communicate()
+        return label, process.pid, "timeout"
+    return label, process.pid, process.returncode
+
+
+def read_logs(folder):
+    """-> ({key: [records, file order]}, {key: label from the first file stem}, bad lines).
+
+    The same body is checked more than once under different flags (budget scale, ...) and can get different
+    verdicts, so every record is kept; `compare` matches them as a multiset, never by log order."""
+    records, files, bad = {}, {}, 0
+    for path in sorted(folder.glob("*.jsonl")):
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                record = json.loads(line)
+                key = (record["hash"], record["function"], record["start"])
+            except (ValueError, KeyError):
+                bad += 1
+                continue
+            records.setdefault(key, []).append(record)
+            files.setdefault(key, path.stem)
+    return records, files, bad
+
+
+def signature(record):
+    """What a verdict is made of (units excluded: a candidate engine changes them by design); sorts by verdict first."""
+    return (record["verdict"], record.get("code") or "", record.get("errors", 0), json.dumps(record.get("span")),
+            record.get("message") or "", json.dumps(record.get("related")))
+
+
+def group(value):
+    """A key's value (one record or a list) -> {signature: [records]}."""
+    groups = {}
+    for record in value if isinstance(value, list) else [value]:
+        groups.setdefault(signature(record), []).append(record)
+    return groups
+
+
+def compare(reference, candidate):
+    """-> (stats, counts, differences); counts key (hard | soft, kind); a difference = (hard, kind, key, detail).
+
+    Per key the records of each side are a multiset of signatures. Equal signatures cancel (a different repeat
+    count is soft); the rest are paired in sorted order (verdict first) and compared; an unpaired one is a hard
+    `missing`. Equal inputs give 0 differences whatever the file order."""
+    stats, counts = Counter(), Counter()
+    diffs = []
+
+    def note(hard, kind, key, detail):
+        counts[("hard" if hard else "soft", kind)] += 1
+        diffs.append((hard, kind, key, detail))
+
+    def pair(key, a, b):
+        stats["compared"] += 1
+        stats["accept" if a["verdict"] == "accept" else "reject"] += 1
+        if a["units"] != b["units"]:
+            stats["units_differ"] += 1
+        if a["verdict"] != b["verdict"]:
+            note(True, "verdict", key, f"{a['verdict']} {a.get('code', '')} -> {b['verdict']} {b.get('code', '')}")
+            return
+        if a["verdict"] == "accept":
+            return
+        one_error = a["errors"] == 1 and b["errors"] == 1
+        if a["code"] != b["code"]:
+            note(one_error, "code", key, f"{a['code']} -> {b['code']}")
+        if a["span"] != b["span"]:
+            note(one_error, "span", key, f"{a['code']} {a['span']} -> {b['code']} {b['span']}")
+        if a["errors"] != b["errors"]:
+            note(False, "errors", key, f"{a['errors']} -> {b['errors']}")
+        if a["message"] != b["message"]:
+            note(False, "message", key, f"{a['message']!r} -> {b['message']!r}")
+        if a["related"] != b["related"]:
+            note(False, "related", key, f"{a['related']} -> {b['related']}")
+
+    for key in sorted(set(reference) | set(candidate)):
+        if key not in reference or key not in candidate:
+            note(True, "missing", key, "only in " + ("candidate" if key not in reference else "reference"))
+            continue
+        ga, gb = group(reference[key]), group(candidate[key])
+        for sig in sorted(set(ga) & set(gb)):
+            pair(key, ga[sig][0], gb[sig][0])
+            if sorted(r["units"] for r in ga[sig]) != sorted(r["units"] for r in gb[sig]) and \
+                    ga[sig][0]["units"] == gb[sig][0]["units"]:
+                stats["units_differ"] += 1
+            if len(ga[sig]) != len(gb[sig]):
+                note(False, "repeats", key, f"{sig[0]} {sig[1]} checked {len(ga[sig])}x -> {len(gb[sig])}x")
+        only_a, only_b = sorted(set(ga) - set(gb)), sorted(set(gb) - set(ga))
+        for sig_a, sig_b in zip(only_a, only_b):
+            pair(key, ga[sig_a][0], gb[sig_b][0])
+        for side, rest in (("reference", only_a[len(only_b):]), ("candidate", only_b[len(only_a):])):
+            for sig in rest:
+                note(True, "missing", key, f"{sig[0]} {sig[1]} only in {side}")
+    return stats, counts, diffs
+
+
+def report(stats, counts, diffs, sizes, labels):
+    hard = sum(v for (level, _), v in counts.items() if level == "hard")
+    soft = sum(v for (level, _), v in counts.items() if level == "soft")
+    print(f"bodies: reference {sizes[0]}, candidate {sizes[1]}, compared {stats['compared']} "
+          f"(accept {stats['accept']}, reject {stats['reject']}), units differ in {stats['units_differ']}")
+    detail = lambda level: ", ".join(f"{kind} {v}" for (lv, kind), v in sorted(counts.items()) if lv == level) or "-"
+    print(f"diffs: hard {hard} ({detail('hard')}); soft {soft} ({detail('soft')})")
+    for hard_flag, kind, key, text in sorted(diffs, key=lambda d: not d[0])[:SHOWN]:
+        where = labels.get(key, "")
+        print(f"  {'HARD' if hard_flag else 'soft'} {kind} {key[1]}@{key[2]} {where} {key[0][:12]}: {text[:300]}")
+    if len(diffs) > SHOWN:
+        print(f"  ... {len(diffs) - SHOWN} more")
+    return hard
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--reference")
+    ap.add_argument("--candidate")
+    ap.add_argument("--logs", nargs=2, metavar=("A", "B"), help="compare two existing log directories")
+    ap.add_argument("--work", help="scratch directory (C:\\repos\\tmp\\<short>): corpus + logs, recreated")
+    ap.add_argument("--tier", choices=["fast", "slow"], default="fast")
+    ap.add_argument("--seeds", type=int, help="model seeds (default: the tier's baseline.json count)")
+    ap.add_argument("--only", help="comma-separated corpora: " + ",".join(CORPORA))
+    ap.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 2))
+    ap.add_argument("--reference-env", action="append", metavar="NAME=VALUE")
+    ap.add_argument("--candidate-env", action="append", metavar="NAME=VALUE")
+    args = ap.parse_args(argv)
+
+    if args.logs:
+        a, b = (read_logs(Path(p)) for p in args.logs)
+        stats, counts, diffs = compare(a[0], b[0])
+        return 1 if report(stats, counts, diffs, (len(a[0]), len(b[0])), {**a[1], **b[1]}) or a[2] or b[2] else 0
+    if not (args.reference and args.candidate and args.work):
+        ap.error("--reference, --candidate and --work are required (or --logs A B)")
+    names = args.only.split(",") if args.only else list(CORPORA)
+    unknown = [n for n in names if n not in CORPORA]
+    if unknown:
+        ap.error(f"unknown corpus {unknown}")
+    work = Path(args.work)
+    logs = {"reference": work / "log-reference", "candidate": work / "log-candidate"}
+    for folder in logs.values():
+        for stale in folder.glob("*.jsonl") if folder.exists() else []:
+            stale.unlink()
+        folder.mkdir(parents=True, exist_ok=True)
+    corpus = build_corpus(names, work, args.tier, args.seeds)
+    print(f"corpus: {len(corpus)} programs ({', '.join(names)}; tier {args.tier})", flush=True)
+    sides = [("reference", args.reference, parse_env(args.reference_env)),
+             ("candidate", args.candidate, parse_env(args.candidate_env))]
+    failed = Counter()
+    pid_labels = {}
+    with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+        jobs = {pool.submit(run_side, cruxc, env, logs[side], item): side
+                for item in corpus for side, cruxc, env in sides}
+        for job in concurrent.futures.as_completed(jobs):
+            label, pid, status = job.result()
+            pid_labels.setdefault(str(pid), label)
+            if status == "timeout":
+                failed["timeout"] += 1
+                print(f"  timeout {jobs[job]} {label}", flush=True)
+    (ref, ref_files, ref_bad), (cand, cand_files, cand_bad) = read_logs(logs["reference"]), read_logs(logs["candidate"])
+    labels = {key: pid_labels.get(stem, stem) for key, stem in {**ref_files, **cand_files}.items()}
+    stats, counts, diffs = compare(ref, cand)
+    hard = report(stats, counts, diffs, (len(ref), len(cand)), labels)
+    if failed or ref_bad or cand_bad:
+        print(f"unreadable log lines: reference {ref_bad}, candidate {cand_bad}; timeouts {failed['timeout']}")
+    return 1 if hard or failed or ref_bad or cand_bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

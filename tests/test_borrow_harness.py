@@ -1,0 +1,225 @@
+"""Borrow harness units (borrow-sparse.md sp1): the CRUX_INTERNAL_BORROW_LOG hook, tests/borrow_diff.py,
+tests/borrow_shapes.py and scripts/borrow_bench.py.
+
+Usage: test_borrow_harness.py <cruxc> <work dir> [unittest args]
+"""
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(ROOT / "tests"))
+sys.path.insert(0, str(ROOT / "scripts"))
+import borrow_diff  # noqa: E402
+import borrow_shapes  # noqa: E402
+import borrow_bench  # noqa: E402
+
+COMPILER = Path(sys.argv[1]).resolve()
+WORK = Path(sys.argv[2]).resolve()
+WORK.mkdir(parents=True, exist_ok=True)
+sys.argv[1:] = sys.argv[3:]
+
+REJECTED = "module hook; fn bad(): i32 { var x: i32 = 0; let r: &i32 = &x; x = 1; return *r; } fn good(): i32 { return 1; } fn main() {}"
+
+
+def record(**fields):
+    base = {"hash": "h", "function": "f", "start": 0, "verdict": "accept", "errors": 0, "units": 10}
+    return base | fields
+
+
+def key(r):
+    return (r["hash"], r["function"], r["start"])
+
+
+class HookTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="hook-", dir=WORK))
+
+    def check(self, text, log="log", *extra):
+        source = self.root / "main.cx"
+        source.write_text(text, encoding="utf-8")
+        env = dict(os.environ)
+        env.pop("CRUX_INTERNAL_BORROW_LOG", None)
+        if log:
+            env["CRUX_INTERNAL_BORROW_LOG"] = str(self.root / log)
+        run = subprocess.run([str(COMPILER), "check", str(source), "--timings", str(self.root / "timings.json"),
+                              "--format", "json", *extra], capture_output=True, text=True, encoding="utf-8", env=env,
+                             cwd=self.root, timeout=120)
+        return source, run
+
+    def lines(self, log="log"):
+        files = sorted((self.root / log).glob("*.jsonl"))
+        self.assertEqual(len(files), 1, files)
+        self.assertTrue(files[0].stem.isdigit(), files[0])
+        return [json.loads(line) for line in files[0].read_text(encoding="utf-8").splitlines()]
+
+    def test_one_line_per_body(self):
+        source, run = self.check(REJECTED)
+        self.assertEqual(run.returncode, 1, run.stdout[:1500])
+        diagnostic = json.loads(run.stdout)["diagnostics"][0]
+        lines = self.lines()
+        self.assertEqual([l["function"] for l in lines], ["bad", "good", "main"])
+        bad, good, main = lines
+        self.assertEqual(bad["verdict"], "reject")
+        self.assertEqual((bad["errors"], bad["code"]), (1, diagnostic["code"]))
+        self.assertEqual(bad["span"], [diagnostic["primary_span"]["start_byte"], diagnostic["primary_span"]["end_byte"]])
+        self.assertEqual(bad["message"], diagnostic["message"])
+        self.assertEqual([good["verdict"], main["verdict"]], ["accept", "accept"])
+        self.assertNotIn("code", good)
+        self.assertEqual(len({l["hash"] for l in lines}), 1)
+        self.assertEqual(len(lines[0]["hash"]), 64)
+        self.assertTrue(all(isinstance(l["units"], int) and l["units"] > 0 for l in lines))
+        self.assertEqual(bad["start"], source.read_text(encoding="utf-8").index("fn bad"))
+
+    def test_units_are_the_counter(self):
+        # The units are the work the timings counter sums over the bodies (D100).
+        _, run = self.check("module hook; " + borrow_shapes.breaks(5) + " "
+                            + borrow_shapes.defers(5).replace("fn g(", "fn g2(") + " fn main() {}")
+        self.assertEqual(run.returncode, 0, run.stdout[:1500])
+        counters = json.loads((self.root / "timings.json").read_text(encoding="utf-8"))["counters"]
+        lines = self.lines()
+        self.assertEqual(len(lines), 4)
+        self.assertEqual(sum(l["units"] for l in lines), counters["borrow_work"])
+
+    def test_refused_body_is_logged(self):
+        # E0002 is raised past recover(): the hook must still see the body.
+        _, run = self.check("module hook; " + borrow_shapes.nested_borrows(300) + " fn main() {}")
+        self.assertEqual([d["code"] for d in json.loads(run.stdout)["diagnostics"]], ["E0002"])
+        g = next(l for l in self.lines() if l["function"] == "g")
+        self.assertEqual((g["verdict"], g["code"]), ("reject", "E0002"))
+
+    def test_off_by_default(self):
+        _, run = self.check(REJECTED, log=None)
+        self.assertEqual(run.returncode, 1)
+        self.assertFalse((self.root / "log").exists())
+
+    def test_two_sources_two_hashes(self):
+        self.check("module hook; fn main() {}")
+        self.check("module hook; fn main() { }", log="log2")
+        self.assertNotEqual(self.lines()[0]["hash"], self.lines("log2")[0]["hash"])
+
+
+class CompareTests(unittest.TestCase):
+    def compare(self, a, b):
+        return borrow_diff.compare({key(r): r for r in a}, {key(r): r for r in b})
+
+    def hard(self, a, b):
+        _, counts, diffs = self.compare(a, b)
+        return sorted(kind for hard, kind, _, _ in diffs if hard), sorted(kind for hard, kind, _, _ in diffs if not hard)
+
+    def reject(self, **fields):
+        return record(verdict="reject", errors=1, code="E0202", span=[1, 2], message="m", related=[], **fields)
+
+    def test_equal_and_units(self):
+        self.assertEqual(self.hard([record(), self.reject(function="g")], [record(units=99), self.reject(function="g", units=1)]), ([], []))
+        stats, _, _ = self.compare([record()], [record(units=99)])
+        self.assertEqual(stats["units_differ"], 1)
+
+    def test_verdict_and_missing_are_hard(self):
+        self.assertEqual(self.hard([record()], [self.reject()]), (["verdict"], []))
+        self.assertEqual(self.hard([record()], []), (["missing"], []))
+
+    def test_one_error_code_and_span_hard(self):
+        changed = self.reject() | {"code": "E0204", "span": [3, 4]}
+        self.assertEqual(self.hard([self.reject()], [changed]), (["code", "span"], []))
+
+    def test_multi_error_code_and_span_soft(self):
+        a = self.reject() | {"errors": 2}
+        b = a | {"code": "E0204", "span": [3, 4], "message": "n", "related": [{"span": [1, 1], "message": "x"}]}
+        self.assertEqual(self.hard([a], [b]), ([], ["code", "message", "related", "span"]))
+        self.assertEqual(self.hard([self.reject()], [self.reject() | {"errors": 2}]), ([], ["errors"]))
+
+    def test_read_logs(self):
+        folder = Path(tempfile.mkdtemp(prefix="logs-", dir=WORK))
+        (folder / "123.jsonl").write_text(json.dumps(record()) + "\nnot json\n", encoding="utf-8")
+        records, files, bad = borrow_diff.read_logs(folder)
+        self.assertEqual((len(records), bad, files[key(record())]), (1, 1, "123"))
+
+    def test_conflicting_records_per_key_ignore_file_order(self):
+        """One body checked under two flags (accept + E0002) on each side, files in opposite pid order -> 0 diffs."""
+        accept, refused = record(), self.reject(function="f") | {"code": "E0002"}
+        sides = []
+        for first, second in ((accept, refused), (refused, accept)):
+            folder = Path(tempfile.mkdtemp(prefix="logs-", dir=WORK))
+            (folder / "100.jsonl").write_text(json.dumps(first) + "\n", encoding="utf-8")
+            (folder / "200.jsonl").write_text(json.dumps(second) + "\n", encoding="utf-8")
+            sides.append(borrow_diff.read_logs(folder)[0])
+        self.assertEqual(len(sides[0][key(accept)]), 2)
+        _, counts, diffs = borrow_diff.compare(*sides)
+        self.assertEqual((counts, diffs), ({}, []))
+        # a real difference in the hidden second record still shows: candidate lost the refusal
+        _, _, diffs = borrow_diff.compare(sides[0], {key(accept): [accept, accept]})
+        self.assertEqual(sorted(kind for hard, kind, _, _ in diffs if hard), ["missing"])
+        # a repeat-count difference alone is soft
+        _, _, diffs = borrow_diff.compare({key(accept): [accept]}, {key(accept): [accept, accept]})
+        self.assertEqual([(hard, kind) for hard, kind, _, _ in diffs], [(False, "repeats")])
+
+
+class ShapeTests(unittest.TestCase):
+    NEW = ("breaks", "indirect", "reborrows", "defers")
+
+    def test_all_shapes_present(self):
+        probes = borrow_shapes.scaling_probes(3)
+        self.assertEqual(len(probes), 14)
+        self.assertTrue(set(self.NEW) <= set(probes))
+        for tier in ("fast", "slow"):
+            self.assertEqual(set(probes), set(borrow_bench.SIZES[tier]), tier)
+
+    def test_every_shape_accepted_and_measured(self):
+        # The bench's units are the timings counter the borrow_scaling tests read for the same (shape, n).
+        work = Path(tempfile.mkdtemp(prefix="bench-", dir=WORK))
+        for shape in borrow_shapes.scaling_probes(3):
+            with self.subTest(shape=shape):
+                row = borrow_bench.measure(COMPILER, work, shape, 3)
+                self.assertGreater(row["units"], 0)
+                text = "module scaling; " + borrow_shapes.scaling_probes(3)[shape]
+                self.assertEqual(row["bytes"], len(text.encode()))
+
+    def test_bench_table(self):
+        work = Path(tempfile.mkdtemp(prefix="bench-", dir=WORK))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(borrow_bench.main(["--cruxc", str(COMPILER), "--work", str(work), "--shapes", "defers,breaks",
+                                                "--sizes", "defers=3,breaks=3"]), 0)
+        text = out.getvalue()
+        self.assertEqual(text.count("\n"), 2 + 2 * 4)
+        self.assertIn("| defers | 3 |", text)
+        self.assertIn("| breaks | 3 |", text)
+
+
+class EndToEnd(unittest.TestCase):
+    def test_same_compiler_zero_diffs(self):
+        work = Path(tempfile.mkdtemp(prefix="diff-", dir=WORK))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = borrow_diff.main(["--reference", str(COMPILER), "--candidate", str(COMPILER), "--work", str(work),
+                                     "--only", "seeds,shapes", "--jobs", "4"])
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertIn("diffs: hard 0 (-); soft 0 (-)", out.getvalue())
+        self.assertRegex(out.getvalue(), r"compared \d{3,}")
+
+    def test_logs_mode_sees_a_difference(self):
+        # The same program with a different body: two log directories that disagree on a verdict.
+        folder = Path(tempfile.mkdtemp(prefix="diff-", dir=WORK))
+        for side, verdict in (("a", "accept"), ("b", "reject")):
+            (folder / side).mkdir()
+            line = record(verdict=verdict, errors=int(verdict == "reject"))
+            if verdict == "reject":
+                line |= {"code": "E0202", "span": [1, 2], "message": "m", "related": []}
+            (folder / side / "1.jsonl").write_text(json.dumps(line) + "\n", encoding="utf-8")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = borrow_diff.main(["--logs", str(folder / "a"), str(folder / "b")])
+        self.assertEqual(code, 1, out.getvalue())
+        self.assertIn("hard 1 (verdict 1)", out.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

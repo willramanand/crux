@@ -491,6 +491,11 @@ if(BUILD_TESTING)
   add_test(NAME borrow-model COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_borrow_model.py"
     "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-borrow-model-work" --tier fast)
   set_tests_properties(borrow-model PROPERTIES LABELS fast)
+  # R4a+ sp1 harness (borrow-sparse.md): CRUX_INTERNAL_BORROW_LOG hook, tests/borrow_diff.py, borrow_shapes.py,
+  # scripts/borrow_bench.py.
+  add_test(NAME borrow-harness COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_borrow_harness.py"
+    "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-borrow-harness-work")
+  set_tests_properties(borrow-harness PROPERTIES LABELS fast)
   add_test(NAME borrow-model-slow COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_borrow_model.py"
     "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-borrow-model-slow-work" --tier slow)
   set_tests_properties(borrow-model-slow PROPERTIES LABELS slow TIMEOUT 1800)
