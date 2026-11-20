@@ -416,6 +416,10 @@ if(BUILD_TESTING)
   set_tests_properties(lsp PROPERTIES TIMEOUT 300)
   add_test(NAME lsp-bench COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_lsp_bench.py" "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-lsp-bench-work")
   set_tests_properties(lsp-bench PROPERTIES TIMEOUT 300)
+  # Root recheck equivalence (R3c.2, D241-D244): 300 seeded edit sequences, each edit's analysis
+  # equal to a fresh full one; non-import edits recheck one unit.
+  add_test(NAME lsp-incremental COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_lsp_incremental.py" "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-lsp-incremental-work")
+  set_tests_properties(lsp-incremental PROPERTIES TIMEOUT 600)
   # Editor grammars (Tree-sitter + TextMate) parse the syntax corpus without ERROR nodes (R3 D219).
   # Missing npm dependencies (`npm ci` in editors/tree-sitter-crux and editors/vscode) make the
   # script exit 77: CTest reports a skip (unvalidated), never a pass.
@@ -515,7 +519,7 @@ if(BUILD_TESTING)
     CompilerTests.test_borrow_work_counter)
   # "fast" = everything but the full conformance run; .githooks/pre-push runs ctest -C Fast -L fast.
   set_tests_properties(type-parser utf8-core utf8-oracle target-model analysis-cancel hash layout-vs-llvm ir-failure ir-builder llvm-smoke llvm-sink process-capture lowering-escapes llvm-vendor runtime-embed build-id project-tool
-    formatter lsp lsp-interval-index lsp-bench editor-grammars conformance-smoke host-lease bench-units wsl-mirror runtime-struct-step PROPERTIES LABELS fast)
+    formatter lsp lsp-interval-index lsp-bench lsp-incremental editor-grammars conformance-smoke host-lease bench-units wsl-mirror runtime-struct-step PROPERTIES LABELS fast)
   # D152: TSan runs every compile ~3-10x slower and unevenly by phase, so tests scale their absolute CPU-time
   # bounds by this factor and gate scaling by work units instead of CPU ratios. Unset (= 1) in every other
   # build: no bound moves outside the sanitizer build. APPEND keeps each test's own ENVIRONMENT.

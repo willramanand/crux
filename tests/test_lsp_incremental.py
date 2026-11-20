@@ -1,0 +1,397 @@
+"""Root recheck equivalence (editor-tooling-r3.md R3c.2, D241-D244).
+
+Seeded edit sequences against a real `crux lsp --stdio`: scripts/gen_project.py projects (its edit
+ops plus random in-body edits of the mid-DAG module) and a result-shape fixture (aliases and
+`Result` spellings shared with an import, D242). After every edit the document's analysis
+(`crux/dumpAnalysis`) must equal a fresh full analysis of the same text, and an edit that changes
+neither the document's imports nor an imported module must be a root recheck: one unit checked
+(`crux/stats` units_rechecked + 1).
+
+Usage: test_lsp_incremental.py <crux> <work dir> [--sequences N] [--seed N]
+"""
+import argparse
+from pathlib import Path
+import random
+import re
+import shutil
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import gen_project  # noqa: E402
+import lsp_bench  # noqa: E402
+
+TIMEOUT_S = 600
+
+LIB = """module lib;
+
+pub enum E { bad, }
+
+pub type R = Result<u64, E>;
+
+pub const N: usize = 4;
+
+pub struct Cells {
+    pub r: Result<u64[N], E>;
+}
+
+pub struct Box {
+    pub r: Result<u32, E>;
+}
+
+pub fn make(v: u64): Result<u64, E> {
+    if (v > 3) {
+        return ok(v);
+    }
+    return err(.bad);
+}
+
+pub fn keep(): u64 {
+    let inner: Result<bool, E> = ok(true);
+    return match inner {
+        ok(flag) => 1,
+        err(e) => 0,
+    };
+}
+"""
+
+MAIN = """module main;
+
+import lib;
+
+type Mine = lib::E;
+
+fn take(r: lib::R): u64 {
+    return match r {
+        ok(n) => n,
+        err(e) => 0,
+    };
+}
+
+fn main(): i32 {
+    let made = lib::make(5);
+    return take(made) as i32;
+}
+"""
+
+# Declarations the result fixture inserts / removes (D242: who resolves which shape first, with
+# which spellings): constants-phase aliases, signature-phase fields / parameters, body locals.
+SHAPE_LINES = [
+    "type T{n} = Result<u64, Mine>;",
+    "type U{n} = Result<u32, lib::E>;",
+    "type V{n} = lib::R;",
+    "struct S{n} {{ f: Result<u64, lib::E>; }}",
+    "struct W{n} {{ f: Result<u32, Mine>; }}",
+    "struct X{n} {{ f: lib::R; }}",
+    "fn a{n}(r: Result<u64, lib::E>): u64 {{ return 0; }}",
+    "fn b{n}(r: Result<u64, Mine>): u64 {{ return 0; }}",
+    "fn c{n}(): u64 {{ let x: Result<u64, Mine> = lib::make({n}); return take(x); }}",
+    "fn d{n}(r: Result<bool, Mine>): u64 {{ return 0; }}",
+    "fn e{n}(): u64 {{ let y: Result<bool, lib::E> = ok(false); return match y {{ ok(v) => 1, err(e) => 0, }}; }}",
+    "fn g{n}(r: Result<i64, Mine>): u64 {{ return 0; }}",
+    "fn h{n}(): u64 {{ return take(lib::make({n})); }}",
+    "fn k{n}(): u64 {{ let q: lib::R = err(.bad); return take(q); }}",
+    # Array lengths spelled by a constant or a literal (one shape, two spellings).
+    "struct Y{n} {{ f: Result<u64[4], Mine>; }}",
+    "struct Z{n} {{ f: Result<u64[lib::N], lib::E>; }}",
+    "fn m{n}(): u64 {{ let w: Result<u64[4], Mine> = true; return 0; }}",
+    "fn p{n}(c: lib::Cells): u64 {{ let w: bool = c.r; return 0; }}",
+]
+
+
+def uri(path):
+    return lsp_bench.uri(path)
+
+
+class Session:
+    def __init__(self, crux, root):
+        self.server = lsp_bench.Server(crux, root)
+        self.server.request("initialize", {"processId": None, "rootUri": uri(root), "capabilities": {},
+                                           "initializationOptions": {"crux": {"testing": True}}})
+        self.server.notify("initialized", {})
+        self.versions = {}
+
+    def open(self, path, text):
+        self.versions[path] = 1
+        self.server.notify("textDocument/didOpen", {"textDocument": {
+            "uri": uri(path), "languageId": "crux", "version": 1, "text": text}})
+
+    def change(self, path, text):
+        self.versions[path] += 1
+        self.server.notify("textDocument/didChange", {
+            "textDocument": {"uri": uri(path), "version": self.versions[path]},
+            "contentChanges": [{"text": text}]})
+
+    def close(self, path):
+        del self.versions[path]
+        self.server.notify("textDocument/didClose", {"textDocument": {"uri": uri(path)}})
+
+    def dump(self, path, full=False):
+        return self.server.request("crux/dumpAnalysis", {"textDocument": {"uri": uri(path)}, "full": full})
+
+    def stats(self):
+        return self.server.request("crux/stats", {})
+
+    def stop(self):
+        self.server.stop()
+
+
+class Checker:
+    def __init__(self):
+        self.edits = self.rechecks = self.failures = 0
+        self.fallbacks = {}
+
+    def check(self, session, path, label, root_only, allowed=()):
+        before = session.stats()
+        current = session.dump(path)
+        after = session.stats()
+        full = session.dump(path, full=True)
+        self.edits += 1
+        problems = []
+        if current is None or full is None:
+            problems.append("no analysis")
+        else:
+            if current["state"] != full["state"]:
+                keys = sorted(k for k in set(current["state"]) | set(full["state"])
+                              if current["state"].get(k) != full["state"].get(k))
+                problems.append("state differs from a full analysis in " + ", ".join(keys))
+                for key in keys[:3]:
+                    problems.append(f"  {key}: incremental={current['state'].get(key)!r:.600}")
+                    problems.append(f"  {key}: full       ={full['state'].get(key)!r:.600}")
+            if current["fallback"]:
+                self.fallbacks[current["fallback"]] = self.fallbacks.get(current["fallback"], 0) + 1
+            rechecked = after["units_rechecked"] - before["units_rechecked"]
+            if current["incremental"]:
+                self.rechecks += 1
+            # A text that does not parse loads nothing: there is no unit to recheck.
+            loaded = "units" in full["state"]
+            if root_only and loaded and current["fallback"] not in allowed:
+                if not current["incremental"] or current["units_checked"] != 1 or rechecked != 1:
+                    problems.append(f"expected a root recheck: incremental={current['incremental']} "
+                                    f"units_checked={current['units_checked']} units_rechecked+{rechecked} "
+                                    f"fallback={current['fallback']!r}")
+        if problems:
+            self.failures += 1
+            print(f"FAIL {label}")
+            for line in problems:
+                print("  " + line)
+        return not problems
+
+
+# ----- generated projects -----
+def write_project(seed, out, crux):
+    if out.exists():
+        shutil.rmtree(out)
+    files, _ = gen_project.generate(seed, "10k", lines=900, modules=7, packages=2)
+    for name, data in files.items():
+        if name.startswith("crux/"):
+            target = out / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+    for manifest in sorted((out / "crux").glob("*/crux.toml")):
+        subprocess.run([str(crux), "fetch"], cwd=manifest.parent, check=True, stdout=subprocess.DEVNULL,
+                       timeout=TIMEOUT_S)
+    texts, imports = {}, {}
+    for path in sorted((out / "crux").glob("*/src/*.cx")):
+        text = path.read_text(encoding="utf-8")
+        texts[path] = text
+        if path.stem.startswith("unit"):
+            imports[path.stem] = re.findall(r"^import (?:\w+::)?(unit\d+);", text, flags=re.M)
+    active_name = lsp_bench.mid_dag_module(imports)
+    active = next(path for path in texts if path.stem == active_name)
+    return out / "crux", active, texts
+
+
+def op_files(seed, op, salt):
+    files, _ = gen_project.generate(seed, "10k", lines=900, modules=7, packages=2, edit=op, salt=salt)
+    return {name: data.decode() for name, data in files.items() if name.startswith("crux/") and name.endswith(".cx")}
+
+
+def import_lines(text):
+    return [line for line in text.split("\n") if line.startswith("import ")]
+
+
+def body_ranges(text):
+    """(start, end) offsets of every fn body."""
+    ranges = []
+    for match in re.finditer(r"^(?:pub )?fn [^\n]*\{\n", text, flags=re.M):
+        end = text.find("\n}\n", match.end())
+        if end > 0:
+            ranges.append((match.end(), end + 1))
+    return ranges
+
+
+def random_body_edit(rng, text, serial):
+    """One in-body (or new declaration) edit that keeps the imports."""
+    kind = rng.choice(["literal", "let", "wrong", "semicolon", "delete", "helper", "struct", "alias",
+                       "result", "rename"])
+    bodies = body_ranges(text)
+    if kind in ("literal", "let", "wrong", "semicolon", "delete", "rename") and not bodies:
+        kind = "helper"
+    if kind == "literal":
+        start, end = rng.choice(bodies)
+        numbers = [m for m in re.finditer(r"\b\d+\b", text[start:end])]
+        if numbers:
+            number = rng.choice(numbers)
+            at = start + number.start()
+            return kind, text[:at] + str(rng.randrange(0, 5000)) + text[start + number.end():]
+        kind = "let"
+    if kind in ("let", "wrong"):
+        start, end = rng.choice(bodies)
+        returns = [m.start() for m in re.finditer(r"^    return ", text[start:end], flags=re.M)]
+        at = start + (rng.choice(returns) if returns else 0)
+        line = (f"    let extra{serial}: u64 = {rng.randrange(1, 99)};\n" if kind == "let"
+                else f"    let wrong{serial}: bool = {rng.randrange(1, 99)};\n")
+        return kind, text[:at] + line + text[at:]
+    if kind == "semicolon":
+        start, end = rng.choice(bodies)
+        semis = [m.start() for m in re.finditer(";", text[start:end])]
+        if semis:
+            at = start + rng.choice(semis)
+            return kind, text[:at] + text[at + 1:]
+        kind = "helper"
+    if kind == "delete":
+        start, end = rng.choice(bodies)
+        lines = [m.start() for m in re.finditer(r"^    \S[^\n]*\n", text[start:end], flags=re.M)]
+        if lines:
+            at = start + rng.choice(lines)
+            return kind, text[:at] + text[text.index("\n", at) + 1:]
+        kind = "helper"
+    if kind == "rename":
+        start, end = rng.choice(bodies)
+        names = sorted(set(re.findall(r"\b(total|value|record|index|sum)\b", text[start:end])))
+        if names:
+            name = rng.choice(names)
+            return kind, text[:start] + re.sub(rf"\b{name}\b", name + "x", text[start:end]) + text[end:]
+        kind = "helper"
+    tail = {
+        "helper": f"\nfn helper{serial}(v: u64): u64 {{\n    return v + {rng.randrange(1, 99)};\n}}\n",
+        "struct": f"\nstruct Extra{serial} {{\n    a: u64;\n    b: u32;\n}}\n",
+        "alias": f"\ntype Alias{serial} = u64;\n",
+        "result": f"\nfn result{serial}(v: u64): Result<u64, bool> {{\n    return ok(v);\n}}\n",
+    }[kind]
+    return kind, text + tail
+
+
+def run_generated(crux, work, seed, sequences, rng, checker):
+    root, active, texts = write_project(seed, work / f"gen-{seed}", crux)
+    original = texts[active]
+    active_name = "crux/" + active.relative_to(root).as_posix()
+    session = Session(crux, root)
+    try:
+        session.open(active, original)
+        checker.check(session, active, f"gen seed {seed} open", root_only=False)
+        for sequence in range(sequences):
+            text = original
+            opened = []
+            session.change(active, text)
+            # Back to the original text: a root recheck too (unless an import was edited).
+            checker.check(session, active, f"gen seed {seed} seq {sequence} reset", root_only=False)
+            for step in range(rng.randrange(2, 6)):
+                label = f"gen seed {seed} seq {sequence} step {step}"
+                roll = rng.random()
+                if roll < 0.15:
+                    op = rng.choice(["body", "public", "layout", "leaf"])
+                    salt = rng.randrange(1, 9) if op in gen_project.SALTED else 1
+                    edited = op_files(seed, op, salt)
+                    changed = [name for name, body in edited.items()
+                               if body != texts[root.parent / name]]
+                    previous, imported = text, False
+                    for name in changed:
+                        path = root.parent / name
+                        if name == active_name:
+                            text = edited[name]
+                            continue
+                        imported = True
+                        if path in session.versions:
+                            session.change(path, edited[name])
+                        else:
+                            session.open(path, edited[name])
+                            opened.append(path)
+                    session.change(active, text)
+                    # The op edits the original text: it may restore imports this sequence removed.
+                    imported = imported or import_lines(previous) != import_lines(text)
+                    checker.check(session, active, f"{label} op {op}:{salt} {changed}", root_only=not imported)
+                elif roll < 0.22:
+                    lines = text.split("\n")
+                    imports = [i for i, line in enumerate(lines) if line.startswith("import ")]
+                    if imports and rng.random() < 0.5:
+                        del lines[rng.choice(imports)]
+                    else:
+                        lines.insert(2, "import unit0;" if "unit0" not in text else "import unit1;")
+                    text = "\n".join(lines)
+                    session.change(active, text)
+                    checker.check(session, active, f"{label} imports", root_only=False)
+                else:
+                    kind, text = random_body_edit(rng, text, sequence * 10 + step)
+                    session.change(active, text)
+                    checker.check(session, active, f"{label} {kind}", root_only=True)
+            for path in opened:
+                session.close(path)
+    finally:
+        session.stop()
+
+
+# ----- result-shape fixture -----
+def run_shapes(crux, work, sequences, rng, checker):
+    root = work / "shapes"
+    if root.exists():
+        shutil.rmtree(root)
+    root.mkdir(parents=True)
+    (root / "lib.cx").write_text(LIB, encoding="utf-8")
+    main = root / "main.cx"
+    main.write_text(MAIN, encoding="utf-8")
+    session = Session(crux, root)
+    try:
+        session.open(main, MAIN)
+        checker.check(session, main, "shapes open", root_only=False)
+        for sequence in range(sequences):
+            inserted = []
+            session.change(main, MAIN)
+            checker.check(session, main, f"shapes seq {sequence} reset", root_only=True, allowed=("shape",))
+            for step in range(rng.randrange(2, 7)):
+                if inserted and rng.random() < 0.3:
+                    inserted.pop(rng.randrange(len(inserted)))
+                else:
+                    inserted.insert(rng.randrange(len(inserted) + 1),
+                                    rng.choice(SHAPE_LINES).format(n=sequence * 10 + step))
+                text = MAIN + "\n" + "\n".join(inserted) + "\n"
+                session.change(main, text)
+                checker.check(session, main, f"shapes seq {sequence} step {step}: {inserted}",
+                              root_only=True, allowed=("shape",))
+    finally:
+        session.stop()
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser()
+    parser.add_argument("crux")
+    parser.add_argument("work")
+    parser.add_argument("--sequences", type=int, default=300)
+    parser.add_argument("--seed", type=int, default=241)
+    args = parser.parse_args(argv)
+    crux = Path(args.crux).resolve()
+    work = Path(args.work).resolve()
+    work.mkdir(parents=True, exist_ok=True)
+    rng = random.Random(args.seed)
+    checker = Checker()
+    shapes = args.sequences // 5
+    projects = (3, 4, 5)
+    per_project = (args.sequences - shapes) // len(projects)
+    for index, seed in enumerate(projects):
+        count = per_project + (1 if index < (args.sequences - shapes) % len(projects) else 0)
+        run_generated(crux, work, seed, count, rng, checker)
+    run_shapes(crux, work, shapes, rng, checker)
+    print(f"{checker.edits} edits, {checker.rechecks} root rechecks, fallbacks {checker.fallbacks}, "
+          f"{checker.failures} failures")
+    if checker.failures:
+        return 1
+    if not checker.rechecks or "shape" not in checker.fallbacks:
+        print("FAIL the run never took both a root recheck and a shape fallback (D242)")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
