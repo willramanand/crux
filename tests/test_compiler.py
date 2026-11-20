@@ -2049,6 +2049,54 @@ class CompilerTests(unittest.TestCase):
             size,transfers=work(cases[depth]["chain"],f"lw_chain_{depth}")
             with self.subTest(depth=depth): self.assertLessEqual(transfers,(depth+3)*size)
 
+    def test_forward_join_scans_linear(self):
+        # The forward join reads each incoming edge's output slot directly, so the edges it scans
+        # equal the graph's edge count. The scans are not on the work meter (the budget cannot
+        # see a quadratic join), so this counter gates them: a wide `match` statement (one block,
+        # n successors) scans O(n) edges, 4x the arms -> 4x the scans (an edge scan over the
+        # predecessor's successors made it n^2: 8000 arms 265 ms -> 32000 arms 5.2 s).
+        def scans(n):
+            return self.forward_work(self.wide_match(n),f"wide_scans_{n}")["scans"]
+        small,large=scans(250),scans(1000)
+        self.assertLessEqual(large,5*1000)
+        self.assertLessEqual(large/small,4.4)
+
+    def forward_work(self,text,name):
+        """The `forward-work g` counters (CRUX_INTERNAL_LIVENESS_WORK test hook) of body `g` in
+        `text`, budget lifted: runs, steps, scans, prune_scans, end_locals, units."""
+        source=self.fixture("module probe; "+text+" fn main() {}",name)
+        result=subprocess.run([str(COMPILER),"check",str(source),"--format","json","--borrow-work-scale","0"],
+                              cwd=WORK,capture_output=True,text=True,encoding="utf-8",timeout=300,
+                              env=dict(os.environ,CRUX_INTERNAL_LIVENESS_WORK="1"))
+        self.assertEqual(result.returncode,0,result.stdout[:2000])
+        line=next((l for l in result.stderr.splitlines() if l.startswith("forward-work g ")),None)
+        self.assertIsNotNone(line,result.stderr[:2000])
+        return {key:int(value) for key,value in (item.split("=") for item in line.split()[2:])}
+
+    def test_borrower_scans_linear(self):
+        # prune visits the locals that may hold a reference, not every local that has a borrow
+        # type: n unused `let b_i = &a;` then n branches. A set that kept every borrower scanned
+        # n x n of them (5.1 s Debug at n = 2000, 130 s at 8000; units stayed linear, so the
+        # budget accepted it). The scans are on the work meter too (a live holder is scanned at
+        # each prune: test_borrow_work_budget "live borrowers"), and the counter gates the set.
+        def scans(n):
+            return self.forward_work(self.borrowers(n),f"prune_scans_{n}")["prune_scans"]
+        small,large=scans(250),scans(1000)
+        self.assertLessEqual(large,3*1000)
+        self.assertLessEqual(large/small,4.4)
+
+    def test_forward_temporaries_close(self):
+        # A call temporary (`mk().get()`: an rvalue receiver) lives in the scope of its statement
+        # and the scope's Close step drops it, as it does a binding. n blocks with one each leave
+        # nothing behind: the locals still in the state at the body's end are the parameter.
+        # Leaked, they were n + 1 (the E0301 / E0204 close checks skipped them too).
+        def left(n):
+            text=("struct P { v: i32; } fn mk(): P { return P { v: 1 }; } fn P.get(self: &P): i32 { return self.v; } "
+                  +"fn g(c: bool) { "+"{ let x: i32 = mk().get(); } "*n+"}")
+            return self.forward_work(text,f"temporaries_{n}")["end_locals"]
+        for n in (1,60):
+            with self.subTest(blocks=n): self.assertEqual(left(n),1)
+
     @staticmethod
     def nested_borrows(n):
         """`g`: n nested loops, loop i reading b_i = &a_i declared just before it (scaling probe
@@ -2058,6 +2106,13 @@ class CompilerTests(unittest.TestCase):
                 +"} "*n+"}")
 
     @staticmethod
+    def borrowers(n):
+        """`g`: n locals `let b_i: &i32 = &a;`, none used later, then n `if (c) { }` (scaling probe
+        borrowers): every branch prunes the borrowers."""
+        return ("fn g(c: bool) { var a: i32 = 0; "
+                +"".join(f"let b{i}: &i32 = &a; " for i in range(n))+"if (c) { } "*n+"}")
+
+    @staticmethod
     def live_borrowers(n):
         """`g`: borrowers(n) with every b_i used after the branches: all n stay live, so each
         prune scans them all (units quadratic in n: a budget shape, not a scaling probe)."""
@@ -2065,50 +2120,90 @@ class CompilerTests(unittest.TestCase):
                 +"".join(f"let b{i}: &i32 = &a; " for i in range(n))+"if (c) { } "*n
                 +"".join(f"discard b{i}; " for i in range(n))+"}")
 
+    @staticmethod
+    def wide_match(n):
+        """`g`: a statement `match` of n arms over an n-variant enum (scaling probe widematch): one
+        block with n successors, each arm block joining the one predecessor edge."""
+        return ("enum W { "+"".join(f"v{i}, " for i in range(n))+"} fn g(e: W) { var t: i32 = 0; match e { "
+                +"".join(f".v{i} => {{ t += {i}; }} " for i in range(n))+"} }")
+
     @classmethod
     def scaling_probes(cls,n):
         """D106 shapes (borrow-stopgap.md S1 table + audit #4) at size n: (function, source)."""
         layers=cls.BUDGET_LAYERS
         depth=cls.liveness_depth_cases(n)
-        nloops2="".join(f"var a{i}: i32 = {i}; let b{i}: &i32 = &a{i}; while (c) {{ discard b{i}; " for i in range(n))
         return {
             "whiles":layers+"fn g(x: L16, c: bool) { "+"while (c) {} "*n+"discard x; } fn main() {}",
             "seqloops":"fn g(c: bool) { "+"".join(f"var a{i}: i32 = 0; while (c) {{ a{i} += 1; }} " for i in range(n))+"} fn main() {}",
-            "nloops2":"fn g(c: bool) { "+nloops2+"} "*n+"} fn main() {}",
+            "widematch":cls.wide_match(n)+" fn main() {}",
+            "borrowers":cls.borrowers(n)+" fn main() {}",
+            "nloops2":cls.nested_borrows(n)+" fn main() {}",
             "nloops3":depth["chain"].split(";",1)[1],
             "discards":layers+"fn mk(): L16 { return mk(); } fn g() { "+"discard mk(); "*n+"} fn main() {}",
             "chain":cls.loan_chain(n).split(";",1)[1],
             "depth":depth["nested"].split(";",1)[1],
         }
 
+    def scaling_units(self,name,n):
+        """(borrow work units, source bytes, CPU seconds) of probe `name` at size n, budget lifted."""
+        source=self.fixture("module scaling; "+self.scaling_probes(n)[name],f"scaling_{name}_{n}")
+        timing=source.parent/"timings.json"
+        result=self.invoke("check",source,"--timings",timing,"--format","json","--borrow-work-scale","0")
+        self.assertEqual(result.returncode,0,result.stdout[:2000])
+        return json.loads(timing.read_text())["counters"]["borrow_work"],len(source.read_bytes()),self.last_cpu
+
     def borrow_scaling(self,sizes,cpu_ratio=None):
         # D106: borrow work linear in the body. Each probe at n and 4n: units ratio <= 4.4 and
         # units / source byte <= 9 (D52 k); with cpu_ratio, CPU time ratio too. The budget is
         # lifted, so the old engine's superlinear shapes report their units instead of E0002.
-        def measure(name,text):
-            source=self.fixture("module scaling; "+text,name)
-            timing=source.parent/"timings.json"
-            result=self.invoke("check",source,"--timings",timing,"--format","json","--borrow-work-scale","0")
-            self.assertEqual(result.returncode,0,result.stdout[:2000])
-            return json.loads(timing.read_text())["counters"]["borrow_work"],len(source.read_bytes()),self.last_cpu
         for name,n in sizes.items():
-            (small,_,cpu_small),(large,size,cpu_large)=(measure(f"scaling_{name}_{k}",self.scaling_probes(k)[name]) for k in (n,4*n))
+            (small,_,cpu_small),(large,size,cpu_large)=(self.scaling_units(name,k) for k in (n,4*n))
             with self.subTest(probe=name,units=(small,large),bytes=size,cpu=(cpu_small,cpu_large)):
                 self.assertLessEqual(large/small,4.4)
                 self.assertLessEqual(large/size,9)
                 if cpu_ratio: self.assertLessEqual(cpu_large/max(cpu_small,0.05),cpu_ratio)
 
-    # D106 open (r4-foundations.md Notes a4, D142): nloops2 / nloops3 / chain / depth hold fact
-    # sets or need passes that grow with n, so their units stay superlinear under the a4 engine;
-    # the budget bounds them. Not gated until D142 is decided.
+    def borrow_growth(self,sizes):
+        # D142: nloops2 / nloops3 / chain / depth hold fact sets or need passes that grow with
+        # n (r4-foundations.md Notes a4), so their units stay superlinear under the a4 engine
+        # and the work budget bounds them (D107). Pinned so they cannot get worse: units / source
+        # byte at n, 2n, 4n grows at most quadratically, each doubling <= 4 x 1.1 (D106 margin),
+        # and u/B at 4n stays <= `ceiling` = 1.5 x the a4 value (D143; the a3 engine fails it
+        # on nloops2 / nloops3 / depth: 46 / 3750 / 372 u/B at 60). The meter counts each holder
+        # prune scans (round 2 of the R4a.4 review), which raised a4's own units: u/B at 60 was
+        # 18.9 / 74.1 / 278 / 12.8, now 25.7 / 99.4 / 659 / 13.5, so chain's ceiling (989) sits
+        # above the a3 engine's 654. a4 doubling ratios at 15 -> 60: nloops2 2.5 3.0, chain
+        # 3.6 3.8, nloops3 2.0 2.2, depth 1.7 1.8 (nloops2 and chain tend to 4: units cubic).
+        # Phase R4a+ (sparse borrow engine) aims at linear.
+        for name,(n,ceiling) in sizes.items():
+            density=[]
+            for k in (n,2*n,4*n):
+                units,size,_=self.scaling_units(name,k)
+                density.append(units/size)
+            with self.subTest(probe=name,units_per_byte=[round(d,1) for d in density]):
+                for small,large in zip(density,density[1:]):
+                    self.assertLessEqual(large/small,4.4)
+                self.assertLessEqual(density[-1],ceiling)
+
     def test_borrow_scaling(self):
         # Sizes keep the old engine under the 20 s invoke timeout (whiles 8: ~10 s Debug).
-        self.borrow_scaling({"whiles":2,"seqloops":50,"discards":3})
+        self.borrow_scaling({"whiles":2,"seqloops":50,"discards":3,"widematch":200,"borrowers":200})
+        # 4n = 60, a4 u/B 25.7 / 99.4 / 659 / 13.5; largest chain 60, ~0.8 s Debug.
+        self.borrow_growth({"nloops2":(15,39),"nloops3":(15,149),"chain":(15,990),"depth":(15,21)})
 
     @unittest.skipUnless(os.environ.get("CRUX_SLOW_TESTS"),"slow: its own ctest (borrow-scaling)")
     def test_borrow_scaling_slow(self):
         # S1 sizes (borrow-stopgap.md Notes S1), Release CPU ratio <= 6 (D106).
         self.borrow_scaling({"whiles":40,"seqloops":1000,"discards":15},cpu_ratio=6)
+        # No CPU ratio: the whole-compile time of a 8000-arm match is dominated by resolve and
+        # typecheck (500 ms -> 5.8 s for 8000 -> 32000 arms, not the borrow pass: reference_loans
+        # 332 -> 1333 ms), so the join is gated by units + test_forward_join_scans_linear.
+        self.borrow_scaling({"widematch":2000})
+        # Old prune scan: 5.1 s Debug at n = 2000, 130 s at 8000 (CPU ratio ~25 per 4x).
+        self.borrow_scaling({"borrowers":1000},cpu_ratio=6)
+        # 4n = 120, a4 u/B 85.1 / 243.8 / 2515 / 25.2 (doublings 3.3 / 2.4 / 3.8 / 1.9 at 60 ->
+        # 120); largest chain 120, ~7 s Debug.
+        self.borrow_growth({"nloops2":(30,128),"nloops3":(30,366),"chain":(30,3773),"depth":(30,38)})
 
     def test_borrow_work_counter(self):
         # Borrow stopgap S1 (borrow-stopgap.md): the timings counter `borrow_work` is
