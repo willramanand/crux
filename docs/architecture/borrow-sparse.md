@@ -112,6 +112,14 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   (pid / file order irrelevant, a different repeat count soft, an unmatched verdict hard `missing`). ctest-log mode
   excludes `lsp` + `lsp-bench` (`ctest -L fast -E "^(lsp|lsp-bench)$"`): timing-driven, they analyse different
   document versions per run (base vs base shows ~5-54 missing bodies); the rest: 2 runs, 2652 bodies, 0 diffs.
+- D154 (sp2, builder call): holder index = `State::borrowers` (CoW id set, superset of the locals holding a
+  reference) + `State::pending` (superset of the locals with pending results), not a loan -> holders map: `active`
+  walks holders, a per-loan reverse map would need a CoW update per reference copy. The place index keeps loan
+  counts per place-trie node (all / exclusive, subtree, returned-origin children) only, as `access`'s exact "no
+  overlapping loan" early exit; the conflict walk stays `active - permits` in loan-id order (verdict + first-error
+  order unchanged). Pool meter: a memo miss = 1 unit (it adds one memo entry + at most one node; hits are O(1) and
+  reached only from a charged miss or caller), a leaf = 1 + its items' words; branch nodes uncharged (one per miss).
+  Alt: charge every probe + node (reborrows 4n / n 4.49 > 4.4: log-depth inserts into growing permit sets).
 
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
@@ -222,3 +230,46 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   Gate placement unchanged.
 - Also: R4a.8 review nits carried in 522e7fe (unite comment merge, `move_field` `replaces` charge, audit + D151 text,
   `test_project.py`).
+
+### sp2 (branch `r4ap-2-intern`)
+- Code: `src/borrow_place.hpp/.cpp` (new): `SetPool` = hash-consed big-endian Patricia sets (Okasaki-Gill), interned
+  nodes in a deque (stable refs while recursion interns), memoized union / difference; `Root` = interned place root
+  (symbol << 2 | local / parameter / global, globals by link name); `PlaceIndex` = per-root field trie with loan counts.
+  `borrowing.cpp`: `IdSet` (permits, borrowers, pending, holders) + `LoanSet` (`Value.references`) over per-body pools
+  (BorrowChecker members, installed thread-local by an RAII guard in `run()`); root-keyed `root_scopes` /
+  `parameter_roots` / `temporary_*`; `root_loans` -> `place_index`; `active` -> `Live{all, certain}` from holders;
+  `access` = index early exit, then `all.minus(permits)` ascending; `outliving_loan` / `check_results` / `close` /
+  `prune` / `reinstate` / `store` via the indexes. `CRUX_INTERNAL_CLOSE_CHECK=1` also verifies both holder supersets
+  (walks every local; ICE on a miss). D154 above.
+- Checks: borrow_diff vs base: fast 2168 bodies, slow 127377: hard 0, soft 3 (message: the E0002 text quotes the
+  units, `budget/nested-loops` 5200001 -> 5200003, `budget/live-borrowers` 5201504 -> 5200192, `budget/loan-chain`
+  5200105 -> 5200036; refusals unchanged); fast with `CRUX_INTERNAL_CLOSE_CHECK=1` the same; ctest logs (fast, no lsp)
+  2653 bodies hard 0 / soft 0. Model fast 110 / 187 / 3 / 0 / 0, slow 7931 / 11970 / 51 / 48 / 0 (exact). `borrow_scaling` gains depth 15 /
+  indirect 50 / reborrows 50 (slow: 30 / 200 / 200); depth left `borrow_growth`. Perf gate: only `borrow_work`
+  changed, 98507 -> 141483 (cold), 98511 -> 141489 (one-body), Windows re-recorded (Linux at the next G4 run).
+- Security: `test_borrow_tables_bounded`: forward-work `tables` (pool nodes + memo entries + place-index nodes) <= 2 x
+  units on 6 shapes (metered -> O(source) under the budget); `g` after 8 other bodies about its own size (per-body
+  tables; shared static pools fail it: 2169 vs 836 x 2 = 1672). 8n rows below <= 2.4 s Debug CPU (chain 120).
+- Bench (sp2, units exact; base table in sp1):
+
+| shape | n | units n / 2n / 4n / 8n | u/B n / 2n / 4n / 8n | 4n/n |
+|---|---|---|---|---|
+| whiles | 2 | 65 / 111 / 203 / 387 | 0.11 / 0.18 / 0.30 / 0.50 | 3.12 |
+| seqloops | 50 | 2108 / 4208 / 8408 / 16808 | 0.99 / 1.00 / 0.97 / 0.96 | 3.99 |
+| discards | 3 | 38 / 62 / 110 / 206 | 0.06 / 0.09 / 0.15 / 0.23 | 2.89 |
+| widematch | 200 | 3015 / 6015 / 12015 / 24015 | 0.54 / 0.53 / 0.52 / 0.50 | 3.99 |
+| borrowers | 200 | 5213 / 10413 / 20813 / 41613 | 0.82 / 0.82 / 0.81 / 0.80 | 3.99 |
+| partialmoves | 200 | 4210 / 8410 / 16810 / 33610 | 0.24 / 0.24 / 0.23 / 0.23 | 3.99 |
+| nloops2 | 15 | 3884 / 18602 / 107484 / 711939 | 3.82 / 9.14 / 26.37 / 86.23 | 27.67 |
+| nloops3 | 15 | 13818 / 52654 / 232277 / 1188253 | 18.02 / 36.51 / 83.19 / 213.91 | 16.81 |
+| chain | 15 | 18497 / 110552 / 758305 / 5609919 | 33.09 / 111.22 / 406.82 / 1529.84 | 41.00 |
+| depth | 15 | 1602 / 3196 / 6414 / 12910 | 2.46 / 2.69 / 2.83 / 2.91 | 4.00 |
+| breaks | 15 | 3366 / 12338 / 47164 / 184346 | 4.10 / 7.78 / 15.14 / 29.66 | 14.01 |
+| indirect | 50 | 1554 / 3104 / 6204 / 12404 | 0.60 / 0.60 / 0.57 / 0.56 | 3.99 |
+| reborrows | 50 | 1047 / 2130 / 4346 / 8878 | 0.66 / 0.68 / 0.67 / 0.68 | 4.15 |
+| defers | 50 | 620 / 1220 / 2420 / 4820 | 0.71 / 0.73 / 0.74 / 0.74 | 3.90 |
+
+- Findings: depth linear (u/B at 60 13.47 -> 2.83). nloops3 / chain fell (99 -> 83, 659 -> 407 at 60); nloops2 +3 %
+  (25.66 -> 26.37) and breaks +32 % (11.46 -> 15.14), both sp3 targets (their loop re-runs grow with the fact sets
+  the pools now meter per leaf); linear shapes' constant up 1.2-1.6x (pool leaves + misses on the meter), all far
+  under 7 u/B; sp7 recalibrates. indirect / reborrows were linear on base: no-regression guards.
