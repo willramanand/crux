@@ -16,13 +16,13 @@ Sources: `src/lsp/` (`transport` framing, `positions` + URIs, `documents` + anal
 | Unknown methods | Requests get -32601. Notifications are ignored. |
 | Diagnostics | `textDocument/publishDiagnostics` with `version`. Compiler errors are severity 1 with the compiler code (`E....`). |
 | Document symbols | Hierarchical: module, then structs (fields, methods), enums (variants), functions and constants. Built from the current text's syntax tree only, so a text with recovered syntax errors still lists what parsed (a declaration that failed to parse is listed by name). A text that cannot be parsed keeps the outline of the last text that did; its ranges may trail the edit. |
-| Hover | Rendered declaration (`fn` signature, `struct`, field `name: type`, enum, variant, `const`, `let`/`var` local with type, `module`). Covers locals, parameters, calls, methods, fields, struct initializers and field labels, enum variants, constants, type paths, module qualifiers and imported aliases. |
+| Hover | Rendered declaration (`fn` signature, `struct`, field `name: type`, enum, variant, `const`, `let`/`var` local with type, `module`). Covers locals, parameters, calls, methods, fields, struct initializers and field labels, enum variants, constants, type paths, module qualifiers and imported aliases. Other packages are spelled `package::module::Name` (D237; diagnostics keep `package::module.Name`, a mix open for user review). |
 | Definition | Location of the defining identifier, across modules and packages. |
 | Formatting | `textDocument/formatting` and `rangeFormatting` call the shared `format_source` with `format_configuration` discovery, the same as `crux fmt`. |
 | Signature help | Triggers `(` and `,` (retrigger `,`). The innermost call whose callee resolves to a function or method: label, one range per parameter (receiver excluded), `///` docs, `activeParameter` = commas before the cursor. Works inside unterminated and nested calls (one probe analysis); `null` in comments / strings or for an unknown callee. Hover also shows the `///` docs under the declaration (D234, D235). |
 | Folding ranges | Multi-line brackets, block comments, runs of `//` / `///` lines, consecutive `import`s; from the text scan, so they work while the file does not parse (D236). |
 | Selection ranges | Word / literal, then statement or argument, bracket interior, brackets, outward to the whole document; syntax only (D236). |
-| Completion | Triggers `.` and `:`. The checker re-analyzes the text with the word at the cursor replaced by `__crux_probe` and records where that name failed to resolve: scope (locals and parameters, shadowing items; module items; imports; `module::` names; body keywords), members and methods of the receiver's type, `Type.` static members and variants, contextual `.variant`, initializer fields not yet given, type positions. Another module's private items are hidden. Items carry kind, detail, `///` docs as Markdown and, when the client supports snippets, call snippets with parameter placeholders. A text that already contains `__crux_probe` gets scope completion only (editor-tooling-r3.md D207, D232, D233). |
+| Completion | Triggers `.` and `:`. The checker re-analyzes the text with the word at the cursor replaced by `__crux_probe` and records where that name failed to resolve: scope (locals and parameters, shadowing items; module items; imports; `module::` names; body keywords), members and methods of the receiver's type, `Type.` static members and variants, contextual `.variant`, initializer fields not yet given, every type slot (binding, parameter, field, return, `fails`, `as`, alias, generic arguments, `&` / `own` / `?`; D238). Another module's private items are hidden. Items carry kind, detail, `///` docs as Markdown and, when the client supports snippets, call snippets with parameter placeholders. A text that already contains `__crux_probe` gets scope completion only (editor-tooling-r3.md D207, D232, D233). |
 
 ### Hover and definition come from the checker
 
@@ -102,6 +102,7 @@ All client input is untrusted. A framing error is fatal: the server logs to stde
 | Invalid UTF-8, lone surrogate escapes, control characters in strings, trailing data | — | -32700 |
 | Request id other than integer or string | — | -32600 |
 | Document text | 4 MiB, the frontend source limit | document refused |
+| Diagnostics per document | 1000 errors | the rest dropped, one `E0002` note appended |
 | Open documents | 256 | `didOpen` rejected with a type 1 `showMessage`; requests on it get -32602 |
 | Total open text | 64 MiB | document refused |
 | Edits in one `didChange` | 1024 | document refused |
@@ -127,14 +128,14 @@ A refused document gets one error diagnostic (`E0002`) and a type 1 `showMessage
 
 ## Limitations
 
-- Semantic checking reports only the first error per analysis. The parser recovers at statement level, so several syntax errors can appear together.
+- Semantic checking recovers per declaration (D222): each function, struct, constant or alias reports its first error, later errors inside the same declaration wait for the next analysis, and uses of a declaration that failed stay silent. Statement-level semantic recovery comes with R4 (D201). The parser recovers at statement level, so several syntax errors can appear together.
 - Analysis is synchronous on one thread. A long analysis delays request handling. The reader thread keeps framing input meanwhile, and cancellations take effect when the analysis returns.
 - No references, rename, semantic tokens or code actions yet (R3c). Signature help, folding and selection ranges work on text that does not parse (tolerant text scan); signature help needs the callee to resolve (a function / method, not a call through a value). Completion pays one full analysis per probe attempt (D207) until R3c root-unit incremental analysis.
-- `tests/test_lsp.py` passes on Windows x64 and on WSL Ubuntu (Linux x64 Debug, clang 23). The rest of the CTest suite was run on Windows only for this stage.
+- At the R3b phase end the whole CTest suite, `tests/test_lsp.py` included, passes on Windows x64 Debug, Linux x64 Debug and Linux x64 TSan (WSL Ubuntu, clang 23). macOS is unvalidated.
 - Only `file:` URIs are supported. On Windows the frontend keeps narrow (code-page) paths, so a path containing characters outside the active code page gets an `E9000` diagnostic instead of analysis.
 - Recovered syntax errors in the open document no longer stop analysis: what parsed is type-checked, so hover and definition keep working in the other functions (a function whose body needed a resync is not checked; a declaration that failed to parse stays as a silent placeholder). A syntax error in an imported file, or a text with no syntax tree, still stops the analysis. There is no last-good-analysis fallback for hover and definition: they return `null` then, because old positions are never reused (only the document outline is kept).
 - Requirements for the editor packages (`editors/`) and acceptance in real editors are tracked separately. Protocol tests alone do not pass the E1a/E1b milestone.
 
 ## Status (E1b)
 
-Implemented: transport with bounds, lifecycle, sync, overlays, project context, diagnostics with versions, inactive ranges, target configuration, document symbols, hover, definition, formatting and range formatting, completion, signature help, folding and selection ranges. Protocol acceptance is covered by `tests/test_lsp.py`. Not yet done: verifying it by editing in Zed and VS Code, and multi-error semantic recovery.
+Implemented (R3b phase end, 0.3.16): transport with bounds, lifecycle, sync, overlays, project context, diagnostics with versions (per-declaration recovery, syntax-tolerant analysis), inactive ranges, target configuration, document symbols, hover, definition, formatting and range formatting, completion, signature help, folding and selection ranges. Package names are always spelled by name, never as internal `p_<hash>` identities (D237). Protocol acceptance is covered by `tests/test_lsp.py`. Not yet done: the manual check in Zed and VS Code (R3b sign-off checklist in `ROADMAP.md`); references, rename and incremental analysis (R3c).

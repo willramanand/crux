@@ -2,16 +2,15 @@
 
 Syntax highlighting, bracket matching, auto-indent and outline for `.cx` files, from the
 tree-sitter grammar in `editors/tree-sitter-crux`. When `crux` is on PATH the extension also
-starts `crux lsp` (stdio) for language intelligence. The language server is not shipped yet;
-without it Zed logs one "Crux language server unavailable" error and syntax features keep
-working.
+starts `crux lsp` (stdio) for language intelligence (docs/LSP.md). Without `crux` on PATH Zed
+logs one "Crux language server unavailable" error and syntax features keep working.
 
 ## Install as a dev extension
 
 Requirements: Rust installed through `rustup` (Zed builds the extension for `wasm32-wasip2`
 and adds the target itself) and a local clone of this repository.
 
-1. Point the grammar at your clone. In `extension.toml`, `[grammars.cx]` has
+1. Point the grammar at your clone. In `extension.toml`, `[grammars.crux]` has
    `repository = "file:///C:/repos/cairn"`. Change it to your clone's absolute path as a
    `file://` URL (for example `file:///home/me/src/cairn`). Keep `rev` as is.
 2. Make sure the commit named by `rev` exists in that clone (`git cat-file -t <rev>` prints

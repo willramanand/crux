@@ -1,10 +1,9 @@
 # Crux editor support
 
-Editor stage E1a (docs/Crux_Editor_Tooling_Requirements.md): syntax-only integrations. The
-editors highlight, bracket-match and indent Crux code; they never decide whether code is valid
-and contain no formatting or analysis logic. Language intelligence (diagnostics, navigation,
-formatting) will come from the language server `crux lsp`, which both clients already know how
-to start.
+Editor stages E1a / E1b (docs/Crux_Editor_Tooling_Requirements.md): the editors highlight,
+bracket-match and indent Crux code from their own grammars; they never decide whether code is
+valid and contain no formatting or analysis logic. Language intelligence comes from the language
+server `crux lsp` (docs/LSP.md), which both extensions start from the installed `crux`.
 
 | Directory | What |
 | --- | --- |
@@ -16,9 +15,20 @@ to start.
 
 ### Zed
 
-Install `editors/zed` as a dev extension (command palette -> `zed: install dev extension`).
-The grammar is fetched from git at the commit pinned in `zed/extension.toml`; point its
-`repository` at your clone first. Details: [zed/README.md](zed/README.md).
+1. Put the `crux` toolchain on PATH (`crux lsp` must start from a shell in the project).
+2. In `zed/extension.toml`, point `[grammars.crux] repository` at your clone as a `file://`
+   URL. Keep `rev`.
+3. Check the pinned commit exists in that clone: `git cat-file -t <rev>` prints `commit`.
+4. Command palette -> `zed: install dev extension` -> select `editors/zed`. Zed clones the
+   grammar at `rev`, compiles it to wasm and builds the Rust shim.
+5. Open a `.cx` file; the status bar language says `Crux`. Errors: `zed: open log`.
+
+Grammar `rev` rule: `rev` is a commit on `main` that contains the current
+`editors/tree-sitter-crux`. After any grammar change, commit the grammar, then bump `rev` to
+that commit in a follow-up commit (a commit cannot name itself), and re-pin whenever a merge,
+squash or rebase rewrites the grammar commit (unreachable `rev` = Zed cannot load the grammar).
+The `editor-manifests` ctest guards the grammar and server names. Details:
+[zed/README.md](zed/README.md).
 
 ### VS Code
 
@@ -34,6 +44,14 @@ Details, including a development host and Restricted Mode behaviour:
 
 ## What works now
 
+Language server (both editors, `crux lsp`): diagnostics while typing (several per file,
+syntax errors included), hover with `///` docs, go to definition, completion (scope,
+members, `module::`, variants, every type slot, call snippets), signature help, document
+symbols, folding, smart select (selection ranges), formatting (`crux fmt` rules). Package
+names appear by name, never as internal ids. Bounds and limitations: docs/LSP.md.
+
+Grammars:
+
 - `.cx` file association, syntax highlighting for current and planned syntax (modules,
   imports, `fn ... fails E`, `from` borrow clauses, structs, enums and `.variant` patterns,
   `match`, `if let`, ownership and reference types, optionals, `T*`, `T[N]` (constant length
@@ -46,10 +64,11 @@ Details, including a development host and Restricted Mode behaviour:
 
 ## Pending
 
-- `crux lsp` does not exist yet. Both extensions look for `crux` on PATH (VS Code:
+- References, rename, semantic tokens, inlay hints, code actions, workspace symbols and
+  incremental analysis (R3c, docs/architecture/editor-tooling-r3.md).
+- No download or auto-update of the server: both extensions look for `crux` on PATH (VS Code:
   setting `crux.server.path`), warn once when it is missing or exits, and keep syntax
-  features working. Diagnostics, go-to-definition, hover, formatting and semantic highlighting
-  arrive with the server (later editor stages).
+  features working.
 - Marketplace / extension-registry publishing, and a public git URL for the Zed grammar.
 
 ## Checks
