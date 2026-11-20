@@ -18,7 +18,8 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
 Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 3 lanes, order = ROADMAP "Order" block.
 **NEXT A:** R4a.4 forward loan worklist + CoW State (`r4-foundations.md` `### R4a` a4). a3 done (`r4a-3-cfg`:
   `src/borrow_cfg.*`, Notes a3; user review D141). a4: reuse `borrow_cfg::Graph`; chain shape = depth + 2 passes.
-**NEXT B:** R3b.2 syntax tolerance (`editor-tooling-r3.md` `## Steps: R3b` step 2)
+**NEXT B:** R3b.3 formatter CRLF + newline key (`editor-tooling-r3.md` `## Steps: R3b` step 3). R3b.2 done
+  (`r3b-2-syntax`, Notes `### R3b.2`; user review D227 syntax-error semantics, D228 outline-only fallback).
 **NEXT C:** T1.2 done (`t1-2-mirror`, D130-D133; WSL clock-step hazard for T1.3/T1.4 timing runs: D133) -> T1.3 reference cache + near-budget re-measure (`gate-speed-t1.md` `### 3`, D92-D93) -> T1.4-5 -> M.
 Overnight lead calls (user 2026-11-19: decide, review in morning): R3a merged via merge commit not ff (Zed pin). Plans saved
 as written by planners: `editor-tooling-r3.md` (D201-D221), `r4-foundations.md` (D102-D119; 4 sub-phases, R4d =

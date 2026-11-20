@@ -150,13 +150,23 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
 226. D226 (R3b.1): loader recovers per import: a failed import (missing file, bad module, conflict) truncates
      the units / names it introduced and the next import continues. Parse errors stay per-file (parser recovery);
      loader errors stop before check, so no partial-program checking.
+227. D227 (R3b.2): recovered syntax errors in the entry file -> load + type check continue; borrow check never
+     runs, nothing is lowered, no object. `checks.types` stays `not_run` unless a type error reports (`failed`).
+     A body that needed a resync (statement level, or the body failed after a complete signature) is
+     `partial_body`: its signature checks and stays callable, the body is skipped. A declaration that fails after
+     its name (fn / const / type / struct / enum) stays as a poisoned `placeholder`, registered by name, so uses
+     abort silently (no E0100 cascade). Before the name, destructors, imports, globals: dropped, no placeholder.
+     Syntax errors in an imported file stay fatal (D226). `type` joins the declaration resync points.
+228. D228 (R3b.2): "keep the last analysis while there is no Program" applies to documentSymbol only: a text
+     with no syntax tree answers with the outline of the last text that parsed (ranges may trail the edit).
+     Hover / definition never answer from an older version's positions (D212), so they stay `null` then.
 
 ## Steps: R3b (diagnostics, R1c, CRLF, E2)
 1. [x] [O] Phase-fn split (commit a: no behavior change, ir_snapshot + full Debug identical) -> per-declaration
    recovery, poison, collector, cap, capability key (commit b). Check: multi-error fixtures for each phase (declare,
    const, signature, layout, body, borrow, loader) fail on the old binary and pass on the new one;
    `first_diag_parity.py` 0 diffs; full Debug ctest.
-2. [O] Syntax tolerance: parser poison marks + placeholders; main.cpp:505 / lsp:552 continue; LSP keeps the last
+2. [x] [O] Syntax tolerance: parser poison marks + placeholders; main.cpp:505 / lsp:552 continue; LSP keeps the last
    complete analysis for symbols while the current one has no Program. Check: test_lsp cases (syntax error in fn A
    + type error in fn B both shown; hover in B works; a broken signature gives no E0100 cascade); an incomplete
    file never produces an object (CLI test).
@@ -250,3 +260,16 @@ re-pinned after any grammar commit is rewritten.
   (and resolved poisoned aliases) and skips storage checks, so hover / definition reach a type with a field
   error. `forget()` keeps an alias an earlier import set (conflict E0101); not observable outside the loader
   today (loader errors stop before check, D226), so no black-box test.
+### R3b.2 syntax tolerance (D227, D228)
+- Parser (`Parser::pending` / `partial` / `resyncs`, `keep_failed`): a function whose body resynced (statement
+  catch in `block()`, or a body failing after a complete signature) gets `partial_body`; a declaration failing
+  after its name becomes a `placeholder` (poisoned, empty body / no fields). Fields additive in crux.hpp.
+- Checker: `Phases::enter` registers placeholders in the declare pass (still poisoned; a duplicate one turns into
+  an ordinary poisoned duplicate); `Checker::constants` registers placeholder fns and binds placeholder consts
+  poisoned; `run` skips `partial_body`. No other phase changed.
+- Drivers: main.cpp and `analyze` continue after recovered parse errors, then stop after `check` (no borrow,
+  no lowering). `fuzz_frontend` checks recovered trees too. LSP `Document::symbols` = last outline (D228).
+- Checks: `test_syntax_recovery_checks_what_parsed` (CLI) + `test_syntax_error_keeps_semantic_analysis` (LSP)
+  FAIL on the old binary (`['E0003'] != ['E0003', 'E0102']`), PASS new. `first_diag_parity.py` old vs new over
+  docs cases + test-work / test-sink-work corpora (5 batches): 4635 fixtures, 1994 rejecting, 0 diffs, 4 with
+  more diagnostics. G3 41/41.
