@@ -50,4 +50,59 @@ struct LivenessWork {
 // head's set (the borrow work meter's liveness site); it may throw to abandon the analysis.
 LivenessWork liveness(Graph& graph, void (*charge)(uint64_t));
 
+// Forward graph of the loan pass (r4-foundations.md R4a a4, D105): statement-granular, since
+// expressions hold no loops (their `match` arms and `try` exits stay inside the transfer).
+// Each block runs its steps in order, then its branch decides which successors get a state.
+struct Step {
+    enum Kind : uint8_t {
+        Enter,     // `stmt` starts: one work unit, prune to stmt->live_before
+        Simple,    // `stmt` is a binding / assignment / expression / discard / defer
+        Close,     // scope `level` ends: drops scopes[scope][0, count) and checks their loans
+        Prune,     // a compound `stmt` joined: prune to stmt->live_after
+        ClearHeld, // a jump or back edge drops the temporaries' loans
+        ArmExpr,   // a `match` statement arm without a block: evaluate arm->expr
+        Return,    // `stmt` returns: no successor
+        End        // the body falls off its end: results must be handled
+    } kind;
+    int level = 0; // scope level the step runs at
+    const Stmt* stmt = nullptr;
+    const MatchArm* arm = nullptr;
+    uint32_t scope = 0, count = 0;
+};
+
+struct ForwardBlock {
+    enum Branch : uint8_t {
+        Goto, // every successor gets the block's state
+        If,   // `stmt` If / IfLet: successors {yes, no}
+        Loop, // `stmt` While / For head: successors {body} or {body, exit}
+        Match // `stmt` Match: one successor per arm, in arm order
+    } branch = Goto;
+    // An incoming edge is the predecessor and the index of this block in its successors, so the
+    // join reads the predecessor's output slot directly (a wide `match` block has one successor
+    // per arm: scanning them per arm would be quadratic).
+    struct Edge {
+        uint32_t from, index;
+    };
+    std::vector<Step> steps;
+    std::vector<uint32_t> successors;
+    std::vector<Edge> predecessors;
+    const Stmt* stmt = nullptr;
+    int level = 0;
+    bool loop_head = false;
+};
+
+// Block 0 = entry. `scopes` = symbols declared per scope instance, append-only: a Close step
+// names a prefix, so a jump closes only what is declared before it.
+struct Forward {
+    std::vector<ForwardBlock> blocks;
+    std::vector<std::vector<int>> scopes;
+};
+
+// `body` = the function body block (scope 0, no Enter step of its own).
+Forward build_forward(const Stmt& body);
+
+// Reverse postorder of the blocks reachable from block 0, the last successor searched first, so
+// a loop body ranks before the code after the loop. Unreachable blocks rank UINT32_MAX.
+std::vector<uint32_t> forward_rank(const Forward& graph);
+
 } // namespace crux::borrow_cfg

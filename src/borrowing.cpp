@@ -1,6 +1,10 @@
 #include "borrow_cfg.hpp"
 #include "crux.hpp"
 
+#include <array>
+#include <iterator>
+#include <memory>
+#include <queue>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -51,6 +55,14 @@ template <class T> class Facts {
     template <class Predicate> void erase_if(Predicate predicate) {
         std::erase_if(values, predicate);
     }
+    // Union in one linear pass (insert() per element is a vector insertion each).
+    void merge(const Facts& other) {
+        std::vector<T> joined;
+        joined.reserve(values.size() + other.values.size());
+        std::set_union(values.begin(), values.end(), other.values.begin(), other.values.end(),
+                       std::back_inserter(joined));
+        values = std::move(joined);
+    }
     bool operator==(const Facts&) const = default;
     bool operator<(const Facts& other) const {
         return values < other.values;
@@ -59,7 +71,8 @@ template <class T> class Facts {
 
 // Borrow-check work meter (borrow-stopgap.md, D52): units = analysis facts touched by the
 // operations whose cost grows with the analysed body (State copies, joins, equality tests,
-// unknown() positions, statement / expression visits, liveness loop rounds). Reset per function
+// unknown() summaries, statement / expression visits, |head set| per liveness loop-head visit
+// (D141)). Reset per function
 // by BorrowChecker::run; deterministic, so equal programs spend equal units on every host.
 uint64_t& borrow_work() {
     thread_local uint64_t units = 0;
@@ -141,6 +154,12 @@ bool overlaps(const Path& a, const Path& b) {
 
 using Projection = std::vector<size_t>;
 constexpr size_t optional_payload = static_cast<size_t>(-2);
+// Result-position summary marker (D105): a path {base.., every_result, k} stands for every
+// result position of BorrowChecker::summary_types[k] below `base`.
+constexpr size_t every_result = static_cast<size_t>(-4);
+bool summary(const Projection& path) {
+    return path.size() >= 2 && path[path.size() - 2] == every_result;
+}
 
 struct Reference {
     int loan;
@@ -158,17 +177,6 @@ struct Reference {
 
 bool within(const Projection& path, const Projection& prefix) {
     return path.size() >= prefix.size() && std::equal(prefix.begin(), prefix.end(), path.begin());
-}
-
-Facts<Projection> project(const Facts<Projection>& paths, const Projection& prefix) {
-    Facts<Projection> result;
-    for (const auto& path : paths) {
-        if (within(path, prefix)) {
-            result.insert(
-                Projection(path.begin() + static_cast<std::ptrdiff_t>(prefix.size()), path.end()));
-        }
-    }
-    return result;
 }
 
 void replace(Facts<Projection>& paths, const Projection& prefix,
@@ -320,6 +328,200 @@ struct Local {
     Facts<Projection> pending_results;
     bool operator==(const Local&) const = default;
 };
+uint64_t facts(const Local& local) {
+    return 1 + facts(local.value) + local.pending_results.size();
+}
+
+// Persistent map symbol -> Local (D105): a 16-way trie whose nodes and leaves are shared between
+// states. Copying a State is O(1); a write copies only the path to its leaf (when shared); joins
+// and comparisons skip every subtree both sides share, so their work follows what differs.
+class Locals {
+    struct Node {
+        std::array<std::shared_ptr<Node>, 16> child;
+        std::shared_ptr<Local> leaf; // height 0 only
+    };
+    std::shared_ptr<Node> root;
+    int height = 1; // keys < 16^height
+
+    static Node& own(std::shared_ptr<Node>& node) {
+        if (!node) {
+            node = std::make_shared<Node>();
+        } else if (node.use_count() > 1) {
+            node = std::make_shared<Node>(*node);
+        }
+        return *node;
+    }
+    static size_t digit(int key, int level) {
+        return (static_cast<uint32_t>(key) >> (4 * level)) & 15U;
+    }
+    void grow(int to) {
+        for (; height < to; ++height) {
+            if (root) {
+                auto parent = std::make_shared<Node>();
+                parent->child[0] = std::move(root);
+                root = std::move(parent);
+            }
+        }
+    }
+    static int height_for(int key) {
+        int needed = 1;
+        while (needed < 8 &&
+               (static_cast<uint64_t>(static_cast<uint32_t>(key)) >> (4 * needed)) != 0) {
+            ++needed;
+        }
+        return needed;
+    }
+    const Node* leaf_node(int key) const {
+        if (key < 0 || height_for(key) > height) {
+            return nullptr;
+        }
+        const Node* node = root.get();
+        for (int level = height - 1; node && level >= 0; --level) {
+            node = node->child[digit(key, level)].get();
+        }
+        return node;
+    }
+    template <class F> static void visit(const Node* node, int level, uint32_t key, F& f) {
+        if (!node) {
+            return;
+        }
+        if (level < 0) {
+            f(static_cast<int>(key), *node->leaf);
+            return;
+        }
+        for (uint32_t d = 0; d < 16; ++d) {
+            visit(node->child[d].get(), level - 1, key | (d << (4 * level)), f);
+        }
+    }
+    static bool erase(std::shared_ptr<Node>& node, int key, int level) {
+        if (level < 0) {
+            node.reset();
+            return true;
+        }
+        auto& child = own(node).child[digit(key, level)];
+        if (!erase(child, key, level - 1)) {
+            return false;
+        }
+        for (const auto& c : node->child) {
+            if (c) {
+                return false;
+            }
+        }
+        node.reset();
+        return true;
+    }
+    template <class Join>
+    static void merge(std::shared_ptr<Node>& a, const std::shared_ptr<Node>& b, int level,
+                      Join& join) {
+        if (a == b || !b) {
+            return;
+        }
+        if (!a) {
+            charge(1);
+            a = b;
+            return;
+        }
+        if (level < 0) {
+            if (a->leaf != b->leaf) {
+                auto& node = own(a);
+                if (node.leaf.use_count() > 1) {
+                    node.leaf = std::make_shared<Local>(*node.leaf);
+                }
+                join(*node.leaf, *b->leaf);
+            }
+            return;
+        }
+        auto& node = own(a);
+        for (size_t d = 0; d < 16; ++d) {
+            merge(node.child[d], b->child[d], level - 1, join);
+        }
+    }
+    static bool equal(const Node* a, const Node* b, int level) {
+        if (a == b) {
+            return true;
+        }
+        if (!a || !b) {
+            return false;
+        }
+        if (level < 0) {
+            if (a->leaf == b->leaf) {
+                return true;
+            }
+            charge(facts(*b->leaf));
+            return *a->leaf == *b->leaf;
+        }
+        for (size_t d = 0; d < 16; ++d) {
+            if (!equal(a->child[d].get(), b->child[d].get(), level - 1)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+  public:
+    const Local* find(int key) const {
+        const Node* node = leaf_node(key);
+        return node ? node->leaf.get() : nullptr;
+    }
+    bool contains(int key) const {
+        return find(key) != nullptr;
+    }
+    // Mutable access: copies the shared path and leaf first.
+    Local& at(int key) {
+        if (!contains(key)) {
+            throw std::out_of_range("internal error: missing local in borrow checking");
+        }
+        std::shared_ptr<Node>* node = &root;
+        for (int level = height - 1; level >= 0; --level) {
+            node = &own(*node).child[digit(key, level)];
+        }
+        auto& leaf = own(*node).leaf;
+        if (leaf.use_count() > 1) {
+            leaf = std::make_shared<Local>(*leaf);
+        }
+        return *leaf;
+    }
+    void set(int key, Local local) {
+        if (key < 0) {
+            throw std::logic_error("internal error: negative local symbol in borrow checking");
+        }
+        grow(height_for(key));
+        std::shared_ptr<Node>* node = &root;
+        for (int level = height - 1; level >= 0; --level) {
+            node = &own(*node).child[digit(key, level)];
+        }
+        own(*node).leaf = std::make_shared<Local>(std::move(local));
+    }
+    void erase(int key) {
+        if (contains(key)) {
+            erase(root, key, height - 1);
+        }
+    }
+    // Calls f(symbol, local) in symbol order.
+    template <class F> void for_each(F f) const {
+        visit(root.get(), height - 1, 0, f);
+    }
+    // Joins b into this map: shared subtrees are skipped, subtrees only b has are shared in (one
+    // unit each), and join(mine, theirs) runs on each pair of distinct leaves.
+    template <class Join> void merge(const Locals& b, Join join) {
+        Locals other = b;
+        const int to = std::max(height, other.height);
+        grow(to);
+        other.grow(to);
+        merge(root, other.root, height - 1, join);
+    }
+    bool operator==(const Locals& b) const {
+        if (root == b.root && height == b.height) {
+            return true;
+        }
+        Locals mine = *this, other = b;
+        const int to = std::max(height, other.height);
+        mine.grow(to);
+        other.grow(to);
+        return equal(mine.root.get(), other.root.get(), to - 1);
+    }
+};
+
 struct Held {
     Reference reference;
     bool certain;
@@ -332,24 +534,33 @@ struct Deferred {
     bool certain = true;
     bool operator==(const Deferred&) const = default;
 };
-struct State;
-uint64_t facts(const State& state);
+uint64_t facts(const Deferred& action) {
+    uint64_t total = 1;
+    for (const auto& argument : action.arguments) {
+        total += facts(argument);
+    }
+    return total;
+}
 struct State {
-    using Locals = std::map<int, Local>;
-    std::unique_ptr<Locals> storage = std::make_unique<Locals>();
-    // Ids of the locals whose type contains a borrow: the only ones prune() can change, so it
-    // visits these instead of every local after each expression (O(nodes x locals) otherwise).
-    // Kept equal to that subset of the locals' keys by store, close and unite.
+    Locals storage;
+    // Ids of the locals that may hold references (a superset: references only come from store,
+    // a field assignment and unite): the only locals prune() can change, so it visits these
+    // instead of every local after each expression (O(nodes x locals) otherwise). prune drops
+    // an id once it cleared the local, close drops the ids it erases, unite unions the sets.
+    // The visits that cost per-holder work are on the work meter: prune charges one unit per
+    // holder, a join the set it takes in, a close that erases a holder the set (a copy is one
+    // vector copy and stays at 1 + held + deferred; the copy of locals no longer costs, D105).
     Facts<int> borrowers;
     std::vector<Held> held;
     std::vector<Deferred> deferred;
     size_t held_results = 0;
     bool reachable = true;
     State() = default;
+    // Copy-on-write (D105): the locals are shared, so a copy costs the lists it duplicates.
     State(const State& other)
-        : storage((charge(facts(other)), std::make_unique<Locals>(*other.storage))),
-          borrowers(other.borrowers), held(other.held), deferred(other.deferred),
-          held_results(other.held_results), reachable(other.reachable) {}
+        : storage((charge(copy_units(other)), other.storage)), borrowers(other.borrowers),
+          held(other.held), deferred(other.deferred), held_results(other.held_results),
+          reachable(other.reachable) {}
     State(State&&) noexcept = default;
     State& operator=(const State& other) {
         State replacement(other);
@@ -358,37 +569,26 @@ struct State {
     }
     State& operator=(State&&) noexcept = default;
     Locals& locals() {
-        return *storage;
+        return storage;
     }
     const Locals& locals() const {
-        return *storage;
+        return storage;
     }
     bool operator==(const State& other) const {
-        charge(facts(other));
-        return *storage == *other.storage && held == other.held && deferred == other.deferred &&
-               held_results == other.held_results && reachable == other.reachable;
+        charge(1 + other.held.size() + other.deferred.size());
+        return held_results == other.held_results && reachable == other.reachable &&
+               held == other.held && deferred == other.deferred && storage == other.storage;
+    }
+    static uint64_t copy_units(const State& state) {
+        uint64_t total = 1 + state.held.size();
+        for (const auto& action : state.deferred) {
+            total += facts(action);
+        }
+        return total;
     }
 };
 
-uint64_t facts(const Local& local) {
-    return 1 + facts(local.value) + local.pending_results.size();
-}
-uint64_t facts(const State& state) {
-    uint64_t total = 1 + state.held.size();
-    for (const auto& [id, local] : state.locals()) {
-        (void)id;
-        total += facts(local);
-    }
-    for (const auto& action : state.deferred) {
-        total += 1;
-        for (const auto& argument : action.arguments) {
-            total += facts(argument);
-        }
-    }
-    return total;
-}
-
-// Charges b's facts outside its locals' values (unite(Value) charges those as it joins them).
+// Joins b into a (D105): locals both share are skipped; unite(Value) charges each pair it joins.
 State unite(State a, const State& b) {
     if (!a.reachable) {
         return b;
@@ -396,7 +596,7 @@ State unite(State a, const State& b) {
     if (!b.reachable) {
         return a;
     }
-    charge(1 + b.locals().size() + b.held.size() + a.held.size() + b.deferred.size());
+    charge(1 + b.held.size() + a.held.size() + b.deferred.size() + b.borrowers.size());
     a.held_results = std::max(a.held_results, b.held_results);
     if (!a.deferred.empty() || !b.deferred.empty()) {
         // Sites are unique within one state: match them through an index, linear in the list.
@@ -428,22 +628,15 @@ State unite(State a, const State& b) {
             }
         }
     }
-    for (const auto& [id, local] : b.locals()) {
-        auto found = a.locals().find(id);
-        if (found == a.locals().end()) {
-            charge(facts(local));
-            a.locals().emplace(id, local);
-            if (b.borrowers.contains(id)) {
-                a.borrowers.insert(id);
-            }
-            continue;
+    a.locals().merge(b.locals(), [](Local& mine, const Local& theirs) {
+        if (mine.status != theirs.status) {
+            mine.status = Local::MaybeMoved;
         }
-        if (found->second.status != local.status) {
-            found->second.status = Local::MaybeMoved;
-        }
-        found->second.value = unite(found->second.value, local.value);
-        found->second.pending_results.insert(local.pending_results.begin(),
-                                             local.pending_results.end());
+        mine.value = unite(std::move(mine.value), theirs.value);
+        mine.pending_results.insert(theirs.pending_results.begin(), theirs.pending_results.end());
+    });
+    if (!b.borrowers.empty()) {
+        a.borrowers.merge(b.borrowers);
     }
     for (const auto& held : b.held) {
         if (std::find(a.held.begin(), a.held.end(), held) == a.held.end()) {
@@ -451,17 +644,6 @@ State unite(State a, const State& b) {
         }
     }
     return a;
-}
-
-struct Flow {
-    std::optional<State> normal;
-    std::vector<State> breaks, continues;
-};
-
-void append(std::vector<State>& to, std::vector<State> from) {
-    for (auto& state : from) {
-        to.push_back(std::move(state));
-    }
 }
 
 struct Loan {
@@ -494,9 +676,6 @@ class BorrowChecker {
         counts.second += loan.mut ? 1 : 0;
         loans.push_back(std::move(loan));
     }
-    // Fixpoint head each loop nested in another loop reached last time (see Stmt::While).
-    std::unordered_map<const Stmt*, State> loop_heads;
-    int loop_depth = 0;
     std::map<const Expr*, std::map<std::pair<Path, bool>, int>> identities;
     std::map<const Expr*, size_t> returned_origins;
     std::map<std::string, int> root_scopes;
@@ -505,9 +684,15 @@ class BorrowChecker {
     std::map<std::string, size_t> parameter_roots;
     std::set<ReplacementCall> replacement_edges;
     const Stmt* registering_defer = nullptr;
+    // test hook counters (forward-work line)
+    uint64_t forward_runs = 0, forward_steps = 0, forward_scans = 0, prune_scans = 0;
+    size_t end_locals = 0; // most locals still in a state when the body ends or returns
     int scope = 0;
 
-    void result_paths(const Type& type, Projection prefix, Facts<Projection>& paths) const {
+    // Every result position of `type` below `prefix`; `one_level` stops after one level and
+    // summarizes each child (expanding a summary where a projection needs it).
+    void result_paths(const Type& type, Projection prefix, Facts<Projection>& paths,
+                      bool one_level = false) const {
         // Unbounded by count: every result path is a distinct Result inside one value, so the
         // paths are bounded by the value's storage (storage_limit), and the recursion depth by
         // the type nesting and aggregate nesting guards.
@@ -518,12 +703,12 @@ class BorrowChecker {
             paths.insert(prefix);
             auto success = prefix;
             success.insert(success.end(), {0, 0});
-            result_paths(*type.element, std::move(success), paths);
+            descend(*type.element, std::move(success), paths, one_level);
             prefix.insert(prefix.end(), {1, 0});
-            result_paths(*type.error, std::move(prefix), paths);
+            descend(*type.error, std::move(prefix), paths, one_level);
         } else if (type.form == Type::Optional) {
             prefix.push_back(optional_payload);
-            result_paths(*type.element, std::move(prefix), paths);
+            descend(*type.element, std::move(prefix), paths, one_level);
         } else if (type.form == Type::Named) {
             if (type.traits->enumeration) {
                 const auto& variants = program.enumerations->at(type.name)->variants;
@@ -532,7 +717,7 @@ class BorrowChecker {
                         auto field = prefix;
                         field.push_back(v);
                         field.push_back(f);
-                        result_paths(variants[v].fields[f].type, std::move(field), paths);
+                        descend(variants[v].fields[f].type, std::move(field), paths, one_level);
                     }
                 }
             } else {
@@ -540,7 +725,7 @@ class BorrowChecker {
                 for (size_t f = 0; f < fields.size(); ++f) {
                     auto field = prefix;
                     field.push_back(f);
-                    result_paths(fields[f].type, std::move(field), paths);
+                    descend(fields[f].type, std::move(field), paths, one_level);
                 }
             }
         } else {
@@ -548,16 +733,120 @@ class BorrowChecker {
                 "internal error: indirect result storage reached value analysis");
         }
     }
+    void descend(const Type& type, Projection prefix, Facts<Projection>& paths,
+                 bool one_level) const {
+        if (one_level) {
+            summarize(type, std::move(prefix), paths);
+        } else {
+            result_paths(type, std::move(prefix), paths);
+        }
+    }
+    // Types named by summaries, indexed in first-use order (deterministic within a body).
+    mutable std::vector<const Type*> summary_types;
+    mutable std::unordered_map<const Type*, size_t> summary_index;
+    void summarize(const Type& type, Projection prefix, Facts<Projection>& paths) const {
+        if (!type.contains_result()) {
+            return;
+        }
+        auto [found, inserted] = summary_index.emplace(&type, summary_types.size());
+        if (inserted) {
+            summary_types.push_back(&type);
+        }
+        prefix.push_back(every_result);
+        prefix.push_back(found->second);
+        paths.insert(prefix);
+    }
+    // The type at `path[from..]` below `type`, or null when the path leaves its value.
+    const Type* type_at(const Type& type, const Projection& path, size_t from) const {
+        const Type* current = &type;
+        for (size_t i = from; i < path.size();) {
+            if (current->form == Type::Optional && path[i] == optional_payload) {
+                current = current->element.get();
+                ++i;
+            } else if (current->form == Type::Result && i + 1 < path.size() && path[i] <= 1 &&
+                       path[i + 1] == 0) {
+                current = path[i] == 0 ? current->element.get() : current->error.get();
+                i += 2;
+            } else if (current->form == Type::Named && current->traits->enumeration) {
+                const auto& variants = program.enumerations->at(current->name)->variants;
+                if (i + 1 >= path.size() || path[i] >= variants.size() ||
+                    path[i + 1] >= variants[path[i]].fields.size()) {
+                    return nullptr;
+                }
+                current = &variants[path[i]].fields[path[i + 1]].type;
+                i += 2;
+            } else if (current->form == Type::Named) {
+                const auto& fields = program.structures->at(current->name)->fields;
+                if (path[i] >= fields.size()) {
+                    return nullptr;
+                }
+                current = &fields[path[i]].type;
+                ++i;
+            } else {
+                return nullptr;
+            }
+        }
+        return current;
+    }
+    // Positions below `prefix`, re-rooted there; a summary above it yields the summary of the
+    // projected type.
+    Facts<Projection> project_results(const Facts<Projection>& paths,
+                                      const Projection& prefix) const {
+        Facts<Projection> result;
+        for (const auto& path : paths) {
+            const size_t base = path.size() - 2;
+            if (summary(path) && prefix.size() > base &&
+                std::equal(path.begin(), path.begin() + static_cast<std::ptrdiff_t>(base),
+                           prefix.begin())) {
+                if (const auto* type = type_at(*summary_types[path.back()], prefix, base)) {
+                    summarize(*type, {}, result);
+                }
+            } else if (within(path, prefix)) {
+                result.insert(Projection(path.begin() + static_cast<std::ptrdiff_t>(prefix.size()),
+                                         path.end()));
+            }
+        }
+        return result;
+    }
+    // Expands, one level at a time, every summary whose base lies above `prefix` (or at it, when
+    // `inclusive`), so positions at and below `prefix` are listed apart from their siblings.
+    void expand_toward(Facts<Projection>& paths, const Projection& prefix, bool inclusive) const {
+        for (;;) {
+            std::optional<Projection> found;
+            for (const auto& path : paths) {
+                const size_t base = path.size() - 2;
+                if (summary(path) &&
+                    (base < prefix.size() || (inclusive && base == prefix.size())) &&
+                    std::equal(path.begin(), path.begin() + static_cast<std::ptrdiff_t>(base),
+                               prefix.begin())) {
+                    found = path;
+                    break;
+                }
+            }
+            if (!found) {
+                return;
+            }
+            paths.erase_if([&](const Projection& path) { return path == *found; });
+            const auto& type = *summary_types[found->back()];
+            found->resize(found->size() - 2);
+            result_paths(type, std::move(*found), paths, true);
+        }
+    }
+    void replace_results(Facts<Projection>& paths, const Projection& prefix,
+                         const Facts<Projection>& replacement) const {
+        expand_toward(paths, prefix, false);
+        replace(paths, prefix, replacement);
+    }
     Value unknown(const Type& type) const {
         auto value = basic_value(type);
-        result_paths(type, {}, value.results);
-        // Positions built, each a path written word by word (deep result types).
+        summarize(type, {}, value.results);
+        // One summary per result-bearing type (D105), not 2^depth positions.
         charge(facts(value) + words(value.results));
         return value;
     }
     Value projection(const Value& value, const Projection& prefix, const Type& type) const {
         auto result = unknown(type);
-        result.results = project(value.results, prefix);
+        result.results = project_results(value.results, prefix);
         result.moves = value.moves;
         for (auto reference : value.references) {
             if (within(reference.at, prefix)) {
@@ -619,7 +908,7 @@ class BorrowChecker {
         return *current;
     }
     void embed(Value& into, const Projection& prefix, const Value& payload) const {
-        replace(into.results, prefix, payload.results);
+        replace_results(into.results, prefix, payload.results);
         for (auto reference : payload.references) {
             reference.at.insert(reference.at.begin(), prefix.begin(), prefix.end());
             into.references.insert(reference);
@@ -671,6 +960,10 @@ class BorrowChecker {
         throw std::logic_error("internal error: unsupported borrowed-value availability");
     }
     void filter_results(Value& value) const {
+        for (const auto& [prefix, tags] : value.tags) {
+            (void)tags;
+            expand_toward(value.results, prefix, true);
+        }
         Facts<Projection> kept;
         for (const auto& path : value.results) {
             bool active = true;
@@ -725,8 +1018,8 @@ class BorrowChecker {
         if (!path.root.starts_with("local:")) {
             return nullptr;
         }
-        auto found = state.locals().find(std::stoi(path.root.substr(6)));
-        return found == state.locals().end() ? nullptr : &found->second;
+        const int id = std::stoi(path.root.substr(6));
+        return state.locals().contains(id) ? &state.locals().at(id) : nullptr;
     }
     void consume(const Expr& e, State& state) {
         for (const auto& place : places(e, state)) {
@@ -734,7 +1027,7 @@ class BorrowChecker {
             if (!local) {
                 source.fail("E0902", "result storage provenance could not be established", e.span);
             }
-            replace(local->pending_results, place.path.fields, {});
+            replace_results(local->pending_results, place.path.fields, {});
         }
     }
 
@@ -796,15 +1089,15 @@ class BorrowChecker {
                 result[id] = result[id] || certain;
             }
         };
-        for (const auto& [id, local] : state.locals()) {
+        state.locals().for_each([&](int id, const Local& local) {
             if (id == ignore_local || local.status == Local::Moved) {
-                continue;
+                return;
             }
             for (const auto& reference : local.value.references) {
                 add(reference,
                     local.status == Local::Ready && certain_reference(local.value, reference));
             }
-        }
+        });
         for (const auto& action : state.deferred) {
             for (const auto& value : action.arguments) {
                 for (const auto& reference : value.references) {
@@ -873,34 +1166,65 @@ class BorrowChecker {
         result.permits.insert(id);
         return result;
     }
+    // Clears the references of every holder not live after this point and drops it from the
+    // set; the live holders stay and are scanned again at the next prune (one unit each).
     void prune(State& state, const std::vector<int>& live) {
-        for (int id : state.borrowers) {
-            if (!std::binary_search(live.begin(), live.end(), id)) {
+        if (state.borrowers.empty()) {
+            return;
+        }
+        charge(state.borrowers.size());
+        prune_scans += state.borrowers.size();
+        state.borrowers.erase_if([&](int id) {
+            if (std::binary_search(live.begin(), live.end(), id)) {
+                return false;
+            }
+            const auto* local = state.locals().find(id);
+            if (local && !local->value.references.empty()) {
                 state.locals().at(id).value.references.clear();
             }
-        }
+            return true;
+        });
     }
-    void close(State& state, int level) {
+    // Scope `level` ends. `symbols` = the locals declared in it (a3 CFG `scopes`, which also
+    // lists the call temporaries the statements create): inner scopes closed theirs already, so
+    // only these can sit at `level` (O(declared), not O(locals)).
+    void close(State& state, int level, const int* symbols, size_t count) {
         if (!state.reachable) {
             return;
         }
         std::erase_if(state.deferred,
                       [&](const Deferred& action) { return action.scope >= level; });
-        for (auto it = state.locals().begin(); it != state.locals().end();) {
-            if (it->second.scope >= level) {
-                if (!it->second.pending_results.empty()) {
-                    source.fail(
-                        "E0301",
-                        "a result leaves its scope without being handled or explicitly discarded",
-                        function.span);
-                }
-                it = state.locals().erase(it);
-            } else {
-                ++it;
+        bool loaned = false;
+        std::vector<int> holders; // erased locals that were in state.borrowers
+        for (size_t i = 0; i < count; ++i) {
+            const int id = symbols[i];
+            const auto* local = state.locals().find(id);
+            if (!local || local->scope < level) {
+                continue;
+            }
+            if (!local->pending_results.empty()) {
+                source.fail(
+                    "E0301",
+                    "a result leaves its scope without being handled or explicitly discarded",
+                    function.span);
+            }
+            loaned = loaned || root_loans.contains(local_root(id));
+            state.locals().erase(id);
+            if (state.borrowers.contains(id)) {
+                holders.push_back(id);
             }
         }
-        state.borrowers.erase_if([&](int id) { return !state.locals().contains(id); });
+        if (!holders.empty()) { // one pass over the set, not one per closing local
+            std::sort(holders.begin(), holders.end());
+            charge(state.borrowers.size());
+            state.borrowers.erase_if([&](int borrower) {
+                return std::binary_search(holders.begin(), holders.end(), borrower);
+            });
+        }
         state.held.clear();
+        if (!loaned) {
+            return; // no loan into a closing local: none can outlive it
+        }
         for (const auto& [id, certain] : active(state)) {
             (void)certain;
             auto root = root_scopes.find(loans.at(static_cast<size_t>(id)).path.root);
@@ -908,17 +1232,6 @@ class BorrowChecker {
                 source.fail("E0204", "a reference would outlive its source storage",
                             loans[static_cast<size_t>(id)].span);
             }
-        }
-    }
-    void close(Flow& flow, int level) {
-        if (flow.normal) {
-            close(*flow.normal, level);
-        }
-        for (auto& state : flow.breaks) {
-            close(state, level);
-        }
-        for (auto& state : flow.continues) {
-            close(state, level);
         }
     }
     void store(State& state, int id, Type type, Value value, int level, Span span) {
@@ -947,11 +1260,11 @@ class BorrowChecker {
             value = unknown(type);
         }
         auto pending = value.results;
-        if (type.contains_borrow()) {
+        if (!value.references.empty()) {
             state.borrowers.insert(id);
         }
-        state.locals()[id] = {Local::Ready, std::move(type), std::move(value), level,
-                              std::move(pending)};
+        state.locals().set(
+            id, {Local::Ready, std::move(type), std::move(value), level, std::move(pending)});
         root_scopes[local_root(id)] = level;
     }
     std::vector<Access> places(const Expr& e, State& state, bool overwrite = false) {
@@ -960,11 +1273,10 @@ class BorrowChecker {
             if (!e.link_name.empty()) {
                 return {{{"global:" + e.link_name, {}}, {}, false, true}};
             }
-            if (state.locals().contains(e.symbol)) {
-                auto& local = state.locals().at(e.symbol);
-                if (!overwrite && local.status != Local::Ready) {
-                    source.fail(local.status == Local::Moved ? "E0201" : "E0203", "place was moved",
-                                e.span);
+            if (const auto* local = state.locals().find(e.symbol)) {
+                if (!overwrite && local->status != Local::Ready) {
+                    source.fail(local->status == Local::Moved ? "E0201" : "E0203",
+                                "place was moved", e.span);
                 }
             }
             return {{{local_root(e.symbol), {}}, {}, e.mutable_place, true}};
@@ -1207,7 +1519,7 @@ class BorrowChecker {
                                     arm->span);
                     }
                 }
-                close(branch, scope);
+                close(branch, scope, arm->symbols.data(), arm->symbols.size());
                 --scope;
                 branch.held = held;
                 branch.held_results = held_results;
@@ -1234,19 +1546,20 @@ class BorrowChecker {
             if (!e.link_name.empty()) {
                 return unknown(e.type);
             }
-            auto found = state.locals().find(e.symbol);
-            if (found == state.locals().end()) {
+            const auto* found = state.locals().find(e.symbol);
+            if (!found) {
                 throw std::logic_error("internal error: missing local in borrow checking");
             }
-            require_ready(found->second, e.span);
+            require_ready(*found, e.span);
             if (!inspect && !e.type.copyable()) {
                 source.fail("E0205", "an existing noncopyable value requires explicit move",
                             e.span);
             }
-            if (!inspect && e.type.contains_result()) {
-                found->second.pending_results.clear();
+            if (!inspect && e.type.contains_result() && !found->pending_results.empty()) {
+                state.locals().at(e.symbol).pending_results.clear();
+                found = state.locals().find(e.symbol);
             }
-            return found->second.value;
+            return found->value;
         }
         case Expr::Borrow: {
             Value value;
@@ -1314,6 +1627,7 @@ class BorrowChecker {
                     return unknown(e.type);
                 }
                 const Projection prefix{e.field_indices[0]};
+                expand_toward(base.results, prefix, false);
                 for (const auto& path : base.results) {
                     if (!within(path, prefix)) {
                         source.fail(
@@ -1569,40 +1883,14 @@ class BorrowChecker {
         }
         }
     }
-    Flow block(const Stmt& st, State state, bool new_scope = true) {
-        if (new_scope) {
-            ++scope;
-        }
-        Flow flow{std::move(state), {}, {}};
-        for (const auto& child : st.statements) {
-            if (!flow.normal) {
-                break;
-            }
-            auto next = statement(*child, std::move(*flow.normal));
-            flow.normal = std::move(next.normal);
-            append(flow.breaks, std::move(next.breaks));
-            append(flow.continues, std::move(next.continues));
-        }
-        if (new_scope) {
-            close(flow, scope);
-            --scope;
-        }
-        return flow;
-    }
-    Flow statement(const Stmt& st, State state) {
-        charge(1);
-        if (!state.reachable) {
-            return {};
-        }
-        prune(state, st.live_before);
-        Flow result;
+    // A straight-line statement (the forward graph's Simple step); its Enter step charged it and
+    // pruned to live_before.
+    void simple(const Stmt& st, State& state) {
         switch (st.kind) {
-        case Stmt::Block:
-            return block(st, std::move(state));
         case Stmt::Binding: {
             auto value = expression(*st.expr, state);
             if (!state.reachable) {
-                return result;
+                return;
             }
             store(state, st.symbol, st.type, std::move(value), scope, st.span);
             break;
@@ -1632,7 +1920,7 @@ class BorrowChecker {
             }
             auto value = expression(st.op == "=" ? *st.expr : *st.expr->args[1], state);
             if (!state.reachable) {
-                return result;
+                return;
             }
             for (const auto& place : targets) {
                 for (int id : value.moves) {
@@ -1667,14 +1955,17 @@ class BorrowChecker {
                     if (!local) {
                         continue;
                     }
-                    if (!project(local->pending_results, target.path.fields).empty()) {
+                    if (!project_results(local->pending_results, target.path.fields).empty()) {
                         source.fail("E0301",
                                     "a result field cannot be overwritten before it is handled or "
                                     "discarded",
                                     st.span);
                     }
                     embed(local->value, target.path.fields, value);
-                    replace(local->pending_results, target.path.fields, value.results);
+                    if (!local->value.references.empty()) {
+                        state.borrowers.insert(std::stoi(target.path.root.substr(6)));
+                    }
+                    replace_results(local->pending_results, target.path.fields, value.results);
                 }
             }
             break;
@@ -1683,212 +1974,215 @@ class BorrowChecker {
         case Stmt::Discard:
             expression(*st.expr, state);
             break;
-        case Stmt::Match: {
-            const auto& e = *st.expr;
-            auto scrutinee = match_scrutinee(e, state);
-            if (!state.reachable) {
-                return result;
-            }
-            if (!scrutinee.results.empty()) {
-                --state.held_results;
-            }
-            state.held.clear();
-            Flow joined;
-            for (const auto& arm : e.arms) {
-                if (!match_arm_possible(e, *arm, scrutinee)) {
-                    continue;
-                }
-                auto branch = state;
-                ++scope;
-                for (size_t i = 0; i < arm->symbols.size(); ++i) {
-                    if (arm->symbols[i] >= 0) {
-                        auto payload = match_payload(e, *arm, i, scrutinee, branch);
-                        store(branch, arm->symbols[i], arm->types[i], std::move(payload), scope,
-                              arm->span);
-                    }
-                }
-                prune(branch, arm->live_before);
-                Flow flow;
-                if (arm->body) {
-                    flow = block(*arm->body, std::move(branch), false);
-                } else {
-                    expression(*arm->expr, branch);
-                    if (branch.reachable) {
-                        flow.normal = std::move(branch);
-                    }
-                }
-                close(flow, scope);
-                --scope;
-                if (flow.normal) {
-                    joined.normal = joined.normal ? unite(std::move(*joined.normal), *flow.normal)
-                                                  : std::move(flow.normal);
-                }
-                append(joined.breaks, std::move(flow.breaks));
-                append(joined.continues, std::move(flow.continues));
-            }
-            if (joined.normal) {
-                prune(*joined.normal, st.live_after);
-            }
-            return joined;
-        }
         case Stmt::Defer:
             registering_defer = &st;
             expression(*st.expr, state);
             registering_defer = nullptr;
             break;
-        case Stmt::Return:
-            if (st.expr) {
-                auto value = expression(*st.expr, state);
-                if (!state.reachable) {
-                    return result;
-                }
-                verify_return(value, st.span);
-            }
-            state.held_results = 0;
-            check_results(state, st.span);
-            return result;
-        case Stmt::Break:
-            state.held.clear();
-            result.breaks.push_back(std::move(state));
-            return result;
-        case Stmt::Continue:
-            state.held.clear();
-            result.continues.push_back(std::move(state));
-            return result;
-        case Stmt::If:
-        case Stmt::IfLet: {
-            auto value = expression(*st.condition, state);
-            if (!state.reachable) {
-                return result;
-            }
-            state.held.clear();
-            state.held_results = 0;
-            Flow yes, no;
-            if (st.kind == Stmt::IfLet) {
-                if (value.present()) {
-                    auto present = projection(value, {optional_payload}, st.type);
-                    auto branch = state;
-                    ++scope;
-                    store(branch, st.symbol, st.type, std::move(present), scope, st.span);
-                    yes = block(*st.body, std::move(branch), false);
-                    close(yes, scope);
-                    --scope;
-                }
-                if (value.absences.contains(0)) {
-                    no = st.otherwise ? statement(*st.otherwise, state) : Flow{state, {}, {}};
-                }
-            } else {
-                yes = statement(*st.body, state);
-                no = st.otherwise ? statement(*st.otherwise, state) : Flow{state, {}, {}};
-            }
-            if (yes.normal && no.normal) {
-                result.normal = unite(std::move(*yes.normal), *no.normal);
-            } else {
-                result.normal = yes.normal ? std::move(yes.normal) : std::move(no.normal);
-            }
-            append(result.breaks, std::move(yes.breaks));
-            append(result.breaks, std::move(no.breaks));
-            append(result.continues, std::move(yes.continues));
-            append(result.continues, std::move(no.continues));
-            if (result.normal) {
-                prune(*result.normal, st.live_after);
-            }
-            return result;
-        }
-        case Stmt::While:
-        case Stmt::For: {
-            ++scope;
-            if (st.init) {
-                auto init = statement(*st.init, std::move(state));
-                if (!init.normal) {
-                    --scope;
-                    return init;
-                }
-                state = std::move(*init.normal);
-            }
-            // Forward fixpoint at the loop head. The transfer is not monotone everywhere (tags,
-            // liveness pruning can drop facts), so termination does not rest on it: each round's
-            // state is joined into the previous head, so the heads ascend by construction and a
-            // round that adds no fact ends the loop. Facts are drawn from finite sets fixed by
-            // the function (loans are memoized per borrow site and place, projections are
-            // bounded by type depth), so the chain is finite: no iteration cap.
-            // An enclosing loop re-analyzes this one on each of its rounds. Starting from the
-            // head this loop reached last time, joined with the new entry, keeps nested loops
-            // polynomial (from scratch, depth d costs 2^d rounds). Each outer round only grows
-            // this loop's entry, so wherever the transfer is monotone the old head lies below the
-            // new fixpoint and the iteration ends exactly on it; where it narrows, the old head
-            // can keep a fact a fresh start would drop. Extra facts only make the analysis more
-            // conservative (more loans live), never unsound, and test_reference_analysis_limits
-            // checks that nesting a loop does not change its verdict.
-            State entry = state, head = state;
-            const bool nested = loop_depth > 0;
-            if (nested) {
-                if (auto cached = loop_heads.find(&st); cached != loop_heads.end()) {
-                    head = unite(std::move(head), cached->second);
-                }
-            }
-            ++loop_depth;
-            for (;;) {
-                auto condition = head;
-                if (st.condition) {
-                    expression(*st.condition, condition);
-                }
-                if (!condition.reachable) {
-                    break;
-                }
-                condition.held.clear();
-                auto body = statement(*st.body, condition);
-                std::vector<State> back = std::move(body.continues);
-                if (body.normal) {
-                    back.push_back(std::move(*body.normal));
-                }
-                State next = entry;
-                for (auto& edge : back) {
-                    if (st.increment) {
-                        auto step = statement(*st.increment, std::move(edge));
-                        if (!step.normal) {
-                            continue;
-                        }
-                        edge = std::move(*step.normal);
-                    }
-                    edge.held.clear();
-                    next = unite(std::move(next), edge);
-                }
-                next = unite(std::move(next), head);
-                // Converged when head already holds every fact of `next` (order-insensitive:
-                // the held and deferred lists may list the same facts in another order).
-                if (unite(head, next) == head) {
-                    if (st.condition && (!st.condition->constant || !*st.condition->constant)) {
-                        result.normal = std::move(condition);
-                    }
-                    for (auto& exit : body.breaks) {
-                        result.normal = result.normal ? unite(std::move(*result.normal), exit)
-                                                      : std::move(exit);
-                    }
-                    break;
-                }
-                head = std::move(next);
-            }
-            --loop_depth;
-            if (nested) {
-                loop_heads.insert_or_assign(&st, std::move(head));
-            }
-            close(result, scope);
-            --scope;
-            if (result.normal) {
-                prune(*result.normal, st.live_after);
-            }
-            return result;
-        }
+        default:
+            throw std::logic_error("internal error: control flow reached a simple statement");
         }
         if (!state.reachable) {
-            return result;
+            return;
         }
         state.held.clear();
         state.held_results = 0;
         prune(state, st.live_after);
-        result.normal = std::move(state);
-        return result;
+    }
+
+    // Runs one forward-graph block from `state`; outs[i] = the state its successor i receives.
+    void transfer(const borrow_cfg::Forward& graph, const borrow_cfg::ForwardBlock& block,
+                  State state, std::vector<std::optional<State>>& outs) {
+        using borrow_cfg::Step;
+        outs.assign(block.successors.size(), std::nullopt);
+        for (const auto& step : block.steps) {
+            if (!state.reachable) {
+                return;
+            }
+            scope = step.level;
+            switch (step.kind) {
+            case Step::Enter:
+                charge(1);
+                prune(state, step.stmt->live_before);
+                break;
+            case Step::Simple:
+                simple(*step.stmt, state);
+                break;
+            case Step::Close:
+                close(state, step.level, graph.scopes[step.scope].data(), step.count);
+                break;
+            case Step::Prune:
+                prune(state, step.stmt->live_after);
+                break;
+            case Step::ClearHeld:
+                state.held.clear();
+                break;
+            case Step::ArmExpr:
+                expression(*step.arm->expr, state);
+                break;
+            case Step::Return: {
+                const auto& st = *step.stmt;
+                if (st.expr) {
+                    auto value = expression(*st.expr, state);
+                    if (!state.reachable) {
+                        return;
+                    }
+                    verify_return(value, st.span);
+                }
+                state.held_results = 0;
+                check_results(state, st.span);
+                return;
+            }
+            case Step::End:
+                check_results(state, function.span);
+                return;
+            }
+        }
+        if (!state.reachable) {
+            return;
+        }
+        scope = block.level;
+        switch (block.branch) {
+        case borrow_cfg::ForwardBlock::Goto:
+            for (auto& out : outs) {
+                out = state;
+            }
+            return;
+        case borrow_cfg::ForwardBlock::If:
+            branch_if(*block.stmt, std::move(state), outs);
+            return;
+        case borrow_cfg::ForwardBlock::Loop: {
+            const auto& st = *block.stmt;
+            if (st.condition) {
+                expression(*st.condition, state);
+            }
+            if (!state.reachable) {
+                return;
+            }
+            state.held.clear();
+            for (auto& out : outs) {
+                out = state;
+            }
+            return;
+        }
+        case borrow_cfg::ForwardBlock::Match:
+            branch_match(*block.stmt, std::move(state), outs);
+            return;
+        }
+    }
+    void branch_if(const Stmt& st, State state, std::vector<std::optional<State>>& outs) {
+        auto value = expression(*st.condition, state);
+        if (!state.reachable) {
+            return;
+        }
+        state.held.clear();
+        state.held_results = 0;
+        if (st.kind == Stmt::IfLet) {
+            if (value.present()) {
+                auto present = projection(value, {optional_payload}, st.type);
+                auto branch = state;
+                store(branch, st.symbol, st.type, std::move(present), scope + 1, st.span);
+                outs[0] = std::move(branch);
+            }
+            if (value.absences.contains(0)) {
+                outs[1] = std::move(state);
+            }
+            return;
+        }
+        outs[0] = state;
+        outs[1] = std::move(state);
+    }
+    void branch_match(const Stmt& st, State state, std::vector<std::optional<State>>& outs) {
+        const auto& e = *st.expr;
+        auto scrutinee = match_scrutinee(e, state);
+        if (!state.reachable) {
+            return;
+        }
+        if (!scrutinee.results.empty()) {
+            --state.held_results;
+        }
+        state.held.clear();
+        for (size_t index = 0; index < e.arms.size(); ++index) {
+            const auto& arm = e.arms[index];
+            if (!match_arm_possible(e, *arm, scrutinee)) {
+                continue;
+            }
+            auto branch = state;
+            ++scope;
+            for (size_t i = 0; i < arm->symbols.size(); ++i) {
+                if (arm->symbols[i] >= 0) {
+                    auto payload = match_payload(e, *arm, i, scrutinee, branch);
+                    store(branch, arm->symbols[i], arm->types[i], std::move(payload), scope,
+                          arm->span);
+                }
+            }
+            --scope;
+            prune(branch, arm->live_before);
+            outs[index] = std::move(branch);
+        }
+    }
+
+    // Forward loan dataflow over the body's graph (r4-foundations.md R4a a4, D105): a worklist in
+    // reverse postorder. A block re-runs only when its entry changed: the join of its
+    // predecessors' outputs, accumulated at loop heads, so heads only grow and the iteration
+    // ends (facts come from finite sets fixed by the function: loans are memoized per borrow site
+    // and place, projections are bounded by type depth). Every other block is recomputed from
+    // its predecessors, as the old recursive walk recomputed a loop body from its head.
+    void forward(State start) {
+        const auto graph = borrow_cfg::build_forward(*function.body);
+        const auto rank = borrow_cfg::forward_rank(graph);
+        const size_t count = graph.blocks.size();
+        std::vector<std::optional<State>> entry(count);
+        std::vector<std::vector<std::optional<State>>> outs(count);
+        std::vector<bool> queued(count, false);
+        std::priority_queue<std::pair<uint32_t, uint32_t>,
+                            std::vector<std::pair<uint32_t, uint32_t>>, std::greater<>>
+            work;
+        auto enqueue = [&](uint32_t block) {
+            if (!queued[block] && rank[block] != UINT32_MAX) {
+                queued[block] = true;
+                work.emplace(rank[block], block);
+            }
+        };
+        std::optional<State> initial = std::move(start);
+        enqueue(0);
+        while (!work.empty()) {
+            const uint32_t at = work.top().second;
+            work.pop();
+            queued[at] = false;
+            const auto& block = graph.blocks[at];
+            std::optional<State> joined;
+            if (at == 0) {
+                joined = std::move(initial);
+                initial.reset();
+            }
+            for (const auto& edge : block.predecessors) {
+                ++forward_scans;
+                if (edge.index >= outs[edge.from].size() || !outs[edge.from][edge.index]) {
+                    continue;
+                }
+                const auto& out = *outs[edge.from][edge.index];
+                joined = joined ? unite(std::move(*joined), out) : out;
+            }
+            if (block.loop_head && entry[at] && joined) {
+                joined = unite(*entry[at], *joined);
+            }
+            if (!joined) {
+                continue;
+            }
+            if (entry[at] && *entry[at] == *joined) {
+                continue;
+            }
+            entry[at] = std::move(joined);
+            ++forward_runs;
+            forward_steps += block.steps.size();
+            transfer(graph, block, *entry[at], outs[at]);
+            for (size_t i = 0; i < block.successors.size(); ++i) {
+                if (outs[at][i]) {
+                    enqueue(block.successors[i]);
+                }
+            }
+        }
     }
 
   public:
@@ -1900,14 +2194,16 @@ class BorrowChecker {
                         "error propagation would discard an earlier unhandled result argument",
                         span);
         }
-        for (const auto& [id, local] : state.locals()) {
-            (void)id;
+        size_t locals = 0;
+        state.locals().for_each([&](int, const Local& local) {
+            ++locals;
             if (!local.pending_results.empty()) {
                 source.fail("E0301",
                             "a result must be handled or explicitly discarded on every exit path",
                             span);
             }
-        }
+        });
+        end_locals = std::max(end_locals, locals);
     }
     void run() {
         borrow_work() = 0;
@@ -1973,12 +2269,12 @@ class BorrowChecker {
             }
             store(state, parameter.symbol, parameter.type, std::move(value), scope, parameter.span);
         }
-        auto result = block(*function.body, std::move(state), false);
-        if (result.normal) {
-            check_results(*result.normal, function.span);
-        }
-        if (!result.breaks.empty() || !result.continues.empty()) {
-            throw std::logic_error("internal error: unbound loop control in borrowing");
+        forward(std::move(state));
+        if (liveness_work_report()) {
+            std::cerr << "forward-work " << function.name << " runs=" << forward_runs
+                      << " steps=" << forward_steps << " scans=" << forward_scans
+                      << " prune_scans=" << prune_scans << " end_locals=" << end_locals
+                      << " units=" << borrow_work() << "\n";
         }
     }
 };

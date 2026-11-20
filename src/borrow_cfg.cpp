@@ -349,4 +349,268 @@ LivenessWork liveness(Graph& graph, void (*charge)(uint64_t)) {
     return work;
 }
 
+namespace {
+// Lowers one body into the forward graph. Scope levels follow the old recursive walk: a block
+// statement, an `if let` binding, a `match` arm and a loop (its init) each open one level, and
+// every jump out of a level closes it on the way (`return` closes nothing: no successor).
+class ForwardBuilder {
+  public:
+    explicit ForwardBuilder(Forward& graph) : graph(graph) {
+        graph.blocks.resize(1);
+    }
+    void body(const Stmt& st) {
+        open();
+        for (const auto& inner : st.statements) {
+            statement(*inner);
+        }
+        emit({Step::End});
+    }
+
+  private:
+    struct Loop {
+        uint32_t exit, next;
+        int level;
+    };
+    Forward& graph;
+    uint32_t current = 0;
+    int level = -1;
+    std::vector<uint32_t> open_scopes; // graph.scopes index per level
+    std::vector<Loop> loops;
+
+    uint32_t block() {
+        graph.blocks.emplace_back();
+        return static_cast<uint32_t>(graph.blocks.size() - 1);
+    }
+    void edge(uint32_t from, uint32_t to) {
+        auto& successors = graph.blocks[from].successors;
+        graph.blocks[to].predecessors.push_back({from, static_cast<uint32_t>(successors.size())});
+        successors.push_back(to);
+    }
+    void emit(Step step) {
+        step.level = level;
+        graph.blocks[current].steps.push_back(step);
+    }
+    void open() {
+        ++level;
+        graph.scopes.emplace_back();
+        open_scopes.push_back(static_cast<uint32_t>(graph.scopes.size() - 1));
+    }
+    void declare(int symbol) {
+        if (symbol >= 0) {
+            graph.scopes[open_scopes.back()].push_back(symbol);
+        }
+    }
+    // The call temporaries `e` materializes (Expr::Temporary) live in the scope that holds the
+    // statement, as a binding does, so its Close step drops them (D105). Arms of a `match`
+    // expression are walked too: their payload bindings close with the arm, their temporaries
+    // with this scope.
+    void temporaries(const Expr& e) {
+        for (const auto& arg : e.args) {
+            temporaries(*arg);
+        }
+        for (const auto& arm : e.arms) {
+            if (arm->expr) {
+                temporaries(*arm->expr);
+            }
+        }
+        if (e.kind == Expr::Temporary) {
+            declare(e.symbol);
+        }
+    }
+    void temporaries(const std::unique_ptr<Expr>& e) {
+        if (e) {
+            temporaries(*e);
+        }
+    }
+    void close_to(int target) { // closes levels (target, level], innermost first
+        for (int at = level; at > target; --at) {
+            const uint32_t scope = open_scopes[static_cast<size_t>(at)];
+            Step step{Step::Close};
+            step.scope = scope;
+            step.count = static_cast<uint32_t>(graph.scopes[scope].size());
+            graph.blocks[current].steps.push_back(step);
+            graph.blocks[current].steps.back().level = at;
+        }
+    }
+    void close() {
+        close_to(level - 1);
+        open_scopes.pop_back();
+        --level;
+    }
+    void branch(ForwardBlock::Branch kind, const Stmt& st) {
+        graph.blocks[current].branch = kind;
+        graph.blocks[current].stmt = &st;
+        graph.blocks[current].level = level;
+    }
+    void jump(uint32_t target, int target_level) {
+        emit({Step::ClearHeld});
+        close_to(target_level);
+        edge(current, target);
+        current = block();
+    }
+    void statements(const Stmt& block_statement) {
+        for (const auto& inner : block_statement.statements) {
+            statement(*inner);
+        }
+    }
+
+    void statement(const Stmt& st) {
+        emit({Step::Enter, 0, &st});
+        switch (st.kind) {
+        case Stmt::Block:
+            open();
+            statements(st);
+            close();
+            return;
+        case Stmt::Binding:
+            emit({Step::Simple, 0, &st});
+            temporaries(st.expr);
+            declare(st.symbol);
+            return;
+        case Stmt::Assign:
+        case Stmt::Expression:
+        case Stmt::Discard:
+        case Stmt::Defer:
+            emit({Step::Simple, 0, &st});
+            temporaries(st.place);
+            temporaries(st.expr);
+            return;
+        case Stmt::Return:
+            emit({Step::Return, 0, &st});
+            current = block();
+            return;
+        case Stmt::Break:
+            jump(loops.back().exit, loops.back().level);
+            return;
+        case Stmt::Continue:
+            jump(loops.back().next, loops.back().level);
+            return;
+        case Stmt::If:
+        case Stmt::IfLet: {
+            branch(ForwardBlock::If, st);
+            temporaries(st.condition);
+            const uint32_t from = current, yes = block(), join = block();
+            edge(from, yes);
+            current = yes;
+            if (st.kind == Stmt::IfLet) {
+                open();
+                declare(st.symbol);
+                statements(*st.body);
+                close();
+            } else {
+                statement(*st.body);
+            }
+            edge(current, join);
+            if (st.otherwise) {
+                current = block();
+                edge(from, current);
+                statement(*st.otherwise);
+                edge(current, join);
+            } else {
+                edge(from, join);
+            }
+            current = join;
+            emit({Step::Prune, 0, &st});
+            return;
+        }
+        case Stmt::Match: {
+            branch(ForwardBlock::Match, st);
+            temporaries(*st.expr->args[0]);
+            const uint32_t from = current, join = block();
+            for (const auto& arm : st.expr->arms) {
+                current = block();
+                edge(from, current);
+                open();
+                for (int symbol : arm->symbols) {
+                    declare(symbol);
+                }
+                if (arm->body) {
+                    statements(*arm->body);
+                } else {
+                    Step step{Step::ArmExpr};
+                    step.arm = arm.get();
+                    emit(step);
+                    temporaries(*arm->expr);
+                }
+                close();
+                edge(current, join);
+            }
+            current = join;
+            emit({Step::Prune, 0, &st});
+            return;
+        }
+        case Stmt::While:
+        case Stmt::For: {
+            open();
+            if (st.init) {
+                statement(*st.init);
+            }
+            const uint32_t head = block();
+            edge(current, head);
+            current = head;
+            graph.blocks[head].loop_head = true;
+            branch(ForwardBlock::Loop, st);
+            temporaries(st.condition);
+            const uint32_t body = block(), exit = block();
+            const uint32_t next = st.increment ? block() : head;
+            edge(head, body);
+            const auto& condition = st.condition;
+            if (condition && (!condition->constant || !*condition->constant)) {
+                edge(head, exit);
+            }
+            loops.push_back({exit, next, level});
+            current = body;
+            statement(*st.body);
+            emit({Step::ClearHeld});
+            edge(current, next);
+            if (st.increment) {
+                current = next;
+                statement(*st.increment);
+                emit({Step::ClearHeld});
+                edge(current, head);
+            }
+            loops.pop_back();
+            current = exit;
+            close();
+            emit({Step::Prune, 0, &st});
+            return;
+        }
+        }
+    }
+};
+} // namespace
+
+Forward build_forward(const Stmt& body) {
+    Forward graph;
+    ForwardBuilder(graph).body(body);
+    return graph;
+}
+
+std::vector<uint32_t> forward_rank(const Forward& graph) {
+    const auto count = static_cast<uint32_t>(graph.blocks.size());
+    std::vector<uint32_t> order;
+    std::vector<bool> seen(count, false);
+    std::vector<std::pair<uint32_t, size_t>> stack{{0, 0}};
+    seen[0] = true;
+    while (!stack.empty()) {
+        auto& [at, child] = stack.back();
+        const auto& successors = graph.blocks[at].successors;
+        if (child < successors.size()) {
+            const uint32_t to = successors[successors.size() - 1 - child++];
+            if (!seen[to]) {
+                seen[to] = true;
+                stack.emplace_back(to, 0);
+            }
+            continue;
+        }
+        order.push_back(at);
+        stack.pop_back();
+    }
+    std::vector<uint32_t> rank(count, UINT32_MAX);
+    for (size_t i = 0; i < order.size(); ++i) {
+        rank[order[i]] = static_cast<uint32_t>(order.size() - 1 - i);
+    }
+    return rank;
+}
+
 } // namespace crux::borrow_cfg

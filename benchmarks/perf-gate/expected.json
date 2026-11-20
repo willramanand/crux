@@ -24,7 +24,7 @@
      "cgus_reused": 0,
      "processes_spawned": 1,
      "bytes_hashed": 1088486,
-     "borrow_work": 191554
+     "borrow_work": 98507
     },
     "noop": {
      "functions_lowered": 0,
@@ -42,11 +42,11 @@
      "cgus_reused": 20,
      "processes_spawned": 1,
      "bytes_hashed": 1088498,
-     "borrow_work": 191558
+     "borrow_work": 98511
     }
    },
-   "recorded_utc": "2026-11-20T07:09:47+00:00",
-   "reason": "R4a a3 (D141): CFG liveness worklist charges one loop-head visit where the old walk charged two rounds (accumulate loops, -20)",
+   "recorded_utc": "2026-11-20T15:08:09+00:00",
+   "reason": "R4a.4 (a4, D105): forward loan worklist + CoW State; borrow_work counts the forward graph and meters each borrower-set scan (prune, close, join): 191554 -> 98507, 191558 -> 98511 (Windows and Linux equal)",
    "crux_version": "crux 0.3.14-prototype"
   },
   "windows-amd64": {
@@ -62,7 +62,7 @@
      "cgus_reused": 0,
      "processes_spawned": 1,
      "bytes_hashed": 1088486,
-     "borrow_work": 191554
+     "borrow_work": 98507
     },
     "noop": {
      "functions_lowered": 0,
@@ -80,11 +80,11 @@
      "cgus_reused": 20,
      "processes_spawned": 1,
      "bytes_hashed": 1088498,
-     "borrow_work": 191558
+     "borrow_work": 98511
     }
    },
-   "recorded_utc": "2026-11-20T06:44:09+00:00",
-   "reason": "R4a a3 (D141): CFG liveness worklist charges one loop-head visit where the old walk charged two rounds (accumulate loops, -20)",
+   "recorded_utc": "2026-11-20T15:07:35+00:00",
+   "reason": "R4a.4 (a4, D105): forward loan worklist + CoW State; borrow_work counts the forward graph and meters each borrower-set scan (prune, close, join): 191554 -> 98507, 191558 -> 98511 (Windows and Linux equal)",
    "crux_version": "crux 0.3.14-prototype"
   }
  },
@@ -193,6 +193,16 @@
    "platform": "linux-x86_64",
    "recorded_utc": "2026-11-20T07:09:47+00:00",
    "reason": "R4a a3 (D141): CFG liveness worklist charges one loop-head visit where the old walk charged two rounds (accumulate loops, -20)"
+  },
+  {
+   "platform": "windows-amd64",
+   "recorded_utc": "2026-11-20T15:07:35+00:00",
+   "reason": "R4a.4 (a4, D105): forward loan worklist + CoW State; borrow_work counts the forward graph and meters each borrower-set scan (prune, close, join): 191554 -> 98507, 191558 -> 98511 (Windows and Linux equal)"
+  },
+  {
+   "platform": "linux-x86_64",
+   "recorded_utc": "2026-11-20T15:08:09+00:00",
+   "reason": "R4a.4 (a4, D105): forward loan worklist + CoW State; borrow_work counts the forward graph and meters each borrower-set scan (prune, close, join): 191554 -> 98507, 191558 -> 98511 (Windows and Linux equal)"
   }
  ]
 }
