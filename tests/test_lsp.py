@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from urllib.parse import quote, unquote, urlparse
 
@@ -401,6 +402,48 @@ class LspTests(unittest.TestCase):
         self.assertIn('contents',client.result('textDocument/hover',{'textDocument':{'uri':uri(path)},
                                                                      'position':{'line':1,'character':4}}))
         self.assertEqual(client.stop(),0)
+
+    def test_flood_is_bounded_by_backpressure(self):
+        # Each change is ~1 MiB of source that every following hover re-analyzes, so the server
+        # dispatches far slower than it can read. Queued bytes must stay near the 64 MiB inbox
+        # bound instead of the server draining every frame into an unbounded queue.
+        path=self.root/'main.cx'
+        body=''.join(f'fn f{i}(a: i32): i32 {{\n    return a + {i};\n}}\n' for i in range(24000))
+        text='module main;\n'+body+'fn main(): i32 { return 0; }\n'
+        self.assertGreater(len(text),1024*1024)
+        client=self.client()
+        client.open(path,text)
+        client.diagnostics(path,1)
+        pairs,first=128,100000
+        frames=[]
+        for n in range(pairs):
+            change={'jsonrpc':'2.0','method':'textDocument/didChange','params':{
+                'textDocument':{'uri':uri(path),'version':n+2},'contentChanges':[{'text':text+'\n'*(n%2)}]}}
+            frames.append(frame(change)+frame({'jsonrpc':'2.0','id':first+n,'method':'textDocument/hover',
+                'params':{'textDocument':{'uri':uri(path)},'position':{'line':1,'character':4}}}))
+        written=[0]
+        def flood():
+            try:
+                for data in frames:
+                    client.write(data)
+                    written[0]+=1
+            except (OSError,ValueError):
+                pass
+        writer=threading.Thread(target=flood,daemon=True)
+        answered,peak=0,0
+        deadline=time.monotonic()+12
+        writer.start()
+        while writer.is_alive() and time.monotonic()<deadline:
+            try: message=client.inbox.get(timeout=0.02)
+            except queue.Empty: message=False
+            if message is None: self.fail('server closed its output during the flood')
+            if message and first<=message.get('id',-1)<first+pairs and 'method' not in message:
+                answered+=1
+            peak=max(peak,written[0]-answered)
+        client.close()
+        writer.join(timeout=TIMEOUT)
+        self.assertGreater(peak,8,'the flood reached the server faster than it dispatched')
+        self.assertLessEqual(peak,76,'unanswered (~1 MiB) pairs past the 64 MiB inbox bound')
 
     def test_positions_utf16_utf8_non_bmp_crlf(self):
         original=('module main;\r\nfn main(): i32 {\r\n    /* \U0001F600é */ let value = 1;\r\n'

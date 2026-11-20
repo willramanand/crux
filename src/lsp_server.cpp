@@ -54,6 +54,14 @@ struct Frame {
     bool eof = false;
     std::string fatal;
 };
+// What a frame counts against max_queued_bytes: its body plus a fixed per-message share, so a
+// flood of empty frames is bounded too.
+size_t frame_cost(const Frame& frame) {
+    return frame.body.size() + 256;
+}
+// Frames stay charged from arrival until the server has dispatched them (release), not merely
+// taken them: the server's own pending queue counts against the same bound, so the reader stops
+// reading stdin while dispatch lags behind.
 class Inbox {
     std::mutex mutex;
     std::condition_variable ready, room;
@@ -65,7 +73,7 @@ class Inbox {
         std::unique_lock lock(mutex);
         room.wait(lock, [&] { return bytes < max_queued_bytes; });
         for (auto& frame : batch) {
-            bytes += frame.body.size();
+            bytes += frame_cost(frame);
             frames.push_back(std::move(frame));
         }
         ready.notify_all();
@@ -77,10 +85,14 @@ class Inbox {
             ready.wait(lock, [&] { return !frames.empty(); });
         }
         while (!frames.empty()) {
-            bytes -= frames.front().body.size();
             out.push_back(std::move(frames.front()));
             frames.pop_front();
         }
+    }
+    // Returns the charge of frames the server has finished with.
+    void release(size_t cost) {
+        std::lock_guard lock(mutex);
+        bytes -= cost;
         room.notify_all();
     }
 };
@@ -620,6 +632,7 @@ class Server {
         std::string error;
         bool eof = false;
         std::string fatal;
+        size_t cost = 0; // charge returned to the inbox once dispatched
     };
     std::deque<Pending> pending;
     std::unordered_set<std::string> cancelled;
@@ -646,6 +659,7 @@ class Server {
         inbox.take(frames, wait);
         for (auto& frame : frames) {
             Pending item;
+            item.cost = frame_cost(frame);
             item.eof = frame.eof;
             item.fatal = std::move(frame.fatal);
             if (!item.eof && item.fatal.empty()) {
@@ -662,6 +676,7 @@ class Server {
                                 remember_cancellation(*id);
                             }
                         }
+                        inbox.release(item.cost);
                         continue;
                     }
                 }
@@ -1547,6 +1562,7 @@ class Server {
                                         std::string("internal error: ") + error.what()));
                 }
             }
+            inbox.release(item.cost);
         }
         return *exit_code;
     }
