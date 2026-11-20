@@ -83,6 +83,14 @@ RAW = {
     "K8": ("module k8;\nfn f(x: &mut &i32, y: &i32) { *x = y; }\nfn main() { }\n", "E0204 (D128)"),
 }
 
+# Today's cruxc verdict per K seed ("accept" or the sorted error codes), r4-foundations.md Notes a2.
+# test_borrow_model.py fails on any change; the step that moves a seed (K4 / K5 accept at a4, K8 E0204
+# at b6, ..) updates its entry and says why in the commit.
+RECORDED = {
+    "K1": "accept", "K2": "accept", "K3": "accept", "K4": "E0902", "K5": "E0902", "K6": "E0202",
+    "K7": "E0901", "K8": "E0902",
+}
+
 
 def model_cases():
     cases = []
@@ -134,7 +142,8 @@ def model_cases():
         ("return killed reborrow", prog(g(I32M, I32S, ref("r1", I32M, bor(True, DEREF("p"))),
                                           ("assign", DEREF("p"), LIT), ("return", ("mover", "r1"))), f()), False),
         ("callee result keeps loan", prog(g(I32M, I32S, ("return", ("mover", "p"))),
-                                          f(n("n1"), n("n2"), ref("r1", I32M, ("g", bor(True, V("n1")), bor(False, V("n2")))),
+                                          f(n("n1"), n("n2"),
+                                            ref("r1", I32M, ("g", bor(True, V("n1")), bor(False, V("n2")))),
                                             ("assign", V("n1"), LIT), ("assign", DEREF("r1"), LIT))), False),
         ("callee reborrow of var", prog(g(I32M, I32S, ("return", ("mover", "p"))),
                                         f(n("n1"), n("n2"), ref("r1", I32M, bor(True, V("n1"))),

@@ -19,8 +19,9 @@ Loop states are explored to a fixpoint over canonicalised states (loan and alloc
 renamed in first-seen order, loans no value holds dropped), so the state space is finite and
 no unrolling bound is involved.
 
-Core rules only (D108): init / move, `&` / `&mut` (direct, field, whole-owner, reborrow),
-last use, `from`, if / while / break / continue / return. Extension point for H2's provenance
+Core rules only (D108): move / reinitialise (every local is declared with an initialiser, so
+use-before-init is not modelled; that check stays with the compiler), `&` / `&mut` (direct,
+field, whole-owner, reborrow), last use, `from`, if / while / break / continue / return. Extension point for H2's provenance
 model: `Ref.locs` is the provenance set.
 """
 

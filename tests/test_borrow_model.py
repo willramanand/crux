@@ -14,7 +14,8 @@
      invalid     any other compiler diagnostic / crash      -> generator bug, must be 0
    imprecise and over-strict must not exceed the tier's recorded baseline
    (tests/borrow_model/baseline.json; --record rewrites it, the commit says why).
-3. The K seeds' compiler verdicts are printed (recorded in r4-foundations.md Notes a2).
+3. The K seeds' compiler verdicts must equal seeds.RECORDED (r4-foundations.md Notes a2); a step
+   that changes one updates the record with the reason in its commit.
 """
 
 from __future__ import annotations
@@ -123,6 +124,10 @@ def main():
         path.write_text(text, encoding="utf-8")
         compiler, codes, detail = compile_verdict(args.cruxc, path)
         print(f"seed {sid}: target {target}; cruxc {compiler} {','.join(codes) or '-'} {detail[:80]}")
+        got = "accept" if compiler == "accept" else ",".join(sorted(set(codes))) or compiler
+        want = seeds.RECORDED.get(sid)
+        if got != want:
+            failures.append(f"seed {sid}: cruxc {got}, recorded {want}")
 
     counts = {k: 0 for k in ("agree_accept", "agree_reject", "imprecise", "over_strict", "unsound",
                              "invalid", "model_budget")}

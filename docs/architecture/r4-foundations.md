@@ -241,7 +241,8 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   on canonical states (allocs renamed, unheld loans dropped, equal loans merged) -> finite, no unroll bound.
   `&mut` var as call arg = fresh reborrow loan. Generator `gen.py` (seeded, well-typed: any non-E02xx /
   non-E0902 diagnostic = `invalid`, gated 0); hand cases + K seeds `seeds.py` (28 self-test cases).
-- ctest `borrow-model` (fast, 300 seeds, ~1.3 s Debug, 8 threads), `borrow-model-slow` (slow, 20k, ~63 s).
+- ctest `borrow-model` (fast, 300 seeds, ~4 s ctest Debug, 8 threads), `borrow-model-slow` (slow, 20k, ~166 s
+  ctest).
   Baseline `tests/borrow_model/baseline.json` (cruxc @6994072, `--borrow-work-scale 0`):
   fast agree 110 accept + 187 reject, imprecise 3, over-strict 0, unsound 0; slow agree 7929 + 11970,
   imprecise 69 (E0902: loop-carried reborrow identity, merged loans), over-strict 32 (mostly E0204 on a block
