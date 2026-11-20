@@ -292,7 +292,7 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
       - [x] a3 `borrow_cfg` + liveness worklist (`test_liveness_work_linear`, D141); [x] a4 loan worklist + CoW
         State (D142 superlinear shapes pinned + budget-bounded, D143); [x] a5 recalibrate (k 9 -> 7, F kept: D144)
         + E0202 / E0902 split (D109, D145); [x] a6 partial moves + optional matching (D146, D147); [x] a7 results through owners / refs
-        (D148-D150); [x] a8 phase end (0.3.15; security review `docs/audits/2026-11-20-r4a-borrow-security.md`,
+        (D148-D150); [x] a8 phase end (0.3.17; security review `docs/audits/2026-11-20-r4a-borrow-security.md`,
         libFuzzer borrow D151). Not linear yet: D142 shapes (nloops2 / nloops3 / chain / depth) pinned + bounded
         by the S2 budget (kept) -> R4a+; long `::` paths -> R4b b1
       - [ ] Hardening debt (R4a phase end): CoW leaf copy in `Locals::at` uncharged (bounded by the next join's

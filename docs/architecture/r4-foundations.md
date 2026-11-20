@@ -469,7 +469,7 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
 - Over-strict, recorded: `&mut self` methods reinstate the receiver's results (D149); a match through a
   reference parameter does not discharge the caller's value.
 
-### a8 (branch `r4a-8-phase-end`; D151-D152; 0.3.15)
+### a8 (branch `r4a-8-phase-end`; D151-D152; 0.3.17)
 - a7 nits: one `unidentified_referent` constant for the two E0902 sites; `test_result_indirection_rejections`
   pins reads through returned borrows (`match *pick(&r)`, `let s = *pick(&r)`, `match *getr(&b)`): E0301, the
   owner keeps the obligation (over-strict like a reference parameter); accepted once the owner handles it.

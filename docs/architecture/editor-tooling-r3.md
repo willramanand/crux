@@ -497,7 +497,7 @@ re-pinned after any grammar commit is rewritten.
   params schema + positions, cancellation ids, response caps (symbols, hover, completion + docs, signature label,
   folding, selection positions / levels), text scan work bound: each with a test. Gap found: `max_document_errors`
   (1000 per document) had none -> `test_document_diagnostics_are_capped` (fails with the cap at 5000) + LSP.md row.
-- Versions: compiler 0.3.16 (0.3.15 taken by R4a.8 on lane A, D119), Zed + VS Code extensions 0.2.0. Zed grammar
+- Versions: compiler 0.3.16 (R4a.8 merged later, took 0.3.17, D119), Zed + VS Code extensions 0.2.0. Zed grammar
   `rev` beca845 kept: on main, grammar unchanged since.
 ### R3c.1 analysis worker + snapshots + cancel (D239, D240)
 - `src/lsp/worker.*`: one thread (`run_on_frontend_threads(1)`, plain-thread fallback), one job at a time; job =
