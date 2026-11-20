@@ -475,7 +475,11 @@ Takeover (user 2026-11-19): Crux owns the Rhift repo (`C:/repos/rhift`). Rewrite
 only (goals, roadmap, design, test scenarios, sample output, perf baseline), never linked. G step 0: back up C3 state
 (push its unpushed commits / tag `c3-final`), move C3 tree to `reference/c3/`, new Crux project layout + design doc.
 - [ ] G0 Rhift design doc (in rhift repo): native Crux API on paper first (device, queues, swapchain, resources,
-      descriptors, frame graph, shaders); what C3 Rhift taught (its docs/architecture, ROADMAP); no C3 API copy
+      descriptors, frame graph, shaders); what C3 Rhift taught (its docs/architecture, ROADMAP); no C3 API copy.
+      General-purpose (user 2026-11-20): useful for any project (games, tools, viewers, compute, editors), no
+      Vortex-specific types or assumptions. Inputs: Vortex RHI call inventory (`ProjectVortex/src/Simulation/VortexRHI`
+      + Renderer use sites) as one real client among others (Ptah, sample apps); doc shows each Vortex need met by a
+      general API and how V6 maps onto it
 - [ ] G1 Crux calls Vulkan + D3D12 directly (header import + H9 COM): window + triangle, Windows + Linux
 - [ ] G2 Rhift core in Crux (device, swapchain, resources, frame graph) with generated D3D12/DXGI/Vulkan bindings
 - [ ] G3 Parity with C3 Rhift samples: frame-image compare + behavior tests ported from C3 scenarios; frame / CPU time
