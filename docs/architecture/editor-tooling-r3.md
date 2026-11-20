@@ -176,7 +176,17 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
      or an empty result. An unknown method's -32601 message echoes at most 128 bytes of the name. Caps:
      documentSymbol 1000 symbols counting children (first 1000 in pre-order + showMessage warning), hover 64 KiB (cut at a UTF-8
      boundary + `// ... hover truncated` line). A refused document (too large / outside roots) still answers `null`.
-
+232. D232 (R3b.6): completion caps + probe order. <= 1000 items: prefix matches (case-folded) kept first, rest in
+     sort order, `isIncomplete: true` + `truncated_responses`. `///` docs per item cut at 4096 B on a UTF-8 boundary
+     + `...`. At most 3 probe analyses per request, first that records a probe wins: (1) word -> `__crux_probe` in
+     place; (2) `__crux_probe: 0` when the cursor is a field slot of an initializer (innermost open bracket `{`, previous
+     token `{` / `,`); (3) closers of the open `(` / `[` above the innermost `{` + `;` (unterminated call / index).
+     No hit -> outside any `{` = item keywords; else scope list from the current analysis (no locals). Sort groups:
+     locals, items, modules, keywords. Snippets only with client `snippetSupport` and no `(` after the word.
+233. D233 (R3b.6): "scope index" = the checker's scope stack snapshotted at the probe (innermost first, shadowing
+     by first hit; detail `let` / `var` + type). No per-block span table: the probe sees exactly what checking sees,
+     and the block-span index is built with R3c.4 rename, which needs it for conflict checks. Alt: span table now
+     (unused by anything else in R3b).
 ## Steps: R3b (diagnostics, R1c, CRLF, E2)
 1. [x] [O] Phase-fn split (commit a: no behavior change, ir_snapshot + full Debug identical) -> per-declaration
    recovery, poison, collector, cap, capability key (commit b). Check: multi-error fixtures for each phase (declare,
@@ -196,7 +206,7 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
    caps) + interval index for `resolve_at` + `crux/stats` + `lsp_bench.py` baseline (10k / 100k / std examples, JSON
    in `benchmarks/lsp/<date>/`). **Security review 1** (table + new bounds). Check: test_lsp unchanged and green;
    `test_lsp_bench.py`; baseline committed.
-6. [O] Completion: scope index, probe hook, locals / params / module items / imports / keywords / `module::` (pub +
+6. [x] [O] Completion: scope index, probe hook, locals / params / module items / imports / keywords / `module::` (pub +
    privacy) / members / methods / variants / initializer fields, `///` docs, call snippets when the client
    supports them; <= 1000 items, else `isIncomplete`. Check: test_lsp completion matrix incl. alias, shadowing,
    private-hidden and incomplete-text cases; counters.
@@ -343,7 +353,32 @@ re-pinned after any grammar commit is rewritten.
   | 100k | 94.5 / 116.4 | 0.10 / 0.17 | 0.14 / 0.20 | 1.14 / 1.22 | 2.67 / 2.83 | 90.2 / 96.6 | 106.3 |
   | std | 10.2 / 10.3 | 0.11 / 0.16 | 0.11 / 0.18 | 0.18 / 0.22 | 0.30 / 0.35 | 4.08 / 4.52 | 6.7 |
 - R3b.4 nit 1: grammar script keeps balanced constant concat operands (D230 updated); nit 3: editors/README wrap.
-### Phase-end carry (R3b.2 review nits, not fixed yet)
+### R3b.6 completion (D232, D233)
+- Probe hook (D207): `ResolutionIndex::probing` + `CompletionProbe` (`crux.hpp`). The checker records the first failed
+  lookup of `__crux_probe` in the root unit just before it would report it (unknown binding / constant / type /
+  field / no-fields / enum variant / qualified name / function / method; initializer field slot). Recording never
+  changes checking: the diagnostic still throws. Kinds: Scope (+ locals snapshot), Member (type key, array flag),
+  TypeMember, Module, Variant, InitializerField (fields given), Type. Probe analyses skip `index_declarations`.
+- `src/lsp/features_completion.cpp`: lexical scan (comment / string -> empty list), probe texts (D232), `Collector`
+  (locals shadow items; `(label, kind)` dedupe; privacy = `pub` or same module; module items + `imported_symbols`
+  + import aliases; members incl. `len` / `slice` on arrays and methods by receiver; static-only for `Type.`;
+  variants; missing initializer fields; module members), `Docs` (per-request line-start cache + memo: O(size)
+  however many items share a line), call snippets `name(${1:a}, ${2:b})$0` (receiver dropped for methods).
+  Imported functions looked up through a per-module name map (imports can name many).
+- Server: `completionProvider {triggerCharacters [".", ":"]}`; table row Position shape, refused -> `null`;
+  `snippetSupport` read at `initialize`; `crux/stats` + `probe_analyses`, `probe_hits`.
+- R3b.5 nits: interval_index comment O(k log n) worst case; `stats.requests` counts only dispatched requests
+  (-32601 / -32602 / closed-document refusals not counted; test in `test_stats_*`); early -32601 / -32602 replies go
+  through `reply_error` (takes the cancellation entry first; not testable deterministically: dispatch checks
+  cancellation before validation); `lsp_bench.py` renews the 30-min lease before every later case, yields
+  (release + queue) when a waiter refuses renewal (`test_lsp_bench.py` lease test).
+- Tests: `test_completion_matrix` (scope / shadowing / members / methods / variants / contextual `.` / `module::` +
+  private hidden / alias / initializer / types / keywords / comment / incomplete text), `..._details_docs_snippets_and_counters`,
+  `test_completion_is_capped` (1500 consts -> 1000 + prefix first; doc cut 4096 B). Old R3b.5 binary fails them.
+- Bench `benchmarks/lsp/2026-11-20/windows-release-r3b6.json` (Release, lease held, but 33 cl.exe of another
+  project running -> contended; compare ratios only), completion p50 / p95 ms: 10k 32.5 / 36.9, 100k 120.1 / 379.2,
+  std 6.6 / 12.4 (= one full analysis per attempt; p95 tail = 3 attempts on positions with no probe). Edit -> diag
+  same run: 10k 40.2 / 42.7, 100k 110.3 / 119.9 (baseline 30.4 / 90.2 p50: load). Budgets gate from R3c (D207, D210).### Phase-end carry (R3b.2 review nits, not fixed yet)
 1. `checker.cpp:3040` `Phases::enter` + `parser.cpp:437` `keep_failed`: a placeholder is registered before a later
    real declaration of the same name, so `fn a(: ) {} fn a() {}` adds E0101 on the real `a`.
 2. `main.cpp:286-290` sets `checks.types = not_run` after syntax errors although the parsed parts were type-checked

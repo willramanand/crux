@@ -18,9 +18,9 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
 Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 3 lanes, order = ROADMAP "Order" block.
 **NEXT A:** R4a.5 recalibrate + E0202 / E0902 split (`r4-foundations.md` `### R4a` a5, D107, D109). a4 done
   (Notes `### a4`, D142-D143): units ~4x costlier, ~8x spread by shape (chain floor refusal ~10 s Debug = D87 edge).
-**NEXT B:** R3b.6 completion (editor-tooling-r3.md `## Steps: R3b` step 6). R3b.5 done (`r3b-5-lsp-split`, Notes
-  `### R3b.5`: `src/lsp/*`, request table, bench baseline `benchmarks/lsp/2026-11-20/`). R3b nits: Notes "Phase-end
-  carry". User review: D227-D230, D231 InvalidParams + caps.
+**NEXT B:** R3b.7 signatureHelp + folding + selectionRange (editor-tooling-r3.md `## Steps: R3b` step 7). R3b.6
+  done (`r3b-6-completion`, Notes `### R3b.6`: probe hook, `src/lsp/features_completion.cpp`). R3b nits: Notes
+  "Phase-end carry". User review: D227-D231, D232 completion caps + probe order, D233 scope index = probe snapshot.
 **NEXT C:** T1.5 validation + publish (gate-speed-t1.md `### 5`). T1.4 done (phase_end.ps1, D137-D139: user review; no full run yet)
 Overnight lead calls (user 2026-11-19: decide, review in morning): R3a merged via merge commit not ff (Zed pin). Plans saved
 as written by planners: `editor-tooling-r3.md` (D201-D221), `r4-foundations.md` (D102-D119; 4 sub-phases, R4d =
