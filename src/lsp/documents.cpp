@@ -203,13 +203,146 @@ ProjectContext project_context(const fs::path& file) {
     }
     return context;
 }
-std::shared_ptr<Analysis> analyze(const fs::path& path, const std::string& text, int64_t version,
-                                  const SourceProvider& overlays, const TargetDescription& target,
-                                  bool probing) {
-    poll_cancellation(); // superseded before it started
-    if (!probing) {
-        stall_for_tests(path);
+namespace {
+std::string path_bytes(const fs::path& path) {
+    const auto text = path.generic_u8string();
+    return {text.begin(), text.end()};
+}
+// What the loader reads from a project context besides the files (D241): the module root and
+// every plan field. Length-prefixed, so no two contexts serialize alike.
+std::string project_identity(const ProjectContext& context) {
+    std::string out;
+    const auto add = [&](const std::string& field) {
+        out += std::to_string(field.size());
+        out += ':';
+        out += field;
+    };
+    add(path_bytes(context.root));
+    if (const auto* plan = context.plan.get()) {
+        add(plan->entry_package);
+        add(plan->identity);
+        for (const auto& [id, package] : plan->packages) {
+            add(id);
+            add(path_bytes(package.root));
+            add(path_bytes(package.source_root));
+            add(path_bytes(package.entry));
+            add(package.name);
+            add(package.version);
+            add(package.label);
+            for (const auto& [name, dependency] : package.dependencies) {
+                add(name);
+                add(dependency);
+            }
+            add("");
+        }
     }
+    return out;
+}
+enum class Recheck { Refused, Rerun, Complete, Stopped };
+// The root recheck (D241): when the rules allow, `base`'s program takes the new root `module`
+// in place of its units[0] and checks only that unit. Refused: nothing changed, the full
+// analysis runs on (reason in result.fallback). Rerun: the program changed but the result may
+// differ from a full analysis's, which must run from scratch (reason in `rerun`).
+Recheck recheck(Analysis& result, Analysis& base, Module& module, const ProjectContext& context,
+                const TargetDescription& target, const SourceProvider& overlays, bool syntax_failed,
+                std::string& rerun) {
+    auto& source = *result.source;
+    const auto refuse = [&](std::string reason) {
+        result.fallback = std::move(reason);
+        return Recheck::Refused;
+    };
+    if (!base.reusable || !base.program || base.program->units.empty()) {
+        return refuse("not reusable");
+    }
+    auto& program = *base.program;
+    if (base.target != target.name || program.target != &target) {
+        return refuse("target");
+    }
+    if (base.project != result.project) {
+        return refuse("project");
+    }
+    if (auto why = base_blocker(program, base.origins, overlays); !why.empty()) {
+        return refuse(std::move(why));
+    }
+    if (auto why = root_blocker(program, module, context.plan.get(), source.text.size());
+        !why.empty()) {
+        return refuse(std::move(why));
+    }
+    // Committed: the base's program changes from here. A cancelled recheck leaves it reusable
+    // (forget_root_checking runs again first); anything else retires it. Until the program is
+    // taken, its root points back at the base's own text and index.
+    struct Hold {
+        Analysis& base;
+        bool taken = false;
+        ~Hold() {
+            if (!taken) {
+                base.program->units[0]->source = base.source.get();
+                base.program->resolutions = &base.index;
+            }
+        }
+    } hold{base};
+    base.reusable = false;
+    const auto again = [&](std::string reason) {
+        rerun = std::move(reason);
+        return Recheck::Rerun;
+    };
+    bool stopped = false, needs_full = false;
+    try {
+        forget_root_checking(program);
+        std::vector<Span> inactive;
+        prepare_root(source, module, context.plan.get(), target, inactive);
+        install_root(program, source, std::move(module), std::move(inactive));
+        program.resolutions = &result.index;
+        for (const auto& reference : base.index.references) {
+            if (reference.file != source.path) {
+                result.index.references.push_back(reference); // the other units' links
+            }
+        }
+        try {
+            recheck_root(program, false, needs_full);
+            if (syntax_failed) {
+                throw Stop{}; // an incomplete file is never borrow-checked (D227)
+            }
+            uint64_t borrow_work = 0;
+            check_borrows(program, borrow_work, true);
+        } catch (const Stop&) {
+            stopped = true;
+        }
+    } catch (const AnalysisCancelled&) {
+        base.reusable = true;
+        throw;
+    } catch (const Stop&) {
+        return again("stopped");
+    } catch (const std::exception& error) {
+        return again(std::string("error: ") + error.what());
+    }
+    if (needs_full) {
+        return again("shape"); // D242
+    }
+    for (size_t i = 1; i < program.units.size(); ++i) {
+        if (!program.units[i]->source->diagnostics.empty()) {
+            return again("import diagnostics");
+        }
+    }
+    // D243: a budget the recheck hit may be one the full check would not have.
+    if (std::any_of(source.diagnostics.begin(), source.diagnostics.end(),
+                    [](const Diagnostic& diagnostic) { return diagnostic.code == "E0002"; })) {
+        return again("budget");
+    }
+    hold.taken = true;
+    result.program = std::move(base.program);
+    base.program.reset();
+    result.inputs = base.inputs;
+    result.depends_on_everything = false;
+    result.origins = std::move(base.origins);
+    result.incremental = true;
+    result.units_checked = 1;
+    return stopped ? Recheck::Stopped : Recheck::Complete;
+}
+std::shared_ptr<Analysis> analyze_once(const fs::path& path, const std::string& text,
+                                       int64_t version, const SourceProvider& overlays,
+                                       const TargetDescription& target, bool probing,
+                                       Analysis* base, std::string& rerun) {
     auto result = std::make_shared<Analysis>();
     result->version = version;
     result->target = target.name;
@@ -239,28 +372,43 @@ std::shared_ptr<Analysis> analyze(const fs::path& path, const std::string& text,
         const bool syntax_failed = !source.diagnostics.empty();
         auto context = project_context(path);
         result->context_note = std::move(context.note);
+        result->project = project_identity(context);
         if (context.plan) {
             result->spellings = package_spellings(*context.plan);
         }
         spelling.emplace(result->spellings);
         // Selecting here keeps inactive ranges even when loading later stops.
         select_target(source, module, target, result->inactive);
-        result->program.emplace(load_program(source, std::move(module), context.root,
-                                             context.plan.get(), target, overlays));
-        auto& program = *result->program;
-        result->depends_on_everything = false;
-        for (const auto& unit : program.units) {
-            result->inputs.insert(path_key(unit->source->path));
+        const auto outcome =
+            base ? recheck(*result, *base, module, context, target, overlays, syntax_failed, rerun)
+                 : Recheck::Refused;
+        if (outcome == Recheck::Rerun) {
+            return nullptr;
         }
-        program.resolutions = &result->index;
-        result->index.probing = probing;
-        check(program, false);
-        if (syntax_failed) {
-            throw Stop{}; // an incomplete file is never borrow-checked (D227)
+        if (outcome != Recheck::Refused) {
+            result->complete = outcome == Recheck::Complete;
+        } else {
+            result->program.emplace(load_program(source, std::move(module), context.root,
+                                                 context.plan.get(), target, overlays));
+            auto& program = *result->program;
+            result->depends_on_everything = false;
+            for (const auto& unit : program.units) {
+                result->inputs.insert(path_key(unit->source->path));
+            }
+            result->units_checked = program.units.size();
+            if (!probing) {
+                result->origins = unit_origins(program, overlays); // right after the reads
+            }
+            program.resolutions = &result->index;
+            result->index.probing = probing;
+            check(program, false);
+            if (syntax_failed) {
+                throw Stop{}; // an incomplete file is never borrow-checked (D227)
+            }
+            uint64_t borrow_work = 0; // the editor reports no timings
+            check_borrows(program, borrow_work);
+            result->complete = true;
         }
-        uint64_t borrow_work = 0; // the editor reports no timings
-        check_borrows(program, borrow_work);
-        result->complete = true;
     } catch (const Stop&) {
         result->complete = false; // first error already recorded in source.diagnostics
     } catch (const AnalysisCancelled&) {
@@ -271,6 +419,28 @@ std::shared_ptr<Analysis> analyze(const fs::path& path, const std::string& text,
     if (!probing && result->program && !result->program->units.empty() &&
         result->program->structures) {
         index_declarations(*result->program, 0, result->index);
+    }
+    // D241: a base needs every phase run over every unit (root errors allowed: checking went
+    // on past them) and its imports' origins.
+    result->reusable = !probing && result->program && !result->program->units.empty() &&
+                       result->program->phases_complete &&
+                       result->origins.size() + 1 == result->program->units.size();
+    return result;
+}
+} // namespace
+std::shared_ptr<Analysis> analyze(const fs::path& path, const std::string& text, int64_t version,
+                                  const SourceProvider& overlays, const TargetDescription& target,
+                                  bool probing, std::shared_ptr<Analysis> base) {
+    poll_cancellation(); // superseded before it started
+    if (!probing) {
+        stall_for_tests(path);
+    }
+    std::string rerun;
+    auto result = analyze_once(path, text, version, overlays, target, probing,
+                               probing ? nullptr : base.get(), rerun);
+    if (!result) {
+        result = analyze_once(path, text, version, overlays, target, probing, nullptr, rerun);
+        result->fallback = rerun;
     }
     return result;
 }
@@ -342,6 +512,7 @@ void Server::refuse(Document& document, const std::string& reason) {
     document.text.clear();
     document.text_changed();
     document.analysis.reset();
+    document.base.reset();
     document.symbols.reset();
     invalidate(document, true);
     show_message(1, document.uri + ": " + reason);
@@ -397,6 +568,10 @@ AnalysisJob Server::job_for(const Document& document, std::shared_ptr<const std:
     collect_overlays(*job.overlays);
     job.target = target;
     job.probing = probing;
+    // D241: only an older version's analysis, which no request reads again.
+    if (!probing && document.base && document.base->version < document.version) {
+        job.base = document.base;
+    }
     return job;
 }
 // Hands the document's current text to the idle worker.
@@ -437,8 +612,29 @@ std::optional<AnalysisDone> Server::collect() {
     if (!flight || flight->probing) {
         return done;
     }
-    ++stats.full_analyses;
+    ++stats.finished_analyses;
+    if (const auto& analysis = done->analysis) {
+        if (analysis->incremental) {
+            ++stats.incremental_analyses;
+            stats.units_rechecked += static_cast<int64_t>(analysis->units_checked);
+        } else {
+            ++stats.full_analyses;
+        }
+        if (!analysis->fallback.empty()) {
+            ++stats.fallbacks[analysis->fallback];
+        }
+    }
     auto found = documents.find(flight->key);
+    // The next edit's base (D241), even from a superseded job; an analysis that cannot serve
+    // (no program: the text did not parse) keeps the earlier base. No job runs now, so reading
+    // `reusable` here races with nothing.
+    if (found != documents.end() && done->analysis) {
+        auto& base = found->second.base;
+        if (!base || !base->reusable ||
+            (done->analysis->reusable && base->version <= done->analysis->version)) {
+            base = done->analysis;
+        }
+    }
     if (found == documents.end() || found->second.generation != flight->generation) {
         return done;
     }
@@ -696,5 +892,120 @@ void Server::register_watchers() {
              .set("method", Json::string("client/registerCapability"))
              .set("params", Json::object().set("registrations",
                                                Json::array().push(std::move(registration)))));
+}
+// Everything a later request can observe of one analysis, ordered so that an incremental and
+// a full analysis of the same text compare equal (D244). Shapes are compared by name and
+// spellings: their creator unit may differ when the spellings agree (D242).
+Json Server::dump_analysis(Document& document, const Json& params) {
+    std::shared_ptr<Analysis> analysis;
+    const auto* full = params.get("full");
+    if (full && full->as_boolean()) {
+        if (!document.refused.empty()) {
+            return Json{};
+        }
+        make_room(document);
+        auto job = job_for(document, document.shared_text(), false);
+        job.base.reset(); // detached: never a recheck, never installed (InFlight::probing)
+        const auto ticket = job.ticket;
+        in_flight = InFlight{ticket, document.key, document.generation, true, false, job.cancel};
+        worker.submit(std::move(job));
+        analysis = await(ticket);
+    } else if (current(document)) {
+        analysis = document.analysis;
+    }
+    if (!analysis) {
+        return Json{};
+    }
+    const PackageSpellingScope spelling(analysis->spellings);
+    const auto span = [](Span at) {
+        return std::to_string(at.start) + '-' + std::to_string(at.end);
+    };
+    const auto sorted = [](std::vector<std::string> lines) {
+        std::sort(lines.begin(), lines.end());
+        auto out = Json::array();
+        for (auto& line : lines) {
+            out.push(Json::string(std::move(line)));
+        }
+        return out;
+    };
+    auto state = Json::object();
+    state.set("version", Json::number(analysis->version))
+        .set("complete", Json::boolean(analysis->complete))
+        .set("diagnostics", diagnostics(*analysis));
+    std::vector<std::string> raw, references, imports;
+    for (const auto& diagnostic : analysis->source->diagnostics) {
+        raw.push_back(diagnostic.code + ' ' + span(diagnostic.span) + ' ' + diagnostic.message);
+    }
+    for (const auto& reference : analysis->index.references) {
+        references.push_back(std::to_string(reference.kind) + '|' + reference.file + '|' +
+                             span(reference.span) + '|' + reference.target + '|' +
+                             span(reference.declaration) + '|' + reference.detail);
+    }
+    for (const auto& [path, at] : analysis->imports) {
+        imports.push_back(path + ' ' + span(at));
+    }
+    auto raw_json = Json::array(); // report order matters (D202)
+    for (auto& line : raw) {
+        raw_json.push(Json::string(std::move(line)));
+    }
+    state.set("raw_diagnostics", std::move(raw_json))
+        .set("references", sorted(std::move(references)))
+        .set("imports", sorted(std::move(imports)));
+    if (analysis->program && !analysis->program->units.empty()) {
+        const auto& program = *analysis->program;
+        std::vector<std::string> units, nominal, layouts, functions, inactive;
+        for (const auto& unit : program.units) {
+            units.push_back(unit->source->path + ' ' + unit->module.name);
+        }
+        std::set<const Enumeration*> shapes;
+        for (const auto& shape : program.result_shapes) {
+            shapes.insert(shape.get());
+        }
+        if (program.structures) {
+            for (const auto& [key, structure] : *program.structures) {
+                nominal.push_back("struct " + key + ' ' + structure->module_name);
+            }
+        }
+        if (program.enumerations) {
+            for (const auto& [key, enumeration] : *program.enumerations) {
+                nominal.push_back(shapes.contains(enumeration)
+                                      ? "shape " + key + ' ' + display_type(enumeration->type)
+                                      : "enum " + key + ' ' + enumeration->module_name);
+            }
+        }
+        if (program.nominal_layouts) {
+            for (const auto& [key, layout] : *program.nominal_layouts) {
+                layouts.push_back(key + ' ' + std::to_string(layout.size) + ' ' +
+                                  std::to_string(layout.align));
+            }
+        }
+        const auto& root = *program.units[0];
+        for (const auto& function : root.module.functions) {
+            std::string bits;
+            for (const bool replaces : function.replaces_parameters) {
+                bits += replaces ? '1' : '0';
+            }
+            functions.push_back(display_function(function) + " replaces=" + bits);
+        }
+        for (const auto& at : root.inactive_spans) {
+            inactive.push_back(span(at));
+        }
+        auto units_json = Json::array(); // load order is part of the state
+        for (auto& unit : units) {
+            units_json.push(Json::string(std::move(unit)));
+        }
+        state.set("units", std::move(units_json))
+            .set("nominal", sorted(std::move(nominal)))
+            .set("layouts", sorted(std::move(layouts)))
+            .set("functions", sorted(std::move(functions)))
+            .set("inactive", sorted(std::move(inactive)))
+            .set("alias_result_positions",
+                 Json::number(static_cast<int64_t>(program.alias_result_positions)));
+    }
+    return Json::object()
+        .set("state", std::move(state))
+        .set("incremental", Json::boolean(analysis->incremental))
+        .set("units_checked", Json::number(static_cast<int64_t>(analysis->units_checked)))
+        .set("fallback", Json::string(analysis->fallback));
 }
 } // namespace crux::lsp

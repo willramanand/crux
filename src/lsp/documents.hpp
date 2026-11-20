@@ -1,5 +1,6 @@
 #pragma once
 // Documents and analysis.
+#include "analysis_session.hpp"
 #include "interval_index.hpp"
 #include "positions.hpp"
 
@@ -32,6 +33,17 @@ struct Analysis {
     bool complete = false; // every stage ran; otherwise checking stopped at the first error
     // Position lookups (resolve_at): built on first use, then reused for this analysis.
     std::optional<IntervalIndex> reference_spans, type_path_spans;
+    // Root recheck (editor-tooling-r3.md R3c.2, D241-D244). `incremental`: this analysis
+    // rechecked units[0] of an earlier one's program (`units_checked` = 1) instead of loading
+    // and checking every unit; `fallback`: why an offered earlier analysis was not reused.
+    // `reusable`: `program` may serve the next edit's recheck. Only the worker touches these
+    // and `program` once the document's version moved past `version`.
+    bool incremental = false;
+    size_t units_checked = 0;
+    std::string fallback;
+    bool reusable = false;
+    std::vector<UnitOrigin> origins;
+    std::string project; // the project context the program was loaded under (root + plan)
 };
 struct Document {
     std::string uri, key;
@@ -40,6 +52,10 @@ struct Document {
     int64_t version = 0;
     std::string refused; // non-empty: features disabled for this document state
     std::shared_ptr<Analysis> analysis;
+    // The latest finished analysis of this document's own text (installed or superseded), the
+    // next edit's root recheck base (D241). Once a job takes it, only the worker reads its
+    // program: requests use `analysis` only at the document's current version.
+    std::shared_ptr<Analysis> base;
     // Outline of the last text that parsed; answers documentSymbol while the current text has
     // no syntax tree (D227).
     std::optional<Json> symbols;
@@ -84,7 +100,10 @@ int64_t project_resolutions(); // cp::resolve calls so far (crux/stats)
 // One analysis of `text` (the document at `path`, `version`). `probing`: the text holds the
 // completion probe; checking records it (D207). Runs on the analysis worker (D212): reads only
 // its arguments, and stops with AnalysisCancelled when the thread's cancellation flag is set.
+// `base`: the document's latest earlier analysis (an older version, never read by the main
+// thread again), whose program a root recheck takes over when the rules allow (D241); an
+// interrupted recheck leaves it reusable.
 std::shared_ptr<Analysis> analyze(const fs::path& path, const std::string& text, int64_t version,
                                   const SourceProvider& overlays, const TargetDescription& target,
-                                  bool probing = false);
+                                  bool probing = false, std::shared_ptr<Analysis> base = nullptr);
 } // namespace crux::lsp

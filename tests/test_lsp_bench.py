@@ -86,7 +86,7 @@ class Smoke(unittest.TestCase):
         self.assertEqual(set(result["metrics"]), METRICS)
         self.assertEqual(result["first_errors"], 0)
         stats = result["stats"]
-        self.assertEqual(stats["full_analyses"], 1 + edits, "one analysis per open + per edit")
+        self.assertEqual(stats["finished_analyses"], 1 + edits, "one analysis per open + per edit")
         self.assertEqual(stats["position_indexes"], 1)
         positions = len(result["metrics"]["hover"]["samples"])
         for method in ("hover", "definition", "completion", "documentSymbol", "formatting"):

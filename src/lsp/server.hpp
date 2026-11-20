@@ -27,10 +27,14 @@ class Server {
     bool snippets = false;    // client completionItem.snippetSupport: call snippets
     bool watch_files = false; // client can register workspace/didChangeWatchedFiles watchers
     struct Stats {
-        int64_t full_analyses = 0;      // finished (not cancelled) document analyses
-        int64_t analyses_started = 0;   // document analyses handed to the worker
-        int64_t cancelled_analyses = 0; // superseded or preempted jobs that stopped early
-        int64_t position_indexes = 0;   // interval indexes built for resolve_at
+        int64_t finished_analyses = 0; // finished (not cancelled) document analyses
+        // Of those that produced an analysis (D244): loaded and checked every unit / rechecked
+        // the root of an earlier one (D241), and the units the rechecks checked.
+        int64_t full_analyses = 0, incremental_analyses = 0, units_rechecked = 0;
+        std::map<std::string, int64_t> fallbacks; // why an offered base was not reused
+        int64_t analyses_started = 0;             // document analyses handed to the worker
+        int64_t cancelled_analyses = 0;           // superseded or preempted jobs that stopped early
+        int64_t position_indexes = 0;             // interval indexes built for resolve_at
         int64_t truncated_responses = 0;
         int64_t probe_analyses = 0; // completion re-analyses with the probe identifier (D207)
         int64_t probe_hits = 0;     // completions whose probe the checker recorded
@@ -116,6 +120,9 @@ class Server {
     Json folding_ranges(Document& document); // counts + announces its own truncation
     Json selection_ranges(Document& document, const Json& params) const;
     Json stats_result(const Json& params);
+    // crux/dumpAnalysis (testing only, D244): the document's analysis as comparable state; with
+    // `full`, a fresh full analysis of its current text that is never installed.
+    Json dump_analysis(Document& document, const Json& params);
     // ----- dispatch -----
     struct RequestSpec;
     static const std::vector<RequestSpec>& request_table();

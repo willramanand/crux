@@ -299,6 +299,13 @@ const std::vector<Server::RequestSpec>& Server::request_table() {
         {.method = "crux/stats",
          .testing_only = true,
          .handler = [](Server& server, const Json& params) { return server.stats_result(params); }},
+        {.method = "crux/dumpAnalysis",
+         .params = ParamShape::Document,
+         .testing_only = true,
+         .document_handler =
+             [](Server& server, Document& document, const Json& params) {
+                 return server.dump_analysis(document, params);
+             }},
     };
     return table;
 }
@@ -325,8 +332,16 @@ Json Server::stats_result(const Json&) {
     for (const auto& [key, document] : documents) {
         analyzed += document.analysis ? 1 : 0;
     }
+    auto fallbacks = Json::object();
+    for (const auto& [reason, count] : stats.fallbacks) {
+        fallbacks.set(reason, Json::number(count));
+    }
     return Json::object()
+        .set("finished_analyses", Json::number(stats.finished_analyses))
         .set("full_analyses", Json::number(stats.full_analyses))
+        .set("incremental_analyses", Json::number(stats.incremental_analyses))
+        .set("units_rechecked", Json::number(stats.units_rechecked))
+        .set("fallbacks", std::move(fallbacks))
         .set("analyses_started", Json::number(stats.analyses_started))
         .set("cancelled_analyses", Json::number(stats.cancelled_analyses))
         .set("project_resolutions", Json::number(project_resolutions()))

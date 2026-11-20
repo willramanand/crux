@@ -1325,7 +1325,7 @@ class LspTests(unittest.TestCase):
         after=client.result('crux/stats',{})
         self.assertEqual(after['probe_analyses']-stats['probe_analyses'],1,'complete text: one probe analysis')
         self.assertEqual(after['probe_hits']-stats['probe_hits'],1)
-        self.assertEqual(after['full_analyses']-stats['full_analyses'],1,'only the edit''s analysis; completion probes separately')
+        self.assertEqual(after['finished_analyses']-stats['finished_analyses'],1,'only the edit''s analysis; completion probes separately')
         members={i['label']:i for i in self.complete(client,path,'    let r = pt.|;')['items']}
         self.assertEqual(members['sum']['insertText'],'sum()$0','the receiver is not a snippet argument')
         self.assertEqual(members['sum']['kind'],2)
@@ -1899,7 +1899,7 @@ class LspTests(unittest.TestCase):
                 closed={'textDocument':{'uri':uri(self.root/'closed.cx')},'position':{'line':0,'character':0}}
                 self.assertEqual(client.request('textDocument/hover',closed)['error']['code'],-32602)
                 stats=client.result('crux/stats',{})
-                self.assertEqual(stats['full_analyses'],1)
+                self.assertEqual(stats['finished_analyses'],1)
                 self.assertEqual(stats['position_indexes'],1,'one interval index per analysis')
                 self.assertEqual(stats['requests'],{'textDocument/hover':3,'textDocument/definition':1,
                                                     'crux/stats':1})
@@ -1960,10 +1960,10 @@ class LspTests(unittest.TestCase):
         self.assertIn('Edited.',hover['contents']['value'])
         during=client.result('crux/stats',{})
         self.assertTrue(during['analyzing'],'answered while the dependent analysis still ran')
-        self.assertEqual(during['full_analyses']-base['full_analyses'],1,'only util finished so far')
+        self.assertEqual(during['finished_analyses']-base['finished_analyses'],1,'only util finished so far')
         self.assertEqual(errors(client.diagnostics(main,1)),[],'the dependent republishes after')
         after=client.result('crux/stats',{})
-        self.assertEqual(after['full_analyses']-base['full_analyses'],2)
+        self.assertEqual(after['finished_analyses']-base['finished_analyses'],2)
         self.assertEqual(after['cancelled_analyses'],base['cancelled_analyses'])
         self.assertEqual(client.stop(),0)
 
@@ -1990,11 +1990,11 @@ class LspTests(unittest.TestCase):
         mid=client.result('crux/stats',{})
         self.assertGreaterEqual(mid['probe_analyses']-base['probe_analyses'],1,'the request used the worker')
         self.assertEqual(mid['cancelled_analyses']-base['cancelled_analyses'],1,'main preempted')
-        self.assertEqual(mid['full_analyses']-base['full_analyses'],1,'only util finished so far')
+        self.assertEqual(mid['finished_analyses']-base['finished_analyses'],1,'only util finished so far')
         # main was left stale: it analyzes again and republishes.
         self.assertEqual(errors(client.diagnostics(main,1)),[],'the preempted dependent republishes')
         after=client.result('crux/stats',{})
-        self.assertEqual(after['full_analyses']-mid['full_analyses'],1,'main re-analyzed once')
+        self.assertEqual(after['finished_analyses']-mid['finished_analyses'],1,'main re-analyzed once')
         self.assertEqual(after['cancelled_analyses'],mid['cancelled_analyses'])
         self.assertEqual(client.stop(),0)
 
@@ -2014,7 +2014,7 @@ class LspTests(unittest.TestCase):
         self.assertEqual(errors(client.diagnostics(main,3)),[])
         stats=client.result('crux/stats',{})
         self.assertEqual(stats['cancelled_analyses']-base['cancelled_analyses'],1,'version 2 stopped early')
-        self.assertEqual(stats['full_analyses']-base['full_analyses'],1,'only version 3 finished')
+        self.assertEqual(stats['finished_analyses']-base['finished_analyses'],1,'only version 3 finished')
         self.assertEqual(stats['analyses_started']-base['analyses_started'],2)
         self.assertNotIn(2,[m['params'].get('version') for m in client.published()])
         self.assertEqual(client.stop(),0)
@@ -2127,7 +2127,7 @@ class LspTests(unittest.TestCase):
         client.notify('workspace/didChangeWatchedFiles',{'changes':[{'uri':uri(util),'type':2}]})
         self.assertTrue(errors(client.diagnostics(main,1)),'main reads the changed util')
         stats=client.result('crux/stats',{})
-        self.assertEqual(stats['full_analyses']-base['full_analyses'],1,'other does not import util')
+        self.assertEqual(stats['finished_analyses']-base['finished_analyses'],1,'other does not import util')
         self.assertEqual(client.stop(),0)
 
     def test_watched_source_change_keeps_project_contexts(self):

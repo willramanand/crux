@@ -57,7 +57,7 @@ void AnalysisWorker::loop() {
         try {
             const CancellationScope cancellation(job->cancel.get());
             result.analysis = analyze(job->path, *job->text, job->version, *job->overlays,
-                                      *job->target, job->probing);
+                                      *job->target, job->probing, job->base);
         } catch (const AnalysisCancelled&) {
             result.cancelled = true;
         } catch (const std::exception& error) {

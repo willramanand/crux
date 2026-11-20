@@ -14,6 +14,9 @@ struct AnalysisJob {
     std::shared_ptr<Overlays> overlays = std::make_shared<Overlays>(); // not copyable itself
     const TargetDescription* target = nullptr;
     bool probing = false;
+    // The document's latest earlier analysis (an older version) for a root recheck (D241):
+    // from submission on, only the worker touches its program.
+    std::shared_ptr<Analysis> base;
     // Set by the main thread to stop the job at its next declaration boundary.
     std::shared_ptr<std::atomic<bool>> cancel = std::make_shared<std::atomic<bool>>(false);
 };
