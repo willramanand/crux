@@ -4025,16 +4025,37 @@ struct ItemPaths {
     }
 };
 } // namespace
+namespace {
+// A dotted run (`seg.seg`) is the only text respell can change; most diagnostics have none.
+bool has_dotted_run(const std::string& text) {
+    for (size_t i = 1; i + 1 < text.size(); ++i) {
+        if (text[i] == '.' && path_char(text[i - 1]) && path_char(text[i + 1])) {
+            return true;
+        }
+    }
+    return false;
+}
+} // namespace
 void spell_item_paths(const Program& program, Source& root, size_t start) {
     if (start >= root.diagnostics.size()) {
         return;
     }
-    const ItemPaths paths(program);
+    // The name sets copy every item of the program: built once, on the first dotted text only.
+    std::optional<ItemPaths> paths;
+    const auto respell = [&](const std::string& text) {
+        if (!has_dotted_run(text)) {
+            return text;
+        }
+        if (!paths) {
+            paths.emplace(program);
+        }
+        return paths->respell(text);
+    };
     for (auto i = start; i < root.diagnostics.size(); ++i) {
         auto& diagnostic = root.diagnostics[i];
-        diagnostic.message = paths.respell(diagnostic.message);
+        diagnostic.message = respell(diagnostic.message);
         for (auto& [where, note] : diagnostic.related) {
-            note = paths.respell(note);
+            note = respell(note);
         }
     }
 }
