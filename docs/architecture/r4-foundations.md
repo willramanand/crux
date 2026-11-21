@@ -81,8 +81,8 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      cases), recalibrate F / k, and drop `--borrow-work-scale 0` from tests that now fit. Alt: delete budget + flag
      (ROADMAP "if no longer needed").
 108. D108: the model is Python, independent of the C++ (bugs not correlated). Core rules only: init, move,
-     `&` / `&mut`, last use, `from`, if / while / break / return; extensible for H2's provenance model (amendment
-     §8 Errors and panics). Verdict classes: agree / imprecise (model ok, compiler E0902) / over-strict (model ok, compiler
+     `&` / `&mut`, last use, `from`, if / while / break / return; extensible for H2's provenance model (spec
+     §15 `### Raw memory`). Verdict classes: agree / imprecise (model ok, compiler E0902) / over-strict (model ok, compiler
      E0202) / unsound (compiler accepts, model rejects). Gate: unsound = 0; the other two never above the a2
      baseline. Alt: a C++ model on the shared parser.
 109. D109: E0202 = any may-conflict, with two messages: certain ("conflicts with loan at <span>") and path ("may
