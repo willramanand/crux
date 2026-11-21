@@ -252,7 +252,7 @@ workspace symbols), incremental frontend for per-keystroke latency, measured lat
 - [x] Step 0 design doc `docs/architecture/manual.md` (D300-D305): audience (C/C++/Rust programmers), chapter map, tone, source
       format (`docs/manual/*.md`), doc-test harness (` ```crux ` blocks: compile / run / expect-output / expect-error
       code), site build (static HTML, offline), versioning vs spec
-- [ ] Doc-test ctest (`manual-doctest`): extracts blocks, runs with private `cruxc`, fails on drift; fail-on-old shown
+- [x] Doc-test ctest (`manual-doctest`): extracts blocks, runs with private `cruxc`, fails on drift; fail-on-old shown (`tests/test_manual.py` + `-selftest`, D306)
 - [ ] M1 chapters for what exists: tour, toolchain + `crux` project/fmt, types + numeric checks, structs/methods,
       ownership + moves, borrowing + `from`, cleanup/`defer`/destructors, optionals + enums + `match`, `fails`/`try`,
       modules + `pub` + imports, arrays/views, `@target`, diagnostics guide

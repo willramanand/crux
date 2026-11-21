@@ -55,15 +55,15 @@ Every ` ```crux ` block is a test. The fence info string carries the mode:
 | ` ```crux ` / ` ```crux compile ` | `cruxc check` | exit 0, no diagnostics |
 | ` ```crux run ` | `cruxc run`, exit code 0 | build ok, process exit 0 |
 | ` ```crux run expect-exit=N ` | `cruxc run` | process exit == N (`main(): i32` result) |
-| ` ```crux run expect-output ` | `cruxc run`; next fence ` ```output ` = expected stdout | stdout == block (LF-normalized, trailing newline trimmed) + exit 0 |
+| ` ```crux run expect-output ` | `cruxc run`; next fence ` ```output ` = expected stdout | stdout == block (LF-normalized, trailing newline trimmed) + exit 0; reserved: no stdout channel exists today (no print builtin, runtime writes only stderr), so the runner supports it (stub-compiler self-test) but chapters use `expect-exit` / `expect-error` / `expect-panic` until a print / stdout builtin lands |
 | ` ```crux expect-error=E0204 ` | `cruxc check --format json` | non-zero exit and code `E0204` among diagnostics |
-| ` ```crux run expect-panic="integer overflow" ` | `cruxc run` | non-zero exit, stderr has `: integer overflow` (runtime `crux_panic` line `file:l:c: category`) |
+| ` ```crux run expect-panic="integer overflow" ` | `cruxc run` | non-zero exit, stderr has `: integer overflow` (runtime panic line `file:l:c: P0001: category`, exit 3) |
 | ` ```crux ignore ` | not run | listed in the runner summary (count of ignored blocks) |
 
 Facts checked in `src/`: commands `check|build|run|capabilities` (`src/main.cpp` `help()`); `run` rejects
 `--format json` (main.cpp ~387) so error mode uses `check`; human diagnostics
 `file:line:col: error CODE: msg` + `note:` lines and JSON `schema_version 1.0` (`src/source.cpp`
-`Source::report`); runtime panic `file:line:col: category` then `abort()` (`runtime/panic.c`); panic categories
+`Source::report`); runtime panic `file:line:col: P0001: category` then a non-zero exit (`runtime/panic.c`; observed exit 3); panic categories
 include `integer overflow`, `division by zero`. Matching on code, never prose (same rule as
 `docs/conformance_cases.json`).
 
@@ -73,13 +73,21 @@ Runner (`tests/test_manual.py`, stdlib Python 3.11, run with `-I`):
    for run modes). Multi-file: consecutive blocks with `file=path/x.cx` attr form one `--module-root` tree,
    last block carries the mode (D302).
 3. Run the private `cruxc` passed as argv[1] (`$<TARGET_FILE:cruxc>`, the build tree's own, never
-   `C:\repos\cairn\build\cruxc.exe`); per-block timeout 60 s; cache root inside `<work>`.
-4. Report `chapter.md:LINE: mode: FAIL reason` per failure + summary `N blocks, P pass, I ignored`; exit 1 on
+   `C:\repos\cairn\build\cruxc.exe`); per-block timeout 60 s. Cache: `cruxc` defaults to `.crux/compiler` under the cwd; the runner passes
+   `--cache-root <work>/cache` (flag in `src/main.cpp`, shared by all blocks, content-keyed) and runs each block
+   with cwd = its own dir, so nothing touches the source tree. `<work>` = ctest `<bin>/test-manual-work`, wiped
+   at the start of every run.
+4. Report `chapter.md:LINE: mode: FAIL reason` per failure + summary `N blocks, P pass, F fail, I ignored`; exit 1 on
    any failure. Drift = a block whose behavior changed -> ctest fails -> fix the chapter in the same commit.
-- ctest: `add_test(NAME manual-doctest COMMAND "${Python3_EXECUTABLE}" -I tests/test_manual.py
-  $<TARGET_FILE:cruxc> <bin>/test-manual-work)` next to `conformance` in `CMakeLists.txt`; label = fast tier.
-- Fail-on-old (step 1): runner self-test with a temp chapter holding one wrong `expect-exit` and one wrong
-  `expect-error` -> runner must exit 1; plus a real chapter block shown failing when its expectation is edited.
+- ctest: `manual-doctest` (`python -I tests/test_manual.py $<TARGET_FILE:cruxc> <bin>/test-manual-work`) and
+  `manual-doctest-selftest` next to `conformance` in `CMakeLists.txt`; both label `fast` (D306).
+- A `file=` group = maximal run of consecutive `crux` blocks carrying `file=`; non-last blocks carry no mode;
+  the last is the entry file; the group counts as its blocks in the summary.
+- Fail-on-old (step 1, `tests/test_manual_selftest.py`, fixtures `tests/manual_fixtures/`): a `drift` chapter
+  (wrong `expect-exit`, `expect-error`, `expect-panic`, an unexpected error, an unknown attr) -> every block
+  reported, runner exits 1; the `pass` chapter with one `expect-exit` edited -> exactly that block fails;
+  `expect-output` runs against a stub compiler. `docs/manual/README.md` holds live example blocks until the
+  M1 chapters land.
 
 ## Site build
 
@@ -104,7 +112,8 @@ Runner (`tests/test_manual.py`, stdlib Python 3.11, run with `-I`):
 ## File map
 
 - `docs/architecture/manual.md` (this), `docs/manual/README.md` (index, step 0).
-- Step 1: `tests/test_manual.py`, `CMakeLists.txt` (one `add_test`), fixture chapter for self-test.
+- Step 1: `tests/test_manual.py`, `tests/test_manual_selftest.py`, `tests/manual_fixtures/`, `CMakeLists.txt`
+  (two `add_test`).
 - Step 2 (M1): `docs/manual/01-..13-*.md`. Later: `scripts/build_manual.py`.
 
 ## Steps
@@ -137,3 +146,5 @@ Runner (`tests/test_manual.py`, stdlib Python 3.11, run with `-I`):
   index). Unsupported Markdown = build error.
 - D305: Error blocks match diagnostic code only (as conformance), never message text, so wording edits do not
   churn the manual.
+- D306: `manual-doctest` + self-test carry label `fast` (G2): blocks are few and each `cruxc run` is a cached
+  build; move to `slow` if the chapters push it past ~60 s.
