@@ -680,6 +680,30 @@ class ProjectTests(unittest.TestCase):
         (app/'crux.lock').write_text(original)
         self.invoke('build','--manifest-path',app/'crux.toml','--locked','--offline')
 
+    def test_malformed_toml_replay_is_a_named_diagnostic(self):
+        # R6a BUG: `[[[` reached a toml++ internal assert (Windows Debug: modal dialog, hang;
+        # Release: UB under __assume). Every seed in tests/fuzz/toml/ (truncated, `[[[`, deep
+        # nesting, huge key, invalid UTF-8, NUL bytes) is PKG0001 as a manifest and as a lock,
+        # never an assert / abort / timeout, and nothing in the project is written.
+        seeds=sorted((Path(__file__).parent/'fuzz'/'toml').iterdir())
+        self.assertGreaterEqual(len(seeds),10)
+        app=self.new('app')
+        self.invoke('build','--manifest-path',app/'crux.toml','--offline')
+        good={name:(app/name).read_bytes() for name in ('crux.toml','crux.lock')}
+        for seed in seeds:
+            for target,args in (('crux.toml',()),('crux.lock',('--locked',))):
+                with self.subTest(seed=seed.name,file=target):
+                    (app/target).write_bytes(seed.read_bytes())
+                    try:
+                        before=self.snapshot(app)
+                        failed=self.invoke('check','--manifest-path',app/'crux.toml','--offline',*args,expected=1,timeout=20)
+                        self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
+                        self.assertIn('invalid TOML in',failed['diagnostics'][0]['message'],failed)
+                        self.assertEqual(self.snapshot(app),before)
+                    finally:
+                        (app/target).write_bytes(good[target])
+        self.invoke('build','--manifest-path',app/'crux.toml','--offline','--locked')
+
     def test_dependency_cycles_do_not_change_declarations(self):
         app=self.new('app')
         library=self.new('library',True)

@@ -15478,7 +15478,10 @@ TOML_IMPL_NAMESPACE_START
 		{
 			return_if_error({});
 			assert_not_eof();
-			TOML_ASSERT_ASSUME(is_bare_key_character(*cp) || is_string_delimiter(*cp));
+			// crux patch (third_party/tomlplusplus/PATCHES.md #1): no assert / assume on the first
+			// key character. parse_table_header reaches here on any character after `[` / `[[`
+			// (`[[[`, `[[=]]`), and the loop below already reports a non-key character as a
+			// parse error.
 			push_parse_scope("key"sv);
 
 			key_buffer.clear();

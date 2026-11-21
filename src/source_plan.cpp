@@ -1,6 +1,5 @@
 #include "crux.hpp"
-
-#include <toml.hpp>
+#include "toml_include.hpp"
 
 namespace crux {
 namespace fs = std::filesystem;

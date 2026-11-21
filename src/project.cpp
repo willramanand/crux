@@ -1,9 +1,9 @@
 #include "project.hpp"
 
 #include "noop.hpp"
+#include "toml_include.hpp"
 
 #include <fstream>
-#include <toml.hpp>
 
 namespace crux::project {
 namespace {
