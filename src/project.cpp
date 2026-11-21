@@ -1,5 +1,7 @@
 #include "project.hpp"
 
+#include "noop.hpp"
+
 #include <fstream>
 #include <toml.hpp>
 
@@ -167,9 +169,22 @@ Package package_at(const fs::path& root, const fs::path& workspace,
                 fail("PKG0001", "[profile." + std::string(name.str()) + "] must be a table");
             }
             for (const auto& [field, value] : *profile) {
+                if (field.str() == "sanitize") {
+                    // H1.5 slice 5c (D515): a cruxc set name or `none`; value never echoed.
+                    const auto* text = value.as_string();
+                    const auto set = text ? sanitizer_set(text->get()) : std::nullopt;
+                    if (!text || (!set && text->get() != "none")) {
+                        fail("PKG0001", "[profile." + std::string(name.str()) +
+                                            "] sanitize must be \"none\", \"address\", "
+                                            "\"fuzzer\" or \"address,fuzzer\"");
+                    }
+                    (dev ? package.sanitize_dev : package.sanitize_release) =
+                        set ? *set : std::string("none");
+                    continue;
+                }
                 if (field.str() != "debug") {
-                    fail("PKG0001",
-                         "[profile." + std::string(name.str()) + "] supports only the debug key");
+                    fail("PKG0001", "[profile." + std::string(name.str()) +
+                                        "] supports only the debug and sanitize keys");
                 }
                 const auto* level = value.as_string();
                 if (!level ||

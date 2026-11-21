@@ -118,6 +118,15 @@ bool debug_pdb_missing(const TargetDescription& target, const std::string& debug
 // that copy gone or of another size than the configured one, the executable is not current.
 bool sanitizer_runtime_missing(const TargetDescription& target, const std::string& sanitize,
                                const std::filesystem::path& output);
+// H1.5 (D508): a `--sanitize=` set spelling as cruxc takes it, normalized (`fuzzer,address` ->
+// `address,fuzzer`); nullopt = not a set name. Which sets build is per target (below).
+std::optional<std::string> sanitizer_set(std::string_view spelling);
+// H1.5 slice 5c: the sets this compiler builds for `target` (capabilities `sanitizers`; any other
+// parsed set is E0816): `address` where the ASan link line was captured (Windows also needs the
+// DLL, D510; Linux links the static runtime, D512).
+std::vector<std::string> buildable_sanitizers(const TargetDescription& target);
+// The capabilities `sanitizers` value: a JSON array of buildable_sanitizers(target).
+std::string sanitizers_json(const TargetDescription& target);
 // Fault-injection environments and a missing LLVM / linker disable the fast path (D68).
 bool noop_allowed(const NoopRequest& request);
 

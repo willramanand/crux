@@ -217,6 +217,8 @@ void help() {
            "  crux test [--release]  (standalone tests/*.cx programs; zero means success)\n"
            "  crux build|run|test [--debug[=none|lines|full]]  (debug info; bare = full; "
            "default: [profile.dev|release] debug, else dev full, release none)\n"
+           "  crux build|run|test [--sanitize=none|address]  (default: [profile.dev|release] "
+           "sanitize, else none; crux capabilities lists the sets)\n"
            "  crux doc [--out DIR] [--open]  (API doc site, default build/doc)\n"
            "  crux migrate [DIRECTORY]  (explicit legacy format migration)\n"
            "  crux fmt [FILE|DIR|@LIST]... [--check] [--config PATH]  (no operand = package)\n"
@@ -235,13 +237,12 @@ struct InProcessHit {
     crux::ProcessOutput output;
     fs::path executable;
 };
-std::optional<InProcessHit> noop_in_process(const fs::path& compiler, const std::string& plan_text,
-                                            const fs::path& entry_source,
-                                            const fs::path& cache_root, const fs::path& destination,
-                                            const fs::path& timings_path, bool release,
-                                            const std::string& debug, const std::string& jobs,
-                                            const std::string& borrow_scale,
-                                            const crux::TargetDescription& target, bool json) {
+std::optional<InProcessHit>
+noop_in_process(const fs::path& compiler, const std::string& plan_text,
+                const fs::path& entry_source, const fs::path& cache_root,
+                const fs::path& destination, const fs::path& timings_path, bool release,
+                const std::string& debug, const std::string& sanitize, const std::string& jobs,
+                const std::string& borrow_scale, const crux::TargetDescription& target, bool json) {
     try {
         if (crux::environment_value("CRUX_INTERNAL_NOOP") == std::optional<std::string>("spawn")) {
             return std::nullopt;
@@ -260,6 +261,7 @@ std::optional<InProcessHit> noop_in_process(const fs::path& compiler, const std:
         request.target = &target;
         request.release = release;
         request.debug = debug;
+        request.sanitize = sanitize;
         request.jobs = jobs.empty() ? 0 : crux::parse_count(jobs).value_or(0);
         if (!borrow_scale.empty()) {
             const auto scale = crux::parse_count(borrow_scale);
@@ -322,7 +324,7 @@ int run_project(int argc, char** argv) {
         fs::path manifest = fs::current_path(), output, path, timings, doc_out;
         std::vector<std::string> positional;
         bool release = false, library = false, open_site = false;
-        std::string target = host, error_limit, jobs, borrow_scale, debug;
+        std::string target = host, error_limit, jobs, borrow_scale, debug, sanitize;
         for (int i = 2; i < argc; ++i) {
             const std::string arg = argv[i];
             auto value = [&]() -> std::string {
@@ -351,6 +353,15 @@ int run_project(int argc, char** argv) {
                 if (debug != "none" && debug != "lines" && debug != "full") {
                     throw cp::Error("PKG0001", "--debug takes none, lines or full");
                 }
+            } else if (arg.starts_with("--sanitize=")) {
+                // H1.5 slice 5c (D515): a cruxc set name or `none` (off); wins over the
+                // manifest profile. Which sets build is cruxc's call (E0816); value never echoed.
+                const auto set = crux::sanitizer_set(std::string_view(arg).substr(11));
+                if (!set && arg.substr(11) != "none") {
+                    throw cp::Error("PKG0001",
+                                    "--sanitize takes none, address, fuzzer or address,fuzzer");
+                }
+                sanitize = set ? *set : std::string("none");
             } else if (arg == "--lib") {
                 library = true;
             } else if (arg == "--target") {
@@ -425,6 +436,8 @@ int run_project(int argc, char** argv) {
                    "\"code_generation\":false},"
                    "\"scheduler\":\"serial\",\"target_model\":"
                 << crux::target_description_json(*selected)
+                // H1.5 slice 5c: `--sanitize=` sets the paired cruxc builds for this target.
+                << ",\"sanitizers\":" << crux::sanitizers_json(*selected)
                 << ",\"cross_target_checking\":true,\"cross_compilation\":\"native_builds_"
                    "unsupported\"}\n";
             return 0;
@@ -437,7 +450,8 @@ int run_project(int argc, char** argv) {
         const bool executable_command = report.command == "build" || report.command == "run";
         if ((library && report.command != "new") || (!path.empty() && report.command != "add") ||
             ((!output.empty() || !timings.empty()) && !executable_command) ||
-            ((release || !debug.empty()) && !executable_command && report.command != "test") ||
+            ((release || !debug.empty() || !sanitize.empty()) && !executable_command &&
+             report.command != "test") ||
             ((!doc_out.empty() || open_site) && report.command != "doc")) {
             throw cp::Error("PKG0001", "option does not apply to the requested command");
         }
@@ -545,12 +559,21 @@ int run_project(int argc, char** argv) {
                                             : !manifest_debug.empty() ? manifest_debug
                                             : release                 ? "none"
                                                                       : "full";
+            // H1.5 slice 5c: the same order for the sanitizer set; default off. `check` never
+            // forwards it (cruxc check: E0005), like a manifest debug level (D505).
+            const auto& manifest_sanitize =
+                release ? profiles.sanitize_release : profiles.sanitize_dev;
+            std::string sanitize_set = !sanitize.empty() ? sanitize : manifest_sanitize;
+            if (sanitize_set == "none" || report.command == "check") {
+                sanitize_set.clear();
+            }
             // D70: the no-op check cruxc would run first, run here: a hit spawns no compiler.
             start = std::chrono::steady_clock::now();
             if (report.command != "check") {
-                if (auto hit = noop_in_process(compiler, plan_text, entry.entry, cache_root,
-                                               destination, report_path, release, debug_level, jobs,
-                                               borrow_scale, *selected, report.json)) {
+                if (auto hit =
+                        noop_in_process(compiler, plan_text, entry.entry, cache_root, destination,
+                                        report_path, release, debug_level, sanitize_set, jobs,
+                                        borrow_scale, *selected, report.json)) {
                     report.compiler = std::move(hit->output);
                     report.phases.push_back({"input_manifest", elapsed(start), true});
                     destination = hit->executable;
@@ -575,6 +598,10 @@ int run_project(int argc, char** argv) {
                 // still reaches here on `crux check`: cruxc check takes no --debug (E0005).
                 if (debug_level != "none" && report.command != "check") {
                     command.push_back("--debug=" + debug_level);
+                }
+                // Sanitize off forwards nothing (the cruxc command line stays as before 5c).
+                if (!sanitize_set.empty()) {
+                    command.push_back("--sanitize=" + sanitize_set);
                 }
                 if (!report_path.empty()) {
                     command.insert(command.end(), {"--timings", report_path.string()});

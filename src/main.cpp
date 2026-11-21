@@ -174,6 +174,8 @@ void capabilities(const TargetDescription& selected) {
         << ",\"builtin_annotations\":[\"target::os\",\"target::arch\",\"target::family\"],"
            "\"targets\":"
         << target_capabilities()
+        // H1.5 slice 5c: the --sanitize= sets this compiler builds for the selected target.
+        << ",\"sanitizers\":" << sanitizers_json(selected)
         << ","
            "\"ownership_analysis\":\"intraprocedural_loans_resource_moves_and_cleanup\","
            "\"conservative_analysis_diagnostic\":\"E0902\",\"parser_recovery\":\"statements_and_"
@@ -374,15 +376,12 @@ static int run_compiler(int argc, char** argv) {
                 }
             } else if (arg.starts_with("--sanitize=")) {
                 // H1.5 (D508): the set names; which ones build is checked per target below.
-                sanitize = arg.substr(11);
-                if (sanitize == "fuzzer,address") {
-                    sanitize = "address,fuzzer";
-                }
-                if (sanitize != "address" && sanitize != "fuzzer" && sanitize != "address,fuzzer" &&
-                    sanitize != "thread") {
+                const auto set = sanitizer_set(std::string_view(arg).substr(11));
+                if (!set) {
                     source.fail("E0005", "--sanitize must be address, fuzzer or address,fuzzer",
                                 {0, 0});
                 }
+                sanitize = *set;
             } else if (arg.starts_with("--remap-path-prefix=")) {
                 const auto pair = arg.substr(20);
                 const auto split = pair.find('=');
@@ -518,10 +517,7 @@ static int run_compiler(int argc, char** argv) {
         }
         const bool address_sanitizer = sanitize == "address";
         // Windows links the ASan DLL (D510); Linux links the static runtime (slice 5b, D512).
-        const std::string_view os = selected->os;
-        if (address_sanitizer &&
-            (asan_link_arguments().empty() || (os != "windows" && os != "linux") ||
-             (os == "windows" && asan_runtime_dll().empty()))) {
+        if (address_sanitizer && buildable_sanitizers(*selected).empty()) {
             source.fail("E0816",
                         "--sanitize=address is not available for target '" + target +
                             "' on this compiler",

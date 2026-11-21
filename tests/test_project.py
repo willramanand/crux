@@ -718,6 +718,73 @@ class ProjectTests(unittest.TestCase):
         if os.name=='nt':
             self.assertTrue(exe.with_suffix('.pdb').is_file())
 
+    def test_sanitize_project(self):
+        """H1.5 slice 5c: `crux build|run|test --sanitize=` and `[profile.*] sanitize` reach
+        cruxc (flag wins, `none` = off); each set is its own no-op record; a project run reports
+        the D84 heap-overflow naming the Crux file:line; capabilities list the sets; bad values
+        are PKG0001 (value never echoed)."""
+        caps=self.invoke('capabilities')
+        self.assertEqual(caps['sanitizers'],['address'],caps.get('sanitizers')) # Windows + Linux hosts
+        app=self.new('sanitize-app')
+        (app/'src/main.cx').write_text('module main;\n\nstruct Item {\n    value: i32;\n}\n\nfn main(): i32 {\n'
+                                       '    let item = new Item { value: 3 };\n    return item.value - 3;\n}\n')
+        (app/'tests').mkdir(exist_ok=True)
+        (app/'tests/alloc.cx').write_text((app/'src/main.cx').read_text())
+        manifest=app/'crux.toml'
+        base=manifest.read_text()
+        exe=app/'.crux/build/dev'/('sanitize-app'+('.exe' if os.name=='nt' else ''))
+        timings=self.root/'sanitize-timings.json'
+        def build(*extra,expected=0):
+            timings.unlink(missing_ok=True)
+            return self.invoke('build','--manifest-path',manifest,'--offline','--timings',timings,'--debug=lines',
+                               *extra,expected=expected)
+        hit=lambda report:any(p['name']=='input_manifest' and p.get('cache_hit') for p in report['phases'])
+        sanitized=lambda:b'__asan_report' in exe.read_bytes()
+        self.assertFalse(hit(build())); self.assertFalse(sanitized())
+        self.assertTrue(hit(build()))
+        # D509 per set: the sanitized build misses, then hits; plain after it relinks, then hits.
+        self.assertFalse(hit(build('--sanitize=address'))); self.assertTrue(sanitized())
+        self.assertTrue(hit(build('--sanitize=address')))
+        self.assertFalse(hit(build('--sanitize=none'))); self.assertFalse(sanitized())
+        self.assertTrue(hit(build()))
+        # The manifest profile picks the set; the flag wins over it.
+        manifest.write_text(base+'\n[profile.dev]\nsanitize = "address"\n')
+        self.assertFalse(hit(build())); self.assertTrue(sanitized())
+        self.assertTrue(hit(build('--sanitize=address')))
+        self.assertFalse(hit(build('--sanitize=none'))); self.assertFalse(sanitized())
+        # D84 through crux run (profile set): the report names the Crux allocation line.
+        env=dict(os.environ,CRUX_INTERNAL_RUNTIME_FAULT='heap-overflow')
+        run=subprocess.run([str(TOOL),'run','--manifest-path',str(manifest),'--offline','--debug=lines','--format','json'],
+                           cwd=self.root,capture_output=True,text=True,timeout=60*SLOW,env=env)
+        self.assertNotEqual(run.returncode,0,run.stdout)
+        stderr=json.loads(run.stdout)['program_stderr']
+        self.assertIn('AddressSanitizer: heap-buffer-overflow',stderr)
+        self.assertIn('main.cx:8',stderr)
+        clean=self.invoke('run','--manifest-path',manifest,'--offline','--debug=lines')
+        self.assertNotIn('AddressSanitizer',clean['program_stderr'])
+        # crux test builds its programs with the profile's set too.
+        run=subprocess.run([str(TOOL),'test','--manifest-path',str(manifest),'--offline','--debug=lines','--format','json'],
+                           cwd=self.root,capture_output=True,text=True,timeout=60*SLOW,env=env)
+        self.assertNotEqual(run.returncode,0,run.stdout)
+        self.assertIn('alloc.cx:8',json.loads(run.stdout)['tests'][0]['stderr'])
+        # Unbuilt sets reach cruxc (E0816); bad values stop in crux (PKG0001, value not echoed).
+        failed=build('--sanitize=thread',expected=1)
+        self.assertIn('E0816',failed['compiler_report_json'])
+        for flag in ('--sanitize=memory','--sanitize=','--sanitize=Address'):
+            with self.subTest(flag=flag):
+                failed=build(flag,expected=1)
+                self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
+        failed=self.invoke('check','--manifest-path',manifest,'--offline','--sanitize=address',expected=1)
+        self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
+        self.invoke('check','--manifest-path',manifest,'--offline') # profile set never reaches cruxc check
+        for value in ('"memory"','3','"ADDRESS"','"address "'):
+            with self.subTest(value=value):
+                manifest.write_text(base+'\n[profile.dev]\nsanitize = '+value+'\n')
+                failed=build(expected=1)
+                message=failed['diagnostics'][0]['message']
+                self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
+                self.assertNotIn('memory',message); self.assertNotIn('ADDRESS',message)
+
     def test_noop_build_runs_in_crux(self):
         """P1c 15 (D70): crux runs cruxc's no-op check (src/noop.hpp) in process. A hit spawns no
         compiler (phase `input_manifest`, no `compiler_build_and_link`), never maps LLVM, writes

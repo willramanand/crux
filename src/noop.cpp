@@ -254,6 +254,34 @@ bool sanitizer_runtime_missing(const TargetDescription& target, const std::strin
     return error || size != expected;
 }
 
+std::optional<std::string> sanitizer_set(std::string_view spelling) {
+    if (spelling == "fuzzer,address") {
+        return std::string("address,fuzzer");
+    }
+    if (spelling == "address" || spelling == "fuzzer" || spelling == "address,fuzzer" ||
+        spelling == "thread") {
+        return std::string(spelling);
+    }
+    return std::nullopt;
+}
+
+std::vector<std::string> buildable_sanitizers(const TargetDescription& target) {
+    static const char* const asan_link[] = {CRUX_LINK_ASAN_ARGUMENTS nullptr};
+    const std::string_view os = target.os;
+    const bool address =
+        asan_link[0] != nullptr &&
+        ((os == "windows" && !std::string_view(CRUX_ASAN_DLL).empty()) || os == "linux");
+    return address ? std::vector<std::string>{"address"} : std::vector<std::string>{};
+}
+
+std::string sanitizers_json(const TargetDescription& target) {
+    std::string json = "[";
+    for (const auto& set : buildable_sanitizers(target)) {
+        json += (json.size() > 1 ? "," : "") + json_string(set);
+    }
+    return json + "]";
+}
+
 bool noop_allowed(const NoopRequest& request) {
     // Fault-injected builds never use the store (D41), nor this; neither does a build that
     // will fail for a missing LLVM / linker (reported by the slow path), nor one whose compiler

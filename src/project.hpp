@@ -24,6 +24,8 @@ struct Package {
     // H1.3a: `[profile.dev]` / `[profile.release]` `debug` (none|lines|full; empty = unset).
     // Only the root package's profiles apply (like Cargo); not a resolution input (lock unchanged).
     std::string debug_dev, debug_release;
+    // H1.5 slice 5c: `sanitize` (a cruxc set name, normalized, or `none`; empty = unset).
+    std::string sanitize_dev, sanitize_release;
     Package() = default;
     Package(const Package&) = default;
     Package& operator=(const Package&) = default;
