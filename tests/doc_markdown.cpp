@@ -141,6 +141,23 @@ int main(int argc, char** argv) {
         ++failures;
         std::fprintf(stderr, "device page stems: a page file is a Windows device name\n");
     }
+    // C nits 1: duplicate ids and member ids that are not `module::Owner.member` are refused.
+    const std::string twice =
+        R"({"modules":[{"path":"m","items":[{"id":"m::f","kind":"fn","name":"f"},)"
+        R"({"id":"m::f","kind":"fn","name":"f"}]}]})";
+    const std::string foreign =
+        R"({"modules":[{"path":"m","items":[{"id":"m::P","kind":"struct","name":"P"},)"
+        R"({"id":"m::Q.x","kind":"field","name":"P.x"}]}]})";
+    const std::string members =
+        R"({"modules":[{"path":"m","items":[{"id":"m::P","kind":"struct","name":"P"},)"
+        R"({"id":"m::P.x","kind":"field","name":"P.x"}]}]})";
+    if (crux::doc::render_site(twice, {}).error != "malformed doc JSON: duplicate id `m::f`" ||
+        crux::doc::render_site(foreign, {}).error !=
+            "malformed doc JSON: member id `m::Q.x` is not `m::P.x`" ||
+        crux::doc::render_site(members, {}).error) {
+        ++failures;
+        std::fprintf(stderr, "render_site ids: duplicate / foreign member id not refused\n");
+    }
     std::printf("%d failures, %d markdown cases\n", failures, cases);
     return failures ? 1 : 0;
 }

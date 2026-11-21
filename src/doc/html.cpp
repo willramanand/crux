@@ -808,6 +808,7 @@ Site render_site(std::string_view doc_json, const SourceTexts& sources) {
             version = *info->string_at("version");
         }
         std::vector<ModuleDoc> modules;
+        std::set<std::string, std::less<>> ids;
         if (const auto* list = root.get("modules"); list && list->is_array()) {
             for (const auto& entry : list->items()) {
                 ModuleDoc module{str(entry, "path"), read_block(entry), {}};
@@ -836,6 +837,18 @@ Site render_site(std::string_view doc_json, const SourceTexts& sources) {
                                                    item.id != module.path + "::" + item.name)) {
                             site.error = "malformed doc JSON: type id `" + item.id + "` is not `" +
                                          module.path + "::" + item.name + "`";
+                            return site;
+                        }
+                        // Members are `module::Type.member`; ids are unique (a link target and a
+                        // page url per id: the last of a duplicate would silently win).
+                        if (item.name.find('.') != std::string::npos &&
+                            item.id != module.path + "::" + item.name) {
+                            site.error = "malformed doc JSON: member id `" + item.id +
+                                         "` is not `" + module.path + "::" + item.name + "`";
+                            return site;
+                        }
+                        if (!ids.insert(item.id).second) {
+                            site.error = "malformed doc JSON: duplicate id `" + item.id + "`";
                             return site;
                         }
                         module.items.push_back(std::move(item));
