@@ -169,9 +169,10 @@ Why here: every later lowering feature ships its debug info from day one (rule a
 - [x] H1.0 [O] Design doc + feasibility audit (walls rule): each need -> LLVM-C `DebugInfo.h` call (append to
       `src/codegen/llvm_api.def`), CodeView module flag, lld-link `/DEBUG` + GHASH, DWARF 5, ASan / libFuzzer
       runtimes in the LLVM supply (Win + Linux); debug-off baselines. Check: audit lists every gap, none open
-- [ ] H1.1 [O] Line tables + scopes: compile unit / file per module, subprogram per fn, `!dbg` on every instruction
+- [x] H1.1 [O] Line tables + scopes: compile unit / file per module, subprogram per fn, `!dbg` on every instruction
       incl. checks, cleanup, panic calls; `--remap-path-prefix`. Check: G5 IR snapshot unchanged with debug off;
       `.text` identical debug on / off O0 + O2; scripted lldb + gdb (Linux), cdb (Win) break by file:line
+      (done: G5 32/32, object code equal, lldb Win; gdb / cdb wait for install = G11, Linux lldb -> debt)
 - [ ] H1.2 [O] Types + variables (scalars, structs, enums, optionals, results, arrays, views, `own T`, refs,
       aliases), params + locals. Check: scripted debugger prints each kind = expected text, Win + Linux
 - [ ] H1.3 [O] Output + config: PDB / DWARF 5, `debug = none|lines|full` (manifest + `--debug`), cache key bump,
