@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <exception>
 #include <initializer_list>
+#include <stdexcept>
 
 namespace {
 // A loan set over loans 0..63 as a bitmask (its own interned id).
@@ -42,6 +43,7 @@ void check(bool ok, const char* what) {
 
 static void charged_check();
 static void nary_check();
+static void nits_check();
 
 static void run() {
     Table table;
@@ -154,6 +156,76 @@ static void nary_check() {
     const uint64_t kept = spent;
     table.materialize(p);
     check(spent == kept, "an unrelated phi's memo survives");
+    nits_check();
+}
+
+// D412 (sp6e3 slice 3 review): peek leaves the change marks alone; a budget throw inside a
+// change's charge leaves no valid stale memo entry; super edges are kept once per pair.
+uint64_t limit = UINT64_MAX;
+void limited(uint64_t units) {
+    spent += units;
+    if (spent > limit) {
+        throw std::runtime_error("budget");
+    }
+}
+// A loop h <-> inner, memoized, then the head grows twice; `peek` between the growths.
+static uint64_t growth_units(bool peek) {
+    Table table(meter);
+    const auto a = table.base({1});
+    const auto b = table.base({2});
+    const auto h = table.phi({6, 1}, {a, table.base({4})}, true);
+    table.begin_join();
+    const auto inner = table.phi({7, 1}, {h, b}, false);
+    table.end_join();
+    table.phi({6, 1}, {inner}, true);
+    table.materialize(inner);
+    const uint64_t before = spent;
+    table.phi({6, 1}, {table.base({3})}, true);
+    if (peek) {
+        check(table.peek(inner) == Refs({1, 2, 3, 4}), "peek sees the growth");
+    }
+    table.phi({6, 1}, {table.base({5})}, true);
+    return spent - before;
+}
+static void nits_check() {
+    check(growth_units(false) == growth_units(true),
+          "D412: peek (CROSSCHECK) charges nothing later");
+    Table table(limited);
+    const auto a = table.base({1});
+    const auto h = table.phi({6, 1}, {a, table.base({4})}, true);
+    table.begin_join();
+    const auto inner = table.phi({7, 1}, {h, table.base({2})}, false);
+    table.end_join();
+    table.phi({6, 1}, {inner}, true);
+    check(table.materialize(h) == Refs({1, 2, 4}), "memoized loop");
+    const auto c = table.base({3});
+    limit = spent + 1; // the new edge fits, the change's marks do not
+    bool threw = false;
+    try {
+        table.phi({6, 1}, {c}, true);
+    } catch (const std::runtime_error&) {
+        threw = true;
+    }
+    limit = UINT64_MAX;
+    check(threw, "D412: the change's charge refuses");
+    check(table.materialize(h) == Refs({1, 2, 3, 4}), "D412: no stale memo after a refused change");
+    // p and q (replaced outside a block join) alternate over the same mutable operand m: one
+    // super entry per pair
+    Table plain(meter);
+    const auto x = plain.base({1});
+    const auto y = plain.base({2});
+    const auto m = plain.phi({1, 1}, {x, plain.base({4})}, true);
+    const auto p0 = plain.phi({8, 1}, {m, x}, false);
+    const auto q0 = plain.phi({9, 1}, {m, y}, false);
+    for (int i = 0; i < 4; ++i) {
+        plain.phi({8, 1}, {m, i % 2 ? x : y}, false);
+        plain.phi({9, 1}, {m, i % 2 ? y : x}, false);
+    }
+    size_t to_p = 0;
+    for (const auto* super : m->supers) {
+        to_p += super == p0;
+    }
+    check(q0 != p0 && to_p == 1, "D412: a super edge is kept once");
 }
 
 int main() {

@@ -503,39 +503,43 @@ template <class Refs, class Ops> class Regions {
                 Ops::unite(result, *at->fixed);
                 continue;
             }
-            at->unseen = false;
+            // `unseen` untouched: a walk makes no memo entry (peek is off the meter, D411)
             for (Handle sub : at->subs) {
                 stack.push_back(sub);
             }
         }
         return result;
     }
-    // D411: `super` gains `sub` (super edge kept only under a mutable sub).
-    static void link(const Region* super, Handle sub) {
-        if (sub && !sub->fixed && (sub->supers.empty() || sub->supers.back() != super)) {
+    // D411: `super` gains `sub` (super edge kept only under a mutable sub). D412: one entry per
+    // (super, sub) pair, each paired with a sub edge charged when it was made (`spend`).
+    void link(const Region* super, Handle sub) {
+        if (sub && !sub->fixed && linked_.emplace(super, sub).second) {
             sub->supers.push_back(super);
         }
     }
     // D411: `region`'s loans changed: drop the memo entries made through it (1 unit per region
-    // marked); a region still unseen since its last mark has none above it.
+    // marked); a region still unseen since its last mark has none above it. D412: the whole
+    // walk invalidates before the charge, so a budget throw leaves no valid stale entry.
     void changed(const Region* region) {
         std::vector<const Region*> stack{region};
+        uint64_t marked = 0;
         while (!stack.empty()) {
             const Region* at = stack.back();
             stack.pop_back();
             if (at->unseen) {
                 continue;
             }
-            at->unseen = true;
-            if (charge_) {
-                charge_(1);
-            }
             if (auto found = memo_.find(at); found != memo_.end()) {
                 found->second.first = false;
             }
+            at->unseen = true;
+            ++marked;
             for (const Region* super : at->supers) {
                 stack.push_back(super);
             }
+        }
+        if (charge_ && marked) {
+            charge_(marked);
         }
     }
     // Charged growth: `nodes` new regions + `edges` new sub edges, 1 unit each.
@@ -568,6 +572,7 @@ template <class Refs, class Ops> class Regions {
     std::unordered_map<uint64_t, Handle> bases_;
     std::unordered_map<std::pair<Handle, Handle>, Handle, PairHash> unions_;
     std::unordered_map<Key, Region*, PairHash> phis_;
+    std::unordered_set<std::pair<Handle, Handle>, PairHash> linked_; // D412: (super, sub) kept
 };
 
 template <class State, class Ops> class Shadow {

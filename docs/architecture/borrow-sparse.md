@@ -261,6 +261,13 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   depth 42963, nloops3 325318, chain 34689 (4n/n 4.57: the rest is per-reference store / retain units,
   sp6e4, regions are linear there: 965 of 34185 units at 120). Alt: keep hits charged (depth 57722 =
   +34% vs sp6e2) or SCC condensation kept incrementally (merge on back edges).
+- D412 (sp6e3 slice 3 review, builder call): (a) `walk` (peek / fixed) leaves `unseen` alone: only
+  the SCC memo makes entries, so an off-meter CROSSCHECK peek no longer re-arms a change walk (units
+  equal with / without it). (b) `changed` drops every memo entry of its walk first and charges the
+  marked count once at the end: a budget throw leaves no valid stale entry. (c) super edges dedup per
+  (super, sub) pair (set `linked_`); each entry pairs with a sub edge charged when made, so no extra
+  unit. Alt: charge per mark inside the walk after the drop (same units, throw mid-walk = rest
+  unmarked but their entries still valid -> stale).
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
 - sp1 [S] Harness, no engine change. `CRUX_INTERNAL_BORROW_LOG=<dir>` in `check_borrow_functions` (:2707): one JSON
