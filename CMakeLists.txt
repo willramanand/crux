@@ -411,10 +411,20 @@ if(BUILD_TESTING)
     CompilerTests.test_borrow_scaling_slow)
   set_tests_properties(borrow-scaling PROPERTIES LABELS slow ENVIRONMENT CRUX_SLOW_TESTS=1
                        FAIL_REGULAR_EXPRESSION "skipped")
-  add_test(NAME project-tool COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_project.py" "$<TARGET_FILE:crux>" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-project-work")
+  # project-tool and lsp run as ctest shards (tests/ctest_shard.py, CRUX_TEST_SHARD=i/n): together every
+  # test exactly once, in parallel under ctest -j (gate-speed-t1.md ### 8).
+  set(CRUX_FAST_SHARDS "")
+  foreach(shard RANGE 2)
+    add_test(NAME project-tool-${shard} COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_project.py" "$<TARGET_FILE:crux>" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-project-work-${shard}")
+    set_tests_properties(project-tool-${shard} PROPERTIES ENVIRONMENT CRUX_TEST_SHARD=${shard}/3)
+    list(APPEND CRUX_FAST_SHARDS project-tool-${shard})
+  endforeach()
   add_test(NAME formatter COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_formatter.py" "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-formatter-work")
-  add_test(NAME lsp COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_lsp.py" "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-lsp-work")
-  set_tests_properties(lsp PROPERTIES TIMEOUT 300)
+  foreach(shard RANGE 3)
+    add_test(NAME lsp-${shard} COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_lsp.py" "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-lsp-work-${shard}")
+    set_tests_properties(lsp-${shard} PROPERTIES TIMEOUT 300 ENVIRONMENT CRUX_TEST_SHARD=${shard}/4)
+    list(APPEND CRUX_FAST_SHARDS lsp-${shard})
+  endforeach()
   add_test(NAME lsp-bench COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_lsp_bench.py" "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-lsp-bench-work")
   set_tests_properties(lsp-bench PROPERTIES TIMEOUT 300)
   # Root recheck equivalence (R3c.2, D241-D244): 300 seeded edit sequences, each edit's analysis
@@ -519,8 +529,8 @@ if(BUILD_TESTING)
     CompilerTests.test_aggregate_ir_gate CompilerTests.test_aggregate_scratch_reuse
     CompilerTests.test_borrow_work_counter)
   # "fast" = everything but the full conformance run; .githooks/pre-push runs ctest -C Fast -L fast.
-  set_tests_properties(type-parser utf8-core utf8-oracle target-model analysis-cancel hash layout-vs-llvm ir-failure ir-builder llvm-smoke llvm-sink process-capture lowering-escapes llvm-vendor runtime-embed build-id project-tool
-    formatter lsp lsp-interval-index lsp-bench lsp-incremental editor-grammars conformance-smoke host-lease bench-units wsl-mirror runtime-struct-step PROPERTIES LABELS fast)
+  set_tests_properties(type-parser utf8-core utf8-oracle target-model analysis-cancel hash layout-vs-llvm ir-failure ir-builder llvm-smoke llvm-sink process-capture lowering-escapes llvm-vendor runtime-embed build-id ${CRUX_FAST_SHARDS}
+    formatter lsp-interval-index lsp-bench lsp-incremental editor-grammars conformance-smoke host-lease bench-units wsl-mirror runtime-struct-step PROPERTIES LABELS fast)
   # D152: TSan runs every compile ~3-10x slower and unevenly by phase, so tests scale their absolute CPU-time
   # bounds by this factor and gate scaling by work units instead of CPU ratios. Unset (= 1) in every other
   # build: no bound moves outside the sanitizer build. APPEND keeps each test's own ENVIRONMENT.
