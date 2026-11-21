@@ -713,8 +713,8 @@ class ProjectTests(unittest.TestCase):
         self.assertTrue(hit(build()))
         build('--debug=none')
         self.assertFalse(hit(build()))
-        build('--release','--debug=none')
-        self.assertTrue(hit(build('--release')))
+        # Release = none is not checked here: it was the default before D298 too, so such a
+        # check passes on old code (release debug off is covered by the bench pin, D506).
         if os.name=='nt':
             self.assertTrue(exe.with_suffix('.pdb').is_file())
 
