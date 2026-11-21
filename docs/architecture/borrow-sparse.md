@@ -378,6 +378,17 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   reassigned and takes no `&mut`), so `let v = "abc"; return v.bytes();` accepts; `var`, parameters,
   `*r` and temporaries keep D429. Parens are a flag on the literal node, so `("abc").bytes()` was
   already static. Alt: keep D429 strict (E0204, precision loss).
+- D440 (sp7 slice 3, builder call; meter): per-site split = a thread-local "current site" set by
+  a scope guard at function entry (innermost wins), not a site argument at each of the ~70 charge
+  calls: version = store / store_value / retain / prune / close / move_field; edge = State unite,
+  entry `==`, liveness build; interval = active_c / conflicting / outliving_c / index_bases; region
+  = permits_of / escape_* / c_holders / held_now / live_c / share forest; rest = other. Hash-cons
+  = node count (id + loan pools), not units (interning charges nothing). Alt: tag every call.
+- D441 (sp7 slice 3, OPEN for slice 3b, lead / user): legit corpus u/B rose 0.276 (R4a.5) -> 1.47
+  (gen 100k, 5347703 units / 3628455 B, sparse engine) -> the D52 rule gives k = 16 x 1.47 = 24,
+  while borrow_scaling gates u/B <= 7 (D144) and nloops3 sits at 7.07. Default when 3b starts: keep
+  the scaling ceiling a linearity check, re-derive k by D52 on the full legit corpus (mix 100 KB /
+  1 MB too), move nloops3 into borrow_scaling at the new ceiling. Alt: cut legit units first.
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
 - sp1 [S] Harness, no engine change. `CRUX_INTERNAL_BORROW_LOG=<dir>` in `check_borrow_functions` (:2707): one JSON
@@ -1421,3 +1432,20 @@ ctest 0 E9000, DENSE=1 forward-work 0 diffs, SPARSE 8n chain / depth / nloops3 <
   `permits_of` per holder) and C still builds `c_holders`, both O(live) per access, so "H iterates
   only loans overlapping the place" also needs an O(1) "is loan id live in this state" test
   (e.g. per-state loan -> holder refcount, or region membership by loan id). Pick that seam first.
+
+### sp7 slice 3 (branch `r4ap-sp7c`; slice 2 nit + per-site meter; recal / fixtures / perf = 3b)
+
+- Carry: `simple()` comment states why lazy `literal_views` is sound (grows only, fresh per-body
+  ids, immutable binding); tests: inner-block shadow `let v = s` -> E0204, `v = "de"` -> E0104.
+- Meter (D440): forward-work line + `site_other / site_version / site_edge / site_interval /
+  site_region` (sum = `units`, MeterPause + oracle restore the split) + `site_hashcons_nodes`.
+  `test_forward_work_site_split`. Units unchanged -> perf gate exact, no re-record.
+- Split at 15 / 30 / 60 / 120 (Debug, `--borrow-work-scale 0`; other version edge interval region
+  nodes):
+  - nloops2: version 673 / 1568 / 4125 / 12059 (x2.3 / 2.6 / 2.9: superlinear), region 424 / 799
+    / 1581 / 3145 (linear), edge / other linear, interval 25 -> 240; cut 204 -> 7778. -> the
+    seam (slice 4) must also cover the version side (store / retain / prune under nested loops).
+  - chain: region 297 / 834 / 2599 / 8860 (x3.1 / 3.4: the superlinear part), nodes 460 -> 5638,
+    version / edge / other linear, interval 0 -> pool bound (slice 4) = region materialize.
+  - nloops3: all sites linear; u/B 6.53 / 6.86 / 7.05 / 7.07 -> constant only (D441).
+- Legit corpus: gen 100k (Debug crux build) 5347703 units / 3628455 B = 1.47 u/B (D441).
