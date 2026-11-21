@@ -632,3 +632,15 @@ Calls (planner defaults, lead-accepted 2026-11-21; user may overrule):
 - Check: --oracle fast 414 programs / 2175 bodies hard 0 soft 0, units differ 0; forced (SPARSE_FAULT=1) hard 1918 =
   every accepted body; vs 735f079 (`sp6base`) hard 0 soft 0, units differ 0; harness `test_engine_switch`,
   `test_oracle_*` (3).
+
+### sp6c (branch `r4ap-sp6c`; BLOCKED on the oracle check)
+- `region_checks` member: off in phase 1 (sparse only) at access, close E0204 (+ CLOSE_CHECK hook), store per-ref,
+  verify_return, match result, defer capture. `forward` `validate()` = phase 2 in the `while` condition (no code moved):
+  RPO over ranked blocks, shadow off, outs compare -> stale = new outs + enqueue succs + `validations++`, resume P1.
+  forward-work `phase2=` `validations=`; harness `test_two_phases` (validations 0, runs == dense, E0202 code/span == dense).
+- Gap: --oracle fast hard 52 = 26 bodies (code + span), all ref P2-class first (E0202 x24, E0204 x2) vs cand P1
+  rest-fact (E0201 x16, E0203 x6, E0902 x4); verdicts 2175/2175 equal. D161 picks a different (real) first error on
+  multi-error bodies; borrow_diff `errors` is always 1 (fail throws), so "one-error code + span 0" = every reject.
+  Options: (a) sparse reject -> replay body dense for the diagnostic (exact now; hides sparse error-path bugs);
+  (b) `--oracle` soft `order` class when ref code is P2-class and cand P1-class (loosens D171 rule: needs OK);
+  (c) D161 alt (P1 silent) still not dense order (loop {B; C}: dense errs C iter 1, P2 errs B at fixpoint).

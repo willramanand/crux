@@ -16,7 +16,7 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
   resolution index, `crux lsp` (bounded, backpressure, cancel ids), diagnostics/symbols/hover/def/format.
 ## Next
 Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 3 lanes, order = ROADMAP "Order" block.
-**NEXT A:** R4a+ sp6c 2 phases + validation (borrow-sparse.md Notes `### sp6 engine design` slice sp6c).
+**NEXT A:** R4a+ sp6c BLOCKED (branch `r4ap-sp6c` c4f32fa, Notes `### sp6c`): 2 phases built, verdicts == oracle, but D161 -> 26 multi-error bodies report a P1 rest-fact error before dense's P2-class error = hard code/span in `--oracle`; lead call: body replay vs soft `order` class vs D161 alt.
   sp6b done (`r4ap-sp6b`, Notes `### sp6b`): `CRUX_INTERNAL_BORROW_SPARSE=1` / `DENSE=1` switch, `borrow_diff --oracle`, ctest `borrow-diff`; next free D182.
   sp6a + gate fix done (`r4ap-gatefix`: G8 clean to f4d38c7, ~32 newer lane B/C tidy errors -> debt; nested-loops cap 15 s D181 -> 10 s at sp7). Baseline 735f079 `C:\repos\tmp\r4ap\sp6base\`
   (vs it hard 0 per slice); base `C:\repos\tmp\r4ap\base\` kept to sp8. nloops3 14.65 debt to sp6i. User review: D151-D170, D181.
