@@ -68,6 +68,10 @@ Value Backend::cast(const Value& v, const Type& from, const Type& to, Span span)
     if (from == to) {
         return v;
     }
+    if (from.string_view()) {
+        // `view.bytes()` is the same {ptr, len}; `view.byte_len()` its length field.
+        return to.slice() ? v : fn.extract(v, 1);
+    }
     if (from.character()) {
         // A char is its u32 scalar: `as u32` is no instruction, other widths cast from u32.
         return cast(v, Type{"u32"}, to, span);
@@ -516,6 +520,9 @@ Value Backend::expression_value(const Expr& e) {
     }
     if (e.floating_constant) {
         return fn.floating_constant(ir(e.type), floating_bits(*e.floating_constant));
+    }
+    if (e.kind == Expr::Integer && e.literal == Expr::Literal::Text) {
+        return text_view(e.text);
     }
     switch (e.kind) {
     case Expr::Try:

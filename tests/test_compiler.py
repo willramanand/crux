@@ -3776,6 +3776,60 @@ fn main():i32{
                            " fn main() {}", "E0003")
         self.assertIn("negative char literal", data["diagnostics"][0]["message"], data)
 
+    STRING_VIEW_PROGRAM = (
+        "module views; import std::string::StringView;"
+        "fn count(b: Slice<u8>): usize { return b.len(); }"
+        "fn first(b: Slice<u8>): u8 { return b[0]; }"
+        "fn size(v: StringView): usize { return v.byte_len(); }"
+        "struct Named { name: StringView; }"
+        "fn label(): std::string::StringView { return \"crux\"; }"
+        "fn main(): i32 {"
+        " let hello = \"h\\u{E9}llo\\n\"; let v: StringView = \"abc\"; let empty = \"\";"
+        " let named = Named { name: \"abcd\" };"
+        " let total = hello.byte_len() + count(v.bytes()) + size(empty) + size(\"xyz\")"
+        "   + named.name.byte_len() + label().byte_len();"
+        " if (first(\"A\".bytes()) != 65) { return 1; }"
+        " if (first(hello.bytes().slice(1, 2)) != 0xC3) { return 2; }"
+        " return total as i32; }")
+
+    def test_string_view_run(self):
+        # R2 step 3: 7 (h, two-byte e-acute, llo, \n) + 3 + 0 + 3 + 4 + 4 = 21.
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(self.STRING_VIEW_PROGRAM, exit_code=21, mode=mode)
+
+    def test_string_view_rejects(self):
+        cases = {
+            # Naming the type needs the import; literals do not.
+            "fn f(s: StringView) {} fn main() {}": "E0100",
+            # Literal bytes are immutable through the shared view.
+            "fn set(b: Slice<u8>) { b[0] = 1; } fn main() { set(\"ab\".bytes()); }": "E0104",
+            "fn main() { let n = \"abc\" as usize; }": "E0102",
+            "fn main() { let x = \"a\" == \"b\"; }": "E0102",
+            "fn main() { let x: i32 = -\"5\"; }": "E0102",
+            "fn main() { let a: u8[\"x\"] = []; }": "E0102",
+            "fn main() { let n = \"abc\".len(); }": "E0102",
+            "fn main() { let n = \"abc\".byte_len(1); }": "E0102",
+        }
+        for body, code in cases.items():
+            with self.subTest(body=body):
+                self.reject("module s; " + body, code)
+
+    def test_string_view_ir(self):
+        # One private NUL-terminated constant per distinct literal (identical literals share
+        # it) and the view is {ptr, len} built from it: no allocation call.
+        text = ("module views_ir; fn size(b: Slice<u8>): usize { return b.len(); }"
+                "fn main(): i32 { return (size(\"abc\".bytes()) + size(\"abc\".bytes())"
+                " + \"de\".byte_len()) as i32; }")
+        for ir in self.generated_ir(text):
+            abc = r'private unnamed_addr constant \[4 x i8\] c"\\61\\62\\63\\00"'
+            self.assertEqual(len(re.findall(abc, ir)), 1, ir)
+            self.assertRegex(ir, r'private unnamed_addr constant \[3 x i8\] c"\\64\\65\\00"')
+            body = re.search(r"define [^\n]*\$main\(\) \{\n(.*?)\n\}", ir, re.S)
+            self.assertIsNotNone(body, ir)
+            self.assertRegex(body.group(1), r"insertvalue \{ ptr, i64 \} [^\n]*, i64 3, 1")
+            self.assertNotIn("crux_allocate", body.group(1))
+
     def test_match_value_switch_ir(self):
         # Literal arms (more than switch_chain_limit = 4) -> one `switch`; the range -> sub + ule.
         for ir in self.generated_ir(self.MATCH_VALUE_PROGRAM):

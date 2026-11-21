@@ -102,6 +102,10 @@ Wide fold_length_value(Program& program, Unit& unit, const Expr& e, const LocalN
     const Wide limit = (Wide{1} << 64) - 1;
     switch (e.kind) {
     case Expr::Integer: {
+        if (e.literal == Expr::Literal::Text) {
+            source.fail("E0102", "an array length must be an integer, not a string literal",
+                        e.span);
+        }
         const auto& text = e.text;
         unsigned base = 10;
         size_t at = 0;
@@ -539,6 +543,10 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
     if (type.bits() || type.name == "void") {
         return canonical_type(type.name);
     }
+    if (type.name == Type::string_view_name || unit.builtin_types.contains(type.name.str())) {
+        // `std::string::StringView` by qualified path or explicit import (spec section 5).
+        return canonical_type(Type::string_view_name);
+    }
     Module* target = &unit.module;
     std::string member = type.name;
     if (auto selected = module_member(program, unit, member)) {
@@ -600,8 +608,14 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
         return enumeration->second->type;
     }
     if (found == program.structures->end()) {
-        if (member == "String" || member == "StringView") {
-            unit.source->fail("E0901", "standard string and view types are not implemented", span);
+        if (member == "StringView") {
+            unit.source->fail("E0100",
+                              "unknown type 'StringView': import it with `import "
+                              "std::string::StringView;` (string literals need no import)",
+                              span);
+        }
+        if (member == "String") {
+            unit.source->fail("E0901", "the owned String type is not implemented", span);
         }
         if (auto* probe = open_probe(program, unit, type.name.str())) {
             probe->kind = CompletionProbe::Type;
@@ -689,7 +703,7 @@ StorageLayout layout_step(const Type& type, const Part& part, const Nominal& nom
         append_field(out, part(*type.error));
         return finish_record(out);
     }
-    if (type.slice()) {
+    if (type.slice() || type.string_view()) {
         return {16, 8};
     }
     if (type.reference() || type.form == Type::Owner) {
@@ -1953,6 +1967,16 @@ class Checker {
     // Built-in array/view methods: `len()` gives usize; `slice(start, end)` gives a view that is
     // mutable when the receiver is a mutable reference (the checker refines this by expectation).
     static std::optional<Type> array_method(const Type& receiver, const std::string& name) {
+        if (receiver.string_view()) {
+            // R2 step 3: `view.bytes(): Slice<u8>` (same {ptr, len}), `view.byte_len(): usize`.
+            if (name == "bytes") {
+                return Type::compose(Type::SharedReference, Type::array(Type{"u8"}, Type::unsized));
+            }
+            if (name == "byte_len") {
+                return Type{"usize"};
+            }
+            return {};
+        }
         auto type = receiver;
         while (type.reference() || type.form == Type::Owner) {
             type = *type.element;
@@ -2072,6 +2096,9 @@ class Checker {
         }
         if (e->kind == Expr::Call && e->text == "char.from_u32" && !local_root(e->text)) {
             return Type::compose(Type::Optional, Type{"char"});
+        }
+        if (e->kind == Expr::Integer && e->literal == Expr::Literal::Text) {
+            return canonical_type(Type::string_view_name);
         }
         if (e->kind == Expr::Integer && e->literal != Expr::Literal::Number) {
             return Type{e->literal == Expr::Literal::Char ? "char" : "u8"};
@@ -2466,7 +2493,10 @@ class Checker {
         case Expr::OptionalTest:
             throw std::logic_error("internal error: expression checked twice");
         case Expr::Integer:
-            if (e->literal != Expr::Literal::Number) {
+            if (e->literal == Expr::Literal::Text) {
+                // A string literal is a static view: typed without importing StringView.
+                e->type = canonical_type(Type::string_view_name);
+            } else if (e->literal != Expr::Literal::Number) {
                 // The lexer already checked the scalar (E0008 / E0009); `text` is its value.
                 e->type = Type{e->literal == Expr::Literal::Char ? "char" : "u8"};
                 e->constant = integer(*e, Type{"u32"});
@@ -2610,6 +2640,17 @@ class Checker {
                 subslice(e, expected);
                 break;
             }
+            if (builtin && (e->text == "bytes" || e->text == "byte_len")) {
+                // A StringView accessor: a Cast node (no new node kind), lowered as the view
+                // itself (`bytes`) or its length field (`byte_len`).
+                if (e->args.size() != 1) {
+                    s.fail("E0102", e->text + "() takes no arguments", e->span);
+                }
+                expression(e->args[0]);
+                e->kind = Expr::Cast;
+                e->type = *builtin;
+                break;
+            }
             if (builtin) {
                 if (e->args.size() != 1) {
                     s.fail("E0102", "len() takes no arguments", e->span);
@@ -2711,7 +2752,8 @@ class Checker {
                 : expected && expected->numeric()
                     ? *expected
                     : hint(e->args[0]).value_or(Type{floating_literal(e->args[0]) ? "f64" : "i32"});
-            if (e->text == "-" && e->args[0]->kind == Expr::Integer && target.integer()) {
+            if (e->text == "-" && e->args[0]->kind == Expr::Integer &&
+                e->args[0]->literal == Expr::Literal::Number && target.integer()) {
                 e->type = target;
                 e->constant = integer(*e->args[0], target, true);
                 e->args[0]->type = std::move(target);
@@ -3633,7 +3675,7 @@ class Phases {
             append_field(out, inner);
             return check({finish_record(out), depth + 1});
         }
-        if (type.bits() || type.form == Type::Owner || type.reference()) {
+        if (type.bits() || type.form == Type::Owner || type.reference() || type.string_view()) {
             return {layout_with(type, [](const Type&) { return StorageLayout{}; }), 0};
         }
         if (type.form == Type::Array) {

@@ -362,6 +362,11 @@ class Loader {
         }
         introduced.emplace(import.alias,
                            std::pair{import.span, "import '" + import_spelling(import.path) + "'"});
+        if (import.path == Type::string_view_name) {
+            // Compiler-known until `std` ships as source (R2 step 4): no module to load.
+            unit.builtin_types[import.alias] = import.path;
+            return;
+        }
         auto selected = request(unit, import, import.path);
         std::string member;
         if (!selected.package_entry && !available(unit, import, selected)) {

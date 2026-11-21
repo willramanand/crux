@@ -11,7 +11,7 @@ IrType ir_type(IrTypes& types, const Type& t) {
         auto error = types.literal({ir_type(types, *t.error)}, false);
         return types.literal({types.i32(), ok, error}, true);
     }
-    if (t.slice()) {
+    if (t.slice() || t.string_view()) {
         return types.literal({types.ptr(), types.i64()}, true);
     }
     if (t.reference() || t.form == Type::Owner) {
@@ -43,6 +43,18 @@ IrType Backend::ir(const Type& t) {
 }
 std::string Backend::ty(const Type& t) {
     return ir(t).text();
+}
+Value Backend::text_view(const std::string& bytes) {
+    auto found = text_constants.find(bytes);
+    if (found == text_constants.end()) {
+        auto name = "@.text." + std::to_string(text_constants.size());
+        auto global = module.global(name, "private unnamed_addr constant",
+                                    types.array(bytes.size() + 1, types.i8()), Init::bytes(bytes));
+        found = text_constants.emplace(bytes, global).first;
+    }
+    auto view = fn.insert(fn.poison(types.literal({types.ptr(), types.i64()}, true)),
+                          found->second.value(types), 0);
+    return fn.insert(view, fn.integer(types.i64(), std::to_string(bytes.size())), 1);
 }
 Addr Backend::type_label(const Type& type) {
     auto found = type_labels.find(type.name);

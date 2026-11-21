@@ -576,11 +576,6 @@ class Parser {
             s.fail("E0901", "anonymous functions and closures are planned but not implemented",
                    t.span);
         }
-        if (t.kind == Token::Text) {
-            s.fail("E0901",
-                   "text expressions are not implemented; target predicate strings are supported",
-                   t.span);
-        }
         if (t.text == "@") {
             s.fail("E0122", "target annotations attach to top-level imports and declarations",
                    t.span);
@@ -723,6 +718,12 @@ class Parser {
                 left->literal = t.text.front() == 'b' ? Expr::Literal::Byte : Expr::Literal::Char;
                 size_t at = t.span.start;
                 left->text = std::to_string(scan_char_literal(s, at));
+            } else if (t.kind == Token::Text) {
+                // A string literal: a static StringView over its decoded UTF-8 bytes (R2 step
+                // 3). An Integer node like char literals, so borrow analysis sees a constant.
+                left->kind = Expr::Integer;
+                left->literal = Expr::Literal::Text;
+                left->text = decode_text(s, t);
             } else if (t.kind == Token::FloatNumber) {
                 left->kind = Expr::Float;
             } else if (t.text == "true" || t.text == "false") {

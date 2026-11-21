@@ -46,7 +46,7 @@ text syntax. Owned `String`, allocation and lossy replacement wait for R5 (alloc
 - [x] 2 `char` + integer patterns in `match` (`r2-2-match`): literal arms, `'a'..='z'` / `0..=9` ranges,
   or-patterns (D650 subset), exhaustiveness = `_` or full domain coverage. Check: `test_match_value_*` O0/O2
   run, rejects (E0310 / E0311 / E0312), IR `switch` + range `icmp ule`.
-- [ ] 3 string literal -> static `StringView` (no allocation), `.bytes(): Slice<u8>`, `.byte_len()`; literals
+- [x] 3 string literal -> static `StringView` (`r2-3-strview`) (no allocation), `.bytes(): Slice<u8>`, `.byte_len()`; literals
   typed without import, `StringView` name needs import (ROADMAP line). Check: IR = one private constant +
   `{ptr, len}`, run tests, E0901 removed for text expressions.
 - [ ] 4 `stdlib/` package `std` + `std::string::utf8` in Crux: `validate`, `decode_next(Slice<u8>, usize):
@@ -98,6 +98,20 @@ fuzz seeds, security audit.
      same bindings per alternative, borrow-visible) wait for a later step.
 543. D543 (2): `match &x` on an integer / char = E0102 (no bindings, so a borrowed scrutinee buys nothing);
      pattern bounds are literals only (`-` allowed), no named constants yet.
+544. D544 (3): `StringView` = compiler-known Named type `std.string.StringView` (shown
+     `std::string::StringView`), Copy, laid out / passed like `Slice<u8>`, no borrow facts: every view
+     this step is a static literal. Views over runtime bytes (step 5 `utf8::view`) need it to carry a
+     loan (lane A).
+545. D545 (3): identical literals in one module (CGU backend) share one `private unnamed_addr constant`
+     (NUL-terminated, `len` excludes the NUL); across CGUs they are separate globals (LLVM may merge).
+546. D546 (3): until `std` ships as source, `import std::string::StringView [as X];` and the qualified
+     `std::string::StringView` resolve to the built-in; bare `StringView` without import = E0100 naming
+     the import. `String` stays E0901. A text literal is not a constant expression yet (`const` = E0901).
+547. D547 (3): `.bytes()` / `.byte_len()` are checker-intercepted like `len()`; the result of `.bytes()`
+     has no loan, so it works as a call argument / subslice base but `let b = s.bytes();` is E0902
+     (reference liveness) until lane A gives literal views a static provenance.
+548. D548 (3): a StringView field is allowed in an ordinary struct for now (static data only); spec
+     section 6 restricts borrowed fields to `ref struct` - enforce with D544's loan (step 5).
 
 ## Implementation notes
 
@@ -118,3 +132,12 @@ fuzz seeds, security audit.
   change: value arms have no symbols and integers carry no tag facts. Lane C follow-ups: formatter `..` /
   `..=` / `|` spacing in patterns, grammars, manual ch 8 prose for value patterns + E0312. Debt: `match |`
   lines.
+- 3: parser turns a `Token::Text` primary into `Expr::Integer` with `literal = Text` and the decoded bytes in
+  `text` (no new node kind, as for char); checker types it `StringView` (no constant), `hint` too.
+  `array_method` answers `bytes` / `byte_len` on a StringView receiver; the call becomes a `Cast` node
+  whose lowering (`Backend::cast`) is identity (`bytes`) or `extractvalue 1` (`byte_len`). Lowering
+  `text_view` (types.cpp) emits `@.text.N` once per distinct literal + two `insertvalue`; `ir_type`,
+  `layout_step`, `Phases::layout` and debug types treat StringView like `Slice<u8>`. Import: modules.cpp
+  `follow` records `Unit::builtin_types` instead of loading a module. Step 2 carry: E0311 sweep keeps
+  the furthest-reaching interval and lists further clashes as related locations; `-'a'` in a pattern
+  = E0003. Debt: `strview |` lines.

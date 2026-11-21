@@ -546,6 +546,13 @@ struct Type {
     bool character() const {
         return form == Named && name == "char";
     }
+    // `std::string::StringView` (R2 step 3): compiler-known read-only UTF-8 view `{ptr, len}`,
+    // laid out and passed like `Slice<u8>`. Copy, no borrow facts yet: the only views so far
+    // are static literals (D544).
+    static constexpr const char* string_view_name = "std.string.StringView";
+    bool string_view() const {
+        return form == Named && name == string_view_name;
+    }
     bool integer() const {
         return bits() != 0 && name != "bool" && !floating() && !character();
     }
@@ -657,7 +664,9 @@ struct Expr {
     bool parenthesized = false;
     // Integer spelled as a char literal (`'a'`: char) or byte literal (`b'a'`: u8); `text` is
     // then the decimal scalar value.
-    enum class Literal : uint8_t { Number, Char, Byte } literal = Literal::Number;
+    // Text: a string literal (`"..."`, R2 step 3) typed `StringView`; `text` holds the decoded
+    // UTF-8 bytes and there is no integer constant.
+    enum class Literal : uint8_t { Number, Char, Byte, Text } literal = Literal::Number;
     size_t module_segments = 0;
     std::string link_name;
     std::optional<size_t> borrow_source;
@@ -891,6 +900,9 @@ struct Unit {
     };
     std::map<std::string, ImportedSymbol> imported_symbols;
     std::map<std::string, ImportedSymbol> symbol_paths;
+    // Aliases of compiler-known std types imported before `std` ships as source
+    // (`import std::string::StringView;`, R2 step 3): alias -> internal type name.
+    std::map<std::string, std::string> builtin_types;
     std::string package_id;
     std::vector<Span> inactive_spans;
     // The path runtime panics print: relative to the unit's module root, `/` separators

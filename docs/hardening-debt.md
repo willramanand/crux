@@ -411,7 +411,11 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] flake | G2 conformance-smoke `test_aggregate_scratch_reuse` (debug) once crashed the compiler host 0xC0000005 under `ctest -j 4` on r2-2-match tip, passed alone + on rerun; 600 KB aggregates -> suspect host stack / memory pressure, not match code. R2.3 repro try: 32 runs (4 parallel loops x 8, Debug, r2-3-strview 878ee17) = 0 crashes, no dump; next time it fires: per-user WER LocalDumps or ASan Linux mirror | tests/test_compiler.py:7058 | R2.2
 - [ ] match | value patterns: no named-constant bounds, no enum or-patterns (D542), no guards (D649); LSP / resolution index never walks `MatchArm::values` | src/checker.cpp check_value_match | R2.2
 - [ ] match | formatter not checked on `..=` / `..` / pattern `|` spacing (lane C); no fuzz seeds for `..` lexing | src/parser.cpp lex | R2.2
-- [ ] match | overlap reports only the first clash; no i128 / u128 full-domain coverage run test | src/checker.cpp check_value_match | R2.2
+- [ ] match | no i128 / u128 full-domain coverage run test (overlap now lists every clash, R2.3) | src/checker.cpp check_value_match | R2.2
+- [ ] strview | `let b = "x".bytes();` = E0902 (no loan on the view's slice, D547); needs lane A static provenance | src/borrowing.cpp require_ready | R2.3
+- [ ] strview | StringView field allowed in plain struct (D548); user `std` module could shadow the built-in path; text literal `const` = E0901 | src/checker.cpp resolve_type_shape | R2.3
+- [ ] strview | checker diagnostics show the internal `std.string.StringView` spelling (display() not display_type); no LSP hover / grammar / formatter / manual for StringView (lane C) | src/checker.cpp | R2.3
+- [ ] strview | no Linux (G4) run of test_string_view_*; no debugger test of the StringView debug type; text literal bytes not fuzzed beyond lexer escapes | tests/test_compiler.py | R2.3
 - [ ] char | `char.from_u32` recognised by spelling only (`char` local shadows it; no `char` type-member namespace, no other char methods) | src/checker.cpp:2420 | R2.1
 - [ ] char | `char?` from_u32 constant folds only to E0501 (no constant optional): valid constant still checks at run time (LLVM folds) | src/lowering/expressions.cpp:404 | R2.1
 - [ ] char | match on char (literal arms + ranges, D650) not in step 1 -> R2 step 2 (D538) | docs/architecture/r2-text.md | R2.1

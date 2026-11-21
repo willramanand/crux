@@ -92,11 +92,11 @@ std::shared_ptr<const DebugType> Backend::debug_type(const Type& type) {
         into.size_bits = align_up(offset, align) * 8;
         into.align_bits = static_cast<uint32_t>(align * 8);
     };
-    if (type.slice()) {
+    if (type.slice() || type.string_view()) {
         // H1.2c: a view `Slice<T>` / `SliceMut<T>` is `{ptr: *T, len: usize}` as stored; a
-        // debugger reads the elements through `ptr` (`view.ptr[0]`).
+        // debugger reads the elements through `ptr` (`view.ptr[0]`). StringView = u8 bytes.
         made->kind = DebugType::Struct;
-        const auto& element = *type.element->element;
+        const Type element = type.string_view() ? Type{"u8"} : *type.element->element;
         auto pointer = std::make_shared<DebugType>();
         pointer->kind = DebugType::Pointer;
         pointer->key = "crux.view.ptr " + display_type(element);

@@ -96,6 +96,8 @@ class Backend {
     std::vector<Addr> statement_slots;
     // Constant array literals by type + value text, each emitted once per module.
     std::map<std::string, Addr> array_constants;
+    // String literal bytes (NUL-terminated globals), each emitted once per module (R2 step 3).
+    std::map<std::string, Addr> text_constants;
     // Module constants by link name: the CGU's own units' (internal), then imported ones copied
     // on first use (private, D34).
     std::map<std::string, Addr> constants;
@@ -276,6 +278,8 @@ class Backend {
     Value arithmetic(const Expr& e, const Value& a, const Value& b);
     Value expression(const Expr& e);
     Value expression_value(const Expr& e);
+    // A string literal as a StringView {ptr, len} over a private constant (R2 step 3).
+    Value text_view(const std::string& bytes);
     const MatchSlot& match_slot(const Expr& e, const Enumeration& enumeration);
     // Branching values: a memory-typed result is written into `dest`; otherwise the SSA value
     // (a phi for `match` and `??`) is returned.
