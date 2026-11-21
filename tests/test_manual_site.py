@@ -2,6 +2,7 @@
 chapter page exists, no chapter link dangles; a dangling link / raw HTML in a chapter is a build error.
 Usage: test_manual_site.py [unittest args]"""
 from pathlib import Path
+import json
 import re
 import sys
 import tempfile
@@ -105,6 +106,21 @@ class SiteTests(unittest.TestCase):
             text = (Path(raw) / "out" / "01-one.html").read_text(encoding="utf-8")
         self.assertIn("Slice&lt;i32&gt; = 1 &lt; 2;", text)
         self.assertIn("error E0102", text)
+
+    def test_shared_markdown_vectors(self):
+        # crux-doc.md step 5 (D307): src/doc/markdown.cpp (ctest doc-markdown) runs the same file.
+        data = json.loads((ROOT / "tests" / "doc" / "markdown_cases.json").read_text(encoding="utf-8"))
+        known = set(data["known"])
+        self.assertGreaterEqual(len(data["cases"]), 40)
+        for case in data["cases"]:
+            with self.subTest(case["name"]):
+                converter = build_manual.Converter("case", case["markdown"], known, require_title=False)
+                if "error" in case:
+                    with self.assertRaises(build_manual.BuildError) as raised:
+                        converter.convert()
+                    self.assertEqual(str(raised.exception), "case:" + case["error"])
+                else:
+                    self.assertEqual(converter.convert(), case["html"])
 
 
 if __name__ == "__main__":

@@ -59,6 +59,8 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] doc | doc checks: no tests for methods (`self` param), `@target`-inactive orphan filter, multi-module projects, `@fails` on alias of an enum; diagnostics not sorted by position (orphans first) | src/doc/check.cpp, tests/test_compiler.py test_doc_checks | M step 6
 - [ ] doc | links: no tests for method targets (`Type.method`), module-alias `alias::Item`, `@target`-dropped targets (dropped items do not resolve: link to a windows-only item fails on linux); links not visibility-checked; `{@link` split over two `///` lines not joined | src/doc/model.cpp resolve_link / doc_links | M step 7
 - [ ] doc | JSON: signature = declaration source text (whitespace folded), not a type model with resolved type ids; field signature lacks `pub`; package version null (D319); no schema file / validator; no size cap on output | src/doc/json.cpp | M step 7
+- [ ] doc | markdown: non-ASCII = word char / never space (D322; Python uses Unicode classes, ` ` / `—*x*` differ); no fuzz / differential run vs build_manual.py beyond 45 vectors + 14 chapters; no size cap on input | src/doc/markdown.cpp | M step 8
+- [ ] doc | links: dependency-package modules not linkable by alias path (`{@link dep::x}` without import; resolver has no source plan) | src/doc/model.cpp resolve_link | M step 8
 - [ ] doc | `Source::warnings` reported only by cruxc check; LSP does not surface doc warnings | src/crux.hpp Source, src/lsp/diagnostics.cpp | M step 6
 - [ ] manual | `--target` / packages (`crux` + crux.toml) shown only as `text` / `ignore` blocks: runner has no flags or multi-package mode | docs/manual/10-modules.md, 12-targets.md | M step 2 slice 3
 

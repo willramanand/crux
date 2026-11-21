@@ -1,0 +1,234 @@
+{
+ "_comment": "Shared Markdown vectors (crux-doc.md step 5, D307): scripts/build_manual.py and src/doc/markdown.cpp must produce `html` (or fail with `error` = `<line>: <message>`) for every case. Run by tests/test_manual_site.py and ctest doc-markdown.",
+ "known": [
+  "README.md",
+  "01-one.md"
+ ],
+ "cases": [
+  {
+   "name": "heading levels + ids",
+   "markdown": "# Title *x*\n\n## Two `code`\n\n### Three\n\n## Two `code`\n",
+   "html": "<h1 id=\"title-x\">Title <em>x</em></h1>\n<h2 id=\"two-code\">Two <code>code</code></h2>\n<h3 id=\"three\">Three</h3>\n<h2 id=\"two-code-2\">Two <code>code</code></h2>"
+  },
+  {
+   "name": "heading trailing spaces",
+   "markdown": "## Spaced   \n",
+   "html": "<h2 id=\"spaced\">Spaced</h2>"
+  },
+  {
+   "name": "paragraph joins lines",
+   "markdown": "one\ntwo  \n   three\n\nnext para\n",
+   "html": "<p>one two three</p>\n<p>next para</p>"
+  },
+  {
+   "name": "escapes",
+   "markdown": "a < b && c > d \"q\" 'q' Result<i32>\n",
+   "html": "<p>a &lt; b &amp;&amp; c &gt; d \"q\" 'q' Result&lt;i32&gt;</p>"
+  },
+  {
+   "name": "inline code escaped",
+   "markdown": "use `a<b> & *c*` here\n",
+   "html": "<p>use <code>a&lt;b&gt; &amp; *c*</code> here</p>"
+  },
+  {
+   "name": "strong + em",
+   "markdown": "**bold** and *em* and **a *b* c** x*y*z\n",
+   "html": "<p><strong>bold</strong> and <em>em</em> and <strong>a <em>b</em> c</strong> x*y*z</p>"
+  },
+  {
+   "name": "em across code + link",
+   "markdown": "*a `b` c* and **see [x](01-one.md)**\n",
+   "html": "<p><em>a <code>b</code> c</em> and <strong>see <a href=\"01-one.html\">x</a></strong></p>"
+  },
+  {
+   "name": "stars not emphasis",
+   "markdown": "2 * 3 * 4 and ** x** and *y *\n",
+   "html": "<p>2 * 3 * 4 and ** x** and *y *</p>"
+  },
+  {
+   "name": "snake_case stays",
+   "markdown": "call foo_bar_baz and a*b\n",
+   "html": "<p>call foo_bar_baz and a*b</p>"
+  },
+  {
+   "name": "links",
+   "markdown": "[one](01-one.md) [anchor](01-one.md#part) [web](https://example.com/a?b=1&c=2) [local](#here)\n",
+   "html": "<p><a href=\"01-one.html\">one</a> <a href=\"01-one.html#part\">anchor</a> <a href=\"https://example.com/a?b=1&amp;c=2\">web</a> <a href=\"#here\">local</a></p>"
+  },
+  {
+   "name": "readme link",
+   "markdown": "[home](README.md)\n",
+   "html": "<p><a href=\"index.html\">home</a></p>"
+  },
+  {
+   "name": "link label code + em",
+   "markdown": "[*a `b]` c*](01-one.md)\n",
+   "html": "<p><a href=\"01-one.html\"><em>a <code>b]</code> c</em></a></p>"
+  },
+  {
+   "name": "bracket not link",
+   "markdown": "a [b] c [d] (e) [f](g h)\n",
+   "html": "<p>a [b] c [d] (e) [f](g h)</p>"
+  },
+  {
+   "name": "unordered list",
+   "markdown": "- one\n- two\n  continued\n- three\n",
+   "html": "<ul>\n<li>one\n</li>\n<li>two continued\n</li>\n<li>three\n</li></ul>"
+  },
+  {
+   "name": "ordered list",
+   "markdown": "1. first\n2. second\n10. tenth\n",
+   "html": "<ol>\n<li>first\n</li>\n<li>second\n</li>\n<li>tenth\n</li></ol>"
+  },
+  {
+   "name": "nested lists",
+   "markdown": "- a\n  - b\n    1. c\n  - d\n- e\n",
+   "html": "<ul>\n<li>a\n<ul>\n<li>b\n<ol>\n<li>c\n</li></ol>\n</li>\n<li>d\n</li></ul>\n</li>\n<li>e\n</li></ul>"
+  },
+  {
+   "name": "star list",
+   "markdown": "* one\n* two\n",
+   "html": "<ul>\n<li>one\n</li>\n<li>two\n</li></ul>"
+  },
+  {
+   "name": "list then para",
+   "markdown": "- item\n\ntext after\n",
+   "html": "<ul>\n<li>item\n</li></ul>\n<p>text after</p>"
+  },
+  {
+   "name": "para stops at list",
+   "markdown": "text\n- item\n",
+   "html": "<p>text</p>\n<ul>\n<li>item\n</li></ul>"
+  },
+  {
+   "name": "fence plain",
+   "markdown": "```\nlet x = a < b;\n```\n",
+   "html": "<div class=\"code\"><pre><code>let x = a &lt; b;</code></pre></div>"
+  },
+  {
+   "name": "fence crux check",
+   "markdown": "```crux\nfn main() {}\n```\n",
+   "html": "<div class=\"code\"><div class=\"cap\"><span class=\"badge\">check</span></div><pre><code class=\"lang-crux\">fn main() {}</code></pre></div>"
+  },
+  {
+   "name": "fence crux run file",
+   "markdown": "```crux run file=main.cx\nfn main() {}\n```\n",
+   "html": "<div class=\"code\"><div class=\"cap\"><span class=\"badge\">run</span> <span class=\"file\">main.cx</span></div><pre><code class=\"lang-crux\">fn main() {}</code></pre></div>"
+  },
+  {
+   "name": "fence expect-error",
+   "markdown": "```crux expect-error=E0102\nx\n```\n",
+   "html": "<div class=\"code\"><div class=\"cap\"><span class=\"badge\">error E0102</span></div><pre><code class=\"lang-crux\">x</code></pre></div>"
+  },
+  {
+   "name": "fence expect-panic",
+   "markdown": "```crux run expect-panic\nx\n```\n",
+   "html": "<div class=\"code\"><div class=\"cap\"><span class=\"badge\">run, panics</span></div><pre><code class=\"lang-crux\">x</code></pre></div>"
+  },
+  {
+   "name": "fence ignore",
+   "markdown": "```crux ignore\nx\n```\n",
+   "html": "<div class=\"code\"><div class=\"cap\"><span class=\"badge\">not run</span></div><pre><code class=\"lang-crux\">x</code></pre></div>"
+  },
+  {
+   "name": "fence other lang",
+   "markdown": "```sh\n$ cruxc build \"a b\"\n\n  indented\n```\n",
+   "html": "<div class=\"code\"><pre><code class=\"lang-sh\">$ cruxc build \"a b\"\n\n  indented</code></pre></div>"
+  },
+  {
+   "name": "table",
+   "markdown": "| a | `b|c` |\n|---|:-:|\n| *x* | y \\| z |\n",
+   "html": "<table><thead><tr><th>a</th><th><code>b|c</code></th></tr></thead><tbody>\n<tr><td><em>x</em></td><td>y | z</td></tr>\n</tbody></table>"
+  },
+  {
+   "name": "note",
+   "markdown": "> Note: *careful*\n> second line\n",
+   "html": "<blockquote class=\"note\"><p>Note: <em>careful</em> second line</p></blockquote>"
+  },
+  {
+   "name": "mixed doc",
+   "markdown": "Summary line.\n\nMore text with `code`.\n\n```crux\nlet a = 1;\n```\n\n- item *one*\n- item two\n",
+   "html": "<p>Summary line.</p>\n<p>More text with <code>code</code>.</p>\n<div class=\"code\"><div class=\"cap\"><span class=\"badge\">check</span></div><pre><code class=\"lang-crux\">let a = 1;</code></pre></div>\n<ul>\n<li>item <em>one</em>\n</li>\n<li>item two\n</li></ul>"
+  },
+  {
+   "name": "crlf",
+   "markdown": "line one\r\nline two\r\n\r\n- x\r\n",
+   "html": "<p>line one line two</p>\n<ul>\n<li>x\n</li></ul>"
+  },
+  {
+   "name": "utf-8 text",
+   "markdown": "café — *été* ☃\n",
+   "html": "<p>café — <em>été</em> ☃</p>"
+  },
+  {
+   "name": "empty",
+   "markdown": "",
+   "html": ""
+  },
+  {
+   "name": "err unbalanced backtick",
+   "markdown": "text\n\nsome `code\n",
+   "error": "3: unbalanced inline code backtick"
+  },
+  {
+   "name": "err raw html",
+   "markdown": "text <div>x</div>\n",
+   "error": "1: raw HTML is not supported"
+  },
+  {
+   "name": "err raw html comment",
+   "markdown": "a <!-- b -->\n",
+   "error": "1: raw HTML is not supported"
+  },
+  {
+   "name": "generic is text",
+   "markdown": "Vec<T> and Option<i32> and a<b\n",
+   "html": "<p>Vec&lt;T&gt; and Option&lt;i32&gt; and a&lt;b</p>"
+  },
+  {
+   "name": "err image",
+   "markdown": "![a](b.png)\n",
+   "error": "1: images are not supported"
+  },
+  {
+   "name": "err dangling link",
+   "markdown": "see [two](02-two.md)\n",
+   "error": "1: dangling chapter link '02-two.md'"
+  },
+  {
+   "name": "err unsupported link",
+   "markdown": "see [x](foo.txt)\n",
+   "error": "1: unsupported link target 'foo.txt' (only chapter .md paths, #anchors, http(s))"
+  },
+  {
+   "name": "err bad heading",
+   "markdown": "#nospace\n",
+   "error": "1: bad heading (ATX `#` to `###` followed by a space)"
+  },
+  {
+   "name": "err deep heading",
+   "markdown": "#### four\n",
+   "error": "1: bad heading (ATX `#` to `###` followed by a space)"
+  },
+  {
+   "name": "err two titles",
+   "markdown": "# One\n\n# Two\n",
+   "error": "3: more than one `#` title"
+  },
+  {
+   "name": "err unterminated fence",
+   "markdown": "a\n\n```crux\nfn f() {}\n",
+   "error": "3: unterminated code fence"
+  },
+  {
+   "name": "err table separator",
+   "markdown": "| a | b |\n| c | d |\n",
+   "error": "1: table needs a header row and a `|---|` separator"
+  },
+  {
+   "name": "err table cells",
+   "markdown": "| a | b |\n|---|---|\n| c |\n",
+   "error": "3: table row has 1 cells, header has 2"
+  }
+ ]
+}

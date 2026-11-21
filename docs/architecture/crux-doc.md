@@ -126,7 +126,8 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
    a two-module fixture.
 4. LSP: `Docs` formats via `src/doc/` (sections), signatureHelp shows the active `@param`; LSP tests updated;
    hover text == JSON body for the fixture.
-5. C++ Markdown subset + shared vectors (`tests/doc/markdown_cases.json`) run by C++ test + `test_manual_site.py`.
+   Order (lead 2026-11-21): step 5 ran before step 4; step 4 touches `src/lsp/` (lane B) -> lane B after R3d.
+5. [x] C++ Markdown subset + shared vectors (`tests/doc/markdown_cases.json`) run by C++ test + `test_manual_site.py`.
 6. HTML site: `crux doc` -> overview / module / type pages, summary tables, linked signatures, source pages,
    `@target` + deprecated badges; ctest `doc-site` (build fixture, every page exists, no dangling link).
 7. Search index + `all.html` + vanilla JS search; `@example` doc-tests via `test_manual.py --doc-json`;
@@ -173,6 +174,11 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
 - D320: link resolution order for one segment: local item -> imported symbol -> import alias (module)
   -> module path; several segments: first one may be an import alias, then module path + item. A
   member `.m` = field, variant or method of that type. Links name private items too (no visibility rule).
+- D321: `src/doc/markdown.cpp` ports build_manual.py's whole subset (also pipe tables, `>` notes, fence
+  badges), not only the step list; same errors (raw HTML, images, unbalanced backtick, bad heading), no
+  silent loss. Manual `.md` link rule kept behind `MarkdownOptions::known` (empty for doc comments).
+- D322: emphasis boundaries use Python `\w` / `\s` on ASCII; any non-ASCII byte counts as a word
+  character (Python: by Unicode class, so `—*x*` differs). Vectors stay ASCII-boundary there.
 
 ## Implementation notes
 
@@ -223,3 +229,17 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
 - `cruxc doc FILE [--format json] [--out PATH]` in `src/main.cpp`: runs as `check` + `--doc-check`
   (D318); `--out` refuses input sources. Test `CompilerTests.test_doc_json` (golden, `--out`, error path;
   in `conformance-smoke`).
+
+### Step 5 (branch `m-8-doc-md`)
+
+- Carry first: `resolve_link` also tries `<package id>.<path>` (package mode names units that way),
+  empty `{@link}` -> "empty doc link", `{@link` inside inline code skipped; package-mode case in
+  `test_doc_json`.
+- `src/doc/markdown.{hpp,cpp}`: `render_markdown(text, MarkdownOptions{known, require_title})` ->
+  `{html, title, error "<line>: <msg>"}`; one function per Converter method, regexes as scans (D321,
+  D322). `Converter(require_title=False)` added in build_manual.py for doc text.
+- Vectors `tests/doc/markdown_cases.json` (45 cases, 12 errors; expected = Python output). ctest
+  `doc-markdown` (fast, `tests/doc_markdown.cpp`) + `SiteTests.test_shared_markdown_vectors`. One-off
+  check: all 14 manual chapters render byte-identical in both.
+- Step 6 uses it for doc bodies: the site renderer must map `{@link}` to `<a>` before (or around)
+  Markdown, since `{@link x}` is plain text to the subset.

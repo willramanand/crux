@@ -45,9 +45,12 @@ def html_name(md_name: str) -> str:
 
 
 class Converter:
-    """Markdown subset -> HTML for one file. `known` = the .md file names in the manual."""
+    """Markdown subset -> HTML for one file. `known` = the .md file names in the manual.
+    src/doc/markdown.cpp is the C++ port (crux doc); tests/doc/markdown_cases.json holds the shared vectors both
+    must render identically, so change both together."""
 
-    def __init__(self, name: str, text: str, known: set[str]):
+    def __init__(self, name: str, text: str, known: set[str], require_title: bool = True):
+        self.require_title = require_title
         self.name = name
         self.lines = text.replace("\r\n", "\n").split("\n")
         self.known = known
@@ -155,7 +158,7 @@ class Converter:
                 i = self.list(out, i)
             else:
                 i = self.paragraph(out, i)
-        if not self.title:
+        if self.require_title and not self.title:
             self.fail(1, "no `#` title")
         return "\n".join(out)
 
