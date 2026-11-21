@@ -195,6 +195,10 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   once (fresh meter); D184's shared meter stays for the D182 replay. A miss is the engine's fault, not the body's:
   a body dense alone accepts is never refused (old: spurious E0002 near budget). Total <= 2 budgets; the log
   sums both runs. Alt: shared meter (D184; total <= 1 budget, spurious E0002).
+- D404 (sp6d4 slice 2, builder call): `prune` visit skips a stale holder (sparse, outside A, not in the
+  holder index): nothing to drop, as after the old clear. One uncharged index `contains` per visited holder
+  with references (O(trie depth), like the D402 mask lookups). Alt: clear stale refs on the next visit
+  (unshares the trie, loses part of the breaks gain) or charge 1 per lookup (units shift).
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
 - sp1 [S] Harness, no engine change. `CRUX_INTERNAL_BORROW_LOG=<dir>` in `check_borrow_functions` (:2707): one JSON
@@ -838,3 +842,16 @@ Calls (planner defaults, lead-accepted 2026-11-21; user may overrule):
   4177/10967/32775/109027 (4n/n 9.58 -> 7.85 @60); depth + nloops2 equal; nloops3 120 429613 -> 430058 (+0.1%); MISS:
   chain 60 156466 -> 164270 (+5.0%), 120 888825 -> 918829 (+3.4%) > +1% gate (runs 126 equal, tables 7646 ->
   7792; not the seam paths: units equal with them off) -> slice 2.
+
+### sp6d4 slice 2 (branch `r4ap-sp6d4b`; chain gate miss)
+- Review carry first: `check_body` adds the sparse partial on every exit of the A-miss dense rerun (RAII
+  carry), a rejecting rerun (Stop, E0002 incl.) too; `test_addressed_miss_reject_keeps_partial` (`ok` / `bad`
+  share the prefix to the miss; bad's fault - dense == ok's partial ~3.4M, +-100 pre-pass units; old: 0).
+- Cause (temp per-site counters, source_location per `charge`, pool units tagged with the last site): chain(60)
+  all +7804 units = id-pool ops after prune's walk. A stale holder (refs kept, unindexed) visited by a later prune
+  (edge death, exit walk, touched) passed `!references.empty()` again: died() + IdSet insert into `dropped` +
+  index minus per visit (old clear: refs empty -> skipped). Fix D404: visit skips a stale holder (sparse, not in
+  A, not indexed). Not inherent to index-only prune.
+- Bench units (SPARSE, slice 1 -> slice 2): chain 15/30/60/120 9579/35530/164270/918829 -> 8974/33426/156466/888825
+  (== old prune); nloops3 12144/36047/119669/430058 -> 12046/35857/119280/429256 (old prune 429613: -0.1%);
+  nloops2 + depth + breaks equal (breaks 109027 @120, -40% vs old prune kept).
