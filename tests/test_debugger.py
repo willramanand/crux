@@ -247,13 +247,15 @@ def check_vars(debugger: str, cruxc: str, work: Path, llvm_bin: Path) -> int:
     alias = "(int) length = 42" if os.name == "nt" else "(Meters) length = 42"
     # CodeView pointers carry no `&`: lldb shows `*` (the PDB record is checked below).
     view = "(vars::Box *) view" if os.name == "nt" else "(vars::Box &) view"
+    # A DWARF reference is read with `.` (lldb refuses `->` on `T &`), a CodeView pointer with `->`.
+    member = "view->corner.x" if os.name == "nt" else "view.corner.x"
     cases = [
         (VARS_INNER_LINE, [":frame variable --format d small", "half", "word", "big",
                            ":frame variable --format u byte boxed.tag", "flag", "single", "double", "length",
-                           "boxed", "view", "shadow", "view->corner.x"],
+                           "boxed", "view", "shadow", member],
          ["small = -5", "half = 300", "word = 4000000000", "big = -9000000000", "byte = 200", "tag = 7",
           "flag = true", "single = 1.5", "double = 2.25", alias, "(vars::Box) boxed",
-          "corner = (x = 3, y = 4)", "ok = false", view, "view->corner.x = 3", "(int) shadow = 2"]),
+          "corner = (x = 3, y = 4)", "ok = false", view, f"{member} = 3", "(int) shadow = 2"]),
         (VARS_PROBE_LINE, [""], ["scale = -9000000000", "x = 3", "y = 4"]),
     ]
     failures = 0
@@ -333,8 +335,10 @@ def check_arrays(debugger: str, cruxc: str, work: Path) -> int:
         return fail(f"lldb not found: {INSTALL['lldb']}")
     exe = work / f"arrays{EXE}"
     build(cruxc, ARRAYS, exe, work / "cache-arrays", "--debug=full")
-    # CodeView lowers scalars to C kinds (lldb: `int`, `long long`); DWARF keeps the Crux names.
-    i32, i64 = ("int", "long long") if os.name == "nt" else ("i32", "i64")
+    # lldb shows scalars as C kinds of the same width on both formats (CodeView: `int`,
+    # `long long`; DWARF base types named `i32` / `i64` -> clang builtins `int`, `long`); struct
+    # names (`Slice<i32>`) keep the Crux spelling.
+    i32, i64 = ("int", "long long") if os.name == "nt" else ("int", "long")
     cases = [
         (ARRAYS_TOTAL_LINE, ["view", "view.ptr[0]", "view.ptr[1]", "scale"],
          ["(Slice<i32>) view", "len = 2", "view.ptr[0] = 20", "view.ptr[1] = 30", "scale = 2"]),
@@ -351,11 +355,17 @@ def check_arrays(debugger: str, cruxc: str, work: Path) -> int:
         else:
             print(f"lldb arrays line {line}: {len(expected)} values")
     # (`&main` is ambiguous: the Crux fn + the C shim.) CodeView `&T` = a pointer (H1.2a).
-    result = subprocess.run([debugger, "-b", "-o", "p &total", "-o", "p &reset", str(exe)], capture_output=True,
+    # Linux: lldb's expression evaluator cannot take `&total` of a PIE (`$` in the link name), so
+    # the subprogram type is read from the symbol lookup instead.
+    if os.name == "nt":
+        commands = ["-o", "p &total", "-o", "p &reset"]
+        expected = [f"({i64} (*)(Slice<i32>, {i64}))", "(void (*)(arrays::Pair *))"]
+    else:
+        commands = ["-o", "image lookup -v -n total", "-o", "image lookup -v -n reset"]
+        expected = [f'"{i64} (struct Slice<i32>, {i64})"', '"void (struct arrays::Pair &)"']
+    result = subprocess.run([debugger, "-b", *commands, str(exe)], capture_output=True,
                             text=True, timeout=180, env=lldb_environment(), stdin=subprocess.DEVNULL)
     output = result.stdout + result.stderr
-    reference = "arrays::Pair *" if os.name == "nt" else "arrays::Pair &"
-    expected = [f"({i64} (*)(Slice<i32>, {i64}))", f"(void (*)({reference}))"]
     missing = [e for e in expected if e not in output]
     if missing:
         failures += fail(f"lldb fn types: missing {missing} in:\n{output[-4000:]}")
