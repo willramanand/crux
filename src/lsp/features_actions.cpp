@@ -132,9 +132,9 @@ ImportInsertion import_insertion(const std::string& text,
             last = std::max(last, where.end);
         }
         place.at = line_end(text, std::min(last, text.size()));
-    } else if (const auto module = keyword_path(text, {0, text.size()}, "module");
-               !module.empty()) {
-        // The declaration's own path, not a "module " inside a header comment.
+    } else if (const auto module = module_declaration_path(text); !module.empty()) {
+        // The declaration's own path (first token), not a "module " inside a header comment
+        // nor a later `module` identifier when the declaration is missing.
         place.at = line_end(text, module.back().end);
     } else {
         place.top = true;

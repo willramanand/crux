@@ -1253,6 +1253,8 @@ std::string display_function(const Function& function);
 std::vector<Span> path_spans(const std::string& text, size_t start, size_t end);
 // Identifier path following `keyword` inside `within`, skipping comments and text literals.
 std::vector<Span> keyword_path(const std::string& text, Span within, const std::string& keyword);
+// Path of the file's module declaration: only when `module` is the first token, else empty.
+std::vector<Span> module_declaration_path(const std::string& text);
 // First identifier token equal to `name` inside `within`; empty span when absent.
 Span identifier_span(const std::string& text, Span within, const std::string& name);
 // Identifier immediately preceding `before`, separated by optional trivia and `separator`.

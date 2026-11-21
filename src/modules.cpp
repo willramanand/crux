@@ -60,13 +60,21 @@ class Loader {
             // name: a local module spelled like a dependency alias is that local module, not
             // the dependency, or it would never be indexed.
             auto found = owner.dependencies.find(alias);
+            // One probe of the local path per import: a second one would log a duplicate
+            // inputs_log entry that every reuse check (analysis_session.cpp) answers again.
+            std::optional<bool> local_exists;
+            const auto local_probe = [&] {
+                if (!local_exists) {
+                    local_exists = probe(unit, import, result.module_root / (local + ".cx"));
+                }
+                return *local_exists;
+            };
             if (found != owner.dependencies.end() && partial && unit.source == &entry &&
-                probe(unit, import, result.module_root / (local + ".cx"))) {
+                local_probe()) {
                 found = owner.dependencies.end();
             }
             if (found != owner.dependencies.end()) {
-                if (probe(unit, import, result.module_root / (local + ".cx")) ||
-                    names.contains(unit.package_id + '.' + name)) {
+                if (local_probe() || names.contains(unit.package_id + '.' + name)) {
                     unit.source->fail(
                         "E0113", "dependency alias conflicts with a local module: '" + alias + "'",
                         import.span);

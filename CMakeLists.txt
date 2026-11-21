@@ -366,6 +366,10 @@ if(BUILD_TESTING)
   target_link_libraries(crux-doc-tests PRIVATE crux_frontend)
   target_compile_options(crux-doc-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)
   add_test(NAME doc-comment COMMAND crux-doc-tests "${CMAKE_CURRENT_SOURCE_DIR}/tests/doc/basic.cx")
+  add_executable(crux-resolution-tests tests/resolution_spans.cpp)
+  target_link_libraries(crux-resolution-tests PRIVATE crux_frontend)
+  target_compile_options(crux-resolution-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)
+  add_test(NAME resolution-spans COMMAND crux-resolution-tests)
   add_executable(crux-doc-markdown-tests tests/doc_markdown.cpp)
   target_link_libraries(crux-doc-markdown-tests PRIVATE crux_frontend)
   target_compile_options(crux-doc-markdown-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)
@@ -702,7 +706,7 @@ if(BUILD_TESTING)
     CompilerTests.test_aggregate_ir_gate CompilerTests.test_aggregate_scratch_reuse
     CompilerTests.test_borrow_work_counter)
   # "fast" = everything but the full conformance run; .githooks/pre-push runs ctest -C Fast -L fast.
-  set_tests_properties(type-parser doc-comment doc-markdown utf8-core utf8-oracle target-model analysis-cancel hash layout-vs-llvm ir-failure ir-builder llvm-smoke llvm-sink process-capture lowering-escapes llvm-vendor runtime-embed build-id ${CRUX_FAST_SHARDS}
+  set_tests_properties(type-parser doc-comment resolution-spans doc-markdown utf8-core utf8-oracle target-model analysis-cancel hash layout-vs-llvm ir-failure ir-builder llvm-smoke llvm-sink process-capture lowering-escapes llvm-vendor runtime-embed build-id ${CRUX_FAST_SHARDS}
     formatter borrow-regions lsp-interval-index lsp-bench lsp-incremental editor-grammars conformance-smoke host-lease bench-units wsl-mirror runtime-struct-step PROPERTIES LABELS fast)
   # D152: TSan runs every compile ~3-10x slower and unevenly by phase, so tests scale their absolute CPU-time
   # bounds by this factor and gate scaling by work units instead of CPU ratios. Unset (= 1) in every other
