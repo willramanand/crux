@@ -29,7 +29,8 @@ fn main(): i32 {
 
 - `cruxc check hello.cx` prints nothing and exits 0 when the program is valid.
 - `cruxc build hello.cx` writes `.crux/build/toolchain.hello.exe` under the current directory: the binary is
-  named after the module, not the file (`-o PATH` picks the path). Debug builds are the default; `--release` turns on optimization. Arithmetic stays checked in both.
+  named after the module, not the file (`-o PATH` picks the path). Debug builds are the default; `--release`
+  turns on optimization. Arithmetic stays checked in both.
 - `cruxc run hello.cx` builds and runs it; here the exit code is 7.
 
 Useful options:

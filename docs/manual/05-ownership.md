@@ -133,8 +133,26 @@ fn main(): i32 {
 }
 ```
 
-A `var` that was moved from can be given a new value (`buffer = new Buffer { size: 1 };`) and is usable
-again afterwards.
+A `var` that was moved from can be given a new value and is usable again afterwards:
+
+```crux run expect-exit=8
+module ownership::reassigned;
+
+struct Buffer {
+    size: i32;
+}
+
+fn consume(buffer: own Buffer): i32 {
+    return buffer.size;
+}
+
+fn main(): i32 {
+    var buffer = new Buffer { size: 7 };
+    let first = consume(move buffer);
+    buffer = new Buffer { size: 1 };
+    return first + buffer.size;
+}
+```
 
 ## Moving one field
 
