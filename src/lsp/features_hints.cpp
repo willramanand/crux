@@ -87,7 +87,7 @@ Json Server::inlay_hints(Document& document, const Json& params) {
             }
             const auto type = binding_type(reference.detail);
             if (!type.empty()) {
-                hints.push_back({reference.span.end, ": " + type, 1});
+                hints.push_back({reference.span.end, ": " + type, 1, false, false, {}});
             }
             continue;
         }
@@ -130,7 +130,7 @@ Json Server::inlay_hints(Document& document, const Json& params) {
             }
             const bool same = text.compare(start, finish - start, name) == 0;
             if (!same && !name.empty() && name != "_") {
-                hints.push_back({start, name + ":", 2, false, true});
+                hints.push_back({start, name + ":", 2, false, true, {}});
             }
         };
         for (const auto& cut : scan->cuts(frame)) {
@@ -166,8 +166,12 @@ Json Server::inlay_hints(Document& document, const Json& params) {
                 }
             }
             if (inside(at)) {
-                hints.push_back(
-                    {at, "from " + function.parameters[*function.borrow_source].name, 1, true});
+                hints.push_back({at,
+                                 "from " + function.parameters[*function.borrow_source].name,
+                                 1,
+                                 true,
+                                 false,
+                                 {}});
             }
         }
     }
