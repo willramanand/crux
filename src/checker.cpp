@@ -2356,7 +2356,9 @@ class Checker {
                    "target or String.append (R5)",
                    operand->span);
         }
-        auto folded = e->args[0]->text + e->args[1]->text;
+        // Append to the left text in place: a long left chain folds in linear time.
+        auto folded = std::move(e->args[0]->text);
+        folded += e->args[1]->text;
         e->args.clear();
         e->kind = Expr::Integer;
         e->literal = Expr::Literal::Text;
@@ -3014,6 +3016,12 @@ class Checker {
             }
             expression(e->args[0], target);
             expression(e->args[1], shift ? std::optional<Type>{} : std::optional<Type>{target});
+            // `("a" + "b") + ("c" + "d")`: an operand only shows it is text once checked (a
+            // parenthesised `+` chain folds to one literal), so the D601 fold runs here too.
+            if (op == "+" && (e->args[0]->type.string_view() || e->args[1]->type.string_view())) {
+                concatenate_text(e);
+                break;
+            }
             if (shift && !e->args[1]->type.integer()) {
                 s.fail("E0102", "shift count must be an integer", e->args[1]->span);
             }

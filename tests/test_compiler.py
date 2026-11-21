@@ -3992,6 +3992,19 @@ fn main():i32{
         self.assertIn('@.text.0 = private unnamed_addr constant [11 x i8] c"' + folded + '"', ir)
         self.assertNotIn("@.text.1", ir, "segments must fold into one static literal")
 
+    def test_text_plus_parenthesised_folds(self):
+        # Step 6 slice 2 review carry: a parenthesised const `+` chain on either side of `+`
+        # folded to E0102 ("operator requires numeric operands") instead of one literal.
+        self.native('module paren_plus;\nfn main(): i32 {\n'
+                    '    let s = ("a" + "b") + ("c" + "d");\n'
+                    '    let t = (("x" + $"{"y"}") + "z") + ("" + ("w" + "v"));\n'
+                    '    if (t.byte_len() != 5 || t.bytes()[4] != 118) { return 1; }\n'
+                    '    if (s.byte_len() != 4 || s.bytes()[3] != 100) { return 2; }\n'
+                    '    return 42;\n}\n', exit_code=42)
+        data = self.reject('module paren_plus;\nfn main() {\n    let a = "x";\n'
+                           '    let s = ("y" + "z") + a;\n}\n', "E0102")
+        self.assertIn("constant text (D601)", data["diagnostics"][0]["message"], data)
+
     def test_interpolated_text_rejects(self):
         cases = {
             "runtime hole": ('let n = 3; let s = $"{n}"; }', "E0901", "runtime interpolation"),
