@@ -471,7 +471,9 @@ Goal: lean, current docs. Move superseded files to `docs/archive/`; never delete
       - [x] D3.6 Systems Hardware §9-10 -> §19 E08xx table, §18 format bumps + security points + mapping;
             SH1-SH36 -> Appendix A (D395); §20 grammar gaps closed (`wraps`, `thread_local`, generics, closures)
       - [ ] D3.7 repoint + archive sources + line refs -> `§n.k`
-- [ ] D4 Condense done-phase design docs to decisions + short notes; detail stays in git history / archive
+- [x] D4 Condense done-phase design docs to decisions + short notes; detail stays in git history / archive
+      (`d-4-condense`: 6 docs -> `docs/archive/design/`, IMPLEMENTATION / PERFORMANCE pre-P1c history ->
+      `docs/archive/history/`; 2969 -> 987 live lines; int128 + borrow-stopgap wait for R1d / sp8; D399 live spec unpinned)
 - [ ] D5 Active-phase docs (borrow-sparse, debug-sanitizers, editor docs) condensed at their phase ends
 - [ ] Check: link checker 0 dead links, `manual-doctest` green, no spec rule lost (diff of rule ids / section map)
 

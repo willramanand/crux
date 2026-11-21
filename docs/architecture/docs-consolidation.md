@@ -232,3 +232,13 @@ comments keep resolving). `IMPLEMENTATION.md` / `PERFORMANCE.md`: drop per-step 
   prefix) were missed in generics-borrowing, r4-foundations, core-ergonomics, ROADMAP H4.0; D4 converted them
   (enclosing v0 `##` / `###` heading kept in the new spec -> `§n Heading`). ctest `doc-spec-rules` checks all sources (609 rules, 67 linked, 0 unmapped). `.gitattributes`
   `-text` list repointed to the real pinned paths (stale since D2). src/tests comment refs -> hardening-debt D3.7.
+- D4 (`d-4-condense`): `git mv` full text -> `archive/design/` (fast-builds, aggregate-memory, arrays-slices,
+  r1c-array-view, typed-ir-builder, fast-builds-p1b-capi-audit), condensed copy rebuilt from archive line ranges
+  by a scratch script (header + verbatim Problem / Calls / cited rules). fast-builds keeps Budgets (read by
+  `test_bench_units`), Measure + gate, Runtime + link, P2 approach + steps 17-22, security points, Calls, Step 1b / 1c /
+  borrow-scaling notes (cited by `src/stack.*`, audits, borrow-stopgap). IMPLEMENTATION / PERFORMANCE: Backprop / V
+  entries, checkpoint runs, early measurements, 0.3.0-P1b sections -> `archive/history/<NAME>-pre-p1c.md`. Lines:
+  2969 -> 987 live (fast-builds 943 -> 285, aggregate-memory 315 -> 100, arrays-slices 89 -> 40, r1c-array-view
+  358 -> 51, typed-ir-builder 350 -> 112, capi-audit 53 -> 27, IMPLEMENTATION 352 -> 176, PERFORMANCE 509 -> 196).
+  Code / test comments citing per-step notes (`aggregate-memory.md step 3`, `fast-builds.md step 6 notes`, CMake
+  `step 1`) resolve via the condensed header's archive pointer. int128 + borrow-stopgap untouched (R1d / sp8).
