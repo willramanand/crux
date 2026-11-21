@@ -16,8 +16,8 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
   resolution index, `crux lsp` (bounded, backpressure, cancel ids), diagnostics/symbols/hover/def/format.
 ## Next
 Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 3 lanes, order = ROADMAP "Order" block.
-**NEXT A:** R4a+ sp6d5 exit memo (borrow-sparse.md Notes `### sp6d plan fix` slice sp6d5).
-  sp6d4 done: slice 1 (`r4ap-sp6d4`, Notes `### sp6d4`) index-only prune + D403; slice 2 (`r4ap-sp6d4b`, Notes `### sp6d4 slice 2`): rerun-reject keeps sparse partial units, prune skips stale holders (D404) -> chain units == old prune, breaks -40% @120 kept. Lane A next free D405.
+**NEXT A:** R4a+ sp6e regions on (borrow-sparse.md Steps `- [ ] sp6e` line ~612 + `### sp6 engine design`); sp6d6 not needed.
+  sp6d5 done (`r4ap-sp6d5`, Notes `### sp6d5`): exit memo D405 -> breaks(30) prune_scans 2160 -> 391, bench breaks 4n/n 4.02 (units @120 109027 -> 21674); D181 nested-loops CPU +3% vs sp6c inherited from sp6d2-4 (debt). Lane A next free D406.
   sp6a + gate fix done (`r4ap-gatefix`: G8 clean to f4d38c7, ~32 newer lane B/C tidy errors -> debt; nested-loops cap 15 s D181 -> 10 s at sp7). Baseline 735f079 `C:\repos\tmp\r4ap\sp6base\`
   (vs it hard 0 per slice); base `C:\repos\tmp\r4ap\base\` kept to sp8. nloops3 14.65 debt to sp6i. User review: D151-D170, D181-D189, D400-D404.
 **NEXT B:** H1.3 output + config (ROADMAP ## H1 H1.3; debug-sanitizers.md H1.3). H1.2c done (`h1-2c-arrays`, Notes `- 2c`: G8 debug_unit carry; arrays = array type + subrange, views `{ptr, len}`, real subprogram signatures at full (D293); fn pointer types wait for the language (D297)). H1.2 stays open: Linux lldb vars / enums / arrays = debt `debug |` H1.2a-c lines. gdb + cdb absent = user installs (D290, G11 red until then). R3d step 8 DAP after H1.3 (D269). Lane B next free D298. User review: D292-D297.
