@@ -157,7 +157,32 @@ struct DovetailCap : std::exception {
         return "borrow-check dovetail attempt cap";
     }
 };
+// sp7 per-site meter (borrow-sparse.md Steps sp7): units split by the site that charged them,
+// printed on the forward-work line (reset per body). A `SiteScope` names the site for the calls
+// under it (innermost wins); everything else is `other` (statements, evaluation, copies). The
+// split never changes the total, so budgets and the perf-gate counter stay as they were.
+enum class Site : uint8_t { other, version, edge, interval, region, count };
+std::array<uint64_t, static_cast<size_t>(Site::count)>& site_units() {
+    thread_local std::array<uint64_t, static_cast<size_t>(Site::count)> units{};
+    return units;
+}
+Site& current_site() {
+    thread_local Site site = Site::other;
+    return site;
+}
+struct SiteScope {
+    Site saved;
+    explicit SiteScope(Site site) : saved(current_site()) {
+        current_site() = site;
+    }
+    ~SiteScope() {
+        current_site() = saved;
+    }
+    SiteScope(const SiteScope&) = delete;
+    SiteScope& operator=(const SiteScope&) = delete;
+};
 void charge(uint64_t units) {
+    site_units()[static_cast<size_t>(current_site())] += units;
     auto& total = borrow_work();
     total = units > UINT64_MAX - total ? UINT64_MAX : total + units;
     if (total > borrow_budget()) {
@@ -1830,6 +1855,7 @@ struct MeterPause {
     // rerun never pre-pays the metered pass (borrow_undo.hpp).
     borrow_undo::MemoUndoScope undo;
     uint64_t work = borrow_work(), budget = borrow_budget(), limit = dovetail_limit();
+    std::array<uint64_t, static_cast<size_t>(Site::count)> sites = site_units();
     MeterPause() {
         borrow_budget() = UINT64_MAX;
         dovetail_limit() = UINT64_MAX;
@@ -1838,12 +1864,14 @@ struct MeterPause {
     MeterPause& operator=(const MeterPause&) = delete;
     ~MeterPause() {
         borrow_work() = work;
+        site_units() = sites;
         borrow_budget() = budget;
         dovetail_limit() = limit;
     }
 };
 
 State unite(State a, const State& b) {
+    SiteScope site_scope(Site::edge);
     return State::unite(std::move(a), b);
 }
 
@@ -2600,6 +2628,7 @@ class BorrowChecker {
     // D165 (sp6e4): the sparse engine keeps one Held per value carrying its RefSet handle, 1
     // unit (a chain's retains linear); the references are read where the live loans are.
     void retain(State& state, const Value& value) {
+        SiteScope site_scope(Site::version);
         if (engine == Engine::sparse) {
             if (value.references.empty()) {
                 return;
@@ -2691,6 +2720,7 @@ class BorrowChecker {
         return engine == Engine::sparse && ref_regions() != nullptr;
     }
     IdSet permits_of(const RefSet& refs) {
+        SiteScope site_scope(Site::region);
         const RefRegions::Handle region = refs.region();
         if (!region) {
             return {};
@@ -2712,6 +2742,7 @@ class BorrowChecker {
     }
     // The escape summary of explicit references (one unit each): the per-reference scan.
     EscapeSummary escape_explicit(const LoanSet& refs) {
+        SiteScope site_scope(Site::region);
         EscapeSummary summary;
         const std::optional<Root> origin =
             function.borrow_source ? std::optional<Root>(Root::parameter(
@@ -2733,6 +2764,7 @@ class BorrowChecker {
     // sp6f2: the frozen region summary (memoized per handle). CROSSCHECK: == the per-reference
     // scan of the materialized set (E9000 on a difference).
     EscapeSummary escape_of(const RefSet& refs) {
+        SiteScope site_scope(Site::region);
         const RefRegions::Handle region = refs.region();
         if (!region) {
             return {};
@@ -2818,6 +2850,7 @@ class BorrowChecker {
         size_t held_count = 0;
     };
     CHolders c_holders(const State& state, int ignore_local, std::optional<size_t> held_limit) {
+        SiteScope site_scope(Site::region);
         CHolders holders{ignore_local,
                          std::min(state.held().size(), held_limit.value_or(state.held().size()))};
         if (sparse_crosscheck()) {
@@ -2832,6 +2865,7 @@ class BorrowChecker {
     // the locals: a retained value is listed before the local it is stored into). 1 unit per
     // listed holder, + the list scanned.
     bool held_now(RefRegions::Handle at, const State& state, const CHolders& holders) {
+        SiteScope site_scope(Site::region);
         bool deferred = false, held = false;
         for (const int key : at->holders) {
             charge(1);
@@ -2894,6 +2928,7 @@ class BorrowChecker {
         }
     }
     void index_bases(const RefRegions& table) {
+        SiteScope site_scope(Site::interval);
         const auto& made = table.made_bases();
         if (bases_indexed < made.size()) {
             borrow_undo::note_value(bases_indexed);
@@ -2915,6 +2950,7 @@ class BorrowChecker {
     // closure, its region reachable up from the loan's base region.
     IdSet live_c(const std::vector<int>& candidates, const State& state, const CHolders& holders,
                  const RefRegions& table) {
+        SiteScope site_scope(Site::region);
         IdSet live;
         const std::unordered_set<int> wanted(candidates.begin(), candidates.end());
         charge(1 + candidates.size());
@@ -2979,6 +3015,7 @@ class BorrowChecker {
     // The live loans that conflict with `place`: candidates = loans on the place's root that
     // conflict and are not permitted.
     IdSet active_c(const Access& place, bool write, const State& state) {
+        SiteScope site_scope(Site::interval);
         const RefRegions* table = ref_regions();
         const auto root = loans_by_root.find(place.path.root);
         if (!table || root == loans_by_root.end()) {
@@ -3001,6 +3038,7 @@ class BorrowChecker {
     // sp6g2 close C (`outliving_loan`): candidates = the loans on the closing roots (`close`'s
     // scope list, roots whose storage is declared at `level` or deeper); the lowest live one.
     const Loan* outliving_c(const State& state, int level, const std::vector<Root>& roots) {
+        SiteScope site_scope(Site::interval);
         const RefRegions* table = ref_regions();
         if (!table) {
             return nullptr;
@@ -3033,6 +3071,7 @@ class BorrowChecker {
     }
     // Whether loan `id` conflicts with an access to `place` (the overlap and handle-read rules).
     bool conflicting(const Access& place, bool write, int id) const {
+        SiteScope site_scope(Site::interval);
         const auto& loan = loans.at(static_cast<size_t>(id));
         if (!overlaps(place.path, loan.path) || (!write && !loan.mut)) {
             return false;
@@ -3289,6 +3328,7 @@ class BorrowChecker {
         dropped.merge(dead); // prune's one index minus (a unite with an empty set is free)
     }
     void prune(State& state, uint32_t point) {
+        SiteScope site_scope(Site::version);
         if (state.borrowers().empty()) {
             state.clear_touched();
             return;
@@ -3367,6 +3407,7 @@ class BorrowChecker {
     // lists the call temporaries the statements create): inner scopes closed theirs already, so
     // only these can sit at `level` (O(declared), not O(locals)).
     void close(State& state, int level, const int* symbols, size_t count) {
+        SiteScope site_scope(Site::version);
         if (!state.reachable()) {
             return;
         }
@@ -3487,6 +3528,7 @@ class BorrowChecker {
         return found;
     }
     void store(State& state, int id, Type type, Value value, int level, Span span) {
+        SiteScope site_scope(Site::version);
         if (!state.reachable()) {
             return;
         }
@@ -3549,6 +3591,7 @@ class BorrowChecker {
         }
     }
     void store_value(State& state, int id, Type type, Value value, int level) {
+        SiteScope site_scope(Site::version);
         value.moves.clear();
         // Mutable callees can change scalar optional storage. Do not retain stale tag facts.
         if (!type.contains_borrow() && !type.contains_result()) {
@@ -3835,6 +3878,7 @@ class BorrowChecker {
     // without a custom destructor (spec l.340). Through a reference or an owned allocation the
     // move stays unsupported (E0902; b7 adds the restore-before-exit rule through `&mut self`).
     void move_field(const Expr& e, State& state) {
+        SiteScope site_scope(Site::version);
         Projection path;
         const Expr* at = e.args[0].get();
         for (; at->kind == Expr::Member; at = at->args[0].get()) {
@@ -4935,7 +4979,10 @@ class BorrowChecker {
                 const StaticDefs rows(classes, graph, false);
                 share.emplace(graph, rows);
             }
-            charge(share->units);
+            {
+                SiteScope site_scope(Site::region);
+                charge(share->units);
+            }
             join_keys.owner_context = &shared_owner;
             join_keys.owner = [](const void* context, const JoinKey& key, int slot) {
                 return (*static_cast<const decltype(shared_owner)*>(context))(key, slot);
@@ -5060,7 +5107,7 @@ class BorrowChecker {
                     }
                 }
             }
-            if (entry[at] && *entry[at] == *joined) {
+            if (entry[at] && (SiteScope(Site::edge), *entry[at] == *joined)) {
                 continue;
             }
             entry[at] = std::move(joined);
@@ -5089,6 +5136,7 @@ class BorrowChecker {
         // On the meter with the body's budget (unbounded otherwise on the E0002 shapes); the
         // units it spends are taken back after. Out of budget -> no oracle.
         const uint64_t work = borrow_work();
+        const auto sites = site_units();
         State eager = start;
         std::vector<int> ids;
         eager.for_each_local([&](int id, const Local&) { ids.push_back(id); });
@@ -5147,6 +5195,7 @@ class BorrowChecker {
         }
         if (!missed) {
             borrow_work() = work; // a miss keeps them: the partial before the rerun (D403)
+            site_units() = sites;
         }
         std::tie(forward_runs, forward_steps, forward_scans, prune_scans, end_locals, phase2_runs,
                  validations, exit_hits, exit_misses, revive_count(), scope) = counters;
@@ -5273,6 +5322,8 @@ class BorrowChecker {
     }
     void run() {
         borrow_work() = spent;
+        site_units() = {};
+        site_units()[static_cast<size_t>(Site::other)] = spent; // split sums to `units`
         revive_count() = 0;
         const uint64_t bytes = function.span.end - function.span.start;
         const uint64_t budget = work_budget(bytes, borrow_work_scale());
@@ -5373,6 +5424,7 @@ class BorrowChecker {
     }
     // Loop forest + intervals + death lists (borrow-sparse.md sp3, D155), charged as it builds.
     void compute_liveness() {
+        SiteScope site_scope(Site::edge);
         cfg = borrow_cfg::build(*function.body);
         // D401: a reference parameter's signature loans root at the parameter, so a reborrow
         // through it takes a loan there; A holds those parameters too.
@@ -5444,7 +5496,14 @@ class BorrowChecker {
                       << " dovetail_h=" << dovetail_counts().h
                       << " dovetail_c=" << dovetail_counts().c
                       << " dovetail_cut_units=" << dovetail_counts().cut_units
-                      << " shared_joins=" << shared_joins << " oracle_runs=" << oracle_runs << "\n";
+                      << " shared_joins=" << shared_joins << " oracle_runs=" << oracle_runs
+                      << " site_other=" << site_units()[static_cast<size_t>(Site::other)]
+                      << " site_version=" << site_units()[static_cast<size_t>(Site::version)]
+                      << " site_edge=" << site_units()[static_cast<size_t>(Site::edge)]
+                      << " site_interval=" << site_units()[static_cast<size_t>(Site::interval)]
+                      << " site_region=" << site_units()[static_cast<size_t>(Site::region)]
+                      << " site_hashcons_nodes=" << id_table.footprint() + loan_table.footprint()
+                      << "\n";
             dovetail_counts() = {};
         }
     }

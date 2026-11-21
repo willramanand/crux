@@ -2476,6 +2476,21 @@ class CompilerTests(unittest.TestCase):
                     self.assertLessEqual(large,bound*1000)
                     self.assertLessEqual(large/small,4.4)
 
+    def test_forward_work_site_split(self):
+        # sp7 per-site meter: the forward-work line splits `units` by charging site; the split
+        # sums to the total (the budget and perf-gate counter are unchanged) and a loop with a
+        # borrow per level charges every site class but region (nloops2); chain's loop makes no
+        # conflict query (interval 0) but walks regions.
+        for name,live in (("nloops2",4),("chain",3)):
+            text=shapes.scaling_probes(8)[name].replace("fn f(","fn g(").replace("fn main() {}","")
+            work=self.forward_work(text,f"sites_{name}")
+            sites=[work[f"site_{s}"] for s in ("other","version","edge","interval","region")]
+            with self.subTest(probe=name,sites=sites,units=work["units"]):
+                self.assertEqual(sum(sites),work["units"])
+                self.assertTrue(all(s>0 for s in sites[:live]))
+                if name=="chain": self.assertGreater(sites[4],0)
+                self.assertGreater(work["site_hashcons_nodes"],0)
+
     def test_forward_temporaries_close(self):
         # A call temporary (`mk().get()`: an rvalue receiver) lives in the scope of its statement
         # and the scope's Close step drops it, as it does a binding. n blocks with one each leave
