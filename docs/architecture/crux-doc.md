@@ -186,6 +186,9 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
   silent loss. Manual `.md` link rule kept behind `MarkdownOptions::known` (empty for doc comments).
 - D322: emphasis boundaries use Python `\w` / `\s` on ASCII; any non-ASCII byte counts as a word
   character (Python: by Unicode class, so `—*x*` differs). Vectors stay ASCII-boundary there.
+- D351 (C batch 10): page stems keep an ASCII-only case fold, no Unicode lowercase: a stem keeps
+  only ASCII alnum / `.-_` bytes (non-ASCII -> `_`), so names differing in non-ASCII case fold to one
+  stem and the clash suffix (`-2`) keeps the pages apart. Cost: non-ASCII names give `_` URLs.
 - D350 (C batch 10): a doc heading id an earlier body on the same page holds takes `-2`, `-3`, ...
   (page render order); `](#id)` links are not rewritten (they reach the first heading).
 - D349 (C batch 10): markdown error `repr` matches Python: non-printable code points >= 0x80

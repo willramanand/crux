@@ -5,11 +5,13 @@
 #include "doc/markdown.hpp"
 #include "lsp_json.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <exception>
 #include <fstream>
+#include <set>
 #include <sstream>
 #include <string>
 
@@ -143,6 +145,31 @@ int run(int argc, char** argv) {
     if (device_page || !renamed) {
         ++failures;
         std::fprintf(stderr, "device page stems: a page file is a Windows device name\n");
+    }
+    // D351: type names differing only in non-ASCII case (`Äb` / `äb`) get page paths that stay
+    // apart on case-insensitive file systems: non-ASCII bytes become `_`, the fold then clashes.
+    const std::string unicode_case =
+        R"({"modules":[{"path":"m","items":[{"id":"m::Äb","kind":"struct","name":"Äb"},)"
+        R"({"id":"m::äb","kind":"struct","name":"äb"}]}]})";
+    auto folded = crux::doc::render_site(unicode_case, {});
+    std::set<std::string> type_pages;
+    for (const auto& page : folded.pages) {
+        if (page.path.starts_with("t/")) {
+            auto lower = page.path;
+            for (auto& c : lower) {
+                c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            }
+            bool ascii = std::all_of(page.path.begin(), page.path.end(),
+                                     [](char c) { return static_cast<unsigned char>(c) < 0x80; });
+            type_pages.insert(ascii ? lower : "non-ascii:" + page.path);
+        }
+    }
+    if (folded.error || type_pages != std::set<std::string>{"t/m.__b.html", "t/m.__b-2.html"}) {
+        ++failures;
+        std::fprintf(stderr, "unicode case stems: type pages clash or keep non-ASCII bytes\n");
+        for (const auto& path : type_pages) {
+            std::fprintf(stderr, "  %s\n", path.c_str());
+        }
     }
     // C nits 1: duplicate ids and member ids that are not `module::Owner.member` are refused.
     const std::string twice =
