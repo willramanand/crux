@@ -808,6 +808,10 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
 - [ ] H8.5 [O] `none-riscv64` (rv64gc; per-target `direct_result_leaves`, P1 line). Check: QEMU virt UART run
 - [ ] H8.6 [O] Spec M7 freestanding example: small kernel (IDT + `interrupt` timer, atomics in ISR, bump allocator
       via hooks, `new`); manual chapter "Bare metal" doc-tested under QEMU; security review (hooks); phase end
+- [ ] H8.7 Two-ends gate (user 2026-11-21: one language from OS internals to user apps): every later phase end
+      builds the H8.6 kernel (QEMU) + an app sample (HTTPS CLI now; GUI app after H9) from the same std, records
+      size + build time + std modules linked; kernel links no OS / alloc tier; a feature that adds hidden runtime
+      (allocation, executor, unwinding, static init) to the kernel build fails the gate
 
 ## H9 Native-app interop (after H8, before G) — design: `docs/architecture/native-interop.md`, spec: amendment §8.2-8.5
 
