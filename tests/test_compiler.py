@@ -2803,6 +2803,14 @@ class CompilerTests(unittest.TestCase):
         for name,body,code in rejects:
             with self.subTest(case=name):
                 self.reject("module c_side; "+body,code,"error",env)
+        # sp6g2b: FAULT=close lets the store escape (no store E0204), so the close itself meets
+        # the live outliving loan: close H == C compared on a non-null loan (a stubbed close C
+        # returning null -> E9000 here). The close E0204 is the sparse engine's own; the dense
+        # replay reports the store's, so the verdict code is E0204 either way.
+        for name,body,code in rejects[5:]:
+            with self.subTest(case=name+"_fault"):
+                self.reject("module c_side; "+body,code,"error",
+                            env|{"CRUX_INTERNAL_BORROW_SPARSE_FAULT":"close"})
         self.accept("module c_side_ok; fn f(c:bool){var x=1;var r=&mut x;while(c){let s=&mut *r;*s=2;}"
                     "*r=3;x=4;}fn main(){}",env)
 

@@ -185,8 +185,14 @@ template <class Refs, class Ops> class Regions {
         // replaced phi's old edges stay: the reverse walk over-approximates, its caller filters
         // exactly). One entry per (super, sub) edge made, so <= the charged edges.
         mutable std::vector<const Region*> ups;
+        // sp6g2b (C side): the holders ever given this region (`note_holder`: a local symbol
+        // >= 0, kDeferred, kHeld), one entry per (region, holder) pair; over-approximates (a
+        // holder that moved on stays listed, the query checks its current handle).
+        mutable std::vector<int> holders;
     };
     using Handle = const Region*;
+    static constexpr int kDeferred = -1; // a deferred call's argument (`note_holder` key)
+    static constexpr int kHeld = -2;     // a held value of the statement being checked
     using Key = std::pair<uint32_t, int>;
 
     // The base region of `refs` (null when empty): one per distinct set.
@@ -197,7 +203,7 @@ template <class Refs, class Ops> class Regions {
         auto [found, fresh] = bases_.try_emplace(Ops::key(refs), nullptr);
         if (fresh) {
             spend(1, 0);
-            regions_.push_back({refs, {}, refs, {}, true, 0, 0, {}, {}});
+            regions_.push_back({refs, {}, refs, {}, true, 0, 0, {}, {}, {}});
             found->second = &regions_.back();
             made_bases_.push_back(found->second);
         }
@@ -236,7 +242,8 @@ template <class Refs, class Ops> class Regions {
                 }
             }
             spend(1, 2);
-            regions_.push_back({std::nullopt, {a, b}, std::move(fixed), {}, true, 0, 0, {}, {}});
+            regions_.push_back(
+                {std::nullopt, {a, b}, std::move(fixed), {}, true, 0, 0, {}, {}, {}});
             found->second = &regions_.back();
             link(&regions_.back(), a);
             link(&regions_.back(), b);
@@ -331,7 +338,7 @@ template <class Refs, class Ops> class Regions {
         }
         if (operands.size() > 1) {
             spend(1, operands.size());
-            regions_.push_back({std::nullopt, operands, std::nullopt, {}, true, 0, 0, {}, {}});
+            regions_.push_back({std::nullopt, operands, std::nullopt, {}, true, 0, 0, {}, {}, {}});
             Region* own = &regions_.back();
             for (Handle sub : operands) {
                 link(own, sub);
@@ -400,7 +407,20 @@ template <class Refs, class Ops> class Regions {
     }
     // Regions + sub edges held (each charged once when made): the forward-work `tables` term.
     uint64_t footprint() const {
-        return regions_.size() + edges_ + aliases_ + memo_.size();
+        return regions_.size() + edges_ + aliases_ + memo_.size() + holder_edges_.size();
+    }
+    // sp6g2b: the region -> holders index (`Region::holders`), filled at each write that gives
+    // a holder a region. D416: off the meter, as the holder index (add_borrower / touch) the
+    // same writes feed: O(1) per write the meter already charges; the pairs (<= writes) are in
+    // `footprint`, so the tables bound still sees them.
+    void note_holder(Handle region, int key) const {
+        if (region && holder_edges_.insert({region, key}).second) {
+            region->holders.push_back(key);
+        }
+    }
+    // Off the meter (CROSSCHECK): whether `key` is listed under `region`.
+    bool lists_holder(Handle region, int key) const {
+        return holder_edges_.contains({region, key});
     }
 
   private:
@@ -590,6 +610,12 @@ template <class Refs, class Ops> class Regions {
     std::unordered_map<Key, Region*, PairHash> phis_;
     std::unordered_set<std::pair<Handle, Handle>, PairHash> linked_; // D412: (super, sub) kept
     std::vector<Handle> made_bases_; // sp6g: base regions in creation order
+    struct HolderHash {
+        size_t operator()(const std::pair<Handle, int>& key) const {
+            return combine(std::hash<Handle>{}(key.first), std::hash<int>{}(key.second));
+        }
+    };
+    mutable std::unordered_set<std::pair<Handle, int>, HolderHash> holder_edges_; // sp6g2b
 };
 
 template <class State, class Ops> class Shadow {

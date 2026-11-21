@@ -535,6 +535,14 @@ class RefSet {
     }
 };
 
+// sp6g2b: lists holder `key` (a local symbol, RefRegions::kDeferred / kHeld) under `refs`'
+// region in the region -> holders index the C side reads (sparse engine only: no table else).
+void note_holder(const RefSet& refs, int key) {
+    if (const RefRegions* table = ref_regions()) {
+        table->note_holder(refs.region(), key);
+    }
+}
+
 bool within(const Projection& path, const Projection& prefix) {
     return path.size() >= prefix.size() && std::equal(prefix.begin(), prefix.end(), path.begin());
 }
@@ -1020,6 +1028,7 @@ struct StateTraits {
                     const JoinSlot slot(key ? key->argument_slot(action.site, i) : 0);
                     target.arguments[i] =
                         unite(std::move(target.arguments[i]), action.arguments[i]);
+                    note_holder(target.arguments[i].references, RefRegions::kDeferred);
                 }
             }
         }
@@ -1043,6 +1052,7 @@ struct StateTraits {
     static void join_local(int id, Local& mine, const Local& theirs) {
         const JoinSlot slot(id);
         join_local(mine, theirs);
+        note_holder(mine.value.references, id); // the joined handle (keyed phi / union)
     }
     static void join_local(Local& mine, const Local& theirs) {
         if (mine.status != theirs.status) {
@@ -1450,7 +1460,11 @@ Engine borrow_engine() {
 // dense replay throws a bare Stop that adds nothing, so a test shows the sparse diagnostics
 // survive. `=addressed` (D188) raises no E9000: the sparse engine runs with A = {}, so every
 // local-rooted loan misses the A guard and the body reruns dense (its result is the body's).
-enum class Fault { off, on, replay, replay_stop, addressed };
+// `=close` (sp6g2b) raises no E9000: the sparse store check lets a reference escape to a
+// shallower scope (no E0204 at the store), so the scope close meets a live outliving loan and
+// raises E0204 itself, CROSSCHECK comparing close H == C on a non-null loan (user code reaches
+// no such close: the store check always fires first). Reject only (the store still escapes).
+enum class Fault { off, on, replay, replay_stop, addressed, close };
 Fault sparse_fault() {
     static const Fault fault = [] {
         const auto value = environment_value("CRUX_INTERNAL_BORROW_SPARSE_FAULT").value_or("");
@@ -1458,6 +1472,7 @@ Fault sparse_fault() {
                : value == "replay"      ? Fault::replay
                : value == "replay_stop" ? Fault::replay_stop
                : value == "addressed"   ? Fault::addressed
+               : value == "close"       ? Fault::close
                                         : Fault::off;
     }();
     return fault;
@@ -2034,6 +2049,7 @@ class BorrowChecker {
         auto fresh = unknown(*type);
         embed(local->value, prefix, fresh);
         refresh_presence(local->value, local->type);
+        note_holder(local->value.references, path.root.symbol()); // a narrower region
         replace_results(local->pending_results, prefix, fresh.results);
         if (!local->pending_results.empty()) {
             state.add_pending(path.root.symbol());
@@ -2130,6 +2146,7 @@ class BorrowChecker {
             kept.absences = value.absences;
             kept.tags = value.tags;
             kept.terminal = value.terminal;
+            note_holder(kept.references, RefRegions::kHeld);
             state.hold({Reference{}, true, std::move(kept)});
             return;
         }
@@ -2323,35 +2340,86 @@ class BorrowChecker {
     // but ignore_local / moved, deferred arguments, held values under the limit) and checks it
     // exactly (a reference permitting L). A value-less held entry is checked directly.
     // sp6g2: charged (1 per candidate, loan of the closure, region visited; materialize its own).
+    // sp6g2b: a region's holders come from the region -> holders index (`Region::holders`,
+    // `note_holder` at each write giving a holder a region), checked against the state, so a
+    // query no longer scans every borrower / deferred argument / held value.
     struct CHolders {
-        std::unordered_set<RefRegions::Handle> regions;
+        int ignore_local = -1;
         size_t held_count = 0;
     };
-    void c_holders(CHolders& holders, const State& state, int ignore_local,
-                   std::optional<size_t> held_limit) {
-        // sp6g2 debt: a per-query holder scan (as H's), not yet the maintained region ->
-        // holders index (hardening-debt.md, sp6g2b).
-        charge(1 + state.borrowers().size() + state.deferred().size());
+    CHolders c_holders(const State& state, int ignore_local, std::optional<size_t> held_limit) {
+        CHolders holders{ignore_local,
+                         std::min(state.held().size(), held_limit.value_or(state.held().size()))};
+        if (sparse_crosscheck()) {
+            MeterPause pause;
+            check_holder_index(state, holders);
+        }
+        return holders;
+    }
+    // Whether a live holder holds `at` now: a listed local still indexed (borrowers), not
+    // ignored / moved, with this handle; else a deferred argument or a held value under the
+    // limit with it (that list scanned only for a region listed under its key, and only after
+    // the locals: a retained value is listed before the local it is stored into). 1 unit per
+    // listed holder, + the list scanned.
+    bool held_now(RefRegions::Handle at, const State& state, const CHolders& holders) {
+        bool deferred = false, held = false;
+        for (const int key : at->holders) {
+            charge(1);
+            if (key == RefRegions::kDeferred) {
+                deferred = true;
+            } else if (key == RefRegions::kHeld) {
+                held = true;
+            } else if (const auto* local = state.local(key);
+                       local && key != holders.ignore_local && local->status != Local::Moved &&
+                       local->value.references.region() == at && state.borrowers().contains(key)) {
+                return true;
+            }
+        }
+        if (deferred) {
+            charge(state.deferred().size());
+            for (const auto& action : state.deferred()) {
+                for (const auto& value : action.arguments) {
+                    if (value.references.region() == at) {
+                        return true;
+                    }
+                }
+            }
+        }
+        if (held) {
+            charge(holders.held_count);
+            for (size_t i = 0; i < holders.held_count; ++i) {
+                const auto& entry = state.held()[i];
+                if (entry.value && entry.value->references.region() == at) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+    // CROSSCHECK (off the meter): the index lists every live holder under its current region.
+    void check_holder_index(const State& state, const CHolders& holders) const {
+        const RefRegions* table = ref_regions();
+        auto listed = [&](RefRegions::Handle region, int key) {
+            if (region && !table->lists_holder(region, key)) {
+                throw std::logic_error(
+                    "internal error: a live holder is missing from the region holders index");
+            }
+        };
         for (const int id : state.borrowers()) {
             const auto* local = state.local(id);
-            if (local && id != ignore_local && local->status != Local::Moved &&
-                local->value.references.region()) {
-                holders.regions.insert(local->value.references.region());
+            if (local && id != holders.ignore_local && local->status != Local::Moved) {
+                listed(local->value.references.region(), id);
             }
         }
         for (const auto& action : state.deferred()) {
             for (const auto& value : action.arguments) {
-                if (value.references.region()) {
-                    holders.regions.insert(value.references.region());
-                }
+                listed(value.references.region(), RefRegions::kDeferred);
             }
         }
-        holders.held_count =
-            std::min(state.held().size(), held_limit.value_or(state.held().size()));
         for (size_t i = 0; i < holders.held_count; ++i) {
             const auto& entry = state.held()[i];
-            if (entry.value && entry.value->references.region()) {
-                holders.regions.insert(entry.value->references.region());
+            if (entry.value) {
+                listed(entry.value->references.region(), RefRegions::kHeld);
             }
         }
     }
@@ -2425,7 +2493,7 @@ class BorrowChecker {
                 continue;
             }
             charge(1);
-            if (holders.regions.contains(at)) {
+            if (!at->holders.empty() && held_now(at, state, holders)) {
                 for (const auto& reference : table.materialize(at)) {
                     take(reference.permits);
                 }
@@ -2453,8 +2521,7 @@ class BorrowChecker {
             return {};
         }
         index_bases(*table);
-        CHolders holders;
-        c_holders(holders, state, place.ignore_local, place.held_limit);
+        const CHolders holders = c_holders(state, place.ignore_local, place.held_limit);
         return live_c(candidates, state, holders, *table);
     }
     // sp6g2 close C (`outliving_loan`): candidates = the loans on the closing roots (`close`'s
@@ -2479,8 +2546,7 @@ class BorrowChecker {
             return nullptr;
         }
         index_bases(*table);
-        CHolders holders;
-        c_holders(holders, state, -1, std::nullopt);
+        const CHolders holders = c_holders(state, -1, std::nullopt);
         const IdSet live = live_c(candidates, state, holders, *table);
         return live.empty() ? nullptr : &loans.at(static_cast<size_t>(*live.begin()));
     }
@@ -2876,7 +2942,9 @@ class BorrowChecker {
             // = E9000.
             if (region_checks) {
                 const auto summary = escape_of(value.references);
-                if (summary.temp_resource || summary.temp_root || summary.max_scope > level) {
+                const bool escape_only = !summary.temp_resource && !summary.temp_root;
+                if ((summary.temp_resource || summary.temp_root || summary.max_scope > level) &&
+                    !(escape_only && sparse_fault() == Fault::close)) {
                     store_scan(value.references.check(), level, span);
                     throw std::logic_error(
                         "internal error: the replay of a store check raised nothing");
@@ -2931,6 +2999,7 @@ class BorrowChecker {
         if (!value.references.empty()) {
             state.add_borrower(id);
             state.touch(id);
+            note_holder(value.references, id);
         }
         if (!pending.empty()) {
             state.add_pending(id);
@@ -3648,6 +3717,9 @@ class BorrowChecker {
                                 "a deferred call cannot take '&mut' to result-bearing storage",
                                 e.span);
                 }
+                for (const auto& argument : arguments) {
+                    note_holder(argument.references, RefRegions::kDeferred);
+                }
                 state.defer({registering_defer, scope, std::move(arguments)});
             } else {
                 for (const auto& [path, referent] : replaced) {
@@ -3924,6 +3996,7 @@ class BorrowChecker {
                     if (!local->value.references.empty()) {
                         state.add_borrower(target.path.root.symbol());
                         state.touch(target.path.root.symbol());
+                        note_holder(local->value.references, target.path.root.symbol());
                     }
                     replace_results(local->pending_results, target.path.fields, value.results);
                     if (!local->pending_results.empty()) {
@@ -4650,7 +4723,7 @@ class BorrowChecker {
         // own error. Raising it before analyse() would leave replaces_parameters unsized, and
         // the E0210 destructor pass indexes [0] (hardening-debt.md, sp6b).
         if (engine == Engine::sparse && sparse_fault() != Fault::off &&
-            sparse_fault() != Fault::addressed) {
+            sparse_fault() != Fault::addressed && sparse_fault() != Fault::close) {
             const Fault fault = sparse_fault();
             source.fail("E9000",
                         "internal error: forced sparse borrow-engine fault in '" + function.name +
