@@ -381,7 +381,74 @@ std::string json_string(const std::string& value) {
     }
     return out.str() + '"';
 }
+// Raw literal `"""..."""` (C# 11 rules, string-format.md F0; the lexer found the extent). No
+// escapes. Single-line: opening and closing run on one line, content between. Multi-line: the
+// opening run ends its line, the closing run starts its own line after whitespace W; every
+// content line starts with W (blank lines may be shorter), W is removed, the first and last
+// newline are not part of the value, CRLF reads as LF (D561).
+static std::string decode_raw(Source& source, const Token& token) {
+    const std::string_view text = token.text;
+    const size_t quotes = text.find_first_not_of('"');
+    const auto fail = [&](size_t from, size_t to, const std::string& message) {
+        source.fail("E0007", message, {token.span.start + from, token.span.start + to});
+    };
+    if (quotes == std::string_view::npos || text.size() < 2 * quotes) {
+        fail(0, text.size(), "expected a complete raw text literal");
+    }
+    const std::string_view body = text.substr(quotes, text.size() - 2 * quotes);
+    const size_t first_break = body.find_first_of("\r\n");
+    if (first_break == std::string_view::npos) {
+        if (body.empty()) {
+            fail(0, text.size(), "a single-line raw text literal needs content");
+        }
+        return std::string(body);
+    }
+    if (body.substr(0, first_break).find_first_not_of(" \t") != std::string_view::npos) {
+        fail(quotes, quotes + first_break,
+             "a multi-line raw text literal starts on the line after its opening quotes");
+    }
+    // Split into lines (LF or CRLF), each with its offset in `text`.
+    std::vector<std::pair<size_t, std::string_view>> lines;
+    for (size_t at = first_break; at < body.size();) {
+        at += body.compare(at, 2, "\r\n") == 0 ? 2 : 1;
+        size_t end = body.find_first_of("\r\n", at);
+        if (end == std::string_view::npos) {
+            end = body.size();
+        }
+        if (end < body.size() && body[end] == '\r' && body.compare(end, 2, "\r\n") != 0) {
+            fail(quotes + end, quotes + end + 1, "a raw text literal line ends with a lone CR");
+        }
+        lines.push_back({quotes + at, body.substr(at, end - at)});
+        at = end;
+        if (at == body.size()) {
+            break;
+        }
+    }
+    const auto [closing_at, indent] = lines.back();
+    if (indent.find_first_not_of(" \t") != std::string_view::npos) {
+        fail(closing_at, closing_at + indent.size(),
+             "the closing quotes of a multi-line raw text literal start their own line");
+    }
+    std::string result;
+    for (size_t i = 0; i + 1 < lines.size(); ++i) {
+        const auto [at, line] = lines[i];
+        if (line.starts_with(indent)) {
+            result.append(line.substr(indent.size()));
+        } else if (line.find_first_not_of(" \t") != std::string_view::npos ||
+                   !indent.starts_with(line)) {
+            fail(at, at + line.size(),
+                 "each raw text line starts with the closing line's indentation");
+        }
+        if (i + 2 < lines.size()) {
+            result += '\n';
+        }
+    }
+    return result;
+}
 std::string decode_text(Source& source, const Token& token) {
+    if (token.kind == Token::Text && token.text.starts_with("\"\"\"")) {
+        return decode_raw(source, token);
+    }
     if (token.kind != Token::Text || token.text.size() < 2 || token.text.front() != '"' ||
         token.text.back() != '"') {
         source.fail("E0007", "expected a complete text literal", token.span);

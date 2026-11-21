@@ -91,6 +91,15 @@ class FormatterTests(unittest.TestCase):
             self.assertEqual(formatted.count(content),1)
         self.assertIn(b'let y = 0x2a_i32; // keep',formatted)
 
+    def test_raw_text_literals_stay_byte_identical(self):
+        # R2 step 6 F0: raw literals print verbatim (their value depends on the closing line's
+        # indentation inside the token), even when the statement around them is re-indented.
+        raw=b'"""\n        a "" b\n          c\n        """'
+        source=b'module test;\nfn f(){\nif(true){let s='+raw+b';}\nlet t="""one "q" line""";}\n'
+        formatted=self.stable(source)
+        self.assertIn(raw,formatted)
+        self.assertIn(b'let t = """one "q" line""";',formatted)
+
     NEWLINE_BODY=(b'module test;// head  @@@fn f(x:i32):i32{let y=0x2a_i32; // keep  @'
                   b'/* block\r\n  two\n*/ return y+x;}@@fn g(){return;}')
 

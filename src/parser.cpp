@@ -72,7 +72,38 @@ std::vector<Token> lex(Source& s, std::vector<Trivia>* trivia) {
             continue;
         }
         Token::Kind kind = Token::Symbol;
-        if (c == '"') {
+        if (s.text.compare(i, 3, "\"\"\"") == 0) {
+            // Raw literal (string-format.md F0): decode_text checks the shape and the
+            // indentation rule; here only the extent: from the opening run to the next run of
+            // at least as many quotes.
+            kind = Token::Text;
+            size_t quotes = 0;
+            while (i < s.text.size() && s.text[i] == '"') {
+                ++i, ++quotes;
+            }
+            for (;;) {
+                if (i >= s.text.size()) {
+                    s.fail("E0007", "unterminated raw text literal", {start, i});
+                }
+                if (s.text[i] != '"') {
+                    ++i;
+                    continue;
+                }
+                size_t run = 0;
+                while (i < s.text.size() && s.text[i] == '"') {
+                    ++i, ++run;
+                }
+                if (run > quotes) {
+                    s.fail("E0007",
+                           "a raw text literal closes with exactly as many quotes as it opens",
+                           {i - run, i});
+                }
+                if (run == quotes) {
+                    break;
+                }
+            }
+            decode_text(s, Token{s.text.substr(start, i - start), {start, i}, kind});
+        } else if (c == '"') {
             kind = Token::Text;
             ++i;
             while (i < s.text.size() && s.text[i] != '"') {

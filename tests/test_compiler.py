@@ -3880,6 +3880,47 @@ fn main():i32{
             with self.subTest(mode=mode):
                 self.native(self.STRING_VIEW_PROGRAM, exit_code=21, mode=mode)
 
+    RAW_TEXT_PROGRAM = (
+        'module raw;\r\n'
+        'fn main(): i32 {\n'
+        '    let one = """He said "hi" now""";\n'           # 16 bytes, quotes kept
+        '    let bare = """a\\nb""";\n'                      # 4 bytes: no escapes in raw
+        '    let many = """"x """ y"""";\n'                  # 4 quotes hold a 3-quote run: 7 bytes
+        '    let block = """\n'
+        '        a\n'
+        '          b\n'
+        '\n'
+        '        c "" d\n'
+        '        """;\n'                                     # "a\n  b\n\nc \"\" d" = 13 bytes
+        '    let crlf = """\r\n        x\r\n        y\r\n        """;\r\n'  # "x\ny" (D561)
+        '    if (one.byte_len() != 16) { return 1; }\n'
+        '    if (bare.byte_len() != 4 || bare.bytes()[1] != 92) { return 2; }\n'
+        '    if (many.byte_len() != 7) { return 3; }\n'
+        '    if (block.byte_len() != 13 || block.bytes()[3] != 32) { return 4; }\n'
+        '    if (crlf.byte_len() != 3 || crlf.bytes()[1] != 10) { return 5; }\n'
+        '    return 42;\n'
+        '}\n')
+
+    def test_raw_text_run(self):
+        # R2 step 6 F0: raw `"""` literals (C# 11 rules, string-format.md Syntax).
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(self.RAW_TEXT_PROGRAM, exit_code=42, mode=mode)
+
+    def test_raw_text_rejects(self):
+        cases = {
+            "unterminated": ('let s = """abc; }', "unterminated raw"),
+            "closing run too long": ('let s = """abc""""; }', "exactly as many quotes"),
+            "empty single line": ('let s = """""" ; }', "unterminated raw"),
+            "text after opening": ('let s = """ x\n    """; }', "starts on the line after"),
+            "text before closing": ('let s = """\n    a"""; }', "start their own line"),
+            "indentation": ('let s = """\n  a\n    """; }', "closing line's indentation"),
+        }
+        for name, (body, message) in cases.items():
+            with self.subTest(case=name):
+                data = self.reject("module raw;\nfn main() {\n    " + body + "\n", "E0007")
+                self.assertIn(message, data["diagnostics"][0]["message"], data)
+
     def test_string_view_reference_receiver(self):
         # `&StringView` answers .byte_len() / .bytes() like `&T[N]` answers .len() (auto-deref).
         program = ("module views_ref; import std::string::StringView;"
