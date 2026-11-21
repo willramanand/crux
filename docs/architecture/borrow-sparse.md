@@ -131,6 +131,11 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   pointers for the LCA (walk-up was n x n on n returns / breaks; binary lifting cost log n units per block). Liveness
   charges its passes / tables (`liveness-work units`); retain / store now charge one unit per reference (a chain
   copies n references per store, unmetered before: cubic CPU under quadratic units once a3's charges were gone).
+- D156 (sp4, builder call): the seam = `borrow_view::Dense<Traits>` in `src/borrow_view.hpp`, State's fields as its
+  private members; borrowing.cpp has `using State = borrow_view::Dense<StateTraits>` (element types, meter,
+  value-level joins `join_local` / `join_deferred`). Compiler enforces the seam (private), the grep test guards it.
+  Named mutators (`set_local`, `local_mut`, `erase_local`, `add_borrower`, `drop_borrowers`, `hold`, `defer`, ...)
+  are the def sites sp5 hooks. Alt: abstract base / virtual view (indirect call per access on the hot path).
 
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
@@ -353,3 +358,21 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   120 / 240 / 480 = 0.06 / 0.15 / 0.40 s; fast tier 15 -> 60 still passes, 4.34). Linear shapes' constant up 2-3x
   (liveness tables + per-reference charges), all <= 2.8 u/B. Under CLOSE_CHECK the units include hook work (depth
   scaling fails there: test hook only, no gate runs it).
+
+### sp4 (branch `r4ap-4-seam`)
+- Code: `src/borrow_view.hpp` (new, D156): `Dense<Traits>` = the old State (fields private, CoW copy charge, `==`,
+  `unite` with Traits joins). borrowing.cpp: `StateTraits` + `using State`; every rule access rewritten by script
+  (`locals().find` -> `local`, `.at` -> `local_mut` / `local_at`, field reads -> getters, writes -> named mutators).
+  Same calls in the same order -> same charges.
+- Whole-state inventory (what sp5 must answer beyond per-local facts):
+  - `active` (loan checks): `borrowers()` walk + `deferred()` args + `held()` prefix; CLOSE_CHECK
+    `for_each_local` (holder-index cover scan, hook only).
+  - `prune`: `borrowers()` (none point) or death rows + `touched()`; `drop_borrowers`.
+  - `close`: `drop_deferred_if`, `erase_local`, `borrowers()` / `pending()` membership, `clear_held`.
+  - `check_results` (exits): `held_results()`, `pending()` walk; hook `for_each_local` (pending-index cover).
+  - Statement stack: `held()` / `hold` / `truncate_held` / `set_held` / `held_results` in expression, branches,
+    `&&` / `||` / `??`, calls (argument_start), defers.
+  - Per-path flags: `reachable()` / `set_reachable`; joins `unite`, fixpoint `==`.
+- Checks: `test_borrow_seam` (borrow-harness: no State member pattern in borrowing.cpp, members private in the
+  view). borrow_diff vs base fast: 2167 bodies, hard 0, soft 2 = sp3's two E0002 message units (5200052 /
+  5200003, unchanged). Perf gate Windows exact (`borrow_work` = sp3 pin).
