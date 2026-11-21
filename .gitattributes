@@ -30,3 +30,4 @@ third_party/llvm/** -text
 third_party/blake3/** -text
 # Manifest fuzz seeds (P1c 14c): MAC'd bytes, CR / CRLF cases included; never rewrite them.
 tests/fuzz/manifest/** -text
+docs/hardening-debt.md merge=union
