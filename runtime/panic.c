@@ -32,6 +32,24 @@ typedef union {
 } CruxHeader;
 static uint64_t next_resource;
 #endif
+// H1.5 (D84, D511): test-only fault, ASan variants only (trace or not): one byte read past the
+// new block, so ASan reports heap-buffer-overflow with the Crux allocation site as caller frame.
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define CRUX_ASAN_FAULT 1
+static void crux_asan_fault(const void* block, size_t bytes) {
+    static int fault = -1;
+    if (fault < 0) {
+        const char* value = getenv("CRUX_INTERNAL_RUNTIME_FAULT");
+        fault = value && value[0] == 'h' && !strcmp(value, "heap-overflow");
+    }
+    if (fault) {
+        volatile const char* past = (const char*)block + bytes;
+        (void)*past;
+    }
+}
+#endif
+#endif
 void* crux_allocate(size_t bytes, const char* type, const char* file, unsigned line, unsigned column) {
     if (!bytes) { bytes = 1; }
 #if CRUX_TRACE_RESOURCES
@@ -42,25 +60,16 @@ void* crux_allocate(size_t bytes, const char* type, const char* file, unsigned l
     if (!header) { crux_panic("P0005: allocation failed", file, line, column); }
     header->info.id = ++next_resource;
     fprintf(stderr, "crux.alloc %llu %s\n", (unsigned long long)header->info.id, type);
+#ifdef CRUX_ASAN_FAULT
+    crux_asan_fault(header + 1, bytes);
+#endif
     return header + 1;
 #else
     (void)type;
     void* pointer = malloc(bytes);
     if (!pointer) { crux_panic("P0005: allocation failed", file, line, column); }
-#if defined(__has_feature)
-#if __has_feature(address_sanitizer)
-    // H1.5 (D84, D511): test-only fault, ASan variants only: one byte read past the new block,
-    // so ASan reports heap-buffer-overflow with the Crux allocation site as the caller frame.
-    static int fault = -1;
-    if (fault < 0) {
-        const char* value = getenv("CRUX_INTERNAL_RUNTIME_FAULT");
-        fault = value && value[0] == 'h' && !strcmp(value, "heap-overflow");
-    }
-    if (fault) {
-        volatile const char* past = (const char*)pointer + bytes;
-        (void)*past;
-    }
-#endif
+#ifdef CRUX_ASAN_FAULT
+    crux_asan_fault(pointer, bytes);
 #endif
     return pointer;
 #endif
