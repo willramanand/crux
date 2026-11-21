@@ -81,8 +81,16 @@ Json Server::hover(Document& document, const Json& params) {
         return {};
     }
     auto found = resolve_at(*analysis, *offset);
+    const auto explained = diagnostic_hover(*analysis, *offset); // D264
     if (!found) {
-        return {};
+        if (!explained) {
+            return {};
+        }
+        return Json::object()
+            .set("contents", Json::object()
+                                 .set("kind", Json::string("markdown"))
+                                 .set("value", Json::string(explained->second)))
+            .set("range", lines.range(explained->first, utf8));
     }
     auto detail = std::move(found->detail);
     // `///` lines above the declaration (D234), after the code block; not for a local.
@@ -95,7 +103,11 @@ Json Server::hover(Document& document, const Json& params) {
         }
     }
     // The 64 KiB response cap covers the documentation too, so the code block gives way.
-    const auto budget = max_hover_bytes - documentation.size();
+    if (explained) { // the error under the name: explain text after the symbol's own docs
+        documentation +=
+            (documentation.empty() ? "" : "\n\n") + std::string("---\n\n") + explained->second;
+    }
+    const auto budget = max_hover_bytes - std::min(documentation.size(), max_hover_bytes);
     if (detail.size() > budget) {
         // Response cap: cut on a UTF-8 boundary and say so inside the block.
         size_t cut = budget;

@@ -74,6 +74,10 @@ With workspace folders the worker also builds a workspace index (editor-tooling-
 
 A diagnostic inside an imported module is shown in the importing document on the `import` that reaches it, prefixed with `in FILE:LINE:COL:`, with `relatedInformation` pointing at the real location.
 
+### Error codes (D264)
+
+A diagnostic whose code is in the manual's code index (chapter 13; `crux explain CODE` prints the same row) carries `codeDescription.href`: a `file://` URI of the chapter section that shows the code in the repository's `docs/manual` (nearest ancestor of the file that has `docs/manual/13-diagnostics.md`; no such directory, no link). Hovering the error's range shows the explain text (code, meaning, manual chapter links), after the symbol's own hover when a name sits under the error.
+
 ## Versions and stale results
 
 - A `didChange` whose version is not newer than the stored version is ignored and logged to stderr.

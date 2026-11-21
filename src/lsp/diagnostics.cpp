@@ -1,4 +1,5 @@
 // Diagnostics: compiler diagnostics as LSP publishDiagnostics.
+#include "../diagnostic_index.hpp"
 #include "server.hpp"
 
 namespace crux::lsp {
@@ -54,10 +55,29 @@ Span Server::foreign_anchor(const Analysis& analysis, const std::string& file) c
     }
     return analysis.imports.empty() ? Span{} : analysis.imports.front().second;
 }
+// The manual directory as a URI ending in '/': the docs/manual of the repository that holds `file`
+// (nearest ancestor with docs/manual/13-diagnostics.md), empty outside one (D264: no link, no
+// guess).
+std::string manual_directory_uri(const std::string& file) {
+    std::error_code error;
+    auto directory = fs::path(file).parent_path();
+    for (int depth = 0; depth < 32 && !directory.empty(); ++depth) {
+        if (fs::is_regular_file(directory / "docs" / "manual" / "13-diagnostics.md", error)) {
+            return path_uri(directory / "docs" / "manual") + '/';
+        }
+        const auto parent = directory.parent_path();
+        if (parent == directory) {
+            break;
+        }
+        directory = parent;
+    }
+    return {};
+}
 Json Server::diagnostics(const Analysis& analysis) const {
     const auto& source = *analysis.source;
     const LineIndex lines(source.text);
     auto diagnostics = Json::array();
+    std::optional<std::string> manual; // looked up once, on the first indexed code
     for (const auto& diagnostic : source.diagnostics) {
         const auto where = diagnostic.location.value_or(source.locate(diagnostic.span));
         auto item = Json::object();
@@ -96,6 +116,20 @@ Json Server::diagnostics(const Analysis& analysis) const {
         if (!related.items().empty()) {
             item.set("relatedInformation", std::move(related));
         }
+        if (const auto explanation = explain_diagnostic(diagnostic.code)) {
+            if (!manual) {
+                manual = manual_directory_uri(source.path);
+            }
+            if (!manual->empty()) { // D264: the chapter section that shows the code, else the index
+                const auto* chapter =
+                    explanation->chapters.empty() ? nullptr : &explanation->chapters[0];
+                std::string href = *manual;
+                href += chapter ? chapter->file : "13-diagnostics.md";
+                href += '#';
+                href += chapter && *chapter->anchor ? chapter->anchor : "code-index";
+                item.set("codeDescription", Json::object().set("href", Json::string(href)));
+            }
+        }
         diagnostics.push(std::move(item));
     }
     if (!analysis.context_note.empty()) {
@@ -117,6 +151,26 @@ Json Server::diagnostics(const Analysis& analysis) const {
                 .set("tags", Json::array().push(Json::number(1))));
     }
     return diagnostics;
+}
+// Hover on a compiler diagnostic's range: the explain text of its code (D264). Own-file errors
+// only.
+std::optional<std::pair<Span, std::string>> Server::diagnostic_hover(const Analysis& analysis,
+                                                                     size_t offset) const {
+    const auto& source = *analysis.source;
+    for (const auto& diagnostic : source.diagnostics) {
+        const auto where = diagnostic.location.value_or(source.locate(diagnostic.span));
+        if (where.file != source.path && path_key(where.file) != path_key(source.path)) {
+            continue;
+        }
+        if (offset < diagnostic.span.start || offset > diagnostic.span.end) {
+            continue;
+        }
+        if (const auto explanation = explain_diagnostic(diagnostic.code)) {
+            return std::pair{diagnostic.span,
+                             explain_markdown(*explanation, manual_directory_uri(source.path))};
+        }
+    }
+    return std::nullopt;
 }
 void Server::publish(Document& document) {
     if (!document.analysis || document.analysis->version != document.version ||

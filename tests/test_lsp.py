@@ -738,7 +738,8 @@ class LspTests(unittest.TestCase):
                                                        'position':position(text,index+1,False)})
         self.assertIn('let count: i32',hover('count',1)['contents']['value'],'checked before the error')
         self.assertIn('struct Point',hover('Point',0)['contents']['value'],'declarations stay indexed')
-        self.assertIsNone(hover('missing'))
+        # No symbol under the unresolved name; since D264 the error range explains its code.
+        self.assertTrue(hover('missing')['contents']['value'].startswith('**E0100**'))
         for needle,occurrence in (('pt.sum',0),('measure',1),('pick',1),('k)',0)):
             client.result('textDocument/definition',{'textDocument':{'uri':uri(main)},
                 'position':position(text,text.index(needle)+1,False)})
@@ -1384,6 +1385,29 @@ class LspTests(unittest.TestCase):
         after=client.result('crux/stats',{})
         self.assertIn('fresh_limit',got)
         self.assertEqual(after['probe_disk_trusted'],before['probe_disk_trusted'],'the event ends the trust')
+        self.assertEqual(client.stop(),0)
+
+    def test_diagnostic_code_description_and_hover_explain(self):
+        # D264: a diagnostic whose code is in the manual index links to its chapter section when
+        # the repo's docs/manual exists above the file; hovering the error range explains the code.
+        self.write('docs/manual/13-diagnostics.md','# stub\n')
+        text='module main;\n\nfn main(): i32 {\n    let flag: i32 = true;\n    return flag;\n}\n'
+        path=self.write('main.cx',text)
+        client=self.client()
+        client.open(path,text)
+        found=[d for d in client.diagnostics(path)['diagnostics'] if d.get('code')=='E0102']
+        self.assertEqual(len(found),1)
+        self.assertEqual(found[0]['codeDescription']['href'],
+                         uri(self.root/'docs'/'manual')+'/03-types.md#conversions')
+        at=text.index('true')
+        hover=client.result('textDocument/hover',{'textDocument':{'uri':uri(path)},
+                                                  'position':position(text,at+1,False)})
+        self.assertIn('**E0102**: type mismatch',hover['contents']['value'])
+        self.assertIn('Manual: [chapter',hover['contents']['value'])
+        self.assertEqual(hover['range'],found[0]['range'])
+        elsewhere=client.result('textDocument/hover',{'textDocument':{'uri':uri(path)},
+                                                      'position':position(text,text.index('main()'),False)})
+        self.assertNotIn('E0102',json.dumps(elsewhere))
         self.assertEqual(client.stop(),0)
 
     def test_cancelled_probe_recheck_leaves_a_complete_base(self):

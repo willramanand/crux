@@ -154,6 +154,8 @@ class Server {
     Json location(const Analysis& analysis, const Location& where) const;
     Span foreign_anchor(const Analysis& analysis, const std::string& file) const;
     Json diagnostics(const Analysis& analysis) const;
+    std::optional<std::pair<Span, std::string>> diagnostic_hover(const Analysis& analysis,
+                                                                 size_t offset) const;
     void publish(Document& document);
     void publish_refused(Document& document);
     // ----- notifications -----
