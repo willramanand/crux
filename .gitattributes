@@ -27,3 +27,5 @@ docs/hardening-debt.md merge=union
 third_party/compiler-rt/** -text
 # Vendored C pipeline license texts (vendored-c.md): bytes must match MANIFEST license_sha256.
 third_party/vendor/** -text
+# Recipes are our own text (not hashed): LF in the index, whatever the editor wrote (c-vendor-5 nit).
+third_party/vendor/**/recipe.toml text eol=lf
