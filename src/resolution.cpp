@@ -212,12 +212,13 @@ Span member_after(const std::string& text, size_t after) {
 }
 namespace {
 SymbolReference described(const Unit& owner, SymbolReference::Kind kind, Span declaration,
-                          std::string detail) {
+                          std::string detail, bool public_symbol = false) {
     SymbolReference result;
     result.kind = kind;
     result.target = owner.source->path;
     result.declaration = declaration;
     result.detail = std::move(detail);
+    result.public_symbol = public_symbol;
     return result;
 }
 Span first_or(const std::vector<Span>& names, Span fallback, bool last = false) {
@@ -232,24 +233,27 @@ SymbolReference describe(const Unit& owner, const Function& function) {
     const bool method = function.name.find('.') != std::string::npos;
     return described(owner, method ? SymbolReference::Method : SymbolReference::Function,
                      first_or(names, function.span, true),
-                     module_line(owner.module) + display_function(function));
+                     module_line(owner.module) + display_function(function),
+                     function.public_symbol);
 }
 SymbolReference describe(const Unit& owner, const Structure& structure) {
     const auto names = keyword_path(owner.source->text, structure.span, "struct");
     return described(owner, SymbolReference::Structure, first_or(names, structure.span),
                      module_line(owner.module) + (structure.public_symbol ? "pub " : "") +
-                         "struct " + structure.name);
+                         "struct " + structure.name,
+                     structure.public_symbol);
 }
 SymbolReference describe(const Unit& owner, const Structure& structure, const Field& field) {
     auto span = identifier_span(owner.source->text, field.span, field.name);
     return described(owner, SymbolReference::Field, span.end ? span : field.span,
-                     structure.name + '.' + display_field(field));
+                     structure.name + '.' + display_field(field), field.public_symbol);
 }
 SymbolReference describe(const Unit& owner, const Enumeration& enumeration) {
     const auto names = keyword_path(owner.source->text, enumeration.span, "enum");
     return described(owner, SymbolReference::Enumeration, first_or(names, enumeration.span),
                      module_line(owner.module) + (enumeration.public_symbol ? "pub " : "") +
-                         "enum " + enumeration.name);
+                         "enum " + enumeration.name,
+                     enumeration.public_symbol);
 }
 SymbolReference describe(const Unit& owner, const Enumeration& enumeration, size_t variant) {
     const auto& selected = enumeration.variants.at(variant);
@@ -261,7 +265,8 @@ SymbolReference describe(const Unit& owner, const Constant& constant) {
     const auto names = keyword_path(owner.source->text, constant.span, "const");
     return described(owner, SymbolReference::Constant, first_or(names, constant.span),
                      module_line(owner.module) + (constant.public_symbol ? "pub " : "") + "const " +
-                         constant.name + ": " + display_type(constant.type));
+                         constant.name + ": " + display_type(constant.type),
+                     constant.public_symbol);
 }
 SymbolReference describe(const Unit& owner, const TypeAlias& alias) {
     const auto names = keyword_path(owner.source->text, alias.span, "type");
@@ -278,7 +283,8 @@ SymbolReference describe(const Unit& owner, const TypeAlias& alias) {
             }
         }
     }
-    return described(owner, SymbolReference::Alias, first_or(names, alias.span), std::move(detail));
+    return described(owner, SymbolReference::Alias, first_or(names, alias.span), std::move(detail),
+                     alias.public_symbol);
 }
 SymbolReference describe_module(const Unit& owner) {
     const auto& text = owner.source->text;

@@ -54,16 +54,6 @@ uint32_t type_of(SymbolReference::Kind kind) {
     }
     return Variable;
 }
-bool declared_public(const SymbolReference& reference) {
-    const auto& detail = reference.detail;
-    if (reference.kind == SymbolReference::Field) {
-        // A field's detail is `Owner.pub name: T` (resolution.cpp display_field): `pub` after
-        // the owner's dot, before the type's colon.
-        const auto at = detail.find(".pub ");
-        return at != std::string::npos && at < detail.find(':');
-    }
-    return detail.rfind("pub ", 0) == 0 || detail.find("\npub ") != std::string::npos;
-}
 uint32_t modifiers_of(const SymbolReference& reference) {
     uint32_t bits = 0;
     if (reference.file == reference.target && reference.span.start == reference.declaration.start &&
@@ -76,7 +66,7 @@ uint32_t modifiers_of(const SymbolReference& reference) {
     if (reference.kind == SymbolReference::Local && reference.detail.rfind("var ", 0) == 0) {
         bits |= Mutable;
     }
-    if (reference.kind != SymbolReference::Local && declared_public(reference)) {
+    if (reference.kind != SymbolReference::Local && reference.public_symbol) {
         bits |= Public;
     }
     return bits;

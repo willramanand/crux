@@ -1203,11 +1203,12 @@ struct SymbolReference {
         Module,
         Alias
     } kind = Local;
-    std::string file;   // source path containing the identifier
-    Span span;          // identifier bytes at the use or declaration
-    std::string target; // defining source path
-    Span declaration;   // defining identifier bytes
-    std::string detail; // rendered declaration for hover
+    std::string file;           // source path containing the identifier
+    Span span;                  // identifier bytes at the use or declaration
+    std::string target;         // defining source path
+    Span declaration;           // defining identifier bytes
+    std::string detail;         // rendered declaration for hover
+    bool public_symbol = false; // declared `pub` (semantic tokens' `public` modifier)
 };
 // Completion probe (editor-tooling-r3.md D207): the editor re-analyzes its text with
 // `probe_identifier` at the cursor; the first lookup of that name that fails in the root unit
