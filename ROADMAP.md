@@ -330,7 +330,9 @@ Why here: every later lowering feature ships its debug info from day one (rule a
         8-byte words (D47); ops / traps / aggregates O0 + O2 Win + Linux
   - [x] Step 4 wrapping operators `+% -% *%`, unary `-%`, compound forms, every width (D49); extern C i128 =
         D532 (no surface until R6 / M3)
-  - [ ] Step 5 boundary matrix + docs, 6 phase end (`int128.md` Steps)
+  - [x] Step 5 boundary matrix (`test_int128_matrix`: 6.5k checks, folded <-> param-fed <-> E0501 / trap) + docs,
+        capabilities `int128` / `wrapping_operators` (D533)
+  - [ ] Step 6 phase end + security review (`int128.md` Steps)
 - [ ] Layout + ABI: 16-byte alignment (x86-64 + AArch64 datalayout), `extern C` params / returns match clang
       `__int128` (C twin call test both ways), Direct-passing leaf rules (`direct_result_leaves`)
 - [ ] Runtime helpers: 128-bit div / rem / mul-overflow / float conversion (`__divti3`, `__udivti3`, `__muloti4`,
