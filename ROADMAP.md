@@ -296,6 +296,9 @@ Why here: every later lowering feature ships its debug info from day one (rule a
       Utf8Error` (general unsafe + raw memory: H2)
 - [ ] `StringView`/`String` names need explicit import; literals typed without import
 - [ ] Owned `String` + lossy replacement NOT in R2 (allocator, R5)
+- [ ] F0 text syntax (`docs/architecture/string-format.md` F0): `$"..."` / raw `"""` / `$$"""` lexing +
+      AST, const `+` + const interpolation folding (D601, D607), runtime holes = error until R5 (D600),
+      formatter + grammars + LSP inside holes. Check: string-format.md verification (lexer tables, fold IR)
 
 ## R3 Editor tooling E0/E1 (LSP + Zed + VS Code) — main focus after R2
 
@@ -577,6 +580,10 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
 - [ ] Allocator interface, `ArrayList<T>` growable (name: user 2026-11-20; contiguous + grows; never `Vec`:
   `Vec2` / `Vec3` / `Vec4` stay free for math), owned `String` (`String.from`), checked `from_utf8`
 - [ ] Map/Set, formatting into writers, binary primitives
+- [ ] F1 interpolation handlers (`string-format.md` F1): sealed std handler set (Writer, Buffer.try_write,
+      String.format / append, lazy assert), C#-subset numeric formats checked at compile time (D610-D614).
+      Check: .NET-invariant output vectors, 0 allocations for Writer / Buffer, short-circuit side-effect tests
+      (F2 user `Format` / handler interfaces: after spec §11 interfaces)
 
 ## R6 OS layer (C interop M3a-c first) — split R6a (minimum for fmt + compiler) / R6b (rest), see Order
 

@@ -385,7 +385,7 @@ let name = String.from("Will");
 - C strings require explicit termination and embedded-NUL validation. Native text is not implicitly a `char*`.
 - Fixed arrays use `T[N]`; initializers use `[a, b, c]` with an expected element type. Indexing is bounds checked. Dynamic arrays own contiguous elements, and growth is prohibited during conflicting loans.
 - Slice representation includes length. v0 exposes borrowed slices through compiler-known view types and operations, not an unrestricted user mechanism for returning references.
-- Formatting into a writer/buffer is distinct from allocating formatted text. Format-literal checking is a bounded compiler-supported operation, not a general macro expansion interface.
+- Formatting into a writer/buffer is distinct from allocating formatted text. Format-literal checking is a bounded compiler-supported operation, not a general macro expansion interface. Interpolated strings (`$"...{expr,align:format}..."`), raw literals (`"""`) and constant-only `+` on text follow C# with the deviations in `docs/architecture/string-format.md`: no bare allocating interpolation, invariant formatting, compile-time format checks.
 - Allocator choice is visible at owning-container construction; default-allocator conveniences must be documented. Allocation-free `std` facilities require no scheduler or allocator.
 
 ## 11. Generics, interfaces, and closures â€” later milestone
