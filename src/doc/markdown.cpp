@@ -12,7 +12,7 @@
 
 // A line-for-line port of scripts/build_manual.py's Converter: each function names the Python
 // method it mirrors, and regexes are spelled out as scans with the same match rules (Python `\s`
-// / `\w`; a non-ASCII byte counts as a word character, D321).
+// / `\w`; a non-ASCII byte counts as a word character, D322).
 namespace crux::doc {
 namespace {
 
@@ -106,10 +106,24 @@ std::string repr(std::string_view text) {
             : '\'';
     std::string out(1, quote);
     for (char c : text) {
+        auto byte = static_cast<unsigned char>(c);
         if (c == '\\' || c == quote) {
             out += '\\';
+            out += c;
+        } else if (c == '\t') {
+            out += "\\t";
+        } else if (c == '\n') {
+            out += "\\n";
+        } else if (c == '\r') {
+            out += "\\r";
+        } else if (byte < 0x20 || byte == 0x7f) {
+            static constexpr char hex[] = "0123456789abcdef";
+            out += "\\x";
+            out += hex[byte >> 4];
+            out += hex[byte & 15];
+        } else {
+            out += c; // non-ASCII passes through (Python escapes non-printable code points)
         }
-        out += c;
     }
     return out + quote;
 }

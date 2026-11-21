@@ -229,6 +229,16 @@
    "name": "err table cells",
    "markdown": "| a | b |\n|---|---|\n| c |\n",
    "error": "3: table row has 1 cells, header has 2"
+  },
+  {
+   "name": "err link target takes a backtick",
+   "markdown": "[a](https://x`y) `z\n",
+   "error": "1: unbalanced inline code backtick"
+  },
+  {
+   "name": "err link target repr escapes control bytes",
+   "markdown": "bad [a](x\u0001\u007fy.md)\n",
+   "error": "1: dangling chapter link 'x\\x01\\x7fy.md'"
   }
  ]
 }

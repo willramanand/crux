@@ -81,6 +81,7 @@ std::string spell_module(std::string_view dotted) {
 std::vector<DocLink> doc_links(std::string_view text, Span doc) {
     std::vector<DocLink> links;
     bool fence = false;
+    bool code = false; // an inline code span opened on an earlier line of the paragraph
     size_t line = doc.start;
     while (line < doc.end && line < text.size()) {
         size_t end = std::min(text.find('\n', line), std::min<size_t>(doc.end, text.size()));
@@ -94,7 +95,11 @@ std::vector<DocLink> doc_links(std::string_view text, Span doc) {
         std::string_view stripped = trim(content);
         if (stripped.starts_with("```")) {
             fence = !fence;
-        } else if (!fence) {
+            code = false;
+        } else if (stripped.empty() || stripped.starts_with('@')) {
+            code = false; // a paragraph / tag ends; Markdown joins only its own lines
+        }
+        if (!fence && !stripped.starts_with("```")) {
             if (stripped.starts_with("@see") && stripped.size() > 4 && blank(stripped[4])) {
                 size_t start = at + (stripped.data() - content.data()) + 4;
                 while (start < end && blank(text[start])) {
@@ -113,7 +118,7 @@ std::vector<DocLink> doc_links(std::string_view text, Span doc) {
                 if (start < end && !blank(text[start]) && text[start] != '}') {
                     continue; // `{@linkx`
                 }
-                if (std::count(text.begin() + at, text.begin() + open, '`') % 2 == 1) {
+                if (code != (std::count(text.begin() + at, text.begin() + open, '`') % 2 == 1)) {
                     continue; // inside an inline code span
                 }
                 while (start < end && blank(text[start])) {
@@ -126,6 +131,7 @@ std::vector<DocLink> doc_links(std::string_view text, Span doc) {
                                  std::string(trim(text.substr(stop, label_end - stop))),
                                  {start, stop}});
             }
+            code = code != (std::count(text.begin() + at, text.begin() + end, '`') % 2 == 1);
         }
         line = end + 1;
     }

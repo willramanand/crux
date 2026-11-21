@@ -2913,6 +2913,20 @@ fn main():i32{
                         json.dumps(main.parent.as_posix()) + '\nsource_root="."\nentry="main.cx"\n')
         result = self.invoke("doc", main, "--source-plan", plan, "--format", "json")
         self.assertEqual(result.returncode, 0, result.stderr)
+        modules = json.loads(result.stdout)["modules"]
+        geo = next(m for m in modules if m["path"].endswith("geo"))
+        self.assertEqual([(link["path"], link["target"]) for link in geo["links"]],
+                         [("util", "p_main::util"), ("util::f", "p_main::util::f")])
+        ids = {m["path"] for m in modules} | {i["id"] for m in modules for i in m["items"]}
+        self.assertLessEqual({link["target"] for link in geo["links"]}, ids)
+        # A code span opened on one `///` line and closed on the next is one span (Markdown joins
+        # paragraph lines), so `{@link` inside it is not a link; a blank line ends the paragraph.
+        spanning = self.fixture("module m;\n/// F `a\n/// {@link nope}` b.\n///\n/// `c\n///\n"
+                                "/// {@link f}`.\nfn f() {}\nfn main() {}")
+        result = self.invoke("doc", spanning, "--format", "json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        item = json.loads(result.stdout)["modules"][0]["items"][0]
+        self.assertEqual([link["target"] for link in item["links"]], ["m::f"])
         empty = self.fixture("module m;\n/// F {@link}.\nfn main() {}")
         result = self.invoke("doc", empty, "--format", "json")
         self.assertIn(": error E0705: empty doc link", result.stderr)

@@ -75,7 +75,9 @@ class Converter:
         while pos < len(text):
             char = text[pos]
             if char == "`":
-                end = text.index("`", pos + 1)
+                end = text.find("`", pos + 1)
+                if end < 0:  # a link target took the pair's other half: "[a](#x`y) `z"
+                    self.fail(line_no, "unbalanced inline code backtick")
                 out.append(self.plain_text(buf, line_no))
                 buf = ""
                 out.append(f"\x00{len(held)}\x00")
