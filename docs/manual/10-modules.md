@@ -1,0 +1,154 @@
+# Modules, `pub` and imports
+
+Every Crux file is one module. A module's path is its place below the module root: `shapes::geometry` lives in
+`shapes/geometry.cx`. There are no header files and no textual includes (unlike C), and no `mod` tree to
+declare (unlike Rust): an `import` finds the file, and only items marked `pub` are visible outside it.
+
+## A module and its importer
+
+```crux file=shapes/geometry.cx
+module shapes::geometry;
+
+pub const unit: i32 = 1;
+
+pub struct Size {
+    pub width: i32;
+    pub height: i32;
+    id: i32;
+}
+
+pub fn square(side: i32): Size {
+    return { width: side, height: side, id: unit };
+}
+
+pub fn area(size: &Size): i32 {
+    return size.width * size.height;
+}
+
+fn checksum(size: &Size): i32 {
+    return size.id;
+}
+```
+
+```crux run expect-exit=14 file=main.cx
+module modules::app;
+
+import shapes::geometry;
+import shapes::geometry::Size;
+import shapes::geometry::area as measure;
+import shapes::geometry as geo;
+
+fn main(): i32 {
+    let size: Size = geometry::square(3);
+    let other = geo::square(2);
+    return measure(&size) + geo::area(&other) + geometry::unit;
+}
+```
+
+- `module a::b;` is the first line of every file. The importer's own name is free; an imported file must
+  declare the path it was found at.
+- `import shapes::geometry;` binds the last segment, `geometry`, as a module name: its items are
+  `geometry::square`, `geometry::unit`.
+- `import shapes::geometry::Size;` imports one item (a type, function or constant) under its own name.
+- `as` renames either form: `import shapes::geometry as geo;`, `import shapes::geometry::area as measure;`.
+- Imports are explicit. A full path that was never imported (`shapes::geometry::unit` with no `import`) is
+  `E0110`, and so is an import with no file behind it.
+- Here `main.cx` sits at the module root. `cruxc run main.cx` uses the entry file's directory as the root;
+  `--module-root DIR` names another one (chapter 2).
+
+## Visibility
+
+`pub` works per item and per field. Without it, a function, type, constant or field is private to its module.
+Struct fields are private by default even in a `pub struct`, so a module can hand out values whose insides
+only it can touch: `Size.id` above is readable inside `shapes::geometry`, never outside.
+
+Using a private item from another module is `E0111`:
+
+```crux file=shapes/geometry.cx
+module shapes::geometry;
+
+pub struct Size {
+    pub width: i32;
+    id: i32;
+}
+
+pub fn square(side: i32): Size {
+    return { width: side, id: 7 };
+}
+```
+
+```crux expect-error=E0111 file=main.cx
+module modules::private_field;
+
+import shapes::geometry;
+
+fn main(): i32 {
+    let size = geometry::square(3);
+    return size.id;
+}
+```
+
+A private field also means other modules cannot build the struct with `{ ... }` (also `E0111`): they call a
+`pub fn` the owning module provides (`square` here), the way a Rust module hides fields behind a constructor.
+
+## The path must match the file
+
+An imported file that declares a different module than its path says is `E0112`:
+
+```crux file=shapes/geometry.cx
+module shapes::geometric;
+
+pub fn side(): i32 {
+    return 2;
+}
+```
+
+```crux expect-error=E0112 file=main.cx
+module modules::mismatch;
+
+import shapes::geometry;
+
+fn main(): i32 {
+    return geometry::side();
+}
+```
+
+Related module errors: `E0113` (a dependency alias clashes with a local module), `E0114` (a module resolves
+outside the declared root), `E0115` (both a legacy `.crn` and a `.cx` file exist for one module). The full
+list is in chapter 13.
+
+## Packages
+
+A `crux` project (chapter 2) can depend on another package. The dependency is named in `crux.toml` and
+imported by its alias like a module; its entry file's `pub` items are what the importer sees:
+
+```text
+# vortex-packer/crux.toml
+[package]
+name = "vortex-packer"
+version = "0.1.0"
+entry = "src/main.cx"
+
+[dependencies]
+vortex_common = { path = "../vortex-common", version = "0.1.0" }
+```
+
+```crux ignore
+module main;
+import vortex_common;
+
+fn main(): i32 {
+    if (vortex_common::value() == 42) {
+        return 0;
+    }
+    return 1;
+}
+```
+
+The block above is not run here because it needs the second package: the full example is
+`examples/packages/` (`crux run --manifest-path examples/packages/vortex-packer/crux.toml --offline`). Only
+local `path` dependencies exist today; `crux fetch` writes `crux.lock` and `--locked` refuses to change it.
+
+Not yet: re-exports (an imported name is never visible to the importer's importers), glob imports, import
+cycles (`E0901`: two modules cannot import each other) and a standard library tree. `std::...` paths resolve
+like any other module below the root today (`examples/imports/`).
