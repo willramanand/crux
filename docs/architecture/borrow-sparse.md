@@ -1083,10 +1083,32 @@ ctest 0 E9000, DENSE=1 forward-work 0 diffs, SPARSE 8n chain / depth / nloops3 <
   over-approx). `active_c`: candidates (root list, conflicting, not permitted) -> bases of L + children
   -> up-walk -> holder region (borrowers / deferred / held under limit) -> exact permits check; value-less
   held entries direct. CROSSCHECK: `active_c` == explicit conflicting set per access (E9000 on diff).
-- [ ] sp6g2 direct-parent child edges (Access carries the dereferenced refs' loans; query BFS closure),
-  edges recorded under SPARSE always (n not n^2 on chain), C charged; maintained region -> holders index
-  (no per-query holder scan); close: per-root list (roots with scope >= level) = C for `outliving_loan`,
-  H == C there too.
+- [x] sp6g2 direct-parent child edges (Access carries the dereferenced refs' loans; query BFS closure),
+  edges recorded under SPARSE always (n not n^2 on chain), C charged; close: per-root list (roots with
+  scope >= level) = C for `outliving_loan`, H == C there too. Maintained region -> holders index split
+  to sp6g2b. Notes: `Access::parents` (6 deref sites + the Assign handle reservation) = the loans whose
+  permits make `permits`, so permits(k) = {k} + permits(parents) and "a reference can permit L" iff its
+  loan is L or a BFS descendant of L. Edges in every sparse-body pass (oracle-first dense pass too: extra
+  edges only widen candidates; exact check filters), 1 unit per parent; `loans_by_root` sparse only
+  (review carry; regions table already sparse only); `Access::parents` filled only in sparse bodies
+  (IdSet is interned + charged: dense forward-work was +2n units on indirect / reborrows before the
+  guard). C runs charged beside H (H decides until sp6g3); one joint walk per query (all candidates'
+  closure + regions once; per-candidate walks made reborrows n^3: phase 2 sees later loans of the
+  root as candidates); holders scanned only when a candidate survives (per-query scan = debt ->
+  sp6g2b). Close C candidates
+  = `close`'s scope-list roots with root_scopes >= level (a4: only these can sit at `level`), lowest
+  live id; CROSSCHECK H == C at every sparse close. CROSSCHECK access: C set == explicit and C empty
+  iff H misses. test_sparse_c_side: + grandchild (needs closure), close cases (store raises E0204
+  first: user code found no reachable close E0204, so close C is H == C on null both sides; debt);
+  stubbed `active_c` (return {}) -> E9000 on the rejects (shown in scratch). SPARSE units (n..8n) vs
+  sp6g1: chain 26820 / depth 27768 / nloops3 324352 / breaks 21914 unchanged; nloops2 55606 (+16.7%,
+  4n/n 5.45 was 5.15), indirect 50048 (+10.6%, 3.98), defers 18110 (+9.7%, 3.86), reborrows 429556
+  (was 24958; 4n/n 11.5, C alone is O(n) per access there, sp6 §6 "reborrows access: H O(1)") ->
+  sp6g bench target (4n/n <= 4.4) met on indirect / defers, missed on reborrows + nloops2 until the
+  sp6g3 dovetail (first done decides: reborrows -> H). DENSE forward-work 28 shape programs 0 diffs.
+- [ ] sp6g2b maintained region -> holders index (no per-query holder scan): every write that gives a
+  local a region (store_value, keyed phi slot, local_mut sites that edit references) audited; CROSSCHECK
+  index ⊇ live holders.
 - [ ] sp6g3 dovetail: H / C interleaved step for step on one meter, first done decides (access +
   close); permits hook (CROSSCHECK: I7 permits == own + parents' permits per new reference); bench
   nloops2 / reborrows / defers / indirect under SPARSE (4n/n <= 4.4 where §6 predicts linear); --oracle
