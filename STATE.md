@@ -16,8 +16,8 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
   resolution index, `crux lsp` (bounded, backpressure, cancel ids), diagnostics/symbols/hover/def/format.
 ## Next
 Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 3 lanes, order = ROADMAP "Order" block.
-**NEXT A:** R4a+ sp6d3 seam (borrow-sparse.md Notes `### sp6d plan fix` slice sp6d3; D186 D188 D189).
-  sp6d2 done (`r4ap-sp6d2`, Notes `### sp6d2`): replay carry (E0002-only swallow, log `out`), `Graph::addressed` A, `full_plain` / `full_addressed`, `for_each_edge_death` + `for_each_exit(h, c)` canonical points D187, D400 (c uncharged, units ==); 32 shapes 0 diffs, --oracle hard 0 soft 0. Lane A next free D401 (D190+ taken).
+**NEXT A:** R4a+ sp6d4 index-only prune (borrow-sparse.md Notes `### sp6d plan fix` slice sp6d4; debt lines R4a+ sp6d3 in `docs/hardening-debt.md`).
+  sp6d3 done (`r4ap-sp6d3`, Notes `### sp6d3`): replay bare-Stop restore, canon shapes test, key-aware merge + D186 mask (unite / local_mut revive / sparse == D189), A guard -> dense rerun D188, A widened D401 (45 -> 0 misses), mask flag D402; --oracle hard 0 soft 0, vs base hard 0 soft 105, forward-work 0 diffs. Lane A next free D403.
   sp6a + gate fix done (`r4ap-gatefix`: G8 clean to f4d38c7, ~32 newer lane B/C tidy errors -> debt; nested-loops cap 15 s D181 -> 10 s at sp7). Baseline 735f079 `C:\repos\tmp\r4ap\sp6base\`
   (vs it hard 0 per slice); base `C:\repos\tmp\r4ap\base\` kept to sp8. nloops3 14.65 debt to sp6i. User review: D151-D170, D181-D189, D400.
 **NEXT B:** H1.2 types + variables (ROADMAP ## H1, debug-sanitizers.md H1.2 = `### 2` + audit D289). H1.1 done (`h1-1-lines`, Notes `- 1`: CU/file/subprogram/lexical blocks, `!dbg` incl. checks/cleanup/panic, cruxc-internal `--debug` + `--remap-path-prefix` D294, G11 debugger gate D292, D293; debt lines `debug |` in hardening-debt.md). gdb + cdb absent = user installs (D290, G11 red until then). R3d step 8 DAP after H1.3 (D269). Lane B next free D295. User review: D292-D294.

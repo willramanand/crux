@@ -183,6 +183,14 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   are scanned at most twice (purity prefix, whole-block purity, memoized chase), bounded by the instructions +
   blocks liveness already charges; the A-split second full table skips its row charge. Keeps forward-work units
   == sp6d slice 1 (0 diffs gate). Alt: charge 1 per chased block / scanned instruction (units shift, re-record).
+- D401 (sp6d3, builder call): A (D186) widened to every loan root the checker takes implicitly: projected
+  assignment targets (owner-handle reservation), `Index` bases (held while the index runs), reference parameters
+  (reborrows through signature loans). The plan's A gave 45 misses on the fast corpus (all reran dense, verdicts
+  unchanged); now 0. Signature loans themselves + global roots skip the guard. Alt: keep plan A, accept the
+  dense reruns (no sp6d4 gain on those bodies).
+- D402 (sp6d3, builder call): the D186 mask is a thread-local flag set for the sparse run (RAII in `run()`), read
+  by StateTraits::masked(); the mask's index lookups are uncharged (only on locals with references; units ==
+  the sp6d2 tip). Alt: an engine bit per state (bigger copy / ==) or charge 1 per lookup (units shift).
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
 - sp1 [S] Harness, no engine change. `CRUX_INTERNAL_BORROW_LOG=<dir>` in `check_borrow_functions` (:2707): one JSON
@@ -737,7 +745,7 @@ Calls (planner defaults, lead-accepted 2026-11-21; user may overrule):
   `for_each_exit(point, f(h, c))`; `full` CSR split into plain / addressed by A; `check()`: per row, full(h) live at
   first_record == live at c. Check: forward-work on the 32 shape programs 0 diffs vs slice-1 tip (DENSE + SPARSE);
   CLOSE_CHECK fast ctest 0 E9000; harness `test_exit_canon` (breaks(5): 6 rows, 1 c; `{ discard b0; break; }` own c).
-- [ ] sp6d3 [O] Seam, prune still dense: key-aware merge, masked unite, revive, sparse ==, A guard -> D188 rerun in
+- [x] sp6d3 [O] (branch `r4ap-sp6d3`; done, notes below) Seam, prune still dense: key-aware merge, masked unite, revive, sparse ==, A guard -> D188 rerun in
   `check_body` :3742 (reuse :3787 + D184 meter). Test fault `SPARSE_FAULT=addressed` (A = {}). Check: --oracle fast
   hard 0 soft 0; vs base hard 0 soft 105 (`moved here`); DENSE=1 forward-work 0 diffs; `addressed_misses=0` on the
   fast corpus; harness `test_addressed_miss_runs_dense` (fault -> verdicts == dense, misses > 0).
@@ -784,3 +792,22 @@ Calls (planner defaults, lead-accepted 2026-11-21; user may overrule):
   slice-1 tip (units equal, D400); `test_exit_canon` breaks(5) rows 6 / points 1, `{ discard b0; break; }` 6 / 2;
   --oracle fast hard 0 soft 0 (replays 254, 374280 units); vs sp6base hard 0 soft 105 (all `moved here`, units
   differ 0); CLOSE_CHECK fast ctest 0 E9000.
+
+### sp6d3 (branch `r4ap-sp6d3`; seam, prune still dense)
+- Review carry first: a dense replay throwing a Stop that adds nothing in this source restores the sparse
+  diagnostics (test hook `SPARSE_FAULT=replay_stop`; test fails without the restore: 0 E9000 != 2);
+  `test_exit_canon_shapes` checks canonical points directly, CLOSE_CHECK on + off (pure chain under nested
+  `if`s, exit-successor stop with impure / branching tails, impure `let` + own read in a break, nested loops).
+- Seam: `Locals::merge` passes the symbol to the join; mask flag `stale_masked()` on for the sparse run (D402);
+  `Dense::unite` drops a side's refs for a local that side does not index; `local_mut` clears refs of an
+  unindexed local before the write (revive); sparse `==` also compares the `borrowers_` id (D189). With prune
+  still dense no stale refs exist, so all three are no-ops here (sp6d4 makes them live).
+- A guard (D188): `add_loan` with a local / parameter root outside A (sparse) throws `AddressedMiss` (CLOSE_CHECK:
+  E9000 first); `check_body` erases the body's diagnostics, cuts its facts, reruns dense on the shared meter and
+  takes that result whole. Borrow log `"miss":true`; `borrow_diff` info line `addressed misses N`. Fault
+  `SPARSE_FAULT=addressed` = A {} (no E9000). A widened per D401 (plan A: 45 misses -> 0).
+- Check: --oracle fast hard 0 soft 0 (replays 254, 374280 units = sp6d2, addressed misses 0); vs sp6base SPARSE
+  hard 0 soft 105 (all `moved here`), DENSE hard 0 soft 105 units differ 0; forward-work shapes corpus (36
+  programs, 74 lines per engine) DENSE 0 diffs and SPARSE 0 diffs vs main tip (so D189 cost no extra runs
+  there); `test_addressed_miss_runs_dense` (fault: misses f / bad / g, diagnostics + verdicts == dense; real A:
+  0 misses).
