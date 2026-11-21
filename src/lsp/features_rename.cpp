@@ -22,17 +22,39 @@ bool word(char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' ||
            static_cast<unsigned char>(c) >= 0x80;
 }
-// `at` sits inside a `//` comment on its line or an unclosed `/* */` before it (batch 18 review:
-// `// see import\nm::name()` is no symbol import). String literals are not scanned.
+// `at` sits inside a `//` comment, a `/* */` comment or a text literal (batch 18 review:
+// `// see import\nm::name()` is no symbol import). Scans forward from the file start the way the
+// lexer does (parser.cpp lex: block comments do not nest, `\` escapes in text), so a `/*` inside
+// a line comment or a text (`// src/*.cx`) opens nothing (batch 19 review).
 bool in_comment(const std::string& text, size_t at) {
-    const auto line = text.rfind('\n', at == 0 ? 0 : at - 1);
-    const auto start = line == std::string::npos ? 0 : line + 1;
-    if (const auto slash = text.find("//", start); slash != std::string::npos && slash < at) {
-        return true;
+    size_t i = 0;
+    while (i < at && i < text.size()) {
+        if (text.compare(i, 2, "//") == 0) {
+            const auto end = text.find('\n', i);
+            if (end == std::string::npos || end >= at) {
+                return true;
+            }
+            i = end + 1;
+        } else if (text.compare(i, 2, "/*") == 0) {
+            const auto end = text.find("*/", i + 2);
+            if (end == std::string::npos || end + 2 > at) {
+                return true;
+            }
+            i = end + 2;
+        } else if (text[i] == '"') {
+            ++i;
+            while (i < text.size() && text[i] != '"' && text[i] != '\n') {
+                i += text[i] == '\\' ? 2 : 1;
+            }
+            if (i >= at) {
+                return true;
+            }
+            ++i;
+        } else {
+            ++i;
+        }
     }
-    const auto open = text.rfind("/*", at);
-    const auto close = text.rfind("*/", at);
-    return open != std::string::npos && (close == std::string::npos || close < open);
+    return false;
 }
 // `m::name`: the site's own qualifier picks its module, so the bare new name cannot capture it.
 // A symbol import (`import m::name;`) binds `name` in the module, so it stays a collision

@@ -3165,7 +3165,8 @@ class LspTests(unittest.TestCase):
         # Batch 17 review BUG: a word just before `import` (a comment line, a block comment on
         # the same line) must not hide the symbol import -> still refused.
         version=3
-        for above in ('// helpers\n','/* uses shared */ '):
+        # Batch 19 review BUG: a `/*` inside a line comment (`// src/*.cx`) opens no block comment.
+        for above in ('// helpers\n','/* uses shared */ ','// src/*.cx\n'):
             with self.subTest(above=above):
                 text=bare.replace('import shared::answer;',above+'import shared::answer;')
                 self.assertEqual(self.recheck(client,helper,text,version),[]); version+=1
