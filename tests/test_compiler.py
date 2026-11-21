@@ -2480,8 +2480,7 @@ class CompilerTests(unittest.TestCase):
         # sp7 per-site meter: the forward-work line splits `units` by charging site; the split
         # sums to the total (the budget and perf-gate counter are unchanged) and a loop with a
         # borrow per level charges every site class, region included (nloops2: 424..3145 at
-        # 15..120); chain's loop makes no
-        # conflict query (interval 0) but walks regions.
+        # 15..120); chain's loop makes no conflict query (interval 0) but walks regions.
         for name,live in (("nloops2",5),("chain",3)):
             text=shapes.scaling_probes(8)[name].replace("fn f(","fn g(").replace("fn main() {}","")
             work=self.forward_work(text,f"sites_{name}")
@@ -2507,7 +2506,7 @@ class CompilerTests(unittest.TestCase):
     def scaling_units(self,name,n):
         """(borrow work units, source bytes, CPU seconds) of probe `name` at size n, budget lifted.
         A scale probe: the shipped engine, no CROSSCHECK oracle (dense, superlinear on these)."""
-        source=self.fixture("module scaling; "+shapes.scaling_probes(n)[name],f"scaling_{name}_{n}")
+        source=self.fixture("module scaling; "+shapes.gated_probes(n)[name],f"scaling_{name}_{n}")
         timing=source.parent/"timings.json"
         result=self.invoke("check",source,"--timings",timing,"--format","json","--borrow-work-scale","0",
                            env=SHIPPED_ENGINE)
@@ -2569,7 +2568,9 @@ class CompilerTests(unittest.TestCase):
         self.borrow_scaling({"breaks":15,"defers":50})
         # sp7 slice 4 (D431): a cut dovetail attempt pays its cap, not its whole lump, so nloops2
         # is linear (30 -> 120: 4.07; main 4.74, 15 -> 60 passes on main at 4.33, hence 30).
-        self.borrow_scaling({"nloops2":30})
+        # repoint (D442) is linear with it too (4.05; pre-D431 4.87): the evidence that the D433
+        # loan-liveness seam is not needed, pinned.
+        self.borrow_scaling({"nloops2":30,"repoint":30})
         self.borrow_growth({"nloops3":(15,11),"chain":(15,10)})
 
     def test_sparse_retains_linear(self):
@@ -2727,7 +2728,7 @@ class CompilerTests(unittest.TestCase):
         # (4.41 / 7.08 / 7.25).
         self.borrow_scaling({"depth":30,"breaks":30,"defers":200})
         # sp7 slice 4 (D431): nloops2 linear (see test_borrow_scaling), Release CPU ratio <= 6.
-        self.borrow_scaling({"nloops2":60},cpu_ratio=6)
+        self.borrow_scaling({"nloops2":60,"repoint":60},cpu_ratio=6)
         self.borrow_growth({"nloops3":(30,11),"chain":(30,11)})
 
     def test_borrow_work_counter(self):

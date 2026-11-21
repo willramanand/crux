@@ -113,11 +113,17 @@ def defers(n):
 def repoint(n):
     """`g`: n references r_i = &x_i, each in turn repointed (`r_i = &y`) and its old target
     written, all read at the end (sp7 slice 4 probe repoint, D433 seam trigger): every write is
-    a conflict query with n live holders. Measured only (not in scaling_probes, D442)."""
+    a conflict query with n live holders. Not in scaling_probes (bench / diff corpus unchanged,
+    D442): `gated_probes` feeds it to the borrow_scaling gate."""
     return ("fn g() { var y: i32 = 0; "
             +"".join(f"var x{i}: i32 = {i}; var r{i}: &i32 = &x{i}; " for i in range(n))
             +"".join(f"r{i} = &y; x{i} = 1; " for i in range(n))
             +"".join(f"discard r{i}; " for i in range(n))+"}")
+
+
+def gated_probes(n):
+    """scaling_probes(n) + the gate-only probes (repoint): {shape name: body}, same form."""
+    return scaling_probes(n) | {"repoint":repoint(n)+" fn main() {}"}
 
 
 def scaling_probes(n):

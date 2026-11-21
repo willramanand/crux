@@ -1509,7 +1509,8 @@ nloops2 within first cap.
 
 #### File map
 - src/borrowing.cpp: `charge` :160, `dovetail` :184 (S1); `permits_of` :2693, `escape_of` :2735 (S2); forward-work
-  line :5425 (S1 per-site counters `h_units c_units escape_units permit_units`); `active_h` :2761, `access` :3052,
+  line :5425 (S1 per-site counters `h_units c_units escape_units permit_units`: superseded by sp7c's
+  `site_*` split, Notes `### sp7 slice 3`); `active_h` :2761, `access` :3052,
   `outliving_loan` :3463 (S4).
 - src/borrow_sparse.hpp: `closure` :346 -> `fold`; `materialize` :276; `changed` :475 epoch (S4).
 - src/borrow_view.hpp: `held_`, `dirty_`, `unite` :184 (S3). borrow_undo.hpp unchanged.
