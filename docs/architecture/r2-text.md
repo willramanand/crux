@@ -19,7 +19,7 @@ text syntax. Owned `String`, allocation and lossy replacement wait for R5 (alloc
   them. `'x'` -> `Expr::Integer` with `literal = Char`, `b'x'` -> `Expr::Integer` with `literal = Byte`
   (type `u8`). No new `Expr` kind: borrow analysis (lane A) and lowering see an ordinary constant.
 - `c as <integer>` = `c as u32` then the normal checked integer cast; `as u32` / `as i64` / `as u64` emit no
-  instruction (same width or zext). `x as char` is rejected: `char.from_u32(x): ?char` is the one checked
+  instruction (same width or zext). `x as char` is rejected: `char.from_u32(x): char?` is the one checked
   entry (constant out of range = E0501; run time -> `null`). It is a `Cast` node with an optional target, so
   no new node kind either.
 - `StringView` (step 3) = `{ptr, len}` like `Slice<u8>` with a UTF-8 invariant; literals are static data.
@@ -92,4 +92,9 @@ fuzz seeds, security audit.
 
 - 1: `'` starts a char literal only when a closing `'` follows the scalar / escape (no lifetimes in Crux, so
   `'` has no other use). The token text stays the source spelling (formatter prints it verbatim); the parser
-  turns it into `Expr::Integer` with decimal `text` and `literal`.
+  turns it into `Expr::Integer` with decimal `text` and `literal`. `scan_char_literal` (source.cpp) is
+  shared by both, so validation lives in one place. `Type::bits("char") = 32`, `integer()` false: IR `i32`,
+  layout 4 bytes, compares unsigned. `char.from_u32` is intercepted by spelling in the checker (`hint`,
+  `validate_qualification`, Call) and becomes a `Cast` to `char?`; lowering `into` stores the
+  `x < 0xD800 || 0xE000 <= x <= 0x10FFFF` flag + value. Formatter prints `Token::Char` verbatim (checked by
+  hand). Debt: `hardening-debt.md` `char |` lines.

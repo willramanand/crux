@@ -3675,6 +3675,52 @@ fn main():i32{
                 self.assertEqual(len(linked.get(helper, [])), 1, (helper, linked))
                 self.assertEqual(linked[helper], ours[helper], helper)
 
+    CHAR_PROGRAM = (
+        "module chars; fn code(c: char): u32 { return c as u32; }"
+        "fn lower(c: char): bool { return c >= 'a' && c <= 'z'; }"
+        "fn main(): i32 { let a: char = 'a'; let nl = '\\n'; let smile = '\\u{1F600}';"
+        " let e = 'é'; let q = '\\''; let b: u8 = b'A';"
+        " var total: u32 = code(a) + code(nl) + (smile as u32) - 0x1F600 + code(e) + code(q);"
+        " if (lower(a) && !lower('Z') && a != smile && a < smile) { total += 1; }"
+        " let ok = char.from_u32(0x41); if (ok != null) { total += 1; }"
+        " var bad_in: u32 = 0xD800; let bad = char.from_u32(bad_in); if (bad == null) { total += 1; }"
+        " var top: u32 = 0x10FFFF; if (char.from_u32(top) != null) { total += 1; }"
+        " total += b as u32; return (total - 400) as i32; }")
+
+    def test_char_run(self):
+        # R2 step 1: 97 + 10 + 0 + 233 + 39, four checks true, + 65 -> 448 - 400.
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(self.CHAR_PROGRAM, exit_code=48, mode=mode)
+
+    def test_char_rejects(self):
+        lexer = {"''": "E0008", "'ab'": "E0008", "'\\u{D800}'": "E0008", "'\\u{110000}'": "E0008",
+                 "'\\q'": "E0008", "'\\u{}'": "E0008", "'\\u{1234567}'": "E0008",
+                 "b'é'": "E0009", "b'\\u{41}'": "E0009"}
+        for literal, code in lexer.items():
+            with self.subTest(literal=literal):
+                self.reject(f"module c; fn main() {{ let x = {literal}; }}", code)
+        self.reject("module c; fn main() { let x = 'a", "E0008")
+        checker = {"'a' + 'b'": "E0102", "'a' *% 'b'": "E0102", "'a' << 1": "E0102",
+                   "97 as char": "E0102", "'a' as f64": "E0102",
+                   "char.from_u32(0xD800)": "E0501", "char.from_u32(0x110000)": "E0501",
+                   "'\\u{1F600}' as u8": "E0501"}
+        for expression, code in checker.items():
+            with self.subTest(expression=expression):
+                self.reject(f"module c; fn main() {{ let x = {expression}; }}", code)
+        self.reject("module c; fn main() { let x: char = 97; }", "E0102")
+        self.accept("module c; fn main() { let x: char? = char.from_u32(0x10FFFF);"
+                    " let y = 'a' == 'b'; let z: u8 = b'\\n'; }")
+
+    def test_char_cast_ir(self):
+        # `c as u32` is the scalar itself: no zext / trunc / bitcast, the argument is returned.
+        for ir in self.generated_ir("module chars_ir; fn code(c: char): u32 { return c as u32; }"
+                                    "fn main(): i32 { return code('*') as i32; }"):
+            body = re.search(r"define [^\n]*\$code\(i32 %arg0\) \{\n(.*?)\n\}", ir, re.S)
+            self.assertIsNotNone(body, ir)
+            self.assertNotRegex(body.group(1), r"zext|sext|trunc|bitcast|icmp|call")
+            self.assertIn("ret i32", body.group(1))
+
     def test_int128_lowering(self):
         # R1d step 3: i128 / u128 arithmetic, shifts (D48), casts (D51), aggregates and
         # Direct-word results (D47) lower, run and trap like every other width.

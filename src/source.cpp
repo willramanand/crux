@@ -405,7 +405,7 @@ std::string decode_text(Source& source, const Token& token) {
             result += '\t';
         } else if (c == '0') {
             result += '\0';
-        } else if (c == '\\' || c == '"') {
+        } else if (c == '\\' || c == '"' || c == '\'') {
             result += c;
         } else if (c == 'u') {
             ++i;
@@ -438,6 +438,85 @@ std::string decode_text(Source& source, const Token& token) {
         }
     }
     return result;
+}
+uint32_t scan_char_literal(Source& source, size_t& at) {
+    const std::string& text = source.text;
+    const size_t start = at;
+    const bool byte = text[at] == 'b';
+    at += byte ? 2 : 1;
+    const char* what = byte ? "byte literal" : "char literal";
+    auto fail = [&](const std::string& message) {
+        source.fail("E0008", message, {start, std::min(at + 1, text.size())});
+    };
+    if (at >= text.size() || text[at] == '\n' || text[at] == '\r') {
+        fail(std::string("unterminated ") + what);
+    }
+    if (text[at] == '\'') {
+        fail(std::string("empty ") + what + "; it holds exactly one scalar");
+    }
+    uint32_t value = 0;
+    bool escaped_scalar = false;
+    if (text[at] == '\\') {
+        if (++at >= text.size()) {
+            fail(std::string("unterminated ") + what);
+        }
+        const char c = text[at++];
+        if (c == 'n') {
+            value = '\n';
+        } else if (c == 'r') {
+            value = '\r';
+        } else if (c == 't') {
+            value = '\t';
+        } else if (c == '0') {
+            value = 0;
+        } else if (c == '\\' || c == '\'' || c == '"') {
+            value = static_cast<unsigned char>(c);
+        } else if (c == 'u') {
+            escaped_scalar = true;
+            if (at >= text.size() || text[at] != '{') {
+                fail("Unicode escapes require \\u{HEX}");
+            }
+            ++at;
+            size_t digits = 0;
+            while (at < text.size() && text[at] != '}') {
+                const char d = text[at];
+                const uint32_t digit = d >= '0' && d <= '9'   ? static_cast<uint32_t>(d - '0')
+                                       : d >= 'a' && d <= 'f' ? static_cast<uint32_t>(d - 'a' + 10)
+                                       : d >= 'A' && d <= 'F' ? static_cast<uint32_t>(d - 'A' + 10)
+                                                              : 16;
+                if (digit == 16 || ++digits > 6) {
+                    fail("invalid Unicode escape: 1 to 6 hex digits inside \\u{...}");
+                }
+                value = value * 16 + digit;
+                ++at;
+            }
+            if (at >= text.size() || digits == 0) {
+                fail("invalid Unicode escape: 1 to 6 hex digits inside \\u{...}");
+            }
+            ++at;
+            if (value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff)) {
+                fail("Unicode escape is not a scalar value (surrogate or above 0x10FFFF)");
+            }
+        } else {
+            fail(std::string("unknown escape in ") + what);
+        }
+    } else {
+        const auto decoded =
+            crux_utf8_decode(reinterpret_cast<const unsigned char*>(&text[at]), text.size() - at);
+        if (decoded.width == 0) {
+            fail(std::string(what) + " is not valid UTF-8");
+        }
+        value = decoded.value;
+        at += decoded.width;
+    }
+    if (at >= text.size() || text[at] != '\'') {
+        fail(std::string(what) + " holds exactly one scalar; use a text literal for more");
+    }
+    ++at;
+    if (byte && (value > 0x7f || escaped_scalar)) {
+        source.fail("E0009", "byte literal must be ASCII (0..=0x7F); use a u8 number", {start, at});
+    }
+    return value;
 }
 void Source::report(bool json, const std::map<std::string, std::string>& checks,
                     const std::string& command, const std::string& target, std::ostream& out,
@@ -887,6 +966,9 @@ int Type::bits() const {
     case 4:
         if (n == "i128"sv || n == "u128"sv) {
             return 128;
+        }
+        if (n == "char"sv) {
+            return 32;
         }
         return n == "bool"sv ? 1 : 0;
     case 5:

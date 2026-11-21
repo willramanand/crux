@@ -96,6 +96,9 @@ std::vector<Token> lex(Source& s, std::vector<Trivia>* trivia) {
             }
             ++i;
             decode_text(s, Token{s.text.substr(start, i - start), {start, i}, kind});
+        } else if (c == '\'' || (c == 'b' && s.text.compare(i, 2, "b'") == 0)) {
+            kind = Token::Char;
+            scan_char_literal(s, i);
         } else if (alpha(c)) {
             kind = Token::Word;
             while (i < s.text.size() && (alpha(s.text[i]) || digit(s.text[i]))) {
@@ -664,6 +667,11 @@ class Parser {
                 initializer(*left);
             } else if (t.kind == Token::Number) {
                 left->kind = Expr::Integer;
+            } else if (t.kind == Token::Char) {
+                left->kind = Expr::Integer;
+                left->literal = t.text.front() == 'b' ? Expr::Literal::Byte : Expr::Literal::Char;
+                size_t at = t.span.start;
+                left->text = std::to_string(scan_char_literal(s, at));
             } else if (t.kind == Token::FloatNumber) {
                 left->kind = Expr::Float;
             } else if (t.text == "true" || t.text == "false") {

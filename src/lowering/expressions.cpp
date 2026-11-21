@@ -68,6 +68,10 @@ Value Backend::cast(const Value& v, const Type& from, const Type& to, Span span)
     if (from == to) {
         return v;
     }
+    if (from.character()) {
+        // A char is its u32 scalar: `as u32` is no instruction, other widths cast from u32.
+        return cast(v, Type{"u32"}, to, span);
+    }
     const auto target = ir(to);
     auto bits = [&](IrType type, double x) { return fn.floating_constant(type, floating_bits(x)); };
     if (from.integer() && to.floating()) {
@@ -397,6 +401,17 @@ void Backend::construct(const Expr& e, const Addr& dest) {
         into(*e.args[0], fn.field(dest, 1));
         consume(*e.args[0]);
         return;
+    case Expr::Cast: {
+        // `char.from_u32(x)`: present iff x < 0xD800 or 0xE000 <= x <= 0x10FFFF (D535).
+        auto value = expression(*e.args[0]);
+        auto low = fn.icmp(Pred::Ult, value, fn.integer(value.type, "55296"));
+        auto high =
+            fn.binary(BinOp::And, fn.icmp(Pred::Uge, value, fn.integer(value.type, "57344")),
+                      fn.icmp(Pred::Ule, value, fn.integer(value.type, "1114111")));
+        fn.store(fn.binary(BinOp::Or, low, high), fn.field(dest, 0));
+        fn.store(value, fn.field(dest, 1));
+        return;
+    }
     case Expr::Null:
         fn.store(fn.boolean(false), fn.field(dest, 0));
         return;

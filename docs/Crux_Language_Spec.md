@@ -516,6 +516,7 @@ let name = String.from("Will");
 ```
 
 - Length APIs distinguish byte count from Unicode scalar count. There is no misleading integer character-index operation.
+- `char` is one Unicode scalar value (0..=0x10FFFF except surrogates 0xD800..=0xDFFF), 4 bytes, represented as `u32`. Literals `'a'`, `'\n'`, `'\u{1F600}'` (escapes as in text literals, plus `\'`) hold exactly one scalar; `b'a'` is a `u8` byte literal (ASCII only). `char` compares (`==`, `<`, ...) but has no arithmetic; `c as T` converts to any integer `T` through the scalar (checked like `u32 as T`), and `char.from_u32(x): char?` is the only integer-to-`char` conversion (`null` for a non-scalar; a constant non-scalar is E0501).
 - Byte access and scalar iteration are explicit. Grapheme segmentation, normalization, locale-aware comparison, and case mapping belong in versioned libraries; byte equality is not normalization-insensitive equality.
 - Arbitrary bytes use `ArrayList<u8>` or borrowed byte slices. Converting bytes to text validates UTF-8 or explicitly requests lossy replacement. String mutation cannot invalidate UTF-8 through safe byte writes.
 - Slicing text validates range and scalar boundaries, and retains the source loan. A mutable byte slice cannot be used to corrupt a live text value.

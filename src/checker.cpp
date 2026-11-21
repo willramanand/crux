@@ -1289,7 +1289,8 @@ class Checker {
             return;
         }
         const auto dot = e->text.find('.');
-        if (dot == std::string::npos) {
+        if (dot == std::string::npos ||
+            (e->kind == Expr::Call && e->text == "char.from_u32" && !local_root(e->text))) {
             return;
         }
         const auto root = e->text.substr(0, dot);
@@ -1924,6 +1925,12 @@ class Checker {
         if (e->kind == Expr::Boolean) {
             return Type{"bool"};
         }
+        if (e->kind == Expr::Call && e->text == "char.from_u32" && !local_root(e->text)) {
+            return Type::compose(Type::Optional, Type{"char"});
+        }
+        if (e->kind == Expr::Integer && e->literal != Expr::Literal::Number) {
+            return Type{e->literal == Expr::Literal::Char ? "char" : "u8"};
+        }
         if (e->kind == Expr::Name) {
             return lookup(e->text, e->span).type;
         }
@@ -2314,7 +2321,11 @@ class Checker {
         case Expr::OptionalTest:
             throw std::logic_error("internal error: expression checked twice");
         case Expr::Integer:
-            if (expected && expected->floating()) {
+            if (e->literal != Expr::Literal::Number) {
+                // The lexer already checked the scalar (E0008 / E0009); `text` is its value.
+                e->type = Type{e->literal == Expr::Literal::Char ? "char" : "u8"};
+                e->constant = integer(*e, Type{"u32"});
+            } else if (expected && expected->floating()) {
                 e->type = *expected;
                 e->floating_constant = floating(*e, e->type);
             } else {
@@ -2412,6 +2423,23 @@ class Checker {
                        "not implemented",
                        e->span);
             }
+            if (e->kind == Expr::Call && e->text == "char.from_u32" && !local_root(e->text)) {
+                // The one checked u32 -> char entry (D535): a Cast to char?, null when the value
+                // is a surrogate or above 0x10FFFF.
+                if (e->args.size() != 1) {
+                    s.fail("E0102", "char.from_u32 takes one u32", e->span);
+                }
+                expression(e->args[0], Type{"u32"});
+                if (const auto& value = e->args[0]->constant;
+                    value && (*value > 0x10ffff || (*value >= 0xd800 && *value <= 0xdfff))) {
+                    s.fail("E0501", "constant is not a Unicode scalar value", e->span);
+                }
+                e->kind = Expr::Cast;
+                e->text.clear();
+                e->type = Type::compose(Type::Optional, Type{"char"});
+                e->cast_type = e->type;
+                break;
+            }
             if (e->kind == Expr::Call && local_root(e->text) &&
                 e->text.find('.') != std::string::npos) {
                 auto dot = e->text.find_last_of('.');
@@ -2486,7 +2514,15 @@ class Checker {
         case Expr::Cast: {
             expression(e->args[0]);
             e->type = resolve_local(e->cast_type, e->span);
-            if (!e->type.numeric() || !e->args[0]->type.numeric()) {
+            if (e->type.character()) {
+                s.fail("E0102", "'as char' is not a conversion; use char.from_u32(x): char? (D535)",
+                       e->span);
+            }
+            if (e->args[0]->type.character() && !e->type.integer()) {
+                s.fail("E0102", "a char converts only to integer types with 'as'", e->span);
+            }
+            if (!e->type.numeric() ||
+                !(e->args[0]->type.numeric() || e->args[0]->type.character())) {
                 s.fail("E0102", "'as' requires numeric types", e->span);
             }
             if (e->args[0]->constant) {
@@ -2634,7 +2670,12 @@ class Checker {
             const bool wrapping = op == "+%" || op == "-%" || op == "*%";
             // One E0102 per operator: a wrapping operator on a non-integer reports only the
             // wrapping message, not the generic numeric / integers ones as well.
-            if (wrapping && !target.integer()) {
+            if (target.character() && !logical) {
+                if (!compare) {
+                    s.fail("E0102", "char has no arithmetic; convert with 'as u32' (D534)",
+                           e->span);
+                }
+            } else if (wrapping && !target.integer()) {
                 s.fail("E0102", "wrapping operator requires integers", e->span);
             } else if (!logical &&
                        !(compare && (op == "==" || op == "!=") && target.name == "bool") &&
@@ -2646,8 +2687,9 @@ class Checker {
             }
             e->type = logical || compare ? Type{"bool"} : target;
             if (e->args[0]->constant && e->args[1]->constant) {
-                e->constant =
-                    fold(op, *e->args[0]->constant, *e->args[1]->constant, target, e->span);
+                // A char compare folds as its u32 scalars.
+                e->constant = fold(op, *e->args[0]->constant, *e->args[1]->constant,
+                                   target.character() ? Type{"u32"} : target, e->span);
             }
             if (e->args[0]->floating_constant && e->args[1]->floating_constant) {
                 double left = *e->args[0]->floating_constant,

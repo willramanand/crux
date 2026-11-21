@@ -264,8 +264,11 @@ std::filesystem::path executable_path();
 struct Token {
     std::string text;
     Span span;
-    enum Kind { Word, Number, FloatNumber, Symbol, End, Text } kind;
+    enum Kind { Word, Number, FloatNumber, Symbol, End, Text, Char } kind;
 };
+// Decodes the char / byte literal starting at `at` (`'x'` or `b'x'`), reporting E0008 / E0009;
+// `at` moves past the closing quote. The lexer and the parser share it (R2 step 1).
+uint32_t scan_char_literal(Source& source, size_t& at);
 std::string decode_text(Source& source, const Token& token);
 struct TargetPredicate {
     std::string predicate, value;
@@ -539,8 +542,12 @@ struct Type {
     bool floating() const {
         return name == "f32" || name == "f64";
     }
+    // `char`: a Unicode scalar value held as u32 (R2 step 1); compares only, no arithmetic (D534).
+    bool character() const {
+        return form == Named && name == "char";
+    }
     bool integer() const {
-        return bits() != 0 && name != "bool" && !floating();
+        return bits() != 0 && name != "bool" && !floating() && !character();
     }
     bool numeric() const {
         return integer() || floating();
@@ -648,6 +655,9 @@ struct Expr {
     int symbol = -1;
     size_t tree_depth = 1;
     bool parenthesized = false;
+    // Integer spelled as a char literal (`'a'`: char) or byte literal (`b'a'`: u8); `text` is
+    // then the decimal scalar value.
+    enum class Literal : uint8_t { Number, Char, Byte } literal = Literal::Number;
     size_t module_segments = 0;
     std::string link_name;
     std::optional<size_t> borrow_source;

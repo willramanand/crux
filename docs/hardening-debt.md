@@ -404,3 +404,8 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] int128 | DI type for i128 / u128 is width-generic (debug_types.cpp:168) but no debugger print test (gdb / lldb / cdb) of a 128-bit local | tests (G11 debugger-ext) | R1d.6
 - [ ] all | R1d.6 G3 Win on the tip rebased onto main 2b70a1e: 97/98, only gen-project `test_cgu_incremental` / `test_cgu_objects_deterministic` cold-build digests (known, afed3b0 line). Before the rebase (base 8893ff1) also `test_borrow_tables_bounded` nloops2 (lane A, fixed on main by 1effa13) and G8 project.cpp:696 (fixed by 083e0ac); G8 now clean | tests/test_gen_project.py | R1d.6
 - [ ] int128 | audit rows tested without RED runs (FAST MODE): guard-order IR regex and nm size check not shown failing on a broken build | tests/test_compiler.py test_int128_security | R1d.6
+- [ ] char | array length `[v; 'a']` folds a char literal as its scalar (fold_length_value reads `text`); should be E0102 | src/checker.cpp:97 | R2.1
+- [ ] char | char literal lexing not fuzzed (crux-fuzz-lexer has no `'` seeds); no Linux run of test_char_* yet (G4) | src/source.cpp:442 | R2.1
+- [ ] char | `char.from_u32` recognised by spelling only (`char` local shadows it; no `char` type-member namespace, no other char methods) | src/checker.cpp:2420 | R2.1
+- [ ] char | `char?` from_u32 constant folds only to E0501 (no constant optional): valid constant still checks at run time (LLVM folds) | src/lowering/expressions.cpp:404 | R2.1
+- [ ] char | match on char (literal arms + ranges, D650) not in step 1 -> R2 step 2 (D538) | docs/architecture/r2-text.md | R2.1
