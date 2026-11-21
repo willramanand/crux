@@ -52,7 +52,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] lsp | manual_uri cache never invalidates (docs/manual created / removed while the server runs keeps the old answer) | src/lsp/diagnostics.cpp Server::manual_uri | R3d.2b
 - [x] lsp | R3c.2 shoulds + nits carried as R3c.3's first commits (refusal-rule tests, import stamp race) | editor-tooling-r3.md ### R3c.2 | R3c.2
 - [ ] lsp | workspace build on the worker thread not run under G10 TSan (preempt / cancel / await paths) | src/lsp/features_workspace.cpp, src/lsp/workspace.cpp | R3c.3
-- [ ] lsp | G8 tidy not run on new workspace files | src/lsp/workspace.cpp, src/lsp/features_workspace.cpp | R3c.3
+- [x] lsp | G8 tidy not run on new workspace files | src/lsp/workspace.cpp, src/lsp/features_workspace.cpp | R3c.3 | closed C bench 8
 - [ ] lsp | whole workspace rebuild per change, no per-file reuse (R3c.7 if D209 `references` budget misses) | D246, src/lsp/workspace.cpp | R3c.3
 - [ ] lsp | `.cx` whose `module` name does not match its path is skipped from the index, only noted | D249, src/lsp/workspace.cpp | R3c.3
 - [ ] lsp | disk edits outside watchers / didSave never refresh the index | D246 | R3c.3
@@ -60,17 +60,17 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] lsp | fuzz_lsp 1 h per host (Linux ASan + a Windows run) not done; 15 min Linux only at R3c.8; Linux Debug + TSan suite not rerun at the R3c phase end | tests/fuzz/fuzz_lsp.cpp, LSP.md Limitations | R3c.8
 - [ ] lsp | Windows libFuzzer build aborts on C++ exceptions thrown on the main thread (static CRT clang_rt.fuzzer) -> CRUX_FUZZ Linux-only; find a fix (ASan + /MD runtime, or -fsanitize=fuzzer with /EHsc) for Windows fuzzing | CMakeLists.txt CRUX_FUZZ | R3c.8
 - [ ] lsp | fuzz_lsp: fixed one-package workspace; no disk mutations, manifests, multi-package or lockfile inputs; raw mode reads files its URIs name | tests/fuzz/fuzz_lsp.cpp | R3c.8
-- [ ] lsp | review nit: completion probe base weak_ptr miss path (base restored when the probe did not consume it) untested | src/lsp/features_completion.cpp:683-690 | R3c.7
-- [ ] lsp | review nit: cancelled / pre-disk-event probe recheck (probe_base dropped) untested | src/lsp/documents.cpp:812-828 | R3c.7
+- [x] lsp | review nit: completion probe base weak_ptr miss path (base restored when the probe did not consume it) untested | src/lsp/features_completion.cpp:683-690 | R3c.7 | closed C bench 8
+- [x] lsp | review nit: cancelled / pre-disk-event probe recheck (probe_base dropped) untested | src/lsp/documents.cpp:812-828 | R3c.7 | closed C bench 8
 - [x] build | G8 clang-tidy fails on main in lane-A borrow files (shadow, sign-conversion, unnecessary-value-param, use-std-move; gate fix: plus 16 hidden behind them in src/lsp, src/source.cpp, src/doc/check.cpp, and G3 test_package_integrity schema pin stale since 26fb563); seen at R3c.8, not from that branch | src/borrowing.cpp, src/borrow_view.hpp, src/borrow_sparse.hpp | R3c.8
-- [ ] build | G8 clang-tidy red after rebase onto aaa383c (~32 errors from lane B/C code landed since f4d38c7, FAST MODE skips G8). Fixed: src/doc (html, markdown, model, doc tests) at M phase end, features_actions.cpp + root_references at R3d.4, src/project_main.cpp:591. Left (lane B only): src/lsp/documents.cpp:361 (~Hold may throw) + :379 | src/lsp/documents.cpp | gate fix, M phase end
+- [x] build | G8 clang-tidy red after rebase onto aaa383c (~32 errors from lane B/C code landed since f4d38c7, FAST MODE skips G8). Fixed: src/doc (html, markdown, model, doc tests) at M phase end, features_actions.cpp + root_references at R3d.4, src/project_main.cpp:591. Left (lane B only): src/lsp/documents.cpp:361 (~Hold may throw) + :379 | src/lsp/documents.cpp | gate fix, M phase end | closed C bench 8
 - [x] test | test_borrow_work_budget nested-loops CPU cap (10 s) (gate fix: no regression after sp3, cap 15 s for that case, D181) fails at 11.9-12.8 s CPU on the R3c.8 base (also run alone, host 26% load); branch touches no borrow code -> borrow cost regression or cap too tight on this host; bisect lane-A borrow commits | tests (conformance, ir-sink-equivalence) | R3c.8
 - [x] lsp | review should: local module named like a dep alias (src/vortex_common.cx + dep vortex_common) resolved by synthetic import, local dropped | src/lsp/workspace.cpp:170, src/modules.cpp:57-75 | R3c.3
 - [x] lsp | review should: `workspaceFolders: null` (no folder open) falls back to rootUri and indexes it | src/lsp/features_workspace.cpp:154-164 | R3c.3
 - [x] perf | review nit: same_spellings allocates std::set per top-level call; add fast path (closed C bench 6: leaf fast path, 47.5 -> 6.3 ns / leaf call) | src/checker.cpp:287-290 | R3c.3
 - [ ] lsp | rename collision check file-granular (qualified `m::newName` in an affected file refuses); no real scope index | D250, src/lsp/features_rename.cpp | R3c.4
 - [ ] lsp | rename: builtin type names (`i32` ...) not refused; no `changes` fallback when client lacks documentChanges | D250, src/lsp/features_rename.cpp | R3c.4
-- [ ] lsp | rename: edit cap (100001 sites) + outside-folder edit site untested; G8 tidy / G10 not run on features_rename.cpp | src/lsp/features_rename.cpp | R3c.4
+- [ ] lsp | rename: edit cap (100001 sites) + outside-folder edit site untested; G10 not run on features_rename.cpp (G8 tidy clean C bench 8) | src/lsp/features_rename.cpp | R3c.4
 - [x] lsp | review should: local-scope collision assumes units[0] = document module; only fn/struct/enum starts, impl blocks missed (no `impl` in the language: consts / aliases / globals added) | src/lsp/features_rename.cpp:218-244 | R3c.4
 - [x] lsp | review should: alias detection needs every SymbolReference.declaration span = exact name bytes (fields, variants, methods, consts?) -> possible wrong edit (spans verified per kind by test; resolver fallback to a whole-item span now refused) | src/lsp/features_rename.cpp:146 | R3c.4
 

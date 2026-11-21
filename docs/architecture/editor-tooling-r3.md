@@ -396,6 +396,10 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
      `textDocument.publishDiagnostics.codeDescriptionSupport` (else omitted; the hover explain stays).
      Diagnostic hover looks spans up in a per-analysis index of own-file explained diagnostics; first in
      diagnostic order wins, as before.
+345. D345 (C bench 8): background order under a request stream = analyses, then the active document's
+     prewarm, then the workspace index. A backed-off prewarm (D342) holds a due background workspace
+     build too, and a request cancelling a background build backs the next one off (250 ms doubling to
+     8 s, reset when a build finishes). A request that needs the index still builds it at once.
 ## Steps: R3b (diagnostics, R1c, CRLF, E2)
 1. [x] [O] Phase-fn split (commit a: no behavior change, ir_snapshot + full Debug identical) -> per-declaration
    recovery, poison, collector, cap, capability key (commit b). Check: multi-error fixtures for each phase (declare,
@@ -915,6 +919,19 @@ re-pinned after any grammar commit is rewritten.
   (`hover_bench`: 900 one-error fns, 300 hovers, Debug Win, round trip median / p95 us): last
   diagnostic 1767 / 1865 -> 501 / 675; no diagnostic 1685 / 1805 -> 384 / 454. Manual dir lookup was
   already cached per directory (never invalidated -> debt).
+### C bench 8 carry + probe tests (D345)
+- Real cap: `semantic_cap_case` backs the fast 2000 test and `test_semantic_tokens_cut_at_the_real_cap`
+  (700 fns, 200000 tokens), ctest `lsp-semantic-cap` (label slow, CRUX_SLOW_TESTS, ~25 s Debug).
+- D345: `submit_prewarm(..., backed_off)`; the run loop skips a due workspace build while backed off
+  (`crux/stats` `workspace_holds`); `make_room` cancelling a background workspace build sets
+  `workspace_ready_at = now + workspace_backoff`. Test
+  `test_completion_prewarm_backoff_holds_the_workspace_build` (workspace held 1.5 s by
+  ANALYSIS_STALL, 12 completions on another doc with 40 ms gaps): old 5-7 cancelled builds, new <= 2.
+- Tidy (documents, workspace, features_workspace, features_rename, server .cpp): 0 findings.
+- Probe tests: `test_completion_probe_double_miss_keeps_the_first_result` (`foo(`: 2 probes, 0 hits,
+  module scope, next probe rechecks), `test_completion_probe_before_a_disk_event_is_never_a_trusted_base`.
+- Not done (time box): rename builtin-name refusal + `changes` fallback, rename cap / outside-folder
+  tests, E0311 / E0006 quick fixes -> C bench 8 slice 2.
 ### R3c.8 phase end (D258)
 - `tests/fuzz/fuzz_lsp.cpp`: one input = one `Server` session over a scratch package (`<temp>/crux-fuzz-lsp`,
   `crux.toml` + `src/main.cx` + `src/util.cx`, `src/extra.cx` overlay-only). The harness frames `initialize`
