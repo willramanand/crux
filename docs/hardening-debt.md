@@ -25,5 +25,10 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] lsp | review should: local-scope collision assumes units[0] = document module; only fn/struct/enum starts, impl blocks missed | src/lsp/features_rename.cpp:218-244 | R3c.4
 - [ ] lsp | review should: alias detection needs every SymbolReference.declaration span = exact name bytes (fields, variants, methods, consts?) -> possible wrong edit | src/lsp/features_rename.cpp:146 | R3c.4
 
+## Borrow engine (lane A)
+- [ ] perf | Linux perf-gate borrow_work pin stale since sp2 (+ sp3 per-reference charges 2.67x on Win) -> re-record at next G4 | tests perf-gate | R4a+ sp2/sp3
+- [ ] borrow | CLOSE_CHECK hook-only depth scaling fails (no gate runs it) | borrow-sparse.md Notes ### sp3 | R4a+ sp3
+- [ ] borrow | sp3 fix verified by builder evidence (borrow_diff hard 0 on 127k bodies, CLOSE_CHECK sweep), no re-review | src/borrowing.cpp branch_if / Binary | R4a+ sp3
+
 ## Parked
 - (none yet)
