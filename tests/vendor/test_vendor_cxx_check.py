@@ -111,6 +111,15 @@ def main():
     except vendor_c.Refused as error:
         expect("unknown directive refused by strip", "/EXPORT" in str(error), str(error))
 
+    # Fail closed: a corrupt archive (readobj rc != 0) is an error, not "no directives".
+    bad = work / "corrupt.a"
+    bad.write_bytes(b"!<arch>\ngarbage garbage garbage\n")
+    try:
+        vendor_c.coff_directives(bad)
+        expect("corrupt archive refused by coff_directives", False)
+    except vendor_c.Refused as error:
+        expect("corrupt archive refused by coff_directives", "llvm-readobj" in str(error), str(error))
+
     # Itanium matcher: nested-name prefix, not any N in the encoding.
     own = vendor_c.cxx_namespace_matcher(NS, PREFIX)
     inner = "4bssl16crux_aws_lc_5_12"

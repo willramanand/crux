@@ -455,15 +455,26 @@ def cxx_global_identifier(name):
 
 
 def coff_directives(archive):
-    """Linker directives (`.drectve`) per COFF member: {member: [directive, ...]}. ELF -> {}."""
+    """Linker directives (`.drectve`) per COFF member: {member: [directive, ...]}. ELF -> {}.
+    Fails closed (Refused): a readobj error, a stderr diagnostic or output without any `File:` member
+    line means the directives are unknown, and an unknown directive set must not pass the gate."""
     readobj = find_tool(None, ["llvm-readobj"])
     run = subprocess.run([readobj, "--coff-directives", str(archive)], capture_output=True, text=True)
-    found, member = {}, str(archive)
+    if run.returncode != 0 or run.stderr.strip():
+        raise Refused(f"llvm-readobj --coff-directives failed on {archive} (rc {run.returncode}): "
+                      f"{run.stderr[-2000:]}")
+    found, member, members = {}, str(archive), 0
     for line in run.stdout.splitlines():
         if line.startswith("File:"):
             member = line.split(":", 1)[1].strip()
+            members += 1
         elif "Directive(s):" in line:
-            found[member] = shlex.split(line.split("Directive(s):", 1)[1], posix=True)
+            try:
+                found[member] = shlex.split(line.split("Directive(s):", 1)[1], posix=True)
+            except ValueError as error:
+                raise Refused(f"unparsable linker directives in {member}: {error}")
+    if not members:
+        raise Refused(f"llvm-readobj --coff-directives printed no member for {archive}")
     return found
 
 
