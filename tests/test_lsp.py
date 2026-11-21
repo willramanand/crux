@@ -2893,6 +2893,7 @@ class LspTests(unittest.TestCase):
         self.assertEqual(names('answer'),{'answer'},'the dependency stays indexed too')
         self.assertEqual(client.stop(),0)
 
+
     def test_workspace_scan_never_follows_links_out_of_the_folder(self):
         # Security review 2 (R3c.8): a directory link (symlink; a junction on Windows, which
         # needs no privilege) under the folder must not pull outside files into the index, nor
@@ -3359,7 +3360,7 @@ class LspTests(unittest.TestCase):
             ('measure','function',['declaration']),('item','variable',['declaration']),
             ('Crate','struct',['public']),('count','variable',['declaration']),
             ('i32','type',['defaultLibrary']),('i32','type',['defaultLibrary']),
-            ('item','variable',[]),('width','property',[]),('count','variable',[]),
+            ('item','variable',[]),('width','property',['public']),('count','variable',[]),
             ('local_limit','variable',['readonly']),('geo','namespace',[]),
             ('limit','variable',['readonly','public']),
             ('pick','function',['declaration']),('kind','variable',['declaration']),
@@ -3369,7 +3370,7 @@ class LspTests(unittest.TestCase):
             ('main','function',['declaration']),('i32','type',['defaultLibrary']),
             ('pt','variable',['declaration']),('Point','struct',[]),('x','property',[]),
             ('k','variable',['declaration']),('Kind','enum',[]),('large','enumMember',[]),
-            ('c','variable',['declaration']),('Crate','struct',['public']),('width','property',[]),
+            ('c','variable',['declaration']),('Crate','struct',['public']),('width','property',['public']),
             ('pt','variable',[]),('sum','method',[]),('measure','function',[]),('c','variable',[]),
             ('pick','function',[]),('k','variable',[]),
         ])
