@@ -18,6 +18,28 @@ bool under(const fs::path& child, const fs::path& parent) {
     }
     return true;
 }
+} // namespace
+ModulePath module_path(const std::string& text, const fs::path& file) {
+    ModulePath out{keyword_path(text, {0, text.size()}, "module"), file.parent_path(), {}};
+    // module a::b in <root>/a/b.cx: the root is two levels up, and the path must agree.
+    for (size_t i = out.names.size(); i-- > 0;) {
+        const auto& name = out.names[i];
+        const auto expected = i + 1 == out.names.size() ? file.stem() : out.root.filename();
+        if (i + 1 != out.names.size()) {
+            out.root = out.root.parent_path();
+        }
+        if (text.compare(name.start, name.end - name.start, expected.string()) != 0) {
+            out.mismatch = name;
+            break;
+        }
+    }
+    return out;
+}
+bool under_folders(const fs::path& file, const std::vector<fs::path>& folders) {
+    return std::any_of(folders.begin(), folders.end(),
+                       [&](const fs::path& folder) { return under(file, folder); });
+}
+namespace {
 bool identifier(const std::string& text) {
     if (text.empty() || !(std::isalpha(static_cast<unsigned char>(text[0])) || text[0] == '_')) {
         return false;
@@ -194,25 +216,16 @@ class Builder {
             }
             text = std::move(read.text);
         }
-        const auto names = keyword_path(text, {0, text.size()}, "module");
+        auto [names, root, mismatch] = module_path(text, file);
         if (names.empty()) {
             index->notes.push_back(file.string() + ": no module declaration");
             return;
         }
-        // module a::b in <root>/a/b.cx: the root is two levels up, and the path must agree.
-        auto root = file.parent_path();
-        std::string module;
-        for (size_t i = names.size(); i-- > 0;) {
-            const auto part = text.substr(names[i].start, names[i].end - names[i].start);
-            const auto expected = i + 1 == names.size() ? file.stem() : root.filename();
-            if (i + 1 != names.size()) {
-                root = root.parent_path();
-            }
-            if (part != expected.string()) {
-                index->notes.push_back(file.string() + ": module name does not match its path");
-                return;
-            }
+        if (mismatch) {
+            index->notes.push_back(file.string() + ": module name does not match its path");
+            return;
         }
+        std::string module;
         for (const auto& name : names) {
             if (!module.empty()) {
                 module += '.';

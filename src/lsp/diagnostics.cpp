@@ -173,6 +173,25 @@ Json Server::diagnostics(const Analysis& analysis) const {
                              .set("source", Json::string("crux"))
                              .set("message", Json::string(analysis.context_note)));
     }
+    // D361: a standalone file under a workspace folder whose module name disagrees with its
+    // path is left out of the workspace index (references, rename, workspace symbols): say so.
+    if (!analysis.spellings && analysis.context_note.empty() && !folders.empty()) {
+        const auto path = normal(fs::path(source.path));
+        if (under_folders(path, folders)) {
+            if (const auto bad = module_path(source.text, path).mismatch) {
+                diagnostics.push(
+                    Json::object()
+                        .set("range", lines.range(*bad, utf8))
+                        .set("severity", Json::number(2))
+                        .set("code", Json::string("workspace-index"))
+                        .set("source", Json::string("crux"))
+                        .set("message",
+                             Json::string("module name does not match the file's path, so the "
+                                          "workspace index (references, rename, workspace "
+                                          "symbols) leaves this file out")));
+            }
+        }
+    }
     for (const auto& span : analysis.inactive) {
         diagnostics.push(
             Json::object()

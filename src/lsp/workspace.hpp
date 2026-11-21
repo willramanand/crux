@@ -70,6 +70,17 @@ struct WorkspaceIndex {
 // What every reference to one declaration shares (D247): the defining file's path key and the
 // declaration name's bytes.
 std::string declaration_identity(const std::string& target_key, Span declaration);
+// A standalone file's `module a::b` against its path (<root>/a/b.cx): the name parts, the
+// module root they imply, and the first part that disagrees with the path (the index skips
+// that file; D361 publishes it as a warning).
+struct ModulePath {
+    std::vector<Span> names; // empty: no module declaration
+    fs::path root;
+    std::optional<Span> mismatch;
+};
+ModulePath module_path(const std::string& text, const fs::path& file);
+// True when `file` lies under one of `folders` (all normalized).
+bool under_folders(const fs::path& file, const std::vector<fs::path>& folders);
 // Runs on the analysis worker: stops with AnalysisCancelled when the thread's flag is set.
 std::shared_ptr<WorkspaceIndex> build_workspace(const WorkspaceJob& job);
 } // namespace crux::lsp

@@ -2796,6 +2796,28 @@ class LspTests(unittest.TestCase):
         self.assertTrue(stats['workspace_fresh'],stats)
         self.assertEqual(client.stop(),0)
 
+    def test_module_name_off_its_path_warns_it_is_not_indexed(self):
+        # D361: a standalone file the workspace index skips (module name vs path) says so.
+        bad_text='module tools::util;\npub fn u() {}\nfn main() {}\n'
+        bad=self.write('tools/helpers.cx',bad_text)
+        good_text='module tools::kit;\nfn main() {}\n'
+        good=self.write('tools/kit.cx',good_text)
+        client=self.client(folders=[self.root])
+        client.open(bad,bad_text)
+        found=client.diagnostics(bad)['diagnostics']
+        self.assertEqual([(d['code'],d['severity']) for d in found],[('workspace-index',2)],found)
+        at=bad_text.index('util')
+        self.assertEqual(found[0]['range'],{'start':position(bad_text,at,False),
+                                            'end':position(bad_text,at+4,False)})
+        client.open(good,good_text)
+        self.assertEqual(client.diagnostics(good)['diagnostics'],[])
+        # Outside every workspace folder the index never looks: no warning.
+        other=self.client(folders=[self.root/'elsewhere'])
+        other.open(bad,bad_text)
+        self.assertEqual(other.diagnostics(bad)['diagnostics'],[])
+        self.assertEqual(client.stop(),0)
+        self.assertEqual(other.stop(),0)
+
     def test_workspace_indexes_a_local_module_named_like_a_dependency(self):
         # Bug carry R3c.3: app/src/shared.cx next to the `shared` dependency was resolved as the
         # dependency by the synthetic workspace import, so the local module was never indexed.
