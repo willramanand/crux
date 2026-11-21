@@ -7,6 +7,10 @@
 #include <cstdio>
 #include <stdexcept>
 #include <string>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 namespace {
 void require(bool value, const std::string& message) {
@@ -32,6 +36,22 @@ int main(int argc, char** argv) {
         if (argc == 4 && std::string(argv[1]) == "--emit") {
             return emit(std::stoull(argv[2]), std::stoull(argv[3]));
         }
+        if (argc == 4 && std::string(argv[1]) == "--emit-text") {
+            // ARGV[2] as hex bytes, ARGV[3] times on stdout (keeps non-ASCII out of argv).
+            std::string text;
+            const std::string hex = argv[2];
+            for (size_t i = 0; i + 1 < hex.size(); i += 2) {
+                text += static_cast<char>(std::stoi(hex.substr(i, 2), nullptr, 16));
+            }
+#ifdef _WIN32
+            _setmode(_fileno(stdout), _O_BINARY);
+#endif
+            for (auto n = std::stoull(argv[3]); n > 0; --n) {
+                std::fwrite(text.data(), 1, text.size(), stdout);
+            }
+            std::fflush(nullptr);
+            return 0;
+        }
         const std::string self = crux::executable_path().string();
         auto run = [&](size_t out, size_t err, size_t limit) {
             return crux::capture_process({self, "--emit", std::to_string(out), std::to_string(err)},
@@ -54,6 +74,22 @@ int main(int argc, char** argv) {
         auto whole = crux::capture_process({self, "--emit", "300000", "5"});
         require(!whole.truncated && whole.out.size() == 300000 && whole.err.size() == 5,
                 "unlimited capture keeps everything");
+        // Tail mode starts at a line / UTF-8 boundary, never mid-sequence (5f review nit).
+        auto text = [&](const std::string& hex, size_t times, size_t limit) {
+            return crux::capture_process({self, "--emit-text", hex, std::to_string(times)}, limit,
+                                         true);
+        };
+        // "é" = C3 A9; a 101-byte tail of 2-byte sequences starts on a continuation byte.
+        auto utf8 = text("c3a9", 1000, 101);
+        require(utf8.truncated && utf8.out.size() == 100 &&
+                    static_cast<unsigned char>(utf8.out[0]) == 0xC3,
+                "tail without line breaks starts at a UTF-8 lead byte");
+        // "line-1\n" x 1000 with a 20-byte tail: the partial first line is dropped.
+        auto lines = text("6c696e652d310a", 1000, 20);
+        require(lines.out == "line-1\nline-1\n", "tail starts at the next line");
+        auto whole_tail = text("6c696e652d310a", 2, 20);
+        require(!whole_tail.truncated && whole_tail.out == "line-1\nline-1\n",
+                "a tail that fits is kept whole");
         std::puts("Process capture tests passed.");
         return 0;
     } catch (const std::exception& error) {

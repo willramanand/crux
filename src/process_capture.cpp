@@ -81,6 +81,7 @@ class Restore {
     }
 };
 std::string contents(FILE* file, size_t limit, bool& truncated, bool tail) {
+    bool skipped = false;
     if (tail) {
         // Start `limit` bytes before the end (the whole stream when it fits).
         if (std::fseek(file, 0, SEEK_END) != 0) {
@@ -92,7 +93,8 @@ std::string contents(FILE* file, size_t limit, bool& truncated, bool tail) {
         }
         const auto length = static_cast<size_t>(size);
         const size_t skip = length > limit ? length - limit : 0;
-        truncated = truncated || skip > 0;
+        skipped = skip > 0;
+        truncated = truncated || skipped;
         if (std::fseek(file, static_cast<long>(skip), SEEK_SET) != 0) {
             throw std::runtime_error("cannot seek captured tool output");
         }
@@ -115,6 +117,19 @@ std::string contents(FILE* file, size_t limit, bool& truncated, bool tail) {
     }
     if (std::ferror(file)) {
         throw std::runtime_error("cannot read captured tool output");
+    }
+    if (tail && skipped) {
+        // The cut may land mid-line or mid UTF-8 sequence: start at the next line, or, with no
+        // line break in the tail, at the next UTF-8 lead byte, so the kept text stays valid.
+        const auto line = result.find('\n');
+        size_t start = line == std::string::npos ? 0 : line + 1;
+        if (line == std::string::npos) {
+            while (start < result.size() &&
+                   (static_cast<unsigned char>(result[start]) & 0xC0) == 0x80) {
+                ++start;
+            }
+        }
+        result.erase(0, start);
     }
     return result;
 }
