@@ -113,9 +113,9 @@ class Client:
     def published(self):
         return [m for m in self.seen if m.get('method')=='textDocument/publishDiagnostics']
 
-    def initialize(self,encodings=None,options=None,folders=None):
+    def initialize(self,encodings=None,options=None,folders=None,extra=None):
         capabilities={'general':{'positionEncodings':encodings}} if encodings is not None else {}
-        params={'processId':None,'rootUri':None,'capabilities':capabilities}
+        params={'processId':None,'rootUri':None,'capabilities':capabilities,**(extra or {})}
         if folders is not None:
             params['workspaceFolders']=[{'uri':uri(f),'name':Path(f).name} for f in folders]
         if options is not None: params['initializationOptions']=options
@@ -2396,6 +2396,18 @@ class LspTests(unittest.TestCase):
         self.assertGreaterEqual(stats['cancelled_workspace_builds'],1,stats)
         self.assertTrue(stats['workspace_fresh'],stats)
         self.assertEqual(client.stop(),0)
+
+    def test_workspace_folders_null_indexes_nothing(self):
+        # Bug carry R3c.3: `workspaceFolders: null` (no folder open) fell back to rootUri.
+        self.write('a/alpha.cx','module alpha;\npub fn alpha_value(): i32 { return 1; }\n')
+        none=self.client(options={'crux':{'testing':True}},
+                         extra={'workspaceFolders':None,'rootUri':uri(self.root/'a')})
+        self.assertEqual(none.result('workspace/symbol',{'query':'alpha'}),[])
+        legacy=self.client(options={'crux':{'testing':True}},extra={'rootUri':uri(self.root/'a')})
+        self.assertEqual([s['name'] for s in legacy.result('workspace/symbol',{'query':'alpha'})],
+                         ['alpha_value'],'absent workspaceFolders still falls back to rootUri')
+        self.assertEqual(none.stop(),0)
+        self.assertEqual(legacy.stop(),0)
 
     def test_workspace_folders_come_and_go(self):
         self.write('a/alpha.cx','module alpha;\npub fn alpha_value(): i32 { return 1; }\n')

@@ -148,10 +148,14 @@ bool Server::workspace_due(std::chrono::steady_clock::time_point now,
     return false;
 }
 // initialize: workspaceFolders, else rootUri, else rootPath (file: URIs / paths only).
+// `workspaceFolders: null` means no folder is open: nothing is indexed, no fallback.
 void Server::set_folders(const Json& params) {
     std::vector<std::string> uris;
     std::optional<fs::path> root_path;
-    if (const auto* list = params.get("workspaceFolders"); list && list->is_array()) {
+    const auto* list = params.get("workspaceFolders");
+    if (list && list->is_null()) {
+        // no folder open
+    } else if (list && list->is_array()) {
         for (const auto& folder : list->items()) {
             if (const auto* uri = folder.is_object() ? folder.string_at("uri") : nullptr) {
                 uris.push_back(*uri);
