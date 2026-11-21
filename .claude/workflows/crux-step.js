@@ -20,6 +20,7 @@ const wt = `C:\\repos\\cairn\\.claude\\worktrees\\${branch}`
 const builderType = a.builder || 'builder-sonnet'
 const reviewEffort = a.reviewEffort || 'medium'
 const maxRounds = a.maxRounds || 2
+const phaseEnd = !!a.phaseEnd // phase end step: full gate set + pre-push readiness
 
 const REPORT = {
   type: 'object',
@@ -63,13 +64,14 @@ const built = await agent(
   `PLAN:\n${a.plan}\n` +
   `Gates: run \`scripts/gates.ps1\` (one summary line per gate, logs in its log dir) instead of separate ` +
   `build / ctest / check-cpp calls; open a log only for a failing gate (grep, not whole file).\n` +
-  `Gate scope (user 2026-11-20): per step only G1 G8 G2 G7 + targeted ctest/tests for what changed. Heavy gates ` +
-  `(G3 full ctest, G4 Linux, G10 TSan, G5, G6) only when the step is a phase end or its plan names one.\n` +
-  `Gate economy (user 2026-11-20): while developing, build + targeted tests only, never gates.ps1. Run the gate ` +
-  `set ONCE on the final rebased tip. A late fix after that (tidy, nit, rebase conflict) reruns only the gate it ` +
-  `touches (tidy -> G8; code -> G1 + targeted tests + G2) - never the whole set again. Each-commit-builds check = ` +
-  `incremental build of each commit (G1 only), no tests per commit.\n` +
-  `FINISH: exit gate per brief.md (check-cpp -RequireCommitted rc 0, fast ctest, perf-gate) on rebased tip; ` +
+  `FAST MODE (user 2026-11-20, brief.md "FAST MODE"): move fast, harden later. A few example tests per feature, ` +
+  `no RED proofs / oracles / fuzz for features (bug fixes: one failing-on-old test). While developing: build + ` +
+  `targeted tests only. ${phaseEnd ? 'PHASE END: run G1 G8 G2 G7 G3 (+ G4 / G10 if the plan says) once on the ' +
+  'final tip; also work the phase\'s lines in docs/hardening-debt.md that the plan names.' : 'Exit gate ONCE on ' +
+  'the final rebased tip: gates.ps1 -Gates G1,G2 + targeted tests. No G8 / G7 / G3 / G4 / G10 unless the plan ' +
+  'names one.'} Late fix -> rerun only what it touches. Each-commit-builds = incremental G1 per commit. Skipped ` +
+  `checks / deferred edge cases -> one line each in docs/hardening-debt.md.\n` +
+  `FINISH: exit gate as above on rebased tip; ` +
   `tick roadmap; STATE.md <= 40 lines, NEXT = ${a.next || 'next roadmap step with exact doc sections'}.`,
   { label: `build:${step}`, phase: 'Build', agentType: builderType, schema: REPORT })
 if (!built || built.status === 'blocked') return { step, stage: 'build', built }
@@ -83,7 +85,9 @@ while (true) {
   review = await agent(
     `Repo C:\\repos\\cairn. rules: docs/agents/brief.md "Reviewers / verifiers". Review step **${step}**: ` +
     `\`git -C ${wt} diff main...${branch}\` + touched functions only. Builder exit gate reported: ${built.gates}. ` +
-    `Blockers + shoulds only matter; nits batched. pass = no blocker/should. Do not rerun gates the builder ` +
+    `FAST MODE (brief.md): blocker = real user-facing bug / unsound accept / security hole / feature not per spec; ` +
+    `missing tests, edge cases, style, perf = should or nit (carried to docs/hardening-debt.md, no fix round). ` +
+    `pass = no blocker. Do not rerun gates the builder ` +
     `reported on the same tip sha; run only tests that check a specific suspicion.${prior}`,
     { label: `review:${step}:${rounds}`, phase: 'Review', agentType: 'reviewer', effort: reviewEffort, schema: REVIEW })
   if (!review) return { step, stage: 'review', built, fixes }
@@ -98,7 +102,7 @@ while (true) {
     `introduced the code where practical (fixup + autosquash, GIT_SEQUENCE_EDITOR=true), else a new focused commit. ` +
     `Finding unclear or needs design -> status blocked.\nFINDINGS:\n${JSON.stringify(real, null, 1)}\n` +
     `Then on the rebased tip rerun only the gates the fix touches (tidy -> G8; code -> G1 + targeted tests + G2), ` +
-    `not the whole set.`,
+    `not the whole set. Non-blocking extras you notice -> docs/hardening-debt.md line, not code.`,
     { label: `fix:${step}:${rounds}`, phase: 'Fix', agentType: 'builder-sonnet', schema: REPORT })
   fixes.push(fix)
   if (!fix || fix.status === 'blocked') return { step, stage: 'fix', built, fixes, review }

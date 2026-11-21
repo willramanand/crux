@@ -35,13 +35,21 @@ Lead briefs say "rules: docs/agents/brief.md" instead of pasting these. Read onc
   "Generated with" trailers. Stage only files you touched.
 - Open calls: design-doc default; user-overridable calls -> next free D-number in the doc "Calls" section +
   STATE.md "User review" line. Technical detail -> doc implementation notes. Never wait for the user.
-- Tests: targeted per edit; fast ctest per commit; full Win Debug ctest on tip; Linux Debug (WSL,
-  `scripts/build-linux.sh`) when codegen / link / runtime changed. Gates never weakened: no golden re-record or
-  counter re-record without a reason in the commit, no skipped / loosened tests. Bug fixes + guards: show the new
-  test fails on old code.
+- FAST MODE (user 2026-11-20: "move fast, harden later"; until the hardening pass after S1 fmt):
+  - Tests: a few example tests per feature (happy path + the main error); targeted per edit. No RED / mutant
+    proofs, no seeded oracles or fuzz harnesses, no per-commit test runs. Exception: a bug fix still gets one test
+    shown failing on old code. Soundness (borrow / type checker accepts) and net / save / untrusted-input code keep
+    full tests.
+  - Exit gate on the rebased tip, once: `gates.ps1 -Gates G1,G2` + targeted tests. Late fix -> rerun only what it
+    touches. G8 tidy, G7 perf-gate, G3 full ctest, G4 Linux, G10 TSan, G5, G6 = phase end only (unless the plan
+    names one). Each-commit-builds = incremental G1 per commit, no tests.
+  - Skipped checks, review shoulds / nits, deferred edge cases -> one line each in `docs/hardening-debt.md`
+    (area, what, file:line). Never silently skip.
+- Gates never weakened: no golden re-record or counter re-record without a reason in the commit, no skipped /
+  loosened tests.
 - Perf A/B (Release, paired, A/A) only on steps that claim a perf change; else counters + `scripts/perf_gate.py`.
-- Exit gate = pre-push gate, on the rebased tip: `scripts/check-cpp.ps1 -RequireCommitted` (format + tidy) rc 0,
-  fast ctest, perf-gate ctest. Main must always be pushable. Never edit `src/config.hpp.in` @...@ lines by formatter.
+- Phase end gate (pre-push): G1 G8 G2 G7 G3 (+ G4 / G10 per phase). Main must be pushable at each phase end.
+  Never edit `src/config.hpp.in` @...@ lines by formatter.
 - Size: step > 2 commits -> lead splits into one builder per commit. Budget: aim <= 40 turns; hard stop ~120 turns / ~200k context -> commit what builds, IN FLIGHT line in STATE.md
   (done, next sub-task, files, gotchas), report PARTIAL.
 - Code moves by script, never retyped.
@@ -62,6 +70,9 @@ Lead briefs say "rules: docs/agents/brief.md" instead of pasting these. Read onc
 - Verifier: re-check fixed findings + gates, not a full re-attack.
 - Effort: medium by default; high only for net / save / security / untrusted-input parsing and phase end.
 - Reviewer trusts the builder's exit-gate counts; reruns only tests touching a finding.
+- FAST MODE: blocker = a real bug users hit (wrong result, crash, unsound accept, data loss, security hole) or a
+  feature that does not work as specified. Missing tests, edge cases, style, docs, perf = should / nit, which go to
+  `docs/hardening-debt.md`, not a fix round. Do not demand RED proofs or extra test matrices.
 
 ## Token log
 - Lead appends one row per agent to `docs/agents/tokens.csv`: date,step,role,model,tokens,tool_uses,minutes.

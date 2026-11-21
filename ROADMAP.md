@@ -21,6 +21,9 @@ Debug-info rule (from H1): every new lowering feature emits debug info + a scrip
 - Lane B (parallel, disjoint code): R3 editors (R3b -> R3c -> R3d, user 2026-11-20) -> H1 -> R1d -> R2 (M moved to lane C).
 - Lane C (user 2026-11-19, 3rd builder; tooling / docs only, never compiler core): T1 steps 2-5 -> M -> bench /
   docs nits. Lane A skips T1 (stopgap S1 -> S2 -> R4 ..). Lane C timing runs pause A / B builds.
+- FAST MODE (user 2026-11-20, "move fast, harden later"): steps = build + G2 + few example tests; tidy / perf /
+  full / Linux / TSan at phase ends; review blockers only; debt -> `docs/hardening-debt.md`. `HX` hardening pass
+  right after S1 `crux fmt` (lane A), then fast mode is reviewed with the user.
 - Later: H5, H6, P2, R6b, H8, R7-R9. Lane B items that touch lowering rebase on lane A per step.
 - R6a = minimum for fmt + compiler: files, dirs, args, env, process spawn / exit codes, C interop M3a-c. R6b = rest.
 - Dogfood: from R4 generics, new std code (R5, R6a wrappers) is written in Crux, not C++; pain -> `docs/friction-log.md`.
@@ -495,6 +498,11 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
 - [ ] H9.5 [O] Blocks ABI (stack / global / heap from `own Fn`). Check (macOS): `dispatch_sync` + NSArray
       enumerate with captured state
 - [ ] H9.6 [O] Phase end: security review (dylib search, binding inputs) + reviewer high + gates
+
+## HX Hardening pass (user 2026-11-20; right after S1 `crux fmt`)
+- [ ] Work `docs/hardening-debt.md` top to bottom: skipped gates (full G3 / G4 / G10 / fuzz on tip), review
+  carries, RED proofs for soundness guards, test matrices for features built in fast mode. Planner splits into
+  5-8 steps from the list. Exit: every line ticked or moved to a named later phase.
 
 ## S Self-hosting (formatter first, then compiler; parallel lane to G; design doc first)
 
