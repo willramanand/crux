@@ -1755,6 +1755,13 @@ abi         = "C" | "sysv64" | "win64" | "efiapi" | "vectorcall" | "interrupt" ;
 function    = modifiers "fn" [ identifier "." ] identifier
               [ generic_params ] "(" [ parameters ] ")"
               [ ":" type ] [ "fails" type ] [ "from" identifier ] ( block | "=>" expression ";" | ";" ) ;
+modifiers   = [ "pub" ] [ ( "export" | "extern" ) abi ] [ "unsafe" ] [ "async" ] [ "inline" | "noinline" ]
+              [ "const" ] ;
+generic_params = "<" generic_param { "," generic_param } ">" ;
+generic_param  = identifier [ ":" bound { "+" bound } ] [ "=" type ]
+               | "const" identifier ":" type ;
+bound       = module_path [ "<" generic_arg { "," generic_arg } ">" ] | fn_interface ;
+generic_arg = type | const_expr ;
 parameters  = parameter { "," parameter } [ "," "..." ] ;
 parameter   = [ "var" ] identifier ":" type ;
 binding     = ( "let" | "var" ) identifier [ ":" type ] "=" expression ";" ;
@@ -1762,9 +1769,9 @@ constant    = [ "pub" ] "const" identifier ":" type "=" const_expr ";" ;
 struct      = [ "pub" ] [ "c" | "reflect" | "linear" | "ref" | "linear" "ref" ] "struct" identifier [ generic_params ]
               "{" { [ "pub" ] identifier ":" type [ "=" const_expr ] ";" } "}" ;
 destructor  = "drop" identifier block ;
-static      = [ "pub" ] "static" identifier ":" type "=" const_expr ";" ;
+static      = [ "pub" ] [ "thread_local" ] "static" identifier ":" type "=" const_expr ";" ;
 enum        = [ "pub" ] "enum" identifier [ generic_params ] "{" [ variant { "," variant } [ "," ] ] "}" ;
-variant     = identifier [ "{" [ field_decl { "," field_decl } [ "," ] ] "}" ] ;
+variant     = identifier [ "{" [ field_decl { "," field_decl } [ "," ] ] "}" | "wraps" type ] ;
 field_decl  = identifier ":" type ;
 distinct    = [ "pub" ] "distinct" identifier ":" type ";" ;
 interface   = [ "pub" ] "interface" identifier [ generic_params ]
@@ -1779,9 +1786,11 @@ target_pred = ( "os" | "arch" | "family" | "abi" | "env" | "endian" | "pointer_w
 type        = prefix_type [ "?" ] ;
 prefix_type = "own" prefix_type | "&" [ "mut" ] prefix_type | raw_pointee | postfix_type ;
 postfix_type= atom_type { "*" | "[" const_expr "]" } ;
-atom_type   = module_path [ "<" type { "," type } ">" ] | "(" type ")"
-            | "extern" abi "fn" "(" [ fn_ptr_param { "," fn_ptr_param } ] ")" [ ":" type ] ;
+atom_type   = module_path [ "<" generic_arg { "," generic_arg } ">" ] | "(" type ")"
+            | [ "extern" abi ] "fn" "(" [ fn_ptr_param { "," fn_ptr_param } ] ")" [ ":" type ]
+            | fn_interface ;
 fn_ptr_param= [ identifier ":" ] type ;
+fn_interface= ( "Fn" | "FnMut" | "FnOnce" ) "(" [ type { "," type } ] ")" [ ":" type ] ;
 raw_pointee = "const" atom_type { "[" const_expr "]" } "*" { "*" | "[" const_expr "]" } ;
 type_alias  = [ "pub" ] "type" identifier "=" type ";" ;
 c_storage   = ( "extern" "C" ( "let" | "var" ) identifier ":" type
@@ -1799,9 +1808,17 @@ move_expr   = "move" place_expression ;
 task_scope  = "tasks" block ;
 await_expr  = "await" unary_expression ;
 spawn_expr  = "spawn" unary_expression ;
+if_let      = "if" "let" identifier "=" expression block [ "else" block ] ;
+match_expr  = "match" expression "{" { pattern "=>" ( expression "," | block ) } "}" ;
+discard_stmt= "discard" expression ";" ;
+unsafe_block= "unsafe" block ;
+raw_ref     = "&" "raw" [ "mut" ] place_expression ;
+cast_expr   = unary_expression "as" type ;
+closure     = "fn" [ "[" "move" identifier { "," "move" identifier } "]" ] "(" [ parameters ] ")"
+              [ ":" type ] ( block | "=>" expression ) ;
 ```
 
-Prefix type parsing consumes the reference/owner expression before an unparenthesized optional suffix, giving the grouping defined in section 5. `&mut` is two tokens, `&` followed by `mut`; the EBNF spelling is shorthand. `try await f()` parses as `try (await f())`. C interop items (section 14): `extern <abi>`/`export <abi>` functions use `function` with those modifiers (`abi` names, section 15 Codegen control; storage stays `C`); `directive` covers the built-in annotation namespaces (section 13), whose argument forms each directive defines; `asm(...)` statements and `global_asm` items follow section 15 Codegen control rule 6 (`asm_operand` / `asm_options` spelled there; module level takes `sym`/`const` operands only); `enum` = tagged unions (section 7), `distinct` = nominal value types (section 5), `interface` / `impl` = section 11, `static` = section 4; `...` ends `extern` import parameters only (section 14 C variadic imports, E0871); `not` takes one predicate and conditions also precede block statements (section 16 Build conditions); `raw_pointee` spells `const T*`, `const T**` and `const T[N]*` (the `const` qualifies the innermost pointee; parenthesize it before `?`: `(const T*)?`); C item productions are `declaration` alternatives, so the grammar has one closed top level (statement and expression productions below `function` bodies are summarized, not exhaustive); function-pointer parameter names do not affect type identity. `T[N]*` is a pointer to a fixed array; explicit parentheses may be used for clarity. Angle-bracket nesting is parsed in type context without treating two closing generic brackets as a shift. Declaration modifier combinations are validated rather than accepting all permutations; the formatter emits `pub`, `export C`/`extern C`, `unsafe`, `async`, `inline`/`noinline`, `const` in that order where legal. Zero or more target annotations may precede an import/declaration and combine with AND semantics. Imports with no alias introduce the last path component as their module binding or selected symbol name.
+Prefix type parsing consumes the reference/owner expression before an unparenthesized optional suffix, giving the grouping defined in section 5. `&mut` is two tokens, `&` followed by `mut`; the EBNF spelling is shorthand. `try await f()` parses as `try (await f())`. C interop items (section 14): `extern <abi>`/`export <abi>` functions use `function` with those modifiers (`abi` names, section 15 Codegen control; storage stays `C`); `directive` covers the built-in annotation namespaces (section 13), whose argument forms each directive defines; `asm(...)` statements and `global_asm` items follow section 15 Codegen control rule 6 (`asm_operand` / `asm_options` spelled there; module level takes `sym`/`const` operands only); `enum` = tagged unions (section 7), `distinct` = nominal value types (section 5), `interface` / `impl` = section 11, `static` = section 4 (`thread_local static` is reserved syntax, deferred to R8 with threads, section 12); `name wraps E` variants are error-enum wrapping variants (section 8); generic parameters, bounds, defaults (`Rhs = Self`) and const parameters follow section 11, as do `fn(...)` function-pointer types, `Fn` / `FnMut` / `FnOnce` closure interfaces and closure expressions; `pattern` covers the `match` and `if let` forms of section 7; `...` ends `extern` import parameters only (section 14 C variadic imports, E0871); `not` takes one predicate and conditions also precede block statements (section 16 Build conditions); `raw_pointee` spells `const T*`, `const T**` and `const T[N]*` (the `const` qualifies the innermost pointee; parenthesize it before `?`: `(const T*)?`); C item productions are `declaration` alternatives, so the grammar has one closed top level (statement and expression productions below `function` bodies are summarized, not exhaustive); function-pointer parameter names do not affect type identity. `T[N]*` is a pointer to a fixed array; explicit parentheses may be used for clarity. Angle-bracket nesting is parsed in type context without treating two closing generic brackets as a shift. Declaration modifier combinations are validated rather than accepting all permutations; the formatter emits `pub`, `export C`/`extern C`, `unsafe`, `async`, `inline`/`noinline`, `const` in that order where legal. Zero or more target annotations may precede an import/declaration and combine with AND semantics. Imports with no alias introduce the last path component as their module binding or selected symbol name.
 
 ## 21. Conformance and validation gates
 
