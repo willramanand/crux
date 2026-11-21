@@ -12,7 +12,7 @@
 //
 // Traits supplies the element types, the work meter and the joins of the parts this header does
 // not interpret: Locals (find / at / set / erase / for_each / merge / ==), Local, Ids (IdSet),
-// Held, Deferred, charge(units), facts(Deferred), join_local(Local&, const Local&),
+// Held, Deferred, charge(units), facts(Deferred), join_local(int symbol, Local&, const Local&),
 // join_deferred(std::vector<Deferred>&, const std::vector<Deferred>&), wrote(id) (each local def
 // the mutators make: the sp5 sparse shadow's version log), masked() / has_refs(Local) /
 // drop_refs(Local&) (D186 stale-reference mask, on under the sparse engine), revived() (a write
@@ -178,7 +178,8 @@ template <class Traits> class Dense {
                (!Traits::masked() || borrowers_ == other.borrowers_) && storage == other.storage;
     }
 
-    // Joins b into a (D105): locals both share are skipped; join_local charges each pair. Under
+    // Joins b into a (D105): locals both share are skipped; join_local charges each pair (and
+    // gets the symbol: the sparse engine's keyed join slot, sp6e3). Under
     // the mask (D186) a side that does not index a local adds none of its stale references.
     static Dense unite(Dense a, const Dense& b) {
         if (!a.reachable_) {
@@ -193,8 +194,8 @@ template <class Traits> class Dense {
             Traits::join_deferred(a.deferred_, b.deferred_);
         }
         if (!Traits::masked()) {
-            a.storage.merge(b.storage, [](int, Local& mine, const Local& theirs) {
-                Traits::join_local(mine, theirs);
+            a.storage.merge(b.storage, [](int id, Local& mine, const Local& theirs) {
+                Traits::join_local(id, mine, theirs);
             });
         } else {
             a.storage.merge(b.storage, [&](int id, Local& mine, const Local& theirs) {
@@ -204,10 +205,10 @@ template <class Traits> class Dense {
                 if (Traits::has_refs(theirs) && !b.borrowers_.contains(id)) {
                     Local unindexed = theirs;
                     Traits::drop_refs(unindexed);
-                    Traits::join_local(mine, unindexed);
+                    Traits::join_local(id, mine, unindexed);
                     return;
                 }
-                Traits::join_local(mine, theirs);
+                Traits::join_local(id, mine, theirs);
             });
         }
         a.borrowers_.merge(b.borrowers_);

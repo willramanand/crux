@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <queue>
@@ -391,6 +392,42 @@ RefRegions*& ref_regions() {
     thread_local RefRegions* table = nullptr;
     return table;
 }
+// sp6e3 (borrow-sparse.md sp6 §2): keyed joins. While `forward` joins a block's entry under the
+// sparse engine it names the block (and whether it is a loop head); join_local names the slot
+// (the symbol) and join_deferred a defer site's argument (a negative slot, numbered per body),
+// so RefSet::join makes the (block, slot) phi instead of a pair union: a loop head's phi gains
+// subs in place and its handle stays the same round to round.
+struct JoinKey {
+    uint32_t block = 0;
+    bool head = false;
+    std::optional<int> slot; // set only inside one local / argument join
+    std::map<std::pair<const Stmt*, size_t>, int> arguments;
+    int argument_slot(const Stmt* site, size_t index) {
+        auto [found, fresh] =
+            arguments.try_emplace({site, index}, -1 - static_cast<int>(arguments.size()));
+        return found->second;
+    }
+};
+JoinKey*& join_key() {
+    thread_local JoinKey* key = nullptr;
+    return key;
+}
+// Names `key`'s slot for one join (nothing when no keyed join is running).
+struct JoinSlot {
+    JoinKey* key = join_key();
+    explicit JoinSlot(int slot) {
+        if (key) {
+            key->slot = slot;
+        }
+    }
+    JoinSlot(const JoinSlot&) = delete;
+    JoinSlot& operator=(const JoinSlot&) = delete;
+    ~JoinSlot() {
+        if (key) {
+            key->slot.reset();
+        }
+    }
+};
 
 // A value's references (sp6a, D160 region-dense). Every use goes through an accessor named after
 // its sp6 tag (borrow-sparse.md Notes `### sp6a`), so the region engine can change each kind
@@ -402,9 +439,9 @@ RefRegions*& ref_regions() {
 // sp6e2: under the sparse engine (a region table installed) a RefSet is a handle into it (null =
 // empty): copy = handle copy, clear = null, join = the pair union memo, add = the base of the
 // materialized set + the reference. Def / Check / Message materialize (phase-1 snapshot,
-// uncached, charged). D406: until keyed joins land (e3), == is same handle or equal materialized
-// sets, so the dense fixpoint converges as today (unnormalized unions make loop-head handles
-// churn round to round). Dense / default: eager (`loans_`), behaviour as before.
+// uncached, charged). sp6e3: a block entry join is the keyed (block, slot) phi (`JoinKey`), so
+// loop-head handles stay put and == is handle identity. Dense / default: eager (`loans_`),
+// behaviour as before.
 class RefSet {
     LoanSet loans_;                       // eager (no region table)
     RefRegions::Handle region_ = nullptr; // symbolic (region table installed)
@@ -436,6 +473,18 @@ class RefSet {
     }
     void join(const RefSet& other) {
         if (RefRegions* table = ref_regions()) {
+            const JoinKey* key = join_key();
+            if (key && key->slot) { // a block entry join (sp6e3): the slot's keyed phi
+                std::vector<RefRegions::Handle> operands;
+                for (RefRegions::Handle side : {region_, other.region_}) {
+                    if (side &&
+                        std::find(operands.begin(), operands.end(), side) == operands.end()) {
+                        operands.push_back(side);
+                    }
+                }
+                region_ = table->phi({key->block, *key->slot}, std::move(operands), key->head);
+                return;
+            }
             region_ = table->unite(region_, other.region_);
         } else {
             loans_.merge(other.loans_);
@@ -466,15 +515,9 @@ class RefSet {
     bool operator==(const RefSet& other) const {
         verify();
         other.verify();
-        if (region_ == other.region_) {
-            return loans_ == other.loans_;
-        }
-        // Symbolic only (eager sets keep region_ null). Null is empty and any other region holds
-        // a loan; two bases are distinct sets (hash-consed); else compare the sets (D406).
-        if (!region_ || !other.region_ || (region_->base && other.region_->base)) {
-            return false;
-        }
-        return loans() == other.loans();
+        // Symbolic: handle identity only (I1; sp6e3 dropped D406's materialized compare). A phi
+        // that grew in place compares equal to its old self: phase 2 finds the stale outs.
+        return region_ == other.region_ && loans_ == other.loans_;
     }
 };
 
@@ -955,6 +998,8 @@ struct StateTraits {
                 auto& target = a[found->second];
                 target.certain = target.certain && action.certain;
                 for (size_t i = 0; i < action.arguments.size(); ++i) {
+                    JoinKey* key = join_key();
+                    const JoinSlot slot(key ? key->argument_slot(action.site, i) : 0);
                     target.arguments[i] =
                         unite(std::move(target.arguments[i]), action.arguments[i]);
                 }
@@ -976,6 +1021,10 @@ struct StateTraits {
     }
     static void revived() {
         ++revive_count();
+    }
+    static void join_local(int id, Local& mine, const Local& theirs) {
+        const JoinSlot slot(id);
+        join_local(mine, theirs);
     }
     static void join_local(Local& mine, const Local& theirs) {
         if (mine.status != theirs.status) {
@@ -3658,6 +3707,7 @@ class BorrowChecker {
             }
         };
         std::optional<SparseShadow> sparse;
+        JoinKey join_keys; // sp6e3: keyed join context (defer-argument slots numbered per body)
         struct WritesReset {
             SparseShadow*& slot;
             ~WritesReset() {
@@ -3731,6 +3781,22 @@ class BorrowChecker {
             work.pop();
             queued[at] = false;
             const auto& block = graph.blocks[at];
+            struct Keyed { // sp6e3: this block's entry joins are keyed phis (sparse only)
+                explicit Keyed(JoinKey* key, uint32_t at, bool head) {
+                    if (key) {
+                        key->block = at;
+                        key->head = head;
+                        join_key() = key;
+                    }
+                }
+                Keyed(const Keyed&) = delete;
+                Keyed& operator=(const Keyed&) = delete;
+                ~Keyed() {
+                    join_key() = nullptr;
+                }
+            };
+            std::optional<Keyed> keyed;
+            keyed.emplace(ref_regions() ? &join_keys : nullptr, at, block.loop_head);
             std::optional<State> joined;
             if (at == 0) {
                 joined = std::move(initial);
@@ -3747,6 +3813,7 @@ class BorrowChecker {
             if (block.loop_head && entry[at] && joined) {
                 joined = unite(*entry[at], *joined);
             }
+            keyed.reset();
             if (!joined) {
                 continue;
             }

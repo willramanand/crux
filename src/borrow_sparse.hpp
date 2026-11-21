@@ -234,14 +234,19 @@ template <class Refs, class Ops> class Regions {
                     if (std::find(own->subs.begin(), own->subs.end(), sub) == own->subs.end()) {
                         spend(0, 1);
                         own->subs.push_back(sub);
+                        ++version_;
                     }
                 }
                 return own;
             }
             if (operands.size() > 1) {
+                if (own->subs == operands) { // this run's operands = the last run's
+                    return own;
+                }
                 spend(0, operands.size());
                 edges_ -= own->subs.size();
                 own->subs = std::move(operands);
+                ++version_;
                 return own;
             }
             return operands.empty() ? nullptr : operands[0];
@@ -257,8 +262,21 @@ template <class Refs, class Ops> class Regions {
     // The loans of `region`: the union of every reachable base (a region DAG with cycles
     // through phis; each region visited once). A phi-free region's loans are kept (D407), so
     // the walk ends there: a union chain built by joins materializes in O(1).
+    // A region under a phi is walked once per phi version (D408): the result is memoized until
+    // any phi's subs change (1 unit per hit; entries <= regions, in `footprint`).
     Refs materialize(Handle region) const {
-        return walk(region, true);
+        if (!region || region->fixed) {
+            return walk(region, true);
+        }
+        auto [found, fresh] = memo_.try_emplace(region);
+        if (!fresh && found->second.first == version_) {
+            if (charge_) {
+                charge_(1);
+            }
+            return found->second.second;
+        }
+        found->second = {version_, walk(region, true)};
+        return found->second.second;
     }
     // materialize off the meter: consistency checks (CROSSCHECK) only.
     Refs peek(Handle region) const {
@@ -269,7 +287,7 @@ template <class Refs, class Ops> class Regions {
     }
     // Regions + sub edges held (each charged once when made): the forward-work `tables` term.
     uint64_t footprint() const {
-        return regions_.size() + edges_ + aliases_;
+        return regions_.size() + edges_ + aliases_ + memo_.size();
     }
 
   private:
@@ -324,6 +342,8 @@ template <class Refs, class Ops> class Regions {
     Charge charge_;
     uint64_t edges_ = 0;
     uint64_t aliases_ = 0; // union memo entries naming one side (D407)
+    uint64_t version_ = 0; // bumped whenever a phi's subs change (D408)
+    mutable std::unordered_map<Handle, std::pair<uint64_t, Refs>> memo_;
     std::deque<Region> regions_;
     std::unordered_map<uint64_t, Handle> bases_;
     std::unordered_map<std::pair<Handle, Handle>, Handle, PairHash> unions_;
