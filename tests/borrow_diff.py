@@ -18,6 +18,8 @@ function start). Corpora (--only picks by name, default all):
 `--oracle <cruxc>` (sp6b) runs one compiler on both sides: reference CRUX_INTERNAL_BORROW_DENSE=1 (today's dense
 engine), candidate CRUX_INTERNAL_BORROW_SPARSE=1 (the sp6 engine); --*-env adds to either side. Every log record
 must name the engine its side asked for (`engine`), else a hard `engine` difference: the switch never reached it.
+The sparse engine replays a body it rejects with the dense engine for the diagnostic (D182); the `info:` line counts
+those replays, their time and how often the sparse engine's own first error differs (informational, never a diff).
 `--logs` compares two existing log directories instead (e.g. the CRUX_INTERNAL_BORROW_LOG directories of two full
 ctest runs: the variable passes through ctest to every compiler invocation). Run those with
 `ctest -L fast -E "^(lsp|lsp-bench)$"`: the language-server tests are timing driven (which intermediate document
@@ -39,6 +41,7 @@ import argparse
 import concurrent.futures
 import json
 import os
+import re
 import subprocess
 import sys
 from collections import Counter
@@ -155,6 +158,13 @@ def signature(record):
             record.get("message") or "", json.dumps(record.get("related")))
 
 
+def units_masked(record):
+    """The message with an E0002 refusal's spent units masked: they are work units (never a difference), and a
+    candidate engine charges them in another order by design, so it crosses the budget at another count."""
+    message = record.get("message") or ""
+    return re.sub(r"\(\d+ > ", "(N > ", message) if record.get("code") == "E0002" else message
+
+
 def group(value):
     """A key's value (one record or a list) -> {signature: [records]}."""
     groups = {}
@@ -193,7 +203,7 @@ def compare(reference, candidate):
             note(one_error, "span", key, f"{a['code']} {a['span']} -> {b['code']} {b['span']}")
         if a["errors"] != b["errors"]:
             note(False, "errors", key, f"{a['errors']} -> {b['errors']}")
-        if a["message"] != b["message"]:
+        if units_masked(a) != units_masked(b):
             note(False, "message", key, f"{a['message']!r} -> {b['message']!r}")
         if a["related"] != b["related"]:
             note(False, "related", key, f"{a['related']} -> {b['related']}")
@@ -232,6 +242,17 @@ def report(stats, counts, diffs, sizes, labels):
     if len(diffs) > SHOWN:
         print(f"  ... {len(diffs) - SHOWN} more")
     return hard
+
+
+def replay_info(records):
+    """D182: candidate bodies the sparse engine rejected and replayed with the dense engine; `differs` = the
+    sparse engine's own first error (code or span) is not the replayed diagnostic. Informational, never a
+    difference: it keeps sparse error-path bugs visible while the diagnostics come from the replay."""
+    rows = [r for value in records.values() for r in value if "replay" in r]
+    differs = sum(1 for r in rows if (r["replay"]["code"], r["replay"]["span"]) != (r.get("code"), r.get("span")))
+    ms = sum(r["replay"]["us"] for r in rows) / 1000
+    units = sum(r["replay"]["units"] for r in rows)
+    return f"info: replays {len(rows)} ({ms:.1f} ms, {units} units), sparse first error differs {differs}"
 
 
 def main(argv=None):
@@ -301,6 +322,7 @@ def main(argv=None):
                     counts[("hard", "engine")] += 1
                     diffs.append((True, "engine", key, f"{side}: {wrong} record(s) not from the {want} engine"))
     hard = report(stats, counts, diffs, (len(ref), len(cand)), labels) + failed["exit"]
+    print(replay_info(cand))
     if failed or ref_bad or cand_bad:
         print(f"unreadable log lines: reference {ref_bad}, candidate {cand_bad}; timeouts {failed['timeout']}; "
               f"exit codes outside {{0, 1}} (hard) {failed['exit']}")

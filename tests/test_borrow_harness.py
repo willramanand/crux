@@ -30,6 +30,13 @@ sys.argv[1:] = sys.argv[3:]
 REJECTED = "module hook; fn bad(): i32 { var x: i32 = 0; let r: &i32 = &x; x = 1; return *r; } fn good(): i32 { return 1; } fn main() {}"
 
 
+# Two errors in `f`: dense reports E0202 (`n = 2` while `r` is live) first; the sparse phase 1 (region checks
+# off, D161) meets the second `move x` (E0201) first (D182 replay).
+TWO_ERRORS = ("module hook; struct Item { value: i32; } fn take(item: own Item): i32 { return item.value; } "
+              "fn f(): i32 { var n: i32 = 1; let r = &n; n = 2; let x = new Item { value: 3 }; "
+              "let c = take(move x); return c + take(move x) + *r; } fn main() {}")
+
+
 def record(**fields):
     base = {"hash": "h", "function": "f", "start": 0, "verdict": "accept", "errors": 0, "units": 10}
     return base | fields
@@ -138,6 +145,28 @@ class HookTests(unittest.TestCase):
         pick = lambda lines: [(l["function"], l["verdict"], l.get("code"), l.get("span")) for l in lines]
         self.assertEqual(pick(sparse_lines), pick(dense_lines))
         self.assertEqual(sparse_lines[1]["code"], "E0202")
+
+    def test_replay_on_reject(self):
+        # D182: the sparse engine decides; a rejected body is replayed dense for the diagnostic. In
+        # `f` phase 1 (checks off) meets the second `move x` (E0201) before dense's E0202 on `n = 2`.
+        _, dense = self.check(TWO_ERRORS, "dense", engine_env={})
+        _, sparse = self.check(TWO_ERRORS, "sparse", engine_env={"CRUX_INTERNAL_BORROW_SPARSE": "1"})
+        self.assertEqual(sparse.returncode, 1, sparse.stdout[:1500])
+        self.assertEqual(json.loads(sparse.stdout)["diagnostics"], json.loads(dense.stdout)["diagnostics"])
+        f_dense = next(l for l in self.lines("dense") if l["function"] == "f")
+        f_sparse = next(l for l in self.lines("sparse") if l["function"] == "f")
+        self.assertNotIn("replay", f_dense)
+        self.assertEqual((f_sparse["code"], f_sparse["span"]), (f_dense["code"], f_dense["span"]))
+        self.assertEqual(f_sparse["code"], "E0202")
+        self.assertEqual(f_sparse["replay"]["code"], "E0201")
+        self.assertEqual(f_sparse["replay"]["span"][0], TWO_ERRORS.rindex("move x") + len("move "))
+        self.assertGreater(f_sparse["replay"]["units"], 0)
+        self.assertGreater(f_sparse["units"], f_sparse["replay"]["units"])  # sparse run + replay
+        self.assertEqual(f_sparse["engine"], "sparse")
+        # Only the rejected body is replayed; the oracle info line counts it.
+        self.assertEqual([l["function"] for l in self.lines("sparse") if "replay" in l], ["f"])
+        info = borrow_diff.replay_info({key(f_sparse): [f_sparse]})
+        self.assertRegex(info, r"replays 1 \(.* ms, \d+ units\), sparse first error differs 1")
 
     def test_off_by_default(self):
         _, run = self.check(REJECTED, log=None)
@@ -444,6 +473,10 @@ class FactsTests(unittest.TestCase):
         for env in ({"CRUX_INTERNAL_SPARSE_CROSSCHECK": "1"}, {"CRUX_INTERNAL_BORROW_SPARSE": "1"}):
             with self.subTest(env=env):
                 self.assertEqual(plain, strip(self.check(self.PROGRAM, env)[1]))
+        # D182: a sparse reject replayed dense drops the sparse run's facts; the replay's stay.
+        dense = strip(self.check(TWO_ERRORS, {"CRUX_INTERNAL_BORROW_DENSE": "1"})[1])
+        self.assertTrue(dense)
+        self.assertEqual(dense, strip(self.check(TWO_ERRORS, {"CRUX_INTERNAL_BORROW_SPARSE": "1"})[1]))
 
     def test_moved_here_note(self):
         cases = {
