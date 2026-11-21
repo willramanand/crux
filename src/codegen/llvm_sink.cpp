@@ -460,14 +460,26 @@ void LlvmSink::debug_file(const std::string& directory, const std::string& file)
             api.LLVMDIBuilderCreateSubroutineType(di, di_file, nullptr, 0, LLVMDIFlagZero);
     }
 }
-void LlvmSink::debug_function(const std::string& name, const std::string& link_name, size_t line) {
+void LlvmSink::debug_function(const std::string& name, const std::string& link_name, size_t line,
+                              const lowering::DebugSignature& signature) {
     if (!di || !di_file || !current) {
         return;
+    }
+    // H1.2c (D293): return type (null = void) then the parameters; empty (lines) = `void ()`.
+    auto* subroutine = di_subroutine;
+    if (!signature.empty()) {
+        std::vector<LLVMMetadataRef> described;
+        described.reserve(signature.size());
+        for (const auto& type : signature) {
+            described.push_back(type ? debug_type(*type) : nullptr);
+        }
+        subroutine = api.LLVMDIBuilderCreateSubroutineType(
+            di, di_file, described.data(), static_cast<unsigned>(described.size()), LLVMDIFlagZero);
     }
     const auto at = static_cast<unsigned>(line);
     auto* subprogram = api.LLVMDIBuilderCreateFunction(
         di, di_file, name.data(), name.size(), link_name.data(), link_name.size(), di_file, at,
-        di_subroutine, 0, 1, at, LLVMDIFlagPrototyped, 0);
+        subroutine, 0, 1, at, LLVMDIFlagPrototyped, 0);
     api.LLVMSetSubprogram(current, subprogram);
     di_scopes.assign(1, subprogram);
     frame_location = api.LLVMDIBuilderCreateDebugLocation(context, at, 0, subprogram, nullptr);
@@ -556,6 +568,13 @@ LLVMMetadataRef LlvmSink::debug_type(const lowering::DebugType& type) {
             type.align_bits, enumerators.data(), static_cast<unsigned>(enumerators.size()),
             api.LLVMDIBuilderCreateBasicType(di, underlying.data(), underlying.size(),
                                              type.size_bits, 0x07, LLVMDIFlagZero));
+        break;
+    }
+    case DebugType::Array: {
+        auto* subrange =
+            api.LLVMDIBuilderGetOrCreateSubrange(di, 0, static_cast<int64_t>(type.count));
+        made = api.LLVMDIBuilderCreateArrayType(di, type.size_bits, type.align_bits,
+                                                debug_type(*type.target), &subrange, 1);
         break;
     }
     case DebugType::Forward: {

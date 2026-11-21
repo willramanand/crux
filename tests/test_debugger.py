@@ -13,6 +13,8 @@ MODE:
             (scalars, struct, alias, reference, params, shadowed local) as expected (D295).
   lldb-enums DEBUGGER = lldb: tests/debugger/enums.cx at --debug=full O0 prints C-like + payload
             enums, optionals, results, a recursive `own` list node, if-let / arm bindings (D296).
+  lldb-arrays DEBUGGER = lldb: tests/debugger/arrays.cx at --debug=full O0 prints fixed arrays
+            (nested, of structs), a view's len + elements via ptr, real fn signatures (H1.2c).
   pdb       (Windows) the PDB is published with the executable under `<out>.pdb`, which the
             executable names; nothing staged is left; --debug=none retires it.
   lldb | gdb | cdb
@@ -74,7 +76,8 @@ def disassembly(llvm_bin: Path, obj: Path) -> str:
 def check_code(cruxc: str, llvm_bin: Path, work: Path) -> int:
     failures = 0
     # lines.cx (line tables), vars.cx (H1.2a: types + variable records at full), enums.cx (H1.2b).
-    for source in (SOURCE, HERE / "debugger" / "vars.cx", HERE / "debugger" / "enums.cx"):
+    for source in (SOURCE, HERE / "debugger" / "vars.cx", HERE / "debugger" / "enums.cx",
+                   HERE / "debugger" / "arrays.cx"):
         for level in ("", "--release"):
             sets = {}
             for debug in ("none", "lines", "full"):
@@ -317,6 +320,50 @@ def check_enums(debugger: str, cruxc: str, work: Path) -> int:
     return failures
 
 
+ARRAYS = HERE / "debugger" / "arrays.cx"
+# arrays.cx: `total`'s return (a view parameter) and `main`'s return.
+ARRAYS_TOTAL_LINE, ARRAYS_RETURN_LINE = 15, 25
+
+
+def check_arrays(debugger: str, cruxc: str, work: Path) -> int:
+    # H1.2c: fixed arrays (incl. nested + of structs) print every element; a view prints `len`
+    # and its elements through `ptr`; subprograms carry their real signature (D293), so a
+    # function's address has a function-pointer type with the parameter + return types.
+    if not debugger or not Path(debugger).exists() and shutil.which(debugger) is None:
+        return fail(f"lldb not found: {INSTALL['lldb']}")
+    exe = work / f"arrays{EXE}"
+    build(cruxc, ARRAYS, exe, work / "cache-arrays", "--debug=full")
+    # CodeView lowers scalars to C kinds (lldb: `int`, `long long`); DWARF keeps the Crux names.
+    i32, i64 = ("int", "long long") if os.name == "nt" else ("i32", "i64")
+    cases = [
+        (ARRAYS_TOTAL_LINE, ["view", "view.ptr[0]", "view.ptr[1]", "scale"],
+         ["(Slice<i32>) view", "len = 2", "view.ptr[0] = 20", "view.ptr[1] = 30", "scale = 2"]),
+        (ARRAYS_RETURN_LINE, ["numbers", "pairs", "grid", "middle.len", "middle.ptr[0]"],
+         [f"({i32}[4]) numbers = ([0] = 11, [1] = 20, [2] = 30, [3] = 40)", "[1] = (left = 3, right = 4)",
+          "[2] = ([0] = 5, [1] = 6)", "middle.len = 2", "middle.ptr[0] = 20"]),
+    ]
+    failures = 0
+    for line, expressions, expected in cases:
+        output = lldb_at(debugger, exe, "arrays.cx", line, expressions)
+        missing = [e for e in expected if e not in output]
+        if missing:
+            failures += fail(f"lldb arrays line {line}: missing {missing} in:\n{output[-4000:]}")
+        else:
+            print(f"lldb arrays line {line}: {len(expected)} values")
+    # (`&main` is ambiguous: the Crux fn + the C shim.) CodeView `&T` = a pointer (H1.2a).
+    result = subprocess.run([debugger, "-b", "-o", "p &total", "-o", "p &reset", str(exe)], capture_output=True,
+                            text=True, timeout=180, env=lldb_environment(), stdin=subprocess.DEVNULL)
+    output = result.stdout + result.stderr
+    reference = "arrays::Pair *" if os.name == "nt" else "arrays::Pair &"
+    expected = [f"({i64} (*)(Slice<i32>, {i64}))", f"(void (*)({reference}))"]
+    missing = [e for e in expected if e not in output]
+    if missing:
+        failures += fail(f"lldb fn types: missing {missing} in:\n{output[-4000:]}")
+    else:
+        print(f"lldb fn types: {len(expected)} signatures")
+    return failures
+
+
 def main() -> int:
     if len(sys.argv) < 5:
         print(__doc__, file=sys.stderr)
@@ -335,6 +382,8 @@ def main() -> int:
         return check_vars(sys.argv[5] if len(sys.argv) > 5 else "", cruxc, work, llvm_bin)
     if mode == "lldb-enums":
         return check_enums(sys.argv[5] if len(sys.argv) > 5 else "", cruxc, work)
+    if mode == "lldb-arrays":
+        return check_arrays(sys.argv[5] if len(sys.argv) > 5 else "", cruxc, work)
     if mode in INSTALL:
         return check_debugger(mode, sys.argv[5] if len(sys.argv) > 5 else "", cruxc, work)
     return fail(f"unknown mode {mode}")

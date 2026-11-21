@@ -1,0 +1,31 @@
+module arrays;
+
+struct Pair {
+    left: i32;
+    right: i32;
+}
+
+fn total(view: Slice<i32>, scale: i64): i64 {
+    var sum: i64 = 0;
+    var i: usize = 0;
+    while (i < view.len()) {
+        sum += (view[i] as i64) * scale;
+        i += 1;
+    }
+    return sum;
+}
+
+fn main(): i32 {
+    var numbers: i32[4] = [10, 20, 30, 40];
+    let pairs: Pair[2] = [Pair { left: 1, right: 2 }, Pair { left: 3, right: 4 }];
+    let grid: i64[2][3] = [[1, 2], [3, 4], [5, 6]];
+    numbers[0] = 11;
+    let middle: Slice<i32> = numbers.slice(1, 3);
+    let sum = total(middle, 2);
+    return (sum as i32) + pairs[1].left + (grid[2][1] as i32);
+}
+
+// A void function with a reference parameter (its debug signature, D293).
+fn reset(pair: &mut Pair) {
+    pair.left = 0;
+}

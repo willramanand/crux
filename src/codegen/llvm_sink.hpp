@@ -86,8 +86,8 @@ class LlvmSink final : public lowering::Sink {
     // per module (CodeView or DWARF 5 per target, D287 module flags), take() finalizes it.
     void enable_debug(LoweringOptions::Debug level);
     void debug_file(const std::string& directory, const std::string& file) override;
-    void debug_function(const std::string& name, const std::string& link_name,
-                        size_t line) override;
+    void debug_function(const std::string& name, const std::string& link_name, size_t line,
+                        const lowering::DebugSignature& signature) override;
     void debug_artificial(const std::string& link_name) override;
     void debug_variable(const std::string& name, size_t line, size_t column,
                         const lowering::DebugType& type, lowering::Ref storage,

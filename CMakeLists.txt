@@ -372,7 +372,7 @@ if(BUILD_TESTING)
   # gdb / cdb under label debugger-ext (D292: gates.ps1 G11, excluded from G3 / G4; missing = FAIL).
   get_filename_component(CRUX_DEBUG_LLVM_BIN "${CRUX_CLANG}" DIRECTORY)
   find_program(CRUX_LLDB NAMES lldb-23 lldb HINTS "${CRUX_DEBUG_LLVM_BIN}")
-  foreach(mode code remap corpus lldb lldb-vars lldb-enums)
+  foreach(mode code remap corpus lldb lldb-vars lldb-enums lldb-arrays)
     add_test(NAME debug-info-${mode} COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_debugger.py"
       "$<TARGET_FILE:cruxc>" "${CRUX_DEBUG_LLVM_BIN}" "${CMAKE_CURRENT_BINARY_DIR}/test-debug-${mode}" ${mode} "${CRUX_LLDB}")
     set_tests_properties(debug-info-${mode} PROPERTIES LABELS fast TIMEOUT 300)

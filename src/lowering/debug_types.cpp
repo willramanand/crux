@@ -92,7 +92,26 @@ std::shared_ptr<const DebugType> Backend::debug_type(const Type& type) {
         into.size_bits = align_up(offset, align) * 8;
         into.align_bits = static_cast<uint32_t>(align * 8);
     };
-    if (type.reference() && !type.slice()) {
+    if (type.slice()) {
+        // H1.2c: a view `Slice<T>` / `SliceMut<T>` is `{ptr: *T, len: usize}` as stored; a
+        // debugger reads the elements through `ptr` (`view.ptr[0]`).
+        made->kind = DebugType::Struct;
+        const auto& element = *type.element->element;
+        auto pointer = std::make_shared<DebugType>();
+        pointer->kind = DebugType::Pointer;
+        pointer->key = "crux.view.ptr " + display_type(element);
+        pointer->name = "*" + display_type(element);
+        pointer->target = debug_type(element);
+        pointer->size_bits = 64;
+        pointer->align_bits = 64;
+        made->members.push_back({"ptr", 0, pointer});
+        made->members.push_back({"len", 64, debug_type(Type("usize"))});
+    } else if (type.form == Type::Array && type.length != Type::unsized) {
+        // H1.2c: `T[N]` = N elements of T (DW_TAG_array_type / LF_ARRAY with one subrange).
+        made->kind = DebugType::Array;
+        made->target = debug_type(*type.element);
+        made->count = type.length;
+    } else if (type.reference()) {
         made->kind = DebugType::Reference;
         made->mutable_reference = type.form == Type::MutableReference;
         made->target = pointee(*type.element);
@@ -179,7 +198,7 @@ std::shared_ptr<const DebugType> Backend::debug_type(const Type& type) {
         made->align_bits = static_cast<uint32_t>(layout.align * 8);
         debug_types_open.erase(key);
     }
-    // Everything else stays Opaque (arrays, views: H1.2c).
+    // Everything else stays Opaque (an unsized `T[]` referent only reached through a view).
     // Overwrite: a recursive use may have cached an entry first; the outer one is complete.
     debug_types[key] = made;
     return made;

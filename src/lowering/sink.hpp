@@ -35,7 +35,8 @@ struct DebugType {
         // A use of a struct / enum still being described (recursion through `own T` / `&T`):
         // same key as `definition`, which a sink describes in full or forward-declares.
         Forward,
-        // Not described yet (arrays, views: H1.2c): name + size only.
+        Array, // H1.2c: `T[N]`, `count` elements of `target`
+        // Not described (an unsized `T[]` referent): name + size only.
         Opaque
     } kind = Opaque;
     std::string key, name;
@@ -47,11 +48,13 @@ struct DebugType {
         std::shared_ptr<const DebugType> type;
     };
     std::vector<Member> members;             // Struct
-    std::shared_ptr<const DebugType> target; // Reference, Typedef, Pointer
+    std::shared_ptr<const DebugType> target; // Reference, Typedef, Pointer, Array
+    uint64_t count = 0;                      // Array
     bool mutable_reference = false;
     std::vector<std::pair<std::string, int64_t>> enumerators; // Enumeration
     const DebugType* definition = nullptr; // Forward: owned by the lowering's type cache
 };
+using DebugSignature = std::vector<std::shared_ptr<const DebugType>>;
 class Sink {
   public:
     virtual ~Sink() = default;
@@ -129,9 +132,10 @@ class Sink {
     // The unit the functions that follow belong to: `directory` + `file` after remapping.
     virtual void debug_file(const std::string& /*directory*/, const std::string& /*file*/) {}
     // The function define() just started is `name` (`link_name` in the object) declared at
-    // `line` (its subprogram).
+    // `line` (its subprogram). `signature` (H1.2c, debug = full only; else empty) = the
+    // return type (null for `void`) then each parameter's type.
     virtual void debug_function(const std::string& /*name*/, const std::string& /*link_name*/,
-                                size_t /*line*/) {}
+                                size_t /*line*/, const DebugSignature& /*signature*/) {}
     // The function define() just started is compiler-made (a drop helper): an artificial
     // subprogram at line 0, so calls inlined from it keep a location (H1.2a).
     virtual void debug_artificial(const std::string& /*link_name*/) {}

@@ -172,5 +172,8 @@ CRUX_LLVM_FN(LLVMDIBuilderCreateEnumerator)
 CRUX_LLVM_FN(LLVMDIBuilderCreateEnumerationType)
 CRUX_LLVM_FN(LLVMDIBuilderCreateReplaceableCompositeType)
 CRUX_LLVM_FN(LLVMMetadataReplaceAllUsesWith)
+// H1.2c fixed arrays (views are structs of a pointer + length).
+CRUX_LLVM_FN(LLVMDIBuilderCreateArrayType)
+CRUX_LLVM_FN(LLVMDIBuilderGetOrCreateSubrange)
 #undef CRUX_LLVM_FN
 #undef CRUX_LLVM_INIT

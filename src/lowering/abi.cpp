@@ -99,7 +99,17 @@ void Backend::begin_function(const Function& f) {
     fn.define(linkage(f), callee, parameters, attributes);
     if (debug()) {
         // Before the parameter stores, so they carry the declaration's position (H1.1).
-        sink.debug_function(f.name, f.link_name, source->position(f.span.start).first);
+        // H1.2c (D293): the real signature at full; `lines` keeps the empty subroutine type.
+        DebugSignature signature;
+        if (options.debug == LoweringOptions::Debug::Full) {
+            signature.push_back(f.result.name == "void" && f.result.form == Type::Named
+                                    ? nullptr
+                                    : debug_type(f.result));
+            for (const auto& p : f.parameters) {
+                signature.push_back(debug_type(p.type));
+            }
+        }
+        sink.debug_function(f.name, f.link_name, source->position(f.span.start).first, signature);
         locate_at(f.span.start);
     }
     result_slot = {};
