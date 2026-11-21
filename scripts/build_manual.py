@@ -98,12 +98,13 @@ class Converter:
         return re.sub("\x00(\\d+)\x00", lambda m: held[int(m.group(1))], self.emphasis("".join(out)))
 
     def inline_label(self, label: str, line_no: int) -> str:
+        # one emphasis pass over the whole label (code spans held as placeholders), so `[*a `b` c*](x.md)` pairs
+        # its stars across the code span, like `inline` does for the line
         parts = label.split("`")
-        return "".join("<code>" + html.escape(part, quote=False) + "</code>" if index % 2
-                       else self.inline_text(part, line_no) for index, part in enumerate(parts))
-
-    def inline_text(self, text: str, line_no: int) -> str:
-        return self.emphasis(self.plain_text(text, line_no))
+        held = ["<code>" + html.escape(part, quote=False) + "</code>" for part in parts[1::2]]
+        text = "".join(f"\x00{index // 2}\x00" if index % 2 else self.plain_text(part, line_no)
+                       for index, part in enumerate(parts))
+        return re.sub("\x00(\\d+)\x00", lambda m: held[int(m.group(1))], self.emphasis(text))
 
     def plain_text(self, text: str, line_no: int) -> str:
         """Escaped text without emphasis; NUL is reserved for `inline` placeholders."""

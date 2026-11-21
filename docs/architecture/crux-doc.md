@@ -29,9 +29,9 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
 
 | Tag | Form | Check |
 |---|---|---|
-| `@param name text` | one per parameter (not `self`) | name exists; each param documented once; order free |
-| `@returns text` | non-unit return | error on unit return (`W0703`) |
-| `@fails Variant text` | one per error case of `fails E` (spec §8) | `Variant` is a variant of `E`; listed variants unknown = error; undocumented variants = warning |
+| `@param name text` | one per parameter (not `self`) | unknown / repeated name = `E0702`; order free |
+| `@returns text` | non-unit return | on unit return = warning `W0703` (D315) |
+| `@fails Variant text` | one per error case of `fails E` (spec §8) | enum `E`: unknown variant / repeat = `E0704`, undocumented variant = `W0706`; non-enum `E`: one unnamed `@fails text` (D313), a named one = `E0704`, none = `W0706`; `@fails` on fn without `fails` = `E0704` |
 | `@panics text` | free text, optional category (`integer overflow`) | none (no effect system) |
 | `@example [attrs]` + fence | ` ```crux ` block, manual fence attrs (D301) | doc-tested (below) |
 | `@see path::Item` / URL | link target | resolved like `{@link}` |
@@ -40,8 +40,14 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
 
 - Inline `{@link path::Item}` / `{@link path::Item label}`: resolved by the compiler in the item's module scope
   (imports + `::` paths, members as `Type.member`). Broken link = error `E0705` (all code, D308).
-- Unknown tag = warning (error in std). Tag text continues on following `///` lines until the next tag.
+- Unknown tag = warning `W0707` (error in std). Tag text continues on following `///` lines until the next tag.
 - Diagnostics: new `W07xx` / `E07xx` block in the error index; manual ch. 13 index + drift test updated.
+  Full list (W = warning, promoted to error in std / `--deny-missing-docs` where noted):
+  `W0700` missing docs on `pub` item (error in std); `W0701` `///` block not followed by an item; `E0702`
+  `@param` unknown / repeated; `W0703` `@returns` on unit return; `E0704` `@fails` unknown / repeated variant,
+  named on non-enum `fails`, or on fn without `fails`; `E0705` broken `{@link}` / `@see`; `W0706` `fails`
+  case without `@fails`; `W0707` unknown tag (error in std); `W0708` raw HTML / image in body (error in std);
+  `W0709` bad `@since` version; `W0710` use of `@deprecated` item.
 
 ### Checks
 
@@ -142,6 +148,8 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
   `fails` type that is not an enum takes one unnamed `@fails text`.
 - D314: Site URLs `m/<module>.html`, `t/<module>.<Type>.html`, `src/<file>.html`; JSON item id = canonical
   `::` path with `.member` (stable anchors for links from other packages later).
+- D315: Tag-vs-signature mismatches that cannot mislead a reader (`@returns` on unit, missing `@fails` case)
+  = warnings; ones that name something that does not exist (`@param` / `@fails` name) = errors, like E0705.
 
 ## Implementation notes
 
