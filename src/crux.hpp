@@ -1148,6 +1148,12 @@ struct SourceProvider {
 Program load_program(Source& entry, Module module, const std::filesystem::path& root,
                      const SourcePlan* source_plan, const TargetDescription& target,
                      const SourceProvider& sources);
+// Editor workspace loads (editor-tooling-r3.md R3c.3, D245): load_program that keeps the program
+// whatever failed. Each failed import leaves only its diagnostic (D201) and the modules that did
+// load stay, so one broken module never empties a workspace index.
+Program load_program_partial(Source& entry, Module module, const std::filesystem::path& root,
+                             const SourcePlan* source_plan, const TargetDescription& target,
+                             const SourceProvider& sources);
 struct SymbolReference {
     enum Kind {
         Local,

@@ -23,6 +23,9 @@ class Loader {
     std::set<size_t> active, complete;
     std::string extension;
     const SourceProvider* sources = nullptr;
+    // load_program_partial (D245): an import that stops in the module it loads (a syntax error
+    // there, an error reported in that unit) is dropped like any failed import, not fatal.
+    bool partial = false;
     // Open editor documents take precedence over disk; without a provider only disk is used.
     const std::string* overlay(const fs::path& path) const {
         return sources ? sources->text(path) : nullptr;
@@ -412,7 +415,16 @@ class Loader {
             // One recovery per import (D201); `frame` may move when follow() queues a visit.
             const size_t loaded = program.units.size();
             const bool alias_taken = unit.imports.contains(import.alias);
-            if (!recover(*unit.source, [&] { follow(unit, import, *frame.introduced, stack); })) {
+            bool followed = false;
+            try {
+                followed =
+                    recover(*unit.source, [&] { follow(unit, import, *frame.introduced, stack); });
+            } catch (const Stop&) {
+                if (!partial) {
+                    throw;
+                }
+            }
+            if (!followed) {
                 forget(unit, import, loaded, alias_taken);
             }
         }
@@ -494,7 +506,9 @@ class Loader {
         }
         merge_diagnostics(entry, entry_start, loaded);
     }
-    Program run() {
+    // `partial`: return what loaded even after errors (load_program_partial).
+    Program run(bool keep_partial = false) {
+        partial = keep_partial;
         const size_t entry_start = entry.diagnostics.size();
         try {
             visit(0);
@@ -503,10 +517,13 @@ class Loader {
             }
         } catch (const Stop&) {
             merge(entry_start);
+            if (partial) {
+                return std::move(program);
+            }
             throw;
         }
         merge(entry_start);
-        if (entry.diagnostics.size() > entry_start) {
+        if (!partial && entry.diagnostics.size() > entry_start) {
             throw Stop{};
         }
         return std::move(program);
@@ -521,5 +538,10 @@ Program load_program(Source& entry, Module module, const fs::path& root,
                      const SourcePlan* source_plan, const TargetDescription& target,
                      const SourceProvider& sources) {
     return Loader(entry, std::move(module), root, source_plan, target, &sources).run();
+}
+Program load_program_partial(Source& entry, Module module, const fs::path& root,
+                             const SourcePlan* source_plan, const TargetDescription& target,
+                             const SourceProvider& sources) {
+    return Loader(entry, std::move(module), root, source_plan, target, &sources).run(true);
 }
 } // namespace crux
