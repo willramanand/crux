@@ -283,6 +283,14 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   dense diagnostic or E9000. Close E0204 needs no wording -> H `all` directly, no replay. CROSSCHECK: H ==
   explicit `all` per query. Alt: §6's saved step-start state + step re-run (needed once a query runs
   after rule code has mutated the state, e.g. store summaries in sp6f2).
+- D415 (sp6f2, builder call; §6 store summaries): the escape summary (deepest root scope, temporary
+  resource / root flags) is memoized per region handle, valid while its `generation` and a checker
+  `scope_version` (bumped when `root_scopes` / the temporary sets change) are unchanged; a miss
+  materializes through `Regions::closure` (the D411 iterative Tarjan SCC memo) and scans once, so no
+  second SCC pass. Store / match / defer checks run before rule code mutates the state and the value is
+  still in hand -> replay = the per-reference scan on it (no saved step-start state, D414 Alt not needed);
+  raising nothing = E9000. CROSSCHECK: summary == per-reference scan per query. Alt: a frozen summary pass
+  over the region graph at P2 start (needs root scopes frozen too; summaries recomputed per stale P2).
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
 - sp1 [S] Harness, no engine change. `CRUX_INTERNAL_BORROW_LOG=<dir>` in `check_borrow_functions` (:2707): one JSON
@@ -1035,7 +1043,7 @@ fast ctest 0 E9000; bench chain / depth / breaks / nloops2 / nloops3 units <= sp
   nested loops, D409; with CLOSE_CHECK expected 2: nested loops refused again, near the budget); vs sp6base
   hard 0 soft 105 expected 4; DENSE=1 forward-work 0 diffs (28 probe programs) vs main;
   test_sparse_retains_linear (chain / depth 4n/n <= 4.4).
-- [ ] sp6e5 (renumbered: the oracle-first crosscheck itself landed in sp6e3 slice 2, D410) stale-snapshot
+- [x] sp6e5 (done in sp6f2: test_sparse_stale_snapshot; renumbered: the oracle-first crosscheck itself landed in sp6e3 slice 2, D410) stale-snapshot
   sample (P2 finds a changed out) -> `validations > 0` test. Check: CROSSCHECK fast ctest 0 E9000; sample test; always-list.
 
 ### sp6f slices (builder 2026-11-21; from sp6 §6 + Steps sp6f; each < 1 h)
@@ -1054,6 +1062,13 @@ CLOSE_CHECK fast ctest 0 E9000; DENSE=1 forward-work 0 diffs; SPARSE 8n chain / 
   pre-rebase, -24). --oracle fast hard 0 soft 0 expected 4 (CLOSE_CHECK: expected 2); slow hard 0 soft 0
   expected 4 (20120 programs, replays 14849); vs sp6base hard 0 soft 105; DENSE=1 forward-work 0 diffs (28
   probes); SPARSE + CROSSCHECK + CLOSE_CHECK fast ctest 75/75, 0 E9000.
-- [ ] sp6f2 summaries + store checks: frozen per-region summaries (iterative SCC, charged): max root scope,
+- [x] sp6f2 summaries + store checks: frozen per-region summaries (iterative SCC, charged): max root scope,
   temp-resource / temp-root flags; `store` :2447 + return / defer / match per-ref checks read them; hit ->
   replay (per-ref scan). CROSSCHECK: summary verdict == per-ref scan. sp6e5 stale-snapshot sample rides here.
+  Done (`r4ap-sp6f2`, D415): `EscapeSummary` / `escape_of` / `escape_explicit` + `store_scan` /
+  `defer_scan` / `store_value` split in borrowing.cpp; return checks = store (no separate per-ref site).
+  Tests: test_sparse_escape_summaries (store E0204, store through a cyclic inner-loop phi E0204, store
+  E0902 temp, match arm-local E0204, defer E0902 temp: sparse first error == dense code + span; cyclic
+  accept), test_sparse_stale_snapshot (sp6e5: phi grows in place on the 3rd head run -> validations 1,
+  accept == dense). SPARSE units (8n) chain 26820 (+0.9% vs 26578), depth 27768 (+0.4%), nloops3 324352
+  (+0.1%): memo miss = 1 + refs vs refs before. Checks: see the commit report.
