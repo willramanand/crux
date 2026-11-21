@@ -210,7 +210,8 @@ bool space_between(const Item* previous, const Item& current) {
         current.role == SyntaxLayout::Suffix || current.role == SyntaxLayout::AngleClose) {
         return false;
     }
-    // Match value ranges are tight (`'a'..='z'`, `-128..=-1`), as written in the spec and tests.
+    // Ranges are tight everywhere (Rust-like): match value ranges `'a'..='z'`, `-128..=-1`, and
+    // any other `..` / `..=` (slice ranges once they parse) print `a..b`, never `a .. b`.
     if (left == ".." || left == "..=" || right == ".." || right == "..=") {
         return false;
     }
