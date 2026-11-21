@@ -76,17 +76,21 @@ std::string manual_directory_uri(const std::string& file) {
 // manual_directory_uri per directory, looked up once (up to 32 stats; hover asks on every move).
 std::string Server::manual_uri(const std::string& file) const {
     // D363: a client without watched files never reports docs/manual coming or going, so
-    // nothing would ever drop the cache: look up again on each use (a few stats per publish).
-    if (!watch_files) {
-        return manual_directory_uri(file);
-    }
+    // nothing would ever drop the cache. D366: there an entry lives 2 s, so hover moves reuse
+    // it while a manual created later still links on a later publish.
+    using Clock = std::chrono::steady_clock;
+    constexpr auto lifetime = std::chrono::seconds(2);
     const auto directory = fs::path(file).parent_path().string();
+    const auto now = Clock::now();
     const std::lock_guard guard(manual_lock);
     const auto found = manual_uris.find(directory);
-    if (found != manual_uris.end()) {
-        return found->second;
+    if (found != manual_uris.end() && (watch_files || now - found->second.second < lifetime)) {
+        return found->second.first;
     }
-    return manual_uris.emplace(directory, manual_directory_uri(file)).first->second;
+    ++manual_lookups;
+    auto& entry = manual_uris[directory];
+    entry = {manual_directory_uri(file), now};
+    return entry.first;
 }
 void Server::forget_manual_uris() {
     const std::lock_guard guard(manual_lock);
@@ -180,9 +184,23 @@ Json Server::diagnostics(const Analysis& analysis) const {
     }
     // D361: a standalone file under a workspace folder whose module name disagrees with its
     // path is left out of the workspace index (references, rename, workspace symbols): say so.
-    if (!analysis.spellings && analysis.context_note.empty() && !folders.empty()) {
+    // D365: so is a file under a manifest directory outside its packages' source roots.
+    if (!analysis.spellings && !folders.empty() &&
+        (analysis.context_note.empty() || analysis.outside_roots)) {
         const auto path = normal(fs::path(source.path));
-        if (under_folders(path, folders)) {
+        if (under_folders(path, folders) && analysis.outside_roots) {
+            diagnostics.push(
+                Json::object()
+                    .set("range", lines.range({0, 0}, utf8))
+                    .set("severity", Json::number(2))
+                    .set("code", Json::string("workspace-index"))
+                    .set("source", Json::string("crux"))
+                    .set("message",
+                         Json::string("file is under a package manifest's directory but outside "
+                                      "its package source roots, so the workspace index "
+                                      "(references, rename, workspace symbols) leaves this file "
+                                      "out")));
+        } else if (under_folders(path, folders)) {
             if (const auto bad = module_path(source.text, path).mismatch) {
                 diagnostics.push(
                     Json::object()

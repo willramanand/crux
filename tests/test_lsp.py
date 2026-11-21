@@ -1694,8 +1694,42 @@ class LspTests(unittest.TestCase):
                               if d.get('code')=='E0102' and 'codeDescription' in d]
         self.assertFalse(any(h.startswith(local) for h in href(1)))
         self.write('mn/docs/manual/13-diagnostics.md','# stub\n')
+        time.sleep(2.2) # D366: the lookup lives 2 s
         self.change(client,path,2,text+'\n')
         self.assertEqual(href(2),[local+'03-types.md#conversions'])
+        self.assertEqual(client.stop(),0)
+
+    def test_manual_lookup_is_reused_across_hover_moves_without_watchers(self):
+        # D366: no watchers -> the manual lookup (up to 32 stats) lives 2 s, so a run of hover
+        # moves over an explained error walks the directories at most once more.
+        text='module main;\n\nfn main(): i32 {\n    let flag: i32 = true;\n    return flag;\n}\n'
+        path=self.write('mh/main.cx',text)
+        supports={'textDocument':{'publishDiagnostics':{'codeDescriptionSupport':True}}}
+        client=self.client(extra={'capabilities':supports},options={'crux':{'testing':True}})
+        client.open(path,text)
+        client.diagnostics(path)
+        before=client.result('crux/stats',{})['manual_lookups']
+        at=text.index('true')
+        for step in range(20):
+            hover=client.result('textDocument/hover',{'textDocument':{'uri':uri(path)},
+                                                      'position':position(text,at+step%4,False)})
+            self.assertIn('**E0102**',hover['contents']['value'])
+        self.assertLessEqual(client.result('crux/stats',{})['manual_lookups']-before,1)
+        self.assertEqual(client.stop(),0)
+
+    def test_file_outside_package_source_roots_warns_it_is_not_indexed(self):
+        # D365: a file under a manifest directory but outside its packages' source roots is
+        # left out of the workspace index too: a workspace-index warning beside the context note.
+        self.write('pk/crux.toml','[package]\nname = "pk"\nversion = "0.1.0"\n')
+        self.write('pk/src/main.cx','module main;\nfn main() {}\n')
+        text='module tools;\nfn main() {}\n'
+        path=self.write('pk/tools.cx',text)
+        client=self.client(folders=[self.root])
+        client.open(path,text)
+        found=client.diagnostics(path)['diagnostics']
+        self.assertEqual([(d['code'],d['severity']) for d in found],
+                         [('project-context',2),('workspace-index',2)],found)
+        self.assertIn('outside its package source roots',found[1]['message'])
         self.assertEqual(client.stop(),0)
 
     def test_only_the_docs_manual_chapter_is_the_manual(self):
@@ -1710,7 +1744,9 @@ class LspTests(unittest.TestCase):
         resolutions=lambda: client.result('crux/stats',{})['project_resolutions']
         self.assertEqual(resolutions(),1)
         for name,expected in (('notes/13-diagnostics.md',2),('docs/manual/13-diagnostics.md',2),
-                              ('manual/13-diagnostics.md',3)):
+                              ('manual/13-diagnostics.md',3),
+                              # D364: the folder names compare ignoring case.
+                              ('Docs/Manual/13-diagnostics.md',3)):
             with self.subTest(name=name):
                 chapter=self.write(name,'# stub\n')
                 client.notify('workspace/didChangeWatchedFiles',{'changes':[{'uri':uri(chapter),'type':1}]})

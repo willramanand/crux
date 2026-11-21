@@ -224,6 +224,7 @@ ProjectContext project_context(const fs::path& file) {
     if (!manifest_root) {
         return context;
     }
+    context.outside_roots = true; // until a package source root holds the file
     try {
         const auto cached = resolved_graph(fs::canonical(*manifest_root));
         const auto& graph = cached->graph;
@@ -244,6 +245,7 @@ ProjectContext project_context(const fs::path& file) {
         // The open document is analyzed as the root of its own package.
         context.plan = plan_for(graph, *owner, file);
         context.root = normal(owner->source_root);
+        context.outside_roots = false;
     } catch (const cp::Error& error) {
         context.note = "project context unavailable (" + error.code + ": " + error.what() +
                        "); analyzing this file as a standalone file";
@@ -500,6 +502,7 @@ std::shared_ptr<Analysis> analyze_once(const fs::path& path, const std::string& 
         const bool syntax_failed = !source.diagnostics.empty();
         auto context = project_context(path);
         result->context_note = std::move(context.note);
+        result->outside_roots = context.outside_roots;
         result->project = project_identity(context);
         if (context.plan) {
             result->spellings = package_spellings(*context.plan);
@@ -1201,9 +1204,18 @@ void Server::did_change_watched_files(const Json& params) {
             continue;
         }
         // Only docs/manual/13-diagnostics.md is the chapter (D360); a same-named file elsewhere
-        // is any other non-source change.
-        if (path->filename() == "13-diagnostics.md" && path->parent_path().filename() == "manual" &&
-            path->parent_path().parent_path().filename() == "docs") {
+        // is any other non-source change. D364: compared ignoring ASCII case (a Windows client
+        // may report `Docs\Manual\...`).
+        const auto same = [](const fs::path& part, std::string_view want) {
+            const auto text = part.string();
+            return text.size() == want.size() &&
+                   std::equal(text.begin(), text.end(), want.begin(), [](char a, char b) {
+                       return std::tolower(static_cast<unsigned char>(a)) == b;
+                   });
+        };
+        if (same(path->filename(), "13-diagnostics.md") &&
+            same(path->parent_path().filename(), "manual") &&
+            same(path->parent_path().parent_path().filename(), "docs")) {
             manual = true;
             continue;
         }

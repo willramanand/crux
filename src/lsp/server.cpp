@@ -486,6 +486,11 @@ Json Server::stats_result(const Json&) {
     for (const auto& [reason, count] : stats.fallbacks) {
         fallbacks.set(reason, Json::number(count));
     }
+    int64_t manual_walks = 0;
+    {
+        const std::lock_guard guard(manual_lock);
+        manual_walks = manual_lookups;
+    }
     auto probe_fallbacks = Json::object();
     for (const auto& [reason, count] : stats.probe_fallbacks) {
         probe_fallbacks.set(reason, Json::number(count));
@@ -500,6 +505,7 @@ Json Server::stats_result(const Json&) {
         .set("analyses_started", Json::number(stats.analyses_started))
         .set("cancelled_analyses", Json::number(stats.cancelled_analyses))
         .set("project_resolutions", Json::number(project_resolutions()))
+        .set("manual_lookups", Json::number(manual_walks))
         .set("analysis_holds", Json::number(analysis_holds()))
         .set("analyzing", Json::boolean(in_flight.has_value()))
         .set("position_indexes", Json::number(stats.position_indexes))

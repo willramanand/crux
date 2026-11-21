@@ -17,9 +17,12 @@ class Server {
     std::deque<Pending> pending;
     std::unordered_set<std::string> cancelled;
     std::deque<std::string> cancelled_order;
-    std::map<std::string, Document> documents;              // by normalized path key
-    mutable std::mutex manual_lock;                         // manual_uris (D264 links, hover)
-    mutable std::map<std::string, std::string> manual_uris; // by parent directory
+    std::map<std::string, Document> documents; // by normalized path key
+    mutable std::mutex manual_lock;            // manual_uris (D264 links, hover)
+    // By parent directory: the link and when it was looked up (D366 lifetime without watchers).
+    mutable std::map<std::string, std::pair<std::string, std::chrono::steady_clock::time_point>>
+        manual_uris;
+    mutable int64_t manual_lookups = 0; // manual_directory_uri walks (crux/stats; manual_lock)
     const TargetDescription* target = &host_target();
     bool utf8 = false, initialized = false, shutting_down = false;
     std::optional<int> exit_code;

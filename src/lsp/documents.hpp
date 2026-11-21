@@ -30,6 +30,7 @@ struct Analysis {
     std::set<std::string> inputs;
     bool depends_on_everything = true;
     std::string context_note;
+    bool outside_roots = false; // ProjectContext::outside_roots
     // How this analysis's plan spells packages (D237); null for a standalone file. Requests and
     // publishing bind it, so a later analysis of another document never respells this one.
     std::shared_ptr<const PackageSpellings> spellings;
@@ -111,6 +112,9 @@ struct ProjectContext {
     std::unique_ptr<SourcePlan> plan;
     fs::path root;
     std::string note;
+    // A manifest above the file, but no package source root of it holds the file (or the
+    // graph failed to resolve): the workspace index leaves such a file out (D365).
+    bool outside_roots = false;
 };
 fs::path normal(const fs::path& path);
 // Mirrors `crux check`: offline local resolution without writing a lock. A project that
