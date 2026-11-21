@@ -40,7 +40,9 @@ def md_files():
     for dirpath, dirnames, filenames in os.walk(ROOT):
         rel_dir = os.path.relpath(dirpath, ROOT).replace("\\", "/")
         rel_dir = "" if rel_dir == "." else rel_dir + "/"
+        # Hidden dirs other than .github = tool state / local attachments, not repo docs.
         dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and not d.startswith("build")
+                       and (not d.startswith(".") or d == ".github")
                        and not (rel_dir + d + "/").startswith(SKIP_PREFIXES)]
         for name in filenames:
             if name.endswith(".md"):
