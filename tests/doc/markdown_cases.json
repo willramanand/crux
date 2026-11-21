@@ -237,8 +237,23 @@
   },
   {
    "name": "err link target repr escapes control bytes",
-   "markdown": "bad [a](x\u0001\u007fy.md)\n",
+   "markdown": "bad [a](x\u0001y.md)\n",
    "error": "1: dangling chapter link 'x\\x01\\x7fy.md'"
+  },
+  {
+   "name": "link label code holds a bracket",
+   "markdown": "[`]` a](#x) b [c](#d)\n",
+   "html": "<p><a href=\"#x\"><code>]</code> a</a> b <a href=\"#d\">c</a></p>"
+  },
+  {
+   "name": "link label code holds a link",
+   "markdown": "[a `]`](#b) [`[c](#d)`](#e) [f](#g)\n",
+   "html": "<p><a href=\"#b\">a <code>]</code></a> <a href=\"#e\"><code>[c](#d)</code></a> <a href=\"#g\">f</a></p>"
+  },
+  {
+   "name": "link scan: later bracket closes before an earlier label",
+   "markdown": "[x `y](#z) w` [p](#q) v](01-one.md) [r](#s)\n",
+   "html": "<p><a href=\"#q\">x <code>y](#z) w</code> [p</a> v](01-one.md) <a href=\"#s\">r</a></p>"
   }
  ]
 }

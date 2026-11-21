@@ -269,16 +269,20 @@ struct LinkMatch {
 // `close(i)` = where a label scan starting at `i` ends (first `]` outside a backtick pair; `npos` =
 // none or an unpaired backtick): the nearest `]` or backtick at or after `i`, and a backtick
 // answers with the memoized result of the scan from the next backtick on (`tick_close_`).
-// `stop(i)` = first `)` or space at or after `i`; queries come with non-decreasing `i`, so one
-// cached scan answers every start inside it (total work linear in the text).
+// `stop(i)` = first `)` or space at or after `i`: a binary search over their indexes, right for
+// queries in any order (match_link asks at `close(pos + 1) + 2`, which can be smaller for a later
+// `[` whose label scan ends inside an earlier one's backtick pair).
 class LinkScan {
   public:
-    explicit LinkScan(std::string_view text) : text_(text) {
+    explicit LinkScan(std::string_view text) {
         for (size_t i = 0; i < text.size(); ++i) {
             if (text[i] == ']') {
                 closers_.push_back(i);
             } else if (text[i] == '`') {
                 ticks_.push_back(i);
+            }
+            if (text[i] == ')' || space(text[i])) {
+                stops_.push_back(i);
             }
         }
         tick_close_.assign(ticks_.size(), std::string_view::npos);
@@ -302,32 +306,17 @@ class LinkScan {
         return tick_close_[static_cast<size_t>(tick - ticks_.begin())];
     }
 
-    size_t stop(size_t from) {
-        if (from >= text_.size()) {
-            return std::string_view::npos;
-        }
-        if (cached_ && from >= from_ && (at_ == std::string_view::npos || from <= at_)) {
-            return at_;
-        }
-        size_t i = from;
-        while (i < text_.size() && text_[i] != ')' && !space(text_[i])) {
-            ++i;
-        }
-        cached_ = true;
-        from_ = from;
-        at_ = i < text_.size() ? i : std::string_view::npos;
-        return at_;
+    size_t stop(size_t from) const {
+        auto found = std::lower_bound(stops_.begin(), stops_.end(), from);
+        return found == stops_.end() ? std::string_view::npos : *found;
     }
 
   private:
-    std::string_view text_;
-    std::vector<size_t> closers_, ticks_, tick_close_;
-    bool cached_ = false;
-    size_t from_ = 0, at_ = 0;
+    std::vector<size_t> closers_, ticks_, tick_close_, stops_;
 };
 
 // LINK_RE `\[((?:[^\]`]|`[^`]*`)+)\]\(([^)\s]+)\)` anchored at `pos`.
-std::optional<LinkMatch> match_link(std::string_view text, size_t pos, LinkScan& scan) {
+std::optional<LinkMatch> match_link(std::string_view text, size_t pos, const LinkScan& scan) {
     const size_t at = scan.close(pos + 1);
     if (at == std::string_view::npos || at == pos + 1 || at + 1 >= text.size() ||
         text[at + 1] != '(') {
