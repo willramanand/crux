@@ -22,7 +22,7 @@ Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 3 lanes, order = RO
 **NEXT B:** R3c step 6 slice 2: E0204 `from NAME` action, auto-import completion items, `callHierarchy` (editor-tooling-r3.md
   `## Steps: R3c` step 6, D215, D253; Notes `### R3c.6 slice 1`); then step 7. Done: R3c.1-5, R3c.6 slice 1 (actions), bug carry R3c.3-6 (`r3c-bugs-1`). R3b sign-off pending (ROADMAP R3b checklist, Zed + VS Code). User review:
   D227-D236, D237 (hover `::` vs diag `lib.Point`), D238, D239-D244 (worker, root recheck), D245-D249 (workspace refs), D250 (rename), D251 (tokens), D252 (hints), D253 (actions).
-**NEXT C:** M step 0 design doc `docs/architecture/manual.md` (ROADMAP `## M` step 0). T1 code done (c3a90dc); T1.5 Linux timed publish + T1 phase end -> HX1 (hardening-debt.md Tooling). Lane C D-range D300+. User review: D190-D199
+**NEXT C:** M step 1: manual-doctest ctest (ROADMAP `## M` step 2 line, `manual.md` `## Doc-test harness`). M step 0 done (`manual.md`, `docs/manual/README.md`). T1 code done (c3a90dc); T1.5 Linux timed publish + T1 phase end -> HX1 (hardening-debt.md Tooling). Lane C D-range D300+. User review: D190-D199, D300-D305 (manual.md Calls)
 Overnight lead calls (user 2026-11-19: decide, review in morning): R3a merged via merge commit not ff (Zed pin). Plans saved
 as written by planners: `editor-tooling-r3.md` (D201-D221), `r4-foundations.md` (D102-D119; 4 sub-phases, R4d =
 closures + `&Interface` added, D103). Range-`for` syntax unspecified (spec l.252) -> std uses `while` + `next()`

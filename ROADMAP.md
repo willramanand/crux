@@ -249,7 +249,7 @@ workspace symbols), incremental frontend for per-keystroke latency, measured lat
 
 ## M Programmer's manual (user 2026-11-18) — living, starts beside R3; design doc first
 
-- [ ] Step 0 design doc `docs/architecture/manual.md`: audience (C/C++/Rust programmers), chapter map, tone, source
+- [x] Step 0 design doc `docs/architecture/manual.md` (D300-D305): audience (C/C++/Rust programmers), chapter map, tone, source
       format (`docs/manual/*.md`), doc-test harness (` ```crux ` blocks: compile / run / expect-output / expect-error
       code), site build (static HTML, offline), versioning vs spec
 - [ ] Doc-test ctest (`manual-doctest`): extracts blocks, runs with private `cruxc`, fails on drift; fail-on-old shown
