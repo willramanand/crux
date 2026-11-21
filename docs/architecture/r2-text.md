@@ -1,6 +1,6 @@
 # R2 bounded text slice (allocation-free)
 
-Status: steps 1-2 done (`r2-1-char`, `r2-2-match`). Roadmap: `ROADMAP.md` `## R2 Bounded text slice`.
+Status: steps 1-4 done (`r2-1-char`, `r2-2-match`, `r2-3-strview`, `r2-4-utf8`). Roadmap: `ROADMAP.md` `## R2 Bounded text slice`.
 
 ## Problem
 
@@ -36,7 +36,8 @@ text syntax. Owned `String`, allocation and lossy replacement wait for R5 (alloc
 | Checker | `src/checker.cpp` (Integer literal, `hint`, Binary compare / reject, Cast, `char.from_u32`) |
 | Lowering | `src/lowering/expressions.cpp` (`Backend::cast`, optional `into`) |
 | Tests | `tests/test_compiler.py` (`test_char_*`) |
-| Later | `stdlib/std/string/utf8.cx`, `src/modules.cpp` (std root), `runtime/` none planned |
+| std package (step 4) | `stdlib/std/string/utf8.cx`, `src/modules.cpp` (`request` std fallback, `std_root`), `src/config.hpp.in` + `CMakeLists.txt` (`CRUX_STDLIB_DIR`) |
+| Vectors | `tests/vectors/utf8.json` -> `test_utf8_vectors` (generated fixture) |
 
 ## Steps
 
@@ -49,11 +50,13 @@ text syntax. Owned `String`, allocation and lossy replacement wait for R5 (alloc
 - [x] 3 string literal -> static `StringView` (`r2-3-strview`) (no allocation), `.bytes(): Slice<u8>`, `.byte_len()`; literals
   typed without import, `StringView` name needs import (ROADMAP line). Check: IR = one private constant +
   `{ptr, len}`, run tests, E0901 removed for text expressions.
-- [ ] 4 `stdlib/` package `std` + `std::string::utf8` in Crux: `validate`, `decode_next(Slice<u8>, usize):
+- [x] 4 (`r2-4-utf8`) `stdlib/` package `std` + `std::string::utf8` in Crux: `validate`, `decode_next(Slice<u8>, usize):
   Decoded?` (yields `char`), `encode(char, SliceMut<u8>)`, `scalar_count`. Check: oracle vectors (shared JSON ->
   generated Crux fixtures), O0/O2, Windows + Linux.
 - [ ] 5 minimal `unsafe fn` + one reviewed retype primitive -> `utf8::view(Slice<u8>): StringView fails
   Utf8Error`. Check: safe callers cannot retype; unsafe call outside `unsafe` = diagnostic.
+  Revisit D548 here: views of borrowed slices make a StringView field in a plain struct unsound ->
+  `ref struct` / borrowed-struct rule (spec section 6) before `view` ships.
 - [ ] 6 F0 text syntax (`string-format.md` F0): `$"..."`, raw `"""`, `$"""` lexing + AST, const `+` / const
   interpolation folding (D601, D607), runtime holes = error until R5 (D600). Check: string-format.md
   verification (lexer tables, fold IR).
@@ -112,6 +115,21 @@ fuzz seeds, security audit.
      (reference liveness) until lane A gives literal views a static provenance.
 548. D548 (3): a StringView field is allowed in an ordinary struct for now (static data only); spec
      section 6 restricts borrowed fields to `ref struct` - enforce with D544's loan (step 5).
+549. D549 (4): `std` ships as Crux source in `stdlib/` (`CRUX_STDLIB_DIR`, the source tree, set at
+     configure). A `std.*` import the local module root does not provide falls back to it; a local
+     `std/` tree still wins (keeps `examples/imports`). In a source plan each importing package gets
+     its own copy of the std module (no shared std package id yet). `std::string::StringView` stays
+     the built-in (D546).
+550. D550 (4): `validate(Slice<u8>): bool` plus `first_error(Slice<u8>): Utf8Error?` = `{offset, kind}`
+     (spec: offset of the first invalid sequence + kind). `Utf8ErrorKind` = stray_continuation,
+     invalid_lead (0xF5..=0xFF), overlong (0xC0 / 0xC1 too), surrogate, too_large, bad_continuation,
+     truncated. Offset = start of the bad sequence; the second-byte range check precedes truncation
+     (`E0 80` = overlong, `ED A0` = surrogate, `F4 90` = too_large even when cut short).
+551. D551 (4): `decode_next(bytes, at): Decoded?` (`{scalar: char, length: usize}`) = null at / past the
+     end and on an invalid sequence; the reason comes from `first_error`.
+552. D552 (4): `encode(c, out: SliceMut<u8>): usize` writes at `out[0..]`, returns 1..=4, or 0 and writes
+     nothing when `out` is shorter than `encoded_len(c)` (no `fails`: 0 is never a valid length).
+553. D553 (4): `scalar_count(bytes): usize?` = null when `bytes` is not well-formed.
 
 ## Implementation notes
 
@@ -141,3 +159,16 @@ fuzz seeds, security audit.
   `follow` records `Unit::builtin_types` instead of loading a module. Step 2 carry: E0311 sweep keeps
   the furthest-reaching interval and lists further clashes as related locations; `-'a'` in a pattern
   = E0003. Debt: `strview |` lines.
+- 4: `stdlib/std/string/utf8.cx` = one private `step(bytes, at)` decoder (RFC 3629 table: lead class,
+  second-byte low / high bound, continuation loop) behind validate / first_error / scalar_count (ASCII
+  byte fast path) and decode_next (`char.from_u32` builds the scalar). modules.cpp `request` probes the
+  local path first, then `std_root()` (canonical `CRUX_STDLIB_DIR`, once). Vectors: 58 decode + 13
+  encode (Kuhn-style: boundaries, noncharacters, overlong, surrogates, > U+10FFFF, 5/6-byte leads,
+  truncation, stray continuations); the fixture checks validate, first_error offset + kind, scalar_count,
+  a decode_next walk up to the error, encode bytes + encoded_len + short buffer = 0 + round trip; returns
+  the failing vector index. Run O0 + O2 on Windows and Linux (WSL ext4 clone, targeted tests).
+  Step 3 carry: `&StringView` auto-derefs for `bytes()` / `byte_len()`; E0311 primary = later arm in
+  source, related = earlier arms it overlaps. Linux: IR body regexes now allow function attributes.
+  Perf note (one run each, Release, CPU time, 64 KiB x 64000 passes = 4.2 GB, host lease): ASCII Crux
+  5592 MB/s vs C twin (clang -O2, same algorithm) 4709 MB/s; mixed 1-4 byte Crux 1087 vs C 1284 MB/s
+  (0.85x). No gate. Debt: `utf8 |` lines.

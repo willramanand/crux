@@ -412,7 +412,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] all | R1d.6 G3 Win on the tip rebased onto main 2b70a1e: 97/98, only gen-project `test_cgu_incremental` / `test_cgu_objects_deterministic` cold-build digests (known, afed3b0 line). Before the rebase (base 8893ff1) also `test_borrow_tables_bounded` nloops2 (lane A, fixed on main by 1effa13) and G8 project.cpp:696 (fixed by 083e0ac); G8 now clean | tests/test_gen_project.py | R1d.6
 - [ ] int128 | audit rows tested without RED runs (FAST MODE): guard-order IR regex and nm size check not shown failing on a broken build | tests/test_compiler.py test_int128_security | R1d.6
 - [ ] char | array length `[v; 'a']` folds a char literal as its scalar (fold_length_value reads `text`); should be E0102 | src/checker.cpp:97 | R2.1
-- [ ] char | char literal lexing not fuzzed (crux-fuzz-lexer has no `'` seeds); no Linux run of test_char_* yet (G4) | src/source.cpp:442 | R2.1
+- [ ] char | char literal lexing not fuzzed (crux-fuzz-lexer has no `'` seeds); Linux targeted run only (R2.4), no G4 | src/source.cpp:442 | R2.1
 - [ ] flake | G2 conformance-smoke `test_aggregate_scratch_reuse` (debug) once crashed the compiler host 0xC0000005 under `ctest -j 4` on r2-2-match tip, passed alone + on rerun; 600 KB aggregates -> suspect host stack / memory pressure, not match code. R2.3 repro try: 32 runs (4 parallel loops x 8, Debug, r2-3-strview 878ee17) = 0 crashes, no dump; next time it fires: per-user WER LocalDumps or ASan Linux mirror | tests/test_compiler.py:7058 | R2.2
 - [ ] match | value patterns: no named-constant bounds, no enum or-patterns (D542), no guards (D649); LSP / resolution index never walks `MatchArm::values` | src/checker.cpp check_value_match | R2.2
 - [ ] match | formatter not checked on `..=` / `..` / pattern `|` spacing (lane C); no fuzz seeds for `..` lexing | src/parser.cpp lex | R2.2
@@ -420,7 +420,11 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] strview | `let b = "x".bytes();` = E0902 (no loan on the view's slice, D547); needs lane A static provenance | src/borrowing.cpp require_ready | R2.3
 - [ ] strview | StringView field allowed in plain struct (D548); user `std` module could shadow the built-in path; text literal `const` = E0901 | src/checker.cpp resolve_type_shape | R2.3
 - [ ] strview | checker diagnostics show the internal `std.string.StringView` spelling (display() not display_type); no LSP hover / grammar / formatter / manual for StringView (lane C) | src/checker.cpp | R2.3
-- [ ] strview | no Linux (G4) run of test_string_view_*; no debugger test of the StringView debug type; text literal bytes not fuzzed beyond lexer escapes | tests/test_compiler.py | R2.3
+- [ ] strview | Linux targeted run only (R2.4), no G4; no debugger test of the StringView debug type; text literal bytes not fuzzed beyond lexer escapes | tests/test_compiler.py | R2.3
+- [ ] utf8 | std fallback: local `std/` shadows shipped std (D549); source-plan builds copy std per package; an installed compiler has no stdlib path (CRUX_STDLIB_DIR = source tree); crux.exe cache / input manifest not checked with std imports | src/modules.cpp request | R2.4
+- [ ] utf8 | no fuzz / differential vs a reference decoder (step 7); byte-at-a-time, mixed 0.85x C twin, no word / SIMD ASCII path | stdlib/std/string/utf8.cx | R2.4
+- [ ] utf8 | `let b = s.bytes();` E0902 (lane A) -> literal bytes only as call args in tests | tests/test_compiler.py test_utf8_literal_bytes | R2.4
+- [ ] utf8 | no `@example` doc blocks / crux-doc check over stdlib/, no manual section; G4 full suite not run (targeted Linux only) | stdlib/std/string/utf8.cx | R2.4
 - [ ] char | `char.from_u32` recognised by spelling only (`char` local shadows it; no `char` type-member namespace, no other char methods) | src/checker.cpp:2420 | R2.1
 - [ ] char | `char?` from_u32 constant folds only to E0501 (no constant optional): valid constant still checks at run time (LLVM folds) | src/lowering/expressions.cpp:404 | R2.1
 - [ ] char | match on char (literal arms + ranges, D650) not in step 1 -> R2 step 2 (D538) | docs/architecture/r2-text.md | R2.1

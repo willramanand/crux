@@ -373,8 +373,9 @@ Design doc: `docs/architecture/r2-text.md` (steps 1-7, lane split, D534-D543).
       done `r2-2-match`, D539-D543)
 - [x] String literal -> static `StringView` (no allocation), `.bytes(): Slice<u8>`, `.byte_len()`
       (r2-text.md step 3; done `r2-3-strview`, D544-D548)
-- [ ] `stdlib/` package (`std`), `std::string::utf8` in Crux: validate, decode-next, encode, scalar count
-- [ ] Shared oracle vectors -> generated Crux fixtures, O0/O2, Windows + Linux
+- [x] `stdlib/` package (`std`), `std::string::utf8` in Crux: validate, decode-next, encode, scalar count
+      (r2-text.md step 4; done `r2-4-utf8`, D549-D553)
+- [x] Shared oracle vectors -> generated Crux fixtures, O0/O2, Windows + Linux
 - [ ] Minimal `unsafe fn` + one reviewed retype primitive -> `std::string::utf8::view(Slice<u8>): StringView fails
       Utf8Error` (general unsafe + raw memory: H2)
 - [x] `StringView`/`String` names need explicit import; literals typed without import (StringView:
