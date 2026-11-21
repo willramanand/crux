@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -83,7 +84,9 @@ struct Checker {
     }
 
     const Enumeration* error_enum(const Type& error, const std::string& module_name) const {
-        for (const auto& name : {error.name.str(), module_name + "." + error.name.str()}) {
+        // Keys are `module.Name` (checker.cpp enumeration table): qualified first, so a local
+        // enum wins over a same-named one elsewhere; bare = an already-qualified type name.
+        for (const auto& name : {module_name + "." + error.name.str(), error.name.str()}) {
             if (auto found = program.enumerations->find(name);
                 found != program.enumerations->end()) {
                 return found->second;
@@ -199,10 +202,16 @@ struct Checker {
 };
 
 bool inactive(const Unit& unit, Span block) {
+    const std::string& text = unit.source->text;
     return std::any_of(unit.inactive_spans.begin(), unit.inactive_spans.end(), [&](Span span) {
         bool inside = block.start >= span.start && block.end <= span.end;
-        bool above = block.end <= span.start && span.start - block.end <= 2; // `\n` or `\r\n`
-        return inside || above;
+        if (inside || block.end > span.start || span.start > text.size()) {
+            return inside;
+        }
+        // Directly above: only blanks and at most one newline before the (maybe indented) item.
+        auto gap = std::string_view(text).substr(block.end, span.start - block.end);
+        return gap.find_first_not_of(" \t\r\n") == std::string_view::npos &&
+               std::count(gap.begin(), gap.end(), '\n') <= 1;
     });
 }
 

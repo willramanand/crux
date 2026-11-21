@@ -2865,7 +2865,12 @@ fn main():i32{
                              "fn main() {}")
         data = self.envelope(self.invoke("check", clean, "--format", "json", "--doc-check"))
         self.assertEqual(data["diagnostics"], [])
-        human = self.invoke("check", self.fixture("module m;\npub fn f() {}\nfn main() {}"), "--doc-check")
+        # Indented `@target` items: the block above the dropped one is not an orphan W0701.
+        targeted = self.fixture("module m;\n/// W.\n    @target::os(\"windows\") fn f() {}\n"
+                                "/// L.\n    @target::os(\"linux\") fn f() {}\nfn main() {}")
+        data = self.envelope(self.invoke("check", targeted, "--format", "json", "--doc-check"))
+        self.assertEqual(data["diagnostics"], [])
+        human =self.invoke("check", self.fixture("module m;\npub fn f() {}\nfn main() {}"), "--doc-check")
         self.assertEqual(human.returncode, 0)
         self.assertIn(": warning W0700: missing docs on pub fn 'f'", human.stderr)
         self.assertEqual(self.invoke("build", clean, "--doc-check").returncode, 1)
