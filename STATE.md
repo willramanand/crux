@@ -16,8 +16,8 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
   resolution index, `crux lsp` (bounded, backpressure, cancel ids), diagnostics/symbols/hover/def/format.
 ## Next
 Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 3 lanes, order = ROADMAP "Order" block.
-**NEXT A:** R4a+ sp6e regions on (borrow-sparse.md Steps `- [ ] sp6e` line ~612 + `### sp6 engine design`); sp6d6 not needed.
-  sp6d5 done (`r4ap-sp6d5`, Notes `### sp6d5`): exit memo D405 -> breaks(30) prune_scans 2160 -> 391, bench breaks 4n/n 4.02 (units @120 109027 -> 21674); D181 nested-loops CPU +3% vs sp6c inherited from sp6d2-4 (debt). Lane A next free D406.
+**NEXT A:** R4a+ sp6e slice 2 (borrow-sparse.md Notes `### sp6e slices`, line ~886: e2 RefSet handle, D406 materialize `==`; design `### sp6 engine design` §1 + §3).
+  sp6e1 done (`r4ap-sp6e1`): `borrow_sparse::Regions` out of Shadow (hash-consed bases, union memo, keyed phi), `crux-borrow-regions-tests`; bench units == sp6d5; sp6d5 review nits carried. sp6d5 (Notes `### sp6d5`): exit memo D405, breaks 4n/n 4.02; D181 nested-loops CPU +3% vs sp6c (debt). Lane A next free D407.
   sp6a + gate fix done (`r4ap-gatefix`: G8 clean to f4d38c7, ~32 newer lane B/C tidy errors -> debt; nested-loops cap 15 s D181 -> 10 s at sp7). Baseline 735f079 `C:\repos\tmp\r4ap\sp6base\`
   (vs it hard 0 per slice); base `C:\repos\tmp\r4ap\base\` kept to sp8. nloops3 14.65 debt to sp6i. User review: D151-D170, D181-D189, D400-D405.
 **NEXT B:** H1.3b crux.natvis + LLDB / GDB formatters (ROADMAP H1.3; debug-sanitizers.md H1.3). H1.3a done (`h1-3a-config`, Notes `- 3a`: H1.2 Linux lldb run 7/7 -> H1.2 ticked; `[profile.dev|release] debug` + `crux --debug[=level]`, `crux-input-3` level-keyed no-op, PDB deleted -> relink; D298 dev default `full` waits for H1.4, D299 PDB existence only / slot not per level). gdb + cdb absent = user installs (D290, G11 red until then). R3d step 8 DAP after H1.3 (D269). Lane B next free: lead assigns (D300-D344 taken by lanes C / docs). User review: D292-D299.

@@ -95,6 +95,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] borrow | sp6d D184: a replay that runs out of budget keeps the partial replay's borrow facts (sparse facts already cut); slow-tier --oracle not run (fast mode) | src/borrowing.cpp check_body | R4a+ sp6d
 - [ ] borrow | sp6d2: A set (`Graph::addressed`) has no direct test (completeness guard = sp6d3 `add_loan` miss); canonical-point purity of `Arm` with bindings untested; slow-tier --oracle not run (fast mode) | src/borrow_cfg.cpp address_root, src/borrow_ssa.cpp canonical | R4a+ sp6d2
 - [ ] borrow | sp6c review perf nit: nested-loops CPU A/B Debug, 3 runs, no host lease, vs sp6base 735f079 (not main tip; same code at the 3 sites) | src/borrowing.cpp store / match arm / capture | R4a+ sp7
+- [ ] borrow | sp6e1: `Regions` bases / unions / phis uncharged + outside `tables` (shadow only, CROSSCHECK) until e2 owns one per body; slow-tier --oracle + G8 full tidy not run (fast mode; touched files tidy clean) | src/borrow_sparse.hpp Regions | R4a+ sp6e1
 - [ ] borrow | sp3 fix verified by builder evidence (borrow_diff hard 0 on 127k bodies, CLOSE_CHECK sweep), no re-review | src/borrowing.cpp branch_if / Binary | R4a+ sp3
 
 - [x] lsp | review should: inlay call skipped when callee name end outside range though args inside | src/lsp/features_hints.cpp:309 | R3c.5b

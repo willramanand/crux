@@ -886,10 +886,16 @@ Calls (planner defaults, lead-accepted 2026-11-21; user may overrule):
 ### sp6e slices (builder 2026-11-21; from sp6 Â§1-Â§3 + Steps sp6e; each < 1 h)
 Always: --oracle fast hard 0 soft 0; vs sp6base hard 0 (soft 105 `moved here`); SPARSE + CROSSCHECK + CLOSE_CHECK
 fast ctest 0 E9000; bench chain / depth / breaks / nloops2 / nloops3 units <= sp6d5 +1% unless the slice line says.
-- [ ] sp6e1 `Regions` (borrow_sparse.hpp) out of Shadow: base hash-consed by `Ops::key` (LoanSet id), pair union
+- [x] sp6e1 `Regions` (borrow_sparse.hpp) out of Shadow: base hash-consed by `Ops::key` (LoanSet id), pair union
   memo (null / equal identity), keyed phi `(block, slot)` with Shadow's keep / replace / self-grow rule, materialize;
   Shadow runs on it (behaviour equal, equal bases now one region). Check: `crux-borrow-regions-tests` (base dedupe,
   union memo, phi keep / replace / self, materialize); engine unchanged -> bench units == sp6d5.
+  Done (`r4ap-sp6e1`): unit test ok (fast label, `borrow-regions`); bench SPARSE chain / depth / breaks / nloops2 /
+  nloops3 units == sp6d5 tip build exactly (nloops2 30 7711, nloops3 30 35741; the sp6d5 note's 7687 / 35717 predate
+  its last commits); --oracle (candidate CLOSE_CHECK) hard 0 soft 0 (418 programs / 2185 bodies, replays 254); vs
+  sp6base SPARSE hard 0 soft 105; SPARSE + CROSSCHECK + CLOSE_CHECK fast ctest 0 E9000. Carry: `tables` counts memo
+  ids (`exit_memo_ids`, empty entry 1), exit_drop binds full_plain(h) once. Regions not charged / not in `tables`
+  yet (shadow only, CROSSCHECK): e2 charges + counts them when the engine owns one.
 - [ ] sp6e2 RefSet handle (SPARSE=1 only; DENSE / default stay eager): per-body `Regions` owned by the checker
   (thread-local pointer like `writes()`), RefSet = handle; Copy/Join symbolic (`= empty clear`, `join` = union memo,
   `add` = base(materialize + ref)); Def / Check / Message sites materialize (P1 snapshot, uncached). D406: until
