@@ -2060,7 +2060,12 @@ class BorrowChecker {
                 return;
             }
             const auto* local = state.local(id);
-            if (local && !local->value.references.empty()) {
+            // D404: a stale holder (sparse, outside A, already dropped from the index) is what
+            // the old clear left behind: nothing to drop. Re-dropping it per later death / touch
+            // cost IdSet inserts + index minus (chain +5% units).
+            if (local && !local->value.references.empty() &&
+                (engine != Engine::sparse || liveness->addressed(id) ||
+                 state.borrowers().contains(id))) {
                 // sp6d4 (D186): the sparse engine drops a holder outside A from the index only;
                 // its references stay as stale storage the view masks (unite, local_mut, ==),
                 // so the trie is not unshared per death. A loan root (A) keeps the clear: loan
