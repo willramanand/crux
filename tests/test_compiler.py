@@ -3782,6 +3782,29 @@ fn main():i32{
         self.accept("module m; fn f(x: u8): i32 { return match x { 0..=127 => 1, 128..=255 => 2,"
                     " }; } fn main() {}")
 
+    def test_char_lexing_and_value_match_conformance(self):
+        # Lane C conformance: quote / backslash escapes, a multi-byte source scalar, `'` inside a
+        # comment or text literal, escaped char bounds and or-patterns, negative i64 ranges.
+        # esc 39+92+34+34+0+233+39 = 471, it's 4, kind 1+1+2+3+0 = 7, big 1+2+3 = 6 -> 488 - 400.
+        program = (
+            "module lexing; // it's a comment with a quote\n"
+            "fn esc(): i32 { return ('\\'' as i32) + ('\\\\' as i32) + ('\"' as i32)"
+            " + ('\\\"' as i32) + ('\\0' as i32) + ('é' as i32) + (b'\\'' as i32); }"
+            "fn len(s: std::string::StringView): i32 { return s.byte_len() as i32; }"
+            "fn kind(c: char): i32 { return match c { '\\'' | '\"' => 1, '\\\\' => 2,"
+            " '\\u{80}'..='\\u{7FF}' => 3, _ => 0, }; }"
+            "fn big(x: i64): i32 { return match x { -1000..=-1 => 1, 0 => 2, _ => 3, }; }"
+            "fn main(): i32 { return esc() + len(\"it's\") + kind('\\'') + kind('\"')"
+            " + kind('\\\\') + kind('é') + kind('x') + big(-1000) + big(0) + big(5) - 400; }")
+        self.native(program, exit_code=88)
+        rejects = {"-'a' => 1, _ => 2,": "E0003", "'a'..'z' => 1, _ => 2,": "E0003",
+                   "'\\u{D800}'..='\\u{DFFF}' => 1, _ => 2,": "E0008",
+                   "'a'..='z' | 'm' => 1, _ => 2,": "E0311", "'z'..='a' => 1, _ => 2,": "E0312"}
+        for arms, code in rejects.items():
+            with self.subTest(arms=arms):
+                self.reject(f"module m; fn f(c: char): i32 {{ return match c {{ {arms} }}; }}"
+                            " fn main() {}", code)
+
     def test_match_value_overlap_names_every_arm(self):
         # [0,10] covers both later arms: 2..=3 is the diagnostic, 5..=6 (not adjacent to
         # [0,10] after sorting) a related location, not silently dropped.
