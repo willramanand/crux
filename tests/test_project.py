@@ -725,6 +725,7 @@ class ProjectTests(unittest.TestCase):
         are PKG0001 (value never echoed)."""
         caps=self.invoke('capabilities')
         self.assertEqual(caps['sanitizers'],['address'],caps.get('sanitizers')) # Windows + Linux hosts
+        self.assertEqual(self.invoke('capabilities','--target','linux-arm64')['sanitizers'],[]) # not native here
         app=self.new('sanitize-app')
         (app/'src/main.cx').write_text('module main;\n\nstruct Item {\n    value: i32;\n}\n\nfn main(): i32 {\n'
                                        '    let item = new Item { value: 3 };\n    return item.value - 3;\n}\n')
