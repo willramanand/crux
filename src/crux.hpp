@@ -972,11 +972,14 @@ struct Program {
     // text of distinct names this check creates (interned_type_name_bytes past
     // type_name_bytes_start) is bounded relative to the program: check() sets 16 bytes per
     // source byte, at least 64 MiB. It bounds amplification, never program size. A root recheck
-    // (D243) starts from what the checks before it spent (`type_name_bytes_prior`); every check
-    // leaves its total in `type_name_bytes_spent`.
+    // (D243) resets the table first and starts from what the last full check spent
+    // (`type_name_bytes_prior` = `type_name_bytes_full`: the imports and the root it replaces),
+    // so the spend does not add up over rechecks; every check leaves its total in
+    // `type_name_bytes_spent`.
     size_t type_name_bytes_start = 0;
     size_t type_name_bytes_prior = 0;
     size_t type_name_bytes_spent = 0;
+    size_t type_name_bytes_full = 0;
     static constexpr size_t minimum_type_name_budget = size_t{1} << 26;
     static constexpr size_t type_name_bytes_per_source_byte = 16;
     size_t type_name_budget = minimum_type_name_budget;

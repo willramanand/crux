@@ -3451,9 +3451,14 @@ class Phases {
         program.reclaim_failed = false;
         program.root_rechecking = root_only;
         if (root_only) {
-            // D243: the budgets follow the new program's size; the spend carries over (what
-            // the other units spent stays in the counters, forget_root_checking gave back the
-            // root's result positions). The interned types of the earlier check stay shared.
+            // D243: the budgets follow the new program's size; the spend restarts from the last
+            // full check's (the other units' names plus the old root's, forget_root_checking
+            // gave back the root's result positions). The interning table is reset, as a full
+            // check does: the composites built on the old root's nominal types are keyed by
+            // names the new root replaces, so a table kept across rechecks grows with every
+            // edit. Equality falls back to the type text, so a Type built before the reset
+            // still compares equal to one built after.
+            reset_type_interning();
             program.type_name_budget =
                 std::max(Program::minimum_type_name_budget,
                          source_bytes > SIZE_MAX / type_name_bytes_per_source_byte
@@ -3461,7 +3466,7 @@ class Phases {
                              : source_bytes * type_name_bytes_per_source_byte);
             program.alias_result_budget =
                 std::max(Program::minimum_alias_result_budget, source_bytes);
-            program.type_name_bytes_prior = program.type_name_bytes_spent;
+            program.type_name_bytes_prior = program.type_name_bytes_full;
             program.type_name_bytes_start = interned_type_name_bytes();
             return;
         }
@@ -3908,19 +3913,24 @@ void run_phases(Program& program, bool executable, bool root_only) {
     }
     program.phases_complete = false;
     Phases phases(program, executable, root_only);
-    // Whatever stops the check, the type names it spelled count for the next recheck (D243),
+    // Whatever stops the check, the type names it spelled count (a full check's for every
+    // recheck after it, D243),
     // and later resolutions (navigation, borrows) belong to no phase (D242).
     struct Spent {
         Program& program;
         bool counting = false;
+        bool root_only = false;
         ~Spent() {
             if (counting) {
                 program.type_name_bytes_spent = type_names_spent(program);
+                if (!root_only) {
+                    program.type_name_bytes_full = program.type_name_bytes_spent;
+                }
             }
             program.checking_phase = Program::phase_other;
             program.root_rechecking = false;
         }
-    } spent{program};
+    } spent{program, false, root_only};
     try {
         phases.prepare();
         spent.counting = true;

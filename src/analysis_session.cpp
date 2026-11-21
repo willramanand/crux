@@ -178,9 +178,9 @@ std::string root_blocker(const Program& program, const Module& module, const Sou
         clashes(module.constants) || clashes(module.aliases)) {
         return "import name";
     }
-    // D243: what the recheck starts from must leave a full check's room. Type names spent so
-    // far stay below half the new budget (a recheck only adds to them); the other units' result
-    // positions fit the new budget.
+    // D243: what the recheck starts from must leave a full check's room. The type names the
+    // last full check spent (every recheck starts from them, over a reset table) stay below
+    // half the new budget; the other units' result positions fit the new budget.
     size_t bytes = root_bytes;
     for (size_t i = 1; i < program.units.size(); ++i) {
         bytes = saturating(bytes, program.units[i]->source->text.size());
@@ -188,7 +188,7 @@ std::string root_blocker(const Program& program, const Module& module, const Sou
     const size_t per_byte = Program::type_name_bytes_per_source_byte;
     const size_t names = std::max(Program::minimum_type_name_budget,
                                   bytes > SIZE_MAX / per_byte ? SIZE_MAX : bytes * per_byte);
-    if (program.type_name_bytes_spent > names / 2) {
+    if (program.type_name_bytes_full > names / 2) {
         return "type name budget";
     }
     if (program.alias_result_positions == SIZE_MAX ||

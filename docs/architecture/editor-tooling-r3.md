@@ -263,9 +263,11 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
      else a reclaimed shape fails (a full check would spell it from the other unit). Fail or a reclaimed shape the
      new root never resolves -> rerun full. Nested spellings do not reach LSP output today (display drops them), so
      the rule is conservative; test_lsp_incremental asserts the fallback is taken (64 / 1343 edits on the fixture).
-243. D243 (R3c.2): budgets. Type-name bytes: the recheck starts from what the checks before it spent (prior +
-     spent; a reset interning table between counts as 0 new) against a budget recomputed from the new program size;
-     base refused when spent > budget / 2. Result positions: the root's share is given back on forget, the import
+243. D243 (R3c.2): budgets. Type-name bytes: the recheck resets the interning table (as a full check does: the
+     composites on the old root's nominal types are keyed by names the new root replaces, so a kept table grew
+     ~600 KB per edit on a 60-struct file) and starts from what the last full check spent (imports + the old
+     root; not the running total, which added up over rechecks) against a budget recomputed from the new program
+     size; base refused when that spend > budget / 2. Result positions: the root's share is given back on forget, the import
      share must fit the new budget. A recheck spends at least what the full check would, so it never passes where
      full fails; any E0002 reruns full, so it never fails where full passes.
 244. D244 (R3c.2): counters + dump. `crux/stats`: `finished_analyses` (was `full_analyses`: every finished non-probe
