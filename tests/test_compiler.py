@@ -2311,13 +2311,14 @@ class CompilerTests(unittest.TestCase):
         self.assertLessEqual(large,5*1000)
         self.assertLessEqual(large/small,4.4)
 
-    def forward_work(self,text,name):
+    def forward_work(self,text,name,env=None):
         """The `forward-work g` counters (CRUX_INTERNAL_LIVENESS_WORK test hook) of body `g` in
-        `text`, budget lifted: runs, steps, scans, prune_scans, end_locals, units."""
+        `text`, budget lifted: runs, steps, scans, prune_scans, end_locals, units, tables, exit_hits,
+        exit_misses, revives, addressed_misses."""
         source=self.fixture("module probe; "+text+" fn main() {}",name)
         result=subprocess.run([str(COMPILER),"check",str(source),"--format","json","--borrow-work-scale","0"],
                               cwd=WORK,capture_output=True,text=True,encoding="utf-8",timeout=300,
-                              env=dict(os.environ,CRUX_INTERNAL_LIVENESS_WORK="1"))
+                              env=dict(os.environ,CRUX_INTERNAL_LIVENESS_WORK="1",**(env or {})))
         self.assertEqual(result.returncode,0,result.stdout[:2000])
         line=next((l for l in result.stderr.splitlines() if l.startswith("forward-work g ")),None)
         self.assertIsNotNone(line,result.stderr[:2000])
@@ -2450,6 +2451,28 @@ class CompilerTests(unittest.TestCase):
         with self.subTest(alone=alone,after=after):
             self.assertLess(after["tables"],2*alone["tables"])
             self.assertLessEqual(after["tables"],2*after["units"])
+        # sp6d5 exit memo (D185): the sparse engine's (loop, canonical exit point) -> dead plain
+        # holders map is in `tables`, one entry per charged miss, and belongs to the body: breaks(30)
+        # (30 breaks + the loop condition share one c) misses once; after 8 other breaks bodies (their
+        # (loop, point) keys collide with g's) g still misses once (a kept memo would hit).
+        sparse={"CRUX_INTERNAL_BORROW_SPARSE":"1"}
+        alone=self.forward_work(shapes.breaks(30),"memo_alone",sparse)
+        before="".join(shapes.breaks(20+k).replace("fn g(",f"fn h{k}(")+" " for k in range(8))
+        after=self.forward_work(before+shapes.breaks(30),"memo_after",sparse)
+        for work in (alone,after):
+            with self.subTest(memo=work):
+                self.assertEqual((work["exit_misses"],work["exit_hits"]),(1,61))
+                self.assertLessEqual(work["tables"],2*work["units"])
+        self.assertLess(after["tables"],2*alone["tables"])
+
+    def test_exit_memo_scans_linear(self):
+        # sp6d5 (D185): each break of breaks(n) (n holders live around the loop) leaves it at one
+        # canonical point, so the n plain holders are walked once (memo miss) and every other
+        # exit costs 1: prune_scans 2160 -> 391 at 30, linear in n (was n^2: 7920 at 60).
+        sparse={"CRUX_INTERNAL_BORROW_SPARSE":"1"}
+        small,large=(self.forward_work(shapes.breaks(n),f"memo_scans_{n}",sparse)["prune_scans"] for n in (30,60))
+        self.assertLessEqual(small,400)
+        self.assertLessEqual(large/small,2.2)
 
     def test_borrow_stage_at_depth_limits(self):
         # R4a.8 security review (#2): the borrow engine (CFG build, liveness, loan worklist)

@@ -15,7 +15,8 @@
 // Held, Deferred, charge(units), facts(Deferred), join_local(Local&, const Local&),
 // join_deferred(std::vector<Deferred>&, const std::vector<Deferred>&), wrote(id) (each local def
 // the mutators make: the sp5 sparse shadow's version log), masked() / has_refs(Local) /
-// drop_refs(Local&) (D186 stale-reference mask, on under the sparse engine).
+// drop_refs(Local&) (D186 stale-reference mask, on under the sparse engine), revived() (a write
+// that cleared a stale local's references first: the forward-work `revives` counter).
 
 #include <algorithm>
 #include <cstddef>
@@ -67,6 +68,7 @@ template <class Traits> class Dense {
             if (now && Traits::has_refs(*now) && !borrowers_.contains(id)) {
                 Local& local = storage.at(id);
                 Traits::drop_refs(local);
+                Traits::revived();
                 return local;
             }
         }

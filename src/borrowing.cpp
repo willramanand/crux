@@ -107,6 +107,12 @@ bool& stale_masked() {
     thread_local bool on = false;
     return on;
 }
+// D186 revives (local_mut cleared a stale local's references before a write) in the current
+// body run: the forward-work `revives` counter (reset per run).
+uint64_t& revive_count() {
+    thread_local uint64_t count = 0;
+    return count;
+}
 // D188 (sp6d3): a loan whose root is outside A (Graph::addressed) under the sparse engine. Thrown
 // past run() to check_body, which reruns the body dense; borrowing.cpp catches only Stop and
 // WorkBudgetExceeded on the way, so it always reaches check_body.
@@ -904,6 +910,9 @@ struct StateTraits {
     static void drop_refs(Local& local) {
         local.value.references.clear();
     }
+    static void revived() {
+        ++revive_count();
+    }
     static void join_local(Local& mine, const Local& theirs) {
         if (mine.status != theirs.status) {
             mine.status = Local::MaybeMoved;
@@ -1364,6 +1373,13 @@ class BorrowChecker {
     std::vector<int>* prune_log = nullptr;
     // test hook counters (forward-work line)
     uint64_t forward_runs = 0, forward_steps = 0, forward_scans = 0, prune_scans = 0;
+    uint64_t exit_hits = 0, exit_misses = 0, addressed_misses = 0;
+    // sp6d5 exit memo (D185): per (loop h, canonical exit point c, D187) the full_plain(h)
+    // symbols dead at c, one interned set. The sparse engine drops a plain holder from the index
+    // only (D186), so a loop exit's plain drops are one set minus: a miss walks full_plain(h) once
+    // (1 unit per id), a hit costs 1 unit. Belongs to the body's checker (freed with it); one
+    // entry per charged miss, so O(source) under the budget.
+    std::unordered_map<uint64_t, IdSet> exit_memo;
     // Sparse engine phases (borrow-sparse.md sp6 §4, D161 D162): phase 1 = the worklist with
     // the Check-tagged checks off (access conflicts, close / store / return / match / defer
     // E0204-E0902 per reference); phase 2 = one RPO pass over the fixpoint entries, checks on.
@@ -2047,6 +2063,60 @@ class BorrowChecker {
     // and state.touched() (reads and stores since the last prune), one unit each, so the live
     // holders are not scanned again. A node with no record point (none) keeps the old rule:
     // every holder is dead there.
+    // sp6d5 (D185): the sparse engine's plain drops for loop h's exit at `point` (canonical c).
+    // A plain holder (not in A) dead there is dropped from the index only, its references stay
+    // stale (D186, sp6d4) and a stale one is skipped (D404), so the drop is index minus D(h, c)
+    // whatever the state: the same as visiting full_plain(h) one by one. D joins `dropped`
+    // (ids not indexed leave nothing in the minus).
+    void exit_drop(const State& state, uint32_t h, uint32_t c, uint32_t point, uint64_t& walked,
+                   IdSet& dropped) {
+        const auto plain = liveness->full_plain(h);
+        if (plain.begin() == plain.end()) {
+            return; // nothing live through h outside A: no walk, no entry (as before the memo)
+        }
+        const uint64_t key = (uint64_t{h} << 32) | c;
+        auto found = exit_memo.find(key);
+        if (found == exit_memo.end()) {
+            IdSet dead;
+            uint64_t ids = 0;
+            for (const int id : liveness->full_plain(h)) {
+                ++ids;
+                if (!liveness->live(id, c)) {
+                    dead.insert(id);
+                }
+            }
+            walked += std::max<uint64_t>(ids, 1);
+            ++exit_misses;
+            found = exit_memo.emplace(key, dead).first;
+        } else {
+            ++walked;
+            ++exit_hits;
+        }
+        const IdSet& dead = found->second;
+        if (close_check()) { // D == the explicit filter at the point (D187 exactness)
+            IdSet explicit_dead;
+            for (const int id : liveness->full_plain(h)) {
+                if (!liveness->live(id, point)) {
+                    explicit_dead.insert(id);
+                }
+            }
+            if (!(explicit_dead == dead)) {
+                throw std::logic_error("internal error: exit memo differs from the explicit drops");
+            }
+        }
+        if (dead.empty()) {
+            return;
+        }
+        if (borrow_sparse::writes()) { // shadow version log: one death per dropped holder
+            for (const int id : dead) {
+                const auto* local = state.local(id);
+                if (local && !local->value.references.empty() && state.borrowers().contains(id)) {
+                    borrow_sparse::died(id);
+                }
+            }
+        }
+        dropped.merge(dead); // prune's one index minus (a unite with an empty set is free)
+    }
     void prune(State& state, uint32_t point) {
         if (state.borrowers().empty()) {
             state.clear_touched();
@@ -2085,9 +2155,15 @@ class BorrowChecker {
             }
         } else {
             liveness->for_each_edge_death(point, visit);
-            liveness->for_each_exit(point, [&](uint32_t h, uint32_t) {
-                for (const int id : liveness->full_plain(h)) {
-                    visit(id);
+            liveness->for_each_exit(point, [&](uint32_t h, uint32_t c) {
+                // Dense clears each dead holder; an operand prune logs its drops (prune_log): both
+                // walk the plain list per id. Sparse elsewhere: the memo (sp6d5).
+                if (engine != Engine::sparse || prune_log) {
+                    for (const int id : liveness->full_plain(h)) {
+                        visit(id);
+                    }
+                } else {
+                    exit_drop(state, h, c, point, walked, dropped);
                 }
                 for (const int id : liveness->full_addressed(h)) {
                     visit(id);
@@ -3638,6 +3714,10 @@ class BorrowChecker {
     BorrowChecker(Source& source, Function& function, Program& program, Engine engine,
                   uint64_t spent = 0)
         : source(source), function(function), program(program), engine(engine), spent(spent) {}
+    // forward-work `addressed_misses=1`: this dense run is the D188 rerun after an A miss.
+    void after_addressed_miss() {
+        addressed_misses = 1;
+    }
     void check_results(const State& state, Span span) {
         if (state.held_results()) {
             source.fail("E0301",
@@ -3671,6 +3751,7 @@ class BorrowChecker {
     }
     void run() {
         borrow_work() = spent;
+        revive_count() = 0;
         const uint64_t bytes = function.span.end - function.span.start;
         const uint64_t budget = work_budget(bytes, borrow_work_scale());
         struct Budget {
@@ -3815,7 +3896,10 @@ class BorrowChecker {
                       << " prune_scans=" << prune_scans << " end_locals=" << end_locals
                       << " phase2=" << phase2_runs << " validations=" << validations
                       << " units=" << borrow_work() << " tables="
-                      << id_table.footprint() + loan_table.footprint() + place_index.footprint()
+                      << id_table.footprint() + loan_table.footprint() + place_index.footprint() +
+                             exit_memo.size()
+                      << " exit_hits=" << exit_hits << " exit_misses=" << exit_misses
+                      << " revives=" << revive_count() << " addressed_misses=" << addressed_misses
                       << "\n";
             if (sparse_crosscheck()) {
                 std::cerr << "sparse-work " << function.name << " runs=" << sparse_work.runs
@@ -3889,7 +3973,9 @@ void check_body(Source& source, Function& function, Program& program, Replay& re
             }
         } const carry;
         replay.miss_partial = carry.partial;
-        BorrowChecker(source, function, program, Engine::dense).run();
+        BorrowChecker rerun(source, function, program, Engine::dense);
+        rerun.after_addressed_miss();
+        rerun.run();
         return;
     } catch (const Stop&) {
         if (engine != Engine::sparse || source.diagnostics.size() <= first ||
