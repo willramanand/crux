@@ -154,7 +154,8 @@ def budget_cases():
     borrow-stopgap.md Problem shapes whiles / seqloops / discards now fit (linear, gated by
     test_borrow_scaling). R4a.5 recalibration (borrow-stopgap.md Notes R4a.5): every
     over-budget shape refuses within D87's 10 s Debug CPU, the loan chain included (~2.1 s;
-    the ~10 s seen at a4 did not reproduce)."""
+    the ~10 s seen at a4 did not reproduce). R4a+.7 (sp7g, borrow-stopgap.md Notes): under the
+    sparse engine only live borrowers still refuses (1.7 s Debug); loan chain / nested loops fit."""
     chain="var x: i32 = 0; var y: i32 = 0; "+"".join(f"var r{i}: &i32 = &x; " for i in range(481))
     for i in range(1,481):
         chain+=f"while (c) {{ r{i} = r{i - 1}; "
@@ -169,6 +170,8 @@ def budget_cases():
         # A loan chain carried one level per nested loop (nloops3), 480 levels (6.3M units
         # lifted): ~7 s Debug to refuse. sp3: was 240 levels (7.6M, ~0.8 s), most of it the a3
         # liveness worklist's cheap units; its forward units cost more CPU each (sp7 recalibrates).
+        # sp7g (D446): the sparse engine fits it (157988 units, linear since sp7 3b-4b): an
+        # accept pin under SPARSE, a refusal under DENSE.
         "nested loops": ("g","fn g(c: bool) { "+chain+" }"),
         # 3000 borrowers all live across 3000 branches: every prune scans them (n^2 units,
         # refused after ~1 s Debug). Before the scans were metered it was accepted: 10.6 s

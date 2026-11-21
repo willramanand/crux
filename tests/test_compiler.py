@@ -2,6 +2,7 @@ import copy
 import hashlib
 import json
 import locale
+import math
 import os
 from pathlib import Path
 import random
@@ -2328,13 +2329,12 @@ class CompilerTests(unittest.TestCase):
         parameters=",".join(f"r{i}:&i32" for i in range(4097))
         arguments=",".join(f"r{i}" for i in range(4097))
         # No per-function reference count (the old liveness cap was 4096). A 4097-argument call
-        # of reference parameters is quadratic for the stopgap (each argument read scans every
-        # live parameter loan): 'forward' meters 5200271 units, just over the default budget
-        # floor, so this verdict test runs with the budget lifted (borrow-stopgap.md D54).
+        # of reference parameters was quadratic for the dense stopgap (5200271 units, lifted,
+        # D54); sp7g (D446): the sparse engine meters 208965, so it runs at the default budget.
         source=self.fixture("module ref_limits;fn target("+parameters+"){}fn forward("+parameters+"){target("+arguments+");}fn main(){}")
         # sp6k: scale limits of the shipped engine (SHIPPED_ENGINE: under CROSSCHECK the dense
         # oracle took > 60 s on many_returns alone).
-        result=self.invoke("check",source,"--format","json","--borrow-work-scale","0",env=SHIPPED_ENGINE)
+        result=self.invoke("check",source,"--format","json",env=SHIPPED_ENGINE)
         self.assertEqual(result.returncode,0,self.envelope(result))
         # No loan count (the old cap was 16384 per function): 17000 borrow sites, scoped and as
         # returned reborrows.
@@ -2356,13 +2356,14 @@ class CompilerTests(unittest.TestCase):
         # ctest that runs beside conformance. 85.8M work units: over the default borrow work
         # budget (borrow-stopgap.md D54; still over after R4a.5: 90.6M units), so it runs with the
         # budget lifted. A write to y once the loan reached rN is a may-conflict: E0202 (D109).
-        def check(text):
-            return subprocess.run([str(COMPILER),"check",str(self.fixture(text)),"--format","json",
-                                   "--borrow-work-scale","0"],
+        # sp7g (D446): the sparse engine accepts the chain in 41131 units, at the default budget;
+        # the rejecting tail stays lifted (its D182 dense replay is the cubic run).
+        def check(text,*lifted):
+            return subprocess.run([str(COMPILER),"check",str(self.fixture(text)),"--format","json",*lifted],
                                   cwd=WORK,capture_output=True,text=True,encoding="utf-8",timeout=900)
         accepted=check(shapes.loan_chain(260))
         self.assertEqual(accepted.returncode,0,accepted.stdout[:2000])
-        rejected=self.envelope(check(shapes.loan_chain(260,"y = 1;")))
+        rejected=self.envelope(check(shapes.loan_chain(260,"y = 1;"),"--borrow-work-scale","0"))
         self.assertIn("E0202",[d["code"] for d in rejected["diagnostics"]],rejected)
 
     def test_nested_loop_verdicts(self):
@@ -2514,21 +2515,32 @@ class CompilerTests(unittest.TestCase):
         result=self.invoke("check",source,"--timings",timing,"--format","json","--borrow-work-scale","0",
                            env=SHIPPED_ENGINE)
         self.assertEqual(result.returncode,0,result.stdout[:2000])
-        return json.loads(timing.read_text())["counters"]["borrow_work"],len(source.read_bytes()),self.last_cpu
+        data=json.loads(timing.read_text())
+        # The borrow pass alone (reference_loans phase seconds), for pass_ratio below.
+        self.last_pass_s=data["milliseconds"].get("reference_loans",0)/1000
+        return data["counters"]["borrow_work"],len(source.read_bytes()),self.last_cpu
 
-    def borrow_scaling(self,sizes,cpu_ratio=None,ceiling=7):
+    def borrow_scaling(self,sizes,cpu_ratio=None,ceiling=7,pass_ratio=None):
         # D106: borrow work linear in the body. Each probe at n and 4n: units ratio <= 4.4 and
         # units / source byte <= `ceiling` (7 = D52 k at R4a.5: D144; D444: a linearity bound per
-        # call, not k); with cpu_ratio, CPU time ratio too. The budget is lifted, so the old
-        # engine's superlinear shapes report their units instead of E0002.
+        # call, not k); with cpu_ratio, CPU time ratio too; with pass_ratio, the borrow pass's
+        # own time ratio (D445: shapes whose whole compile is resolve / typecheck dominated).
+        # The budget is lifted, so the old engine's superlinear shapes report their units
+        # instead of E0002.
         for name,n in sizes.items():
-            (small,_,cpu_small),(large,size,cpu_large)=(self.scaling_units(name,k) for k in (n,4*n))
-            with self.subTest(probe=name,units=(small,large),bytes=size,cpu=(cpu_small,cpu_large)):
+            runs=[]
+            for k in (n,4*n):
+                runs.append(self.scaling_units(name,k)+(self.last_pass_s,))
+            (small,_,cpu_small,pass_small),(large,size,cpu_large,pass_large)=runs
+            with self.subTest(probe=name,units=(small,large),bytes=size,cpu=(cpu_small,cpu_large),
+                              borrow_pass=(pass_small,pass_large)):
                 self.assertLessEqual(large/small,4.4)
                 self.assertLessEqual(large/size,ceiling)
                 # D152: under TSan the units ratio above gates (instrumentation skews CPU by phase).
                 if cpu_ratio and CPU_FACTOR==1:
                     self.assertLessEqual(cpu_large/max(cpu_small,0.05),cpu_ratio)
+                if pass_ratio and CPU_FACTOR==1:
+                    self.assertLessEqual(pass_large/max(pass_small,0.05),pass_ratio)
 
     def test_borrow_scaling(self):
         # Sizes keep the old engine under the 20 s invoke timeout (whiles 8: ~10 s Debug).
@@ -2591,6 +2603,18 @@ class CompilerTests(unittest.TestCase):
         self.assertLess(self.last_cpu,10.0*CPU_FACTOR)
         # The same body at n = 400 is far under the budget and accepted.
         self.accept("module bookkeeping_small; "+shapes.partial_moves(400,order=range(398,-1,-1))+" fn main() {}")
+
+    def test_chain_pools_n_log_n(self):
+        # sp7g (D448, D443 follow-up): chain's id / loan / place pools grow n log n (materialize's
+        # prefix LoanSets share Patricia paths, not whole sets): 30 / 60 / 120 / 240 = 877 / 1829 /
+        # 4301 / 9983 (4n/n 4.90 / 5.46) while units stay linear (3.84 / 4.01). Gate: 4n/n <=
+        # 4.4 x log2(4n) / log2(n) (= 5.89 at 60), so a linear-per-step blowup (n^2) fails.
+        def pools(n):
+            probe=shapes.scaling_probes(n)["chain"].replace("fn main() {}","").replace("fn f(","fn g(")
+            return self.forward_work(probe,f"pools_chain_{n}")["pools"]
+        small,large=pools(60),pools(240)
+        with self.subTest(pools=(small,large)):
+            self.assertLessEqual(large/small,4.4*math.log2(240)/math.log2(60))
 
     def test_borrow_tables_bounded(self):
         # R4a+ sp2 security (borrow-sparse.md Notes sp2): the interned id / loan-set pools (nodes +
@@ -2696,7 +2720,8 @@ class CompilerTests(unittest.TestCase):
         # No CPU ratio: the whole-compile time of a 8000-arm match is dominated by resolve and
         # typecheck (500 ms -> 5.8 s for 8000 -> 32000 arms, not the borrow pass: reference_loans
         # 332 -> 1333 ms), so the join is gated by units + test_forward_join_scans_linear.
-        self.borrow_scaling({"widematch":2000})
+        # sp7g (D445): the borrow pass's own time (reference_loans phase) ratio <= 6 instead.
+        self.borrow_scaling({"widematch":2000},pass_ratio=6)
         # Old prune scan: 5.1 s Debug at n = 2000, 130 s at 8000 (CPU ratio ~25 per 4x).
         self.borrow_scaling({"borrowers":1000},cpu_ratio=6)
         # R4a.8 security review: the old moved-field scans took 1.7 s Debug at n = 1000, 51 s at
@@ -2704,11 +2729,12 @@ class CompilerTests(unittest.TestCase):
         # whole-compile time of a 4000-field struct is dominated by resolve and typecheck (field
         # init / access by name: 43 -> 419 ms Release for 1000 -> 4000, ROADMAP R4 hardening debt;
         # reference_loans 13.5 -> 63.5 ms), so the scans are gated by units +
-        # test_partial_move_bookkeeping_bounded (old binary: invoke timeout).
-        self.borrow_scaling({"partialmoves":1000})
+        # test_partial_move_bookkeeping_bounded (old binary: invoke timeout). sp7g: borrow pass
+        # time ratio <= 6, like widematch.
+        self.borrow_scaling({"partialmoves":1000},pass_ratio=6)
         # 4n = 120, a4 u/B 85.1 / 243.8 / 2515 / 25.2 (doublings 3.3 / 2.4 / 3.8 / 1.9 at 60 ->
-        # 120); largest chain 120, ~7 s Debug.
-        self.borrow_scaling({"indirect":200,"reborrows":200})
+        # 120); largest chain 120, ~7 s Debug. sp7g: CPU ratio <= 6 on every slow shape.
+        self.borrow_scaling({"indirect":200,"reborrows":200},cpu_ratio=6)
         # sp3 u/B at 120: nloops2 5.5, breaks 15.1 (pins 1.5 x, see test_borrow_scaling). depth
         # 7.1 (30 -> 120: 4.81): store / retain now charge each reference they visit (D155), and
         # r holds one reference per level's loan, so depth's real n x n work is on the meter
@@ -2716,7 +2742,7 @@ class CompilerTests(unittest.TestCase):
         # sp6k (D428): depth / breaks / defers linear under the sparse engine (30 -> 120: 3.95 / 4.02,
         # defers 50 -> 200: 3.86); nloops2 / nloops3 / chain re-pinned at 1.5 x the sparse u/B at 120
         # (4.41 / 7.08 / 7.25).
-        self.borrow_scaling({"depth":30,"breaks":30,"defers":200})
+        self.borrow_scaling({"depth":30,"breaks":30,"defers":200},cpu_ratio=6)
         # sp7 slice 4 (D431): nloops2 linear (see test_borrow_scaling), Release CPU ratio <= 6.
         self.borrow_scaling({"nloops2":60,"repoint":60},cpu_ratio=6)
         # sp7 slice 4b (D432): chain linear (60 -> 240: 4.01), Release CPU ratio <= 6.
@@ -2750,32 +2776,20 @@ class CompilerTests(unittest.TestCase):
         # max(F, k x source bytes) work units is refused with E0002 naming it, within a CPU bound
         # (Debug <= 10 s, D87).
         # --borrow-work-scale N multiplies the budget, 0 lifts it (a user cutoff, not a cap).
-        # D181: nested loops refuses near the floor at 7.1-9.2 s Debug CPU alone (D87 holds) but
-        # 11.9-12.8 s inside G3 (conformance + ir-sink-equivalence beside it); its forward units
-        # cost ~1.1 us each until sp7 recalibrates them, so its cap is 15 s until then.
-        caps={"nested loops":15}
         # D409: the sparse engine fits the 240-link loan chain (~186K units), so under
-        # the sparse default (DENSE unset) it is accepted, not refused. sp6e4 (D165,
-        # one Held per value): the 480-level nested loops chain fits it too (D409 expected class),
-        # but near the budget: 4,666,374 units of the 5.2M floor (90%, margin ~534K) at sp6e4;
-        # CRUX_INTERNAL_CLOSE_CHECK's hook scans push it over (E0002). Margin unpinned until sp7
-        # recalibrates: under SPARSE either verdict passes for it (accept, or the E0002 refusal).
+        # the sparse default (DENSE unset) it is accepted, not refused. sp7g (D446): the
+        # 480-level nested loops chain is linear now (sp7 slices 3b-4b: 157988 units, 3% of the
+        # 5.2M floor; sp6e4 4.67M), so it is an accept pin under SPARSE, and the D181 15 s cap
+        # is gone (every refusal left is the D87 10 s).
         sparse=not os.environ.get("CRUX_INTERNAL_BORROW_DENSE")  # sp6j: sparse is the default
         for name,(function,text) in shapes.budget_cases().items():
             with self.subTest(case=name):
                 text="module budget; "+text+" fn main() {}"
-                if sparse and name=="loan chain":
+                if sparse and name in ("loan chain","nested loops"):
                     self.accept(text)
                     continue
-                if sparse and name=="nested loops":
-                    source=self.fixture(text,"budget_nested")
-                    data=self.envelope(self.invoke("check",source,"--format","json"))
-                    if data["status"]=="success":
-                        continue
-                    self.assertEqual([d["code"] for d in data["diagnostics"]],["E0002"],data)
-                    continue
                 data=self.reject(text,"E0002")
-                self.assertLess(self.last_cpu,caps.get(name,10)*CPU_FACTOR,name)
+                self.assertLess(self.last_cpu,10*CPU_FACTOR,name)
                 messages=[d["message"] for d in data["diagnostics"] if d["code"]=="E0002"]
                 self.assertEqual(len(messages),1,messages)
                 self.assertRegex(messages[0],

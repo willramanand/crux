@@ -130,11 +130,11 @@ struct WorkBudgetExceeded : std::exception {
         return "borrow-check work budget exceeded";
     }
 };
-// Calibration (borrow-stopgap.md Notes S1, R4a.5 recalibration, D144): F bounded by D87 (refusal
-// <= 10 s Debug CPU on every over-budget shape; Release ~0.13 s), k = 16 x the legit corpus's max
-// units per source byte (0.378 after R4a.4).
+// Calibration (borrow-stopgap.md Notes S1, R4a.5, R4a+.7; D144, D445): F bounded by D87 (refusal
+// <= 10 s Debug CPU on every over-budget shape), k = 16 x the legit corpus's max units per source
+// byte (1.97, lowering_mix, sparse engine; scripts/borrow_calibrate.py).
 constexpr uint64_t borrow_work_floor = 5'200'000;
-constexpr uint64_t borrow_work_per_byte = 7;
+constexpr uint64_t borrow_work_per_byte = 32;
 uint64_t saturating_multiply(uint64_t a, uint64_t b) {
     return b != 0 && a > UINT64_MAX / b ? UINT64_MAX : a * b;
 }
