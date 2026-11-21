@@ -168,3 +168,7 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
   `argument` = first word for `@param` / `@fails` / `@see`, fence attrs for `@example`. Non-enum `fails`
   unnamed `@fails text` (D313): step 2 re-joins `argument + text` when `E` is not an enum.
 - Test: `crux-doc-tests` (ctest `doc-comment`, fast) on `tests/doc/basic.cx` + inline edge cases.
+- Step 2 carry (bug): a `///` after code on its line (`const A: i32 = 1; /// the answer`) is a trailing
+  comment: its own block, attached to nothing -> `W0701` (it once documented the next item). Warn, not
+  ignore: the writer meant it as a doc, so say it documents nothing. `///` above `import` -> `W0701`
+  (imports are not documented items; module docs go above `module x;`, D307).

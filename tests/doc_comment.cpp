@@ -112,6 +112,26 @@ void edge_cases() {
     require(warnings.size() == 2, "broken + end orphans");
 }
 
+void trailing_and_import() {
+    // A `///` after code on its line documents nothing (W0701), never the next item; a block above
+    // `import` is an orphan too (imports are not documented items).
+    crux::Source source{
+        "trail.cx",
+        "module m;\n/// on import\nimport std::io;\nconst A: i32 = 1; /// the answer\n"
+        "const B: i32 = 2;\n",
+        {}};
+    std::vector<crux::Trivia> trivia;
+    auto tokens = crux::lex(source, &trivia);
+    auto module = crux::parse(source, tokens);
+    require(source.diagnostics.empty(), "trail parses");
+    auto warnings = crux::doc::attach_doc_comments(source, tokens, trivia, module);
+    require(named(module.constants, "B").doc.end == 0, "trailing /// does not document B");
+    require(warnings.size() == 2,
+            "import + trailing orphans, got " + std::to_string(warnings.size()));
+    require(slice(source, warnings[0].span) == "/// on import", "import orphan");
+    require(slice(source, warnings[1].span) == "/// the answer", "trailing orphan");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -119,6 +139,7 @@ int main(int argc, char** argv) {
         require(argc == 2, "usage: crux-doc-tests <basic.cx>");
         fixture(argv[1]);
         edge_cases();
+        trailing_and_import();
         std::puts("Doc comment tests passed.");
         return 0;
     } catch (const std::exception& error) {

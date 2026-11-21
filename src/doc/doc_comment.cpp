@@ -18,6 +18,15 @@ bool is_doc_line(const std::string& text, const Trivia& trivia) {
     return line.starts_with("///") && !line.starts_with("////");
 }
 
+// Only spaces / tabs between the line start and `at`: a `///` after code on its line is a
+// trailing comment, never the start of a block (it would document the next line's item).
+bool starts_line(const std::string& text, size_t at) {
+    while (at > 0 && (text[at - 1] == ' ' || text[at - 1] == '\t')) {
+        --at;
+    }
+    return at == 0 || text[at - 1] == '\n';
+}
+
 size_t newlines(const std::string& text, Span span) {
     return static_cast<size_t>(std::count(text.begin() + static_cast<std::ptrdiff_t>(span.start),
                                           text.begin() + static_cast<std::ptrdiff_t>(span.end),
@@ -72,6 +81,11 @@ std::vector<DocBlock> doc_blocks(const std::string& text, const std::vector<Triv
         }
         DocBlock block{trivia[i].span, std::string::npos};
         size_t next = i + 1;
+        if (!starts_line(text, trivia[i].span.start)) {
+            blocks.push_back(block); // trailing `///`: documents nothing (W0701)
+            i = next;
+            continue;
+        }
         // Extend over `///` lines one newline apart.
         while (next + 1 < trivia.size() && trivia[next].kind == Trivia::Whitespace &&
                newlines(text, trivia[next].span) == 1 &&
