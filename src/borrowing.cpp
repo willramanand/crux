@@ -2561,6 +2561,15 @@ class BorrowChecker {
                 throw std::logic_error("internal error: missing local in borrow checking");
             }
             require_ready(*found, e.span);
+            if (borrow_facts_sink()) { // R3d.6 facts hook (D282): a holder read keeps its loans
+                                       // live
+                for (const auto& reference : found->value.references.check()) {
+                    for (const int id : reference.permits) {
+                        const auto& loan = loans.at(static_cast<size_t>(id));
+                        record_loan_use(source, loan.span, loan.mut, e.span);
+                    }
+                }
+            }
             if (!inspect && !e.type.copyable()) {
                 source.fail("E0205", "an existing noncopyable value requires explicit move",
                             e.span);

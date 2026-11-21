@@ -23,16 +23,24 @@ struct MoveFact {
     bool certain = true;
 };
 // A loan taken at `taken` (`&x` / `&mut x`, or an implicit borrow of a call argument).
-// `live`: spans where the loan is live (R3d.6 fills it; empty until then).
+// `live`: the reads of a holder (a local carrying the loan) that keep the loan live, sorted
+// (R3d.6, D282); filled from `LoanUse` at the end of the check.
 struct LoanFact {
     const Source* source = nullptr;
     Span taken;
     bool mut = false;
     std::vector<Span> live;
 };
+// A read of a holder at `at` while it carries the loan taken at `taken`.
+struct LoanUse {
+    const Source* source = nullptr;
+    Span taken, at;
+    bool mut = false;
+};
 struct BorrowFacts {
     std::vector<MoveFact> moves;
     std::vector<LoanFact> loans;
+    std::vector<LoanUse> uses; // raw reports, folded into `loans[].live` by dedupe_borrow_facts
 };
 
 // The sink of the check running on this thread (bodies may check on several threads).
@@ -50,6 +58,11 @@ inline void record_loan(const Source& source, Span taken, bool mut) {
         facts->loans.push_back({&source, taken, mut, {}});
     }
 }
+inline void record_loan_use(const Source& source, Span taken, bool mut, Span at) {
+    if (auto* facts = borrow_facts_sink()) {
+        facts->uses.push_back({&source, taken, at, mut});
+    }
+}
 // Fixpoint passes revisit a body: keep one fact per site, ordered by file then position.
 inline void dedupe_borrow_facts(BorrowFacts& facts) {
     const auto key = [](const auto& fact, Span span) {
@@ -64,5 +77,21 @@ inline void dedupe_borrow_facts(BorrowFacts& facts) {
     const auto loan = [&](const LoanFact& f) { return std::tuple(key(f, f.taken), f.mut); };
     std::ranges::sort(facts.loans, {}, loan);
     facts.loans.erase(std::ranges::unique(facts.loans, {}, loan).begin(), facts.loans.end());
+    // Holder reads join the loan they name (the loan fact exists: add_loan reports it first).
+    for (const auto& use : facts.uses) {
+        const auto want = std::tuple(key(use, use.taken), use.mut);
+        const auto at = std::ranges::lower_bound(facts.loans, want, {}, loan);
+        if (at != facts.loans.end() && loan(*at) == want) {
+            at->live.push_back(use.at);
+        }
+    }
+    facts.uses.clear();
+    for (auto& fact : facts.loans) {
+        std::ranges::sort(fact.live, {}, [](Span s) { return std::tuple(s.start, s.end); });
+        fact.live.erase(
+            std::ranges::unique(fact.live, {}, [](Span s) { return std::tuple(s.start, s.end); })
+                .begin(),
+            fact.live.end());
+    }
 }
 } // namespace crux

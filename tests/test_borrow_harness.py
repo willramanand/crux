@@ -408,6 +408,9 @@ class FactsTests(unittest.TestCase):
         loans = self.spelled(text, facts, "loan", "taken")
         self.assertIn(("&n", False), loans)
         self.assertIn(("&mut n", True), loans)
+        # R3d.6 (D282): `live` = the reads of a holder carrying the loan (`*r` after `let r = &n`).
+        live = {text[f["taken"][0]:f["taken"][1]]: f["live"] for f in facts if f["kind"] == "loan"}
+        self.assertEqual(live["&n"], 1)
 
     def test_facts_same_under_sparse_crosscheck(self):
         # sp6 contract: the sparse shadow beside the dense engine, and the sp6 engine itself
@@ -446,6 +449,7 @@ class FactsTests(unittest.TestCase):
         self.assertIn('#include "borrow_facts.hpp"', source)
         self.assertEqual(source.count("record_move(source, e.span, e.args[0]->span);"), 2)  # whole + field
         self.assertEqual(source.count("record_loan(source, loan.span, loan.mut);"), 1)      # add_loan
+        self.assertIn("record_loan_use(source, loan.span, loan.mut, e.span);", source)    # holder read (D282)
         self.assertIn("fail_local_moved(", source)                                        # E0201 / E0203 note
         self.assertIn("BorrowFacts* facts) {", source)                                    # check_borrows sink
 
