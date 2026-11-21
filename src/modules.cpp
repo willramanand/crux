@@ -1,3 +1,4 @@
+#include "config.hpp"
 #include "crux.hpp"
 
 namespace crux {
@@ -101,7 +102,27 @@ class Loader {
         result.allowed_root = result.package_entry
                                   ? source_plan->packages.at(result.package_id).root
                                   : result.module_root;
+        // D549: a `std.*` module missing from the local root comes from the shipped stdlib/.
+        if (!result.package_entry && (name == "std" || name.starts_with("std.")) &&
+            !std_root().empty() && !names.contains(result.key) &&
+            !probe(unit, import, result.path) && !probe(unit, import, counterpart(result.path))) {
+            auto relative = name;
+            std::replace(relative.begin(), relative.end(), '.', '/');
+            result.module_root = result.allowed_root = std_root();
+            result.path = result.module_root / (relative + ".cx");
+            result.logical_name = name;
+            result.key = "std#" + name;
+        }
         return result;
+    }
+    static const fs::path& std_root() {
+        static const fs::path root = [] {
+            std::error_code error;
+            const fs::path configured{CRUX_STDLIB_DIR};
+            auto canonical = fs::weakly_canonical(configured, error);
+            return error || !fs::is_directory(canonical, error) ? fs::path{} : canonical;
+        }();
+        return root;
     }
     // Logged is_regular_file / equivalent (they throw on failure, like the unlogged calls did).
     // An open editor document counts as a regular file even before it is saved.

@@ -21,5 +21,7 @@
 #define CRUX_ASAN_DLL R"(@CRUX_ASAN_DLL@)"
 // H1.6 (D85): absolute llvm-symbolizer for `crux symbolize`; "" or *-NOTFOUND if none.
 #define CRUX_LLVM_SYMBOLIZER_PATH R"(@CRUX_LLVM_SYMBOLIZER@)"
+// R2 step 4 (D549): root of the shipped std package; std.* imports fall back to it.
+#define CRUX_STDLIB_DIR R"(@CRUX_STDLIB_DIR@)"
 #define CRUX_LINK_INPUT_PLACEHOLDER "crux-link-input.o"
 #define CRUX_LINK_OUTPUT_PLACEHOLDER "@crux_link_output@"

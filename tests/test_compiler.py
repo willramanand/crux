@@ -3836,6 +3836,88 @@ fn main():i32{
             with self.subTest(body=body):
                 self.reject("module s; " + body, code)
 
+    @staticmethod
+    def utf8_vector_program():
+        # R2 step 4: tests/vectors/utf8.json -> one Crux program; main returns the 1-based index
+        # of the first failing vector (decode vectors first, then encode), 0 when all pass.
+        vectors = json.loads((ROOT / "tests/vectors/utf8.json").read_text(encoding="utf-8"))
+        kinds = vectors["kinds"]
+        arms = " ".join(f".{kind} => {i}," for i, kind in enumerate(kinds))
+
+        def array(name, element, values):
+            items = ", ".join(str(v) for v in values)
+            return f"var {name}: {element}[{len(values)}] = [{items}];"
+
+        checks = []
+        for index, case in enumerate(vectors["decode"], 1):
+            data = [int(x, 16) for x in case["hex"].split()]
+            error = case["error"]
+            valid = "true" if error is None else "false"
+            offset = error["offset"] if error else 0
+            kind = kinds.index(error["kind"]) if error else 0
+            checks.append(f"{{ {array('b', 'u8', data)} {array('w', 'u32', case['scalars'])}"
+                          f" if (!check(&b, &w, {valid}, {offset}, {kind})) {{ return {index}; }} }}")
+        base = len(vectors["decode"])
+        for index, case in enumerate(vectors["encode"], base + 1):
+            data = [int(x, 16) for x in case["hex"].split()]
+            checks.append(f"{{ {array('w', 'u8', data)}"
+                          f" if (!encoded('\\u{{{case['scalar']:X}}}', &w)) {{ return {index}; }} }}")
+        return (
+            "module utf8_vectors; import std::string::utf8;"
+            f"fn kind_id(k: utf8::Utf8ErrorKind): i32 {{ return match k {{ {arms} }}; }}"
+            "fn check(b: Slice<u8>, want: Slice<u32>, valid: bool, offset: usize, kind: i32): bool {"
+            " if (utf8::validate(b) != valid) { return false; }"
+            " if let e = utf8::first_error(b) {"
+            "  if (valid || e.offset != offset || kind_id(e.kind) != kind) { return false; }"
+            " } else if (!valid) { return false; }"
+            " if let n = utf8::scalar_count(b) { if (!valid || n != want.len()) { return false; } }"
+            " else if (valid) { return false; }"
+            " var at: usize = 0; var i: usize = 0;"
+            " while (i < want.len()) {"
+            "  if let d = utf8::decode_next(b, at) {"
+            "   if (d.scalar as u32 != want[i]) { return false; } at += d.length;"
+            "  } else { return false; }"
+            "  i += 1; }"
+            " if (valid && at != b.len()) { return false; }"
+            " if (!valid && at != offset) { return false; }"
+            " if let d = utf8::decode_next(b, at) { return false; }"
+            " return true; }"
+            "fn encoded(c: char, want: Slice<u8>): bool {"
+            " var out: u8[4] = [0; 4];"
+            " let n = utf8::encode(c, &mut out);"
+            " if (n != want.len() || utf8::encoded_len(c) != n) { return false; }"
+            " var i: usize = 0;"
+            " while (i < n) { if (out[i] != want[i]) { return false; } i += 1; }"
+            " var short: u8[4] = [0; 4];"
+            " if (utf8::encode(c, (&mut short).slice(0, n - 1)) != 0 || short[0] != 0) {"
+            "  return false; }"
+            " if let d = utf8::decode_next(&out, 0) { return d.scalar == c && d.length == n; }"
+            " return false; }"
+            "fn main(): i32 {" + " ".join(checks) + " return 0; }")
+
+    def test_utf8_vectors(self):
+        # R2 step 4: std::string::utf8 against the shared RFC 3629 vectors, O0 + O2.
+        program = self.utf8_vector_program()
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=0, mode=mode)
+
+    def test_utf8_literal_bytes(self):
+        # A literal's bytes reach utf8 as a call argument (D547: no `let b = s.bytes();` yet).
+        program = ("module utf8_literal; import std::string::utf8;"
+                   "fn main(): i32 {"
+                   " if (!utf8::validate(\"h\\u{E9}llo \\u{1F600}\".bytes())) { return 100; }"
+                   " if let n = utf8::scalar_count(\"h\\u{E9}llo \\u{1F600}\".bytes()) {"
+                   "  return n as i32; }"
+                   " return 101; }")
+        self.native(program, exit_code=7)
+
+    def test_utf8_std_resolution(self):
+        # D549: a local std/ module tree still wins; a missing std module names the shipped root.
+        self.reject("module m; import std::string::nothing_here; fn main() {}", "E0110")
+        self.accept("module m; import std::string::utf8::validate;"
+                    " fn main() { var b: u8[1] = [65]; let ok = validate(&b); }")
+
     def test_string_view_ir(self):
         # One private NUL-terminated constant per distinct literal (identical literals share
         # it) and the view is {ptr, len} built from it: no allocation call.

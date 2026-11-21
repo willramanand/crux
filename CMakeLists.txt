@@ -93,6 +93,8 @@ endif()
 # argv and the ASan variants bake it (below).
 get_filename_component(CRUX_SYMBOLIZER_HINT "${CRUX_CLANG}" DIRECTORY)
 find_program(CRUX_LLVM_SYMBOLIZER NAMES llvm-symbolizer-23 llvm-symbolizer HINTS "${CRUX_SYMBOLIZER_HINT}")
+# R2 step 4 (D549): the compiler-shipped Crux std package (stdlib/std/...).
+set(CRUX_STDLIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/stdlib")
 configure_file(src/config.hpp.in generated/config.hpp @ONLY)
 # Compiler identity for cache keys: a build-time hash of every compiler source plus the build
 # settings, so cache validation never needs to hash the compiler executable itself.
