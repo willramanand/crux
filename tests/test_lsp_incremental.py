@@ -104,37 +104,57 @@ def uri(path):
     return lsp_bench.uri(path)
 
 
+def start_server(crux, root):
+    server = lsp_bench.Server(crux, root)
+    server.request("initialize", {"processId": None, "rootUri": uri(root), "capabilities": {},
+                                  "initializationOptions": {"crux": {"testing": True}}})
+    server.notify("initialized", {})
+    return server
+
+
 class Session:
-    def __init__(self, crux, root):
-        self.server = lsp_bench.Server(crux, root)
-        self.server.request("initialize", {"processId": None, "rootUri": uri(root), "capabilities": {},
-                                           "initializationOptions": {"crux": {"testing": True}}})
-        self.server.notify("initialized", {})
+    """The server under test plus, unless `oracle` is False, a second `crux lsp` with the same
+    documents open whose full analyses are the reference. A full analysis on the server under
+    test would reset its per-thread type table and its spend, so the rechecks compared would
+    always start from a fresh table; with the oracle apart they run back to back over a live one
+    (the common case while typing)."""
+
+    def __init__(self, crux, root, oracle=True):
+        self.server = start_server(crux, root)
+        self.oracle = start_server(crux, root) if oracle else None
         self.versions = {}
+
+    def _both(self, method, params):
+        self.server.notify(method, params)
+        if self.oracle:
+            self.oracle.notify(method, params)
 
     def open(self, path, text):
         self.versions[path] = 1
-        self.server.notify("textDocument/didOpen", {"textDocument": {
+        self._both("textDocument/didOpen", {"textDocument": {
             "uri": uri(path), "languageId": "crux", "version": 1, "text": text}})
 
     def change(self, path, text):
         self.versions[path] += 1
-        self.server.notify("textDocument/didChange", {
+        self._both("textDocument/didChange", {
             "textDocument": {"uri": uri(path), "version": self.versions[path]},
             "contentChanges": [{"text": text}]})
 
     def close(self, path):
         del self.versions[path]
-        self.server.notify("textDocument/didClose", {"textDocument": {"uri": uri(path)}})
+        self._both("textDocument/didClose", {"textDocument": {"uri": uri(path)}})
 
     def dump(self, path, full=False):
-        return self.server.request("crux/dumpAnalysis", {"textDocument": {"uri": uri(path)}, "full": full})
+        server = self.oracle if full else self.server
+        return server.request("crux/dumpAnalysis", {"textDocument": {"uri": uri(path)}, "full": full})
 
     def stats(self):
         return self.server.request("crux/stats", {})
 
     def stop(self):
         self.server.stop()
+        if self.oracle:
+            self.oracle.stop()
 
 
 class Checker:
