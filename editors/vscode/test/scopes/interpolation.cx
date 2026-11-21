@@ -13,5 +13,10 @@ fn main(): i32 {
     let r = $"""raw {n} "q" """;
 //          ^^^^^^^^^^^^^^^^^^^ string.interpolated.triple.crux
 //                  ^ meta.interpolation.crux
+    let bad = $"{open
+//               ^^^^ meta.interpolation.crux
+    let after = 1;
+//  ^^^ storage.type.binding.crux
+//  ^^^ - meta.interpolation.crux
     return 0;
 }
