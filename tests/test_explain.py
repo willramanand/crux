@@ -41,6 +41,13 @@ class ExplainTests(unittest.TestCase):
         self.assertEqual(explain().returncode, 2)
         self.assertEqual(explain("E0202", "E0201").returncode, 2)
 
+    def test_long_argument_is_unknown_and_echo_is_bounded(self):
+        # R3d phase end security review: caller input, echoed at most 16 characters.
+        long = explain("E0202" + "x" * 20000)
+        self.assertEqual(long.returncode, 1)
+        self.assertIn("unknown code 'E0202xxxxxxxxxxx...'", long.stderr)
+        self.assertLess(len(long.stderr), 300)
+
     def test_every_manual_code_explains(self):
         table = (ROOT / "docs" / "manual" / "13-diagnostics.md").read_text(encoding="utf-8")
         codes = re.findall(r"^\| `([EWP]\d{4})` \|", table, re.M)

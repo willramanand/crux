@@ -1,13 +1,23 @@
 #include "diagnostic_index.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <cstring>
 #include <iterator>
 
 namespace crux {
 #include "diagnostic_index.inc"
+namespace {
+constexpr size_t max_explain_code = 16;
+}
 
 std::optional<DiagnosticExplanation> explain_diagnostic(std::string_view code) {
+    // Codes are 5 characters (E0202); anything longer is unknown without a copy (R3d phase end
+    // security review: the argument is caller input).
+    if (code.size() > max_explain_code) {
+        return std::nullopt;
+    }
     std::string upper(code);
     for (auto& c : upper) {
         c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
@@ -102,10 +112,12 @@ int run_explain(int argc, char** argv) {
     }
     const auto found = explain_diagnostic(argv[1]);
     if (!found) {
+        // Echo at most max_explain_code characters of the argument.
         std::fprintf(stderr,
-                     "crux explain: unknown code '%s' (codes look like E0202, W0700, P0001; the "
-                     "index is manual chapter 13)\n",
-                     argv[1]);
+                     "crux explain: unknown code '%.*s%s' (codes look like E0202, W0700, P0001; "
+                     "the index is manual chapter 13)\n",
+                     static_cast<int>(std::min(std::strlen(argv[1]), max_explain_code)), argv[1],
+                     std::strlen(argv[1]) > max_explain_code ? "..." : "");
         return 1;
     }
     std::fputs(explain_text(*found).c_str(), stdout);
