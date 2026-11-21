@@ -226,7 +226,9 @@ Opus `builder`: 1, 2, 3, 5, 6, 7; Sonnet: 4. Reviewer high: 1, 2, 5, 6, 7; mediu
   by `display_type` identity, alias = `alias <spelling> = <target>`), `debug_types.cpp`; struct member offsets
   = natural layout from `storage_layout`; LlvmSink caches DI nodes by key (structs carry it as unique id).
   Variables at `full` only: params (arg no) + `let` / `var` bindings, declare record at the end of the current
-  block. A reference back into a struct still being described = opaque named struct (2b). Not described yet
+  block. `&T` / `&mut T`: DW_TAG_reference_type on DWARF; on CodeView a 64-bit `PointerType` named `&T`
+  (the C API's `CreateReferenceType` has no size -> LF_POINTER ptr32, wrong for VS / cdb / WinDbg; lldb shows
+  `T *` there). A reference back into a struct still being described = opaque named struct (2b). Not described yet
   = opaque named struct of the right size. Tests: `debug-info-lldb-vars` (fast), `code` now none / lines /
   full over lines.cx + vars.cx O0 + O2 (objects equal), `corpus` at full.
 - 4: A/B table. 5: captured link lines. 6: CFI measurement (D86), audit link.
