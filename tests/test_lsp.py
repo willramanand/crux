@@ -1757,11 +1757,16 @@ class LspTests(unittest.TestCase):
         self.assertEqual(resolutions(),1)
         for name,expected in (('notes/13-diagnostics.md',2),('docs/manual/13-diagnostics.md',2),
                               ('manual/13-diagnostics.md',3),
-                              # D364: the folder names compare ignoring case.
+                              # D364: the folder names compare ignoring case. The URI is
+                              # spelled by hand: uri() resolves to the on-disk case on Windows.
                               ('Docs/Manual/13-diagnostics.md',3)):
             with self.subTest(name=name):
                 chapter=self.write(name,'# stub\n')
-                client.notify('workspace/didChangeWatchedFiles',{'changes':[{'uri':uri(chapter),'type':1}]})
+                spelled=uri(chapter)
+                if name.startswith('Docs/'):
+                    spelled=spelled.replace('/docs/manual/','/Docs/Manual/')
+                    self.assertIn('/Docs/Manual/',spelled)
+                client.notify('workspace/didChangeWatchedFiles',{'changes':[{'uri':spelled,'type':1}]})
                 self.assertEqual(errors(client.diagnostics(main,1)),[])
                 self.assertEqual(resolutions(),expected)
         self.assertEqual(client.stop(),0)
@@ -2893,6 +2898,27 @@ class LspTests(unittest.TestCase):
         self.assertEqual(names('answer'),{'answer'},'the dependency stays indexed too')
         self.assertEqual(client.stop(),0)
 
+    def test_workspace_index_rereads_disk_on_save_and_close_without_watchers(self):
+        # D246 debt: no watchers -> didSave of a file that is not open, and didClose of an open
+        # file whose disk text differs from its last overlay, rebuild the index from disk.
+        app,library,files=self.packages()
+        extra=self.write('app/src/extra.cx','module extra;\npub fn first_name(): i32 { return 1; }\n')
+        client=self.client(folders=[self.root],options={'crux':{'testing':True}})
+        names=lambda query: {s['name'] for s in client.result('workspace/symbol',{'query':query})}
+        self.assertEqual(names('first_name'),{'first_name'})
+        self.write('app/src/extra.cx','module extra;\npub fn saved_name(): i32 { return 1; }\n')
+        client.notify('textDocument/didSave',{'textDocument':{'uri':uri(extra)}})
+        self.assertEqual(names('saved_name'),{'saved_name'})
+        self.assertEqual(names('first_name'),set())
+        overlay='module extra;\npub fn overlay_name(): i32 { return 1; }\n'
+        client.open(extra,overlay)
+        client.diagnostics(extra)
+        self.assertEqual(names('overlay_name'),{'overlay_name'})
+        self.write('app/src/extra.cx','module extra;\npub fn closed_name(): i32 { return 1; }\n')
+        client.notify('textDocument/didClose',{'textDocument':{'uri':uri(extra)}})
+        self.assertEqual(names('closed_name'),{'closed_name'})
+        self.assertEqual(names('overlay_name'),set())
+        self.assertEqual(client.stop(),0)
 
     def test_workspace_scan_never_follows_links_out_of_the_folder(self):
         # Security review 2 (R3c.8): a directory link (symlink; a junction on Windows, which
@@ -3598,6 +3624,21 @@ class LspTests(unittest.TestCase):
         before=visited()
         self.assertEqual(len(self.hints(client,main,text)),2*301)
         self.assertGreaterEqual(visited()-before,600)
+        self.assertEqual(client.stop(),0)
+
+    def test_inlay_hints_range_inside_nested_call_arguments(self):
+        # D367 debt: a range starting inside the arguments of a call nested two levels deep
+        # gets the hints of every argument that starts inside it, at each level.
+        text=('module main;\n\nfn add(left: i32, right: i32): i32 {\n    return left + right;\n}\n\n'
+              'fn main(): i32 {\n    return add(1, add(2, add(3, 4)));\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client(options={'crux':{'inlayHints':{'bindingTypes':False}}})
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        labels=lambda needle: [(h[0],h[2][:1]) for h in self.hints(client,main,text,text.index(needle))]
+        self.assertEqual(labels('3, 4'),[('left:','3'),('right:','4')])
+        self.assertEqual(labels('2, add(3'),[('left:','2'),('right:','a'),('left:','3'),('right:','4')])
+        self.assertEqual(labels('4)))'),[('right:','4')])
         self.assertEqual(client.stop(),0)
 
     def test_inlay_hints_label_the_receiver_of_a_type_qualified_call(self):
