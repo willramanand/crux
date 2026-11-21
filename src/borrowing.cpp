@@ -343,6 +343,49 @@ class LoanSet {
     bool operator==(const LoanSet&) const = default;
 };
 
+// A value's references (sp6a, D160 region-dense): later a handle into the body's loan regions,
+// for now eager only (holds the materialized LoanSet, behaviour identical). Every use goes through
+// an accessor named after its sp6 tag (borrow-sparse.md Notes `### sp6a`), so the region engine
+// can change each kind separately:
+//   Copy / Join: copy, ==, empty, clear, join (handle operations, symbolic from sp6e).
+//   Def: add + def() (places, reborrows, projections, field writes: materialized from sp6e).
+//   Check: check() (store, active, escape checks: phase-2 queries from sp6f).
+//   Message: message() (certain / may wording: replay only).
+class RefSet {
+    LoanSet loans_;
+
+  public:
+    bool empty() const {
+        return loans_.empty();
+    }
+    void clear() {
+        loans_.clear();
+    }
+    void join(const RefSet& other) {
+        loans_.merge(other.loans_);
+    }
+    void add(const Reference& reference) {
+        loans_.insert(reference);
+    }
+    const LoanSet& def() const {
+        return loans_;
+    }
+    const LoanSet& check() const {
+        return loans_;
+    }
+    const LoanSet& message() const {
+        return loans_;
+    }
+    // The sp5 shadow's view (`SparseOps`, `copy_source`); goes with the shadow at sp6j.
+    LoanSet& eager() {
+        return loans_;
+    }
+    const LoanSet& eager() const {
+        return loans_;
+    }
+    bool operator==(const RefSet&) const = default;
+};
+
 bool within(const Projection& path, const Projection& prefix) {
     return path.size() >= prefix.size() && std::equal(prefix.begin(), prefix.end(), path.begin());
 }
@@ -364,7 +407,7 @@ void replace(Facts<Projection>& paths, const Projection& prefix,
 }
 
 struct Value {
-    LoanSet references;
+    RefSet references;
     Facts<int> absences;
     Facts<int> moves;
     Facts<Projection> results;
@@ -417,7 +460,7 @@ void refresh_presence(Value& value, const Type& type) {
     }
 }
 bool certain_reference(const Value& value, const Reference& reference) {
-    if (!value.terminal || !value.absences.empty() || value.references.size() != 1) {
+    if (!value.terminal || !value.absences.empty() || value.references.message().size() != 1) {
         return false;
     }
     Projection prefix;
@@ -470,7 +513,7 @@ uint64_t facts(const Value& value) {
 
 Value unite(Value a, const Value& b) {
     charge(facts(b));
-    a.references.merge(b.references);
+    a.references.join(b.references);
     a.absences.insert(b.absences.begin(), b.absences.end());
     a.moves.insert(b.moves.begin(), b.moves.end());
     a.results.insert(b.results.begin(), b.results.end());
@@ -836,10 +879,10 @@ struct SparseOps {
     using Local = crux::Local;
     using Refs = LoanSet;
     static Refs& refs(Local& local) {
-        return local.value.references;
+        return local.value.references.eager();
     }
     static const Refs& refs(const Local& local) {
-        return local.value.references;
+        return local.value.references.eager();
     }
     static void join(Local& mine, const Local& theirs) {
         StateTraits::join_local(mine, theirs);
@@ -1398,12 +1441,12 @@ class BorrowChecker {
         auto result = unknown(type);
         result.results = project_results(value.results, prefix);
         result.moves = value.moves;
-        for (auto reference : value.references) {
+        for (auto reference : value.references.def()) {
             if (within(reference.at, prefix)) {
                 reference.at.erase(reference.at.begin(),
                                    reference.at.begin() +
                                        static_cast<std::ptrdiff_t>(prefix.size()));
-                result.references.insert(reference);
+                result.references.add(reference);
             }
         }
         for (const auto& [path, tags] : value.tags) {
@@ -1459,9 +1502,9 @@ class BorrowChecker {
     }
     void embed(Value& into, const Projection& prefix, const Value& payload) const {
         replace_results(into.results, prefix, payload.results);
-        for (auto reference : payload.references) {
+        for (auto reference : payload.references.def()) {
             reference.at.insert(reference.at.begin(), prefix.begin(), prefix.end());
-            into.references.insert(reference);
+            into.references.add(reference);
         }
         std::erase_if(into.tags, [&](const auto& fact) { return within(fact.first, prefix); });
         for (const auto& [path, tags] : payload.tags) {
@@ -1475,7 +1518,7 @@ class BorrowChecker {
             return true;
         }
         if (type.reference()) {
-            return std::any_of(value.references.begin(), value.references.end(),
+            return std::any_of(value.references.def().begin(), value.references.def().end(),
                                [&](const Reference& reference) { return reference.at == prefix; });
         }
         if (type.form == Type::Optional) {
@@ -1538,7 +1581,7 @@ class BorrowChecker {
         }
         const auto& parameter = function.parameters[*function.borrow_source];
         const auto origin = Root::parameter(parameter.symbol);
-        for (const auto& reference : value.references) {
+        for (const auto& reference : value.references.check()) {
             if (loans.at(static_cast<size_t>(reference.loan)).path.root != origin) {
                 source.fail("E0204",
                             "returned reference must borrow from input '" + parameter.name + "'",
@@ -1598,12 +1641,13 @@ class BorrowChecker {
     // `match` through a reference handles the result it designates (D148): the position at the
     // referent leaves the owner's pending set; results nested in its payloads stay there.
     void discharge(const Value& scrutinee, State& state, Span span) {
-        for (const auto& reference : scrutinee.references) {
+        for (const auto& reference : scrutinee.references.def()) {
             const auto& path = loans.at(static_cast<size_t>(reference.loan)).path;
             if (!local_find(state, path)) {
                 continue; // a reference parameter's referent: the caller keeps its obligation
             }
-            if (scrutinee.references.size() != 1 || obligation_prefix(path.fields) != path.fields) {
+            if (scrutinee.references.def().size() != 1 ||
+                obligation_prefix(path.fields) != path.fields) {
                 source.fail("E0902", unidentified_referent, span);
             }
             auto& pending = local_at(state, path)->pending_results;
@@ -1614,10 +1658,11 @@ class BorrowChecker {
     // The one local place a borrowed scrutinee designates, when its owner holds obligations.
     std::optional<Path> borrowed_referent(const Expr& e, const Value& scrutinee,
                                           const State& state) const {
-        if (!e.args[0]->type.reference() || scrutinee.references.size() != 1) {
+        if (!e.args[0]->type.reference() || scrutinee.references.def().size() != 1) {
             return {};
         }
-        const auto& path = loans.at(static_cast<size_t>(scrutinee.references.begin()->loan)).path;
+        const auto& path =
+            loans.at(static_cast<size_t>(scrutinee.references.def().begin()->loan)).path;
         const auto* local = local_find(state, path);
         if (!local || local->pending_results.empty() ||
             obligation_prefix(path.fields) != path.fields) {
@@ -1737,8 +1782,8 @@ class BorrowChecker {
     }
     // One unit per reference kept (sp3: a value can carry a reference per loan in a chain).
     void retain(State& state, const Value& value) {
-        charge(value.references.size());
-        for (const auto& reference : value.references) {
+        charge(value.references.def().size());
+        for (const auto& reference : value.references.def()) {
             state.hold({reference, certain_reference(value, reference)});
         }
     }
@@ -1766,7 +1811,7 @@ class BorrowChecker {
             if (!local || id == ignore_local || local->status == Local::Moved) {
                 continue;
             }
-            for (const auto& reference : local->value.references) {
+            for (const auto& reference : local->value.references.check()) {
                 add(reference,
                     local->status == Local::Ready && certain_reference(local->value, reference));
             }
@@ -1782,7 +1827,7 @@ class BorrowChecker {
         }
         for (const auto& action : state.deferred()) {
             for (const auto& value : action.arguments) {
-                for (const auto& reference : value.references) {
+                for (const auto& reference : value.references.check()) {
                     add(reference, action.certain && certain_reference(value, reference));
                 }
             }
@@ -2004,8 +2049,8 @@ class BorrowChecker {
         if (!state.reachable()) {
             return;
         }
-        charge(value.references.size()); // one unit per reference checked
-        for (const auto& reference : value.references) {
+        charge(value.references.check().size()); // one unit per reference checked
+        for (const auto& reference : value.references.check()) {
             const auto& path = loans.at(static_cast<size_t>(reference.loan)).path;
             if (temporary_resources.contains(path.root)) {
                 source.fail("E0902", "bind the owning temporary before retaining a loan into it",
@@ -2149,11 +2194,11 @@ class BorrowChecker {
             }
             auto value = expression(*e.args[0], state, true);
             std::vector<Access> result;
-            for (const auto& reference : value.references) {
+            for (const auto& reference : value.references.def()) {
                 const auto& loan = loans.at(static_cast<size_t>(reference.loan));
                 result.push_back({loan.path, reference.permits,
                                   e.args[0]->type.form == Type::MutableReference && loan.mut,
-                                  value.references.size() == 1});
+                                  value.references.def().size() == 1});
             }
             if (!state.reachable()) {
                 return {};
@@ -2211,8 +2256,8 @@ class BorrowChecker {
         std::vector<Held> reservations;
         if (inherit) {
             operand = expression(*view, state, true);
-            for (const auto& reference : operand.references) {
-                reservations.push_back({reference, operand.references.size() == 1});
+            for (const auto& reference : operand.references.def()) {
+                reservations.push_back({reference, operand.references.def().size() == 1});
             }
         } else {
             paths = places(base, state);
@@ -2241,7 +2286,7 @@ class BorrowChecker {
         }
         Value result;
         for (const auto& path : paths) {
-            result.references.insert(borrow(e, path, e.type.form == Type::MutableReference, state));
+            result.references.add(borrow(e, path, e.type.form == Type::MutableReference, state));
         }
         return result;
     }
@@ -2257,12 +2302,13 @@ class BorrowChecker {
         const size_t held = state.held().size();
         auto parent = expression(arg, state, true);
         auto result = unknown(arg.type);
-        for (const auto& reference : parent.references) {
+        for (const auto& reference : parent.references.def()) {
             const auto loan = loans.at(static_cast<size_t>(reference.loan));
-            Access place{loan.path, reference.permits, loan.mut, parent.references.size() == 1};
+            Access place{loan.path, reference.permits, loan.mut,
+                         parent.references.def().size() == 1};
             place.ignore_local = arg.symbol;
             place.held_limit = held;
-            result.references.insert(borrow(arg, place, true, state));
+            result.references.add(borrow(arg, place, true, state));
         }
         retain(state, result);
         return result;
@@ -2282,12 +2328,12 @@ class BorrowChecker {
     Value borrowed_payload(const Expr& arg, const Value& scrutinee, const Projection& suffix,
                            const Type& type, State& state) {
         auto result = unknown(type);
-        for (const auto& reference : scrutinee.references) {
+        for (const auto& reference : scrutinee.references.def()) {
             const auto loan = loans.at(static_cast<size_t>(reference.loan));
-            Access place{loan.path, reference.permits, loan.mut, scrutinee.references.size() == 1};
+            Access place{loan.path, reference.permits, loan.mut,
+                         scrutinee.references.def().size() == 1};
             place.path.fields.insert(place.path.fields.end(), suffix.begin(), suffix.end());
-            result.references.insert(
-                borrow(arg, place, type.form == Type::MutableReference, state));
+            result.references.add(borrow(arg, place, type.form == Type::MutableReference, state));
         }
         return result;
     }
@@ -2423,7 +2469,7 @@ class BorrowChecker {
                 }
                 prune(branch, liveness->arm(arm.get()));
                 auto result = expression(*arm->expr, branch);
-                for (const auto& reference : result.references) {
+                for (const auto& reference : result.references.check()) {
                     if (!branch.reachable()) {
                         break;
                     }
@@ -2479,7 +2525,7 @@ class BorrowChecker {
         case Expr::Borrow: {
             Value value;
             for (const auto& place : places(*e.args[0], state)) {
-                value.references.insert(
+                value.references.add(
                     borrow(e, place, e.type.form == Type::MutableReference, state));
             }
             return value;
@@ -2634,13 +2680,13 @@ class BorrowChecker {
                 if (arg->kind == Expr::Name && arg->type.form == Type::MutableReference) {
                     auto value = expression(*arg, state, true);
                     Value reborrow;
-                    for (const auto& reference : value.references) {
+                    for (const auto& reference : value.references.def()) {
                         const auto& loan = loans.at(static_cast<size_t>(reference.loan));
                         Access place{loan.path, reference.permits, loan.mut,
-                                     value.references.size() == 1};
+                                     value.references.def().size() == 1};
                         place.ignore_local = arg->symbol;
                         place.held_limit = argument_start;
-                        reborrow.references.insert(borrow(*arg, place, true, state));
+                        reborrow.references.add(borrow(*arg, place, true, state));
                     }
                     retain(state, reborrow);
                     argument = std::move(reborrow);
@@ -2653,7 +2699,7 @@ class BorrowChecker {
                 }
                 // Callees may exercise the entire declared capability. A moved parent
                 // reference cannot bypass a still-live reborrow in the caller.
-                for (const auto& reference : argument.references) {
+                for (const auto& reference : argument.references.def()) {
                     const auto& loan = loans.at(static_cast<size_t>(reference.loan));
                     const auto& argument_type = reference_type(arg->type, reference.at);
                     if (argument_type.form == Type::MutableReference) {
@@ -2693,7 +2739,7 @@ class BorrowChecker {
                     returned_input = argument;
                 }
                 if (capture) {
-                    for (const auto& reference : argument.references) {
+                    for (const auto& reference : argument.references.check()) {
                         const auto& path = loans.at(static_cast<size_t>(reference.loan)).path;
                         if (temporary_resources.contains(path.root)) {
                             source.fail("E0902",
@@ -2734,11 +2780,11 @@ class BorrowChecker {
                 const size_t projection = returned_projection - origin->second;
                 std::vector<std::pair<Projection, Type::Form>> paths;
                 borrow_paths(e.type, {}, paths);
-                for (const auto& reference : returned_input.references) {
+                for (const auto& reference : returned_input.references.def()) {
                     // Copy the loan before borrow() can grow and reallocate the loan table.
                     const auto loan = loans.at(static_cast<size_t>(reference.loan));
                     Access place{loan.path, reference.permits, loan.mut,
-                                 returned_input.references.size() == 1 &&
+                                 returned_input.references.def().size() == 1 &&
                                      returned_input.absences.empty()};
                     if (std::find(place.path.fields.begin(), place.path.fields.end(), projection) !=
                         place.path.fields.end()) {
@@ -2754,7 +2800,7 @@ class BorrowChecker {
                         }
                         auto output = borrow(e, place, kind == Type::MutableReference, state);
                         output.at = at;
-                        result.references.insert(output);
+                        result.references.add(output);
                     }
                 }
                 state.set_reachable(available(e.type, result));
@@ -3051,14 +3097,15 @@ class BorrowChecker {
             return std::nullopt;
         }
         borrow_sparse::snapshot(st.expr->symbol);
-        return source->value.references;
+        return source->value.references.eager();
     }
     void copy_hint(const State& state, int id, const Stmt& st,
                    const std::optional<LoanSet>& source) const {
         if (!source || !state.reachable()) {
             return;
         }
-        if (const Local* target = state.local(id); target && target->value.references == *source) {
+        if (const Local* target = state.local(id);
+            target && target->value.references.eager() == *source) {
             borrow_sparse::copied(id, st.expr->symbol);
         }
     }
@@ -3502,7 +3549,7 @@ class BorrowChecker {
                     Path path{Root::parameter(parameter.symbol), {}};
                     int id = next_loan(parameter.span);
                     add_loan({std::move(path), kind == Type::MutableReference, parameter.span});
-                    value.references.insert({id, {id}, std::move(at)});
+                    value.references.add({id, {id}, std::move(at)});
                 }
             }
             store(state, parameter.symbol, parameter.type, std::move(value), scope, parameter.span);
