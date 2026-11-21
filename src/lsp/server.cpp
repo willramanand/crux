@@ -512,6 +512,7 @@ Json Server::stats_result(const Json&) {
         .set("prewarms_cancelled", Json::number(stats.prewarms_cancelled))
         .set("workspace_builds", Json::number(stats.workspace_builds))
         .set("cancelled_workspace_builds", Json::number(stats.cancelled_workspace_builds))
+        .set("workspace_holds", Json::number(stats.workspace_holds))
         .set("workspace_programs", Json::number(stats.workspace_programs))
         .set("workspace_files", Json::number(stats.workspace_files))
         .set("workspace_fresh", Json::boolean(workspace_fresh()))
@@ -698,13 +699,18 @@ int Server::run() {
                     continue;
                 }
                 // Then the active document's probe base (D341): its first completion's.
-                if (submit_prewarm(now, deadline)) {
+                bool backed_off = false;
+                if (submit_prewarm(now, deadline, backed_off)) {
                     continue;
                 }
-                // Then the workspace index (D246), once documents are analyzed.
+                // Then the workspace index (D246), once documents are analyzed; a backed-off
+                // prewarm holds it (D345): the requests that backed it off would cancel it too.
                 if (workspace_due(now, deadline)) {
-                    submit_workspace(true);
-                    continue;
+                    if (!backed_off) {
+                        submit_workspace(true);
+                        continue;
+                    }
+                    ++stats.workspace_holds;
                 }
             }
             pull(true, deadline);

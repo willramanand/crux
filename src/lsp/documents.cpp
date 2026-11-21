@@ -786,6 +786,7 @@ std::optional<AnalysisDone> Server::collect() {
             ++stats.cancelled_workspace_builds;
         } else if (done->workspace) {
             ++stats.workspace_builds;
+            workspace_backoff = std::chrono::milliseconds{0};
             stats.workspace_programs = static_cast<int64_t>(done->workspace->programs);
             stats.workspace_files = static_cast<int64_t>(done->workspace->files.size());
             if (flight->generation == workspace_generation) {
@@ -905,6 +906,11 @@ void Server::make_room(const Document& document) {
         }
         // Its own document's prewarm runs on: it becomes this request's probe base.
     } else if (!running_for(document)) {
+        if (in_flight->workspace && in_flight->background) {
+            workspace_backoff =
+                std::min(max_prewarm_backoff, std::max(min_prewarm_backoff, workspace_backoff * 2));
+            workspace_ready_at = std::chrono::steady_clock::now() + workspace_backoff;
+        }
         if (!in_flight->probing) {
             if (auto found = documents.find(in_flight->key); found != documents.end()) {
                 found->second.stale = true;
@@ -957,7 +963,9 @@ std::shared_ptr<Analysis> Server::probe(const Document& document, std::string te
 // no probe base; false when there is nothing to prewarm. The base a prewarm left on another
 // document goes (one prewarmed program at a time); probe bases its own completions made stay.
 bool Server::submit_prewarm(std::chrono::steady_clock::time_point now,
-                            std::optional<std::chrono::steady_clock::time_point>& deadline) {
+                            std::optional<std::chrono::steady_clock::time_point>& deadline,
+                            bool& backed_off) {
+    backed_off = false;
     auto found = prewarm ? documents.find(active_key) : documents.end();
     if (found == documents.end()) {
         return false;
@@ -972,6 +980,7 @@ bool Server::submit_prewarm(std::chrono::steady_clock::time_point now,
         if (!deadline || prewarm_after < *deadline) {
             deadline = prewarm_after;
         }
+        backed_off = true;
         return false;
     }
     document.prewarmed_version = document.version;

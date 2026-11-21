@@ -1203,7 +1203,7 @@ class LspTests(unittest.TestCase):
                      '    if (count > 1) {\n        let count = true;\n        //INNER\n    }\n'
                      '    //BODY\n    return total + g.level + c.width + pt.x;\n}\n')
 
-    def completion_client(self,snippets=True,env=None,prewarm=None):
+    def completion_client(self,snippets=True,env=None,prewarm=None,folders=False):
         self.write('shapes/geometry.cx',self.COMPLETION_LIBRARY)
         path=self.write('main.cx',self.COMPLETION_MAIN)
         capabilities={'textDocument':{'completion':{'completionItem':{'snippetSupport':snippets}}}}
@@ -1211,6 +1211,7 @@ class LspTests(unittest.TestCase):
         crux={'testing':True} if prewarm is None else {'testing':True,'prewarm':prewarm}
         params={'processId':None,'rootUri':None,'capabilities':capabilities,
                 'initializationOptions':{'crux':crux}}
+        if folders: params['workspaceFolders']=[{'uri':uri(self.root),'name':self.root.name}]
         result=client.result('initialize',params)
         client.notify('initialized',{})
         self.assertEqual(result['capabilities']['completionProvider']['triggerCharacters'],['.',':'])
@@ -1474,6 +1475,36 @@ class LspTests(unittest.TestCase):
         mid=client.result('crux/stats',{})
         self.assertLessEqual(mid['prewarms']-before['prewarms'],4,mid)
         self.prewarm_kept(client,kept,'main.cx never prewarmed after the requests')
+        self.assertEqual(client.stop(),0)
+
+    def test_completion_prewarm_backoff_holds_the_workspace_build(self):
+        # D345: while the active document's prewarm is backed off (D342), the background workspace
+        # build waits too, and a request cancelling a background build backs the next one off the
+        # same way. Old: a build started in each idle gap of a request stream, each cancelled by
+        # the next request (7 of 12 here). The index is held 1.5 s per build so every start in
+        # the stream is cancelled and counted.
+        client,path=self.completion_client(prewarm=True,folders=True,
+                                           env={'CRUX_INTERNAL_ANALYSIS_STALL':'__crux_workspace__.cx:1500'})
+        kept=self.prewarm_kept(client,0,'main.cx never prewarmed')['prewarms_kept']
+        lib=self.root/'shapes'/'geometry.cx'
+        client.open(lib,self.COMPLETION_LIBRARY)
+        client.diagnostics(lib)
+        kept=self.prewarm_kept(client,kept,'geometry.cx never prewarmed')['prewarms_kept']
+        self.wait_stats(client,lambda s: s['workspace_fresh'])
+        client.version+=1
+        client.notify('textDocument/didChange',{'textDocument':{'uri':uri(path),'version':client.version},
+                                                'contentChanges':[{'text':self.COMPLETION_MAIN}]})
+        client.diagnostics(path,client.version)
+        before=client.result('crux/stats',{})
+        at=position(self.COMPLETION_LIBRARY,self.COMPLETION_LIBRARY.index('b.width')+2,False)
+        for _ in range(12): # idle gaps; the stream outlasts workspace_debounce (200 ms)
+            client.result('textDocument/completion',{'textDocument':{'uri':uri(lib)},'position':at})
+            time.sleep(0.04)
+        mid=client.result('crux/stats',{})
+        self.assertLessEqual(mid['cancelled_workspace_builds']-before['cancelled_workspace_builds'],2,mid)
+        self.assertGreater(mid['workspace_holds'],before['workspace_holds'],mid)
+        self.prewarm_kept(client,kept,'main.cx never prewarmed after the requests')
+        self.wait_stats(client,lambda s: s['workspace_fresh'])
         self.assertEqual(client.stop(),0)
 
     def test_completion_probe_body_scope_matches_unscoped_rechecks(self):

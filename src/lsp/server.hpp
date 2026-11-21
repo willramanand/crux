@@ -52,6 +52,8 @@ class Server {
         // Workspace index (R3c.3): finished / cancelled builds, and of the latest finished one
         // the programs built and files indexed.
         int64_t workspace_builds = 0, cancelled_workspace_builds = 0;
+        // Run-loop turns a due workspace build waited for a backed-off prewarm (D345).
+        int64_t workspace_holds = 0;
         int64_t workspace_programs = 0, workspace_files = 0;
         std::map<std::string, int64_t> requests; // served by method (table methods only)
     } stats;
@@ -121,6 +123,9 @@ class Server {
     // request's base); a request for another document cancels it and backs the next prewarm
     // off (prewarm_backoff, doubling per request cancel up to max_prewarm_backoff, reset when
     // a prewarm is kept), so a stream of requests does not restart a full probe each idle gap.
+    // D345: a due background workspace build waits out that backoff too (the same requests
+    // would cancel it), then runs after the prewarm; `backed_off` reports the wait. A request
+    // cancelling a background workspace build backs the next build off the same way.
     bool prewarm = true;
     size_t semantic_token_cap = max_semantic_tokens; // lower only under crux.testing (D343)
     std::string active_key;
@@ -132,7 +137,8 @@ class Server {
     static constexpr std::chrono::milliseconds min_prewarm_backoff{250};
     static constexpr std::chrono::milliseconds max_prewarm_backoff{8000};
     bool submit_prewarm(std::chrono::steady_clock::time_point now,
-                        std::optional<std::chrono::steady_clock::time_point>& deadline);
+                        std::optional<std::chrono::steady_clock::time_point>& deadline,
+                        bool& backed_off);
     // ----- workspace index (R3c.3, D245-D249) -----
     std::vector<fs::path> folders; // normalized workspace folders, at most max_workspace_folders
     std::shared_ptr<const WorkspaceIndex> workspace; // latest finished build
@@ -141,6 +147,9 @@ class Server {
     uint64_t workspace_generation = 1;
     uint64_t workspace_failed = 0; // the generation whose build failed (not retried)
     std::chrono::steady_clock::time_point workspace_ready_at{};
+    // D345: a request cancelling a background build pushes the next one back (same doubling as
+    // the prewarm's, reset when a build finishes), so a request stream does not restart it.
+    std::chrono::milliseconds workspace_backoff{0};
     void workspace_changed();
     bool workspace_fresh() const;
     void submit_workspace(bool background);
