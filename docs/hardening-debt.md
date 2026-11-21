@@ -487,3 +487,4 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] borrow | sp7g (D447): loan-free defers live across joins cost defers x joins (quadratic: 580 x 580 = 5.76M lifted, refused at default; dense 3.4M) | src/borrowing.cpp join / defer | R4b+
 - [ ] borrow | sp7g (D445): k = 32 refusals of huge (> 162 KB) superlinear bodies charge up to 32 x bytes: Debug CPU there unmeasured (D87 measured at F only) | scripts/borrow_calibrate.py | R4a+ sp8
 - [ ] borrow | sp7g: libFuzzer borrowdiff (Linux CRUX_FUZZ) not run; Windows fuzz-replay / fault only | tests/fuzz | HX
+- [ ] build | found sp7g G8 (pre-existing on main, lane B 1e69cd5): clang-analyzer Padding error on struct crux::Expr (32 padding bytes) -> check-cpp red | src/crux.hpp:642 | lane B next step
