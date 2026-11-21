@@ -5,8 +5,9 @@ Dependency order, not a promise of simultaneous work. Authority: `docs/Crux_Lang
 Checkbox = verified (build + tests + rejection tests; user-visible = live run). Sign-off lists name manual parts.
 North star: simplicity of C + features/safety of Rust, balanced. Targets: libraries, games, graphics, native apps.
 Every feature: does it keep the language small and readable? Does it build fast?
-Manual rule (from M step 1): every user-visible language / tool feature updates its `docs/manual/` chapter; examples
-are doc-tested (compile + run + expected output), so the manual cannot rot.
+Manual rule (ACTIVE, M step 3): every user-visible language / tool feature updates its `docs/manual/` chapter in the
+same commit; examples are doc-tested (`manual-doctest`: compile + run + expected exit / error / panic), so the manual
+cannot rot. Each phase ships its chapter (R2 text, R4 generics / closures / `=>`, R5+). Site: `scripts/build_manual.py`.
 Std quality bar (every std module): `docs/architecture/std-standards.md` - RFC/standard compliance with
 conformance vectors, safe API (untrusted input -> errors, bounded), fuzzing, perf parity vs best C/Rust, gated.
 Systems/hardware spec: `docs/Crux_Systems_Hardware_Amendment.md` (phases H1-H9, calls SH1-SH36).
@@ -258,7 +259,8 @@ workspace symbols), incremental frontend for per-keystroke latency, measured lat
       ownership + moves, borrowing + `from`, cleanup/`defer`/destructors, optionals + enums + `match`, `fails`/`try`,
       modules + `pub` + imports, arrays/views, `@target`, diagnostics guide
       (slices: 01-04, 05-09, 10-13 incl. error code index; 75 doctest blocks)
-- [ ] Manual rule active (header): later phases (R2 text, R4 generics/closures/`=>`, R5+) each ship their chapter
+- [x] Manual rule active (header): later phases (R2 text, R4 generics/closures/`=>`, R5+) each ship their chapter
+- [x] Static site `scripts/build_manual.py` (offline HTML, one page per chapter, links `.md` -> `.html`); ctest `manual-site`
 - [ ] `crux doc` (user 2026-11-18: Javadoc / C# docs style), own design doc `docs/architecture/crux-doc.md`:
       - Source: `///` comments (spec §2), Markdown text + Javadoc-style tags: `@param`, `@returns`, `@fails`
         (per error case, like `@throws` / `<exception>`), `@panics`, `@example` (doc-tested), `@see`, `@since`,
