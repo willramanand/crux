@@ -262,6 +262,12 @@ symbol check as a hard gate. Phase end: clash gate + all vendor ctests green on 
   `CRUX_INTERNAL_VENDOR_ROOT` (fake root), `CRUX_INTERNAL_LINK_LINE` (records the link args).
   Archives go after the objects + runtime object, before the int128 archive. Missing / bad lib
   = E9002. User review.
+- D-C36 (6b review carry): a cache hit of a build whose used modules link vendored C requires the
+  output's notices file (deleted -> relink + rewrite); such builds write no input manifest, since
+  it does not vouch for the notices file, so they never take the D42 no-op (CGU-hit path instead).
+  Alt: record the notices digest in the input manifest (format change; debt line). User review.
+- D-C37 (6b review nit): `CRUX_INTERNAL_VENDOR_LINKS` / `CRUX_INTERNAL_VENDOR_ROOT` join the link
+  identity and the no-op context, appended only when set (existing records stay valid). User review.
 
 ## Notes
 
@@ -401,3 +407,8 @@ symbol check as a hard gate. Phase end: clash gate + all vendor ctests green on 
   module's lib absent, notices beside the output, plain program's line equal (cache slot /
   staging paths normalized) to a build with no metadata, rebuild without vendored code retires
   the notices, missing lib -> E9002.
+- 6b carries (`c-follow-r4c`, D-C36, D-C37): `vendor-cruxc-link` adds unchanged rebuild = hit (no
+  link line), deleted notices -> relink + notices back, changed / restored
+  `CRUX_INTERNAL_VENDOR_LINKS` -> relink with the new archive set. The hit predicate (main.cpp
+  `artifact_validation`) and the input-manifest write both read `vendor_needed`, now computed
+  before the hit check; the no-op context lives in `src/noop.cpp noop_context_fields`.

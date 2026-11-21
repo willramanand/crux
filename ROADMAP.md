@@ -385,6 +385,9 @@ Design doc: `docs/architecture/r2-text.md` (steps 1-7, lane split, D534-D543).
 - [ ] Owned `String` + lossy replacement NOT in R2 (allocator, R5)
 - [x] Lane C follow-ups: grammars (char / StringView / value patterns), formatter fixture + range spacing,
       literal hover, manual ch 3 char / StringView / utf8 + ch 8 value patterns, conformance (done `c-r2-follow`)
+- [x] Lane C follow-ups 2: generics (R4c c1) + raw `"""` grammars (tree-sitter / Zed / VS Code), LSP generic
+      param hover + typeParameter / raw string tokens, `StringView` hover spelling, manual ch 3 raw + ch 4
+      generics / `unsafe`; vendor 6b carries D-C36 / D-C37 (done `c-follow-r4c`; `$"` holes wait for lane B)
 - [ ] F0 text syntax (`docs/architecture/string-format.md` F0): `$"..."` / raw `"""` / `$"""` lexing (`$$` deferred, D626) +
       AST, const `+` + const interpolation folding (D601, D607), runtime holes = error until R5 (D600),
       formatter + grammars + LSP inside holes. Check: string-format.md verification (lexer tables, fold IR)
