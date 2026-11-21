@@ -161,6 +161,51 @@ class RunnerTests(unittest.TestCase):
                        "bad file= path", "unterminated code fence"):
             self.assertIn(needle, text)
 
+    def bounded(self, name: str, value):
+        old = getattr(manual, name)
+        setattr(manual, name, value)
+        self.addCleanup(setattr, manual, name, old)
+
+    def test_block_cap_and_total_budget_stop_the_run(self):
+        """hardening debt: a run had no block cap and no whole-run time budget."""
+        self.bounded("MAX_BLOCKS", 3)
+        report = run_real(FIXTURES / "pass", "capped")
+        self.assertEqual(len(report.failures), 1, report.failures)
+        self.assertIn("more than 3 blocks; stopped", report.failures[0])
+        self.assertEqual(report.passed, 0)
+        self.bounded("MAX_BLOCKS", 5000)
+        self.bounded("TOTAL_BUDGET", -1)
+        report = run_real(FIXTURES / "pass", "budget")
+        self.assertEqual(len(report.failures), 1, report.failures)
+        self.assertIn("total time budget -1s exceeded", report.failures[0])
+
+    def test_hung_compiler_times_out(self):
+        self.bounded("TIMEOUT", 1)
+        WORK.mkdir(parents=True, exist_ok=True)
+        stub = WORK / "hang.py"
+        stub.write_text("import time\ntime.sleep(30)\n", encoding="utf-8")
+        block = manual.Block("h.md", 1, {"run": None}, "")
+        reason = manual.check_block([sys.executable, "-I", str(stub)], "run", block, "main.cx", [], WORK, WORK)
+        self.assertEqual(reason, "timed out after 1s")
+
+    def test_multi_file_group_failures(self):
+        """A broken imported file fails the whole group at the entry line; expect-error sees its code."""
+        lib = "```crux file=lib/one.cx\nmodule lib::one;\n\npub fn value(): i32 {\n    return true;\n}\n```\n\n"
+        main = ("```crux {mode} file=main.cx\nmodule app;\n\nimport lib::one;\n\n"
+                "fn main(): i32 {{\n    return one::value();\n}}\n```\n")
+        missing = ("```crux file=lib/one.cx\nmodule lib::one;\n```\n\n```crux run file=main.cx\nmodule app;\n\n"
+                   "import lib::two;\n\nfn main() {\n}\n```\n")
+        with tempfile.TemporaryDirectory(dir=WORK.parent) as raw:
+            docs = Path(raw)
+            (docs / "multi.md").write_text("# t\n\n" + lib + main.format(mode="run") + "\nNext:\n\n" + lib
+                                           + main.format(mode="expect-error=E0102") + "\nMissing:\n\n" + missing,
+                                           encoding="utf-8", newline="\n")
+            report = run_real(docs, "multi")
+        self.assertEqual(len(report.failures), 2, report.failures)
+        self.assertRegex(report.failures[0], r"^multi\.md:11: run file=main\.cx: FAIL expected exit 0")
+        self.assertRegex(report.failures[1], r"^multi\.md:\d+: run file=main\.cx: FAIL expected exit 0")
+        self.assertEqual((report.blocks, report.passed, report.failed), (6, 2, 4))
+
 
 class DocJsonTests(unittest.TestCase):
     """crux-doc.md "`@example` doc-tests": `cruxc doc --format json` examples[] run by --doc-json."""

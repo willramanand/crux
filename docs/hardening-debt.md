@@ -143,7 +143,8 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [x] doc | `](#get)` with item `get` + heading `## get`: no doc-check warning (D335, doc-only rule) (closed C batch 9: kept no-warning per D335, locked by test_doc_checks_alias_target_anchor + doc_markdown.cpp "anchors") | src/doc/html.cpp rename_headings | C bench 1
 - [x] docs | T1.8 nits (closed C bench 2: filters anchored to the sharded names): borrow_diff.py:19 docstring ctest filter; editor-tooling-r3.md:624 lsp-incremental now 50 fast / 300 full; native-utf8-core.json:221 substring regex also hits shards | tests/borrow_diff.py, docs | T1.8
 
-- [ ] manual | doc-test runner: no Linux run (G4 not run; cache already private via `--cache-root WORK/cache`); no timeout / multi-file negative tests beyond `file=../`; block count not capped | tests/test_manual.py | M step 1
+- [x] manual | doc-test runner: timeout / multi-file negative tests, block cap (done C batch 17: MAX_BLOCKS 5000 + TOTAL_BUDGET 1800 s per run, test_block_cap_and_total_budget_stop_the_run, test_hung_compiler_times_out, test_multi_file_group_failures) | tests/test_manual.py Bounds | M step 1
+- [ ] manual | doc-test runner: no Linux run (G4 not run); a timed-out `cruxc run` kills cruxc only, the program it spawned may outlive it (Windows: no job object) and hold the pipes | tests/test_manual.py invoke | M step 1
 - [ ] manual | `expect-output` only stub-tested: activate with a real chapter block once a print / stdout builtin lands | tests/test_manual.py check_block | M step 1
 - [x] manual | `expect-panic` matches `: TEXT` anywhere in stderr -> a compile diagnostic message could match; anchor to the `P0001:` panic line | tests/test_manual.py:185 | M step 1 review (done C nits 1)
 - [x] manual | a failing file= group counts as one failure (N blocks); blocks with an unknown attribute are not counted in `blocks` | tests/test_manual.py:217-233 | M step 1 review (done C nits 1)

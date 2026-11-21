@@ -11,6 +11,7 @@ Every ```crux fenced block in docs/manual/*.md is a test; the fence info string 
   file=PATH                      multi-file group: back-to-back blocks with file= (only blank lines between)
                                  form one --module-root tree; the last block is the entry file and carries the
                                  mode; any prose or other fence between two file= blocks starts a new group
+Bounds: TIMEOUT s per invocation, MAX_BLOCKS blocks and TOTAL_BUDGET s per run (a breach = one runner error).
 Usage: test_manual.py CRUXC WORK_DIR [--docs DIR]   (exit 1 on any failure; WORK_DIR is wiped first)
        test_manual.py CRUXC WORK_DIR --doc-json FILE [--module-root DIR]
   --doc-json: the `@example` blocks of a `cruxc doc --format json` file (crux-doc.md "`@example` doc-tests",
@@ -26,11 +27,16 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[1]
-TIMEOUT = 60
+TIMEOUT = 60  # per compiler / program invocation
+# Whole-run bounds (hardening-debt manual runner line): a runaway docs tree (generated chapters, a
+# fence-heavy page) fails as one runner error instead of running for hours. The manual has ~100 blocks.
+MAX_BLOCKS = 5000
+TOTAL_BUDGET = 1800  # seconds of wall time for all groups of one run
 FENCE = re.compile(r"^(`{3,})\s*(.*?)\s*$")
 RUN_ATTRS = ("expect-exit", "expect-output", "expect-panic")
 
@@ -229,18 +235,40 @@ def check_block(cruxc: list[str], mode: str, block: Block, entry: str, extra: li
     return None
 
 
+class Bounds:
+    """MAX_BLOCKS / TOTAL_BUDGET for one run: `over()` reports the first breach once, then stays True."""
+
+    def __init__(self, report: Report) -> None:
+        self.report = report
+        self.start = time.monotonic()
+        self.tripped = False
+
+    def over(self, where: str) -> bool:
+        if not self.tripped:
+            if self.report.blocks > MAX_BLOCKS:
+                self.report.fail(f"{where}: runner: more than {MAX_BLOCKS} blocks; stopped")
+                self.tripped = True
+            elif time.monotonic() - self.start > TOTAL_BUDGET:
+                self.report.fail(f"{where}: runner: total time budget {TOTAL_BUDGET}s exceeded; stopped")
+                self.tripped = True
+        return self.tripped
+
+
 def run_docs(docs: Path, cruxc: list[str], work: Path) -> Report:
     report = Report()
     shutil.rmtree(work, ignore_errors=True)
     cache = work / "cache"
     cache.mkdir(parents=True)
+    bounds = Bounds(report)
     for chapter in sorted(docs.glob("*.md")):
+        if bounds.over(chapter.name):
+            break
         blocks, errors = parse_chapter(chapter)
         for error in errors:
             report.fail(error)
         report.blocks += len(blocks)
         index = 0
-        while index < len(blocks):
+        while index < len(blocks) and not bounds.over(chapter.name):
             # a group = maximal run of back-to-back blocks carrying file= (only blank lines between them; any
             # prose or other fence starts a new group); otherwise a single block
             end = index + 1
@@ -331,8 +359,11 @@ def run_doc_json(path: Path, cruxc: list[str], work: Path, module_root: Path | N
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         report.fail(f"{path.name}: runner: unreadable doc JSON: {error}")
         return report
+    bounds = Bounds(report)
     for block in blocks:
         report.blocks += 1
+        if bounds.over(path.name):
+            break
         try:
             block.attrs = parse_attrs(block.raw_attrs)
             if "file" in block.attrs:
