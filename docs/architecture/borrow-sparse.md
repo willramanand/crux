@@ -172,6 +172,10 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   Sparse's own first error stays observable: borrow log `replay` {code, span, units, us}; `borrow_diff` `info:` line
   counts replays + "sparse first error differs" (informational, neither hard nor soft). Revisit at sp6j flip
   (debt). Alts: soft `order` class in `--oracle` (loosens D171); D161 alt P1 silent (still not dense order).
+- D183 (sp6c review fix, builder call): `CRUX_INTERNAL_BORROW_SPARSE_FAULT=replay` = the `=1` fault (E9000 on
+  every body analyse() accepted) but `check_body` replays it dense like a real reject, so a harness test reaches
+  the "dense accepts a sparse reject -> sparse diagnostics kept" branch. Test-only hook. Alt: a new fault code
+  (needs a diagnostic index entry for a test hook).
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
 - sp1 [S] Harness, no engine change. `CRUX_INTERNAL_BORROW_LOG=<dir>` in `check_borrow_functions` (:2707): one JSON
@@ -656,3 +660,9 @@ Calls (planner defaults, lead-accepted 2026-11-21; user may overrule):
   candidate's 17.29M), sparse first error differs 26 (= the old hard 52). Vs `sp6base` (SPARSE=1) hard 0, soft 105
   = all `related` `moved here` (lane B R3d.5 note, base predates it). Harness `test_replay_on_reject`, FactsTests
   facts under SPARSE=1 on the two-error body == dense; 7 facts hook points kept.
+- Rebase on R3d.6 (f71d8ef) + review fixes: no `borrowing.cpp` conflict, 8 hook points kept (`record_loan_use`).
+  `FactsMark` also cuts `BorrowFacts::uses` (sparse holder reads past dense's first error leaked into `live`;
+  `test_replay_drops_sparse_uses` fails on old: live 1 vs 0). Region-check ternaries bind `no_loans()` (static
+  empty set) not a `LoanSet{}` prvalue: units equal on nloops2/3, depth, chain; nested-loops budget case 6.98 vs
+  6.91 s Debug CPU vs sp6base (min of 3, noise). D183 `SPARSE_FAULT=replay` -> `test_dense_accepts_a_sparse_reject`.
+  Check: --oracle fast hard 0 soft 0 (replays 254); vs sp6base hard 0 soft 105 (all `moved here`).
