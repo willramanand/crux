@@ -3580,7 +3580,10 @@ class LspTests(unittest.TestCase):
                 '        .line => { return 1; },\n        .dot => { return 2; }\n    }\n    return 3;\n}\n',
                 '        .dot => { return 2; }\n'),                         # duplicate block arm
                ('fn area(shape: Shape): i32 {\n    return match shape { .dot => 0, .line => 1, .dot => 2, };\n}\n',
-                '.dot => 2, '))                                            # one-line match
+                '.dot => 2, '),                                            # one-line match
+               ('fn area(shape: Shape): i32 {\n    return match shape {\n        .dot => 0,\n'
+                '        _ => 1,\n        .line => 2, // why\n    };\n}\n',
+                '        .line => 2, // why\n'))                           # trailing comment goes too
         for i,(body,removed) in enumerate(cases):
             with self.subTest(case=i):
                 text=enum+body+'\nfn main(): i32 {\n    return area(.dot);\n}\n'

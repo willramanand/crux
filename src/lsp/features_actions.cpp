@@ -519,6 +519,13 @@ Json Server::code_actions(Document& document, const Json& params) {
             }
             const bool own_line_before = line_start == 0 || text[line_start - 1] == '\n';
             size_t line_after = end;
+            // A trailing line comment (`.a => 1, // why`) belongs to the arm's line.
+            if (own_line_before && text.compare(line_after, 2, "//") == 0) {
+                while (line_after < text.size() && text[line_after] != '\n' &&
+                       text[line_after] != '\r') {
+                    ++line_after;
+                }
+            }
             if (line_after < text.size() && text[line_after] == '\r') {
                 ++line_after;
             }
