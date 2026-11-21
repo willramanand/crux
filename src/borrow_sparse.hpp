@@ -282,6 +282,34 @@ template <class Refs, class Ops> class Regions {
     Refs peek(Handle region) const {
         return walk(region, false);
     }
+    // Off the meter (CROSSCHECK invariant): some region under `region` holds a loan; stops at
+    // the first one (a full `peek` per RefSet == made SPARSE + CROSSCHECK superlinear, D410).
+    bool holds_loans(Handle region) const {
+        if (holding_.contains(region)) {
+            return true;
+        }
+        std::unordered_set<Handle> seen;
+        std::vector<Handle> stack;
+        if (region) {
+            stack.push_back(region);
+        }
+        while (!stack.empty()) {
+            Handle at = stack.back();
+            stack.pop_back();
+            if (!seen.insert(at).second) {
+                continue;
+            }
+            if (holding_.contains(at) ||
+                (at->fixed ? !(*at->fixed == Refs()) : at->base && !(*at->base == Refs()))) {
+                holding_.insert(region);
+                return true;
+            }
+            for (Handle sub : at->subs) {
+                stack.push_back(sub);
+            }
+        }
+        return false;
+    }
     size_t size() const {
         return regions_.size();
     }
@@ -344,6 +372,7 @@ template <class Refs, class Ops> class Regions {
     uint64_t aliases_ = 0; // union memo entries naming one side (D407)
     uint64_t version_ = 0; // bumped whenever a phi's subs change (D408)
     mutable std::unordered_map<Handle, std::pair<uint64_t, Refs>> memo_;
+    mutable std::unordered_set<Handle> holding_; // holds_loans() == true (regions only grow)
     std::deque<Region> regions_;
     std::unordered_map<uint64_t, Handle> bases_;
     std::unordered_map<std::pair<Handle, Handle>, Handle, PairHash> unions_;

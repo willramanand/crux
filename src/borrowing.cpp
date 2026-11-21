@@ -458,7 +458,7 @@ class RefSet {
         static const bool on =
             environment_value("CRUX_INTERNAL_SPARSE_CROSSCHECK").value_or("") == "1";
         const RefRegions* table = ref_regions();
-        if (on && region_ && table && table->peek(region_) == LoanSet()) {
+        if (on && region_ && table && !table->holds_loans(region_)) {
             throw std::logic_error("internal error: a non-null loan region holds no loans");
         }
     }
@@ -1488,6 +1488,10 @@ class BorrowChecker {
         loans.push_back(std::move(loan));
     }
     std::map<const Expr*, std::map<std::pair<Path, bool>, int>> identities;
+    // D410: loans from oracle_loans on were taken by the oracle pass; oracle_indexed marks those
+    // the sparse pass has put back in the place index (restored to before the oracle).
+    size_t oracle_loans = SIZE_MAX;
+    std::vector<bool> oracle_indexed;
     std::map<const Expr*, size_t> returned_origins;
     std::unordered_map<Root, int, RootHash> root_scopes;
     std::unordered_set<Root, RootHash> temporary_resources;
@@ -2188,6 +2192,15 @@ class BorrowChecker {
         if (found == by_path.end()) {
             by_path[std::move(key)] = id;
             add_loan({place.path, mut, point.span, place.handle_read});
+            if (oracle_loans != SIZE_MAX) {
+                oracle_indexed.resize(loans.size() - oracle_loans, true);
+            }
+        } else if (const auto at = static_cast<size_t>(id) - oracle_loans;
+                   static_cast<size_t>(id) >= oracle_loans && !oracle_indexed[at]) {
+            // D410: an oracle-pass loan enters the place index when the sparse pass first takes
+            // it, as without the oracle (the index is an access() skip filter: units).
+            oracle_indexed[at] = true;
+            place_index.add_loan(place.path.root, place.path.fields, mut);
         }
         Reference result{id, place.permits};
         result.permits.insert(id);
@@ -3732,14 +3745,14 @@ class BorrowChecker {
         } writes_reset{shadow};
         // D410 (sp6e5 pulled into sp6e3): under the sparse engine the crosscheck is oracle-first
         // (the dense pass runs first, its fixpoint entries are compared at this one's fixpoint);
-        // the sp5 shadow (per-step compare) runs with the dense pass only, since keyed phis grow
-        // in place mid-fixpoint.
+        // the sp5 shadow (per-step compare) runs with a dense body only, since keyed phis grow
+        // in place mid-fixpoint (and in the oracle pass it would only add its unmetered cost).
         std::vector<std::optional<State>> oracle;
         const bool oracle_first = engine == Engine::sparse && sparse_crosscheck();
         if (oracle_first) {
             oracle = oracle_pass(start);
         }
-        if (sparse_crosscheck() && engine == Engine::dense) {
+        if (sparse_crosscheck() && body_engine == Engine::dense) {
             MeterPause pause;
             sparse.emplace(count);
             sparse->start(start);
@@ -3907,6 +3920,9 @@ class BorrowChecker {
             std::tuple(forward_runs, forward_steps, forward_scans, prune_scans, end_locals,
                        phase2_runs, validations, exit_hits, exit_misses, revive_count(), scope);
         std::vector<std::optional<State>> entries;
+        bool missed = false;
+        auto index = place_index;
+        const size_t loan_mark = loans.size();
         struct Dense {
             BorrowChecker& self;
             RefRegions* regions = std::exchange(ref_regions(), nullptr);
@@ -3933,11 +3949,15 @@ class BorrowChecker {
         } catch (const WorkBudgetExceeded&) {
             entries.clear();
         } catch (const AddressedMiss&) {
-            // D188: the guard throws before the loan exists, so the sparse pass meets the
-            // same miss (and check_body reruns dense); the oracle pass must not take it.
+            // D188: the guard (body_engine) throws before the loan exists, so the sparse pass
+            // would meet the same miss; rethrown after the restore below so check_body reruns
+            // the body dense now, not after a sparse pass over the oracle's partial state.
             entries.clear();
+            missed = true;
         }
-        borrow_work() = work;
+        if (!missed) {
+            borrow_work() = work; // a miss keeps them: the partial before the rerun (D403)
+        }
         std::tie(forward_runs, forward_steps, forward_scans, prune_scans, end_locals, phase2_runs,
                  validations, exit_hits, exit_misses, revive_count(), scope) = counters;
         region_checks = true;
@@ -3950,6 +3970,12 @@ class BorrowChecker {
             facts->uses.erase(facts->uses.begin() + static_cast<std::ptrdiff_t>(uses),
                               facts->uses.end());
         }
+        if (missed) {
+            throw AddressedMiss{};
+        }
+        place_index = std::move(index);
+        oracle_loans = std::min(oracle_loans, loan_mark); // a later forward() keeps the marks
+        oracle_indexed.resize(loans.size() - oracle_loans, false);
         return entries;
     }
     // D410: at the sparse fixpoint, each block both passes reached has the same live entry
@@ -3963,10 +3989,16 @@ class BorrowChecker {
                                    "at block " +
                                    std::to_string(at) + " for symbol " + std::to_string(id));
         };
-        auto frozen = [](const Local& local) {
-            Local copy = local;
-            copy.value.references = local.value.references.frozen();
-            return copy;
+        // Field by field (a Local copy per check cost more than the passes): every Local and
+        // Value field, references materialized.
+        auto same = [](const Local& a, const Local& b) {
+            const Value& x = a.value;
+            const Value& y = b.value;
+            return a.status == b.status && a.scope == b.scope &&
+                   a.pending_results == b.pending_results && a.moved_fields == b.moved_fields &&
+                   a.move_site == b.move_site && x.absences == y.absences && x.moves == y.moves &&
+                   x.results == y.results && x.tags == y.tags && x.terminal == y.terminal &&
+                   x.references.frozen() == y.references.frozen() && a.type == b.type;
         };
         for (uint32_t at = 0; at < graph.blocks.size() && at < oracle.size(); ++at) {
             const bool mine = entry[at] && entry[at]->reachable();
@@ -3993,7 +4025,7 @@ class BorrowChecker {
                         return;
                     }
                     const Local* other = b.local(id);
-                    if (!other || !(frozen(local) == frozen(*other))) {
+                    if (!other || !same(local, *other)) {
                         fail(at, id);
                     }
                 });
