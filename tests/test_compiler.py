@@ -4533,7 +4533,8 @@ fn main():i32{
         self.reject(prelude + " fn main() { let a = 1; let b = 2; let c = a < b >= (a); }", "E0004")
 
     def test_unsupported_and_cli(self):
-        for body in ["struct X:Interface{}", "fn main(){unsafe {}}", "fn f(x:(own i32)[2]){} fn main(){}", "async fn main(){}", "fn main(){let x=\"hello\";}"]:
+        # `unsafe {}` (R2 step 5) and string literals (R2 step 3) are implemented: still-future forms only.
+        for body in ["struct X:Interface{}", "fn f(x:u8*){} fn main(){}", "fn f(x:(own i32)[2]){} fn main(){}", "async fn main(){}", "fn main(){let f=fn(){};}"]:
             self.reject('module tests::future;\n'+body, "E0901", "unsupported")
         self.envelope(self.invoke("build", "--format", "json"))
         self.envelope(self.invoke("check", WORK/"nonexistent.cx", "--format", "json"))
