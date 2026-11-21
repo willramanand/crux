@@ -36,6 +36,20 @@ Debug-info rule (from H1): every new lowering feature emits debug info + a scrip
     interop step plans, L spec lines); manual chapters + conformance cases per landed L / R4 feature; HX1 pre-clear of
     non-core `docs/hardening-debt.md` lines (tooling / lsp / manual / bench).
   - Still 3 builders (machine cap). R6a std wrappers needing generics (Path / files / buffered I/O) stay after R5.
+  - **Split rule (user 2026-11-21: "split where possible on any phase").** Every phase: lane A keeps only the
+    serial soundness / engine core; each step's non-core parts (formatter, tree-sitter / Zed / VS Code grammars,
+    LSP, manual chapter, conformance cases, fuzz seeds, bench / docs) go to lane C as a follow-up step once the
+    core step lands; core-adjacent steps that only need the landed core go to lane B. Lead checks file overlap
+    per brief (no two lanes in the same core file at once).
+    - R4c: A = c2 interfaces + impls, c3 checked-once, c4 monomorphize, c5 generic structs / associated types,
+      c6 const generics. B = c1 parse + represent (parser / AST only, before c2), c7 operators table (after c4).
+      C = per landed c-step: formatter + grammars + LSP (hover / completion of generic params) + manual + conformance;
+      c8 phase end gates prep (`gen_project.py --generics`).
+    - R4d: A = d1 `&I` object safety + vtables, d3 borrowing closures, d4 move closures. B = d2 non-capturing
+      closures + fn pointers (after d1), d5 dogfood paper code. C = editor / manual / conformance per step.
+    - L: A = L1 range-for + L7 default bodies (need R4c / R4d core). B = L2-L6, L8 (rule above). C = editor /
+      manual / conformance per L step.
+    - R5 and later: planner splits each phase doc into A core / B adjacent / C tooling columns at step 0.
 - Lane C (user 2026-11-19, 3rd builder; tooling / docs only, never compiler core): T1 steps 2-5 -> M -> **D** docs consolidation (after C batch 20) -> bench /
   docs nits -> rebalance items above. Lane A skips T1 (stopgap S1 -> S2 -> R4 ..). Lane C timing runs pause A / B builds.
 - GOAL (user 2026-11-20): keep the current items + order; each step < 1 h (bigger -> slices). "Hardening" = the
