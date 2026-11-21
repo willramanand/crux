@@ -100,6 +100,16 @@ class FormatterTests(unittest.TestCase):
         self.assertIn(raw,formatted)
         self.assertIn(b'let t = """one "q" line""";',formatted)
 
+    def test_interpolated_text_literals_stay_byte_identical(self):
+        # R2 step 6 F0 slice 2: `$"..."` / `$"""` print verbatim, holes included (hole
+        # formatting = lane C debt), and formatting twice is stable.
+        plain=b'$"a {  "x"+"y" } {{b}}"'
+        raw=b'$"""\n        q{ "r" }\n        """'
+        source=b'module test;\nfn f(){\nif(true){let s='+plain+b';}\nlet t='+raw+b';}\n'
+        formatted=self.stable(source)
+        self.assertIn(plain,formatted)
+        self.assertIn(raw,formatted)
+
     NEWLINE_BODY=(b'module test;// head  @@@fn f(x:i32):i32{let y=0x2a_i32; // keep  @'
                   b'/* block\r\n  two\n*/ return y+x;}@@fn g(){return;}')
 

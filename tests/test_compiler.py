@@ -3928,6 +3928,66 @@ fn main():i32{
                 data = self.reject("module raw;\nfn main() {\n    " + body + "\n", "E0007")
                 self.assertIn(message, data["diagnostics"][0]["message"], data)
 
+    INTERPOLATED_TEXT_PROGRAM = (
+        'module interp;\n'
+        'fn main(): i32 {\n'
+        '    let joined = "ab" + "cd" + "ef";\n'                    # D601: 6 bytes
+        '    let plain = $"x{"y"}z {{}} \\u{41}";\n'                 # "xyz {} A" = 8 bytes
+        '    let nested = $"<{$"{"in" + "ner"}!"}>";\n'             # "<inner!>" = 8 bytes
+        '    let raw = $"""\n'
+        '        q{"r"}\n'
+        '          {{s}}\n'
+        '        """;\n'                                             # "qr\n  {s}" = 8 bytes
+        '    let empty = $"";\n'
+        '    if (joined.byte_len() != 6 || joined.bytes()[5] != 102) { return 1; }\n'
+        '    if (plain.byte_len() != 8 || plain.bytes()[4] != 123 || plain.bytes()[7] != 65) { return 2; }\n'
+        '    if (nested.byte_len() != 8 || nested.bytes()[6] != 33) { return 3; }\n'
+        '    if (raw.byte_len() != 8 || raw.bytes()[2] != 10 || raw.bytes()[5] != 123) { return 4; }\n'
+        '    if (empty.byte_len() != 0) { return 5; }\n'
+        '    return 42;\n'
+        '}\n')
+
+    def test_interpolated_text_folds(self):
+        # R2 step 6 F0 slice 2: const `+` (D601) and const interpolation (D607) fold to one
+        # static literal: the IR holds the joined bytes and no runtime concatenation.
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(self.INTERPOLATED_TEXT_PROGRAM, exit_code=42, mode=mode)
+        source = WORK / "interp_fold.cx"
+        source.write_text('module interp_fold;\nfn main(): i32 {\n    let s = $"he{"ll" + "o_"}fold";\n'
+                          '    if (s.byte_len() == 10) { return 9; }\n    return 1;\n}\n')
+        executable = WORK / ("interp_fold" + (".exe" if os.name == "nt" else ""))
+        result = self.invoke("build", source, "-o", executable, "--format", "json", "--emit-llvm")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        self.assertEqual(subprocess.run([str(executable)]).returncode, 9)
+        records = [path for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
+                   if json.loads(path.read_text())["output"] == str(executable)]
+        self.assertTrue(records)
+        ir = "".join(slot_ir(path.parent) for path in records)
+        folded = "".join("\\%02x" % b for b in b"hello_fold\0")
+        self.assertIn('@.text.0 = private unnamed_addr constant [11 x i8] c"' + folded + '"', ir)
+        self.assertNotIn("@.text.1", ir, "segments must fold into one static literal")
+
+    def test_interpolated_text_rejects(self):
+        cases = {
+            "runtime hole": ('let n = 3; let s = $"{n}"; }', "E0901", "runtime interpolation"),
+            "runtime plus": ('let a = "x"; let s = "y" + a; }', "E0102", "constant text (D601)"),
+            "number plus": ('let s = "y" + 1; }', "E0102", "expected StringView, found i32"),
+            "format": ('let s = $"{"a":X4}"; }', "E0901", "alignment and format"),
+            "alignment": ('let s = $"{"a",5}"; }', "E0901", "alignment and format"),
+            "empty hole": ('let s = $"{}"; }', "E0007", "needs an expression"),
+            "lone close": ('let s = $"a}b"; }', "E0007", "written '}}'"),
+            "unterminated hole": ('let s = $"{("a"; }', "E0007", "unterminated interpolation hole"),
+            "unterminated": ('let s = $"""abc;', "E0007", "unterminated interpolated"),
+            "newline in text": ('let s = $"a\n"; }', "E0007", "unescaped newline"),
+            "bad hole": ('let s = $"{"a" "b"}"; }', "E0003", "interpolation hole"),
+        }
+        for name, (body, code, message) in cases.items():
+            with self.subTest(case=name):
+                data = self.reject("module interp;\nfn main() {\n    " + body + "\n", code,
+                                   "unsupported" if code == "E0901" else "error")
+                self.assertIn(message, data["diagnostics"][0]["message"], data)
+
     def test_string_view_reference_receiver(self):
         # `&StringView` answers .byte_len() / .bytes() like `&T[N]` answers .len() (auto-deref).
         program = ("module views_ref; import std::string::StringView;"

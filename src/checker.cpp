@@ -2327,6 +2327,43 @@ class Checker {
         }
         return v;
     }
+    static bool text_operand(const Expr& e) {
+        return (e.kind == Expr::Integer && e.literal == Expr::Literal::Text) ||
+               (e.kind == Expr::Binary && e.interpolation);
+    }
+    // D601 / D607 (string-format.md Typing): `+` on text and `$"..."` fold to one static
+    // literal when every operand is constant text. Runtime text has no allocation-free value:
+    // `+` refuses it for good (D601); interpolation waits for R5 handlers (D600, D562).
+    void concatenate_text(E& e) {
+        const Type view = canonical_type(Type::string_view_name);
+        for (auto& operand : e->args) {
+            if (e->interpolation) {
+                expression(operand);
+            } else {
+                expression(operand, view);
+            }
+            if (operand->kind == Expr::Integer && operand->literal == Expr::Literal::Text) {
+                continue;
+            }
+            if (e->interpolation) {
+                s.fail("E0901",
+                       "runtime interpolation needs R5 String: $\"...\" folds only when every "
+                       "hole is constant text (D600, D607)",
+                       operand->span);
+            }
+            s.fail("E0102",
+                   "'+' joins only constant text (D601); runtime text needs $\"{a}{b}\" into a "
+                   "target or String.append (R5)",
+                   operand->span);
+        }
+        auto folded = e->args[0]->text + e->args[1]->text;
+        e->args.clear();
+        e->kind = Expr::Integer;
+        e->literal = Expr::Literal::Text;
+        e->text = std::move(folded);
+        e->interpolation = false;
+        e->type = view;
+    }
     // Every value borrow analysis and lowering track spends its result positions here.
     void expression(E& e, std::optional<Type> expected = {}) {
         const bool transient_allowed = std::exchange(view_consumer, false);
@@ -2916,6 +2953,11 @@ class Checker {
         }
         case Expr::Binary: {
             const auto& op = e->text;
+            if (op == "+" &&
+                (e->interpolation || text_operand(*e->args[0]) || text_operand(*e->args[1]))) {
+                concatenate_text(e);
+                break;
+            }
             if (op == "??") {
                 bool fallback_checked = false;
                 if (e->args[0]->kind == Expr::Null) {

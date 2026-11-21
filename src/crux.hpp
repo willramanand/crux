@@ -702,6 +702,8 @@ struct Expr {
     bool is_place = false, mutable_place = false;
     bool terminates = false;
     bool statement_match = false;
+    // Binary `+` built from `$"..."` (string-format.md F0): folded or refused per D600 / D607.
+    bool interpolation = false;
     bool result_constructor = false;
     std::vector<std::string> field_names;
     std::vector<size_t> field_indices;
