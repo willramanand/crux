@@ -28,6 +28,7 @@
 #include <array>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -149,15 +150,130 @@ template <class Local> class Facts {
 
 // Ops: Local, Refs (the reference set), refs(Local&) -> Refs&, join(Local&, const Local&) (the
 // dense local join), unite(Refs&, const Refs&). State = borrow_view::Dense<Traits>.
-template <class State, class Ops> class Shadow {
+// sp6e1 (borrow-sparse.md sp6 §1): a body's loan regions, out of the shadow so the engine's
+// RefSet can hold one (slice e2). A region is a base (an explicit set, hash-consed by
+// `Ops::key`, so equal sets are one region), a pair union (memo per unordered pair) or a keyed
+// phi (one mutable region per key: (join block | share owner, slot)). null = no loans. Regions
+// only grow and live until the body's checker drops the table (deque: stable addresses).
+template <class Refs, class Ops> class Regions {
   public:
-    using Local = typename Ops::Local;
-    using Refs = typename Ops::Refs;
-    // A loan region: base = an explicit set; else the union of subs (subset edges).
     struct Region {
         std::optional<Refs> base;
         std::vector<const Region*> subs;
     };
+    using Handle = const Region*;
+    using Key = std::pair<uint32_t, int>;
+
+    // The base region of `refs` (null when empty): one per distinct set.
+    Handle base(const Refs& refs) {
+        if (refs == Refs()) {
+            return nullptr;
+        }
+        auto [found, fresh] = bases_.try_emplace(Ops::key(refs), nullptr);
+        if (fresh) {
+            regions_.push_back({refs, {}});
+            found->second = &regions_.back();
+        }
+        return found->second;
+    }
+    // a + b: null and a == b are identities; else one union region per unordered pair.
+    Handle unite(Handle a, Handle b) {
+        if (!a || a == b) {
+            return b;
+        }
+        if (!b) {
+            return a;
+        }
+        if (std::less<Handle>{}(b, a)) {
+            std::swap(a, b);
+        }
+        auto [found, fresh] = unions_.try_emplace(std::make_pair(a, b), nullptr);
+        if (fresh) {
+            regions_.push_back({std::nullopt, {a, b}});
+            found->second = &regions_.back();
+        }
+        return found->second;
+    }
+    // The phi of `key` over `operands` (distinct, non-null, in order). One operand and no phi
+    // yet -> that operand (no region). The key's phi already made: a loop head (`keep`) or a
+    // phi among its own operands (it flowed back around a loop: own = own + the rest) grows its
+    // subs; any other block's phi takes this run's operands (dense is monotone, so they cover
+    // every earlier run's, and the regions are read only at the fixpoint).
+    Handle phi(Key key, std::vector<Handle> operands, bool keep) {
+        auto node = phis_.find(key);
+        if (node != phis_.end()) {
+            Region* own = node->second;
+            const bool self = std::erase(operands, own) > 0;
+            if (keep || self) {
+                for (Handle sub : operands) {
+                    if (std::find(own->subs.begin(), own->subs.end(), sub) == own->subs.end()) {
+                        own->subs.push_back(sub);
+                    }
+                }
+                return own;
+            }
+            if (operands.size() > 1) {
+                own->subs = std::move(operands);
+                return own;
+            }
+            return operands.empty() ? nullptr : operands[0];
+        }
+        if (operands.size() > 1) {
+            regions_.push_back({std::nullopt, std::move(operands)});
+            phis_.emplace(key, &regions_.back());
+            return &regions_.back();
+        }
+        return operands.empty() ? nullptr : operands[0];
+    }
+    // The loans of `region`: the union of every reachable base (a region DAG with cycles
+    // through phis; each region visited once).
+    Refs materialize(Handle region) const {
+        Refs result;
+        std::unordered_set<Handle> seen;
+        std::vector<Handle> stack;
+        if (region) {
+            stack.push_back(region);
+        }
+        while (!stack.empty()) {
+            Handle at = stack.back();
+            stack.pop_back();
+            if (!seen.insert(at).second) {
+                continue;
+            }
+            if (at->base) {
+                Ops::unite(result, *at->base);
+            }
+            for (Handle sub : at->subs) {
+                stack.push_back(sub);
+            }
+        }
+        return result;
+    }
+    size_t size() const {
+        return regions_.size();
+    }
+
+  private:
+    struct PairHash {
+        size_t operator()(const std::pair<Handle, Handle>& key) const {
+            return std::hash<Handle>{}(key.first) * 31 + std::hash<Handle>{}(key.second);
+        }
+        size_t operator()(const Key& key) const {
+            return std::hash<uint64_t>{}((uint64_t(key.first) << 32) ^ uint32_t(key.second));
+        }
+    };
+    std::deque<Region> regions_;
+    std::unordered_map<uint64_t, Handle> bases_;
+    std::unordered_map<std::pair<Handle, Handle>, Handle, PairHash> unions_;
+    std::unordered_map<Key, Region*, PairHash> phis_;
+};
+
+template <class State, class Ops> class Shadow {
+  public:
+    using Local = typename Ops::Local;
+    using Refs = typename Ops::Refs;
+    // A loan region (`Regions`): base = an explicit set; else the union of subs (subset edges).
+    using Region = typename Regions<Refs, Ops>::Region;
     // A version: the local without its references + the references' region (null: none).
     struct Fact {
         Local rest;
@@ -349,11 +465,7 @@ template <class State, class Ops> class Shadow {
         return leaf->region->base && *leaf->region->base == refs;
     }
     const Region* base(const Refs& refs) {
-        if (refs == Refs()) {
-            return nullptr;
-        }
-        regions_.push_back({refs, {}});
-        return &regions_.back();
+        return regions_.base(refs);
     }
     static bool same_edges(const std::vector<Operand>& a, const std::vector<Operand>& b) {
         if (a.size() != b.size()) {
@@ -407,37 +519,7 @@ template <class State, class Ops> class Shadow {
         if (!rest) {
             return Leaf();
         }
-        const auto key = std::make_pair(at, id);
-        auto node = phis_.find(key);
-        const Region* region = nullptr;
-        if (node != phis_.end()) {
-            Region* own = node->second;
-            // Rewriting a non-head phi's subs in place is safe for the versions earlier runs
-            // handed downstream: dense is monotone, so this run's operands cover every earlier
-            // run's, and regions are read only at the fixpoint (`verify`). The exception is
-            // `own` among its own operands (it flowed back around a loop): own = own + the rest,
-            // so its subs must grow, not be replaced (that would drop the old operands' loans).
-            const bool self = std::erase(regions, own) > 0;
-            if (keep || self) {
-                for (const Region* sub : regions) {
-                    if (std::find(own->subs.begin(), own->subs.end(), sub) == own->subs.end()) {
-                        own->subs.push_back(sub);
-                    }
-                }
-                region = own;
-            } else if (regions.size() > 1) {
-                own->subs = std::move(regions);
-                region = own;
-            } else {
-                region = regions.empty() ? nullptr : regions[0];
-            }
-        } else if (regions.size() > 1) {
-            regions_.push_back({std::nullopt, regions});
-            phis_.emplace(key, &regions_.back());
-            region = &regions_.back();
-        } else {
-            region = regions.empty() ? nullptr : regions[0];
-        }
+        const Region* region = regions_.phi({at, id}, std::move(regions), keep);
         Fact fact{std::move(*rest), region};
         if (old && *old == fact) {
             return old;
@@ -445,26 +527,7 @@ template <class State, class Ops> class Shadow {
         return std::make_shared<const Fact>(std::move(fact));
     }
     Refs materialize(const Region* region) const {
-        Refs result;
-        std::unordered_set<const Region*> seen;
-        std::vector<const Region*> stack;
-        if (region) {
-            stack.push_back(region);
-        }
-        while (!stack.empty()) {
-            const Region* at = stack.back();
-            stack.pop_back();
-            if (!seen.insert(at).second) {
-                continue;
-            }
-            if (at->base) {
-                Ops::unite(result, *at->base);
-            }
-            for (const Region* sub : at->subs) {
-                stack.push_back(sub);
-            }
-        }
-        return result;
+        return regions_.materialize(region);
     }
     const Map& reaching(uint32_t from, uint32_t index) const {
         const auto& maps = outs_[from];
@@ -506,19 +569,12 @@ template <class State, class Ops> class Shadow {
                                "symbol " +
                                std::to_string(id));
     }
-    struct PairHash {
-        size_t operator()(const std::pair<uint32_t, int>& key) const {
-            return std::hash<uint64_t>{}((uint64_t(key.first) << 32) ^ uint32_t(key.second));
-        }
-    };
-
     Map initial_;
     std::vector<Map> entry_;                            // per block: phis
     std::vector<std::vector<std::optional<Map>>> outs_; // per block, per out edge (null: no defs)
     std::vector<std::vector<Operand>> operands_;        // per block: last run's operands
     std::vector<bool> ran_;
-    std::deque<Region> regions_;
-    std::unordered_map<std::pair<uint32_t, int>, Region*, PairHash> phis_;
+    Regions<Refs, Ops> regions_;
     std::unordered_map<int, Def> in_block, snapshots_;
     uint32_t block_ = 0;
 };

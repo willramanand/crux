@@ -339,6 +339,10 @@ if(BUILD_TESTING)
   target_include_directories(crux-utf8-tests PRIVATE src)
   target_compile_options(crux-utf8-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)
   add_test(NAME utf8-core COMMAND crux-utf8-tests)
+  add_executable(crux-borrow-regions-tests tests/borrow_regions.cpp)
+  target_include_directories(crux-borrow-regions-tests PRIVATE src)
+  target_compile_options(crux-borrow-regions-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)
+  add_test(NAME borrow-regions COMMAND crux-borrow-regions-tests)
   add_executable(crux-lsp-index-tests tests/lsp_interval_index.cpp src/lsp/interval_index.cpp)
   target_include_directories(crux-lsp-index-tests PRIVATE src)
   target_compile_options(crux-lsp-index-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)
@@ -643,7 +647,7 @@ if(BUILD_TESTING)
     CompilerTests.test_borrow_work_counter)
   # "fast" = everything but the full conformance run; .githooks/pre-push runs ctest -C Fast -L fast.
   set_tests_properties(type-parser doc-comment doc-markdown utf8-core utf8-oracle target-model analysis-cancel hash layout-vs-llvm ir-failure ir-builder llvm-smoke llvm-sink process-capture lowering-escapes llvm-vendor runtime-embed build-id ${CRUX_FAST_SHARDS}
-    formatter lsp-interval-index lsp-bench lsp-incremental editor-grammars conformance-smoke host-lease bench-units wsl-mirror runtime-struct-step PROPERTIES LABELS fast)
+    formatter borrow-regions lsp-interval-index lsp-bench lsp-incremental editor-grammars conformance-smoke host-lease bench-units wsl-mirror runtime-struct-step PROPERTIES LABELS fast)
   # D152: TSan runs every compile ~3-10x slower and unevenly by phase, so tests scale their absolute CPU-time
   # bounds by this factor and gate scaling by work units instead of CPU ratios. Unset (= 1) in every other
   # build: no bound moves outside the sanitizer build. APPEND keeps each test's own ENVIRONMENT.

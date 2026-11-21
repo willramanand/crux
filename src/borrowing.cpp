@@ -354,6 +354,10 @@ class LoanSet {
     bool empty() const {
         return id == 0;
     }
+    // The interned set's id: equal sets, equal keys (the sp6e1 region table hash-conses by it).
+    LoanPool::Id key() const {
+        return id;
+    }
     void clear() {
         id = 0;
     }
@@ -943,6 +947,9 @@ struct SparseOps {
     }
     static void unite(Refs& mine, const Refs& theirs) {
         mine.merge(theirs);
+    }
+    static uint64_t key(const Refs& refs) {
+        return refs.key();
     }
 };
 using SparseShadow = borrow_sparse::Shadow<State, SparseOps>;

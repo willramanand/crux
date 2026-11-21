@@ -1,0 +1,95 @@
+// R4a+ sp6e1 (borrow-sparse.md Notes `### sp6e slices`): the per-body loan region table
+// (`borrow_sparse::Regions`) on its own: base hash-consing, pair union memo, keyed phi
+// keep / replace / self-grow, materialize through cycles. Prints "ok" and exits 0, or prints
+// the failed check and exits 1.
+#include "borrow_sparse.hpp"
+
+#include <cstdint>
+#include <cstdio>
+#include <exception>
+#include <initializer_list>
+
+namespace {
+// A loan set over loans 0..63 as a bitmask (its own interned id).
+struct Refs {
+    uint64_t bits = 0;
+    Refs() = default;
+    Refs(std::initializer_list<int> loans) {
+        for (const int loan : loans) {
+            bits |= uint64_t{1} << loan;
+        }
+    }
+    bool operator==(const Refs&) const = default;
+};
+struct Ops {
+    static void unite(Refs& mine, const Refs& theirs) {
+        mine.bits |= theirs.bits;
+    }
+    static uint64_t key(const Refs& refs) {
+        return refs.bits;
+    }
+};
+using Table = crux::borrow_sparse::Regions<Refs, Ops>;
+
+int failures = 0;
+void check(bool ok, const char* what) {
+    if (!ok) {
+        std::printf("FAIL %s\n", what);
+        ++failures;
+    }
+}
+} // namespace
+
+static void run() {
+    Table table;
+    // Bases: empty -> null; equal sets -> one region.
+    check(table.base({}) == nullptr, "empty base is null");
+    const auto a = table.base({1, 2});
+    const auto b = table.base({3});
+    check(a && a == table.base({2, 1}), "equal sets share one base");
+    check(a != b && table.size() == 2, "distinct sets, two regions");
+    // Unions: identities, one region per unordered pair.
+    check(table.unite(nullptr, a) == a && table.unite(a, nullptr) == a, "null is the identity");
+    check(table.unite(a, a) == a, "a + a == a");
+    const auto ab = table.unite(a, b);
+    check(ab == table.unite(b, a) && table.size() == 3, "pair union memoized, unordered");
+    check(table.materialize(ab) == Refs({1, 2, 3}), "union materializes both");
+    check(table.unite(ab, a) != ab, "union does not normalize (keyed joins do, e3)");
+    // Phis: one operand and no phi -> the operand; several -> the key's region.
+    check(table.phi({1, 7}, {a}, false) == a, "single operand, no phi");
+    check(table.phi({1, 7}, {}, false) == nullptr, "no operand, no phi");
+    const auto c = table.base({4});
+    const auto p = table.phi({1, 7}, {a, b}, false);
+    check(p && table.materialize(p) == Refs({1, 2, 3}), "phi = its operands");
+    // Non-head re-run: this run's operands replace the subs (same region).
+    check(table.phi({1, 7}, {a, c}, false) == p, "non-head phi keeps its region");
+    check(table.materialize(p) == Refs({1, 2, 4}), "non-head phi takes this run's operands");
+    // Loop head (keep): grows, never drops an operand.
+    const auto h = table.phi({2, 7}, {a, b}, true);
+    check(table.phi({2, 7}, {c}, true) == h, "head phi keeps its region");
+    check(table.materialize(h) == Refs({1, 2, 3, 4}), "head phi grows");
+    // Self operand (flowed back around a loop): grows like a head.
+    const auto q = table.phi({3, 7}, {a, b}, false);
+    check(table.phi({3, 7}, {q, c}, false) == q, "self phi keeps its region");
+    check(table.materialize(q) == Refs({1, 2, 3, 4}), "self phi grows, keeps old operands");
+    // A different symbol at the same block is a different key.
+    check(table.phi({3, 8}, {a, b}, false) != q, "phi keyed by (block, slot)");
+    // Materialize through a cycle (h is its own sub's sub).
+    const auto loop = table.phi({4, 1}, {h, c}, false);
+    table.phi({2, 7}, {loop}, true);
+    check(table.materialize(loop) == Refs({1, 2, 3, 4}), "cycle materializes once");
+}
+
+int main() {
+    try {
+        run();
+    } catch (const std::exception& error) {
+        std::printf("FAIL %s\n", error.what());
+        return 1;
+    }
+    if (failures) {
+        return 1;
+    }
+    std::printf("ok borrow regions\n");
+    return 0;
+}
