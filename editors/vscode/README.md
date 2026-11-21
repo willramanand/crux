@@ -18,6 +18,13 @@ Syntax support for the Crux language plus a thin client for the Crux language se
 | `crux.inlayHints.parameterNames` | `true` | Parameter names before call arguments (not when the argument is that name). |
 | `crux.inlayHints.borrowSources` | `true` | Inferred `from p` on a borrow-returning signature without `from`. |
 | `crux.inlayHints.moves` | `true` | `moved` after the value of each `move`. |
+| `crux.codeLens.enabled` | `true` | `Run` above `fn main` (`Test` in a project's `tests/*.cx`). |
+
+**Run / test** (D265): a `Run` lens sits above the free `fn main` of a file inside a project (the
+nearest `crux.toml` above it); in one of the project's `tests/*.cx` programs it reads `Test`. The
+lens runs `crux run` / `crux test` as a task in the project directory, with the `crux.server.path`
+executable and no shell; **Crux: Run Project** / **Crux: Test Project** do the same for the
+active file. Untrusted workspaces get no lens.
 
 With the cursor on the `&` / `&mut` of a borrow, the editor's occurrence highlight marks the loan's
 region: the borrow and every later read of a variable holding it.

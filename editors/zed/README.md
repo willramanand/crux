@@ -54,6 +54,13 @@ Inlay hints show when Zed's `inlay_hints.enabled` is on. Each kind has its own s
 borrow, Zed's symbol highlight marks the loan's region (the borrow and the later reads of a
 variable holding it).
 
+## Run / test
+
+`languages/crux/runnables.scm` puts a run button beside the free `fn main` (tag `crux-main`);
+`languages/crux/tasks.json` offers `crux run` and `crux test` for it, run in the worktree root
+(`$ZED_WORKTREE_ROOT`, so open the project folder that holds `crux.toml`). Both use the `crux`
+on `PATH` (D265).
+
 ## Build check (no Zed needed)
 
 ```sh

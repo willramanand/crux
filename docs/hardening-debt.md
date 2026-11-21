@@ -10,6 +10,11 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 
 ## Review carries
 - [ ] lsp | D277 `::` respelling skips loader-phase diagnostics (E0110 / E0112 paths) and warnings; a local / field named like a module or import alias (`d.n` with alias `d`) is respelled | src/checker.cpp spell_item_paths | R3d.2b
+- [ ] lsp | polish: inlay hints / borrow facts inside a function with a syntax error drop until it parses (other declarations hold; needs statement-level recovery or last-good per-declaration reuse) | src/lsp/documents.cpp, features_hints.cpp | R3d.7
+- [ ] lsp | polish: mechanical quick fixes not yet offered for E0311 (remove the unreachable arm) and E0006 (close the block comment) | src/lsp/features_actions.cpp | R3d.7
+- [ ] editors | runnables.scm not compiled locally (no tree-sitter-cli in the worktree); editor-grammars ctest compiles it where `npm ci` ran | editors/zed/languages/crux/runnables.scm | R3d.7
+- [ ] editors | run / test lens untested in a VS Code host (test/host covers server start only); `crux test` has no per-file filter, so `Test` runs the whole suite | editors/vscode/src/extension.ts runTask | R3d.7
+- [ ] editors | lens `fn main` scan is text-based: a `fn main(` inside a multi-line string starting a line gets a lens | editors/vscode/src/runnables.ts findMain | R3d.7
 - [ ] lsp | manual_uri cache never invalidates (docs/manual created / removed while the server runs keeps the old answer) | src/lsp/diagnostics.cpp Server::manual_uri | R3d.2b
 - [x] lsp | R3c.2 shoulds + nits carried as R3c.3's first commits (refusal-rule tests, import stamp race) | editor-tooling-r3.md ### R3c.2 | R3c.2
 - [ ] lsp | workspace build on the worker thread not run under G10 TSan (preempt / cancel / await paths) | src/lsp/features_workspace.cpp, src/lsp/workspace.cpp | R3c.3

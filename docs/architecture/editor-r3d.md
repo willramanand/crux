@@ -82,7 +82,7 @@ R3c editor = correct + complete (diagnostics, nav, refs, rename, tokens, hints, 
    borrow-harness). Tests: facts for move + shared / exclusive loan, note on E0201. Reviewer high (borrow code).
 6. [x] (done D282 / D283; D279 `&` action stays out: no mechanical case) Ownership in editor (D261): move inlay hints + setting, loan-region documentHighlight, related info
    already mapped (check both notes reach `relatedInformation`). Tests in test_lsp.py.
-7. [S] Run / test (D265) + polish pass (D268) + R3d phase end: code lens VS Code, Zed runnables + tasks; checklist
+7. [x] (done D284) Run / test (D265) + polish pass (D268) + R3d phase end: code lens VS Code, Zed runnables + tasks; checklist
    fixes; version bump (0.3.19, extensions 0.4.0), docs, sign-off checklist in ROADMAP, phase-end gates.
    Default checklist: hover never empty on a name, no flicker of tokens / hints while typing, quick fix on every
    error with a mechanical edit, completion first item = right one in common slots, error squiggle narrow.
@@ -196,6 +196,12 @@ R3c editor = correct + complete (diagnostics, nav, refs, rename, tokens, hints, 
      symbol highlight; implicit argument borrows have no `&` and no region): the borrow + `live` spans,
      kind Read for `&`, Write for `&mut`. Both notes ("moved here", "field moved here") already reach
      `relatedInformation` (test). D279 action stays unbuilt. User review.
+284. D284 (R3d.7): run / test lens is client-side (VS Code `CodeLensProvider` over a text scan for a free
+     `fn main(` at line start, block / line comments skipped, documents over 8 MiB skipped), project =
+     nearest `crux.toml` above the file (64 levels), `Test` only for `<root>/tests/*.cx` (direct children,
+     like `crux test`), one lens per file, `crux test` runs the whole suite (no per-file filter in `crux
+     test` yet). Zed: one tag `crux-main` with both tasks, cwd `$ZED_WORKTREE_ROOT` (Zed tasks cannot look
+     up `crux.toml`). Polish probes = D268 default list as tests. User review.
 
 ## Notes (filled per step)
 ### R3d.1 slice 1 latency (D259, D270, D271)
@@ -251,3 +257,9 @@ R3c editor = correct + complete (diagnostics, nav, refs, rename, tokens, hints, 
 - Hook (8) for sp6, pinned by `FactsTests.test_hooks_stay_in_the_engine`: `record_loan_use(source, loan.span, loan.mut, e.span)` where a local is read (`Expr::Name`), once per loan in `references[].permits`. A sparse engine reports holder reads at its own read points (same calls (3)-(5) rule). `test_move_and_loan_facts` pins `&n` live = 1.
 - LSP: `Analysis::facts` (both `check_borrows` calls in documents.cpp, root-only recheck too); `features_hints.cpp` move hints; `features_workspace.cpp` `Server::loan_region` (called first in `document_highlight`); VS Code `crux.inlayHints.moves` (package.json, extension.ts), Zed README, docs/LSP.md. Tests: `test_move_inlay_hints_and_setting`, `test_loan_region_highlight`, `test_moved_here_notes_reach_related_information`.
 - D279 `&` action: kept in debt (no mechanical case; the diagnostic sits on the later use, replacing the earlier `move x` by `&x` is a semantic change).
+### R3d.7 run / test, polish, phase end (D265, D268, D284)
+- Review carry first: `Server::loan_region` (features_workspace.cpp) ends the exclusive-loan cursor range at the `mut` token after `&` (parser tokens, so `& mut x` works; test `test_loan_region_highlight_spaced_mut`, fails on the step-6 binary); borrowing.cpp facts-hook comment above its `if`.
+- VS Code: `editors/vscode/src/runnables.ts` (vscode-free: `findMain`, `projectRoot`, `runTarget`; checked by `test/check-runnables.mjs` under plain node, run from ctest `editor-manifests`); `extension.ts` CodeLens provider + `crux.run` / `crux.test` (process task, trusted workspace, `crux.toml` dir check), setting `crux.codeLens.enabled`, task type `crux`. Zed: `languages/crux/runnables.scm` (tag `crux-main`, `!receiver`) + `tasks.json`.
+- Polish (D268 default list, `test_polish_*` in test_lsp.py): hover non-empty on every name, tokens / hints of other declarations hold while one function is half-typed, completion first filtered item (field / local / type), E0102 / E0100 squiggle = the expression. All passed on the step-6 server; misses -> hardening-debt.md (hints inside the broken function drop; E0311 / E0006 have mechanical fixes not yet offered).
+- Security review 3: LSP.md `### Security review 3 (R3d phase end)`; fix: `crux explain` argument bound (diagnostic_index.cpp).
+- Bumps: 0.3.19, VS Code + Zed extensions 0.4.0 (lockfiles).

@@ -171,6 +171,16 @@ Reviewed for the R3c request types (references, highlight, workspace symbols, re
 - Rename and the E0111 action edit only open documents and files under the workspace folders (prefix-safe path match); a rename over 100000 edits is refused whole.
 - `tests/fuzz/fuzz_lsp.cpp` (libFuzzer, Linux; ctest `fuzz-replay-lsp` replays the committed corpus `tests/fuzz/lsp/` everywhere) drives whole server sessions: raw framed byte streams and decoded edit / request sequences over every request type, forged hierarchy items and cancels included. An internal-error response or a worker exception counts as a crash.
 
+### Security review 3 (R3d phase end)
+
+Reviewed for the R3d request paths (typeDefinition, diagnostic hover / codeDescription, systems hover, `moved` hints, loan-region highlight) and the editor run / test surface:
+
+- `textDocument/typeDefinition` has a param schema in the request table and answers at most one location; the type is read from the server's own hover detail, never from client text.
+- Diagnostic hover and `codeDescription` look codes up in the generated index from the server's own diagnostics (no client-sent code). `crux explain CODE` takes caller input: a code over 16 characters is unknown without a copy and the unknown-code message echoes at most 16 characters (test `test_long_argument_is_unknown_and_echo_is_bounded`).
+- Loan-region highlight and `moved` hints read the borrow facts of the last full check; highlight answers at most `max_references` ranges (table above), hints stay under the inlay hint cap. Hover / highlight on a document over the size limit is refused like every request (`test_document_bounds`).
+- `CRUX_INTERNAL_BORROW_FACTS=<file>` is a test-only dump written by the local compiler process to a path from its own environment (as trusted as the command line); the LSP never sets it.
+- Run / test lives in the editors, not the server (D265: no `workspace/executeCommand`). VS Code runs `crux run` / `crux test` as a process task (no shell) only in a trusted workspace and only in a directory that holds `crux.toml` (a command argument is checked, not trusted); the lens scan skips documents over 8 MiB. Zed tasks are fixed argv with `$ZED_WORKTREE_ROOT` as cwd.
+
 ## Limitations
 
 - Semantic checking recovers per declaration (D222): each function, struct, constant or alias reports its first error, later errors inside the same declaration wait for the next analysis, and uses of a declaration that failed stay silent. Statement-level semantic recovery comes with R4 (D201). The parser recovers at statement level, so several syntax errors can appear together.
@@ -187,3 +197,5 @@ Reviewed for the R3c request types (references, highlight, workspace symbols, re
 Implemented (R3b phase end, 0.3.16): transport with bounds, lifecycle, sync, overlays, project context, diagnostics with versions (per-declaration recovery, syntax-tolerant analysis), inactive ranges, target configuration, document symbols, hover, definition, formatting and range formatting, completion, signature help, folding and selection ranges. Package names are always spelled by name, never as internal `p_<hash>` identities (D237). Protocol acceptance is covered by `tests/test_lsp.py`. 
 
 Implemented (R3c phase end, 0.3.18): analysis worker with cooperative cancel, root-unit recheck (D241), workspace index, `workspace/symbol`, references, document highlight, rename, semantic tokens (full / delta / range), inlay hints, code actions, auto-import completion, call hierarchy, probe recheck (D256). Not yet done: the manual checks in Zed and VS Code (R3b and R3c sign-off checklists in `ROADMAP.md`).
+
+Implemented (R3d phase end, 0.3.19, extensions 0.4.0): probe latency work (D270-D273), `crux explain` + diagnostic hover / codeDescription (D263, D264), `pkg::mod::Name` diagnostics (D266), JSON `partial` (D267), quick fixes for E0108 / E0101 / E0110 / E0102 and `typeDefinition` (D278), systems hover (D262, D280), borrow facts seam (D260, D281), `moved` hints + loan-region highlight (D282, D283), run / test code lens (VS Code) + Zed runnables / tasks (D265), polish checklist tests (D268). DAP (step 8) waits for H1.3. Manual checks: R3d sign-off in `ROADMAP.md`.

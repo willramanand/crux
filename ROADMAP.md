@@ -256,6 +256,17 @@ workspace symbols), incremental frontend for per-keystroke latency, measured lat
     - [x] step 4 systems hover: struct layout / padding, const values, `@target` state, `new` allocation size (D262, D280)
     - [x] step 5 borrow seam: `src/borrow_facts.hpp` move / loan facts + sink, E0201 / E0203 "moved here" note, contract test `FactsTests` (D260, D281)
     - [x] step 6 ownership in editor: `moved` inlay hints (`crux.inlayHints.moves`), loan-region documentHighlight on `&` / `&mut`, `LoanFact.live` filled, both notes in relatedInformation (D282, D283)
+    - [x] step 7 run / test code lens (VS Code) + Zed runnables / tasks, polish checklist tests, `crux explain` bound, security review 3, phase end (0.3.19, extensions 0.4.0; D284)
+    - [ ] step 8 DAP (D269): after H1.3 debug output; R3d sign-off does not wait for it
+    - [ ] R3d sign-off (pending, user). Automated (done at phase end): `scripts/gates.ps1 -Gates G1,G8,G2,G7,G3`.
+      Manual, in Zed and VS Code on a `scripts/gen_project.py` project (100k lines) + an `examples/` program:
+      `moved` hints after each `move` (toggle `crux.inlayHints.moves`); cursor on `&` / `&mut` highlights the
+      loan region; hover on a struct shows size / align / offsets / padding, on a const its value, on `new` the
+      allocation; hover on an error code shows the explain text, the code link opens the manual (`crux explain
+      E0202` in a terminal); VS Code `Run` lens above `fn main` and `Test` in `tests/*.cx` run in the terminal,
+      Zed run button beside `fn main` offers `crux run` / `crux test`; quick fixes (E0108 return stub, E0101
+      rename, E0110 import, E0102 `as`); go to type definition; completion / signature help feel fine at 100k;
+      no token / hint flicker while typing.
     - Ownership visible: move-site inlay markers, loan-region highlight for the reference under the cursor, borrow
       errors with the conflicting loan as related info + "why" notes
     - Error codes: `Exxxx` hover links to an explanation (`crux explain`), quick fix for every common error
