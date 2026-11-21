@@ -257,6 +257,25 @@ void links(const Program& program, size_t index, std::vector<Diagnostic>& out) {
     }
 }
 
+// `std` and its submodules (crux-doc.md "Tags": missing docs, unknown tags, raw HTML are errors
+// there). Module names are stored `.`-joined (`std.string`).
+bool is_std(std::string_view module) {
+    return module == "std" || module.starts_with("std.");
+}
+
+// D331: a promoted check keeps its number and takes the `E` letter (`W0700` -> `E0700`), so the
+// error channel, exit code and `checks.docs` follow the existing code-letter rule.
+void promote_std(std::vector<Diagnostic>& out, size_t first) {
+    for (size_t i = first; i < out.size(); ++i) {
+        // The raw HTML / image check joins once it is reported (hardening-debt.md).
+        auto& code = out[i].code;
+        if (code == "W0700" || code == "W0707") {
+            code = code == "W0700" ? "E0700" : "E0707";
+            out[i].message += " (an error in std)";
+        }
+    }
+}
+
 } // namespace
 
 std::vector<Diagnostic> check_docs(Program& program) {
@@ -269,6 +288,7 @@ std::vector<Diagnostic> check_docs(Program& program) {
         if (unit->package_id != package) {
             continue;
         }
+        const size_t first = out.size();
         std::vector<Trivia> trivia;
         auto tokens = lex(*unit->source, &trivia);
         for (auto& orphan : attach_doc_comments(*unit->source, tokens, trivia, unit->module)) {
@@ -279,6 +299,9 @@ std::vector<Diagnostic> check_docs(Program& program) {
         }
         Checker{program, *unit->source, out}.unit(*unit);
         links(program, static_cast<size_t>(&unit - program.units.data()), out);
+        if (is_std(unit->module.name)) {
+            promote_std(out, first);
+        }
     }
     return out;
 }

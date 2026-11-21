@@ -49,7 +49,8 @@ line saying so.
 `@returns`, `@fails`), unknown tags, `{@link path}` / `@see path` targets, and missing docs on `pub`
 items. Names that point at nothing are errors (`E0702`, `E0704`, `E0705`); the rest are warnings
 (`W07xx`), printed as `file:line:col: warning W0700: ...` after the errors. Warnings never change the
-exit code. Without the flag no doc comment is read. `cruxc doc FILE [--out PATH.json]` runs the same
+exit code. In `std` and its submodules a missing doc and an unknown tag are errors instead
+(`E0700`, `E0707`: same check, `E` letter). Without the flag no doc comment is read. `cruxc doc FILE [--out PATH.json]` runs the same
 checks and writes the API docs as JSON (`schema_version` `"1.1"`; minor bumps only add keys).
 
 ## JSON
@@ -129,6 +130,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0901` | unsupported feature or target route | [12](12-targets.md) |
 | `E0902` | analysis cannot prove a pattern safe (conservative ownership limit) | [6](06-borrowing.md) |
 | `W0700` | doc check: `pub` item without a `///` doc comment | 13 |
+| `E0700` | doc check: `W0700` in a `std` module (an error there) | 13 |
 | `W0701` | doc check: `///` block not directly above an item (blank line, `import`, after code) | 13 |
 | `E0702` | doc check: `@param` names no parameter, or repeats one | 13 |
 | `W0703` | doc check: `@returns` on a function that returns nothing | 13 |
@@ -136,6 +138,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0705` | doc check: a `{@link}` / `@see` target names nothing in the module's scope | 13 |
 | `W0706` | doc check: a `fails` case without `@fails` | 13 |
 | `W0707` | doc check: unknown doc tag | 13 |
+| `E0707` | doc check: `W0707` in a `std` module (an error there) | 13 |
 | `W0709` | doc check: `@since` is not a dotted version | 13 |
 | `E9000` | file / tool error, or internal compiler error | 13 |
 | `E9001` | object generation failed | |

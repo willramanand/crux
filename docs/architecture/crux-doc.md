@@ -208,6 +208,10 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
   groups are refused. Each example carries `file` + `line`, so the runner reads nothing else.
 - D329: interface impls on type pages wait for interfaces (parser reserves `interface` / `impl`,
   E0901; ROADMAP R4d `&Interface`). The type page gains an "Implements" table then.
+- D331: "std" = module `std` or `std::*` in the checked (entry) package; there a promoted check keeps its
+  number and takes the `E` letter (`W0700` -> `E0700`, `W0707` -> `E0707`, message ends "(an error in
+  std)"), so channel / exit code / `checks.docs` follow the code-letter rule. Not a lint-level flag
+  (rustdoc `deny(missing_docs)` style) until `--deny-missing-docs` lands.
 
 ## Implementation notes
 
