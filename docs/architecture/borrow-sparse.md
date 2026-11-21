@@ -1409,3 +1409,15 @@ ctest 0 E9000, DENSE=1 forward-work 0 diffs, SPARSE 8n chain / depth / nloops3 <
     tracks units (2754 / 5451 / 11482 / 26554) -> superlinear part = hash-cons growth of the
     reverse-chain ref sets; per-site meter (slice 2) splits it before a fix.
   - nloops3: linear (x2 1.97 / 1.99 / 2.00), u/B 7.06 > k 7 = constant -> F / k recalibration.
+
+### sp7 slice 2 (branch `r4ap-sp7b`; slice 1 carry only, PARTIAL at the time box)
+
+- Carry: D430 (literal-bound `let` keeps the literal origin); test_string_view_static_provenance
+  adds `g().bytes()` -> E0902 "bind the view first" (default + dense; with the branch removed the
+  generic "place provenance" E0902 fires, so the test checks the message) and `(("abc")).bytes()`
+  (parens = `Expr::parenthesized` flag, no wrapper node: no unwrap needed).
+- nloops2 design gap (slice 3 needs a planner call): loan ids in `PlaceIndex` cut only the
+  candidate side. H still builds `active_h` (charges 1 + borrowers + deferred, merges
+  `permits_of` per holder) and C still builds `c_holders`, both O(live) per access, so "H iterates
+  only loans overlapping the place" also needs an O(1) "is loan id live in this state" test
+  (e.g. per-state loan -> holder refcount, or region membership by loan id). Pick that seam first.
