@@ -131,6 +131,15 @@ class Loader {
               const fs::path& other = {}) {
         note(kind, path, std::string(result ? "1" : "0"), other);
     }
+    static std::optional<Unit::DiskStamp> disk_stamp(const fs::path& path) {
+        std::error_code error;
+        Unit::DiskStamp stamp;
+        stamp.size = fs::file_size(path, error);
+        if (!error) {
+            stamp.time = fs::last_write_time(path, error);
+        }
+        return error ? std::nullopt : std::optional{stamp};
+    }
     bool probe(Unit& unit, const Import& import, const fs::path& path) {
         std::error_code error;
         const bool found = overlay(path) || fs::exists(path, error);
@@ -196,10 +205,12 @@ class Loader {
         if (const auto* resolved = overlay(path)) {
             open = resolved;
         }
+        const auto before = !open && sources ? disk_stamp(path) : std::nullopt;
         auto read =
             open ? (open->size() > source_size_limit() ? BoundedRead{BoundedRead::TooLarge, {}}
                                                        : BoundedRead{BoundedRead::Ok, *open})
                  : read_bounded(path, source_size_limit());
+        const auto after = before ? disk_stamp(path) : std::nullopt;
         if (read.status == BoundedRead::TooLarge) {
             unit.source->fail("E0002",
                               "imported module '" + import_spelling(import.path) + "' exceeds " +
@@ -218,6 +229,10 @@ class Loader {
         auto loaded = std::make_unique<Unit>();
         loaded->storage = std::make_unique<Source>(Source{path.string(), std::move(read.text), {}});
         loaded->source = loaded->storage.get();
+        if (before && after && before->size == after->size && before->time == after->time &&
+            after->size == loaded->source->text.size()) {
+            loaded->disk_stamp = after;
+        }
         const size_t dependency = program.units.size();
         program.units.push_back(std::move(loaded));
         auto& target = *program.units[dependency];

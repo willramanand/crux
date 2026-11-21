@@ -54,8 +54,14 @@ class Server {
     Document* find(const Json* params);
     size_t open_bytes() const;
     void invalidate(Document& document, bool own_change);
-    void mark_dependents_stale(const std::string& key);
+    // `disk`: the file at `key` changed on disk (watched-file event); the restaled documents'
+    // root recheck bases are retired too, since their imports' stamps may predate the write.
+    void mark_dependents_stale(const std::string& key, bool disk = false);
     void mark_all_stale();
+    // Disk changed under every document (didSave, a non-source watched file): no base survives,
+    // nor does any job submitted before now (disk_event_ticket).
+    void forget_bases();
+    uint64_t disk_event_ticket = 0; // jobs with tickets up to this one read disk before an event
     void refuse(Document& document, const std::string& reason);
     void collect_overlays(Overlays& result) const;
     const std::string* refusal(const std::string& file) const;

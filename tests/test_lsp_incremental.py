@@ -10,6 +10,7 @@ neither the document's imports nor an imported module must be a root recheck: on
 Usage: test_lsp_incremental.py <crux> <work dir> [--sequences N] [--seed N]
 """
 import argparse
+import os
 from pathlib import Path
 import random
 import re
@@ -486,6 +487,18 @@ def expect_recheck(session, checker, path, label):
     return checker.check(session, path, label, root_only=True)
 
 
+def same_size_rewrite(path, old, new):
+    """Rewrites `path` with `old` replaced by `new` (same byte count) and restores its write time:
+    a change the base's (size, time) stamp cannot see, as when the file changed during the
+    loader's read, or within one timestamp tick."""
+    assert len(old) == len(new)
+    stat = path.stat()
+    text = path.read_text(encoding="utf-8")
+    assert old in text
+    path.write_text(text.replace(old, new, 1), encoding="utf-8")
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+
+
 def run_refusals(crux, work, checker):
     """Each D241 refusal rule, one edit at a time against the oracle: the edit must run full, with
     the rule's reason, and equal a full analysis (which shows what the recheck would have missed)."""
@@ -546,6 +559,20 @@ def run_refusals(crux, work, checker):
         session._both("workspace/didChangeConfiguration", {"settings": {"crux": {"target": "macos-arm64"}}})
         touch()
         expect_fallback(session, checker, main, "refusals target changed before the edit", ("target",))
+        # An import rewritten in place, same size, write time kept (the stamp cannot see it): a
+        # watched-file event retires the bases of the documents it restales, a save every base.
+        touch()
+        expect_recheck(session, checker, main, "refusals before same-size import change")
+        same_size_rewrite(lib, "pub const N: usize = 4;", "pub const N: usize = 5;")
+        session._both("workspace/didChangeWatchedFiles", {"changes": [{"uri": uri(lib), "type": 2}]})
+        touch()
+        expect_fallback(session, checker, main, "refusals same-size import change (watched)", ("",))
+        touch()
+        expect_recheck(session, checker, main, "refusals after watched change")
+        same_size_rewrite(lib, "pub const N: usize = 5;", "pub const N: usize = 6;")
+        session._both("textDocument/didSave", {"textDocument": {"uri": uri(lib)}})
+        touch()
+        expect_fallback(session, checker, main, "refusals same-size import change (saved)", ("",))
     finally:
         session.stop()
     # The project context: a manifest edit changes the plan (package version), so the base's

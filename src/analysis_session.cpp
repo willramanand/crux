@@ -95,18 +95,15 @@ size_t saturating(size_t a, size_t b) {
 std::vector<UnitOrigin> unit_origins(const Program& program, const SourceProvider& sources) {
     std::vector<UnitOrigin> origins;
     for (size_t i = 1; i < program.units.size(); ++i) {
-        const auto& source = *program.units[i]->source;
+        const auto& unit = *program.units[i];
         UnitOrigin origin;
-        origin.path = source.path;
-        if (!loader_overlay(program, source.path, sources)) {
-            // Stamped after the read: a size other than the text's means the file changed in
-            // between, so the stamp proves nothing (left unstamped: the next edit runs full).
-            if (const auto taken = stamp(source.path);
-                taken && taken->first == source.text.size()) {
-                origin.stamped = true;
-                origin.size = taken->first;
-                origin.time = taken->second;
-            }
+        origin.path = unit.source->path;
+        // The loader's stamp around its read (equal before and after, size = the text's);
+        // without one the stamp proves nothing (unstamped: the next edit runs full).
+        if (!loader_overlay(program, origin.path, sources) && unit.disk_stamp) {
+            origin.stamped = true;
+            origin.size = unit.disk_stamp->size;
+            origin.time = unit.disk_stamp->time;
         }
         origins.push_back(std::move(origin));
     }

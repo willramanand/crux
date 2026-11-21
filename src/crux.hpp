@@ -862,6 +862,15 @@ struct Unit {
     // The path runtime panics print: relative to the unit's module root, `/` separators
     // (load_program fills it; empty -> lowering uses source->path).
     std::string runtime_path;
+    // Editor loads only (a SourceProvider given): the disk file's (size, write time), equal
+    // just before and just after the loader read it, so a write during the read cannot hide
+    // behind a later stamp (D241 root recheck base). Unset for open documents, the CLI, or
+    // when the two stamps differ.
+    struct DiskStamp {
+        uintmax_t size = 0;
+        std::filesystem::file_time_type time{};
+    };
+    std::optional<DiskStamp> disk_stamp;
 };
 struct CompilerPackage {
     std::filesystem::path root, source_root, entry;

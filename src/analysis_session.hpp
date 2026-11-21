@@ -9,7 +9,8 @@
 
 namespace crux {
 // Where one loaded unit's text came from, for the next edit's reuse check: an open document
-// (compared by text then) or a disk file, stamped (size, write time) right after loading.
+// (compared by text then) or a disk file, stamped (size, write time) around the loader's read
+// (Unit::disk_stamp).
 struct UnitOrigin {
     std::string path;
     bool stamped = false;

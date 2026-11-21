@@ -534,7 +534,10 @@ void Server::invalidate(Document& document, bool own_change) {
         in_flight->cancel->store(true);
     }
 }
-void Server::mark_dependents_stale(const std::string& key) {
+void Server::mark_dependents_stale(const std::string& key, bool disk) {
+    if (disk) {
+        disk_event_ticket = tickets;
+    }
     for (auto& [other, document] : documents) {
         if (other == key) {
             continue;
@@ -542,7 +545,19 @@ void Server::mark_dependents_stale(const std::string& key) {
         if (!document.analysis || document.analysis->depends_on_everything ||
             document.analysis->inputs.contains(key)) {
             invalidate(document, false);
+            if (disk) {
+                // D241: a same-size write within the stamp's tick (or during the read) is
+                // invisible to the base's stamps; the event is not.
+                document.base.reset();
+            }
         }
+    }
+}
+void Server::forget_bases() {
+    disk_event_ticket = tickets;
+    for (auto& [key, document] : documents) {
+        (void)key;
+        document.base.reset();
     }
 }
 void Server::mark_all_stale() {
@@ -672,8 +687,9 @@ std::optional<AnalysisDone> Server::collect() {
     auto found = documents.find(flight->key);
     // The next edit's base (D241), even from a superseded job; an analysis that cannot serve
     // (no program: the text did not parse) keeps the earlier base. No job runs now, so reading
-    // `reusable` here races with nothing.
-    if (found != documents.end() && done->analysis) {
+    // `reusable` here races with nothing. A job submitted before the latest disk event may
+    // have read a file the event reports as changed: never a base.
+    if (found != documents.end() && done->analysis && done->ticket > disk_event_ticket) {
         auto& base = found->second.base;
         if (!base || !base->reusable ||
             (done->analysis->reusable && base->version <= done->analysis->version)) {
@@ -900,6 +916,7 @@ void Server::did_change_watched_files(const Json& params) {
     const auto* changes = params.get("changes");
     if (!changes || !changes->is_array() || changes->items().size() > max_watched_changes) {
         forget_project_contexts();
+        forget_bases();
         mark_all_stale();
         return;
     }
@@ -911,10 +928,11 @@ void Server::did_change_watched_files(const Json& params) {
         }
         if (path->extension() != ".cx") {
             forget_project_contexts();
+            forget_bases();
             mark_all_stale();
             return;
         }
-        mark_dependents_stale(path_key(*path));
+        mark_dependents_stale(path_key(*path), true);
     }
 }
 // Asks a client that supports it to report changes of sources, manifests and locks.

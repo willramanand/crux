@@ -450,6 +450,7 @@ void Server::notify(const std::string& method, const Json& params) {
     } else if (method == "textDocument/didSave") {
         // A save is the fallback for clients without file watchers (D239): resolve again.
         forget_project_contexts();
+        forget_bases(); // D241: the saved file's importers' stamps may predate the write
         mark_all_stale();
     } else if (method == "workspace/didChangeConfiguration") {
         did_change_configuration(params);
