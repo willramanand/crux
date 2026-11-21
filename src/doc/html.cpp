@@ -268,7 +268,10 @@ class Renderer {
                     anchor = item.name;
                     taken.insert(anchor);
                 }
-                urls_[item.id] = page_url + "#" + anchor;
+                std::string url = page_url;
+                url += '#';
+                url += anchor;
+                urls_[item.id] = std::move(url);
             }
         }
     }
