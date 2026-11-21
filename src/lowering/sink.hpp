@@ -98,6 +98,9 @@ class Sink {
     // `line` (its subprogram).
     virtual void debug_function(const std::string& /*name*/, const std::string& /*link_name*/,
                                 size_t /*line*/) {}
+    // The function define() just started is compiler-made (a drop helper): an artificial
+    // subprogram at line 0, so calls inlined from it keep a location (H1.2a).
+    virtual void debug_artificial(const std::string& /*link_name*/) {}
     // The source position the instructions that follow come from (1-based line and column).
     virtual void location(size_t /*line*/, size_t /*column*/) {}
     // A lexical block (a `{ ... }` body) opens at line / column, or the innermost one closes.

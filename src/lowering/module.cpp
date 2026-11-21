@@ -7,6 +7,9 @@ void Backend::emit_drop(const Type& type) {
     const auto& name = drop_names.at(type.name);
     fn.define(cgu.whole_program ? "internal" : "linkonce_odr hidden", module.callee(name),
               {{{}, "%object"}}, {});
+    if (debug()) {
+        sink.debug_artificial(name);
+    }
     const auto object = fn.parameter("%object", ir(type));
     // crux_note_drop(label) under --trace-resources.
     auto note = [&] {

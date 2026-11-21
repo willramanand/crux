@@ -474,6 +474,26 @@ void LlvmSink::debug_function(const std::string& name, const std::string& link_n
     api.LLVMSetCurrentDebugLocation2(frame_builder, frame_location);
     location(line, 1);
 }
+void LlvmSink::artificial_subprogram(LLVMValueRef function, const std::string& link_name) {
+    if (!di || !di_file) {
+        return;
+    }
+    auto* subprogram = api.LLVMDIBuilderCreateFunction(
+        di, di_file, link_name.data(), link_name.size(), link_name.data(), link_name.size(),
+        di_file, 0, di_subroutine, 0, 1, 0,
+        static_cast<LLVMDIFlags>(LLVMDIFlagArtificial | LLVMDIFlagPrototyped), 0);
+    api.LLVMSetSubprogram(function, subprogram);
+    di_scopes.assign(1, subprogram);
+    di_line = di_column = 0;
+    frame_location = api.LLVMDIBuilderCreateDebugLocation(context, 0, 0, subprogram, nullptr);
+    api.LLVMSetCurrentDebugLocation2(frame_builder, frame_location);
+    api.LLVMSetCurrentDebugLocation2(builder, frame_location);
+}
+void LlvmSink::debug_artificial(const std::string& link_name) {
+    if (current) {
+        artificial_subprogram(current, link_name);
+    }
+}
 void LlvmSink::apply_location() {
     if (di_scopes.empty() || di_line == 0) {
         return;
@@ -511,6 +531,9 @@ void LlvmSink::entry_point(const lowering::Callee& main) {
         api.LLVMAddFunction(module, "main", api.LLVMFunctionType(i32, nullptr, 0, 0));
     api.LLVMPositionBuilderAtEnd(
         builder, api.LLVMAppendBasicBlockInContext(context, entry_function, "entry"));
+    // The shim calls Crux `main` (which has a subprogram): its own artificial one gives the
+    // call a location, so the call stays valid when `main` is inlined into it at O2.
+    artificial_subprogram(entry_function, "main");
     auto* callee = function(main);
     auto* signature = api.LLVMGlobalGetValueType(callee);
     const bool returns_status = main.result->kind == IrTypeNode::Int && main.result->bits == 32;

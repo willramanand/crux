@@ -102,6 +102,15 @@ EmitResult emit_object(LLVMModuleRef module, const EmitOptions& options) {
         }
         return result;
     }
+    if (options.verify_after_passes) {
+        char* verify_message = nullptr;
+        const bool broken = api.LLVMVerifyModule(module, LLVMReturnStatusAction, &verify_message);
+        auto text = take_message(api, verify_message);
+        if (broken) {
+            result.error = "LLVM verifier after passes: " + text;
+            return result;
+        }
+    }
     LLVMMemoryBufferRef buffer = nullptr;
     if (api.LLVMTargetMachineEmitToMemoryBuffer(machine.handle, module, LLVMObjectFile, &message,
                                                 &buffer)) {

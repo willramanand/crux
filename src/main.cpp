@@ -1056,7 +1056,8 @@ static int run_compiler(int argc, char** argv) {
                 if (fault == IrFault::LlvmAbort && cgu == crash_cgu) {
                     abort_for_test();
                 }
-                const auto emitted = emit_object(built->module, {triple, release, true});
+                const auto emitted =
+                    emit_object(built->module, {triple, release, true, check_sinks_enabled});
                 if (emitted.error.empty()) {
                     write_file(staging.path / object_name(cgu), emitted.object);
                     outcome.digest = product_digest(secret, emitted.object);

@@ -13,6 +13,9 @@ struct EmitOptions {
     std::string triple;    // set on the module, with the target machine's data layout
     bool optimize = false; // false: default<O0> + CodeGenLevelNone; true: default<O2> + Default
     bool pic = true;
+    // CRUX_INTERNAL_SINK_CHECK: run the LLVM verifier after the pass pipeline too (H1.2a: inlined
+    // call sites in functions with debug info must keep `!dbg`); failure -> `error`.
+    bool verify_after_passes = false;
 };
 struct EmitResult {
     std::string object, error; // error non-empty -> object empty
