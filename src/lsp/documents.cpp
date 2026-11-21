@@ -347,16 +347,22 @@ Recheck recheck(Analysis& result, Analysis& base, Module& module, const ProjectC
     // Committed: the base's program changes from here. A cancelled recheck leaves it reusable
     // (forget_root_checking runs again first); anything else retires it. Until the program is
     // taken, its root points back at the base's own text and index.
+    // A probe's references moved from the base go back with it (the next recheck reads only
+    // the other units' ones).
     struct Hold {
         Analysis& base;
-        bool taken = false;
+        Analysis& result;
+        bool taken = false, moved = false;
         ~Hold() {
             if (!taken) {
                 base.program->units[0]->source = base.source.get();
                 base.program->resolutions = &base.index;
+                if (moved) {
+                    base.index.references = std::move(result.index.references);
+                }
             }
         }
-    } hold{base};
+    } hold{base, result};
     base.reusable = false;
     const auto again = [&](std::string reason) {
         rerun = std::move(reason);
@@ -369,9 +375,19 @@ Recheck recheck(Analysis& result, Analysis& base, Module& module, const ProjectC
         prepare_root(source, module, context.plan.get(), target, inactive);
         install_root(program, source, std::move(module), std::move(inactive));
         program.resolutions = &result.index;
-        for (const auto& reference : base.index.references) {
-            if (reference.file != source.path) {
-                result.index.references.push_back(reference); // the other units' links
+        // The other units' links. A probe's base is the probe's alone (job_for), so its
+        // references are moved, not copied (D272).
+        if (result.index.probing) {
+            hold.moved = true;
+            result.index.references = std::move(base.index.references);
+            std::erase_if(result.index.references, [&](const SymbolReference& reference) {
+                return reference.file == source.path;
+            });
+        } else {
+            for (const auto& reference : base.index.references) {
+                if (reference.file != source.path) {
+                    result.index.references.push_back(reference);
+                }
             }
         }
         std::optional<PollObserver> hold_observer; // test hold inside the recheck
