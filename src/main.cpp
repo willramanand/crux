@@ -255,8 +255,29 @@ struct LlvmBuffer {
 };
 // H1.5 slice 5d (D83, D516): the `--fuzz-target=<fn>` function: `fn <fn>(data: Slice<u8>)` in the
 // root module, returning nothing; nullptr when there is none.
+// Slice 5e (D518): `<module>::<fn>` (what `crux fuzz` passes) names the same function when
+// <module> is the root module's name (`a.b` spelled `a::b`); another module is refused.
 const Function* fuzz_target_function(const Program& program, std::string_view name) {
-    for (const auto& f : program.units[0]->module.functions) {
+    // In a package build the root's name carries the package id (`<id>.<declared>`, modules.cpp):
+    // the declared name is what the user writes.
+    const auto& unit = *program.units[0];
+    const auto& root = unit.module;
+    if (const auto split = name.rfind("::"); split != std::string_view::npos) {
+        std::string_view declared = root.name;
+        const std::string prefix = unit.package_id + '.';
+        if (!unit.package_id.empty() && declared.starts_with(prefix)) {
+            declared.remove_prefix(prefix.size());
+        }
+        std::string spelled;
+        for (char c : declared) {
+            spelled += c == '.' ? std::string("::") : std::string(1, c);
+        }
+        if (name.substr(0, split) != spelled) {
+            return nullptr;
+        }
+        name = name.substr(split + 2);
+    }
+    for (const auto& f : root.functions) {
         if (f.name != name) {
             continue;
         }

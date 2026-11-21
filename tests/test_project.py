@@ -798,6 +798,57 @@ class ProjectTests(unittest.TestCase):
                 self.assertNotIn('memory',message); self.assertNotIn('ADDRESS',message)
                 self.assertIn('"thread"',message); self.assertIn('"address,fuzzer"',message)
 
+    def test_fuzz_project(self):
+        """H1.5 slice 5e (D518): fuzzer sets build only through `crux fuzz MODULE::FN` (build / run /
+        test refuse a flag or profile fuzzer set, PKG0001); `crux fuzz` takes only fuzzer sets and
+        one well-formed target; with a fuzzer set configured it builds, keeps the corpus in
+        target/fuzz/main.parse/corpus and finds the planted P0001 within 60 s."""
+        configured=os.environ.get('CRUX_TEST_SANITIZERS','').split()
+        self.assertIn('fuzz',self.invoke('capabilities')['commands'])
+        app=self.new('fuzz-app')
+        (app/'src/main.cx').write_text('module main;\n\nfn parse(data: Slice<u8>) {\n'
+                                       '    if (data.len() > 2) {\n        if (data[0] == 70) {\n'
+                                       '            if (data[1] == 85) {\n                if (data[2] == 90) {\n'
+                                       '                    var n: u8 = 255;\n                    n += data[0];\n'
+                                       '                }\n            }\n        }\n    }\n}\n\n'
+                                       'fn main(): i32 {\n    return 0;\n}\n')
+        manifest=app/'crux.toml'
+        base=manifest.read_text()
+        def refused(*args,needle):
+            failed=self.invoke(*args,'--manifest-path',manifest,'--offline',expected=1)
+            self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
+            self.assertIn(needle,failed['diagnostics'][0]['message'])
+        for command in ('build','run','test'):
+            for flag in ('--sanitize=fuzzer','--sanitize=address,fuzzer'):
+                with self.subTest(command=command,flag=flag):
+                    refused(command,flag,needle='crux fuzz')
+        manifest.write_text(base+'\n[profile.dev]\nsanitize = "address,fuzzer"\n')
+        refused('build',needle='crux fuzz')
+        manifest.write_text(base)
+        refused('fuzz','main::parse','--sanitize=address',needle='fuzzer')
+        refused('fuzz','main::parse','--sanitize=none',needle='fuzzer')
+        for bad in ((),('parse',),('main::',),('::parse',),('main:parse',),('a/b::c',),('main::parse','x::y')):
+            with self.subTest(target=bad):
+                refused('fuzz',*bad,needle='MODULE::FN')
+        refused('build','--','-runs=1',needle='does not apply')
+        fuzz_sets=[s for s in configured if 'fuzzer' in s]
+        if not fuzz_sets:
+            return
+        # Another module's target is cruxc's E0005 (root module only in H1.5).
+        failed=self.invoke('fuzz','helper::parse','--manifest-path',manifest,'--offline',expected=1)
+        self.assertIn('E0005',failed['compiler_report_json'])
+        run=subprocess.run([str(TOOL),'fuzz','main::parse','--manifest-path',str(manifest),'--offline',
+                            '--format','json','--','-max_total_time=60','-seed=1'],
+                           cwd=self.root,capture_output=True,text=True,timeout=180*SLOW)
+        self.assertNotEqual(run.returncode,0,run.stdout[-2000:])
+        report=json.loads(run.stdout)
+        self.assertIn('P0001',report['program_stderr'],report['program_stderr'][-2000:])
+        self.assertIn('main.cx:9',report['program_stderr'])
+        self.assertTrue((app/'target/fuzz/main.parse/corpus').is_dir())
+        self.assertTrue(any((app/'target/fuzz/main.parse/artifacts').glob('crash-*')))
+        exe=app/'.crux/build/fuzz-dev'/('main.parse'+('.exe' if os.name=='nt' else ''))
+        self.assertTrue(exe.is_file())
+
     def test_noop_build_runs_in_crux(self):
         """P1c 15 (D70): crux runs cruxc's no-op check (src/noop.hpp) in process. A hit spawns no
         compiler (phase `input_manifest`, no `compiler_build_and_link`), never maps LLVM, writes

@@ -6,6 +6,7 @@
 #include "project.hpp"
 #include "stack.hpp"
 
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -217,9 +218,10 @@ void help() {
            "  crux test [--release]  (standalone tests/*.cx programs; zero means success)\n"
            "  crux build|run|test [--debug[=none|lines|full]]  (debug info; bare = full; "
            "default: [profile.dev|release] debug, else dev full, release none)\n"
-           "  crux build|run|test [--sanitize=none|address|fuzzer|address,fuzzer]  (default: "
-           "[profile.dev|release] "
+           "  crux build|run|test [--sanitize=none|address]  (default: [profile.dev|release] "
            "sanitize, else none; crux capabilities lists the sets)\n"
+           "  crux fuzz MODULE::FN [--sanitize=fuzzer|address,fuzzer] [-- LIBFUZZER-ARGS]  "
+           "(default address,fuzzer; corpus target/fuzz/MODULE.FN/corpus)\n"
            "  crux doc [--out DIR] [--open]  (API doc site, default build/doc)\n"
            "  crux migrate [DIRECTORY]  (explicit legacy format migration)\n"
            "  crux fmt [FILE|DIR|@LIST]... [--check] [--config PATH]  (no operand = package)\n"
@@ -323,11 +325,20 @@ int run_project(int argc, char** argv) {
     }
     try {
         fs::path manifest = fs::current_path(), output, path, timings, doc_out;
-        std::vector<std::string> positional;
-        bool release = false, library = false, open_site = false;
+        std::vector<std::string> positional, fuzz_arguments;
+        bool release = false, library = false, open_site = false, passthrough = false;
         std::string target = host, error_limit, jobs, borrow_scale, debug, sanitize;
         for (int i = 2; i < argc; ++i) {
             const std::string arg = argv[i];
+            if (passthrough) {
+                fuzz_arguments.push_back(arg);
+                continue;
+            }
+            if (arg == "--") {
+                // Slice 5e: the rest goes to the libFuzzer binary (`crux fuzz` only).
+                passthrough = true;
+                continue;
+            }
             auto value = [&]() -> std::string {
                 if (i + 1 == argc) {
                     throw cp::Error("PKG0001", "missing value after " + arg);
@@ -420,7 +431,8 @@ int run_project(int argc, char** argv) {
                 << "{\"schema_version\":\"1.0\",\"component\":\"crux\",\"tool_version\":"
                    "\"" CRUX_COMPILER_VERSION
                    "\",\"compiler\":\"cruxc\",\"commands\":[\"new\",\"add\",\"fetch\",\"check\","
-                   "\"build\",\"run\",\"test\",\"plan\",\"doc\",\"migrate\",\"fmt\",\"lsp\","
+                   "\"build\",\"run\",\"test\",\"fuzz\",\"plan\",\"doc\",\"migrate\",\"fmt\","
+                   "\"lsp\","
                    "\"capabilities\"],"
                    "\"sources\":{\"path\":\"supported\",\"git\":\"unsupported\",\"registry\":"
                    "\"unsupported\"},"
@@ -443,7 +455,9 @@ int run_project(int argc, char** argv) {
                    "unsupported\"}\n";
             return 0;
         }
-        if ((report.command == "build" || report.command == "run" || report.command == "test") &&
+        const bool fuzz = report.command == "fuzz";
+        if ((report.command == "build" || report.command == "run" || report.command == "test" ||
+             fuzz) &&
             !crux::native_target_available(*selected)) {
             throw cp::Error("PKG0901",
                             "target is unavailable in this native host toolchain: " + target);
@@ -452,9 +466,43 @@ int run_project(int argc, char** argv) {
         if ((library && report.command != "new") || (!path.empty() && report.command != "add") ||
             ((!output.empty() || !timings.empty()) && !executable_command) ||
             ((release || !debug.empty() || !sanitize.empty()) && !executable_command &&
-             report.command != "test") ||
+             report.command != "test" && !fuzz) ||
+            (passthrough && !fuzz) ||
             ((!doc_out.empty() || open_site) && report.command != "doc")) {
             throw cp::Error("PKG0001", "option does not apply to the requested command");
+        }
+        // Slice 5e (D518): a fuzzer build has no `main` (libFuzzer owns it) and needs a target,
+        // so fuzzer sets build only through `crux fuzz`; `crux fuzz` takes only fuzzer sets.
+        const bool fuzzer_flag = sanitize.find("fuzzer") != std::string::npos;
+        if (fuzzer_flag && !fuzz) {
+            throw cp::Error("PKG0001", "fuzzer sanitizer sets build only through "
+                                       "`crux fuzz MODULE::FN`");
+        }
+        if (fuzz && !sanitize.empty() && !fuzzer_flag) {
+            throw cp::Error("PKG0001", "crux fuzz takes --sanitize=fuzzer or address,fuzzer");
+        }
+        std::string fuzz_target, fuzz_directory;
+        if (fuzz) {
+            // `<module>::<fn>` of identifier characters (it names a directory under target/fuzz).
+            // The directory name spells each `::` as `.` (`:` is not a Windows file name char).
+            const auto& name = positional.size() == 1 ? positional[0] : std::string();
+            for (size_t k = 0; k < name.size(); ++k) {
+                const bool scope = name.compare(k, 2, "::") == 0;
+                fuzz_directory += scope ? '.' : name[k];
+                k += scope ? 1 : 0;
+            }
+            bool valid = fuzz_directory.find('.') != std::string::npos &&
+                         fuzz_directory.front() != '.' && fuzz_directory.back() != '.' &&
+                         fuzz_directory.find("..") == std::string::npos;
+            for (char c : fuzz_directory) {
+                valid =
+                    valid && (std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '.');
+            }
+            if (!valid) {
+                throw cp::Error("PKG0001", "fuzz requires one target MODULE::FN");
+            }
+            fuzz_target = name;
+            positional.clear();
         }
         if (report.command == "new") {
             if (positional.size() != 1 || report.locked) {
@@ -486,13 +534,13 @@ int run_project(int argc, char** argv) {
             return 0;
         }
         static const std::set<std::string> graph_commands = {"fetch", "check", "build", "run",
-                                                             "test",  "plan",  "doc"};
+                                                             "test",  "plan",  "doc",   "fuzz"};
         if (!graph_commands.contains(report.command) || !positional.empty()) {
             throw cp::Error("PKG0901", "command is not implemented; consult crux capabilities");
         }
         const auto root = cp::discover(manifest);
         const bool prepare = report.command == "fetch" || report.command == "build" ||
-                             report.command == "run" || report.command == "test";
+                             report.command == "run" || report.command == "test" || fuzz;
         auto start = std::chrono::steady_clock::now();
         report.graph = cp::resolve(root, report.locked, prepare);
         report.phases.push_back(
@@ -539,7 +587,10 @@ int run_project(int argc, char** argv) {
                 guard_metadata(report_path, "timings report");
             }
             if (report.command != "check") {
-                if (destination.empty()) {
+                if (destination.empty() && fuzz) {
+                    destination = root / ".crux/build" / (release ? "fuzz-release" : "fuzz-dev") /
+                                  (fuzz_directory + executable_suffix);
+                } else if (destination.empty()) {
                     destination = root / ".crux/build" / (release ? "release" : "dev") /
                                   (entry.name + executable_suffix);
                 }
@@ -568,12 +619,24 @@ int run_project(int argc, char** argv) {
             if (sanitize_set == "none" || report.command == "check") {
                 sanitize_set.clear();
             }
+            // Slice 5e (D518): `crux fuzz` = flag, else a fuzzer profile set, else
+            // address,fuzzer; a profile fuzzer set never reaches build / run / test.
+            const bool fuzzer_set = sanitize_set.find("fuzzer") != std::string::npos;
+            if (fuzz && !fuzzer_set) {
+                sanitize_set = "address,fuzzer";
+            } else if (!fuzz && fuzzer_set) {
+                throw cp::Error("PKG0001", "fuzzer sanitizer sets build only through "
+                                           "`crux fuzz MODULE::FN`");
+            }
+            // The key cruxc derives for a fuzzer build (D516), for the in-process no-op check.
+            const std::string sanitize_key =
+                fuzz ? sanitize_set + " target=" + fuzz_target : sanitize_set;
             // D70: the no-op check cruxc would run first, run here: a hit spawns no compiler.
             start = std::chrono::steady_clock::now();
             if (report.command != "check") {
                 if (auto hit =
                         noop_in_process(compiler, plan_text, entry.entry, cache_root, destination,
-                                        report_path, release, debug_level, sanitize_set, jobs,
+                                        report_path, release, debug_level, sanitize_key, jobs,
                                         borrow_scale, *selected, report.json)) {
                     report.compiler = std::move(hit->output);
                     report.phases.push_back({"input_manifest", elapsed(start), true});
@@ -604,6 +667,9 @@ int run_project(int argc, char** argv) {
                 if (!sanitize_set.empty()) {
                     command.push_back("--sanitize=" + sanitize_set);
                 }
+                if (fuzz) {
+                    command.push_back("--fuzz-target=" + fuzz_target);
+                }
                 if (!report_path.empty()) {
                     command.insert(command.end(), {"--timings", report_path.string()});
                 }
@@ -632,6 +698,27 @@ int run_project(int argc, char** argv) {
                 start = std::chrono::steady_clock::now();
                 report.program =
                     crux::capture_process({destination.string()}, program_output_limit);
+                report.phases.push_back({"execution", elapsed(start), std::nullopt});
+                return report.program->exit_code;
+            }
+            if (fuzz) {
+                // Slice 5e (D518): libFuzzer keeps its corpus in target/fuzz/<M.F>/corpus and
+                // writes findings (crash-<sha1>) to target/fuzz/<M.F>/artifacts/; a finding is a
+                // non-zero exit. The user's `-- args` follow ours (libFuzzer: last flag wins).
+                const auto base = root / "target" / "fuzz" / fuzz_directory;
+                const auto inside = fs::path("target") / "fuzz" / fuzz_directory;
+                crux::require_no_links(root, inside, "fuzz directory");
+                fs::create_directories(base / "corpus");
+                fs::create_directories(base / "artifacts");
+                crux::require_no_links(root, inside / "corpus", "fuzz corpus directory");
+                crux::require_no_links(root, inside / "artifacts", "fuzz artifact directory");
+                std::vector<std::string> run{destination.string(),
+                                             "-artifact_prefix=" +
+                                                 ((base / "artifacts").string() + "/")};
+                run.insert(run.end(), fuzz_arguments.begin(), fuzz_arguments.end());
+                run.push_back((base / "corpus").string());
+                start = std::chrono::steady_clock::now();
+                report.program = crux::capture_process(run, program_output_limit);
                 report.phases.push_back({"execution", elapsed(start), std::nullopt});
                 return report.program->exit_code;
             }
