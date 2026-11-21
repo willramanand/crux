@@ -815,3 +815,26 @@ Calls (planner defaults, lead-accepted 2026-11-21; user may overrule):
   programs, 74 lines per engine) DENSE 0 diffs and SPARSE 0 diffs vs main tip (so D189 cost no extra runs
   there); `test_addressed_miss_runs_dense` (fault: misses f / bad / g, diagnostics + verdicts == dense; real A:
   0 misses).
+
+### sp6d4 (branch `r4ap-sp6d4`; index-only prune, sparse only)
+- Review carry first: D403 (A-miss dense rerun gets a fresh full budget; `test_addressed_miss_full_budget` =
+  580 loan-free defers x 580 joins, ~3.4M dense units, fails on old with E0002 5200319 > 5200000); D401 comment.
+- `prune` visit: holder with references dead at the point -> sparse + not in A: index drop only (references
+  stay stale); dense or in A: today's clear. `died()` + `dropped` unchanged. CLOSE_CHECK holder hook in
+  `active` allows an unindexed holder iff sparse + not in A; prune's own hook (walks the index) unchanged.
+- Seam paths (reviewer nit): with I4 strict (index == dense index after every step) a join's two sides agree on
+  which holders are live, so a side indexing x while the other holds stale x only arises at short-circuit joins
+  (`&&` / `||` / `??`, the right operand's prunes), where the stale side's refs == the pre-operand refs (no Kill
+  inside an operand). Revive needs a partial write to a dead holder: struct / enum fields cannot hold references
+  (E0204), generic structs are E0901, projected targets and `&mut` receivers are in A (D401). So unite mask,
+  revive and the `==` index compare change storage only, never a verdict: `test_dead_holder_field_write` /
+  `test_masked_join` (7 shapes, CLOSE_CHECK on, sparse == dense incl. real E0202) pass with all three paths off
+  too, chain(60) units unchanged (164246; recorded, not a gate; debt line). The CLOSE_CHECK adaptation is
+  load-proven: with it off both tests fail ("holder missing from the holder index").
+- Check (Debug, fast): --oracle hard 0 soft 0 (replays 254, misses 0); vs sp6base SPARSE hard 0 soft 105 (all
+  `moved here`); SPARSE + CLOSE_CHECK and CROSSCHECK + CLOSE_CHECK fast ctest: only E9000 = the two A-fault
+  harness tests (CLOSE_CHECK turns a miss into E9000 by design; they now pin CLOSE_CHECK=0), else 0.
+- Bench units (SPARSE, old prune -> index-only, same tree): breaks 15/30/60/120 5302/15467/50775/181027 ->
+  4177/10967/32775/109027 (4n/n 9.58 -> 7.85 @60); depth + nloops2 equal; nloops3 120 429613 -> 430058 (+0.1%); MISS:
+  chain 60 156466 -> 164270 (+5.0%), 120 888825 -> 918829 (+3.4%) > +1% gate (runs 126 equal, tables 7646 ->
+  7792; not the seam paths: units equal with them off) -> slice 2.

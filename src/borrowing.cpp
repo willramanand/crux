@@ -1936,9 +1936,11 @@ class BorrowChecker {
             }
         }
         if (close_check()) {
-            // Test hook: the holder index must cover every local that holds a reference.
+            // Test hook: the holder index must cover every local that holds a reference, but
+            // for the sparse engine's stale references (not indexed, outside A; sp6d4 D186).
             state.for_each_local([&](int id, const Local& local) {
-                if (!local.value.references.empty() && !state.borrowers().contains(id)) {
+                if (!local.value.references.empty() && !state.borrowers().contains(id) &&
+                    (engine != Engine::sparse || liveness->addressed(id))) {
                     throw std::logic_error(
                         "internal error: a reference holder is missing from the holder index");
                 }
@@ -2059,7 +2061,13 @@ class BorrowChecker {
             }
             const auto* local = state.local(id);
             if (local && !local->value.references.empty()) {
-                state.local_mut(id).value.references.clear();
+                // sp6d4 (D186): the sparse engine drops a holder outside A from the index only;
+                // its references stay as stale storage the view masks (unite, local_mut, ==),
+                // so the trie is not unshared per death. A loan root (A) keeps the clear: loan
+                // paths read its references without the index.
+                if (engine != Engine::sparse || liveness->addressed(id)) {
+                    state.local_mut(id).value.references.clear();
+                }
                 borrow_sparse::died(id);
                 dropped.insert(id);
             } else if (state.borrowers().contains(id)) {

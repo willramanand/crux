@@ -160,7 +160,8 @@ class HookTests(unittest.TestCase):
         pick = lambda lines: [(l["function"], l["verdict"], l.get("code"), l.get("span")) for l in lines]
         _, dense = self.check(text, "dense", engine_env={})
         _, fault = self.check(text, "fault", engine_env={"CRUX_INTERNAL_BORROW_SPARSE": "1",
-                                                         "CRUX_INTERNAL_BORROW_SPARSE_FAULT": "addressed"})
+                                                         "CRUX_INTERNAL_BORROW_SPARSE_FAULT": "addressed",
+                                                         "CRUX_INTERNAL_CLOSE_CHECK": "0"})  # (E9000 first)
         _, real = self.check(text, "real", engine_env={"CRUX_INTERNAL_BORROW_SPARSE": "1"})
         self.assertEqual(fault.returncode, 1, fault.stdout[:1500])
         self.assertEqual(json.loads(fault.stdout)["diagnostics"], json.loads(dense.stdout)["diagnostics"])
@@ -184,7 +185,8 @@ class HookTests(unittest.TestCase):
         _, dense = self.check(text, "dense", "--borrow-work-scale", "1", engine_env={})
         _, fault = self.check(text, "fault", "--borrow-work-scale", "1",
                               engine_env={"CRUX_INTERNAL_BORROW_SPARSE": "1",
-                                          "CRUX_INTERNAL_BORROW_SPARSE_FAULT": "addressed"})
+                                          "CRUX_INTERNAL_BORROW_SPARSE_FAULT": "addressed",
+                                          "CRUX_INTERNAL_CLOSE_CHECK": "0"})
         self.assertEqual(dense.returncode, 0, dense.stdout[:1500])
         self.assertEqual(fault.returncode, 0, fault.stdout[:1500])
         self.assertEqual(pick(self.lines("fault")), pick(self.lines("dense")))
@@ -192,6 +194,48 @@ class HookTests(unittest.TestCase):
         self.assertIs(g.get("miss"), True)
         self.assertGreater(g["units"], 5_200_000)
         self.assertLessEqual(g["units"], 2 * 5_200_000)
+
+    def stale_shapes(self, shapes, expect):
+        # sp6d4 (D186): the sparse engine drops a dead holder outside A from the index only (its references stay
+        # stale). Verdicts / codes / spans == dense, CLOSE_CHECK on (index covers every holder but stale ones).
+        pick = lambda lines: [(l["function"], l["verdict"], l.get("code"), l.get("span")) for l in lines]
+        for name, body in shapes.items():
+            text = "module hook; struct P { v: i32; } " + body + " fn main() {}"
+            _, dense = self.check(text, f"{name}-d", engine_env={"CRUX_INTERNAL_CLOSE_CHECK": "1"})
+            _, sparse = self.check(text, f"{name}-s", engine_env={"CRUX_INTERNAL_BORROW_SPARSE": "1",
+                                                                   "CRUX_INTERNAL_CLOSE_CHECK": "1"})
+            self.assertEqual(sparse.returncode, dense.returncode, (name, sparse.stdout[:1500]))
+            self.assertEqual(json.loads(sparse.stdout)["diagnostics"], json.loads(dense.stdout)["diagnostics"], name)
+            self.assertEqual(pick(self.lines(f"{name}-s")), pick(self.lines(f"{name}-d")), name)
+            self.assertEqual([l.get("code") for l in self.lines(f"{name}-s") if l["function"] == "g"],
+                             [expect[name]], name)
+            self.assertNotIn("E9000", sparse.stdout, name)
+            self.assertNotIn("internal error", sparse.stderr + sparse.stdout, name)
+
+    def test_dead_holder_field_write(self):
+        # `r` (not in A) takes `&x` and dies at its last read: sparse keeps the reference stale outside the index
+        # (dense cleared it), then a field write and a write to `x` follow before the inner Close: no spurious
+        # E0202 / E0204, CLOSE_CHECK allows the stale holder. Plan shape `s.p = &x` is not expressible (struct
+        # fields cannot hold references, E0204), so the revive path stays unreachable (Notes sp6d4).
+        # `live`: r read after the write -> the real E0202 on both engines.
+        inner = "var x: i32 = 0; var s = P { v: 1 }; let r: &i32 = &x; discard r; s.v = 2; x = 3; "
+        self.stale_shapes({
+            "dead": "fn g() { { " + inner + "discard s.v; } }",
+            "loop": "fn g(c: bool) { while (c) { " + inner + "if (c) { break; } discard s.v; } }",
+            "live": "fn g() { { " + inner + "discard s.v; discard r; } }",
+        }, {"dead": None, "loop": None, "live": "E0202"})
+
+    def test_masked_join(self):
+        # The holder dies on one arm (stale `&x`) and is rewritten + read on the other (its leaf differs: `&y`);
+        # the join meets an unindexed side (D186 unite mask). `live`: read after the join -> real E0202.
+        pre = "var x: i32 = 0; var y: i32 = 0; var r: &i32 = &x; "
+        arms = "if (c) { discard r; } else { r = &y; discard r; } "
+        self.stale_shapes({
+            "arms": "fn g(c: bool) { " + pre + arms + "x = 1; y = 2; }",
+            "rejoin": "fn g(c: bool) { " + pre + "if (c) { discard r; r = &y; } else { discard r; } y = 1; }",
+            "live": "fn g(c: bool) { " + pre + arms + "x = 1; discard r; }",
+            "loop_join": "fn g(c: bool) { " + pre + "while (c) { r = &x; " + arms + "x = 1; y = 2; } }",
+        }, {"arms": None, "rejoin": None, "live": "E0202", "loop_join": None})
 
     def test_two_phases(self):
         # sp6c (D161 D162): the sparse engine runs phase 1 with the region checks off, then one RPO
