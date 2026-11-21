@@ -458,6 +458,124 @@ def run_cancelled(crux, work, poll, checker):
         print(f"cancelled recheck at poll {poll}: ok")
 
 
+# ----- refusal rules (D241) -----
+def expect_fallback(session, checker, path, label, reasons, code=None):
+    """The edit's analysis equals a full one, is not a root recheck, records one of `reasons` as
+    its fallback, and (when given) reports `code` like the full analysis does."""
+    current = session.dump(path)
+    ok = checker.check(session, path, label, root_only=False)
+    problems = []
+    if current is None:
+        problems.append("no analysis")
+    else:
+        if current["incremental"]:
+            problems.append("expected a full analysis, got a root recheck")
+        if current["fallback"] not in reasons:
+            problems.append(f"fallback {current['fallback']!r}, expected one of {reasons}")
+        if code and not any(line.startswith(code + " ") for line in current["state"]["raw_diagnostics"]):
+            problems.append(f"no {code} among {current['state']['raw_diagnostics']}")
+    if problems:
+        checker.failures += 1
+        print(f"FAIL {label}")
+        for line in problems:
+            print("  " + line)
+    return ok and not problems
+
+
+def expect_recheck(session, checker, path, label):
+    return checker.check(session, path, label, root_only=True)
+
+
+def run_refusals(crux, work, checker):
+    """Each D241 refusal rule, one edit at a time against the oracle: the edit must run full, with
+    the rule's reason, and equal a full analysis (which shows what the recheck would have missed)."""
+    failures_before = checker.failures
+    root = work / "refusals"
+    if root.exists():
+        shutil.rmtree(root)
+    root.mkdir(parents=True)
+    lib = root / "lib.cx"
+    lib.write_text(LIB, encoding="utf-8")
+    main = root / "main.cx"
+    main.write_text(MAIN, encoding="utf-8")
+    session = Session(crux, root)
+    edit = [0]
+
+    def touch(text=MAIN):
+        edit[0] += 1  # every edit a new text: a literal in a trailing helper
+        session.change(main, text + f"\nfn tick(): u64 {{ return {edit[0]}; }}\n")
+
+    try:
+        session.open(main, MAIN)
+        checker.check(session, main, "refusals open", root_only=False)
+        touch()
+        expect_recheck(session, checker, main, "refusals warm")
+        # A declaration the import alias `lib` takes: the loader reports E0101, a recheck would not.
+        for declaration in ("fn lib(): u64 { return 0; }", "struct lib { a: u64; }"):
+            touch(MAIN + declaration + "\n")
+            expect_fallback(session, checker, main, f"refusals alias clash {declaration!r}",
+                            ("import name",), "E0101")
+            touch()
+            expect_recheck(session, checker, main, f"refusals after alias clash {declaration!r}")
+        # A probe the loader made answers differently now: the entry's counterpart main.crn on disk.
+        counterpart = root / "main.crn"
+        counterpart.write_text("module main;\n", encoding="utf-8")
+        touch()
+        expect_fallback(session, checker, main, "refusals counterpart main.crn created", ("inputs",), "E0115")
+        counterpart.unlink()
+        touch()
+        # The failed analysis left no base: the one before it (no main.crn) serves again.
+        checker.check(session, main, "refusals counterpart main.crn removed", root_only=False)
+        touch()
+        expect_recheck(session, checker, main, "refusals after counterpart")
+        # The missing lib.crn the loader probed is opened (open documents count as files).
+        legacy = root / "lib.crn"
+        session.open(legacy, "module lib;\n")
+        touch()
+        expect_fallback(session, checker, main, "refusals lib.crn opened", ("inputs",), "E0115")
+        session.close(legacy)
+        touch()
+        checker.check(session, main, "refusals lib.crn closed", root_only=False)
+        touch()
+        expect_recheck(session, checker, main, "refusals after lib.crn")
+        # Another target profile: every document restales; the next edit must not reuse the base.
+        session._both("workspace/didChangeConfiguration", {"settings": {"crux": {"target": "linux-x64"}}})
+        session.dump(main)
+        touch()
+        expect_recheck(session, checker, main, "refusals after target change")
+        session._both("workspace/didChangeConfiguration", {"settings": {"crux": {"target": "macos-arm64"}}})
+        touch()
+        expect_fallback(session, checker, main, "refusals target changed before the edit", ("target",))
+    finally:
+        session.stop()
+    # The project context: a manifest edit changes the plan (package version), so the base's
+    # project identity no longer matches.
+    root = work / "refusals-project"
+    if root.exists():
+        shutil.rmtree(root)
+    (root / "src").mkdir(parents=True)
+    manifest = root / "crux.toml"
+    manifest.write_text('[package]\nname = "demo"\nversion = "0.1.0"\n', encoding="utf-8")
+    (root / "src" / "lib.cx").write_text(LIB, encoding="utf-8")
+    main = root / "src" / "main.cx"
+    main.write_text(MAIN, encoding="utf-8")
+    session = Session(crux, root)
+    try:
+        session.open(main, MAIN)
+        checker.check(session, main, "refusals project open", root_only=False)
+        touch()
+        expect_recheck(session, checker, main, "refusals project warm")
+        manifest.write_text('[package]\nname = "demo"\nversion = "0.2.0"\n', encoding="utf-8")
+        touch()
+        expect_fallback(session, checker, main, "refusals manifest changed", ("project", "not reusable"))
+        touch()
+        expect_recheck(session, checker, main, "refusals project after manifest")
+    finally:
+        session.stop()
+    if checker.failures == failures_before:
+        print("refusals: ok")
+
+
 BOUNDED_STRUCTS = 60
 BOUNDED_EDITS = 300
 
@@ -521,6 +639,7 @@ def main(argv=None):
     parser.add_argument("--sequences", type=int, default=300)
     parser.add_argument("--seed", type=int, default=241)
     parser.add_argument("--cancelled-only", action="store_true", help="only the cancelled-recheck runs")
+    parser.add_argument("--refusals-only", action="store_true", help="only the refusal-rule runs")
     args = parser.parse_args(argv)
     crux = Path(args.crux).resolve()
     work = Path(args.work).resolve()
@@ -528,6 +647,10 @@ def main(argv=None):
     rng = random.Random(args.seed)
     checker = Checker()
     bounded = True
+    run_refusals(crux, work, checker)
+    if args.refusals_only:
+        print(f"{checker.edits} edits, {checker.failures} failures")
+        return 1 if checker.failures else 0
     if not args.cancelled_only:
         shapes = args.sequences // 5
         projects = (3, 4, 5)
