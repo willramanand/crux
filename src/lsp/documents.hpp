@@ -16,6 +16,7 @@ class Overlays final : public SourceProvider {
         return found == texts.end() ? nullptr : found->second.get();
     }
 };
+struct HintIndex; // features_hints.cpp
 struct Analysis {
     int64_t version = 0;
     std::unique_ptr<Source> source;
@@ -41,6 +42,8 @@ struct Analysis {
     // Own-file diagnostics with an explanation, by span (hover, D344); ids index
     // source->diagnostics.
     std::optional<IntervalIndex> explained_spans;
+    // Inlay hint lookup (D367): own-file references by end, call spans; built on first use.
+    std::shared_ptr<const HintIndex> hint_index;
     // Root recheck (editor-tooling-r3.md R3c.2, D241-D244). `incremental`: this analysis
     // rechecked units[0] of an earlier one's program (`units_checked` = 1) instead of loading
     // and checking every unit; `fallback`: why an offered earlier analysis was not reused.

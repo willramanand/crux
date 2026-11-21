@@ -43,6 +43,7 @@ class Server {
         int64_t analyses_started = 0;   // document analyses handed to the worker
         int64_t cancelled_analyses = 0; // superseded or preempted jobs that stopped early
         int64_t position_indexes = 0;   // interval indexes built for resolve_at
+        int64_t hint_references = 0;    // references an inlay hint request looked at (D367)
         int64_t truncated_responses = 0;
         int64_t probe_analyses = 0;      // completion re-analyses with the probe identifier (D207)
         int64_t probe_hits = 0;          // completions whose probe the checker recorded

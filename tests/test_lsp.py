@@ -3475,6 +3475,27 @@ class LspTests(unittest.TestCase):
         self.assertEqual(bad['error']['code'],-32602)
         self.assertEqual(client.stop(),0)
 
+    def test_inlay_hints_range_visits_only_nearby_references(self):
+        # D367: a range near the end looks at the references ending inside it plus the calls
+        # whose arguments reach into it, not every reference before the range end.
+        body=''.join(f'    var v{i}: i32 = add({i}, {i});\n' for i in range(300))
+        text=('module main;\n\nfn add(left: i32, right: i32): i32 {\n    return left + right;\n}\n\n'
+              'fn main(): i32 {\n'+body+'    return add(\n        1,\n        2);\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client(options={'crux':{'testing':True}})
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        visited=lambda: client.result('crux/stats',{})['hint_references']
+        before=visited()
+        start=text.index('        2);')
+        # The callee `add(` sits on the line above the range: its argument still gets a label.
+        self.assertEqual([h[0] for h in self.hints(client,main,text,start)],['right:'])
+        self.assertLessEqual(visited()-before,4)
+        before=visited()
+        self.assertEqual(len(self.hints(client,main,text)),2*301)
+        self.assertGreaterEqual(visited()-before,600)
+        self.assertEqual(client.stop(),0)
+
     def test_inlay_hints_label_the_receiver_of_a_type_qualified_call(self):
         # D362: `Inventory.pick(&inv, 2)` passes the receiver as its first argument, so it is
         # labelled; `inv.pick(2)` leaves it implied.

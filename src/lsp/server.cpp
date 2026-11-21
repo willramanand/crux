@@ -509,6 +509,7 @@ Json Server::stats_result(const Json&) {
         .set("analysis_holds", Json::number(analysis_holds()))
         .set("analyzing", Json::boolean(in_flight.has_value()))
         .set("position_indexes", Json::number(stats.position_indexes))
+        .set("hint_references", Json::number(stats.hint_references))
         .set("truncated_responses", Json::number(stats.truncated_responses))
         .set("probe_analyses", Json::number(stats.probe_analyses))
         .set("probe_hits", Json::number(stats.probe_hits))

@@ -53,6 +53,50 @@ bool type_qualified(const std::string& text, size_t callee, const std::string& n
 }
 } // namespace
 
+// D367: per analysis, the text scan (call frames), own-file references with a usable span by
+// end offset, and each call reference's [callee end, argument list end] for the range start.
+struct HintIndex {
+    TextScan scan;
+    std::vector<uint32_t> by_end; // reference ids, ascending span.end
+    IntervalIndex calls;          // id = reference id
+};
+namespace {
+std::shared_ptr<const HintIndex> build_hint_index(const Analysis& analysis) {
+    auto index = std::make_shared<HintIndex>();
+    const auto& text = analysis.source->text;
+    const auto& path = analysis.source->path;
+    const auto& references = analysis.index.references;
+    index->scan = scan_text(text);
+    const auto& frames = index->scan.frames;
+    std::vector<IntervalIndex::Entry> calls;
+    for (size_t id = 0; id < references.size(); ++id) {
+        const auto& reference = references[id];
+        if (reference.file != path || reference.span.end <= reference.span.start ||
+            reference.span.end > text.size()) {
+            continue;
+        }
+        index->by_end.push_back(static_cast<uint32_t>(id));
+        if (reference.kind != SymbolReference::Function &&
+            reference.kind != SymbolReference::Method) {
+            continue;
+        }
+        const auto open = skip_space(text, reference.span.end, text.size());
+        const auto frame =
+            std::lower_bound(frames.begin(), frames.end(), open,
+                             [](const ScanFrame& f, size_t at) { return f.start < at; });
+        if (open < text.size() && text[open] == '(' && frame != frames.end() &&
+            frame->start == open && frame->end != TextScan::unclosed) {
+            calls.push_back({reference.span.end, frame->end, id});
+        }
+    }
+    std::stable_sort(index->by_end.begin(), index->by_end.end(), [&](uint32_t a, uint32_t b) {
+        return references[a].span.end < references[b].span.end;
+    });
+    index->calls = IntervalIndex(std::move(calls));
+    return index;
+}
+} // namespace
+
 bool Server::apply_hint_settings(const Json* settings) {
     bool changed = false;
     const auto apply = [&](const char* key, bool& value) {
@@ -84,14 +128,29 @@ Json Server::inlay_hints(Document& document, const Json& params) {
     const auto inside = [&](size_t offset) { return *from <= offset && offset <= *to; };
     const auto& path = analysis->source->path;
     std::vector<Hint> hints;
-    std::optional<TextScan> scan; // built on the first call that needs its arguments
-    for (const auto& reference : analysis->index.references) {
-        // A call's arguments follow its callee: a callee before the range may still have
-        // arguments inside it, so calls are range-tested per argument below.
-        if (reference.file != path || reference.span.end <= reference.span.start ||
-            reference.span.end > text.size() || reference.span.end > *to) {
-            continue;
+    if (!analysis->hint_index) {
+        analysis->hint_index = build_hint_index(*analysis);
+    }
+    const auto& index = *analysis->hint_index;
+    const auto* scan = &index.scan;
+    const auto& references = analysis->index.references;
+    // D367: only references ending inside the range, plus calls whose callee ends before it
+    // and whose argument list reaches into it, instead of every reference before the end.
+    std::vector<uint32_t> visit;
+    for (const auto id : index.calls.containing(*from)) {
+        if (references[id].span.end < *from) {
+            visit.push_back(static_cast<uint32_t>(id));
         }
+    }
+    const auto first =
+        std::lower_bound(index.by_end.begin(), index.by_end.end(), *from,
+                         [&](uint32_t id, size_t at) { return references[id].span.end < at; });
+    for (auto at = first; at != index.by_end.end() && references[*at].span.end <= *to; ++at) {
+        visit.push_back(*at);
+    }
+    stats.hint_references += static_cast<int64_t>(visit.size());
+    for (const auto id : visit) {
+        const auto& reference = references[id];
         const bool declaration = reference.target == path &&
                                  reference.span.start == reference.declaration.start &&
                                  reference.span.end == reference.declaration.end;
@@ -122,9 +181,6 @@ Json Server::inlay_hints(Document& document, const Json& params) {
         const auto callee = function_at(*analysis->program, reference);
         if (!callee) {
             continue;
-        }
-        if (!scan) {
-            scan = scan_text(text);
         }
         const auto frame_at =
             std::lower_bound(scan->frames.begin(), scan->frames.end(), open,
