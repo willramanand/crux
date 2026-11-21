@@ -236,6 +236,22 @@ int run(int argc, char** argv) {
         std::fprintf(stderr, "anchors: heading id repeated across bodies\n%s\n",
                      twins_html.c_str());
     }
+    // D352: heading-id dedupe state is the caller's per page: a fresh page renders a body the
+    // same way twice; only a shared set (one page) makes the second body's id `-2`.
+    {
+        const std::set<std::string, std::less<>> items = {"get"};
+        const std::string body = "<h2 id=\"notes\">N</h2><h2 id=\"get\">G</h2>";
+        std::set<std::string, std::less<>> first_page, second_page;
+        const auto first = crux::doc::dedupe_heading_ids(body, items, first_page);
+        const auto again = crux::doc::dedupe_heading_ids(body, items, second_page);
+        const auto shared = crux::doc::dedupe_heading_ids(body, items, first_page);
+        if (first != again || first != "<h2 id=\"notes\">N</h2><h2 id=\"doc-get\">G</h2>" ||
+            shared != "<h2 id=\"notes-2\">N</h2><h2 id=\"doc-get-2\">G</h2>") {
+            ++failures;
+            std::fprintf(stderr, "anchors: heading dedupe not per page\n%s\n%s\n%s\n",
+                         first.c_str(), again.c_str(), shared.c_str());
+        }
+    }
     std::printf("%d failures, %d markdown cases\n", failures, cases);
     return failures ? 1 : 0;
 }

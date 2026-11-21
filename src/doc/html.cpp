@@ -312,7 +312,7 @@ class Renderer {
     std::map<std::string, std::string, std::less<>> source_pages_; // file -> page path
     std::set<std::string, std::less<>> taken_;                     // case-folded page paths
     std::map<std::string, std::set<std::string, std::less<>>, std::less<>> anchors_; // page -> ids
-    // Page -> heading ids earlier bodies took (D350); filled while pages render.
+    // Page -> heading ids earlier bodies on it took (D350); reset per page render (D352).
     mutable std::map<std::string, std::set<std::string, std::less<>>, std::less<>> headings_;
 
     // `dir + stem + ".html"`, with `-2`, `-3`, ... when the case-folded path is taken.
@@ -378,40 +378,17 @@ class Renderer {
     // `## get` never shadows the item `get`. Links stay: `](#get)` names the item (the anchor the
     // page owns), `](#doc-get)` the heading.
     // D350: a heading id an earlier body on the same page already holds takes `-2`, `-3`, ...
+    // D352: the page's taken ids reset when the page starts rendering (begin_page), so a page
+    // renders the same however often or in whatever order pages render.
     std::string rename_headings(std::string html, std::string_view page_path) const {
         static const std::set<std::string, std::less<>> none;
         auto taken = anchors_.find(page_path);
-        const auto& items = taken == anchors_.end() ? none : taken->second;
-        auto& used = headings_[std::string(page_path)];
-        std::set<std::string, std::less<>> ids;
-        for (size_t at = 0; (at = html.find("<h", at)) != std::string::npos; ++at) {
-            if (at + 8 < html.size() && html.compare(at + 3, 5, " id=\"") == 0) {
-                ids.insert(html.substr(at + 8, html.find('"', at + 8) - at - 8));
-            }
-        }
-        std::set<std::string, std::less<>> finals;
-        for (const auto& id : std::set<std::string, std::less<>>(ids)) {
-            const bool item = items.contains(id);
-            if (!item && !used.contains(id)) {
-                finals.insert(id);
-                continue;
-            }
-            const std::string base = item ? "doc-" + id : id;
-            std::string fresh = base;
-            for (int n = 2; ids.contains(fresh) || items.contains(fresh) || used.contains(fresh) ||
-                            finals.contains(fresh);
-                 ++n) {
-                fresh = base + "-" + std::to_string(n);
-            }
-            finals.insert(fresh);
-            ids.insert(fresh);
-            const std::string from = "id=\"" + id + "\"", to = "id=\"" + fresh + "\"";
-            for (size_t at = 0; (at = html.find(from, at)) != std::string::npos; at += to.size()) {
-                html.replace(at, from.size(), to);
-            }
-        }
-        used.insert(finals.begin(), finals.end());
-        return html;
+        return dedupe_heading_ids(std::move(html), taken == anchors_.end() ? none : taken->second,
+                                  headings_[std::string(page_path)]);
+    }
+
+    void begin_page(std::string_view page_path) const {
+        headings_[std::string(page_path)].clear();
     }
 
     std::string href(std::string_view id, std::string_view page) const {
@@ -726,6 +703,7 @@ class Renderer {
     }
 
     std::string all_page() const {
+        begin_page("all.html");
         std::string out = "<h1>All items</h1><table>";
         for (const auto& entry : entries()) {
             out += "<tr><td><a href=\"" + escape(href(entry.path, "all.html")) + "\"><code>" +
@@ -751,6 +729,7 @@ class Renderer {
     }
 
     std::string index() const {
+        begin_page("index.html");
         std::string body_html =
             "<h1>" + escape(package_) +
             (version_.empty() ? "" : " <span class=\"muted\">" + escape(version_) + "</span>") +
@@ -771,6 +750,7 @@ class Renderer {
 
     std::string module_page(const ModuleDoc& module) {
         const auto& path = urls_.at(module.path);
+        begin_page(path);
         std::string out = "<h1>module <code>" + escape(module.path) + "</code></h1>\n" +
                           body(module.block.doc, module.block, path) + tags(module.block, path);
         static const std::vector<std::pair<std::string_view, std::string_view>> kinds = {
@@ -796,6 +776,7 @@ class Renderer {
     }
 
     std::string type_page_html(const ModuleDoc& module, const Item& type, const std::string& path) {
+        begin_page(path);
         std::string out = "<h1>" + escape(type.kind) + " <code>" + escape(type.id) + "</code>" +
                           badges(type) + "</h1>\n" + source_link(type, path) +
                           "<pre class=\"sig\"><code>" + signature(type, module.path, path) +
@@ -851,6 +832,39 @@ class Renderer {
 };
 
 } // namespace
+
+std::string dedupe_heading_ids(std::string html, const std::set<std::string, std::less<>>& items,
+                               std::set<std::string, std::less<>>& used) {
+    std::set<std::string, std::less<>> ids;
+    for (size_t at = 0; (at = html.find("<h", at)) != std::string::npos; ++at) {
+        if (at + 8 < html.size() && html.compare(at + 3, 5, " id=\"") == 0) {
+            ids.insert(html.substr(at + 8, html.find('"', at + 8) - at - 8));
+        }
+    }
+    std::set<std::string, std::less<>> finals;
+    for (const auto& id : std::set<std::string, std::less<>>(ids)) {
+        const bool item = items.contains(id);
+        if (!item && !used.contains(id)) {
+            finals.insert(id);
+            continue;
+        }
+        const std::string base = item ? "doc-" + id : id;
+        std::string fresh = base;
+        for (int n = 2; ids.contains(fresh) || items.contains(fresh) || used.contains(fresh) ||
+                        finals.contains(fresh);
+             ++n) {
+            fresh = base + "-" + std::to_string(n);
+        }
+        finals.insert(fresh);
+        ids.insert(fresh);
+        const std::string from = "id=\"" + id + "\"", to = "id=\"" + fresh + "\"";
+        for (size_t at = 0; (at = html.find(from, at)) != std::string::npos; at += to.size()) {
+            html.replace(at, from.size(), to);
+        }
+    }
+    used.insert(finals.begin(), finals.end());
+    return html;
+}
 
 std::string module_stem(std::string_view module_id) {
     std::string out;
