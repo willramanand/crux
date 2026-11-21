@@ -272,7 +272,8 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
      full fails; any E0002 reruns full, so it never fails where full passes.
 244. D244 (R3c.2): counters + dump. `crux/stats`: `finished_analyses` (was `full_analyses`: every finished non-probe
      job), `full_analyses` / `incremental_analyses` (of those with a result), `units_rechecked` (units the rechecks
-     checked), `fallbacks` {reason: count}. Testing-only `crux/dumpAnalysis {textDocument, full?}` -> `{state,
+     checked), `fallbacks` {reason: count}, `interned_type_name_bytes` (composite name bytes the worker's interning
+     table held after the latest finished analysis; per-thread, so the worker records it). Testing-only `crux/dumpAnalysis {textDocument, full?}` -> `{state,
      incremental, units_checked, fallback}`: state = version, complete, LSP + raw diagnostics (report order),
      references, imports, units (load order), nominal + shape keys (shapes by spelling, not creator), layouts, root
      function signatures + parameter-replacement bits, root inactive spans, result positions (sorted lists); `full`
@@ -581,7 +582,10 @@ re-pinned after any grammar commit is rewritten.
   test_lsp_bench read `finished_analyses`.
 - Test `tests/test_lsp_incremental.py` (ctest `lsp-incremental`, fast label, ~140-220 s): 300 seeded sequences
   over gen projects (seeds 3/4/5, 7 modules, 2 packages) + a shapes fixture; per edit dumpAnalysis equals
-  `full: true` dump and `units_checked == 1` when imports unchanged. Tip run: 1343 edits, 1032 root rechecks,
+  the full analysis of a second `crux lsp` with the same documents open (a `full: true` dump on the server under
+  test reset its table before every recheck) and `units_checked == 1` when imports unchanged. Plus a bounded
+  fixture: 60 structs in Result / array / ref signatures, 300 back-to-back rechecks, no full between; every edit
+  a recheck and `interned_type_name_bytes` flat (RED on 94defc2: 10690 -> 1978409; fixed: 4031 -> 4031). Tip run: 1343 edits, 1032 root rechecks,
   fallbacks {imports 117, import changed 113, shape 64}, 0 failures.
 - RED: forget skipped -> 10 FAIL (alias_result_positions, layouts, nominal) then a "string too long" throw; spelling
   rule off -> only the "shape fallback taken" meta-assert fails (nested spellings unobservable, D242).
