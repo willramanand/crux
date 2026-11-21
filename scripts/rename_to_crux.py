@@ -151,7 +151,9 @@ def pin(root, name):
 def refresh_manifest(root):
     path = root / "docs/design_extensions_manifest.json"
     data = json.loads(path.read_text(encoding="utf-8"))
-    entries = list(data.get("files", [])) + list(data.get("approved_amendments", []))
+    # D399: the live spec (`"live": true`) is a living document, not pinned.
+    entries = list(data.get("files", [])) + [entry for entry in data.get("approved_amendments", [])
+                                             if not entry.get("live")]
     notes = [note for entry in data.get("approved_amendments", [])
              for note in entry.get("user_amendments", []) if "record" in note]
     updated = 0

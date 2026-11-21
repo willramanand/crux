@@ -638,6 +638,8 @@ Operators on user types are available only by implementing fixed `std::ops` inte
 
 Generic bodies are checked against declared requirements without speculative overload search. Backend specialization can still require concrete work; the compiler must cache it. Code size and compilation time from specialization are measured, not presumed absent.
 
+### Object safety
+
 `&Drawable` is an explicitly dynamically dispatched read-only interface reference. `&mut Drawable` is its exclusive mutable counterpart. An interface reference may be wider than an ordinary reference, and has the same escape restrictions. Generic `&T` with a declared interface constraint uses static dispatch. Only object-safe signatures qualify for interface references; generic methods and methods returning bare `Self` are not dynamically callable. Owned interface objects and richer dispatch features can be deferred with clear diagnostics.
 
 ### Closures and callable types

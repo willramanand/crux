@@ -3706,8 +3706,15 @@ fn main():i32{
             self.assertEqual(hashlib.sha256(raw).hexdigest(),entry["sha256"])
         for entry in amendments.values():
             raw=(ROOT/"docs"/entry["name"]).read_bytes()
-            self.assertEqual(len(raw),entry["bytes"])
-            self.assertEqual(hashlib.sha256(raw).hexdigest(),entry["sha256"])
+            if entry.get("live"):
+                # D399: the live spec is a living document (content guarded by ctest doc-spec-rules +
+                # doc-links); only archived records keep hash pins. It must exist and be normative.
+                self.assertNotIn("sha256",entry)
+                self.assertIn(entry["name"],supplement["normative_order"])
+                self.assertGreater(len(raw),0)
+            else:
+                self.assertEqual(len(raw),entry["bytes"])
+                self.assertEqual(hashlib.sha256(raw).hexdigest(),entry["sha256"])
             for note in entry.get("user_amendments", []):
                 if "record" in note:
                     raw = (ROOT / "docs" / note["record"]).read_bytes()

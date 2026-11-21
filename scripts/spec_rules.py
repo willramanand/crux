@@ -151,11 +151,14 @@ def hit(rule, units, spec_text):
     return best if best_score >= THRESHOLD else None
 
 
-LINK = re.compile(r"^(?:superseded by )?§(\d+)\.\d+\s+(.+?)(?::\s|$)")
+LINK = re.compile(r"^(?:superseded by )?§(\d+)(?:\.\d+)?\s+(.+?)(?::\s|$)")
+SECTION_NUMBER = re.compile(r"^\d+\.\s+")
 
 
 def link_resolves(target, spec_rules):
-    """'§n.k PREFIX: why' resolves when a rule of spec section n starts with PREFIX (k may drift).
+    """'§n.k PREFIX: why' (or '§n PREFIX: why') resolves when a rule of spec section n starts with PREFIX
+    (k may drift). A `## N. Title` heading also matches without its 'N. ' number, so a link to a top-level
+    section reads '§17 Compiler architecture ...' instead of repeating the number.
 
     'superseded by §n.k HEADING: why' names the winning unit by its exact heading text: a prefix would keep
     resolving after the heading is renamed / repurposed, silently detaching the supersession record.
@@ -165,9 +168,15 @@ def link_resolves(target, spec_rules):
         return False
     section, prefix = match.group(1), match.group(2).strip()
     in_section = [r for r in spec_rules if r["id"].split(".")[0] == f"§{section}"]
+
+    def texts(rule):
+        if rule["kind"] == "heading":
+            return (rule["text"], SECTION_NUMBER.sub("", rule["text"]))
+        return (rule["text"],)
+
     if target.startswith("superseded by "):
-        return any(r["kind"] == "heading" and r["text"] == prefix for r in in_section)
-    return any(r["text"].startswith(prefix) for r in in_section)
+        return any(r["kind"] == "heading" and prefix in texts(r) for r in in_section)
+    return any(t.startswith(prefix) for r in in_section for t in texts(r))
 
 
 def diff(map_path, spec_path, sources, links_path):
@@ -221,6 +230,9 @@ def selftest():
         ("superseded link to a renamed heading fails",
          not link_resolves("superseded by §3.1 Interfaces: why", spec_rules)),
         ("wrong section link fails", not link_resolves("§4.1 Interfaces: why", spec_rules)),
+        ("top-level link without its number resolves",
+         link_resolves("§17 Compiler architecture: why",
+                       [{"id": "§17.1", "kind": "heading", "text": "17. Compiler architecture and build"}])),
     ]
     failed = [name for name, ok in checks if not ok]
     for name in failed:

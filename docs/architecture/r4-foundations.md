@@ -18,7 +18,7 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
 - No generics: E0901 at parser.cpp:433 / :1030 / :1102. `Type` has no args (crux.hpp:349-462). `interface_text`
   (checker.cpp:3369) carries no bodies. The CGU key (build_cache.cpp:148) assumes a CGU's code comes from its unit.
 - Surface rows not built: `=>` (spec §4), `wraps` (§8), `drop T { }` / defaults / `errdefer` / `linear`
-  (l.318-369), `ref struct` (l.216-240). Destructor today = `drop fn T(self: &mut T)` (parser.cpp:1063,
+  (§9 Construction, destruction, and defer), `ref struct` (§6 Borrowed structs (`ref struct`)). Destructor today = `drop fn T(self: &mut T)` (parser.cpp:1063,
   checker.cpp:3063-3083).
 - R5 needs more than the rows: `sort_by`, iterator adaptors and stored handlers need closures + `&Interface` (D103).
 
@@ -82,7 +82,7 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      (ROADMAP "if no longer needed").
 108. D108: the model is Python, independent of the C++ (bugs not correlated). Core rules only: init, move,
      `&` / `&mut`, last use, `from`, if / while / break / return; extensible for H2's provenance model (amendment
-     l.290). Verdict classes: agree / imprecise (model ok, compiler E0902) / over-strict (model ok, compiler
+     §8 Errors and panics). Verdict classes: agree / imprecise (model ok, compiler E0902) / over-strict (model ok, compiler
      E0202) / unsound (compiler accepts, model rejects). Gate: unsound = 0; the other two never above the a2
      baseline. Alt: a C++ model on the shared parser.
 109. D109: E0202 = any may-conflict, with two messages: certain ("conflicts with loan at <span>") and path ("may
@@ -277,7 +277,7 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   twin, spec §11 Operators), recheck-instances over the full suite, friction-log review, bump.
 
 ### R4d closures + dyn + dogfood
-- d1 [O] `&I` / `&mut I`: object safety (spec §11 Operators), fat ref {data, vtable}, linkonce vtables per (impl, I). Check:
+- d1 [O] `&I` / `&mut I`: object safety (spec §11 Object safety), fat ref {data, vtable}, linkonce vtables per (impl, I). Check:
   run tests, escape rejections.
 - d2 [O] Closure stage 1: non-capturing `fn(..): R { }` / `=> e`, `fn(A): R` pointer type, named fns coerce. Check:
   tests, grammars.

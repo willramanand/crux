@@ -209,6 +209,10 @@ comments keep resolving). `IMPLEMENTATION.md` / `PERFORMANCE.md`: drop per-step 
   the original package under `archive/original/`).
 - D398: the 22 Rename-doc rules are linked (not superseded) to §17 tool split / §18 Tools, source names and
   commands / §18 Migration and staged acceptance: names already applied, process rules stated there.
+- D399 (lead call, user review; supersedes D396's pin): the live spec `Crux_Language_Spec.md` is not hash-pinned
+  (living document; content guarded by ctest `doc-spec-rules` + `doc-links`). Ext manifest entry carries
+  `"live": true`, no bytes / sha256; `test_package_integrity` checks it exists and is in `normative_order`;
+  `rename_to_crux.py --refresh-manifest` skips it. Archived records keep their pins.
 
 ## Implementation notes
 - D3.2 (`d-3b-spec`): pure later-wins inside the fold (no D-call): addendum "one named interface per generic
@@ -223,6 +227,8 @@ comments keep resolving). `IMPLEMENTATION.md` / `PERFORMANCE.md`: drop per-step 
   re-pins (hardening-debt).
 - D3.7 (`d-3g-spec`): fold sources `git mv` -> `archive/spec/` (v0, C interop, syntax, Systems Hardware, both
   rename docs); line refs converted by a scratch script (git blame the ref line -> cited source line at that
-  commit -> best word-overlap line in the new spec -> `§n` + subsection); 33 refs in 8 live docs, SH's own refs kept
-  (archived). ctest `doc-spec-rules` checks all sources (609 rules, 67 linked, 0 unmapped). `.gitattributes`
+  commit -> best word-overlap line in the new spec -> `§n` + subsection); 33 `spec l.N`-form refs in 8 live docs,
+  SH's own refs kept (archived). Correction (D4 carry): ~33 bare `(l.N)` / `l.N-M` / `§n l.N` refs (no `spec`
+  prefix) were missed in generics-borrowing, r4-foundations, core-ergonomics, ROADMAP H4.0; D4 converted them
+  (enclosing v0 `##` / `###` heading kept in the new spec -> `§n Heading`). ctest `doc-spec-rules` checks all sources (609 rules, 67 linked, 0 unmapped). `.gitattributes`
   `-text` list repointed to the real pinned paths (stale since D2). src/tests comment refs -> hardening-debt D3.7.
