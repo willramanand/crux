@@ -2567,7 +2567,10 @@ class CompilerTests(unittest.TestCase):
         # doubling, 15 -> 120) and nloops3 sits at 7.06 u/B (> D144's 7), so they keep growth pins,
         # re-pinned at 1.5 x the sparse u/B at 60 (4.0 / 7.06 / 6.17; were 1.5 x the a4 / sp3 values).
         self.borrow_scaling({"breaks":15,"defers":50})
-        self.borrow_growth({"nloops2":(15,6),"nloops3":(15,11),"chain":(15,10)})
+        # sp7 slice 4 (D431): a cut dovetail attempt pays its cap, not its whole lump, so nloops2
+        # is linear (30 -> 120: 4.07; main 4.74, 15 -> 60 passes on main at 4.33, hence 30).
+        self.borrow_scaling({"nloops2":30})
+        self.borrow_growth({"nloops3":(15,11),"chain":(15,10)})
 
     def test_sparse_retains_linear(self):
         # R4a+ sp6e4 (D165): the sparse engine retains one Held per value (its RefSet handle, 1
@@ -2723,7 +2726,9 @@ class CompilerTests(unittest.TestCase):
         # defers 50 -> 200: 3.86); nloops2 / nloops3 / chain re-pinned at 1.5 x the sparse u/B at 120
         # (4.41 / 7.08 / 7.25).
         self.borrow_scaling({"depth":30,"breaks":30,"defers":200})
-        self.borrow_growth({"nloops2":(30,7),"nloops3":(30,11),"chain":(30,11)})
+        # sp7 slice 4 (D431): nloops2 linear (see test_borrow_scaling), Release CPU ratio <= 6.
+        self.borrow_scaling({"nloops2":60},cpu_ratio=6)
+        self.borrow_growth({"nloops3":(30,11),"chain":(30,11)})
 
     def test_borrow_work_counter(self):
         # Borrow stopgap S1 (borrow-stopgap.md): the timings counter `borrow_work` is
@@ -3022,7 +3027,10 @@ class CompilerTests(unittest.TestCase):
                  +"x = 1; x = 2; "+"".join(f"discard b{i}; " for i in range(60))+"} fn main() {}")
         counts=self.sparse_work_line(c_first,"dovetail_c")
         self.assertEqual((counts["dovetail_h"],counts["dovetail_c"]),(0,2),counts)
-        self.assertGreaterEqual(counts["dovetail_cut_units"],2*16,counts)
+        # D431: each cut attempt pays exactly its cap, so the cut units are a sum of caps: x = 1
+        # cuts H at 16, x = 2 cuts H 16, C 16, H 32, C 32, H 64 before C decides (16 + 160; main
+        # booked each cut attempt's whole lump: 298).
+        self.assertEqual(counts["dovetail_cut_units"],16+(16+16+32+32+64),counts)
         h_first="module dovetail; fn g() { var x: i32 = 0; let r: &i32 = &x; x = 1; } fn main() {}"
         counts=self.sparse_work_line(h_first,"dovetail_h")
         self.assertEqual((counts["dovetail_h"],counts["dovetail_c"],counts["dovetail_cut_units"]),

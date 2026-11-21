@@ -181,16 +181,24 @@ struct SiteScope {
     SiteScope(const SiteScope&) = delete;
     SiteScope& operator=(const SiteScope&) = delete;
 };
+// D431 (sp7 slice 4): a charge that crosses a running dovetail attempt's limit (<= the budget)
+// books only up to the limit and throws DovetailCap, so a cut attempt pays exactly its cap, not
+// the whole lump it was about to spend (the work after a charge never runs once it throws).
 void charge(uint64_t units) {
     auto& site = site_units()[static_cast<size_t>(current_site())];
-    site = units > UINT64_MAX - site ? UINT64_MAX : site + units;
     auto& total = borrow_work();
-    total = units > UINT64_MAX - total ? UINT64_MAX : total + units;
+    const uint64_t limit = dovetail_limit();
+    const uint64_t next = units > UINT64_MAX - total ? UINT64_MAX : total + units;
+    if (next > limit && limit <= borrow_budget()) {
+        const uint64_t booked = limit > total ? limit - total : 0;
+        site = booked > UINT64_MAX - site ? UINT64_MAX : site + booked;
+        total = std::max(total, limit);
+        throw DovetailCap{};
+    }
+    site = units > UINT64_MAX - site ? UINT64_MAX : site + units;
+    total = next;
     if (total > borrow_budget()) {
         throw WorkBudgetExceeded{};
-    }
-    if (total > dovetail_limit()) {
-        throw DovetailCap{};
     }
 }
 // Runs H and C (same answer, pure but for memo / index fills that are valid when cut short)
@@ -217,15 +225,18 @@ template <class H, class C> auto dovetail(H h_query, C c_query) -> decltype(h_qu
     for (uint64_t cap = dovetail_first_cap;; cap = cap > UINT64_MAX / 2 ? UINT64_MAX : cap * 2) {
         for (int side = 0; side < 2; ++side) {
             const uint64_t start = borrow_work();
-            // A nested dovetail never lifts an outer attempt's limit (min).
-            dovetail_limit() =
-                std::min(restore.limit, cap > UINT64_MAX - start ? UINT64_MAX : start + cap);
+            const uint64_t end = cap > UINT64_MAX - start ? UINT64_MAX : start + cap;
+            // A nested dovetail never lifts an outer attempt's limit (min). D431: the clamp
+            // leaves the meter at the limit it hit, so whose cap it was is decided here, before
+            // the attempt (`own`), not from the reading after it.
+            const bool own = end < restore.limit;
+            dovetail_limit() = own ? end : restore.limit;
             try {
                 auto answer = side == 0 ? h_query() : c_query(); // Restore resets the limit
                 ++(side == 0 ? dovetail_counts().h : dovetail_counts().c);
                 return answer;
             } catch (const DovetailCap&) {
-                if (borrow_work() > restore.limit) {
+                if (!own) {
                     throw; // the outer attempt's cap: cut there, not a turn of this one
                 }
                 dovetail_counts().cut_units += borrow_work() - start;
