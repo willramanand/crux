@@ -196,7 +196,9 @@ std::string up(std::string_view page) {
 
 // A Windows device name (`con`, `nul.x`, `COM1` ...): reserved there whatever the extension, so
 // `con.html` is not a file. Checked per path segment, case-folded, on the part before the first
-// `.`.
+// `.`. Only called on stems `claim` already reduced to ASCII letters, digits, `.`, `-`, `_` (every
+// other byte, so `$` and the UTF-8 bytes of `com¹`, becomes `_`): `conin$`, `conout$`, `clock$` and
+// the superscript `com¹-³` / `lpt¹-³` can never reach it, so they need no entry here.
 bool windows_device(std::string_view segment) {
     std::string base(segment.substr(0, segment.find('.')));
     for (auto& c : base) {
