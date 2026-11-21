@@ -193,18 +193,17 @@ Value Backend::arithmetic(const Expr& e, const Value& x, const Value& y) {
     if (op == "<<" || op == ">>") {
         // D48: guard in the count's own width (no i128 widening). When the operand width fits
         // the count type, one unsigned `count >= bits` also rejects negative signed counts;
-        // otherwise every non-negative count is in range and only `count < 0` traps.
+        // otherwise every non-negative count is in range and only `count < 0` traps. That
+        // second case is signed only: the smallest unsigned count (u8, max 255) holds 128.
         const auto& count = e.args[1]->type;
         const Wide width = t.bits();
-        std::optional<Value> invalid;
+        Value invalid;
         if (width <= maximum(count)) {
             invalid = fn.icmp(Pred::Uge, y, fn.integer(y.type, std::to_string(t.bits())));
-        } else if (count.signed_int()) {
+        } else {
             invalid = fn.icmp(Pred::Slt, y, fn.integer(y.type, "0"));
         }
-        if (invalid) {
-            guard(*invalid, "P0003", e.span);
-        }
+        guard(invalid, "P0003", e.span);
         auto narrowed = count.bits() == t.bits()  ? y
                         : count.bits() > t.bits() ? fn.cast(CastOp::Trunc, y, x.type)
                                                   : fn.cast(CastOp::Zext, y, x.type);
