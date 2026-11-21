@@ -220,6 +220,32 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   growth anywhere drops every entry): depth / nloops3 still above sp6e2 (slice 2: per-region / SCC-local
   invalidation). Alt: walk uncached (as above) or incremental per-phi loan sets with super edges (exact replace
   needs un-propagation; D186 masking can shrink operands).
+- D409 (sp6e3 slice 2, lead call): "dense E0002 budget refusal -> sparse accept" is an engine-cost difference,
+  not a verdict bug: `borrow_diff` counts it as class `expected budget` (printed, neither hard nor soft), only
+  when the reference's diagnostic is E0002; a body only the candidate checked in that file joins it (the
+  reference's check stopped). Sparse E0002 -> dense accept stays hard. Deviation from the call's "grow the budget
+  corpus case": 1920 links refuse under both (sparse 240: 186K units, 960: 2.5M, 1920: over 5.2M), but the
+  sp5 Shadow (DENSE + CROSSCHECK, inherited by borrow_diff's reference side) takes > 90 s per run on 960 /
+  1920 (per-step compare O(locals)), timing out borrow-diff / borrow-harness under CROSSCHECK; the chain
+  stays 240 (expected class), the budget path stays exercised under both engines by `nested loops` +
+  `live borrowers` (both refuse). Alt: keep it hard and re-record the corpus per engine (sp7).
+- D410 (sp6e3 slice 2, lead call; sp6e5's crosscheck part pulled in): under SPARSE, CROSSCHECK is oracle-first:
+  `forward` runs the dense engine first in the same checker (eager copy of the start state, shared loans /
+  identities so loan ids match; counters, diagnostics, move / use facts restored; on the meter with the body's
+  budget, units taken back), then the sparse fixpoint compares each block both reached: same live entry locals
+  (record point as `shadow_verify`), references materialized. Dense reject / budget / A miss -> no oracle. The
+  sp5 Shadow (per-step compare, broke on in-place keyed phis) runs only in a dense body (DENSE / default +
+  CROSSCHECK; not in the oracle pass, where its unmetered cost made the budget cases > 5 min). The slice-1
+  RefSet invariant check walks to the first loan (`Regions::holds_loans`, positive results cached) instead of a
+  full `peek` per `==` (budget nested loops SPARSE + CROSSCHECK > 300 s -> 18 s; plain SPARSE 9.7 s). Open:
+  oracle_verify materializes every live entry local uncached by SCC (nloops3(120) 2.5 -> 19.6 s; fine at
+  the corpus' n <= 60; slice 3's SCC memo serves it). The place index (access() skip filter) is restored to
+  before the oracle pass; an oracle loan re-enters it when the sparse pass first takes it (`oracle_indexed`),
+  so CROSSCHECK units stay within a few % below plain SPARSE (tables the oracle already interned: nloops3(30)
+  38815 vs 39097, chain(60) 18259 vs 19453; without the restore nloops3(30) 39097 -> 163482 and near-budget bodies hit
+  E0002 only under CROSSCHECK). An A miss in the oracle pass is rethrown after the restore, its units kept as
+  the D403 partial (check_body reruns dense; a sparse pass over the oracle's partial state broke a vector
+  index). Alt: separate checker (loan ids differ: canonical loan compare) or P2-only shadow compare.
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
 - sp1 [S] Harness, no engine change. `CRUX_INTERNAL_BORROW_LOG=<dir>` in `check_borrow_functions` (:2707): one JSON
@@ -943,10 +969,18 @@ fast ctest 0 E9000; bench chain / depth / breaks / nloops2 / nloops3 units <= sp
   diffs (18 probe programs). CROSSCHECK under SPARSE: E9000 "sparse shadow differs from the dense state" (chain(60),
   nloops3(30); sp6e2 clean): the per-step shadow compare reads in-place-grown phis mid-fixpoint, so it needs sp6e5's
   oracle-first crosscheck (or a P2-only compare); fast ctest SPARSE + CROSSCHECK: borrow-diff failed, run stopped.
-  Slice 2: per-region / SCC-local memo invalidation (D408) for depth / nloops3, chain
-  4n/n, budget/loan-chain oracle expectation.
+  Slice 2 (`r4ap-sp6e3`, green; lead calls D409 / D410): `borrow_diff` class `expected budget` (D409; loan chain
+  kept 240: 1920 times out CROSSCHECK); oracle-first CROSSCHECK under SPARSE (D410: dense pass
+  first in the same checker, compare at the sparse fixpoint; sp5 Shadow with the dense engine only). Engine
+  unchanged: bench SPARSE units (n, 2n, 4n, 8n) = slice 1 - 24 each (rebase onto main): chain 3411 / 7646 /
+  19453 / 56876 (4n/n 5.70), depth 4390 / 10002 / 25291 / 72099, breaks 2735 / 5396 / 10796 / 21770, nloops2
+  3509 / 7717 / 18204 / 47369, nloops3 11514 / 39097 / 169895 / 922921. Checks: see the slice 2 commit report.
+  GAP3 (n-ary joins at >= 3-pred non-head blocks + per-region / SCC memo invalidation; chain 4n/n <= 4.4, depth
+  / nloops3 <= sp6e2 +1% at 8n) did not fit the slice -> slice 3.
+- [ ] sp6e3 slice 3 perf: n-ary joins (one phi per block per key at non-head blocks with >= 3 preds, not
+  pairwise unite churn) + per-region / SCC invalidation replacing D408's global-version memo. Check: chain 4n/n
+  <= 4.4; depth + nloops3 units <= sp6e2 +1% at 8n (43159 / 428918); always-list.
 - [ ] sp6e4 Held/value (D165): `retain` :1739 keeps one Held per value carrying the RefSet handle (not per ref);
   `certain` only at message time. Check: chain retains linear (units logged); always-list.
-- [ ] sp6e5 oracle-first crosscheck (D168): CROSSCHECK=1 runs eager forward first in-process, then sparse; per
-  block entry live locals rest + materialized refs equal (port `shadow_verify`); stale-snapshot sample (P2 finds a
-  changed out) -> `validations > 0` test. Check: CROSSCHECK fast ctest 0 E9000; sample test; always-list.
+- [ ] sp6e5 (renumbered: the oracle-first crosscheck itself landed in sp6e3 slice 2, D410) stale-snapshot
+  sample (P2 finds a changed out) -> `validations > 0` test. Check: CROSSCHECK fast ctest 0 E9000; sample test; always-list.
