@@ -44,6 +44,7 @@ class Block:
     expected_output: str | None = None
     prose_before: bool = False  # non-blank text or another fence since the previous crux block (ends a file= group)
     raw_attrs: str = ""  # doc-json: the example's fence attrs, parsed by run_doc_json
+    error: str = ""  # manual: the attrs were rejected (the block is still counted, and fails)
 
 
 @dataclass
@@ -51,10 +52,15 @@ class Report:
     blocks: int = 0
     passed: int = 0
     ignored: int = 0
-    failures: list[str] = field(default_factory=list)
+    failed: int = 0  # blocks that failed (a failing file= group counts every block) + stray runner errors
+    failures: list[str] = field(default_factory=list)  # messages: one per failing group / block / runner error
+
+    def fail(self, message: str, count: int = 1) -> None:
+        self.failures.append(message)
+        self.failed += count
 
     def summary(self) -> str:
-        return (f"{self.blocks} blocks, {self.passed} pass, {len(self.failures)} fail, "
+        return (f"{self.blocks} blocks, {self.passed} pass, {self.failed} fail, "
                 f"{self.ignored} ignored")
 
 
@@ -108,13 +114,15 @@ def parse_chapter(path: Path) -> tuple[list[Block], list[str]]:
             if pending_output is not None:
                 errors.append(f"{name}:{pending_output.line}: runner: expect-output block has no ```output block")
                 pending_output = None
+            code = "\n".join(body) + "\n"
             try:
                 attrs = parse_attrs(words[1] if len(words) > 1 else "")
             except ValueError as error:
-                errors.append(f"{name}:{start}: runner: {error}")
-                gap = True  # a rejected block still ends a file= group
+                # a rejected block is still a block (counted, fails) and ends a file= group
+                blocks.append(Block(name, start, {}, code, prose_before=True, error=str(error)))
+                gap = True
                 continue
-            block = Block(name, start, attrs, "\n".join(body) + "\n", prose_before=gap)
+            block = Block(name, start, attrs, code, prose_before=gap)
             blocks.append(block)
             gap = False
             if "expect-output" in attrs:
@@ -222,7 +230,8 @@ def run_docs(docs: Path, cruxc: list[str], work: Path) -> Report:
     cache.mkdir(parents=True)
     for chapter in sorted(docs.glob("*.md")):
         blocks, errors = parse_chapter(chapter)
-        report.failures.extend(errors)
+        for error in errors:
+            report.fail(error)
         report.blocks += len(blocks)
         index = 0
         while index < len(blocks):
@@ -234,10 +243,13 @@ def run_docs(docs: Path, cruxc: list[str], work: Path) -> Report:
                     end += 1
             group = blocks[index:end]
             index = end
+            if group[-1].error:
+                report.fail(f"{group[-1].chapter}:{group[-1].line}: runner: {group[-1].error}")
+                continue
             reason = run_group(group, cruxc, work, cache, report)
             if reason:
                 last = group[-1]
-                report.failures.append(f"{last.chapter}:{last.line}: {describe(last)}: FAIL {reason}")
+                report.fail(f"{last.chapter}:{last.line}: {describe(last)}: FAIL {reason}", len(group))
             elif "ignore" not in group[-1].attrs:
                 report.passed += len(group)
     return report
@@ -307,7 +319,7 @@ def run_doc_json(path: Path, cruxc: list[str], work: Path, module_root: Path | N
     try:
         blocks = doc_examples(json.loads(path.read_text(encoding="utf-8")))
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
-        report.failures.append(f"{path.name}: runner: unreadable doc JSON: {error}")
+        report.fail(f"{path.name}: runner: unreadable doc JSON: {error}")
         return report
     for block in blocks:
         report.blocks += 1
@@ -316,14 +328,14 @@ def run_doc_json(path: Path, cruxc: list[str], work: Path, module_root: Path | N
             if "file" in block.attrs:
                 raise ValueError("file= groups are manual-only; an example is one file")
         except ValueError as error:
-            report.failures.append(f"{block.chapter}:{block.line}: runner: {error}")
+            report.fail(f"{block.chapter}:{block.line}: runner: {error}")
             continue
         if "expect-output" in block.attrs and block.expected_output is None:
-            report.failures.append(f"{block.chapter}:{block.line}: runner: expect-output example has no ```output block")
+            report.fail(f"{block.chapter}:{block.line}: runner: expect-output example has no ```output block")
             continue
         reason = run_group([block], cruxc, work, cache, report, module_root)
         if reason:
-            report.failures.append(f"{block.chapter}:{block.line}: {describe(block)}: FAIL {reason}")
+            report.fail(f"{block.chapter}:{block.line}: {describe(block)}: FAIL {reason}")
         elif "ignore" not in block.attrs:
             report.passed += 1
     return report

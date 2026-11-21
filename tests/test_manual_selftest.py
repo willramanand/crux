@@ -91,6 +91,20 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("bogus-attr", report.failures[0])
         self.assertEqual(report.passed, 4)
 
+    def test_failed_group_and_rejected_block_are_counted(self):
+        """fail-on-old: a failing file= group counted one failure (2 blocks), a rejected block no block."""
+        group = ("```crux file=lib/one.cx\nmodule lib::one;\n\npub fn value(): i32 {\n    return 1;\n}\n```\n\n"
+                 "```crux run expect-exit=7 file=main.cx\nmodule app;\n\nimport lib::one;\n\n"
+                 "fn main(): i32 {\n    return one::value();\n}\n```\n")
+        with tempfile.TemporaryDirectory(dir=WORK.parent) as raw:
+            docs = Path(raw)
+            (docs / "counts.md").write_text("# t\n\n" + group + "\n```crux bogus-attr\nmodule a;\n```\n",
+                                            encoding="utf-8", newline="\n")
+            report = run_real(docs, "counts")
+        self.assertEqual(len(report.failures), 2, report.failures)
+        self.assertEqual((report.blocks, report.passed, report.failed), (3, 0, 3))
+        self.assertEqual(report.summary(), "3 blocks, 0 pass, 3 fail, 0 ignored")
+
     def test_expect_output_against_stub(self):
         WORK.mkdir(parents=True, exist_ok=True)
         stub = WORK / "stub_cruxc.py"
