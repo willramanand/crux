@@ -3162,6 +3162,14 @@ class LspTests(unittest.TestCase):
         bare=files[helper].replace('import shared::answer as reply;','import shared::answer;').replace('reply() * 2','2')
         self.assertEqual(self.recheck(client,helper,bare,2),[])
         self.refused(self.rename(client,helper,bare,'twice','answer'),"'answer' already names")
+        # Batch 17 review BUG: a word just before `import` (a comment line, a block comment on
+        # the same line) must not hide the symbol import -> still refused.
+        version=3
+        for above in ('// helpers\n','/* uses shared */ '):
+            with self.subTest(above=above):
+                text=bare.replace('import shared::answer;',above+'import shared::answer;')
+                self.assertEqual(self.recheck(client,helper,text,version),[]); version+=1
+                self.refused(self.rename(client,helper,text,'twice','answer'),"'answer' already names")
         self.assertEqual(client.stop(),0)
 
     def test_rename_each_member_kind_edits_its_declaration(self):

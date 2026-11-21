@@ -33,14 +33,34 @@ bool qualified(const std::string& text, Span span) {
     if (at < 2 || text[at - 1] != ':' || text[at - 2] != ':') {
         return false;
     }
+    // Walk the path back token by token (`seg :: seg :: `), then the one word before it must be
+    // the `import` keyword. A char walk over words / blanks crossed lines and comments, so
+    // `// helpers\nimport m::name;` hid the import (batch 17 review).
     auto from = at;
-    while (from > 0 && (word(text[from - 1]) || blank(text[from - 1]) || text[from - 1] == ':')) {
-        --from;
+    while (true) {
+        from -= 2; // the `::`
+        while (from > 0 && blank(text[from - 1])) {
+            --from;
+        }
+        const auto end = from;
+        while (from > 0 && word(text[from - 1])) {
+            --from;
+        }
+        if (from == end) {
+            return true; // `::` without a segment before it
+        }
+        while (from > 0 && blank(text[from - 1])) {
+            --from;
+        }
+        if (from < 2 || text[from - 1] != ':' || text[from - 2] != ':') {
+            break;
+        }
     }
-    while (from < at && blank(text[from])) {
-        ++from;
+    auto keyword = from;
+    while (keyword > 0 && word(text[keyword - 1])) {
+        --keyword;
     }
-    if (text.compare(from, 6, "import") != 0 || from + 6 >= at || !blank(text[from + 6])) {
+    if (from - keyword != 6 || text.compare(keyword, 6, "import") != 0) {
         return true;
     }
     auto after = std::min(span.end, text.size());
