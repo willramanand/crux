@@ -87,7 +87,8 @@ frames + build id, symbolized out of process by delegating to llvm-symbolizer (D
 - D86 (6): frames via `RtlCaptureStackBackTrace` (Win, no dbghelp) / `_Unwind_Backtrace` (Linux); `uwtable` on Crux
     fns only if step 6 measures missing CFI (G5 re-freeze then). Build id: ELF `--build-id=sha1`; PE RSDS GUID + age
     (PDB) else TimeDateStamp + SizeOfImage (`/Brepro`). Version: H1 = 0.3.15 -> int128.md shifts to 0.3.16 +
-    `crux-runtime-6` (lead edits at step 7).
+    `crux-runtime-6` (lead edits at step 7). Done at 7 as 0.3.20 + `crux-runtime-5`, int128.md 0.3.21 +
+    `crux-runtime-6` (D530).
 - D287 (1): module flags via `LLVMAddModuleFlag`: C enum has no `Max` behavior (clang uses Max=7 for "Dwarf
     Version") -> all four flags `LLVMModuleFlagBehaviorWarning`. cruxc never IR-links modules (one object per CGU),
     so merge behavior never runs; codegen reads values only. Alt: none needed.
@@ -276,6 +277,14 @@ frames + build id, symbolized out of process by delegating to llvm-symbolizer (D
     nested panic = 5 raw frames O0 / 2 O2 (inlined), 3 named frames with debug info. No G5 re-freeze.
 - D528 (6c): test-only `CRUX_INTERNAL_SYMBOLIZER` (fake symbolizer path) +
     `CRUX_INTERNAL_SYMBOLIZER_TIMEOUT_MS` (can only lower the 30 s bound) for the bound tests.
+- D529 (7): the timeout override is clamped to >= 1 ms (process() reads 0 as "no timeout", so `0`
+    removed the bound); timeouts under 1 s print in ms ("after 500 ms", not "after 0 s").
+    Alt: reject 0 (keep 30 s).
+- D530 (7): H1 ships as 0.3.20, not the planned 0.3.15 (R3b / R4a / R3c / R3d phase ends took
+    0.3.15-0.3.19 first); `crux-runtime-4` -> 5 here (step 5's planned bump, never made);
+    `crux-cache-5` kept (step 1 note: keys separate levels); int128.md -> 0.3.21 + `crux-runtime-6`.
+    Capabilities gain `debug_info` (cruxc + crux) and the crux `symbolize` command (step 3 / 6 items
+    never added). Alt: none (versions only grow).
 
 ## File map
 - New: `src/codegen/debug_info.{hpp,cpp}` (DIBuilder wrapper, type cache per CGU), `runtime/debug/crux.natvis`,
@@ -348,6 +357,8 @@ Win + Linux. RED = new guard shown failing on old code (touch + rebuild). Plan g
 - Sign-off: user steps through an `examples/` program in VS / VS Code (Win) and lldb (Linux): locals + slices shown.
 
 ## Format-bump plan
+Shipped (D530): 0.3.19 -> 0.3.20, `crux-cgu-2`, `crux-link-3`, `crux-input-3`, `crux-runtime-5`, `crux-cache-5`
+kept; capabilities `debug_info`, `sanitizers`, commands `fuzz` + `symbolize`. Plan as written:
 0.3.14 -> 0.3.15 at 7. Step 1: `crux-cache-5`->6, `crux-cgu-1`->2, `crux-link-1`->2. Step 5: `crux-runtime-4`->5
 (variant set). Capabilities: + `debug_info` (3), + `sanitizers`, commands + `fuzz`, `symbolize` (5-6). Diagnostics +
 E0816. Timings / metadata.json additive fields, schemas kept. G5 refs: none for debug; re-freeze only if D86 adds
@@ -504,6 +515,15 @@ Each < 1 h.
 - 6c (done): Linux leg: 6b review BUG (name-only frames deleted the trace, D526), Linux symbolized
   test, D86 CFI measurement (D527), fake-symbolizer bound tests (D528), every bound shown failing
   with its check off, 10 min libFuzzer, audit `docs/audits/2026-11-21-h1-security.md`.
+
+### H1.7 phase end
+- 6c review carry: D529 (override clamp + ms text; both shown failing on old code on the Linux
+  mirror: 0 override -> 30 s subprocess timeout, text -> "after 0 s"); audit rows 8 + 10 wording.
+- D530 versions + capabilities; TOOLCHAIN (debug defaults, debuggers, panic traces, `crux symbolize`
+  row), IMPLEMENTATION (debug levels, E0816), ROADMAP tick + sign-off checklist + R6 D84 line.
+- FAST MODE gates: Win G1 G8 G2 G7 G3, Linux G1 G2 G11 on the tip. Not run (-> HX, hardening-debt.md
+  H1.7 lines): G4 full Linux ctest, G10 TSan, G9 vs 0.3.14, G5 / G6, Release suite O0 + O2 with
+  `full` default, long fuzz runs.
 
 ## Feasibility audit (H1.0)
 Verified 2026-11-21 against real files, not docs: headers `C:\repos\llvm-cairn-23\llvm\include\llvm-c` (HEAD

@@ -299,8 +299,23 @@ Why here: every later lowering feature ships its debug info from day one (rule a
   - [x] 6c Linux leg of 6b: symbolized test + --release frames (D86) + 10 min libFuzzer + audit doc +
         bound-disabled proofs (hardening-debt.md H1.6b lines); name-only frames stay raw (D526), no uwtable
         (D527), fake-symbolizer bound tests (D528); audit `docs/audits/2026-11-21-h1-security.md`
-- [ ] H1.7 [O] Phase end: gates Win + Linux, reviewer high. Sign-off: user steps through an `examples/` program in
-      VS / VS Code (Win) and lldb (Linux), locals + slices shown
+- [x] H1.7 [O] Phase end (0.3.20, `crux-runtime-5`, capabilities `debug_info` + `symbolize`; D529 timeout
+      override clamp, D530 version): Win G1 G8 G2 G7 G3 + Linux G1 G2 G11 on the tip; G4 / G10 / G9 / long fuzz
+      -> HX (hardening-debt.md H1.7 lines); reviewer high
+  - [ ] H1 sign-off (pending, user):
+    - Automated (Win, worktree build dir `b`): `pwsh -NoProfile -File scripts/gates.ps1 -Gates G1,G2,G11`;
+      Linux: `pwsh -NoProfile -File scripts/gates.ps1 -MirrorOnly`, then in WSL `bash <mirror>/scripts/build-linux.sh`
+      + `ctest --test-dir <mirror>/build-linux -L debugger-ext`
+    - Win VS: `crux new h1demo`, copy `examples/arrays_views.cx` into `src/main.cx` (first line ->
+      `module main;`), `crux build -o h1demo.exe` (dev = full), open h1demo.exe in Visual Studio (File > Open >
+      Project/Solution on the exe), break in `sum`, F10 step: Locals shows scalars + the slice as `[len]` +
+      elements (natvis); `examples/optionals.cx` / `results.cx` show `some(v)` / `ok(v)`
+    - Win VS Code: same exe, `cppvsdbg` launch config, break + step, Variables pane as above
+    - Linux lldb: same program built in WSL, `lldb <exe>`, `command script import
+      <toolchain>/share/crux/debug/crux_lldb.py`, `b main.cx:<line>`, `r`, `n`, `frame variable`: locals +
+      slice elements shown; `bt` names Crux frames
+    - Panic trace: a program indexing past an array end, `crux run` prints `fn at main.cx:<line>` frames;
+      `crux run --release` leaves raw frames + `no debug info` warning
 
 ## R1d 128-bit integers (user 2026-11-18, after P1 + H1, before R2) — spec §5
 
@@ -682,6 +697,8 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
 - [ ] Lock entries validated (reachable) before loading (audit #13)
 - [ ] extern C bool round-trip tests C->Crux and Crux->C, both triples (Crux args `i8 zeroext` / results
       `zeroext i1`, step 6b; MSVC dirty-upper-bit exposure)
+- [ ] ASan "C twin" (H1 D84): a C `extern` heap overflow called from Crux under `--sanitize=address`, report
+      names the Crux caller file:line (H1.5 used the test-only `CRUX_INTERNAL_RUNTIME_FAULT=heap-overflow`)
 - [ ] C ABI imports/exports (M3), `std::io` errors, `std::fs::file_size_utf8` + conformance + fault injection
 - [ ] Path/PathView, files, buffered I/O, env, args, time
 

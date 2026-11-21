@@ -20,6 +20,7 @@ The current file loader first resolves an exact module path; otherwise it resolv
 | crux | new, add --path, fetch | writes project declarations/resolution; fetch never compiles or executes |
 | crux | check, plan, capabilities, --version | reads prepared local metadata; no fetching or project execution |
 | crux | build, run, test | reuses a compatible lock or resolves changed local declarations; run/test execute explicitly requested programs |
+| crux | symbolize EXE [LOG] | rewrites a saved panic trace (LOG, default stdin) into `fn at file:line` frames against EXE via the configured llvm-symbolizer; never compiles |
 | crux | fuzz MODULE::FN [-- ARGS] | builds a libFuzzer binary for one root-module target and runs it on `target/fuzz/MODULE.FN/corpus` |
 | crux | migrate [DIRECTORY] | preflights and explicitly migrates legacy formats |
 | crux | fmt [FILE\|DIR\|@LIST]..., fmt --stdin --stdin-filepath PATH | shared syntax formatter; optional --check/configuration; no semantic/build work |
@@ -42,17 +43,21 @@ entry = "src/main.cx"
 vortex_common = { path = "../vortex-common", version = "0.1.0" }
 
 [profile.dev]
-debug = "full"      # none | lines | full (default none until H1.4, D298)
+debug = "full"      # none | lines | full (dev default full since H1.4, D298)
 
 [profile.release]
 debug = "none"
 ~~~
 
-Debug level: `--debug` flag, else the root package's `[profile.dev]` / `[profile.release]` `debug`, else `none`. Only `dev` / `release` and the `debug` key exist; any other profile, key or value is `PKG0001`. Windows writes CodeView into `<exe>.pdb` beside the executable (retired by a debug-off build); Linux keeps DWARF 5 inside the executable. Each level has its own cache keys: changing it rebuilds, repeating it is a no-op.
+Debug level: `--debug` flag, else the root package's `[profile.dev]` / `[profile.release]` `debug`, else `full` for dev and `none` for release (D298; `cruxc build` alone defaults to `none`; `capabilities` lists the levels under `debug_info`). Only `dev` / `release` and the `debug` key exist; any other profile, key or value is `PKG0001`. Windows writes CodeView into `<exe>.pdb` beside the executable (retired by a debug-off build); Linux keeps DWARF 5 inside the executable. Each level has its own cache keys: changing it rebuilds, repeating it is a no-op.
 
 Sanitizers (H1.5, `docs/architecture/debug-sanitizers.md` D508-D518): `cruxc build --sanitize=address|fuzzer|address,fuzzer` and crux `build`/`run`/`test --sanitize=<set>|none` (else the root package's `[profile.dev|release] sanitize`, else off; off forwards nothing, so sanitize-off IR is byte-identical to a build without the flag). `address` instruments every Crux function and links the ASan runtime (Windows: the runtime DLL is copied beside the executable and loaded only from there; Linux: static runtime, symbolizer path baked at configure time, a user `ASAN_SYMBOLIZER_PATH` wins). Reports name the Crux `file:line` with `--debug=lines` or `full`. Fuzzer sets build only through `crux fuzz MODULE::FN [--sanitize=fuzzer|address,fuzzer] [--release] [-- libFuzzer args]` (default `address,fuzzer`): FN is a root-module `fn FN(data: Slice<u8>)`; the binary is `.crux/build/fuzz-dev|fuzz-release/MODULE.FN`, findings go to `target/fuzz/MODULE.FN/artifacts/`, the exit code is libFuzzer's (a finding is non-zero). Text mode streams the fuzzer's output; `--format json` captures it (last 4 MiB per stream). Windows builds `address` and `address,fuzzer` (plain `fuzzer` off); `thread` is unbuilt (E0816). `capabilities` lists the buildable sets under `sanitizers`. Each set (and fuzz target) has its own cache keys.
 
 Debugger formatters (H1.3b) ship in `share/crux/debug/` (source `runtime/debug/`): views list their elements, payload enums show only the active variant, optionals / results read `some(v)` / `none` / `ok(v)` / `err(e)`, `i8` / `u8` print as numbers. Windows: every debug PDB embeds `crux.natvis` (+ one entry per payload enum), so Visual Studio / cdb / WinDbg need nothing. LLDB: `command script import <toolchain>/share/crux/debug/crux_lldb.py` (once per session or in `~/.lldbinit`). GDB: `source <toolchain>/share/crux/debug/crux_gdb.py` (or in `~/.gdbinit`). Optionals are named `Optional<T>` in debug info.
+
+Debuggers (H1.7 state): tested by the suite with lldb (Windows + Linux, `debug-info-*` ctests: break `file:line`, step, `bt` with the panic site, locals, enums, arrays / views) and, under the `debugger-ext` label (G11), gdb (Linux) and cdb (Windows; same PDB + natvis as Visual Studio and VS Code `cppvsdbg`). Visual Studio / VS Code rendering is a manual sign-off check (ROADMAP H1). At `--release` locals may show "optimized out", never a wrong value. Known gaps: `docs/hardening-debt.md` "debug" lines.
+
+Panic traces (H1.6, D85-D86, D520-D528): a panic prints `crux-trace build-id=<hex>` and raw `crux-frame <n> 0x<addr>` lines; `crux run` / `crux test` symbolize them in the captured stderr against the executable just run, and `crux symbolize EXE [LOG]` does the same for a saved log. Symbolization spawns the configured `llvm-symbolizer` (argv, never a shell) with bounds: log 64 MiB, 256 frames, 4 KiB lines, 1 MiB symbolizer output, 64 inlined entries per frame, 30 s wall time; a build-id mismatch, a missing symbolizer, an exe without debug info (`--release` default) or any bound leaves the frames raw with a warning. Audit: `docs/audits/2026-11-21-h1-security.md`.
 
 Defaults are `source_root="src"` and an existing `src/main.cx` or `src/lib.cx` entry. Versions currently mean optional exact local-package versions. Dependency keys are explicit source identifiers; package hyphens are not converted. Paths canonicalize for containment and deduplication. Cycles, conflicting aliases, missing sources, version mismatches, duplicate/colliding identities and unsupported provider/source fields fail explicitly. Limits: 256 MiB per manifest/lock, checked on read and before write, written via staged file + rename (the root legacy manifest/lock read by `crux migrate` stays 1 MiB); no package-count or dependency-depth cap (graph walks use an explicit stack). Legacy-lock migration keeps its 1..128 selection bound.
 
