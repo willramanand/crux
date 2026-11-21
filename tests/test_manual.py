@@ -8,8 +8,9 @@ Every ```crux fenced block in docs/manual/*.md is a test; the fence info string 
   crux expect-error=CODE         cruxc check --format json: non-zero exit, CODE among diagnostics
   crux run expect-panic="TEXT"   cruxc run: non-zero exit, stderr has ": TEXT"
   crux ignore                    not run, counted
-  file=PATH                      multi-file group: consecutive blocks with file= form one --module-root tree;
-                                 the last block of the group is the entry file and carries the mode
+  file=PATH                      multi-file group: back-to-back blocks with file= (only blank lines between)
+                                 form one --module-root tree; the last block is the entry file and carries the
+                                 mode; any prose or other fence between two file= blocks starts a new group
 Usage: test_manual.py CRUXC WORK_DIR [--docs DIR]   (exit 1 on any failure; WORK_DIR is wiped first)
 """
 from __future__ import annotations
@@ -36,6 +37,7 @@ class Block:
     attrs: dict[str, str | None]
     code: str
     expected_output: str | None = None
+    prose_before: bool = False  # non-blank text or another fence since the previous crux block (ends a file= group)
 
 
 @dataclass
@@ -77,9 +79,11 @@ def parse_chapter(path: Path) -> tuple[list[Block], list[str]]:
     lines = path.read_text(encoding="utf-8").splitlines()
     i = 0
     name = path.name
+    gap = False  # text seen since the previous crux block
     while i < len(lines):
         match = FENCE.match(lines[i])
         if not match:
+            gap = gap or bool(lines[i].strip())
             i += 1
             continue
         ticks, info = match.group(1), match.group(2)
@@ -103,18 +107,20 @@ def parse_chapter(path: Path) -> tuple[list[Block], list[str]]:
             except ValueError as error:
                 errors.append(f"{name}:{start}: runner: {error}")
                 continue
-            block = Block(name, start, attrs, "\n".join(body) + "\n")
+            block = Block(name, start, attrs, "\n".join(body) + "\n", prose_before=gap)
             blocks.append(block)
+            gap = False
             if "expect-output" in attrs:
                 pending_output = block
         elif lang == "output":
+            gap = True
             if pending_output is None:
                 errors.append(f"{name}:{start}: runner: ```output block without a preceding expect-output block")
             else:
                 pending_output.expected_output = "\n".join(body)
                 pending_output = None
-        elif pending_output is not None and lang:
-            pass  # other fences between a block and its output are tolerated
+        else:
+            gap = True  # other fences are tolerated (also between a block and its output) but end a file= group
     if pending_output is not None:
         errors.append(f"{name}:{pending_output.line}: runner: expect-output block has no ```output block")
     return blocks, errors
@@ -211,10 +217,11 @@ def run_docs(docs: Path, cruxc: list[str], work: Path) -> Report:
         report.blocks += len(blocks)
         index = 0
         while index < len(blocks):
-            # a group = maximal run of consecutive blocks carrying file=; otherwise a single block
+            # a group = maximal run of back-to-back blocks carrying file= (only blank lines between them; any
+            # prose or other fence starts a new group); otherwise a single block
             end = index + 1
             if "file" in blocks[index].attrs:
-                while end < len(blocks) and "file" in blocks[end].attrs:
+                while end < len(blocks) and "file" in blocks[end].attrs and not blocks[end].prose_before:
                     end += 1
             group = blocks[index:end]
             index = end

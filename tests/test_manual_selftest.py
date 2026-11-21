@@ -60,6 +60,19 @@ class RunnerTests(unittest.TestCase):
         self.assertTrue(report.failures[0].startswith("edited.md:"), report.failures)
         self.assertIn("expected exit 41, got 42", report.failures[0])
 
+    def test_prose_ends_file_group(self):
+        """bug carry: two multi-file examples split by prose are two groups, not one merged tree."""
+        example = ("```crux file=lib/{n}.cx\nmodule lib::{n};\n\npub fn value(): i32 {{\n    return {v};\n}}\n```\n\n"
+                   "```crux run expect-exit={v} file=main.cx\nmodule app;\n\nimport lib::{n};\n\n"
+                   "fn main(): i32 {{\n    return {n}::value();\n}}\n```\n")
+        with tempfile.TemporaryDirectory(dir=WORK.parent) as raw:
+            docs = Path(raw)
+            (docs / "groups.md").write_text("# t\n\n" + example.format(n="one", v=1) + "\nA second example:\n\n"
+                                            + example.format(n="two", v=2), encoding="utf-8", newline="\n")
+            report = run_real(docs, "groups")
+        self.assertEqual(report.failures, [])
+        self.assertEqual((report.blocks, report.passed), (4, 4))
+
     def test_expect_output_against_stub(self):
         WORK.mkdir(parents=True, exist_ok=True)
         stub = WORK / "stub_cruxc.py"

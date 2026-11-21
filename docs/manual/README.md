@@ -33,8 +33,8 @@ Design + authoring rules: `docs/architecture/manual.md`. Chapters land in ROADMA
 - Change a chapter in the same commit as the feature it describes.
 - `expect-output` works in the runner but no chapter uses it until a print / stdout builtin exists (the runtime
   writes only stderr today); until then chapters use `expect-exit`, `expect-error` and `expect-panic`.
-- Multi-file example: consecutive blocks with `file=path/x.cx` form one module tree; the last one is the entry
-  file and carries the mode.
+- Multi-file example: back-to-back blocks with `file=path/x.cx` (only blank lines between) form one module tree;
+  the last one is the entry file and carries the mode. Any prose between two `file=` blocks starts a new example.
 
 ## Live examples
 

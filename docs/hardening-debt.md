@@ -39,8 +39,12 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] bench | T1.5 part 2 publish: Linux T1/T2 CPU + T3 wall rows not finished (stopped fast mode; Windows CPU json kept C:\repos\tmp\t1-timed-keep); T1 phase end gate + push -> HX1 | phase_end.ps1 -Only B0,T1,T2,T3, gate-speed-t1.md ### 5 | T1.7
 - [ ] docs | T1.8 nits: borrow_diff.py:19 docstring ctest filter; editor-tooling-r3.md:624 lsp-incremental now 50 fast / 300 full; native-utf8-core.json:221 substring regex also hits shards | tests/borrow_diff.py, docs | T1.8
 
-- [ ] manual | doc-test runner: no Linux run (G4 not run, paths use cwd-relative cruxc cache); no timeout / multi-file negative tests beyond `file=../`; block count not capped | tests/test_manual.py | M step 1
+- [ ] manual | doc-test runner: no Linux run (G4 not run; cache already private via `--cache-root WORK/cache`); no timeout / multi-file negative tests beyond `file=../`; block count not capped | tests/test_manual.py | M step 1
 - [ ] manual | `expect-output` only stub-tested: activate with a real chapter block once a print / stdout builtin lands | tests/test_manual.py check_block | M step 1
+- [ ] manual | `expect-panic` matches `: TEXT` anywhere in stderr -> a compile diagnostic message could match; anchor to the `P0001:` panic line | tests/test_manual.py:185 | M step 1 review
+- [ ] manual | a failing file= group counts as one failure (N blocks); blocks with an unknown attribute are not counted in `blocks` | tests/test_manual.py:217-233 | M step 1 review
+- [ ] manual | contradictory attrs accepted: `compile run`, duplicate `file=` path inside one group (later block overwrites) | tests/test_manual.py parse_attrs / mode_of / run_group | M step 1 review
+- [ ] manual | `--docs` as last arg without a value -> IndexError, not usage text | tests/test_manual.py:278 | M step 1 review
 
 ## Parked
 - (none yet)
