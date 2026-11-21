@@ -141,6 +141,11 @@ def main() -> int:
                 f"sanitized program does not name the configured symbolizer {symbolizer}")
     # D84 / D511: clean run, then the planted heap overflow names the Crux line (plain + traced).
     reports_line(exe, "sanitized program")
+    if not WINDOWS:
+        # D514: an empty ASAN_SYMBOLIZER_PATH counts as unset, so the baked path still symbolizes.
+        empty = run({"CRUX_INTERNAL_RUNTIME_FAULT": "heap-overflow", "ASAN_SYMBOLIZER_PATH": ""})
+        f.check(f"overflow.cx:{ALLOC_LINE}" in empty.stderr,
+                f"empty ASAN_SYMBOLIZER_PATH: report names no Crux file:line: {empty.stderr[-2000:]}")
     build(*asan, "--trace-resources", output=traced)
     reports_line(traced, "sanitized --trace-resources program")
     # D513: --emit-llvm keeps the IR the asan pass instruments.
@@ -170,6 +175,10 @@ def main() -> int:
         result = cruxc_run(cruxc, "build", str(source), "-o", str(work / f"x{suffix}"), "--cache-root", str(cache),
                            "--format", "json", flag)
         f.check(result.returncode != 0 and codes(result) == [code], f"{flag}: want {code}: {result.stdout}")
+        if code == "E0005":
+            # One list of spellings (sanitizer_names) feeds the message.
+            f.check(all(n in result.stdout for n in ("address", "fuzzer", "address,fuzzer", "thread")),
+                    f"{flag}: message does not list every set: {result.stdout}")
     result = cruxc_run(cruxc, "check", str(source), "--format", "json", "--sanitize=address")
     f.check(result.returncode != 0 and codes(result) == ["E0005"], f"check --sanitize: {result.stdout}")
     if f.count == 0:

@@ -202,7 +202,8 @@ frames + build id, symbolized out of process by delegating to llvm-symbolizer (D
 - D514 (5c, security): off Windows the ASan runtime variants define `__asan_default_options` =
     `external_symbolizer_path="<abs>"`, the llvm-symbolizer CMake found at configure time
     (`generated/runtime/crux_asan_options.h`, force-included); a user's `ASAN_SYMBOLIZER_PATH`
-    still wins, `ASAN_OPTIONS` parses last. The ASan runtime executes this path, so only an
+    still wins (an empty one counts as unset: the baked path stays, 5d), `ASAN_OPTIONS` parses
+    last. The ASan runtime executes this path, so only an
     absolute configured path is baked (never a PATH name); `*-NOTFOUND`, relative or quote /
     backslash paths bake nothing (runtime default search). Windows: dbghelp, nothing baked.
     Alt: `crux run` sets `ASAN_SYMBOLIZER_PATH` (misses direct runs).

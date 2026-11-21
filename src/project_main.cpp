@@ -217,7 +217,8 @@ void help() {
            "  crux test [--release]  (standalone tests/*.cx programs; zero means success)\n"
            "  crux build|run|test [--debug[=none|lines|full]]  (debug info; bare = full; "
            "default: [profile.dev|release] debug, else dev full, release none)\n"
-           "  crux build|run|test [--sanitize=none|address]  (default: [profile.dev|release] "
+           "  crux build|run|test [--sanitize=none|address|fuzzer|address,fuzzer]  (default: "
+           "[profile.dev|release] "
            "sanitize, else none; crux capabilities lists the sets)\n"
            "  crux doc [--out DIR] [--open]  (API doc site, default build/doc)\n"
            "  crux migrate [DIRECTORY]  (explicit legacy format migration)\n"
@@ -359,7 +360,7 @@ int run_project(int argc, char** argv) {
                 const auto set = crux::sanitizer_set(std::string_view(arg).substr(11));
                 if (!set && arg.substr(11) != "none") {
                     throw cp::Error("PKG0001",
-                                    "--sanitize takes none, address, fuzzer or address,fuzzer");
+                                    "--sanitize takes " + crux::sanitizer_choices(true, false));
                 }
                 sanitize = set ? *set : std::string("none");
             } else if (arg == "--lib") {

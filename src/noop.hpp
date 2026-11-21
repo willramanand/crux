@@ -121,6 +121,11 @@ bool sanitizer_runtime_missing(const TargetDescription& target, const std::strin
 // H1.5 (D508): a `--sanitize=` set spelling as cruxc takes it, normalized (`fuzzer,address` ->
 // `address,fuzzer`); nullopt = not a set name. Which sets build is per target (below).
 std::optional<std::string> sanitizer_set(std::string_view spelling);
+// The canonical set names sanitizer_set accepts (`fuzzer,address` is an alias of the third).
+const std::vector<std::string_view>& sanitizer_names();
+// sanitizer_names() as "a, b, c or d" (`none` first when `with_none`; `quote` wraps each in "").
+// Every bad-spelling message (E0005, PKG0001) is built from it.
+std::string sanitizer_choices(bool with_none, bool quote);
 // H1.5 slice 5c: the sets this compiler builds for `target` (capabilities `sanitizers`; any other
 // parsed set is E0816): `address` where the ASan link line was captured (Windows also needs the
 // DLL, D510; Linux links the static runtime, D512).

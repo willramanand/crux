@@ -175,8 +175,7 @@ Package package_at(const fs::path& root, const fs::path& workspace,
                     const auto set = text ? sanitizer_set(text->get()) : std::nullopt;
                     if (!text || (!set && text->get() != "none")) {
                         fail("PKG0001", "[profile." + std::string(name.str()) +
-                                            "] sanitize must be \"none\", \"address\", "
-                                            "\"fuzzer\" or \"address,fuzzer\"");
+                                            "] sanitize must be " + sanitizer_choices(true, true));
                     }
                     (dev ? package.sanitize_dev : package.sanitize_release) =
                         set ? *set : std::string("none");

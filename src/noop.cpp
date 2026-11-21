@@ -254,13 +254,34 @@ bool sanitizer_runtime_missing(const TargetDescription& target, const std::strin
     return error || size != expected;
 }
 
+const std::vector<std::string_view>& sanitizer_names() {
+    static const std::vector<std::string_view> names = {"address", "fuzzer", "address,fuzzer",
+                                                        "thread"};
+    return names;
+}
+
+std::string sanitizer_choices(bool with_none, bool quote) {
+    std::vector<std::string_view> names;
+    if (with_none) {
+        names.push_back("none");
+    }
+    names.insert(names.end(), sanitizer_names().begin(), sanitizer_names().end());
+    std::string text;
+    for (size_t i = 0; i < names.size(); ++i) {
+        text += i == 0 ? "" : i + 1 == names.size() ? " or " : ", ";
+        text += quote ? "\"" + std::string(names[i]) + "\"" : std::string(names[i]);
+    }
+    return text;
+}
+
 std::optional<std::string> sanitizer_set(std::string_view spelling) {
     if (spelling == "fuzzer,address") {
         return std::string("address,fuzzer");
     }
-    if (spelling == "address" || spelling == "fuzzer" || spelling == "address,fuzzer" ||
-        spelling == "thread") {
-        return std::string(spelling);
+    for (const auto name : sanitizer_names()) {
+        if (spelling == name) {
+            return std::string(spelling);
+        }
     }
     return std::nullopt;
 }

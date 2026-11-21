@@ -378,7 +378,7 @@ static int run_compiler(int argc, char** argv) {
                 // H1.5 (D508): the set names; which ones build is checked per target below.
                 const auto set = sanitizer_set(std::string_view(arg).substr(11));
                 if (!set) {
-                    source.fail("E0005", "--sanitize must be address, fuzzer or address,fuzzer",
+                    source.fail("E0005", "--sanitize must be " + sanitizer_choices(false, false),
                                 {0, 0});
                 }
                 sanitize = *set;

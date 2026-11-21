@@ -723,9 +723,17 @@ class ProjectTests(unittest.TestCase):
         cruxc (flag wins, `none` = off); each set is its own no-op record; a project run reports
         the D84 heap-overflow naming the Crux file:line; capabilities list the sets; bad values
         are PKG0001 (value never echoed)."""
+        # The sets this build configured (CMake: CRUX_TEST_SANITIZERS, space-separated; empty =
+        # no runtime captured): capabilities must list exactly those, and [] for a non-native target.
+        configured=os.environ.get('CRUX_TEST_SANITIZERS','').split()
         caps=self.invoke('capabilities')
-        self.assertEqual(caps['sanitizers'],['address'],caps.get('sanitizers')) # Windows + Linux hosts
+        self.assertEqual(caps['sanitizers'],configured,caps.get('sanitizers'))
         self.assertEqual(self.invoke('capabilities','--target','linux-arm64')['sanitizers'],[]) # not native here
+        if 'address' not in configured:
+            failed=self.invoke('build','--manifest-path',self.new('sanitize-none')/'crux.toml','--offline',
+                               '--sanitize=address',expected=1)
+            self.assertIn('E0816',failed['compiler_report_json'])
+            return
         app=self.new('sanitize-app')
         (app/'src/main.cx').write_text('module main;\n\nstruct Item {\n    value: i32;\n}\n\nfn main(): i32 {\n'
                                        '    let item = new Item { value: 3 };\n    return item.value - 3;\n}\n')
@@ -775,6 +783,9 @@ class ProjectTests(unittest.TestCase):
             with self.subTest(flag=flag):
                 failed=build(flag,expected=1)
                 self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
+                # One list of spellings (sanitizer_names) feeds every message.
+                for name in ('none','address','fuzzer','address,fuzzer','thread'):
+                    self.assertIn(name,failed['diagnostics'][0]['message'])
         failed=self.invoke('check','--manifest-path',manifest,'--offline','--sanitize=address',expected=1)
         self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
         self.invoke('check','--manifest-path',manifest,'--offline') # profile set never reaches cruxc check
@@ -785,6 +796,7 @@ class ProjectTests(unittest.TestCase):
                 message=failed['diagnostics'][0]['message']
                 self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
                 self.assertNotIn('memory',message); self.assertNotIn('ADDRESS',message)
+                self.assertIn('"thread"',message); self.assertIn('"address,fuzzer"',message)
 
     def test_noop_build_runs_in_crux(self):
         """P1c 15 (D70): crux runs cruxc's no-op check (src/noop.hpp) in process. A hit spawns no
