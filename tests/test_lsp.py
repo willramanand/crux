@@ -3611,10 +3611,14 @@ class LspTests(unittest.TestCase):
         fixed=text.replace('/// @param y none','/// @param x some').replace('/// @bogus z\n','')
         self.change(client,main,2,fixed)
         self.assertEqual(client.diagnostics(main,2)['diagnostics'],[])
+        # ...and a new bad tag brings a warning back (a recheck that never emits fails here).
+        again=fixed.replace('/// G.\n','/// G.\n/// @bogus w\n')
+        self.change(client,main,3,again)
+        self.assertEqual([d['code'] for d in client.diagnostics(main,3)['diagnostics']],['W0707'])
         # A type error stops checking: no doc warnings beside it.
         broken=fixed.replace('fn main() {}','fn main() {\n    let a: i32 = true;\n}')+'/// H.\n/// @bogus\nfn h() {}\n'
-        self.change(client,main,3,broken)
-        self.assertEqual([d['code'] for d in client.diagnostics(main,3)['diagnostics']],['E0102'])
+        self.change(client,main,4,broken)
+        self.assertEqual([d['code'] for d in client.diagnostics(main,4)['diagnostics']],['E0102'])
         self.assertEqual(client.stop(),0)
 
     def recheck(self,client,path,text,version):
@@ -3660,7 +3664,10 @@ class LspTests(unittest.TestCase):
                 '.dot => 2, '),                                            # one-line match
                ('fn area(shape: Shape): i32 {\n    return match shape {\n        .dot => 0,\n'
                 '        _ => 1,\n        .line => 2, // why\n    };\n}\n',
-                '        .line => 2, // why\n'))                           # trailing comment goes too
+                '        .line => 2, // why\n'),                           # trailing comment goes too
+               ('fn area(shape: Shape): i32 {\n    return match shape {\n        .dot => 0,\n'
+                '        _ => 1,\n        .line => 2, /* why */\n    };\n}\n',
+                '        .line => 2, /* why */\n'))                        # trailing block comment too
         for i,(body,removed) in enumerate(cases):
             with self.subTest(case=i):
                 text=enum+body+'\nfn main(): i32 {\n    return area(.dot);\n}\n'

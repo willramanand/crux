@@ -519,6 +519,19 @@ Json Server::code_actions(Document& document, const Json& params) {
             }
             const bool own_line_before = line_start == 0 || text[line_start - 1] == '\n';
             size_t line_after = end;
+            // A trailing block comment closed on the same line (`.a => 1, /* why */`) belongs
+            // to the arm's line too; one spanning lines stays.
+            while (own_line_before && text.compare(line_after, 2, "/*") == 0) {
+                const auto close = text.find("*/", line_after + 2);
+                if (close == std::string::npos || text.find_first_of("\r\n", line_after) < close) {
+                    break;
+                }
+                line_after = close + 2;
+                while (line_after < text.size() &&
+                       (text[line_after] == ' ' || text[line_after] == '\t')) {
+                    ++line_after;
+                }
+            }
             // A trailing line comment (`.a => 1, // why`) belongs to the arm's line.
             if (own_line_before && text.compare(line_after, 2, "//") == 0) {
                 while (line_after < text.size() && text[line_after] != '\n' &&
