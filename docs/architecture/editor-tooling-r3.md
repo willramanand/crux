@@ -278,6 +278,34 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
      references, imports, units (load order), nominal + shape keys (shapes by spelling, not creator), layouts, root
      function signatures + parameter-replacement bits, root inactive spans, result positions (sorted lists); `full`
      runs a detached full analysis of the current text (never installed, never a base).
+245. D245 (R3c.3): workspace program = per indexed root one `load_program_partial` entered by a synthetic module
+     `__crux_workspace__` (path `<root>/__crux_workspace__.cx`, answered by the job's provider, never disk) built as
+     a `Module` (no parse: a keyword-named directory cannot break it) with one `import <logical> as __crux_w<N>` per
+     `.cx` file. Packages: every package of each `crux.toml` found whose source root is inside a folder, plan entry
+     package = that package with the synthetic entry (deduped by source root). Partial mode: an import that stops in
+     the unit it loads (syntax error, E0112 name mismatch, any Stop) is forgotten like a D201 failed import, never
+     fatal; then `check` (Stop caught), no borrow pass, `index_declarations` for every unit but the synthetic one.
+     Programs are dropped after indexing; the index keeps sites, symbols and each file's text as read.
+246. D246 (R3c.3): freshness. `workspace_generation` bumps on every change a build reads (any `invalidate`,
+     `mark_all_stale`, disk events, didSave, folder changes); a build stores its generation + open (key, version)
+     map and serves only when both equal the server's now; else the request waits for a build (preempting other
+     jobs as `make_room` does; cancellable). A change cancels a running build. Background refresh: with folders,
+     after the open documents are analyzed and 200 ms after the last change; a failed generation is not retried.
+     Whole rebuild per change (per-file reuse -> R3c.7 latency pass if D209 `references` / warm budgets miss).
+247. D247 (R3c.3): references identity = (path_key(target), declaration span) of the `resolve_at` hit. Sites = own
+     analysis references with that identity ∪ index sites, deduped by (file key, span), sorted by file then span;
+     `includeDeclaration` keeps the sites equal to the declaration. Alias bindings / uses / import segments resolve
+     to the aliased declaration (rename through aliases stays D214). documentHighlight = the own analysis's sites
+     in this file only (kind Text). Cap 100000 (+ showMessage, `truncated_responses`).
+248. D248 (R3c.3): workspace/symbol: query string <= 256 B (else -32602); ASCII case fold; rank exact > prefix >
+     substring > subsequence, then name, container, file, offset; empty query = all; cap 1000 (+ showMessage).
+     Symbols only from files under the folders, each from its own package's program (D237 spelling: container =
+     module name as that package spells itself, `module::Type` for members); kinds as documentSymbol (alias = 26).
+249. D249 (R3c.3): folders from `workspaceFolders`, else `rootUri`, else `rootPath`; at most 64 (+ showMessage);
+     `workspace/didChangeWorkspaceFolders` adds / removes. Scan skips hidden directories and every symlink (so it
+     never leaves the folders); `.cx` outside every manifest directory -> standalone root from its `module` path
+     (the directories must spell it; else noted and skipped); a file under a manifest dir but outside its source
+     roots is not indexed (as project_context treats it standalone only when opened).
 ## Steps: R3b (diagnostics, R1c, CRLF, E2)
 1. [x] [O] Phase-fn split (commit a: no behavior change, ir_snapshot + full Debug identical) -> per-declaration
    recovery, poison, collector, cap, capability key (commit b). Check: multi-error fixtures for each phase (declare,
@@ -314,7 +342,7 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
    seeded edit sequences (gen_project edit ops + random in-body edits), and after each edit the incremental
    `crux/dumpAnalysis` == a fresh full analysis; counters show units_rechecked == 1 for non-import edits. If R4
    generics landed first, the recheck also drops root-owned instantiations.
-3. [O] Workspace program (all-modules loader mode) + background refresh + `workspace/symbol` (query <= 256 B,
+3. [x] [O] Workspace program (all-modules loader mode) + background refresh + `workspace/symbol` (query <= 256 B,
    <= 1000 results) + `references` + `documentHighlight`. Check: test_lsp cross-package cases, privacy, alias
    identities, stale-version refusal.
 4. [O] `prepareRename` / `rename` per D214. Check: test_lsp alias, shadowing, collision refusal, cross-module,
@@ -598,3 +626,29 @@ re-pinned after any grammar commit is rewritten.
   rule off -> only the "shape fallback taken" meta-assert fails (nested spellings unobservable, D242).
 - R3c.1 tests rechecked: all 8 pass on the tip (lsp 63 s).
 - Gates: G1, G8 73 files, G2 41/41, G7 1/1, G10 Linux TSan 49/49 (1152 s); each commit builds alone.
+
+### R3c.3 workspace index, references, documentHighlight, workspace/symbol (D245-D249)
+- `src/modules.cpp` / `crux.hpp`: `load_program_partial` (D245) = `Loader::run(true)`: a Stop inside a visited
+  import's recovery forgets that import (D201 path) instead of aborting; the program returns with entry diagnostics.
+- `src/lsp/workspace.*` (new): `build_workspace(WorkspaceJob)` on the analysis worker. Scan (no symlinks, no dot
+  dirs, polls cancellation per entry) -> manifests via `workspace_packages` (`documents.cpp`, shares `plan_for`
+  with `project_context`) -> each `.cx` to its deepest package source root or a standalone `module`-path root ->
+  per root one synthetic entry `__crux_workspace__.cx` importing every file, `load_program_partial` + `check`
+  (Stop kept, cancel rethrown) -> `index_declarations` per unit; sites keyed by `declaration_identity` (D247),
+  symbols only for own-package units under the folders (D248).
+- `src/lsp/features_workspace.cpp` (new): `workspace_fresh` / `current_workspace` (D246: generation + open
+  versions, preempt + await, cancellable), `references`, `document_highlight`, `workspace_symbols`;
+  `server.cpp`: capabilities, `ParamShape::Query`, `workspace/didChangeWorkspaceFolders`, background refresh
+  (`workspace_due`, 200 ms), stats `workspace_builds` / `cancelled_workspace_builds` / `workspace_programs` /
+  `workspace_files` / `workspace_fresh`. Bounds in `bounds.hpp` (refs 100000, symbols 1000, query 256 B, folders 64).
+- Tests (`tests/test_lsp.py`): cross-package refs through an `as` alias + private `helper` in two packages (never
+  mixed); symbol rank / containers / hidden dir / broken file / 257 B query -32602 / watched new file; symbol cap
+  (1100 fns); refs cap (100001 calls); highlight own file only; stale-version refusal (stall
+  `__crux_workspace__.cx:1500`, edit mid-build -> answer from the new version, `cancelled_workspace_builds >= 1`);
+  70 folders -> cap message, add / remove folders. Lifecycle test asserts the new providers (unsupported -> codeLens).
+- RED (mutation, rebuild, restore): freshness check -> `workspace != nullptr`: 4 FAIL; partial rethrow: 1 FAIL
+  (broken file empties its package); hidden-dir skip off: 1 FAIL; own-package filter off: 1 FAIL. On main every new
+  test fails (methods -32601).
+- Gaps: whole rebuild per change (no per-file reuse; R3c.7 if D209 budgets miss); entry modules whose `module` name
+  does not match their path are skipped; disk changes seen only via watchers / didSave.
+- Gates (fast mode, rebased tip): G1 98 steps, G2 41/41 (incl. `lsp`); G8 / G10 skipped -> hardening-debt.md; each commit builds alone.

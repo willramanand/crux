@@ -9,7 +9,13 @@ pass (ROADMAP `HX`, after H9, before G1 Rhift) works this list top to bottom. On
 - [ ] all | RED / mutant proofs for feature guards, seeded oracles, fuzz harnesses for new features | brief.md | fast mode
 
 ## Review carries
-- [ ] lsp | R3c.2 shoulds + nits carried as R3c.3's first commits (refusal-rule tests, import stamp race) | editor-tooling-r3.md ### R3c.2 | R3c.2
+- [x] lsp | R3c.2 shoulds + nits carried as R3c.3's first commits (refusal-rule tests, import stamp race) | editor-tooling-r3.md ### R3c.2 | R3c.2
+- [ ] lsp | workspace build on the worker thread not run under G10 TSan (preempt / cancel / await paths) | src/lsp/features_workspace.cpp, src/lsp/workspace.cpp | R3c.3
+- [ ] lsp | G8 tidy not run on new workspace files | src/lsp/workspace.cpp, src/lsp/features_workspace.cpp | R3c.3
+- [ ] lsp | whole workspace rebuild per change, no per-file reuse (R3c.7 if D209 `references` budget misses) | D246, src/lsp/workspace.cpp | R3c.3
+- [ ] lsp | `.cx` whose `module` name does not match its path is skipped from the index, only noted | D249, src/lsp/workspace.cpp | R3c.3
+- [ ] lsp | disk edits outside watchers / didSave never refresh the index | D246 | R3c.3
+- [ ] lsp | workspace scan + symbol query = untrusted input: no fuzz yet (fuzz_lsp at R3c.8) | src/lsp/workspace.cpp | R3c.3
 
 ## Parked
 - (none yet)
