@@ -288,7 +288,11 @@ class ShadowTests(unittest.TestCase):
                 "if (c) { r = &mut q; } *r = null; return o ?? 0; } "
                 "fn w(c: bool): i32 { var o: i32? = null; var q: i32? = 5; var t: i32 = 0; while (c) { "
                 "var r = &mut o; if (c) { r = &mut q; } *r = 3; t = t + (q ?? 1); } return t + (o ?? 0); } "
-                "fn d(): i32 { var x: i32 = 1; x = 2; return x; } fn main() {}")
+                "fn d(): i32 { var x: i32 = 1; x = 2; return x; } "
+                # p's loan grows on the back edge -> the fixpoint re-runs the body; *r counts once.
+                "fn l(c: bool): i32 { var o: i32? = null; var q: i32? = 5; var a: i32 = 1; var b: i32 = 2; "
+                "var p = &a; var t: i32 = 0; while (c) { var r = &mut o; if (c) { r = &mut q; } *r = 3; "
+                "t = t + *p; p = &b; } return t + (o ?? 0) + (q ?? 0); } fn main() {}")
         run = self.run_check(text, True)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertNotIn("E9000", run.stdout + run.stderr)
@@ -296,6 +300,7 @@ class ShadowTests(unittest.TestCase):
         self.assertEqual(found.get("m"), "2", run.stderr)  # {o, q}
         self.assertEqual(found.get("w"), "2", run.stderr)
         self.assertEqual(found.get("d"), "0", run.stderr)  # direct writes: no may-defs
+        self.assertEqual(found.get("l"), "2", run.stderr)  # was 4: counted per fixpoint visit
 
     def test_off_by_default(self):
         run = self.run_check("module shadow; " + self.SAMPLES["straight"] + " fn main() {}", False)

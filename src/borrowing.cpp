@@ -867,10 +867,14 @@ class MayDefs {
             statement(*function.body);
         }
     }
-    // Locals the indirect write at `st` may define (0: a direct write or not an Assign).
+    // Locals the indirect write at `st` may define (0: a direct write or not an Assign), counted
+    // once per statement: a loop body re-run by the fixpoint asks again and gets 0.
     uint64_t may_defs(const Stmt& st) {
         auto slot = slots.find(&st);
-        return slot == slots.end() ? 0 : symbols[find(slot->second)];
+        if (slot == slots.end() || !counted.insert(&st).second) {
+            return 0;
+        }
+        return symbols[find(slot->second)];
     }
     // Whether `id` lies in storage reachable through the references of the named symbols.
     bool reaches(const std::vector<int>& named, int id) {
@@ -931,6 +935,7 @@ class MayDefs {
     std::vector<uint64_t> symbols; // locals per class (at its root)
     std::unordered_map<int, uint32_t> nodes;
     std::unordered_map<const Stmt*, int32_t> slots; // indirect Assign -> its place's class
+    std::unordered_set<const Stmt*> counted;        // Assigns already in the may_defs stat
 
     uint32_t find(uint32_t x) {
         while (parent[x] != x) {
