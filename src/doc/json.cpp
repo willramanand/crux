@@ -1,4 +1,4 @@
-// `cruxc doc --format json` (docs/architecture/crux-doc.md "Model + JSON", schema 1.0).
+// `cruxc doc --format json` (docs/architecture/crux-doc.md "Model + JSON", schema 1.1).
 
 #include "doc/doc_comment.hpp"
 #include "doc/model.hpp"

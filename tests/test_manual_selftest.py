@@ -164,6 +164,27 @@ class DocJsonTests(unittest.TestCase):
         self.assertIn("out.cx:12: runner: expect-output example has no ```output block", text)
         self.assertIn("out.cx:16: runner: unknown attribute 'bogus'", text)
 
+    def test_deep_and_colliding_files_get_short_distinct_dirs(self):
+        # Old code: the sanitized path was one directory name (> 255 chars -> mkdir OSError) and
+        # `a/b.cx` + `a_b.cx` shared a directory.
+        deep = "d/" * 150 + "m.cx"
+        document = {"modules": [{"examples": [
+            {"file": deep, "line": 3, "attrs": "run", "code": "module m;\n", "output": None},
+            {"file": "a/b.cx", "line": 3, "attrs": "run", "code": "module a;\n", "output": None},
+            {"file": "a_b.cx", "line": 3, "attrs": "run", "code": "module b;\n", "output": None}]}]}
+        WORK.mkdir(parents=True, exist_ok=True)
+        path = WORK / "deep.json"
+        path.write_text(json.dumps(document), encoding="utf-8")
+        stub = WORK / "stub_cruxc.py"
+        stub.write_text(STUB, encoding="utf-8")
+        work = WORK / "docjson-deep"
+        report = manual.run_doc_json(path, [sys.executable, "-I", str(stub)], work)
+        self.assertEqual(report.failures, [])
+        self.assertEqual(report.passed, 3)
+        dirs = sorted(p.name for p in work.iterdir() if p.name != "cache")
+        self.assertEqual(len(dirs), 3, dirs)
+        self.assertTrue(all(len(name) <= 16 for name in dirs), dirs)
+
 
 class CodeIndexTests(unittest.TestCase):
     """Drift check: every E/P/W diagnostic code in src/ + runtime/ is listed in the ch. 13 code index."""

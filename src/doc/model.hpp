@@ -1,6 +1,6 @@
 #pragma once
 // Doc links + JSON model (docs/architecture/crux-doc.md "Tags", "Model + JSON"): `{@link}` /
-// `@see` resolution in module scope and `cruxc doc --format json` (schema 1.0).
+// `@see` resolution in module scope and `cruxc doc --format json` (schema 1.1).
 
 #include "crux.hpp"
 
@@ -28,7 +28,7 @@ std::optional<std::string> resolve_link(const Program& program, size_t from, std
 // `a.b` (internal module name) -> `a::b`, package identities spelled for users (display_name).
 std::string spell_module(std::string_view dotted);
 
-// The entry package's docs as JSON, schema_version "1.0". Run check_docs first (it attaches the
+// The entry package's docs as JSON, schema_version "1.1". Run check_docs first (it attaches the
 // `///` blocks); output is deterministic (items in source order, index sorted by id).
 // `plan` (crux builds): the entry package's manifest name + version (D319, D328); without one
 // the name is the entry module path and the version `null`.

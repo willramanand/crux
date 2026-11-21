@@ -61,12 +61,12 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
 - `src/doc/` builds a `DocModel` after resolution: per module: items, kind, full signature with type references
   (resolved ids), visibility, `@target` predicate (`TargetPredicate`, `src/crux.hpp:263`), source file + line,
   summary, body Markdown, tags, resolved links.
-- `cruxc doc --format json [--out FILE]` writes `schema_version "1.0"` (same versioning rule as diagnostics
+- `cruxc doc --format json [--out FILE]` writes `schema_version "1.1"` (same versioning rule as diagnostics
   JSON, `src/source.cpp`): `{schema_version, package:{name, version}, modules:[{path, doc, items:[...]}],
   index:[{path, kind, summary}]}`. Item ids = canonical path (`std::io::print`, `Vec.push`). Additive changes
   bump minor; removals bump major.
-- Schema 1.0 (as built, step 3; golden `tests/doc/links/expected.json`):
-  - top: `schema_version` `"1.0"`, `package` `{name, version}` (D319), `modules[]`, `index[]`.
+- Schema 1.1 (1.0 built in step 3, 1.1 additions last; golden `tests/doc/links/expected.json`):
+  - top: `schema_version` `"1.1"`, `package` `{name, version}` (D319), `modules[]`, `index[]`.
   - module: `path` (`a::b`), block fields (below), `items[]` in source order.
   - item: `id` (D314: `geo::Point`, members `geo::Point.x`), `kind` (`fn` `method` `struct` `field`
     `enum` `variant` `const` `type` `global`), `name` (members `Type.member`), `visibility` (`pub` /

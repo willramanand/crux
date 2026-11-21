@@ -53,7 +53,8 @@ cp::MigrateFault migrate_fault() {
 }
 // `crux doc --open`: hands `target` to the desktop opener and returns at once. The opener is
 // never waited on (xdg-open may block until the browser exits); POSIX double-forks so no zombie
-// is left, Windows spawns detached. False = it could not be started.
+// is left, Windows spawns detached. False = Windows could not spawn it, or the POSIX fork failed;
+// an `execlp` failure in the POSIX grandchild is not seen (true), since nothing waits on it.
 bool open_detached(const std::string& opener, const std::string& target) {
 #ifdef _WIN32
     // The CRT joins argv unquoted; a site path holds no `"` on Windows.

@@ -18,6 +18,7 @@ Usage: test_manual.py CRUXC WORK_DIR [--docs DIR]   (exit 1 on any failure; WORK
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shlex
@@ -256,8 +257,12 @@ def run_group(group: list[Block], cruxc: list[str], work: Path, cache: Path, rep
     if mode == "ignore":
         report.ignored += len(group)
         return None
-    # a manual chapter -> its stem; a doc-json source file (may sit in a sub-directory) -> its whole path
-    place = Path(last.chapter).stem if last.chapter.endswith(".md") else re.sub(r"[^A-Za-z0-9_-]", "_", last.chapter)
+    # a manual chapter -> its stem; a doc-json source file -> a short hash of its whole path (deep std
+    # paths stay under MAX_PATH; `a/b.cx` and `a_b.cx` never share a directory)
+    if last.chapter.endswith(".md"):
+        place = Path(last.chapter).stem
+    else:
+        place = "doc-" + hashlib.sha1(last.chapter.encode("utf-8")).hexdigest()[:12]
     chapter_dir = work / place / str(last.line)
     chapter_dir.mkdir(parents=True, exist_ok=True)
     entry = "main.cx"
