@@ -154,6 +154,17 @@ symbol check as a hard gate. Phase end: clash gate + all vendor ctests green on 
   `free`). Alt: leave them plain (host capture = a cross-copy allocator mix).
 - D-C23: AWS-LC 5.12.0 pinned (2026-10-23 release, 4 weeks old at pin), archive name `aws-lc-5.12.0.a`
   holds libcrypto only; libssl gets its own archive in slice 2. Alt: newest 5.15.0 (5 days old).
+- D-C24: libssl (C++ upstream) ships as `aws-lc-ssl-<ver>.a`, compiled `-fno-exceptions -fno-rtti` in
+  upstream's no-C++-runtime mode (no `BORINGSSL_ALLOW_CXX_RUNTIME`), MSVC STL `_USE_STD_VECTOR_ALGORITHMS=0`.
+  The C++-symbol check relaxes for that archive only: defined C++ names must be inside
+  `bssl::crux_aws_lc_<maj>_<min>` (BORINGSSL_PREFIX inline namespace), or global-scope names whose outer
+  identifier pass 2 renames by macro like a C global (`struct ssl_st` ctor / dtor, `lh_*_call_*` inline
+  helpers, two global-namespace upstream functions), or defined `std::` header-only instantiations
+  (`std::atomic<int>` members, COMDAT) and the clang MSVC-ABI deleting-dtor helpers
+  (`__global_delete`, no `operator delete` reference); every undefined C++ name (operator new / delete,
+  `__cxa_*`, `std::` runtime) still fails. Result: zero C++ runtime references on COFF and ELF; a plain
+  C driver links it. Alt: keep libssl out (TLS through another engine), or allow the C++ runtime.
+  User review.
 
 ## Notes
 
@@ -220,3 +231,24 @@ symbol check as a hard gate. Phase end: clash gate + all vendor ctests green on 
   so "C only" + the no-C++-symbol check cannot hold for it as written: needs a call (allow `_ZN4bssl`
   mangled defined names inside a `crux_aws_lc_*` C++ namespace prefix while still refusing C++ runtime
   references, or keep libssl out). `crypto_test` / `ssl_test` (C++ + googletest, test-only) not built yet.
+- Step 4 slice 2 (`c-vendor-4b`): slice 1 nits first (D-C18 NASM per-user, base.h comment, clash case
+  allocates through `OPENSSL_malloc`, `sha_h`). Recipe `[[archive]]` (name, std, cxx_namespace,
+  sources): same tree + rename pass, own archive + own `check_symbols` run; `--check-symbols
+  aws-lc-ssl-<ver>.a` finds the library + namespace from the name (D-C24). libssl = upstream `ssl` list
+  (41 `.cc` + `ssl_decrepit.c`), defined C++ names = `bssl::crux_aws_lc_5_12::*` plus the D-C24 cases;
+  undefined = C runtime only (Win `_ftime64`; Linux `opendir` / `readdir` / `closedir` / `stdout`
+  joined the allow-list). Bug found + fixed: OpenSSL-compat self-defines in public headers
+  (`#define SSL_CTX_set_min_proto_version SSL_CTX_set_min_proto_version`, `EVP_MD_name`) redefined the
+  renamed name after its declaration, so a caller called the plain name (C: implicit declaration error,
+  slice 1 latent for `EVP_MD_name` & co); installed headers drop self-defines of renamed names.
+  Build-only `out/native-prefix/openssl/boringssl_prefix_symbols.h` for upstream tests. ctest
+  `vendor-aws-lc` + libssl legs (symbol check, no C++ runtime refs, matcher refuses `??2@` / `_Znwm`, C
+  driver TLS 1.3 ClientHello smoke over memory BIOs). ctest `vendor-aws-lc-upstream`
+  (`tests/vendor/test_vendor_aws_lc_upstream.py`): source lists parsed from upstream CMakeLists
+  (`${CRYPTO_TEST_EXEC}` / `${SSL_TEST_EXEC}`), googletest + test_support from the tarball, Go-generated
+  `crypto_test_data.cc` replaced by `tests/vendor/aws_lc_test_data.cc` (reads the files from the tree),
+  `-O1`, C++ runtime allowed (test-only). Windows: `crypto_test` 3085 pass / 1 skip (70 s run, 2m13 total),
+  `ssl_test` 2607 pass / 49 skip (upstream GTEST_SKIP; 8 s run, 1m08 total). Numbers: libcrypto 5.07 MB,
+  libssl 1.39 MB (293 objects, 4227 C names renamed), both archives 40 s wall (Windows, 2 passes incl.
+  extract). Asm (Windows NASM + Linux `.S` + s2n-bignum, nasm `.inc` / asm prefix headers, perf A/B,
+  D-C25) = slice 3.

@@ -735,7 +735,8 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
   - [x] Step 2 two-pass rename + `--check-symbols` (COFF + ELF, D-C13-D-C15)
   - [x] Step 3 clash gate (ctest `vendor-clash`, Win COFF + Linux ELF) + API-only public prefix header (D-C16-D-C17)
   - [x] Step 4 slice 1: AWS-LC libcrypto, native prefix, no-asm, smoke + OpenSSL-stub clash (ctest `vendor-aws-lc`, D-C18-D-C23)
-  - [ ] Step 4 slice 2: AWS-LC libssl (C++ upstream, needs a call) + `crypto_test` / `ssl_test`
+  - [x] Step 4 slice 2: AWS-LC libssl (C++ inside the prefixed namespace, D-C24) + upstream `crypto_test` / `ssl_test` (ctest `vendor-aws-lc-upstream`)
+  - [ ] Step 4 slice 3: AWS-LC asm (Windows NASM + Linux perlasm / s2n-bignum), perf A/B vs no-asm, default (D-C25)
   - [ ] Steps 5-8 (`vendored-c.md` Steps):
         curl + nghttp2 + c-ares, toolchain shipping + link, targets + reproducibility, supply chain
 - [ ] `P0007 stack overflow` runtime handler (Windows vectored handler, Linux sigaltstack), best-effort location;
