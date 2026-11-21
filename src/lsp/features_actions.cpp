@@ -317,8 +317,12 @@ Json Server::code_actions(Document& document, const Json& params) {
             while (before > 0 && std::isspace(static_cast<unsigned char>(text[before - 1]))) {
                 --before;
             }
-            if ((before >= 2 && text.compare(before - 2, 2, "if") == 0) ||
-                (before >= 5 && text.compare(before - 5, 5, "while") == 0)) {
+            const auto keyword_before = [&](std::string_view keyword) {
+                const auto n = keyword.size();
+                return before >= n && text.compare(before - n, n, keyword) == 0 &&
+                       (before == n || !identifier_char(text[before - n - 1]));
+            };
+            if (keyword_before("if") || keyword_before("while")) {
                 continue;
             }
             action("Make '" +

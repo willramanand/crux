@@ -2817,6 +2817,10 @@ class LspTests(unittest.TestCase):
         fixed=self.applied(text,got["Make 'total' mutable (var)"][0])
         self.assertIn('    var total = 1;',fixed)
         self.assertEqual(self.recheck(client,main,fixed,2),[])
+        # Bug carry R3c.6: an identifier ending in `if` before `let` is not `if let`.
+        text='module main;\n\nfn main(): i32 {\n    // motif\n    let total = 1;\n    total = 2;\n    return total;\n}\n'
+        self.assertEqual([d['code'] for d in self.recheck(client,main,text,3)],['E0104'])
+        self.assertEqual(list(self.actions(client,main,text)),["Make 'total' mutable (var)"])
         self.assertEqual(client.stop(),0)
 
     def test_code_action_import_goes_after_the_module_declaration(self):
