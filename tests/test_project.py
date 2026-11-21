@@ -10,6 +10,7 @@ import tomllib
 import unittest
 
 from ctest_shard import load_tests  # noqa: F401  (CRUX_TEST_SHARD=i/n, gate-speed-t1.md ### 8)
+from host_timing import SCALE
 
 TOOL=Path(sys.argv[1]).resolve()
 COMPILER=Path(sys.argv[2]).resolve()
@@ -24,6 +25,7 @@ INTERIM_EXT='.'+INTERIM
 SLOW=float(os.environ.get('CRUX_SANITIZER_CPU_FACTOR','1'))
 if SLOW<1:
     raise SystemExit(f'CRUX_SANITIZER_CPU_FACTOR={SLOW}: must be >= 1')
+SLOW*=SCALE # shared-host load (host_timing.py; gates.ps1 sets CRUX_TEST_TIMEOUT_SCALE)
 
 class ProjectTests(unittest.TestCase):
     def setUp(self):
@@ -314,7 +316,7 @@ class ProjectTests(unittest.TestCase):
             with self.subTest(alias=alias):
                 (app/'src/main.cx').write_text(f'module main; import first; import second; fn main():i32{{return {alias}::cell(2);}}')
                 self.invoke('build','--manifest-path',app/'crux.toml','--offline','-o',executable)
-                run=subprocess.run([str(executable)],capture_output=True,text=True,timeout=10)
+                run=subprocess.run([str(executable)],capture_output=True,text=True,timeout=10*SLOW)
                 self.assertNotEqual(run.returncode,0)
                 self.assertEqual(run.stderr.splitlines()[0],f'{label}/lib.cx:3:8: P0006: index out of bounds')
                 binary=executable.read_bytes()
@@ -325,7 +327,7 @@ class ProjectTests(unittest.TestCase):
         self.invoke('add','first','--path',first,'--manifest-path',solo/'crux.toml','--offline')
         (solo/'src/main.cx').write_text('module main; import first; fn main():i32{return first::cell(2);}')
         self.invoke('build','--manifest-path',solo/'crux.toml','--offline','-o',executable)
-        run=subprocess.run([str(executable)],capture_output=True,text=True,timeout=10)
+        run=subprocess.run([str(executable)],capture_output=True,text=True,timeout=10*SLOW)
         self.assertEqual(run.stderr.splitlines()[0],'shared/lib.cx:3:8: P0006: index out of bounds')
 
     def test_symbol_imports_across_package_aliases(self):

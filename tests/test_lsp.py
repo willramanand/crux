@@ -17,12 +17,13 @@ import unittest
 from urllib.parse import quote, unquote, urlparse
 
 from ctest_shard import load_tests  # noqa: F401  (CRUX_TEST_SHARD=i/n, gate-speed-t1.md ### 8)
+from host_timing import SCALE, Stopwatch
 
 TOOL=Path(sys.argv[1]).resolve()
 WORK=Path(sys.argv[2]).resolve()
 WORK.mkdir(parents=True,exist_ok=True)
 sys.argv[1:]=sys.argv[3:]
-TIMEOUT=30
+TIMEOUT=30*SCALE # hang guard; shared-host load scales it (host_timing.py)
 
 def uri(path):
     text=Path(path).resolve().as_posix()
@@ -1901,10 +1902,10 @@ class LspTests(unittest.TestCase):
         client.open(path,text)
         client.diagnostics(path)
         positions=[position(text,2*(depth-i)-1,False) for i in range(256)]
-        started=time.monotonic()
-        result=client.result('textDocument/selectionRange',
-                             {'textDocument':{'uri':uri(path)},'positions':positions})
-        elapsed=time.monotonic()-started
+        with Stopwatch(client.process.pid) as cost: # server CPU time: load-robust
+            result=client.result('textDocument/selectionRange',
+                                 {'textDocument':{'uri':uri(path)},'positions':positions})
+        elapsed=cost.seconds
         self.assertEqual(len(result),256)
         for node in result:
             levels=0
@@ -1926,10 +1927,10 @@ class LspTests(unittest.TestCase):
         client.open(path,text)
         client.diagnostics(path)
         positions=[{'line':1+i*1000,'character':0} for i in range(256)]
-        started=time.monotonic()
-        result=client.result('textDocument/selectionRange',
-                             {'textDocument':{'uri':uri(path)},'positions':positions})
-        elapsed=time.monotonic()-started
+        with Stopwatch(client.process.pid) as cost: # server CPU time: load-robust
+            result=client.result('textDocument/selectionRange',
+                                 {'textDocument':{'uri':uri(path)},'positions':positions})
+        elapsed=cost.seconds
         self.assertEqual(len(result),256)
         for node in result:
             while node.get('parent'):

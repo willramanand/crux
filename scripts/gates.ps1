@@ -361,6 +361,16 @@ function Invoke-Gate([string]$Gate, [string]$log) {
     }
 }
 
+# Host CPU busy % over ~3 s -> timeout scale 1 (<= 25 % busy) .. 4 (>= 90 %), as a string for the env.
+function Get-TimeoutScale {
+    $busy = $null
+    try { $busy = (Get-Counter '\Processor(_Total)\% Processor Time' -SampleInterval 1 -MaxSamples 3 -ErrorAction Stop).CounterSamples.CookedValue | Measure-Object -Average | ForEach-Object Average }
+    catch { try { $busy = (Get-CimInstance Win32_Processor -ErrorAction Stop | Measure-Object LoadPercentage -Average).Average } catch {} }
+    if ($null -eq $busy) { return '1' }
+    $scale = 1 + 3 * [Math]::Min(1, [Math]::Max(0, ($busy - 25) / 65))
+    return ([Math]::Round($scale, 1)).ToString([Globalization.CultureInfo]::InvariantCulture)
+}
+
 # Fresh log + this gate's -GateEnv in $script:stepEnvironment (read by Start-Step). Returns the log path.
 function Initialize-GateLog([string]$Gate) {
     $log = Join-Path $LogDir "$Gate-$($names[$Gate]).log"
@@ -368,6 +378,11 @@ function Initialize-GateLog([string]$Gate) {
     $script:stepEnvironment = [ordered]@{}
     foreach ($scope in @('*', $Gate)) {
         if ($gateEnvironment.ContainsKey($scope)) { foreach ($name in $gateEnvironment[$scope].Keys) { $script:stepEnvironment[$name] = $gateEnvironment[$scope][$name] } }
+    }
+    # ctest gates on a shared host: hang guards in the test harnesses scale with the CPU load sampled
+    # now (tests/host_timing.py); -GateEnv or the caller's environment wins (gate-speed-t1.md ### G2 load flake).
+    if ($Gate -in @('G2', 'G3') -and !$script:stepEnvironment.Contains('CRUX_TEST_TIMEOUT_SCALE') -and !$env:CRUX_TEST_TIMEOUT_SCALE) {
+        $script:stepEnvironment['CRUX_TEST_TIMEOUT_SCALE'] = Get-TimeoutScale
     }
     if ($script:stepEnvironment.Count) {
         $shown = ($script:stepEnvironment.Keys | ForEach-Object { "$_=$($script:stepEnvironment[$_])" }) -join ' '
