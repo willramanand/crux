@@ -64,8 +64,9 @@ Grammars:
 
 ## Pending
 
-- References, rename, semantic tokens, inlay hints, code actions, workspace symbols and
-  incremental analysis (R3c, docs/architecture/editor-tooling-r3.md).
+- Code actions and call hierarchy (R3c, docs/architecture/editor-tooling-r3.md); references,
+  rename, semantic tokens, inlay hints, workspace symbols and incremental analysis are in
+  `crux lsp` (docs/LSP.md).
 - No download or auto-update of the server: both extensions look for `crux` on PATH (VS Code:
   setting `crux.server.path`), warn once when it is missing or exits, and keep syntax
   features working.

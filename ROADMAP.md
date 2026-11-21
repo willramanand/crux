@@ -234,8 +234,8 @@ workspace symbols), incremental frontend for per-keystroke latency, measured lat
     - [ ] Hardening debt (R3b phase end): `main.cpp` sets `checks.types = not_run` after recovered
       syntax errors although what parsed was type-checked (D227); JSON consumers can misread it. Fix
       needs a new check value (`partial`) = diagnostics schema change (D205 keeps 1.0) -> decide with R3c.
-  - [ ] R3c (8 steps; done: 4): [x] worker + snapshots, [x] root-unit incremental, [x] workspace refs, [x] rename, [~] semantic tokens (done) + inlay
-    hints (slice 2), code actions + call hierarchy, latency budgets (D209), phase end + LSP fuzz
+  - [ ] R3c (8 steps; done: 5): [x] worker + snapshots, [x] root-unit incremental, [x] workspace refs, [x] rename, [x] semantic tokens + inlay
+    hints, code actions + call hierarchy, latency budgets (D209), phase end + LSP fuzz
   - [ ] R3d "feels fantastic" (user 2026-11-20: after R3c, before H1; design doc first, planner, 5-8 steps):
     - Ownership visible: move-site inlay markers, loan-region highlight for the reference under the cursor, borrow
       errors with the conflicting loan as related info + "why" notes

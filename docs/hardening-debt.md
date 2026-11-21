@@ -40,3 +40,8 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] lsp | semantic tokens: 200000-token cap untested; no D209 20 / 5 ms budget measured yet (R3c.7) | src/lsp/bounds.hpp max_semantic_tokens | R3c.5
 - [ ] lsp | review nit: token tests ASCII-only, utf-16 default; no multibyte / text-before-token case | tests/test_lsp.py test_semantic_tokens_full_golden | R3c.5
 - [ ] lsp | review nit: cap hit -> showMessage on every full/delta/range request (spams per keystroke) | src/lsp/features_tokens.cpp:313 | R3c.5
+- [ ] lsp | inlay hints: 5000 cap + `workspace/inlayHint/refresh` on settings change untested; no multibyte case | src/lsp/features_hints.cpp inlay_hints | R3c.5b
+- [ ] lsp | inlay hints: type hint uses hover display (`main::Inventory`, module-qualified); no short form / hint tooltips / clickable label parts | src/lsp/features_hints.cpp binding_type | R3c.5b
+- [ ] lsp | inlay hints: call args scanned lexically per call (`scan_text` once per request, whole doc even for a small range); no hints on unclosed calls / stale analysis | src/lsp/features_hints.cpp inlay_hints | R3c.5b
+- [ ] lsp | inlay hints: `from p` placed by backward whitespace skip from the body; a comment between result type and body puts it after the comment | src/lsp/features_hints.cpp borrow sources | R3c.5b
+- [ ] editors | VS Code host test not run (`tsc --noEmit` passed on a scratch copy); Zed `cargo check` only, no live Zed / VS Code check of hint settings | editors/vscode/src/extension.ts, editors/zed/src/lib.rs | R3c.5b

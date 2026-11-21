@@ -14,6 +14,12 @@ Syntax support for the Crux language plus a thin client for the Crux language se
 | --- | --- | --- |
 | `crux.server.path` | `crux` | `crux` executable; a bare name is looked up on `PATH`, a relative path is resolved against the first workspace folder. |
 | `crux.server.enabled` | `true` | Start the language server. |
+| `crux.inlayHints.bindingTypes` | `true` | Inferred type after a `let` / `var` written without one. |
+| `crux.inlayHints.parameterNames` | `true` | Parameter names before call arguments (not when the argument is that name). |
+| `crux.inlayHints.borrowSources` | `true` | Inferred `from p` on a borrow-returning signature without `from`. |
+
+The `crux.inlayHints.*` switches apply live (no restart); VS Code's `editor.inlayHints.enabled`
+still turns all hints on or off.
 
 If the executable is missing, or exits at once (a `crux` build without the `lsp` subcommand), the
 extension warns once and keeps the syntax features. It never restarts the server in a loop; run

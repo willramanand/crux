@@ -319,6 +319,13 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
      declaration's `pub`; `declaration` where the use is the defining identifier. One resultId per document (the
      latest full / delta answer); a delta against another id answers the full stream; `range` carries no id.
      Delta = one edit (common prefix / suffix of the uint stream). > 200000 tokens -> cut + showMessage.
+252. D252 (R3c.5 slice 2): inlay hints from the document's own analysis (no probe). Binding type = `: T` (hover's
+     `display_type`, so module-qualified, e.g. `main::Inventory`) after a local declaration not followed by `:`.
+     Parameter names on resolved function / method calls with a closed `(...)` (receiver skipped; argument text ==
+     the name -> none). `from p` only for a parameter source: a receiver source is the obvious default and shows
+     nothing. Settings `crux.inlayHints.{bindingTypes,parameterNames,borrowSources}` (flat, nested under `crux`, or
+     bare `inlayHints`), from initializationOptions + didChangeConfiguration; a change sends
+     `workspace/inlayHint/refresh` when the client supports it. > 5000 hints -> cut + showMessage.
 ## Steps: R3b (diagnostics, R1c, CRLF, E2)
 1. [x] [O] Phase-fn split (commit a: no behavior change, ir_snapshot + full Debug identical) -> per-declaration
    recovery, poison, collector, cap, capability key (commit b). Check: multi-error fixtures for each phase (declare,
@@ -360,7 +367,7 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
    identities, stale-version refusal.
 4. [x] [O] `prepareRename` / `rename` per D214. Check: test_lsp alias, shadowing, collision refusal, cross-module,
    open-but-unsaved files carry versions, refusal outside roots.
-5. [~] [O] Semantic tokens (full / range / delta, one resultId per doc) + inlay hints (D221). Check: golden token
+5. [x] [O] Semantic tokens (full / range / delta, one resultId per doc) + inlay hints (D221). Check: golden token
    streams on examples; delta == full after random edits; hint cases; extension settings round-trip.
 6. [O] Code actions (D215) + auto-import completion items + `callHierarchy` (incoming / outgoing; client `data`
    re-resolved, never trusted). Check: test_lsp per action (applied edit re-checks clean), hierarchy cases.
@@ -692,3 +699,17 @@ re-pinned after any grammar commit is rewritten.
 - Gaps: import module prefixes and the `Point` of `fn Point.sum` are not tokenized (index records only the last
   segment); field uses carry no `public` (use detail lacks `pub`); `defaultLibrary` unset until std ships; no
   random-edit delta oracle; inlay hints (D221) + editor settings = slice 2.
+
+### R3c.5 slice 2 inlay hints (D221, D252)
+- `src/lsp/features_hints.cpp` (new): `apply_hint_settings`, `inlay_hints` (references of the document -> binding
+  types + call parameter names via `function_at` + one `scan_text` for argument cuts; root-unit functions with an
+  inferred `borrow_source` -> `from p` before the body). `function_at` / `CalleeTarget` moved from
+  `features_signature.cpp` to `server.hpp` (shared). `protocol.cpp` `inlay_hint_setting`; `server.cpp` capability
+  `inlayHintProvider` + table row (`ParamShape::Range`) + `refreshSupport` read; `documents.cpp`
+  `did_change_configuration` applies switches first. `bounds.hpp` `max_inlay_hints` = 5000.
+- Editors: VS Code `crux.inlayHints.*` (package.json) -> initializationOptions `{crux:{inlayHints}}` +
+  `synchronize.configurationSection = "crux"`; Zed `lsp.crux.settings` -> initialization options + workspace
+  configuration as `{crux: settings}`.
+- Tests (fast mode): golden hint list (all three kinds, receiver skip, same-name skip, nested calls) + range +
+  invalid range; settings round-trip (package.json declares the keys; init nested, didChangeConfiguration flat +
+  nested, unnamed switches kept).

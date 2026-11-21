@@ -42,6 +42,14 @@ The extension runs `crux lsp` found through `worktree.which("crux")` (the worktr
 PATH), with the shell environment. There is no download or auto-update; install the Crux
 toolchain and put `crux` on PATH.
 
+Inlay hints show when Zed's `inlay_hints.enabled` is on. Each kind has its own switch (all
+`true` by default), applied live:
+
+```json
+"lsp": { "crux": { "settings": { "inlayHints": {
+  "bindingTypes": true, "parameterNames": false, "borrowSources": true } } } }
+```
+
 ## Build check (no Zed needed)
 
 ```sh
