@@ -32,6 +32,25 @@ std::string binding_type(const std::string& detail) {
     const auto colon = detail.find(": ");
     return colon == std::string::npos ? std::string{} : detail.substr(colon + 2);
 }
+bool word(char c) {
+    return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
+}
+// True for `Type.method(` where `name` is `Type.method`: the identifier before the dot at
+// `callee` is the method's type (a type alias spelling is not recognized).
+bool type_qualified(const std::string& text, size_t callee, const std::string& name) {
+    const auto dot = name.rfind('.');
+    if (dot == std::string::npos || callee == 0 || text[callee - 1] != '.') {
+        return false;
+    }
+    auto type_start = name.find_last_of(":.", dot - 1);
+    type_start = type_start == std::string::npos || dot == 0 ? 0 : type_start + 1;
+    const auto type = std::string_view(name).substr(type_start, dot - type_start);
+    size_t start = callee - 1;
+    while (start > 0 && word(text[start - 1])) {
+        --start;
+    }
+    return std::string_view(text).substr(start, callee - 1 - start) == type;
+}
 } // namespace
 
 bool Server::apply_hint_settings(const Json* settings) {
@@ -116,7 +135,12 @@ Json Server::inlay_hints(Document& document, const Json& params) {
         }
         const auto frame = static_cast<int32_t>(frame_at - scan->frames.begin());
         const auto& parameters = callee->function->parameters;
-        size_t parameter = callee->function->receiver ? 1 : 0; // the receiver is not an argument
+        // `value.method(...)`: the receiver is not an argument. `Type.method(value, ...)` passes
+        // it first, so it is labelled like any parameter (D362).
+        size_t parameter = callee->function->receiver && !type_qualified(text, reference.span.start,
+                                                                         callee->function->name)
+                               ? 1
+                               : 0;
         size_t argument = open + 1;
         const auto label = [&](size_t start, size_t end) {
             start = skip_space(text, start, end);

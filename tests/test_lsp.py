@@ -3423,6 +3423,36 @@ class LspTests(unittest.TestCase):
         self.assertEqual(bad['error']['code'],-32602)
         self.assertEqual(client.stop(),0)
 
+    def test_inlay_hints_label_the_receiver_of_a_type_qualified_call(self):
+        # D362: `Inventory.pick(&inv, 2)` passes the receiver as its first argument, so it is
+        # labelled; `inv.pick(2)` leaves it implied.
+        text=('module main;\n\nstruct Inventory {\n    selected: i32;\n}\n\n'
+              'fn Inventory.pick(self: &Inventory, slot: i32): i32 {\n    return self.selected + slot;\n}\n\n'
+              'fn main(): i32 {\n    let inv = Inventory { selected: 40 };\n'
+              '    return Inventory.pick(&inv, 2) + inv.pick(3);\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client(options={'crux':{'inlayHints':{'bindingTypes':False}}})
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        self.assertEqual(self.hints(client,main,text),[
+            ('self:',2,'&inv, ',False,True),('slot:',2,'2) + i',False,True),('slot:',2,'3);\n}\n',False,True)])
+        self.assertEqual(client.stop(),0)
+
+    def test_inlay_hint_refresh_only_for_a_client_that_supports_it(self):
+        # R3c.5b review nit: a settings change asks for workspace/inlayHint/refresh only when the
+        # client announced refreshSupport.
+        for support in (True,False):
+            with self.subTest(support=support):
+                caps={'workspace':{'inlayHint':{'refreshSupport':support}}}
+                client=self.client(extra={'capabilities':caps})
+                client.notify('workspace/didChangeConfiguration',
+                              {'settings':{'crux.inlayHints.bindingTypes':False}})
+                client.alive()
+                refreshes=[m for m in client.seen if m.get('method')=='workspace/inlayHint/refresh']
+                self.assertEqual(len(refreshes),1 if support else 0)
+                if support: self.assertIn('id',refreshes[0])
+                self.assertEqual(client.stop(),0)
+
     def test_inlay_hint_settings_round_trip(self):
         text=self.HINT_MAIN
         main=self.write('main.cx',text)
