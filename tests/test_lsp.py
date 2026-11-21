@@ -1699,6 +1699,53 @@ class LspTests(unittest.TestCase):
             self.assertNotIn('///',hover('Point { x: 1'))
         self.assertEqual(client.stop(),0)
 
+    @staticmethod
+    def link_text(body):
+        # The editor rendering of a JSON `doc` body (src/doc/editor.cpp link_text), fences kept.
+        lines,fence=[],False
+        for line in body.split('\n'):
+            if line.strip().startswith('```'):
+                fence=not fence
+            elif not fence:
+                line=re.sub(r'\{@link\s+([^\s}]+)(?:\s+([^}]*?))?\s*\}',
+                            lambda m: m.group(2) or f'`{m.group(1)}`',line)
+            lines.append(line)
+        return '\n'.join(lines)
+
+    def test_doc_hover_matches_doc_json(self):
+        # crux-doc.md step 4 / D310: hover formats `///` through src/doc/; its body is the
+        # `cruxc doc --format json` body of the same fixture, then the tag sections.
+        fixture=Path(__file__).resolve().parent/'doc'/'links'
+        expected=json.loads((fixture/'expected.json').read_text())
+        shift=next(item for module in expected['modules'] for item in module['items']
+                   if item['id']=='geo::shift')
+        self.write('geo.cx',(fixture/'geo.cx').read_text())
+        text=(fixture/'app.cx').read_text().replace(
+            'fn main() {}','fn main() {\n    let q = geo::shift(Point { x: 1, y: 2 }, 3);\n}')
+        path=self.write('app.cx',text)
+        client=self.client()
+        client.open(path,text)
+        client.diagnostics(path)
+        hover=client.result('textDocument/hover',{'textDocument':{'uri':uri(path)},
+                                                 'position':position(text,text.index('shift('),False)})
+        value=hover['contents']['value']
+        docs=value[value.index('\n```\n\n')+len('\n```\n\n'):]
+        body=self.link_text(shift['doc'])
+        self.assertEqual(body,'Moves a point; see `Point.x` and the left side.\n\n'
+                              '```crux\n{@link not_a_link_in_a_fence}\n```')
+        self.assertEqual(docs,body+'\n\n**Parameters**\n\n- `p` the point\n- `by` how far'
+                              '\n\n**Returns** the moved point\n\n**See** `width`')
+        with self.subTest('signatureHelp: the active parameter shows its @param'):
+            at=text.index(', 3)')+2
+            result=client.result('textDocument/signatureHelp',{'textDocument':{'uri':uri(path)},
+                                                              'position':position(text,at,False)})
+            signature=result['signatures'][0]
+            self.assertEqual(result['activeParameter'],1)
+            self.assertEqual([p['documentation']['value'] for p in signature['parameters']],
+                             ['`p` the point','`by` how far'])
+            self.assertEqual(signature['documentation']['value'],docs)
+        self.assertEqual(client.stop(),0)
+
     FOLDING_TEXT=('module main;\nimport a::b;\nimport a::c;\n\n/// Doc line one.\n/// Doc line two.\n'
                   'fn main(): i32 {\n    let x = [\n        1,\n        2,\n    ];\n    /* block\n       comment */\n'
                   '    // single\n    return 0;\n}\n\nfn short() { }\nfn call(a: i32) {\n    call(\n        1\n    );\n}\n')

@@ -1,10 +1,12 @@
 #include "docs.hpp"
 
+#include "doc/editor.hpp"
+
 #include <algorithm>
 #include <string_view>
 
 namespace crux::lsp {
-const std::string& Docs::operator()(const std::string& text, Span declaration) {
+const Docs::Entry& Docs::entry(const std::string& text, Span declaration) {
     auto [lines, fresh] = starts.try_emplace(&text);
     auto& begin = lines->second;
     if (fresh) {
@@ -22,42 +24,33 @@ const std::string& Docs::operator()(const std::string& text, Span declaration) {
     if (!inserted) {
         return at->second;
     }
-    std::vector<std::string_view> block;
+    // The `///` lines directly above, upward until a non-doc line or the byte budget.
+    size_t top = line;
     size_t bytes = 0;
     for (size_t above = line; above-- > 0 && bytes <= max_completion_doc_bytes;) {
         std::string_view content(text.data() + begin[above], begin[above + 1] - begin[above]);
-        while (!content.empty() && (content.back() == '\n' || content.back() == '\r')) {
-            content.remove_suffix(1);
-        }
-        size_t first = 0;
-        while (first < content.size() && (content[first] == ' ' || content[first] == '\t')) {
-            ++first;
-        }
-        if (content.substr(first, 3) != "///") {
+        auto first = content.find_first_not_of(" \t");
+        // `////` is a plain comment (doc_comment.cpp), not documentation.
+        if (first == std::string_view::npos || content.substr(first, 3) != "///" ||
+            content.substr(first, 4) == "////") {
             break;
         }
-        content.remove_prefix(first + 3);
-        if (!content.empty() && content.front() == ' ') {
-            content.remove_prefix(1);
-        }
-        content = content.substr(0, max_completion_doc_bytes + 1);
-        bytes += content.size() + 1;
-        block.push_back(content);
+        bytes += std::min(content.size() - first, max_completion_doc_bytes + 1);
+        top = above;
     }
     auto& result = at->second;
-    for (auto part = block.rbegin(); part != block.rend(); ++part) {
-        if (!result.empty()) {
-            result += '\n';
-        }
-        result += *part;
+    if (top == line) {
+        return result;
     }
-    if (result.size() > max_completion_doc_bytes) {
+    result.comment = doc::parse_doc_comment(text, {begin[top], begin[line]});
+    result.markdown = doc::editor_markdown(result.comment);
+    if (result.markdown.size() > max_completion_doc_bytes) {
         size_t cut = max_completion_doc_bytes;
-        while (cut > 0 && (static_cast<unsigned char>(result[cut]) & 0xc0) == 0x80) {
+        while (cut > 0 && (static_cast<unsigned char>(result.markdown[cut]) & 0xc0) == 0x80) {
             --cut;
         }
-        result.resize(cut);
-        result += "...";
+        result.markdown.resize(cut);
+        result.markdown += "...";
     }
     return result;
 }

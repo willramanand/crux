@@ -2,6 +2,7 @@
 // that holds the cursor and the argument it is in; the callee is resolved by the checker, from
 // the document's own analysis, else from one probe analysis of the text with the call's
 // arguments cut away (the call is closed there, so mid-edit text still resolves).
+#include "doc/editor.hpp"
 #include "docs.hpp"
 #include "server.hpp"
 #include "text_scan.hpp"
@@ -203,23 +204,51 @@ Json Server::signature_help(Document& document, const Json& params) {
         std::erase_if(ranges, [&](const auto& range) { return range.second > cut; });
     }
     // A method's receiver is not an argument of the call.
+    size_t first_argument = 0;
     if (function.receiver && !ranges.empty()) {
         ranges.erase(ranges.begin());
+        first_argument = 1;
     }
+    Docs docs;
+    const auto& text_of_owner = resolved->owner->source->text;
+    const auto& comment = docs.comment(text_of_owner, resolved->declaration);
     auto parameters = Json::array();
     Utf16Cursor units{label};
-    for (const auto& [from, to] : ranges) {
+    for (size_t i = 0; i < ranges.size(); ++i) {
+        const auto [from, to] = ranges[i];
         const auto start = units.advance(from);
         const auto end = units.advance(to);
-        parameters.push(
+        auto parameter =
             Json::object().set("label", Json::array()
                                             .push(Json::number(static_cast<int64_t>(start)))
-                                            .push(Json::number(static_cast<int64_t>(end)))));
+                                            .push(Json::number(static_cast<int64_t>(end))));
+        // The parameter's `@param` text (D310): the client shows it for the active parameter.
+        const auto& name = function.parameters[i + first_argument].name;
+        const auto tag = std::find_if(comment.tags.begin(), comment.tags.end(), [&](const auto& t) {
+            return t.name == "param" && t.argument == name;
+        });
+        if (tag != comment.tags.end()) {
+            auto value = "`" + name + "`";
+            if (auto text = doc::tag_line(tag->text); !text.empty()) {
+                value += " " + text;
+            }
+            if (value.size() > max_completion_doc_bytes) {
+                size_t cut = max_completion_doc_bytes;
+                while (cut > 0 && (static_cast<unsigned char>(value[cut]) & 0xc0) == 0x80) {
+                    --cut;
+                }
+                value.resize(cut);
+                value += "...";
+            }
+            parameter.set("documentation", Json::object()
+                                               .set("kind", Json::string("markdown"))
+                                               .set("value", Json::string(std::move(value))));
+        }
+        parameters.push(std::move(parameter));
     }
     auto signature =
         Json::object().set("label", Json::string(label)).set("parameters", std::move(parameters));
-    Docs docs;
-    const auto& documentation = docs(resolved->owner->source->text, resolved->declaration);
+    const auto& documentation = docs(text_of_owner, resolved->declaration);
     if (!documentation.empty()) {
         signature.set("documentation", Json::object()
                                            .set("kind", Json::string("markdown"))

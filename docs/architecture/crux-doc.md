@@ -126,7 +126,7 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
    `cruxc check --doc-check`; conformance cases for each code + manual ch. 13 index rows.
 3. [x] `{@link}` / `@see` resolution in module scope (E0705) + `cruxc doc --format json` schema 1.0; golden JSON for
    a two-module fixture.
-4. LSP: `Docs` formats via `src/doc/` (sections), signatureHelp shows the active `@param`; LSP tests updated;
+4. [x] LSP: `Docs` formats via `src/doc/` (sections), signatureHelp shows the active `@param`; LSP tests updated;
    hover text == JSON body for the fixture.
    Order (lead 2026-11-21): step 5 ran before step 4; step 4 touches `src/lsp/` (lane B) -> lane B after R3d.
 5. [x] C++ Markdown subset + shared vectors (`tests/doc/markdown_cases.json`) run by C++ test + `test_manual_site.py`.
@@ -227,6 +227,13 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
   std)"), so channel / exit code / `checks.docs` follow the code-letter rule. Not a lint-level flag
   (rustdoc `deny(missing_docs)` style) until `--deny-missing-docs` lands.
 
+- D286 (step 4): editor Markdown (hover, completion, signatureHelp) = body with `{@link path}` -> `` `path` ``,
+  `{@link path label}` -> `label` (outside fences / code spans), then sections in fixed order: **Parameters**
+  (list), **Returns**, **Fails** (list), **Panics**, **Deprecated**, **Since**, **See** (comma list, URLs
+  `<...>`), **Example** (tag text verbatim); unknown tags left out. signatureHelp puts each `@param` on its
+  `ParameterInformation.documentation` (client shows the active one); the signature keeps the full text.
+  `////` lines are not docs in the LSP either (as in `doc_comment.cpp`).
+
 ## Implementation notes
 
 ### Step 1 (branch `m-5-doc-ast`)
@@ -276,6 +283,17 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
 - `cruxc doc FILE [--format json] [--out PATH]` in `src/main.cpp`: runs as `check` + `--doc-check`
   (D318); `--out` refuses input sources. Test `CompilerTests.test_doc_json` (golden, `--out`, error path;
   in `conformance-smoke`).
+
+### Step 4 (branch `r3d-crux-doc-4`)
+
+- Carry first (R3d review): Zed tasks cwd / VS Code `findMain` / lens refresh / node note (D285,
+  `editor-r3d.md`).
+- `src/doc/editor.{hpp,cpp}`: `link_text`, `tag_line`, `editor_markdown(DocComment)` (D286). `src/lsp/docs.*`
+  keeps the live line scan (unsaved text, D310), then `parse_doc_comment` over the found lines' span; cache
+  entry = parsed comment + Markdown, cut at 4096 bytes as before. No `DocModel` needed. JSON-for-dependency
+  docs (D310 second half) not needed yet: dependencies are source, scanned the same way.
+- Tests: `test_lsp.py` `test_doc_hover_matches_doc_json` (hover on `geo::shift` of `tests/doc/links`: docs
+  == link-rendered JSON `doc` + sections; signatureHelp per-param docs); `crux-doc-tests` `editor_markdown`.
 
 ### Step 5 (branch `m-8-doc-md`)
 

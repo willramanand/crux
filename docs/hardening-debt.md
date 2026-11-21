@@ -154,3 +154,6 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] lsp | `new mod::T` hover says `allocates own T` (display name, not the spelled `mod::T`); hover on the type name inside `new T {` is empty (checker records no link) | src/lsp/features_systems.cpp new_allocation | R3d.5
 - [ ] lsp | typeDefinition matches a word against display_name of struct / enum keys; user generics do not exist yet (M4), so `Box[i32]` instantiations are untested: match on the generic declaration when generics land | src/lsp/features_navigation.cpp type_definition | R3d.4
 - [ ] lsp | E0108 stub: methods are plain module functions (`fn Point.sum`), so they are covered; only non-scalar results (struct, array, Result) get no action | src/lsp/features_actions.cpp | R3d.4
+- [ ] doc | editor `link_text` duplicates the html.cpp `{@link}` scanner (fence / code-span rule); share one scanner | src/doc/editor.cpp link_text, src/doc/html.cpp body | crux-doc 4
+- [ ] doc | unnamed `@fails text` (non-enum fails) shows its first word as a code name in editor Markdown (DocTag.argument) | src/doc/editor.cpp editor_markdown | crux-doc 4
+- [ ] lsp | `////` no longer shows as docs: no LSP test; VS Code extension.ts manifest watcher not type-checked (no node_modules in worktree), test:host not run | src/lsp/docs.cpp, editors/vscode/src/extension.ts | crux-doc 4

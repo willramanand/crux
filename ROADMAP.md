@@ -297,7 +297,7 @@ workspace symbols), incremental frontend for per-keystroke latency, measured lat
         items; search; source links; `@target` availability badges
       - JSON output (versioned schema) feeds LSP hover / completion docs -> same text in editor and site
       - [x] Design doc `docs/architecture/crux-doc.md` (D307-D314, 8 steps)
-      - [x] Steps 1-8 per crux-doc.md `## Steps` (1 done: `///` spans in AST + body/tag split; 2 done: `cruxc check --doc-check`; 3 done: E0705 links + `cruxc doc --format json`; 5 done: C++ Markdown `src/doc/markdown.cpp` + shared vectors; 6 done: HTML site `cruxc doc --format html`; 7 done: `crux doc` wrapper + `all.html` + search, `@example` doc-tests (`test_manual.py --doc-json`); 8 done: std doc errors E0700 / E0707 + ctest `doc-examples-std`; 4 = lane B after R3d)
+      - [x] Steps 1-8 per crux-doc.md `## Steps` (1 done: `///` spans in AST + body/tag split; 2 done: `cruxc check --doc-check`; 3 done: E0705 links + `cruxc doc --format json`; 5 done: C++ Markdown `src/doc/markdown.cpp` + shared vectors; 6 done: HTML site `cruxc doc --format html`; 7 done: `crux doc` wrapper + `all.html` + search, `@example` doc-tests (`test_manual.py --doc-json`); 8 done: std doc errors E0700 / E0707 + ctest `doc-examples-std`; 4 done: LSP hover / signatureHelp via `src/doc/editor.cpp`, D286)
 - [x] Phase end (branch `m-phase-end`, crux-doc.md notes `### Phase end`): gates G1 G8 G2 G7 G3, offline site
       check script, `--doc-check` off = 0 cost on build, security review of the doc parsers / renderer (D332)
 - [ ] Sign-off: user reads tour + ownership chapters, writes a small program from the manual alone

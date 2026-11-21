@@ -3,6 +3,7 @@
 #include "doc/doc_comment.hpp"
 
 #include "crux.hpp"
+#include "doc/editor.hpp"
 
 #include <cstdio>
 #include <fstream>
@@ -183,6 +184,20 @@ void indented_fence() {
             "example in indented fence");
 }
 
+// Editor Markdown (LSP hover, D310): link text, sections in fixed order, unknown tags dropped.
+void editor_markdown() {
+    const std::string text = "/// Reads {@link a::b} and `{@link raw}`.\n"
+                             "/// @fails missing when\n///   absent\n/// @param n the count\n"
+                             "/// @deprecated use {@link c label}\n/// @odd skipped\n"
+                             "/// @example run\n/// ```crux\n/// module m;\n/// ```\n";
+    auto comment = crux::doc::parse_doc_comment(text, {0, text.size()});
+    auto markdown = crux::doc::editor_markdown(comment);
+    require(markdown == "Reads `a::b` and `{@link raw}`.\n\n**Parameters**\n\n- `n` the count"
+                        "\n\n**Fails**\n\n- `missing` when absent\n\n**Deprecated** use label"
+                        "\n\n**Example**\n\n```crux\nmodule m;\n```",
+            "editor markdown: " + markdown);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -193,6 +208,7 @@ int main(int argc, char** argv) {
         trailing_and_import();
         crlf_and_bom();
         indented_fence();
+        editor_markdown();
         std::puts("Doc comment tests passed.");
         return 0;
     } catch (const std::exception& error) {
