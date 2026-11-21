@@ -283,7 +283,7 @@ workspace symbols), incremental frontend for per-keystroke latency, measured lat
         items; search; source links; `@target` availability badges
       - JSON output (versioned schema) feeds LSP hover / completion docs -> same text in editor and site
       - [x] Design doc `docs/architecture/crux-doc.md` (D307-D314, 8 steps)
-      - [ ] Steps 1-8 per crux-doc.md `## Steps` (1 done: `///` spans in AST + body/tag split; 2 done: `cruxc check --doc-check`; 3 done: E0705 links + `cruxc doc --format json`; 5 done: C++ Markdown `src/doc/markdown.cpp` + shared vectors; 6 done: HTML site `cruxc doc --format html`; 7 slice 1 done: `crux doc` wrapper + `all.html` + search, slice 2 = `@example` doc-tests; 4 = lane B after R3d)
+      - [ ] Steps 1-8 per crux-doc.md `## Steps` (1 done: `///` spans in AST + body/tag split; 2 done: `cruxc check --doc-check`; 3 done: E0705 links + `cruxc doc --format json`; 5 done: C++ Markdown `src/doc/markdown.cpp` + shared vectors; 6 done: HTML site `cruxc doc --format html`; 7 done: `crux doc` wrapper + `all.html` + search, `@example` doc-tests (`test_manual.py --doc-json`); 4 = lane B after R3d)
 - [ ] Sign-off: user reads tour + ownership chapters, writes a small program from the manual alone
 
 ## R4 Compiler foundations for library growth

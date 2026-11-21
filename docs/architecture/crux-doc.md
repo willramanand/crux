@@ -75,6 +75,8 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
   - block fields: `summary`, `doc` (body Markdown), `tags[]` `{name, argument, text}`, `links[]`
     `{path, label, target}` (`target` = resolved id; `@see` URLs are tags, not links).
   - `index[]`: `{path, kind, summary}` for every module + item, sorted by `path`.
+  - 1.1 (step 7 slice 2, additive): block fields gain `examples[]` `{file, line, attrs, code, output}`
+    (`line` = the ```` ```crux ```` fence line, `output` = a following ```` ```output ```` fence or null; D330).
 - LSP: `Docs` keeps working on raw text (open buffers, unsaved edits) but formats through the same
   `src/doc/` parser (tags -> Markdown sections "Parameters / Returns / Fails / Panics / Example"), so hover,
   completion and signatureHelp (`activeParameter` -> that param's `@param` text) match the site. Dependency
@@ -130,11 +132,12 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
 5. [x] C++ Markdown subset + shared vectors (`tests/doc/markdown_cases.json`) run by C++ test + `test_manual_site.py`.
 6. [x] HTML site (`cruxc doc --format html --out DIR`; `crux doc` wrapper + interface impls -> step 7): overview / module / type pages, summary tables, linked signatures, source pages,
    `@target` + deprecated badges; ctest `doc-site` (build fixture, every page exists, no dangling link).
-7. `crux doc [--out DIR] [--open]` project wrapper (manifest version, D319) + interface impls on type pages;
+7. [x] `crux doc [--out DIR] [--open]` project wrapper (manifest version, D319) + interface impls on type pages;
    search index + `all.html` + vanilla JS search; `@example` doc-tests via `test_manual.py --doc-json`;
    manual ch. 02 `crux doc` section.
    Slice 1 [x] (branch `m-10-doc-wrap`): wrapper, `all.html`, search, manual ch. 02; interface impls -> R4d
-   (D329). Slice 2 [ ]: `@example` doc-tests (`test_manual.py --doc-json`, JSON `examples[]`).
+   (D329). Slice 2 [x] (branch `m-10b-doc-examples`): `@example` doc-tests (`test_manual.py --doc-json`,
+   JSON `examples[]`, schema 1.1).
 8. std pass: `--doc-check` as error on std, ctest `doc-examples-std`; fill missing std docs (may split by module).
 
 ## Verify
@@ -198,6 +201,11 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
 - D328: `cruxc doc` takes the package name + version from the source plan's entry package (crux writes
   them from `crux.toml`), so `crux doc` needs no extra cruxc flag; module paths + link ids use the user
   spelling (`display_name`: entry package -> bare `main`, dependency -> `label::m`), never `p_<hash>`.
+- D330: an `@example` = the first ```` ```crux ```` fence after the tag (before the next tag); its attrs =
+  tag argument + fence info after `crux`, joined (`@example run` + ```` ```crux expect-exit=3 ````); an
+  ```` ```output ```` fence after it feeds `expect-output`; no fence = no example (silent, debt). Examples
+  are standalone programs like manual blocks (they cannot import the documented package yet); `file=`
+  groups are refused. Each example carries `file` + `line`, so the runner reads nothing else.
 - D329: interface impls on type pages wait for interfaces (parser reserves `interface` / `impl`,
   E0901; ROADMAP R4d `&Interface`). The type page gains an "Implements" table then.
 
@@ -297,3 +305,18 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
 - Tests: `test_doc_site.py` (stems, link target, all.html order, local scripts, index rows sorted),
   `test_project.py test_doc_writes_the_site_with_the_manifest_version`; `test_doc_json` now expects
   user-spelled ids (D328).
+
+### Step 7 slice 2 (branch `m-10b-doc-examples`)
+
+- Carry first: `crux doc --open` spawns the opener detached (`open_detached`, POSIX double fork +
+  `execlp`, Windows `_spawnlp(_P_DETACH)`), never waits; `render_site` refuses a type item whose id is
+  not `module::Name` ("malformed doc JSON: type id ..."; was `std::out_of_range` abort), `source_link`
+  uses `find`, `search_index` drops rows without a page (test in `crux-doc-markdown-tests`, hangs /
+  aborts on old code).
+- `doc_examples(text, span)` (`src/doc/doc_comment.cpp`) scans the block like `parse_doc_comment`
+  (same fence toggle + tag rule); `json.cpp` writes `examples[]` per block, schema `1.1` (D330).
+- `tests/test_manual.py --doc-json FILE`: `run_doc_json` -> one `Block` per example (`chapter` = file,
+  `raw_attrs` parsed per block, work dir = sanitized file path / line), same `run_group` / `check_block`.
+- Tests: `test_manual_selftest.py DocJsonTests` (fixture `tests/manual_fixtures/doc/examples.cx`: 4
+  examples, 3 pass + 1 ignored; edited expectation fails at `edited.cx:4`; output fence + runner errors via
+  the stub). Golden `tests/doc/links/expected.json` re-recorded (1.1 + empty `examples[]`).
