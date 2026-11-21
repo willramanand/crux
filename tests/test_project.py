@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 import unittest
 
@@ -390,6 +391,51 @@ class ProjectTests(unittest.TestCase):
         mismatch=symbolize(release,raw.stderr.encode())
         self.assertEqual((mismatch.returncode,mismatch.stdout),(0,raw.stderr.encode()))
         self.assertIn(b'build id mismatch',mismatch.stderr)
+
+    @unittest.skipUnless(sys.platform.startswith('linux'),'fake symbolizers are #! scripts')
+    def test_symbolize_bounds_with_fake_symbolizer(self):
+        # H1.6c (D524, D528): the bounds a real llvm-symbolizer never reaches, through the
+        # test-only CRUX_INTERNAL_SYMBOLIZER override. Each leaves the log raw (or capped) + warns.
+        app=self.new('bounds-app')
+        (app/'src/main.cx').write_text('module main;\nfn inner(i:usize):i32{\nlet a:u8[2]=[1,2];\nreturn a[i] as i32;}\nfn main():i32{\nreturn inner(2);}\n')
+        executable=self.root/'bounds'
+        self.invoke('build','--manifest-path',app/'crux.toml','--offline','-o',executable)
+        log=subprocess.run([str(executable)],capture_output=True,timeout=10*SLOW).stderr
+        self.assertIn(b'crux-frame 0 ',log)
+        def fake(name,body,timeout_ms=None):
+            script=self.root/name
+            script.write_text('#!/bin/sh\n'+body+'\n')
+            script.chmod(0o755)
+            env=dict(os.environ,CRUX_INTERNAL_SYMBOLIZER=str(script))
+            if timeout_ms:
+                env['CRUX_INTERNAL_SYMBOLIZER_TIMEOUT_MS']=str(timeout_ms)
+            start=time.monotonic()
+            run=subprocess.run([str(TOOL),'symbolize',str(executable)],input=log,capture_output=True,env=env,timeout=30*SLOW)
+            self.assertEqual(run.returncode,0,run.stderr)
+            return run,time.monotonic()-start
+        # Over 1 MiB of symbolizer output: raw + warning.
+        chatty,_=fake('chatty.sh',"head -c 2000000 /dev/zero | tr '\\0' x")
+        self.assertEqual(chatty.stdout,log)
+        self.assertIn(b'output over 1 MiB',chatty.stderr)
+        # A hanging symbolizer is killed at the (lowered) wall-time bound: raw + warning.
+        hung,seconds=fake('hang.sh','exec sleep 60',timeout_ms=500)
+        self.assertEqual(hung.stdout,log)
+        self.assertIn(b'timed out',hung.stderr)
+        self.assertLess(seconds,20)
+        # A failing symbolizer: raw + warning.
+        failed,_=fake('fail.sh','exit 3')
+        self.assertEqual(failed.stdout,log)
+        self.assertIn(b'llvm-symbolizer failed',failed.stderr)
+        # Over 64 inlined entries for one address: the first 64 print.
+        inlined,_=fake('inlined.sh',"i=0; while [ $i -lt 100 ]; do printf 'f%d\\nmain.cx:1:1\\n' $i; i=$((i+1)); done; echo")
+        self.assertEqual(inlined.stdout.count(b'  #'),64,inlined.stdout)
+        # An image over 1 GiB is not read (sparse file): raw + warning.
+        big=self.root/'big-image'
+        with open(big,'wb') as handle:
+            handle.truncate(1024*1024*1024+1)
+        image=subprocess.run([str(TOOL),'symbolize',str(big)],input=log,capture_output=True,timeout=30*SLOW)
+        self.assertEqual((image.returncode,image.stdout),(0,log))
+        self.assertIn(b'cannot read',image.stderr)
 
     def test_dependency_panic_paths_name_the_package(self):
         # A panic inside a dependency prints `<package>/<path>`: the name, `name@version` when two

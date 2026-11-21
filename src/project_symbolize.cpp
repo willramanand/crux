@@ -376,7 +376,15 @@ std::string symbolize_log(const fs::path& executable, const std::string& log,
             return log;
         }
     }
-    const std::string symbolizer = CRUX_LLVM_SYMBOLIZER_PATH;
+    // Test-only (D528): CRUX_INTERNAL_SYMBOLIZER names a fake symbolizer (hanging, chatty,
+    // failing) and CRUX_INTERNAL_SYMBOLIZER_TIMEOUT_MS can only lower the wall-time bound, so
+    // the timeout and output bounds are testable without a 30 s wait.
+    std::string symbolizer = CRUX_LLVM_SYMBOLIZER_PATH;
+    if (auto fake = environment_value("CRUX_INTERNAL_SYMBOLIZER")) {
+        symbolizer = *fake;
+    }
+    const auto timeout_ms = static_cast<unsigned>(internal_lowered_limit(
+        "CRUX_INTERNAL_SYMBOLIZER_TIMEOUT_MS", symbolize_limits::timeout_ms));
     if (symbolizer.empty() || symbolizer.ends_with("-NOTFOUND") ||
         !fs::is_regular_file(symbolizer)) {
         warning = "no llvm-symbolizer configured; frames left raw";
@@ -398,8 +406,7 @@ std::string symbolize_log(const fs::path& executable, const std::string& log,
     }
     ProcessOutput result{0, {}, {}};
     try {
-        result = capture_process(command, symbolize_limits::symbolizer_output, false,
-                                 symbolize_limits::timeout_ms);
+        result = capture_process(command, symbolize_limits::symbolizer_output, false, timeout_ms);
     } catch (const std::exception& error) {
         warning = std::string(error.what()) + "; frames left raw";
         return log;
