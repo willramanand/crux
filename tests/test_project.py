@@ -362,16 +362,16 @@ class ProjectTests(unittest.TestCase):
         # Borrow stopgap S2 (D53): crux check/build pass --borrow-work-scale to cruxc, refuse a bad
         # value themselves (PKG0001), and the value joins the in-process no-op check (D70): a
         # build accepted with the budget lifted does not make a later default build a hit.
-        # The over-budget body nests 260 loops, each borrowing its own local (scaling probe
-        # nloops2, D142: units cubic in n): ~6.4M units, just over the 5.2M floor (D52). R4a.4
-        # result summaries made the old 2^16-position fixture fit; a loan chain over the floor
-        # costs ~10 s Debug per lifted run, this shape < 1 s.
+        # The over-budget body keeps 820 borrowers live across 820 branches (budget fixture live
+        # borrowers: units quadratic in n): ~6.2M units, just over the 5.2M floor (D52), ~2 s
+        # Debug lifted. R4a.4 result summaries made the old 2^16-position fixture fit; sp3 made
+        # the 260 nested borrows that replaced it fit (prune walks death lists).
         app=self.new('borrow-budget')
         manifest=app/'crux.toml'
-        n=260
-        (app/'src/main.cx').write_text('module main; fn g(c: bool) { '
-                                       +''.join(f'var a{i}: i32 = {i}; let b{i}: &i32 = &a{i}; while (c) {{ discard b{i}; ' for i in range(n))
-                                       +'} '*n+'} fn main(): i32 { return 0; }')
+        n=820
+        (app/'src/main.cx').write_text('module main; fn g(c: bool) { var a: i32 = 0; '
+                                       +''.join(f'let b{i}: &i32 = &a; ' for i in range(n))+'if (c) { } '*n
+                                       +''.join(f'discard b{i}; ' for i in range(n))+'} fn main(): i32 { return 0; }')
         for value in ('x','-1','1.5'):
             with self.subTest(value=value):
                 failed=self.invoke('check','--manifest-path',manifest,'--offline','--borrow-work-scale',value,expected=1)

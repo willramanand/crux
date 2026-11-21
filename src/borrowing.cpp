@@ -788,6 +788,11 @@ struct State {
     IdSet pending;
     std::vector<Held> held;
     std::vector<Deferred> deferred;
+    // Prune candidates besides the point's death list (borrow-sparse.md sp3, D155): the locals
+    // read (place_paths) or given references (store, field write) since the last prune, as a
+    // holder can die at its last read or hold references it is never live with. A prune checks
+    // and clears them; not part of the fixpoint (operator== ignores it).
+    std::vector<int> touched;
     size_t held_results = 0;
     bool reachable = true;
     State() = default;
@@ -795,7 +800,8 @@ struct State {
     State(const State& other)
         : storage((charge(copy_units(other)), other.storage)), borrowers(other.borrowers),
           pending(other.pending), held(other.held), deferred(other.deferred),
-          held_results(other.held_results), reachable(other.reachable) {}
+          touched((charge(other.touched.size()), other.touched)), held_results(other.held_results),
+          reachable(other.reachable) {}
     State(State&&) noexcept = default;
     State& operator=(const State& other) {
         State replacement(other);
@@ -876,6 +882,8 @@ State unite(State a, const State& b) {
     });
     a.borrowers.merge(b.borrowers);
     a.pending.merge(b.pending);
+    charge(b.touched.size());
+    a.touched.insert(a.touched.end(), b.touched.begin(), b.touched.end());
     for (const auto& held : b.held) {
         if (std::find(a.held.begin(), a.held.end(), held) == a.held.end()) {
             a.held.push_back(held);
@@ -924,8 +932,14 @@ class BorrowChecker {
     std::unordered_map<Root, size_t, RootHash> parameter_roots;
     std::set<ReplacementCall> replacement_edges;
     const Stmt* registering_defer = nullptr;
+    // Holders prune() dropped while the right operand of `&&` / `||` / `??` ran (null otherwise).
+    // The a3 graph has no block for the operand, so its join (unite of the left state, which
+    // still holds them) gets no edge-death row: the logged ids become prune candidates again.
+    std::vector<int>* prune_log = nullptr;
     // test hook counters (forward-work line)
     uint64_t forward_runs = 0, forward_steps = 0, forward_scans = 0, prune_scans = 0;
+    borrow_cfg::Graph cfg;                        // outlives `liveness`, which points into it
+    std::optional<borrow_ssa::Liveness> liveness; // built by compute_liveness
     size_t end_locals = 0; // most locals still in a state when the body ends or returns
     int scope = 0;
     // Set by `move` for its projected operand: that place evaluation consumes its obligations.
@@ -1434,7 +1448,9 @@ class BorrowChecker {
             source.fail("E0902", "reference liveness could not be established", span);
         }
     }
+    // One unit per reference kept (sp3: a value can carry a reference per loan in a chain).
     void retain(State& state, const Value& value) {
+        charge(value.references.size());
         for (const auto& reference : value.references) {
             state.held.push_back({reference, certain_reference(value, reference)});
         }
@@ -1571,27 +1587,59 @@ class BorrowChecker {
         result.permits.insert(id);
         return result;
     }
-    // Clears the references of every holder not live after this point and drops it from the
-    // set; the live holders stay and are scanned again at the next prune (one unit each).
-    void prune(State& state, const std::vector<int>& live) {
+    // Clears the references of every holder not live at record `point` and drops it from the
+    // set (borrow-sparse.md sp3, D155). A holder dies at its last read, on a branch edge, or is
+    // never live after it got references: the candidates are the point's death list (edges)
+    // and state.touched (reads and stores since the last prune), one unit each, so the live
+    // holders are not scanned again. A node with no record point (none) keeps the old rule:
+    // every holder is dead there.
+    void prune(State& state, uint32_t point) {
         if (state.borrowers.empty()) {
+            state.touched.clear();
             return;
         }
-        charge(state.borrowers.size());
-        prune_scans += state.borrowers.size();
         IdSet dropped;
-        for (const int id : state.borrowers) {
-            if (std::binary_search(live.begin(), live.end(), id)) {
-                continue;
+        uint64_t walked = 0;
+        auto visit = [&](int id) {
+            ++walked;
+            if (liveness->live(id, point)) {
+                return;
             }
             const auto* local = state.locals().find(id);
             if (local && !local->value.references.empty()) {
                 state.locals().at(id).value.references.clear();
+                dropped.insert(id);
+            } else if (state.borrowers.contains(id)) {
+                dropped.insert(id);
             }
-            dropped.insert(id);
+        };
+        if (point == borrow_ssa::none) {
+            for (const int id : state.borrowers) {
+                visit(id);
+            }
+        } else {
+            liveness->for_each_death(point, visit);
+            for (const int id : state.touched) {
+                visit(id);
+            }
         }
+        state.touched.clear();
+        charge(walked);
+        prune_scans += walked;
         if (!dropped.empty()) {
             state.borrowers = state.borrowers.minus(dropped);
+            if (prune_log) {
+                prune_log->insert(prune_log->end(), dropped.begin(), dropped.end());
+            }
+        }
+        if (close_check()) {
+            for (const int id : state.borrowers) {
+                const auto* local = state.locals().find(id);
+                if (local && !local->value.references.empty() && !liveness->live(id, point)) {
+                    throw std::logic_error("internal error: prune kept a dead holder: " +
+                                           root_name(local_root(id)));
+                }
+            }
         }
     }
     // Scope `level` ends. `symbols` = the locals declared in it (a3 CFG `scopes`, which also
@@ -1668,6 +1716,7 @@ class BorrowChecker {
         if (!state.reachable) {
             return;
         }
+        charge(value.references.size()); // one unit per reference checked
         for (const auto& reference : value.references) {
             const auto& path = loans.at(static_cast<size_t>(reference.loan)).path;
             if (temporary_resources.contains(path.root)) {
@@ -1692,6 +1741,7 @@ class BorrowChecker {
         auto pending = value.results;
         if (!value.references.empty()) {
             state.borrowers.insert(id);
+            state.touched.push_back(id);
         }
         if (!pending.empty()) {
             state.pending.insert(id);
@@ -1788,6 +1838,7 @@ class BorrowChecker {
                                 "place was moved", e.span);
                 }
             }
+            state.touched.push_back(e.symbol); // a read can be the holder's last (prune)
             return {{{local_root(e.symbol), {}}, {}, e.mutable_place, true}};
         case Expr::Member: {
             auto result = place_paths(*e.args[0], state);
@@ -2020,7 +2071,7 @@ class BorrowChecker {
         if (e.type.contains_borrow()) {
             retain(state, value);
         }
-        prune(state, e.live_after);
+        prune(state, liveness->after(&e));
         return value;
     }
     Value evaluate(const Expr& e, State& state, bool inspect) {
@@ -2082,7 +2133,7 @@ class BorrowChecker {
                               arm->span);
                     }
                 }
-                prune(branch, arm->live_before);
+                prune(branch, liveness->arm(arm.get()));
                 auto result = expression(*arm->expr, branch);
                 for (const auto& reference : result.references) {
                     if (!branch.reachable) {
@@ -2470,7 +2521,21 @@ class BorrowChecker {
                     // This branch proves absence, so the left operand holds no result payload.
                     right_state.held_results = held_results;
                 }
-                auto right = expression(*e.args[1], right_state);
+                std::vector<int> right_pruned;
+                auto outer_log = std::exchange(prune_log, &right_pruned);
+                auto right = [&] {
+                    struct Restore {
+                        std::vector<int>*& slot;
+                        std::vector<int>* saved;
+                        ~Restore() {
+                            slot = saved;
+                        }
+                    } restore{prune_log, outer_log};
+                    return expression(*e.args[1], right_state);
+                }();
+                if (outer_log) { // a nested operand's drops are drops of the enclosing one too
+                    outer_log->insert(outer_log->end(), right_pruned.begin(), right_pruned.end());
+                }
                 right.moves.insert(left.moves.begin(), left.moves.end());
                 if (e.text == "??") {
                     auto payload = projection(left, {optional_payload}, e.type);
@@ -2484,6 +2549,8 @@ class BorrowChecker {
                     if (!right_state.reachable) {
                         return payload;
                     }
+                    right_state.touched.insert(right_state.touched.end(), right_pruned.begin(),
+                                               right_pruned.end());
                     state = unite(std::move(state), right_state);
                     return unite(std::move(payload), right);
                 }
@@ -2495,6 +2562,8 @@ class BorrowChecker {
                     result.moves = std::move(left.moves);
                     return result;
                 }
+                right_state.touched.insert(right_state.touched.end(), right_pruned.begin(),
+                                           right_pruned.end());
                 state = unite(std::move(state), right_state);
                 auto result = unknown(e.type);
                 result.moves = std::move(right.moves);
@@ -2512,7 +2581,7 @@ class BorrowChecker {
         }
     }
     // A straight-line statement (the forward graph's Simple step); its Enter step charged it and
-    // pruned to live_before.
+    // pruned at its Before point.
     void simple(const Stmt& st, State& state) {
         switch (st.kind) {
         case Stmt::Binding: {
@@ -2632,6 +2701,7 @@ class BorrowChecker {
                     }
                     if (!local->value.references.empty()) {
                         state.borrowers.insert(target.path.root.symbol());
+                        state.touched.push_back(target.path.root.symbol());
                     }
                     replace_results(local->pending_results, target.path.fields, value.results);
                     if (!local->pending_results.empty()) {
@@ -2658,7 +2728,7 @@ class BorrowChecker {
         }
         state.held.clear();
         state.held_results = 0;
-        prune(state, st.live_after);
+        prune(state, liveness->after(&st));
     }
 
     // Runs one forward-graph block from `state`; outs[i] = the state its successor i receives.
@@ -2674,7 +2744,7 @@ class BorrowChecker {
             switch (step.kind) {
             case Step::Enter:
                 charge(1);
-                prune(state, step.stmt->live_before);
+                prune(state, liveness->before(step.stmt));
                 break;
             case Step::Simple:
                 simple(*step.stmt, state);
@@ -2683,7 +2753,7 @@ class BorrowChecker {
                 close(state, step.level, graph.scopes[step.scope].data(), step.count);
                 break;
             case Step::Prune:
-                prune(state, step.stmt->live_after);
+                prune(state, liveness->after(step.stmt));
                 break;
             case Step::ClearHeld:
                 state.held.clear();
@@ -2741,6 +2811,13 @@ class BorrowChecker {
             return;
         }
     }
+    // An `if let` body is walked by its statements (the forward graph emits no Enter for the
+    // block itself), but a3 keys the then-edge deaths (and a `break`'s loop-exit lists) to
+    // Before(body): prune there, after the payload store, or a holder dying on that edge stays.
+    void prune_body(State& state, const Stmt& st) {
+        charge(1);
+        prune(state, liveness->before(st.body.get()));
+    }
     void branch_if(const Stmt& st, State state, std::vector<std::optional<State>>& outs) {
         // Spec l.263: `if let v = &opt` / `&mut opt` binds `&T` / `&mut T` to the payload.
         const bool borrowed = st.kind == Stmt::IfLet && st.condition->type.reference();
@@ -2757,6 +2834,7 @@ class BorrowChecker {
             auto payload =
                 borrowed_payload(*st.condition, value, {optional_payload}, st.type, branch);
             store(branch, st.symbol, st.type, std::move(payload), scope + 1, st.span);
+            prune_body(branch, st);
             outs[0] = std::move(branch);
             outs[1] = std::move(state);
             return;
@@ -2766,6 +2844,7 @@ class BorrowChecker {
                 auto present = projection(value, {optional_payload}, st.type);
                 auto branch = state;
                 store(branch, st.symbol, st.type, std::move(present), scope + 1, st.span);
+                prune_body(branch, st);
                 outs[0] = std::move(branch);
             }
             if (value.absences.contains(0)) {
@@ -2801,7 +2880,7 @@ class BorrowChecker {
                 }
             }
             --scope;
-            prune(branch, arm->live_before);
+            prune(branch, liveness->arm(arm.get()));
             outs[index] = std::move(branch);
         }
     }
@@ -2942,62 +3021,34 @@ class BorrowChecker {
     }
 
   private:
-    // Test hook (r4-foundations.md a3): CRUX_INTERNAL_LIVENESS_WORK=1 prints the worklist's
-    // work per function on stderr, so a test can show it stays linear in the body.
+    // Test hook (r4-foundations.md a3): CRUX_INTERNAL_LIVENESS_WORK=1 prints the liveness work
+    // per function on stderr, so a test can show it stays linear in the body.
     static bool liveness_work_report() {
         static const bool on = environment_value("CRUX_INTERNAL_LIVENESS_WORK").value_or("") == "1";
         return on;
     }
     // Test hook (a5): CRUX_INTERNAL_CLOSE_CHECK=1 makes close() verify its no-loan shortcut
-    // with the full E0204 scan (a consistency check for tests; it changes no verdict).
+    // with the full E0204 scan, prune() its death-list walk with a scan of every holder, and
+    // the sparse liveness its own invariants (consistency checks for tests; no verdict changes).
     static bool close_check() {
         static const bool on = environment_value("CRUX_INTERNAL_CLOSE_CHECK").value_or("") == "1";
         return on;
     }
-    // Test hook (borrow-sparse.md sp3): CRUX_INTERNAL_LIVENESS_DIFF=1 also builds the sparse
-    // liveness (uncharged) and checks it against the worklist's AST sets at every record site,
-    // plus its SSA invariants; a mismatch is an internal error (E9000).
-    static bool liveness_diff() {
-        static const bool on = environment_value("CRUX_INTERNAL_LIVENESS_DIFF").value_or("") == "1";
-        return on;
-    }
-    void diff_liveness(const borrow_cfg::Graph& graph) const {
-        // Charged against the body's budget (a body the sparse tables would refuse refuses here
-        // too), then the units are put back so the hook changes no unit count.
-        const uint64_t saved = borrow_work();
-        const borrow_ssa::Liveness sparse(graph, charge);
-        borrow_work() = saved;
-        if (liveness_work_report()) {
-            const auto& w = sparse.work;
-            std::cerr << "liveness-sparse " << function.name << " points=" << w.points
-                      << " visits=" << w.visits << " transfers=" << w.transfers
-                      << " intervals=" << w.intervals << " deaths=" << w.deaths
-                      << " phis=" << w.phis << "\n";
-        }
-        const auto counts = sparse.live_counts();
-        sparse.for_each_site([&](const std::vector<int>* old, uint32_t point) {
-            bool same = counts[point] == old->size();
-            for (size_t i = 0; same && i < old->size(); ++i) {
-                same = sparse.live((*old)[i], point);
-            }
-            if (!same) {
-                throw std::logic_error(
-                    "internal error: sparse liveness differs from the worklist in '" +
-                    function.name + "' at point " + std::to_string(point));
-            }
-        });
-        sparse.check();
-    }
+    // Loop forest + intervals + death lists (borrow-sparse.md sp3, D155), charged as it builds.
     void compute_liveness() {
-        auto graph = borrow_cfg::build(*function.body);
-        const auto work = borrow_cfg::liveness(graph, charge);
+        cfg = borrow_cfg::build(*function.body);
+        liveness.emplace(cfg, charge);
+        const auto& work = liveness->work;
         if (liveness_work_report()) {
             std::cerr << "liveness-work " << function.name << " blocks=" << work.blocks
-                      << " instructions=" << work.instructions << " visits=" << work.visits
-                      << " transfers=" << work.transfers << "\n";
+                      << " instructions=" << work.instructions << " loops=" << work.loops
+                      << " visits=" << work.visits << " transfers=" << work.transfers
+                      << " intervals=" << work.intervals << " deaths=" << work.deaths
+                      << " versions=" << work.versions << " phis=" << work.phis
+                      << " units=" << work.units << "\n";
         }
-        if (liveness_diff()) {
-            diff_liveness(graph);
+        if (close_check()) {
+            liveness->check();
         }
     }
     void analyse() {

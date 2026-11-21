@@ -90,7 +90,7 @@ class HookTests(unittest.TestCase):
 
     def test_refused_body_is_logged(self):
         # E0002 is raised past recover(): the hook must still see the body.
-        _, run = self.check("module hook; " + borrow_shapes.nested_borrows(300) + " fn main() {}")
+        _, run = self.check("module hook; " + borrow_shapes.live_borrowers(820) + " fn main() {}")
         self.assertEqual([d["code"] for d in json.loads(run.stdout)["diagnostics"]], ["E0002"])
         g = next(l for l in self.lines() if l["function"] == "g")
         self.assertEqual((g["verdict"], g["code"]), ("reject", "E0002"))

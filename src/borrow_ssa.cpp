@@ -23,7 +23,11 @@ bool records(const Instruction& instruction) {
 }
 } // namespace
 
-Liveness::Liveness(const borrow_cfg::Graph& graph, Charge charge) : graph(graph) {
+Liveness::Liveness(const borrow_cfg::Graph& graph, Charge meter) : graph(graph) {
+    auto charge = [&](uint64_t units) {
+        work.units += units;
+        meter(units);
+    };
     const auto& blocks = graph.blocks;
     const uint32_t count = checked(blocks.size());
     work.blocks = count;
@@ -100,7 +104,8 @@ Liveness::Liveness(const borrow_cfg::Graph& graph, Charge charge) : graph(graph)
             children[innermost[b] == none ? root : innermost[b]].push_back(b);
         }
     }
-    std::vector<uint32_t> position(count, none), order;
+    std::vector<uint32_t> position(count, none);
+    auto& order = layout;
     order.reserve(count);
     std::vector<uint32_t> loop_low(count, none), loop_high(count, 0); // block positions
     std::vector<std::pair<uint32_t, size_t>> walk{{root, 0}};
@@ -243,7 +248,7 @@ Liveness::Liveness(const borrow_cfg::Graph& graph, Charge charge) : graph(graph)
     // each loop a symbol is live through: its exits name the loop, not each symbol (a loop with
     // k exits and m such symbols costs k + m entries, not k x m; a prune filters them by live).
     std::vector<std::pair<uint32_t, int>> death_pairs, full_pairs;
-    std::vector<uint32_t> death_stamp(points, none), full_stamp(count, none);
+    std::vector<uint32_t> death_stamp(count, none), full_stamp(count, none);
     for (uint32_t index = 0; index < symbol_count; ++index) {
         const auto& def_points = defs[index];
         covers.clear();
@@ -325,10 +330,9 @@ Liveness::Liveness(const borrow_cfg::Graph& graph, Charge charge) : graph(graph)
             if (s == exit_block || first_record[s] == none) {
                 continue;
             }
-            const uint32_t point = first_record[s];
-            if (death_stamp[point] != index && !live_index(index, point)) {
-                death_stamp[point] = index;
-                death_pairs.emplace_back(point, symbol_ids[index]);
+            if (death_stamp[s] != index && !live_index(index, first_record[s])) {
+                death_stamp[s] = index;
+                death_pairs.emplace_back(s, symbol_ids[index]);
             }
         }
     }
@@ -350,27 +354,26 @@ Liveness::Liveness(const borrow_cfg::Graph& graph, Charge charge) : graph(graph)
         }
         charge(rows + pairs.size());
     };
-    table(death_pairs, points, death_start, death_symbols);
+    table(death_pairs, count, death_start, death_symbols);
     table(full_pairs, count, full_start, full_symbols);
-    std::vector<std::pair<uint32_t, int>> exit_pairs; // (point, loop head)
-    std::vector<uint32_t> exit_stamp(points, none);
+    std::vector<std::pair<uint32_t, int>> exit_pairs; // (target block, loop head)
+    std::vector<uint32_t> exit_stamp(count, none);
     for (uint32_t h = 0; h < count; ++h) {
         if (full_start[h] == full_start[h + 1]) {
             continue;
         }
         for (uint32_t s : exits[h]) {
-            const uint32_t point = first_record[s];
-            if (point != none && exit_stamp[point] != h) {
-                exit_stamp[point] = h;
-                exit_pairs.emplace_back(point, static_cast<int>(h));
+            if (first_record[s] != none && exit_stamp[s] != h) {
+                exit_stamp[s] = h;
+                exit_pairs.emplace_back(s, static_cast<int>(h));
             }
         }
     }
-    table(exit_pairs, points, exit_start, exit_loops);
+    table(exit_pairs, count, exit_start, exit_loops);
     work.deaths = death_pairs.size() + full_pairs.size() + exit_pairs.size();
 
-    // Dominators (Cooper-Harvey-Kennedy over reverse postorder; reducible, so two rounds) and
-    // their pre / post numbers for O(1) dominance tests. Unreachable blocks have none.
+    // Dominators (one pass over reverse postorder, below) and their pre / post numbers for O(1)
+    // dominance tests. Unreachable blocks have none.
     std::vector<uint32_t> rpo, rank(count, none);
     {
         std::vector<std::pair<uint32_t, size_t>> dfs{{0, 0}};
@@ -394,38 +397,50 @@ Liveness::Liveness(const borrow_cfg::Graph& graph, Charge charge) : graph(graph)
             rank[rpo[i]] = i;
         }
     }
+    // Reducible: every predecessor later in RPO sits on a back edge and is dominated by the
+    // block, so one RPO pass over the earlier predecessors is exact. idom = their nearest
+    // common ancestor, found over jump pointers (Myers 1983: O(1) per block to build, O(log
+    // depth) per query; walking the tree up from each predecessor was quadratic on n `return`s
+    // / `break`s, each one level deeper). Each query charges the steps it takes.
     idom.assign(count, none);
     idom[0] = 0;
-    for (bool changed = true; changed;) {
-        changed = false;
-        for (uint32_t i = 1; i < rpo.size(); ++i) {
-            const uint32_t b = rpo[i];
-            uint32_t chosen = none;
-            for (uint32_t p : blocks[b].predecessors) {
-                if (idom[p] == none) {
-                    continue;
-                }
-                if (chosen == none) {
-                    chosen = p;
-                    continue;
-                }
-                uint32_t x = p, y = chosen;
-                while (x != y) {
-                    charge(1);
-                    while (rank[x] > rank[y]) {
-                        x = idom[x];
-                    }
-                    while (rank[y] > rank[x]) {
-                        y = idom[y];
-                    }
-                }
-                chosen = x;
-            }
-            if (chosen != idom[b]) {
-                idom[b] = chosen;
-                changed = true;
-            }
+    std::vector<uint32_t> depth(count, 0), jump(count, 0);
+    auto common = [&](uint32_t x, uint32_t y) {
+        uint64_t steps = 1;
+        if (depth[x] < depth[y]) {
+            std::swap(x, y);
         }
+        while (depth[x] > depth[y]) { // lift x to y's depth
+            x = depth[jump[x]] >= depth[y] ? jump[x] : idom[x];
+            ++steps;
+        }
+        while (x != y) { // same depth -> same jump depths
+            if (jump[x] != jump[y]) {
+                x = jump[x];
+                y = jump[y];
+            } else {
+                x = idom[x];
+                y = idom[y];
+            }
+            ++steps;
+        }
+        charge(steps);
+        return x;
+    };
+    for (uint32_t i = 1; i < rpo.size(); ++i) {
+        const uint32_t b = rpo[i];
+        uint32_t chosen = none;
+        for (uint32_t p : blocks[b].predecessors) {
+            if (rank[p] == none || rank[p] >= i) {
+                continue;
+            }
+            chosen = chosen == none ? p : common(chosen, p);
+        }
+        idom[b] = chosen;
+        depth[b] = depth[chosen] + 1;
+        const uint32_t j = jump[chosen];
+        jump[b] = depth[chosen] - depth[j] == depth[j] - depth[jump[j]] ? jump[j] : chosen;
+        charge(1);
     }
     std::vector<std::vector<uint32_t>> dom_children(count);
     for (uint32_t b : rpo) {
@@ -445,12 +460,14 @@ Liveness::Liveness(const borrow_cfg::Graph& graph, Charge charge) : graph(graph)
             continue;
         }
         for (uint32_t p : preds) {
+            // A runner that already lists b was walked up to idom(b) by an earlier predecessor.
             for (uint32_t runner = p; idom[runner] != none && runner != idom[b];
                  runner = idom[runner]) {
                 charge(1);
-                if (frontier[runner].empty() || frontier[runner].back() != b) {
-                    frontier[runner].push_back(b);
+                if (!frontier[runner].empty() && frontier[runner].back() == b) {
+                    break;
                 }
+                frontier[runner].push_back(b);
                 if (runner == 0) {
                     break;
                 }
@@ -585,19 +602,17 @@ bool Liveness::live(int symbol, uint32_t point) const {
     return index != none && point != none && live_index(index, point);
 }
 
-std::vector<uint32_t> Liveness::live_counts() const {
-    std::vector<int64_t> delta(work.points + 1, 0);
-    for (const auto& interval : intervals) {
-        ++delta[interval.first];
-        --delta[interval.last + 1];
+uint32_t Liveness::record_block(uint32_t point) const {
+    if (point == none || layout.empty()) {
+        return none;
     }
-    std::vector<uint32_t> out(work.points);
-    int64_t running = 0;
-    for (uint32_t p = 0; p < work.points; ++p) {
-        running += delta[p];
-        out[p] = static_cast<uint32_t>(running);
+    auto at = std::upper_bound(layout.begin(), layout.end(), point,
+                               [&](uint32_t p, uint32_t b) { return p < block_entry[b]; });
+    if (at == layout.begin()) {
+        return none;
     }
-    return out;
+    const uint32_t b = *(at - 1);
+    return first_record[b] == point ? b : none;
 }
 
 bool Liveness::dominates(uint32_t a, uint32_t b) const {
@@ -623,7 +638,7 @@ void Liveness::check() const {
             const uint32_t point = first_record[s];
             if (point != none) {
                 for_each_death(point, [&](int symbol) { stamp[symbol_index(symbol)] = point; });
-                for (uint32_t i = death_start[point]; i < death_start[point + 1]; ++i) {
+                for (uint32_t i = death_start[s]; i < death_start[s + 1]; ++i) {
                     if (live_index(symbol_index(death_symbols[i]), point)) {
                         fail("an edge death of a live symbol");
                     }

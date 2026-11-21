@@ -1,8 +1,8 @@
 #pragma once
 
 // Per-function control-flow graph over the checked AST (r4-foundations.md R4a a3, D104): blocks
-// of pointers into the existing statements and expressions, no new IR. The backward liveness
-// worklist below fills the same `live_before` / `live_after` sets the borrow checker prunes with.
+// of pointers into the existing statements and expressions, no new IR. borrow_ssa.hpp computes
+// liveness over it; the borrow checker prunes at its record points (sp3, D155).
 
 #include "crux.hpp"
 
@@ -14,11 +14,11 @@ namespace crux::borrow_cfg {
 // One step of a block, in evaluation order.
 struct Instruction {
     enum Kind : uint8_t {
-        Evaluate, // `expr` finished: records expr->live_after, then uses `symbol` (if >= 0)
+        Evaluate, // `expr` finished: record point of `expr`, then uses `symbol` (if >= 0)
         Kill,     // `symbol` is (re)defined here
-        Before,   // records stmt->live_before
-        After,    // records stmt->live_after
-        Arm       // records arm->live_before, then defines the arm's bindings
+        Before,   // record point before `stmt`
+        After,    // record point after `stmt`
+        Arm       // record point of `arm` (after its bindings), which it defines
     } kind;
     int symbol = -1;
     Expr* expr = nullptr;
@@ -41,24 +41,15 @@ struct Graph {
 
 Graph build(Stmt& body);
 
-struct LivenessWork {
-    uint64_t blocks = 0, instructions = 0, visits = 0, transfers = 0;
-};
-
-// Backward liveness over `graph` as a worklist in reverse-graph RPO: a block re-runs only when a
-// successor's entry set grew. `charge(units)` runs after each loop-head visit with the size of the
-// head's set (the borrow work meter's liveness site); it may throw to abandon the analysis.
-LivenessWork liveness(Graph& graph, void (*charge)(uint64_t));
-
 // Forward graph of the loan pass (r4-foundations.md R4a a4, D105): statement-granular, since
 // expressions hold no loops (their `match` arms and `try` exits stay inside the transfer).
 // Each block runs its steps in order, then its branch decides which successors get a state.
 struct Step {
     enum Kind : uint8_t {
-        Enter,     // `stmt` starts: one work unit, prune to stmt->live_before
+        Enter,     // `stmt` starts: one work unit, prune at its Before point
         Simple,    // `stmt` is a binding / assignment / expression / discard / defer
         Close,     // scope `level` ends: drops scopes[scope][0, count) and checks their loans
-        Prune,     // a compound `stmt` joined: prune to stmt->live_after
+        Prune,     // a compound `stmt` joined: prune at its After point
         ClearHeld, // a jump or back edge drops the temporaries' loans
         ArmExpr,   // a `match` statement arm without a block: evaluate arm->expr
         Return,    // `stmt` returns: no successor

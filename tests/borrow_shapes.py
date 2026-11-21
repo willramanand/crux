@@ -139,17 +139,18 @@ def budget_cases():
     test_borrow_scaling). R4a.5 recalibration (borrow-stopgap.md Notes R4a.5): every
     over-budget shape refuses within D87's 10 s Debug CPU, the loan chain included (~2.1 s;
     the ~10 s seen at a4 did not reproduce)."""
-    chain="var x: i32 = 0; var y: i32 = 0; "+"".join(f"var r{i}: &i32 = &x; " for i in range(241))
-    for i in range(1,241):
+    chain="var x: i32 = 0; var y: i32 = 0; "+"".join(f"var r{i}: &i32 = &x; " for i in range(481))
+    for i in range(1,481):
         chain+=f"while (c) {{ r{i} = r{i - 1}; "
-    chain+="r0 = &y; "+"}"*240+" discard r240;"
+    chain+="r0 = &y; "+"}"*480+" discard r480;"
     return {
-        # 160-link loan chain (21.5M units lifted): ~2.1 s Debug to refuse.
-        "loan chain": ("f",loan_chain(160).split(";",1)[1].rsplit(" fn main()",1)[0]),
-        # A loan chain carried one level per nested loop (nloops3): ~0.8 s Debug to refuse.
+        # 240-link loan chain (10.5M units lifted): ~3 s Debug to refuse. sp3: was 160 links
+        # (21.5M), most of it the a3 liveness worklist; without it 160 links fit the budget.
+        "loan chain": ("f",loan_chain(240).split(";",1)[1].rsplit(" fn main()",1)[0]),
+        # A loan chain carried one level per nested loop (nloops3), 480 levels (6.3M units
+        # lifted): ~7 s Debug to refuse. sp3: was 240 levels (7.6M, ~0.8 s), most of it the a3
+        # liveness worklist's cheap units; its forward units cost more CPU each (sp7 recalibrates).
         "nested loops": ("g","fn g(c: bool) { "+chain+" }"),
-        # One borrow per nesting level (nloops2): ~9.8M units lifted, ~0.6 s Debug to refuse.
-        "nested borrows": ("g",nested_borrows(300)),
         # 3000 borrowers all live across 3000 branches: every prune scans them (n^2 units,
         # refused after ~1 s Debug). Before the scans were metered it was accepted: 10.6 s
         # Debug at 2000, units linear.

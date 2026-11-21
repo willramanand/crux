@@ -2256,9 +2256,10 @@ class CompilerTests(unittest.TestCase):
                 with self.subTest(text=text[:120]): self.assertEqual(verdict(text),expected)
 
     def test_liveness_work_linear(self):
-        # r4-foundations.md a3: the CFG liveness worklist re-runs a block only when a successor's
-        # entry set grew, so its transfers stay linear in the body from loop depth 15 to 60 (the
-        # old recursive walk re-walked every inner loop on each outer round: audit #4).
+        # borrow-sparse.md sp3 (D155): liveness is a backward search per symbol from its uses to
+        # its defs; a loop head reached live with no def inside makes the whole loop one interval
+        # without visiting it. Its block transfers stay linear in the body from loop depth 15 to
+        # 60 (the old recursive walk re-walked every inner loop on each outer round: audit #4).
         # CRUX_INTERNAL_LIVENESS_WORK=1 prints the work per function before the forward pass,
         # so the line is there even when the forward pass stops at its own budget.
         def work(text,name):
@@ -2273,11 +2274,12 @@ class CompilerTests(unittest.TestCase):
         (size15,work15),(size60,work60)=(work(cases[d]["nested"],f"lw_nested_{d}") for d in (15,60))
         self.assertLessEqual(work60,3*size60)
         self.assertLessEqual(work60/work15,4.4)
-        # The chain's live sets themselves grow with depth (head k holds k links), and one link
-        # crosses one back edge per pass: iterative dataflow's bound is depth + 2 passes.
+        # The chain's live sets grow with depth (head k holds k links) and one link crosses one
+        # back edge per pass: the a3 worklist's transfers were depth + 2 passes (21174 at 60, 23
+        # x the body). Per symbol, each link's search stops at the loop it is live through.
         for depth in (15,60):
             size,transfers=work(cases[depth]["chain"],f"lw_chain_{depth}")
-            with self.subTest(depth=depth): self.assertLessEqual(transfers,(depth+3)*size)
+            with self.subTest(depth=depth): self.assertLessEqual(transfers,3*size)
 
     def test_forward_join_scans_linear(self):
         # The forward join reads each incoming edge's output slot directly, so the edges it scans
@@ -2304,16 +2306,20 @@ class CompilerTests(unittest.TestCase):
         return {key:int(value) for key,value in (item.split("=") for item in line.split()[2:])}
 
     def test_borrower_scans_linear(self):
-        # prune visits the locals that may hold a reference, not every local that has a borrow
-        # type: n unused `let b_i = &a;` then n branches. A set that kept every borrower scanned
-        # n x n of them (5.1 s Debug at n = 2000, 130 s at 8000; units stayed linear, so the
-        # budget accepted it). The scans are on the work meter too (a live holder is scanned at
-        # each prune: test_borrow_work_budget "live borrowers"), and the counter gates the set.
-        def scans(n):
-            return self.forward_work(shapes.borrowers(n),f"prune_scans_{n}")["prune_scans"]
-        small,large=scans(250),scans(1000)
-        self.assertLessEqual(large,3*1000)
-        self.assertLessEqual(large/small,4.4)
+        # prune visits the point's death list and the locals read or stored since the last prune
+        # (borrow-sparse.md sp3), not every holder: n unused `let b_i = &a;` then n branches. A
+        # set that kept every borrower scanned n x n of them (5.1 s Debug at n = 2000, 130 s at
+        # 8000; units stayed linear, so the budget accepted it). The scans are on the work meter
+        # and the counter gates them. live_borrowers keeps all n live through the n branches: a
+        # scan of every holder at each prune was n x n there too (sp1 base: 437500 at 250).
+        # sp3 at 1000: 999 / 3999 (live_borrowers: each b_i is read once, so touched adds n).
+        for shape,per in ((shapes.borrowers,3),(shapes.live_borrowers,5)):
+            def scans(n):
+                return self.forward_work(shape(n),f"prune_scans_{shape.__name__}_{n}")["prune_scans"]
+            small,large=scans(250),scans(1000)
+            with self.subTest(shape=shape.__name__,scans=(small,large)):
+                self.assertLessEqual(large,per*1000)
+                self.assertLessEqual(large/small,4.4)
 
     def test_forward_temporaries_close(self):
         # A call temporary (`mk().get()`: an rvalue receiver) lives in the scope of its statement
@@ -2378,8 +2384,11 @@ class CompilerTests(unittest.TestCase):
         # R4a+ sp2 (D154): interned roots / loan sets + the place index make depth linear
         # (u/B at 60 was 13.5, now 2.8); indirect / reborrows are the sp1 probes.
         self.borrow_scaling({"depth":15,"indirect":50,"reborrows":50})
-        # 4n = 60, a4 u/B 25.7 / 99.4 / 659; largest chain 60, ~0.8 s Debug.
-        self.borrow_growth({"nloops2":(15,39),"nloops3":(15,149),"chain":(15,990)})
+        # 4n = 60, a4 u/B 99.4 / 659; largest chain 60, ~0.8 s Debug. sp3 (D155): prunes walk
+        # death lists, so nloops2 / breaks prune linearly, but the dense state's whole-state work
+        # stays n x n (nloops2: `active` visits every live holder per access; breaks: n exits each
+        # clear and join n dead holders): pinned at 1.5 x their sp3 u/B (4.2 / 9.2) until sp6.
+        self.borrow_growth({"nloops2":(15,7),"breaks":(15,14),"nloops3":(15,149),"chain":(15,990)})
 
     def test_partial_move_bookkeeping_bounded(self):
         # R4a.8 security review (docs/audits/2026-11-20-r4a-borrow-security.md #1). Each access
@@ -2469,8 +2478,13 @@ class CompilerTests(unittest.TestCase):
         self.borrow_scaling({"partialmoves":1000})
         # 4n = 120, a4 u/B 85.1 / 243.8 / 2515 / 25.2 (doublings 3.3 / 2.4 / 3.8 / 1.9 at 60 ->
         # 120); largest chain 120, ~7 s Debug.
-        self.borrow_scaling({"depth":30,"indirect":200,"reborrows":200})
-        self.borrow_growth({"nloops2":(30,128),"nloops3":(30,366),"chain":(30,3773)})
+        self.borrow_scaling({"indirect":200,"reborrows":200})
+        # sp3 u/B at 120: nloops2 5.5, breaks 15.1 (pins 1.5 x, see test_borrow_scaling). depth
+        # 7.1 (30 -> 120: 4.81): store / retain now charge each reference they visit (D155), and
+        # r holds one reference per level's loan, so depth's real n x n work is on the meter
+        # (Debug wall 120 / 240 / 480: 0.06 / 0.15 / 0.40 s); sparse regions (sp6) take it back.
+        self.borrow_growth({"depth":(30,11),"nloops2":(30,9),"breaks":(30,23),"nloops3":(30,366),
+                            "chain":(30,3773)})
 
     def test_borrow_work_counter(self):
         # Borrow stopgap S1 (borrow-stopgap.md): the timings counter `borrow_work` is
@@ -2510,9 +2524,10 @@ class CompilerTests(unittest.TestCase):
                                  r"\(\d+ > \d+ for \d+ source bytes\); split the function or pass "
                                  r"--borrow-work-scale 0$")
                 self.assertEqual(data["checks"]["ownership"],"failed")
-        # Just over the floor (260 nested borrows, ~6.4M units): refused at the default, accepted
-        # with the budget doubled or lifted. 240 (~5.1M) fit the default.
-        over="module budget_small; "+shapes.nested_borrows(260)+" fn main() {}"
+        # Just over the floor (820 live borrowers, ~6.2M units): refused at the default, accepted
+        # with the budget doubled or lifted. 720 (~4.8M) fit the default. sp3: was 260 / 240
+        # nested borrows, which prune now keeps linear (196K units at 300).
+        over="module budget_small; "+shapes.live_borrowers(820)+" fn main() {}"
         source=self.fixture(over,"budget_small")
         def check(*extra):
             return self.envelope(self.invoke("check",source,"--format","json",*extra))
@@ -2522,9 +2537,9 @@ class CompilerTests(unittest.TestCase):
             with self.subTest(scale=scale):
                 self.assertEqual(check("--borrow-work-scale",scale)["status"],"success")
         self.assertEqual(check("--borrow-work-scale","1")["status"],"error")
-        self.accept("module budget_fits; "+shapes.nested_borrows(240)+" fn main() {}")
-        # The budget is per body: two bodies of 240 (~10.2M units together) each fit on their own.
-        split=" ".join(shapes.nested_borrows(240).replace("fn g(",f"fn g{i}(",1) for i in range(2))
+        self.accept("module budget_fits; "+shapes.live_borrowers(720)+" fn main() {}")
+        # The budget is per body: two bodies of 720 (~9.5M units together) each fit on their own.
+        split=" ".join(shapes.live_borrowers(720).replace("fn g(",f"fn g{i}(",1) for i in range(2))
         self.accept("module budget_split; "+split+" fn main() {}")
         for bad in ("x","-1","1.5",""):
             with self.subTest(flag=bad):
@@ -2534,7 +2549,7 @@ class CompilerTests(unittest.TestCase):
     def test_borrow_work_scale_joins_noop_key(self):
         # D53: --borrow-work-scale joins the input-manifest context, so a build accepted with the
         # budget lifted must not turn a later default build into a no-op that skips the refusal.
-        source=self.fixture("module budget_noop; "+shapes.nested_borrows(260)+" fn main(): i32 { return 7; }","budget_noop")
+        source=self.fixture("module budget_noop; "+shapes.live_borrowers(820)+" fn main(): i32 { return 7; }","budget_noop")
         exe=".exe" if os.name=="nt" else ""
         output=source.parent/("budget"+exe)
         timing=source.parent/"timings.json"
@@ -2600,6 +2615,40 @@ class CompilerTests(unittest.TestCase):
                 self.assertEqual([(r["message"],r["span"]["start_column"]) for r in diagnostic["related"]],
                                  [(note,column)])
 
+    # R4a+ sp3 review: an `if let` body has no Enter step of its own, so the edge deaths a3 keys to
+    # Before(body) (and the loop-exit full lists a `break` lands there) must be pruned in branch_if.
+    # The holder `r` dies on the from->then edge and is not read again in the then-branch.
+    IF_LET_EDGE_DEATHS=[
+        "fn f(o:i32?){var x:i32=1;let r:&i32=&x;if let v=o{x=v;}else{discard r;}} fn main(){}",
+        "fn f(o:i32?){var x:i32=1;let r:&i32=&x;if let v=&o{x=*v;}else{discard r;}} fn main(){}",
+        "fn f(o:i32?,n:bool){var x:i32=1;let r:&i32=&x;while(n){if let v=o{x=v;break;}else{discard r;}}} fn main(){}",
+        "fn f(o:i32?,n:bool){var x:i32=1;let r:&i32=&x;while(n){if let v=&o{x=*v;break;}else{discard r;}}} fn main(){}",
+    ]
+
+    # The right operand of `&&` / `||` / `??` is no block in the a3 graph, so its join gets no edge-death
+    # row: the holders the operand's prune dropped must be prune candidates again after the join
+    # (unite restores the left state's holders). `r` / `t` are dead after the operator.
+    SHORT_CIRCUIT_DEATHS=[
+        "fn main(){var x:i32=1;let r:&i32=&x;let q=x>5||*r>2;x=3;}",
+        "fn main(){var x:i32=1;let r:&i32=&x;let q=x>5&&*r>2;x=3;}",
+        "fn main(){var x:i32=1;var o:i32?=null;let r:&i32=&x;let q=(o??*r)>2;x=3;}",
+        "fn main(){var x:i32=1;let r:&i32=&x;if(x>5||*r>2){return;}x=3;}",
+        "fn main(){var b:u8[6]=[1,2,3,4,5,6];let t=b.slice(1,3);if(t.len()!=2||t[0]!=3){return;}b[0]=1;}",
+        "fn main(){var x:i32=1;let r:&i32=&x;let q=x>5||(x>6&&*r>2);x=3;}",
+    ]
+
+    def test_short_circuit_deaths(self):
+        for body in self.SHORT_CIRCUIT_DEATHS:
+            with self.subTest(body=body):
+                self.accept("module short_circuit; "+body)
+                self.accept("module short_circuit; "+body,env={"CRUX_INTERNAL_CLOSE_CHECK":"1"})
+
+    def test_if_let_edge_deaths(self):
+        for body in self.IF_LET_EDGE_DEATHS:
+            with self.subTest(body=body):
+                self.accept("module if_let_edge; "+body)
+                self.accept("module if_let_edge; "+body,env={"CRUX_INTERNAL_CLOSE_CHECK":"1"})
+
     def test_close_shortcut_holds(self):
         # close() skips its E0204 scan when no closing local has a loan (a4 review). It relies on
         # the scope lists naming every local declared at the closing level (bindings, `if let`
@@ -2617,7 +2666,7 @@ class CompilerTests(unittest.TestCase):
             "enum O{some{v:i32},none,} fn main(){var x=1;var r=&x;let o=O.some{v:2};match o{.some{v}=>{r=&v;},.none=>{},}discard r;}",
             "fn main(){var x=1;var r=&x;{var y=2;let s=&y;r=s;}discard r;}",
             "fn main(){var x=1;{let r=&x;let n=*r;}x=2;}",
-        ]
+        ]+self.IF_LET_EDGE_DEATHS+self.SHORT_CIRCUIT_DEATHS
         for index,body in enumerate(cases):
             with self.subTest(body=body[:100]):
                 source=self.fixture("module close_check; "+body,f"close_check_{index}")

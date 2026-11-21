@@ -62,7 +62,7 @@
      "cgus_reused": 0,
      "processes_spawned": 1,
      "bytes_hashed": 1088486,
-     "borrow_work": 141483
+     "borrow_work": 377764
     },
     "noop": {
      "functions_lowered": 0,
@@ -80,11 +80,11 @@
      "cgus_reused": 20,
      "processes_spawned": 1,
      "bytes_hashed": 1088498,
-     "borrow_work": 141489
+     "borrow_work": 377776
     }
    },
-   "recorded_utc": "2026-11-20T23:47:03+00:00",
-   "reason": "R4a+ sp2 (D154): interned roots / loan sets, place index, holder + pending indexes; borrow_work meters pool leaves, memo misses and place-index nodes: 98507 -> 141483, 98511 -> 141489 (Linux not re-recorded: G4 out of step scope)",
+   "recorded_utc": "2026-11-21T01:57:27+00:00",
+   "reason": "R4a+ sp3 (D155): sparse liveness charges its passes and tables, store / retain charge each reference; a3 worklist charges gone",
    "crux_version": "crux 0.3.17-prototype"
   }
  },
@@ -213,6 +213,11 @@
    "platform": "linux-x86_64",
    "recorded_utc": "2026-11-21T00:14:18+00:00",
    "reason": "R4a+ sp2 (D154) carried to Linux: interned roots / loan sets, place index, holder + pending indexes; borrow_work meters pool leaves, memo misses and place-index nodes: 98507 -> 141483, 98511 -> 141489 (same as Windows; sp2 left Linux for the next G4 run)"
+  },
+  {
+   "platform": "windows-amd64",
+   "recorded_utc": "2026-11-21T01:57:27+00:00",
+   "reason": "R4a+ sp3 (D155): sparse liveness charges its passes and tables, store / retain charge each reference; a3 worklist charges gone"
   }
  ]
 }

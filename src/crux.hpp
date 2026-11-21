@@ -644,7 +644,6 @@ struct Expr {
     bool terminates = false;
     bool statement_match = false;
     bool result_constructor = false;
-    std::vector<int> live_after;
     std::vector<std::string> field_names;
     std::vector<size_t> field_indices;
 };
@@ -673,7 +672,6 @@ struct Stmt {
     Type type;
     int symbol = -1;
     E expr, condition, place;
-    std::vector<int> live_before, live_after;
     std::vector<std::unique_ptr<Stmt>> statements;
     std::unique_ptr<Stmt> body, otherwise, init, increment;
 };
@@ -684,7 +682,6 @@ struct MatchArm {
     std::vector<std::string> fields, bindings;
     std::vector<size_t> field_indices;
     std::vector<int> symbols;
-    std::vector<int> live_before;
     std::vector<Type> types;
     size_t variant_index = 0;
     bool wildcard = false, terminates = false;
