@@ -1,6 +1,7 @@
 // crux doc step 5 (docs/architecture/crux-doc.md "Steps", D307): src/doc/markdown.cpp renders every
 // shared vector exactly like scripts/build_manual.py (tests/test_manual_site.py runs the same
 // file). Usage: crux-doc-markdown-tests <tests/doc/markdown_cases.json>
+#include "doc/html.hpp"
 #include "doc/markdown.hpp"
 #include "lsp_json.hpp"
 
@@ -52,6 +53,24 @@ int main(int argc, char** argv) {
     if (untitled.error != "1: no `#` title" || titled.error || titled.title != "T x") {
         ++failures;
         std::fprintf(stderr, "require_title: wrong result\n");
+    }
+    // Malformed doc JSON: a type id that is not `module::Name` is a clean error, never a throw;
+    // a well-formed one renders and its search index has no row without a page.
+    const std::string bad =
+        R"({"modules":[{"path":"m","items":[{"id":"x","kind":"struct","name":"P"}]}]})";
+    const std::string good =
+        R"({"modules":[{"path":"m","items":[{"id":"m::P","kind":"struct","name":"P"}]}]})";
+    auto refused = crux::doc::render_site(bad, {});
+    auto rendered = crux::doc::render_site(good, {});
+    bool empty_url = false;
+    for (const auto& page : rendered.pages) {
+        empty_url = empty_url || (page.path == "search-index.js" &&
+                                  page.html.find(",\"\"],") != std::string::npos);
+    }
+    if (refused.error != "malformed doc JSON: type id `x` is not `m::P`" || rendered.error ||
+        empty_url) {
+        ++failures;
+        std::fprintf(stderr, "render_site malformed JSON: wrong result\n");
     }
     std::printf("%d failures, %d markdown cases\n", failures, cases);
     return failures ? 1 : 0;

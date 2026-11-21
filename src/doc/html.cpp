@@ -566,10 +566,13 @@ class Renderer {
         if (!sources_.contains(item.file)) {
             return "";
         }
+        auto source = source_pages_.find(item.file);
+        if (source == source_pages_.end()) {
+            return "";
+        }
         used_files_[item.file] = true;
-        return "<a class=\"src-link\" href=\"" + up(page_path) +
-               escape(source_pages_.at(item.file)) + "#L" + std::to_string(item.line) +
-               "\">source</a>";
+        return "<a class=\"src-link\" href=\"" + up(page_path) + escape(source->second) + "#L" +
+               std::to_string(item.line) + "\">source</a>";
     }
 
     std::string detail(const Item& item, std::string_view anchor, std::string_view module,
@@ -624,13 +627,16 @@ class Renderer {
     }
 
     // `[path, kind, summary, url]` rows (crux-doc.md "HTML site"); url relative to the root.
+    // A path without a page is left out (an empty url would link to the site root).
     std::string search_index() const {
         std::string out = "window.CRUX_SEARCH = [\n";
         for (const auto& entry : entries()) {
             auto url = urls_.find(entry.path);
+            if (url == urls_.end() || url->second.empty()) {
+                continue;
+            }
             out += "[" + json_string(entry.path) + "," + json_string(entry.kind) + "," +
-                   json_string(entry.summary) + "," +
-                   json_string(url == urls_.end() ? std::string() : url->second) + "],\n";
+                   json_string(entry.summary) + "," + json_string(url->second) + "],\n";
         }
         return out + "];\n";
     }
@@ -779,6 +785,14 @@ Site render_site(std::string_view doc_json, const SourceTexts& sources) {
                                     item.targets.push_back(target.text());
                                 }
                             }
+                        }
+                        // Type pages are keyed `module::Type`: any other id would leave the
+                        // page unnamed, so the JSON is refused, never rendered half-way.
+                        if (is_type(item.kind) && (item.name.find('.') != std::string::npos ||
+                                                   item.id != module.path + "::" + item.name)) {
+                            site.error = "malformed doc JSON: type id `" + item.id + "` is not `" +
+                                         module.path + "::" + item.name + "`";
+                            return site;
                         }
                         module.items.push_back(std::move(item));
                     }

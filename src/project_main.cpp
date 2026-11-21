@@ -12,6 +12,13 @@
 #include <memory>
 #include <random>
 #include <string_view>
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <fcntl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 namespace cp = crux::project;
 namespace fs = std::filesystem;
@@ -43,6 +50,37 @@ cp::MigrateFault migrate_fault() {
 #endif
     return value && std::string_view(value) == "restore" ? cp::MigrateFault::Restore
                                                          : cp::MigrateFault::None;
+}
+// `crux doc --open`: hands `target` to the desktop opener and returns at once. The opener is
+// never waited on (xdg-open may block until the browser exits); POSIX double-forks so no zombie
+// is left, Windows spawns detached. False = it could not be started.
+bool open_detached(const std::string& opener, const std::string& target) {
+#ifdef _WIN32
+    // The CRT joins argv unquoted; a site path holds no `"` on Windows.
+    const std::string quoted = "\"" + target + "\"";
+    return _spawnlp(_P_DETACH, opener.c_str(), opener.c_str(), quoted.c_str(), nullptr) != -1;
+#else
+    const pid_t child = fork();
+    if (child < 0) {
+        return false;
+    }
+    if (child == 0) {
+        setsid();
+        if (fork() == 0) {
+            const int null = ::open("/dev/null", O_RDWR);
+            if (null >= 0) {
+                dup2(null, 0);
+                dup2(null, 1);
+                dup2(null, 2);
+            }
+            execlp(opener.c_str(), opener.c_str(), target.c_str(), static_cast<char*>(nullptr));
+        }
+        _exit(0);
+    }
+    int status = 0;
+    waitpid(child, &status, 0);
+    return true;
+#endif
 }
 class PlanFile {
     fs::path directory;
@@ -578,7 +616,7 @@ int run_project(int argc, char** argv) {
             report.phases.push_back({"compiler_doc", elapsed(start), std::nullopt});
             const int code = report.compiler->exit_code;
             if (code == 0 && open_site) {
-                // Hand index.html to the desktop's default browser; never waits on it.
+                // Hand index.html to the desktop's default browser, detached (never waited on).
 #ifdef _WIN32
                 const std::string opener = "explorer.exe";
 #elif defined(__APPLE__)
@@ -586,11 +624,8 @@ int run_project(int argc, char** argv) {
 #else
                 const std::string opener = "xdg-open";
 #endif
-                try {
-                    crux::capture_process({opener, (site / "index.html").string()});
-                } catch (const std::exception&) {
-                    // No desktop opener: the site is written; the path is in the report.
-                }
+                // No desktop opener: the site is written; the path is in the report.
+                (void)open_detached(opener, (site / "index.html").string());
             }
             report.emit(code);
             return code;
