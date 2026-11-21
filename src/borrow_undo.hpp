@@ -9,6 +9,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -28,6 +29,17 @@ inline State& state() {
     return active;
 }
 
+// Lifetime: a record holds a reference to the map / value it restores, so every noted object must
+// outlive the outermost open scope. All callers note members of the body's checker (or of its
+// pools / region table), and every scope is opened inside a checker method (`MeterPause`, the
+// oracle pass), so the objects live at least until the scope ends.
+//
+// Replay runs in a destructor (noexcept): it must not allocate. Every record captures what it
+// restores at note time (allocations happen there) and replays with erase / truncate / move
+// assignment only. The one fallback that can allocate, re-inserting a key a non-journaled write
+// erased in between, does not happen today (memos and indexes are only filled while a scope is
+// open); a bad_alloc there terminates, as for any exhausted checker.
+
 // Records how to undo the next write of `map[key]` (map or set): erase a new key, put an old
 // value back.
 template <class Map, class Key> void note_fill(Map& map, const Key& key) {
@@ -39,21 +51,49 @@ template <class Map, class Key> void note_fill(Map& map, const Key& key) {
     if (found == map.end()) {
         undo.records.push_back([&map, key] { map.erase(key); });
     } else if constexpr (requires { found->second; }) {
-        undo.records.push_back(
-            [&map, key, old = found->second] { map.insert_or_assign(key, old); });
+        static_assert(std::is_nothrow_move_assignable_v<typename Map::mapped_type>);
+        undo.records.push_back([&map, key, old = found->second]() mutable {
+            if (auto at = map.find(key); at != map.end()) {
+                at->second = std::move(old);
+            } else {
+                map.insert_or_assign(key, std::move(old));
+            }
+        });
+    }
+}
+
+// Records how to undo appends to the vector `map[key]`: erase a new key, else truncate back to
+// today's length. O(1) per note (no copy of the vector), so a loop that appends to one key many
+// times under a scope stays linear.
+template <class Map, class Key> void note_append(Map& map, const Key& key) {
+    State& undo = state();
+    if (undo.depth == 0) {
+        return;
+    }
+    auto found = map.find(key);
+    if (found == map.end()) {
+        undo.records.push_back([&map, key] { map.erase(key); });
+    } else {
+        undo.records.push_back([&map, key, size = found->second.size()] {
+            if (auto at = map.find(key); at != map.end() && at->second.size() > size) {
+                at->second.erase(at->second.begin() + static_cast<std::ptrdiff_t>(size),
+                                 at->second.end());
+            }
+        });
     }
 }
 
 // Records the current value of `value` to put back.
 template <class T> void note_value(T& value) {
+    static_assert(std::is_nothrow_move_assignable_v<T>);
     State& undo = state();
     if (undo.depth != 0) {
-        undo.records.push_back([&value, old = value] { value = old; });
+        undo.records.push_back([&value, old = value]() mutable { value = std::move(old); });
     }
 }
 
 // Opens the journal for its lifetime (nested scopes share it) and undoes every recorded write at
-// the end of the outermost.
+// the end of the outermost (non-allocating replay, see above).
 class MemoUndoScope {
   public:
     MemoUndoScope() {
@@ -61,12 +101,12 @@ class MemoUndoScope {
     }
     MemoUndoScope(const MemoUndoScope&) = delete;
     MemoUndoScope& operator=(const MemoUndoScope&) = delete;
-    ~MemoUndoScope() {
+    ~MemoUndoScope() noexcept {
         State& undo = state();
         if (--undo.depth != 0) {
             return;
         }
-        Journal records = std::move(undo.records);
+        Journal records = std::move(undo.records); // a move: no allocation
         undo.records.clear();
         for (auto record = records.rbegin(); record != records.rend(); ++record) {
             (*record)();

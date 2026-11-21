@@ -2663,7 +2663,7 @@ class BorrowChecker {
         for (; bases_indexed < made.size(); ++bases_indexed) {
             charge(1);
             for (const auto& reference : *made[bases_indexed]->base) {
-                borrow_undo::note_fill(loan_bases, reference.loan);
+                borrow_undo::note_append(loan_bases, reference.loan);
                 auto& bases = loan_bases[reference.loan];
                 if (bases.empty() || bases.back() != made[bases_indexed]) {
                     bases.push_back(made[bases_indexed]);
