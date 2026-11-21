@@ -410,12 +410,14 @@ class FactsTests(unittest.TestCase):
         self.assertIn(("&mut n", True), loans)
 
     def test_facts_same_under_sparse_crosscheck(self):
-        # The sparse shadow engine runs beside the dense one; the facts must not change (sp6 contract).
+        # sp6 contract: the sparse shadow beside the dense engine, and the sp6 engine itself
+        # (CRUX_INTERNAL_BORROW_SPARSE=1, sp6b switch), report the same facts as the dense engine.
         strip = lambda facts: [{k: v for k, v in f.items() if k != "file"} for f in facts]  # noqa: E731
-        plain = strip(self.check(self.PROGRAM)[1])
-        shadow = strip(self.check(self.PROGRAM, {"CRUX_INTERNAL_SPARSE_CROSSCHECK": "1"})[1])
+        plain = strip(self.check(self.PROGRAM, {"CRUX_INTERNAL_BORROW_DENSE": "1"})[1])
         self.assertTrue(plain)
-        self.assertEqual(plain, shadow)
+        for env in ({"CRUX_INTERNAL_SPARSE_CROSSCHECK": "1"}, {"CRUX_INTERNAL_BORROW_SPARSE": "1"}):
+            with self.subTest(env=env):
+                self.assertEqual(plain, strip(self.check(self.PROGRAM, env)[1]))
 
     def test_moved_here_note(self):
         cases = {
