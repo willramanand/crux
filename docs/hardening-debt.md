@@ -442,6 +442,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] utf8 | no `@example` doc blocks / crux-doc check over stdlib/, no manual section; G4 full suite not run (targeted Linux only) | stdlib/std/string/utf8.cx | R2.4
 - [ ] char | sp6k G4 (Linux Debug): conformance + ir-sink-equivalence fail test_char_cast_ir (IR body regex finds no `main` body on Linux; lane B char tests never ran on G4; not borrow) | tests/test_compiler.py:3739 | R2.3
 - [ ] utf8 | no `@example` doc blocks / crux-doc check over stdlib/ (manual ch 3 section done c-r2-follow); G4 full suite not run (targeted Linux only) | stdlib/std/string/utf8.cx | R2.4
+- [ ] fmt | slice-range fixture (`t[1..3]`) deferred: slice ranges do not parse yet (E0003 -> FMT0003), tight rule already covers them; add fixture when they land | src/formatter.cpp:213 tests/formatter/ | c-vendor-5
 - [ ] editors | TextMate char regex `[^'\\\r\n]` matches one UTF-16 unit: an astral source char (U+1F600 typed raw between quotes) is not scoped constant.character (escape form is); tree-sitter fine | editors/vscode/syntaxes/crux.tmLanguage.json | R2.C
 - [ ] editors | Zed `rev` still pins the pre-R2 grammar: Zed lacks char / value patterns until the next release bump (rev = merged grammar commit) | editors/zed/extension.toml:15 | R2.C
 - [ ] lsp | literal hover not on `const C: char = 'a'` systems block (shows integer value, not U+XXXX); no hover on the `char` / `StringView` type names themselves | src/lsp/features_systems.cpp | R2.C
