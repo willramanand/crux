@@ -1484,6 +1484,9 @@ class CompilerTests(unittest.TestCase):
         source = WORK / "check_debug.cx"
         source.write_text("module check_debug;\nfn main(): i32 { return 0; }\n")
         self.assertEqual(self.envelope(self.invoke("check", source, "--debug=none", "--format", "json"))["diagnostics"], [])
+        # H1.7: cruxc capabilities list the --debug= levels (crux side: test_project).
+        caps = json.loads(self.invoke("capabilities", "--format", "json").stdout)
+        self.assertEqual(caps["debug_info"], ["none", "lines", "full"])
         for level in ("lines", "full"):
             with self.subTest(level=level):
                 result = self.envelope(self.invoke("check", source, f"--debug={level}", "--format", "json"))
