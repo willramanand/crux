@@ -1666,6 +1666,22 @@ class LspTests(unittest.TestCase):
         self.assertNotIn('E0102',json.dumps(elsewhere))
         self.assertEqual(client.stop(),0)
 
+    def test_manual_link_follows_a_watched_manual_change(self):
+        # D357: the manual lookup cache drops on a watched docs/manual event and republishes.
+        text='module main;\n\nfn main(): i32 {\n    let flag: i32 = true;\n    return flag;\n}\n'
+        path=self.write('mw/main.cx',text)
+        supports={'textDocument':{'publishDiagnostics':{'codeDescriptionSupport':True}}}
+        client=self.client(extra={'capabilities':supports})
+        client.open(path,text)
+        local=uri(self.root/'mw'/'docs'/'manual')+'/'
+        href=lambda: [d['codeDescription']['href'] for d in client.diagnostics(path)['diagnostics']
+                      if d.get('code')=='E0102' and 'codeDescription' in d]
+        self.assertFalse(any(h.startswith(local) for h in href()))
+        chapter=self.write('mw/docs/manual/13-diagnostics.md','# stub\n')
+        client.notify('workspace/didChangeWatchedFiles',{'changes':[{'uri':uri(chapter),'type':1}]})
+        self.assertEqual(href(),[local+'03-types.md#conversions'])
+        self.assertEqual(client.stop(),0)
+
     def test_completion_probe_double_miss_keeps_the_first_result(self):
         # D256 miss path (features_completion.cpp): both probe texts of `foo(` miss; the first
         # miss is let go for the second probe and taken back when that probe did not consume it,
@@ -2679,7 +2695,7 @@ class LspTests(unittest.TestCase):
         registration=request['params']['registrations'][0]
         self.assertEqual(registration['method'],'workspace/didChangeWatchedFiles')
         self.assertEqual([w['globPattern'] for w in registration['registerOptions']['watchers']],
-                         ['**/*.cx','**/crux.toml','**/crux.lock'])
+                         ['**/*.cx','**/crux.toml','**/crux.lock','**/docs/manual/13-diagnostics.md'])
         client.send({'jsonrpc':'2.0','id':request['id'],'result':None})
         client.alive()
         plain=self.client()

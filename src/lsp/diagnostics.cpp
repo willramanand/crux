@@ -83,6 +83,10 @@ std::string Server::manual_uri(const std::string& file) const {
     }
     return manual_uris.emplace(directory, manual_directory_uri(file)).first->second;
 }
+void Server::forget_manual_uris() {
+    const std::lock_guard guard(manual_lock);
+    manual_uris.clear();
+}
 Json Server::diagnostics(const Analysis& analysis) const {
     const auto& source = *analysis.source;
     const LineIndex lines(source.text);

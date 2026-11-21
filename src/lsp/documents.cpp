@@ -1182,27 +1182,40 @@ void Server::did_change_configuration(const Json& params) {
 // source contents (the entries it checks for are stamped). Anything else (a manifest, a lock)
 // can change every project context, so the contexts are resolved again on next use and every
 // document goes stale, as for more than max_watched_changes changes or a malformed list.
+// The manual chapter (docs/manual/13-diagnostics.md, watched for its D264 links) changing only
+// drops the manual lookups and republishes; any non-`.cx` event drops them too (D357).
 void Server::did_change_watched_files(const Json& params) {
     const auto* changes = params.get("changes");
     if (!changes || !changes->is_array() || changes->items().size() > max_watched_changes) {
+        forget_manual_uris();
         forget_project_contexts();
         forget_bases();
         mark_all_stale();
         return;
     }
+    bool manual = false;
     for (const auto& change : changes->items()) {
         const auto* uri = change.is_object() ? change.string_at("uri") : nullptr;
         const auto path = uri ? uri_path(*uri) : std::nullopt;
         if (!path) {
             continue;
         }
+        if (path->filename() == "13-diagnostics.md") {
+            manual = true;
+            continue;
+        }
         if (path->extension() != ".cx") {
+            forget_manual_uris();
             forget_project_contexts();
             forget_bases();
             mark_all_stale();
             return;
         }
         mark_dependents_stale(path_key(*path), true);
+    }
+    if (manual) {
+        forget_manual_uris();
+        mark_all_stale(); // republish every document with its new links
     }
 }
 // Asks a client that supports it to report changes of sources, manifests and locks.
@@ -1211,7 +1224,8 @@ void Server::register_watchers() {
         return;
     }
     auto watchers = Json::array();
-    for (const auto* pattern : {"**/*.cx", "**/crux.toml", "**/crux.lock"}) {
+    for (const auto* pattern :
+         {"**/*.cx", "**/crux.toml", "**/crux.lock", "**/docs/manual/13-diagnostics.md"}) {
         watchers.push(Json::object().set("globPattern", Json::string(pattern)));
     }
     auto registration =
