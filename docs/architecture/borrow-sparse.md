@@ -316,6 +316,11 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   (`borrow_undo.hpp`), so a later charged query never finds a free hit; a nested dovetail caps at
   min(own, outer) and rethrows the outer cut. Alt: charge paused fills (meter then differs from the
   plain run anyway); M as a full Steensgaard pointee closure of every operand (bigger rows, same hook).
+- D420 (sp6i, builder call; tables test): `test_borrow_tables_bounded` checks the sparse run's
+  `tables >= pools + regions` from one run (`sparse-work pools=`, CROSSCHECK only, so forward-work
+  lines are unchanged), not `>= dense tables + regions`: sparse pools need not contain dense's
+  (sp6g3b dovetail; nloops2(30) 500 < 464 + 90). No size bound changed (tables <= 2 x units holds).
+  Alt: print pools on forward-work (every forward-work diff vs older binaries changes).
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
 - sp1 [S] Harness, no engine change. `CRUX_INTERNAL_BORROW_LOG=<dir>` in `check_borrow_functions` (:2707): one JSON
@@ -1213,3 +1218,16 @@ ctest 0 E9000, DENSE=1 forward-work 0 diffs, SPARSE 8n chain / depth / nloops3 <
 - Slice checks: SPARSE + CROSSCHECK + CLOSE_CHECK fast ctest 80/80, 0 E9000; CROSSCHECK fast ctest
   80/80, 0 E9000; --oracle fast hard 0 soft 0 expected 4; slow hard 0 soft 0 expected 4; slow +
   CLOSE_CHECK hard 0 soft 0 expected 2; vs sp6base hard 0 soft 105 expected 4.
+
+### sp6i slice 1 (branch `r4ap-sp6i`; sp6h carry only, forest / owners / phis / guard = slice 2)
+
+- Carry: `test_borrow_tables_bounded` (full conformance) fixed by D420 (cause: the dense-sum
+  composition check, not a table growth; tables <= 2 x units held). `borrow_undo` replay
+  non-allocating (records captured at note time, replay = erase / truncate / move assign,
+  `noexcept` dtor, lifetime rule in the header); `note_append` for `loan_bases` (length + truncate:
+  O(1) per note, was a vector copy per base pushed under a pause). `test_sparse_crosscheck_meter`
+  pad walk capped at 16 (fails with base / step). `transfer` Step::Return runs the static-defs hook
+  before returning on a diverging expression (no FAULT test: no user shape, debt).
+- SPARSE 8n units == sp6h (chain 26820 / depth 27768 / nloops3 324352 / breaks 21914 / nloops2
+  34213 / reborrows 27356 / defers 18110 / indirect 46848), plain == CROSSCHECK; nloops3 4n/n 11.38
+  unchanged (slice 2 target <= 4.4).
