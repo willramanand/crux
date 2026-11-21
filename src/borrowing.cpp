@@ -5205,6 +5205,8 @@ class BorrowChecker {
                           << " edges=" << sparse_work.edges << " updates=" << sparse_work.updates
                           << " may_defs=" << sparse_work.may_defs
                           << " checks=" << sparse_work.checks << " static_defs=" << static_def_count
+                          << " pools="
+                          << id_table.footprint() + loan_table.footprint() + place_index.footprint()
                           << " dovetail_h=" << dovetail_counts().h
                           << " dovetail_c=" << dovetail_counts().c
                           << " dovetail_cut_units=" << dovetail_counts().cut_units << "\n";

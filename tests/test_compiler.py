@@ -2431,6 +2431,21 @@ class CompilerTests(unittest.TestCase):
         self.assertIsNotNone(line,result.stderr[:2000])
         return {key:int(value) for key,value in (item.split("=") for item in line.split()[2:])}
 
+    def sparse_pools(self,text,name):
+        """`tables`, `regions` (forward-work) + `pools` (sparse-work) of body `g` from one SPARSE +
+        CROSSCHECK run, budget lifted."""
+        env={"CRUX_INTERNAL_BORROW_SPARSE":"1","CRUX_INTERNAL_SPARSE_CROSSCHECK":"1"}
+        source=self.fixture("module probe; "+text+" fn main() {}",name)
+        result=subprocess.run([str(COMPILER),"check",str(source),"--format","json","--borrow-work-scale","0"],
+                              cwd=WORK,capture_output=True,text=True,encoding="utf-8",timeout=300,
+                              env=dict(os.environ,CRUX_INTERNAL_LIVENESS_WORK="1",**env))
+        self.assertEqual(result.returncode,0,result.stdout[:2000])
+        fields={}
+        for prefix in ("forward-work g ","sparse-work g "):
+            line=next(l for l in result.stderr.splitlines() if l.startswith(prefix))
+            fields.update({k:int(v) for k,v in (f.split("=") for f in line.split()[2:])})
+        return {key:fields[key] for key in ("tables","regions","pools")}
+
     def test_borrower_scans_linear(self):
         # prune visits the point's death list and the locals read or stored since the last prune
         # (borrow-sparse.md sp3), not every holder: n unused `let b_i = &a;` then n branches. A
@@ -2577,18 +2592,23 @@ class CompilerTests(unittest.TestCase):
         # (loop, point) keys collide with g's) g still misses once (a kept memo would hit).
         sparse={"CRUX_INTERNAL_BORROW_SPARSE":"1"}
         # sp6e2: the sparse engine's loan-region table (RefSet handles) is charged and in `tables` too:
-        # its footprint (`regions`) is non-zero, at most the units, and on top of the dense engine's
-        # tables (the same pools; dense has no regions), so dropping it from `tables` fails here.
+        # its footprint (`regions`) is non-zero, at most the units, and on top of the run's own id /
+        # loan / place pools (CROSSCHECK `sparse-work pools=`, read at the same moment), so dropping
+        # it from `tables` fails here. D420 (sp6i): compared with the run's own pools, not the dense
+        # run's tables: since sp6g3b's shared pools + dovetail the sparse pools can be smaller than
+        # dense's (nloops2(30): sparse tables 500 < dense 464 + regions 90), not a growth bug.
         for name,n in (("indirect",200),("reborrows",200),("nloops2",30),("borrowers",200)):
             probe=shapes.scaling_probes(n)[name].replace("fn main() {}","")
             work=self.forward_work(probe,f"regions_{name}",sparse)
             dense=self.forward_work(probe,f"regions_dense_{name}",{"CRUX_INTERNAL_BORROW_DENSE":"1"})
-            with self.subTest(sparse=name,work=work,dense_tables=dense["tables"]):
+            pools=self.sparse_pools(probe,f"regions_pools_{name}")
+            with self.subTest(sparse=name,work=work,dense_tables=dense["tables"],pools=pools):
                 self.assertLessEqual(work["tables"],2*work["units"])
                 self.assertGreater(work["regions"],0)
                 self.assertLessEqual(work["regions"],work["units"])
                 self.assertEqual(dense["regions"],0)
-                self.assertGreaterEqual(work["tables"],dense["tables"]+work["regions"])
+                self.assertGreater(pools["pools"],0)
+                self.assertGreaterEqual(pools["tables"],pools["pools"]+pools["regions"])
         alone=self.forward_work(shapes.breaks(30),"memo_alone",sparse)
         before="".join(shapes.breaks(20+k).replace("fn g(",f"fn h{k}(")+" " for k in range(8))
         after=self.forward_work(before+shapes.breaks(30),"memo_after",sparse)
