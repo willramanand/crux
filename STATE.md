@@ -3,6 +3,7 @@
 Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar: `docs/architecture/std-standards.md`.
 
 ## Current
+**IN FLIGHT (2026-11-21 handoff):** workflows A sp6f  (w1wsbzar7), B 6b  (w1x2j862u), C batch 19  (win1isi44); results in session  if notice lost. On done: merge snippet (autorun memory), lane A range fix, next step with should/nits first. B after 6b = H1.7 phase end -> push + notify.
 - R1-R1c done (0.3.10), rename pushed (ea4b7ed; `scripts/rename_to_crux.py` on old branches before merge). P1a done
   (0.3.11); follow-ups: `src/project.cpp:992` wrong path; `:892`/`:968` dangling `.cx`.
 - P1b done (0.3.12; `fast-builds-p1b-plan.md`): in-process LLVM C API codegen (`src/codegen/llvm_api.*` append to
