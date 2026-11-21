@@ -57,6 +57,7 @@ function inlayHintSettings(): Record<string, boolean> {
         bindingTypes: hints.get<boolean>("bindingTypes", true),
         parameterNames: hints.get<boolean>("parameterNames", true),
         borrowSources: hints.get<boolean>("borrowSources", true),
+        moves: hints.get<boolean>("moves", true),
     };
 }
 

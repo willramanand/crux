@@ -20,8 +20,9 @@ size_t skip_space(const std::string& text, size_t at, size_t end) {
 struct Hint {
     size_t offset = 0;
     std::string label;
-    int kind = 1; // 1 = Type, 2 = Parameter
+    int kind = 1; // 1 = Type, 2 = Parameter, 0 = none (a custom hint)
     bool pad_left = false, pad_right = false;
+    std::string tooltip;
 };
 // The type of a `let x: T` / `var x: T` binding detail, or empty.
 std::string binding_type(const std::string& detail) {
@@ -44,6 +45,7 @@ bool Server::apply_hint_settings(const Json* settings) {
     apply("bindingTypes", hint_settings.binding_types);
     apply("parameterNames", hint_settings.parameter_names);
     apply("borrowSources", hint_settings.borrow_sources);
+    apply("moves", hint_settings.moves);
     return changed;
 }
 
@@ -169,6 +171,19 @@ Json Server::inlay_hints(Document& document, const Json& params) {
             }
         }
     }
+    // Move sites the borrow check reported (D261, D282): `moved` after the value of each `move`.
+    // A file the check never reached (syntax error, stopped earlier) has no facts and no hints.
+    if (hint_settings.moves) {
+        for (const auto& move : analysis->facts.moves) {
+            if (move.source->path == path && move.value.end <= text.size() &&
+                inside(move.value.end)) {
+                hints.push_back(
+                    {move.value.end, "moved", 0, true, false,
+                     "`" + text.substr(move.value.start, move.value.end - move.value.start) +
+                         "` moves here: later uses are errors"});
+            }
+        }
+    }
     std::stable_sort(hints.begin(), hints.end(),
                      [](const Hint& a, const Hint& b) { return a.offset < b.offset; });
     if (hints.size() > max_inlay_hints) {
@@ -181,8 +196,13 @@ Json Server::inlay_hints(Document& document, const Json& params) {
     for (auto& hint : hints) {
         auto item = Json::object()
                         .set("position", lines.position(hint.offset, utf8))
-                        .set("label", Json::string(std::move(hint.label)))
-                        .set("kind", Json::number(hint.kind));
+                        .set("label", Json::string(std::move(hint.label)));
+        if (hint.kind != 0) {
+            item.set("kind", Json::number(hint.kind));
+        }
+        if (!hint.tooltip.empty()) {
+            item.set("tooltip", Json::string(std::move(hint.tooltip)));
+        }
         if (hint.pad_left) {
             item.set("paddingLeft", Json::boolean(true));
         }

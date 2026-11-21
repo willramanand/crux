@@ -326,6 +326,46 @@ Json Server::references(Document& document, const Json& params) {
     }
     return result;
 }
+// D261, D282: the cursor on the `&` / `&mut` of a borrow highlights the loan's region: the borrow
+// itself and every read of a holder that keeps it live (Read for a shared loan, Write for an
+// exclusive one). Facts come from the last full borrow check; none -> the symbol highlight.
+std::optional<Json> Server::loan_region(const Analysis& analysis, size_t offset,
+                                        const LineIndex& lines) {
+    const auto& text = analysis.source->text;
+    std::vector<Span> spans;
+    bool mut = false;
+    for (const auto& loan : analysis.facts.loans) {
+        const auto start = loan.taken.start;
+        if (loan.source->path != analysis.source->path || start >= text.size() ||
+            text[start] != '&') {
+            continue; // an implicit borrow of an argument has no `&` to point at
+        }
+        if (offset < start || offset >= start + (loan.mut ? 4 : 1)) { // `&mut` / `&`
+            continue;
+        }
+        mut = mut || loan.mut;
+        spans.push_back(loan.taken);
+        spans.insert(spans.end(), loan.live.begin(), loan.live.end());
+    }
+    if (spans.empty()) {
+        return std::nullopt;
+    }
+    std::sort(spans.begin(), spans.end(),
+              [](Span a, Span b) { return std::tie(a.start, a.end) < std::tie(b.start, b.end); });
+    spans.erase(std::unique(spans.begin(), spans.end(),
+                            [](Span a, Span b) { return a.start == b.start && a.end == b.end; }),
+                spans.end());
+    if (spans.size() > max_references) {
+        spans.resize(max_references);
+    }
+    auto result = Json::array();
+    for (const auto span : spans) {
+        result.push(Json::object()
+                        .set("range", lines.range(span, utf8))
+                        .set("kind", Json::number(mut ? 3 : 2))); // Write / Read
+    }
+    return result;
+}
 // The document's own sites of the declaration under the cursor (its analysis only).
 Json Server::document_highlight(Document& document, const Json& params) {
     auto* analysis = current(document);
@@ -336,6 +376,9 @@ Json Server::document_highlight(Document& document, const Json& params) {
     const auto offset = lines.offset(params.get("position"), utf8);
     if (!offset) {
         return {};
+    }
+    if (auto region = loan_region(*analysis, *offset, lines)) {
+        return std::move(*region);
     }
     const auto found = resolve_at(*analysis, *offset);
     if (!found || found->target.empty() || found->declaration.end <= found->declaration.start) {

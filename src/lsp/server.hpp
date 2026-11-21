@@ -150,6 +150,8 @@ class Server {
     Json prepare_rename(Document& document, const Json& params);
     Json rename(Document& document, const Json& params);
     Json document_highlight(Document& document, const Json& params);
+    std::optional<Json> loan_region(const Analysis& analysis, size_t offset,
+                                    const LineIndex& lines);
     Json workspace_symbols(const Json& params);
     // ----- diagnostics -----
     const std::string* unit_text(const Analysis& analysis, const std::string& file) const;
@@ -198,7 +200,7 @@ class Server {
     Json semantic_tokens_range(Document& document, const Json& params);
     // ----- inlay hints (R3c.5 slice 2, D221, D252) -----
     struct HintSettings {
-        bool binding_types = true, parameter_names = true, borrow_sources = true;
+        bool binding_types = true, parameter_names = true, borrow_sources = true, moves = true;
     } hint_settings;
     bool hint_refresh = false;   // client workspace.inlayHint.refreshSupport
     uint64_t hint_refreshes = 0; // workspace/inlayHint/refresh requests sent (their ids)

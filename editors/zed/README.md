@@ -47,8 +47,12 @@ Inlay hints show when Zed's `inlay_hints.enabled` is on. Each kind has its own s
 
 ```json
 "lsp": { "crux": { "settings": { "inlayHints": {
-  "bindingTypes": true, "parameterNames": false, "borrowSources": true } } } }
+  "bindingTypes": true, "parameterNames": false, "borrowSources": true, "moves": true } } } }
 ```
+
+`moves` shows `moved` after the value of each `move`. With the cursor on the `&` / `&mut` of a
+borrow, Zed's symbol highlight marks the loan's region (the borrow and the later reads of a
+variable holding it).
 
 ## Build check (no Zed needed)
 

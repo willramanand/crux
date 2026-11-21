@@ -17,6 +17,10 @@ Syntax support for the Crux language plus a thin client for the Crux language se
 | `crux.inlayHints.bindingTypes` | `true` | Inferred type after a `let` / `var` written without one. |
 | `crux.inlayHints.parameterNames` | `true` | Parameter names before call arguments (not when the argument is that name). |
 | `crux.inlayHints.borrowSources` | `true` | Inferred `from p` on a borrow-returning signature without `from`. |
+| `crux.inlayHints.moves` | `true` | `moved` after the value of each `move`. |
+
+With the cursor on the `&` / `&mut` of a borrow, the editor's occurrence highlight marks the loan's
+region: the borrow and every later read of a variable holding it.
 
 The `crux.inlayHints.*` switches apply live (no restart); VS Code's `editor.inlayHints.enabled`
 still turns all hints on or off.

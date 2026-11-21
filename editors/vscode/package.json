@@ -63,6 +63,11 @@
           "type": "boolean",
           "default": true,
           "markdownDescription": "Show the inferred `from p` on a borrow-returning signature that leaves `from` implied."
+        },
+        "crux.inlayHints.moves": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Show `moved` after the value of each `move` (the place ownership leaves)."
         }
       }
     },

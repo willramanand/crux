@@ -426,7 +426,7 @@ Recheck recheck(Analysis& result, Analysis& base, Module& module, const ProjectC
             }
             if (!result.index.probing) { // probes skip the borrow check (D259)
                 uint64_t borrow_work = 0;
-                check_borrows(program, borrow_work, true);
+                check_borrows(program, borrow_work, true, &result.facts);
             }
         } catch (const Stop&) {
             stopped = true;
@@ -541,7 +541,7 @@ std::shared_ptr<Analysis> analyze_once(const fs::path& path, const std::string& 
             }
             if (!probing) {               // probes skip the borrow check (D259)
                 uint64_t borrow_work = 0; // the editor reports no timings
-                check_borrows(program, borrow_work);
+                check_borrows(program, borrow_work, false, &result->facts);
             }
             result->complete = true;
         }

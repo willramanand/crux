@@ -1,6 +1,7 @@
 #pragma once
 // Documents and analysis.
 #include "analysis_session.hpp"
+#include "borrow_facts.hpp"
 #include "interval_index.hpp"
 #include "positions.hpp"
 
@@ -20,6 +21,9 @@ struct Analysis {
     std::unique_ptr<Source> source;
     std::optional<Program> program;
     ResolutionIndex index;
+    // Move / loan facts of the full borrow check (R3d.6, D282); empty for a probe or a file the
+    // check never reached. Facts of other units carry their own `source`: filter by it.
+    BorrowFacts facts;
     SyntaxLayout layout;
     std::vector<Span> inactive;
     std::vector<std::pair<std::string, Span>> imports;

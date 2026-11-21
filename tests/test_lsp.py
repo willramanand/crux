@@ -2893,7 +2893,7 @@ class LspTests(unittest.TestCase):
         # VS Code declares the three switches the server reads (D221: all on by default).
         package=json.loads((Path(__file__).resolve().parents[1]/'editors/vscode/package.json').read_text())
         properties=package['contributes']['configuration']['properties']
-        for key in ('bindingTypes','parameterNames','borrowSources'):
+        for key in ('bindingTypes','parameterNames','borrowSources','moves'):
             self.assertIs(properties['crux.inlayHints.'+key]['default'],True)
         # initializationOptions as the extensions send them: nested `crux.inlayHints`.
         client=self.client(options={'crux':{'inlayHints':{'parameterNames':False,'borrowSources':False}}})
@@ -2909,6 +2909,88 @@ class LspTests(unittest.TestCase):
                       {'settings':{'crux':{'inlayHints':{'parameterNames':True}}}})
         self.assertEqual(sum(h[1]==2 for h in self.hints(client,main,text)),7)
         self.assertEqual(client.stop(),0)
+
+    # ----- ownership in the editor (R3d.6, D261, D282) -----
+    OWNER_HEAD=('module main;\n\nstruct Item {\n    value: i32;\n}\n\nstruct Pair {\n    a: own Item;\n    b: own Item;\n}\n\n'
+                'fn take(item: own Item): i32 {\n    return item.value;\n}\n\n')
+
+    def raw_hints(self,client,path,text):
+        return client.result('textDocument/inlayHint',{'textDocument':{'uri':uri(path)},
+            'range':{'start':position(text,0,False),'end':position(text,len(text),False)}})
+
+    def test_move_inlay_hints_and_setting(self):
+        text=self.OWNER_HEAD+('fn main(): i32 {\n    let x = new Item { value: 3 };\n    let p = Pair { a: new Item { value: 1 }, b: new Item { value: 2 } };\n'
+                              '    return take(move x) + take(move p.a);\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        moved=lambda: [h for h in self.raw_hints(client,main,text) if h['label']=='moved']
+        got=moved()
+        self.assertEqual(len(got),2)
+        for hint in got:  # custom hint: no kind, padded, after the moved value
+            self.assertNotIn('kind',hint)
+            self.assertTrue(hint['paddingLeft'])
+        lines=text.split('\n')
+        line=[i for i,l in enumerate(lines) if 'return take(move x)' in l][0]
+        self.assertEqual([(h['position']['line'],h['position']['character']) for h in got],
+                         [(line,lines[line].index('x)')+1),(line,lines[line].index('p.a')+3)])
+        self.assertIn('`x` moves here',got[0]['tooltip'])
+        client.notify('workspace/didChangeConfiguration',{'settings':{'crux.inlayHints.moves':False}})
+        self.assertEqual(moved(),[])
+        client.notify('workspace/didChangeConfiguration',{'settings':{'crux':{'inlayHints':{'moves':True}}}})
+        self.assertEqual(len(moved()),2)
+        self.assertEqual(client.stop(),0)
+
+    def test_loan_region_highlight(self):
+        text=self.OWNER_HEAD+('fn main(): i32 {\n    var n: i32 = 1;\n    let r = &n;\n    let a = *r;\n    let b = *r;\n'
+                              '    let w = &mut n;\n    *w = a + b;\n    return n;\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        def highlight(needle,inside=0):
+            index=text.index(needle)+inside
+            got=client.result('textDocument/documentHighlight',{'textDocument':{'uri':uri(main)},
+                                                                'position':position(text,index,False)})
+            lines=text.split('\n')
+            spelled=[]
+            for item in got:
+                r=item['range']; assert r['start']['line']==r['end']['line']
+                spelled.append((lines[r['start']['line']][r['start']['character']:r['end']['character']],
+                                item['kind'],r['start']['line']))
+            return spelled
+        first=text.split('\n').index('    let r = &n;')
+        # Shared loan: the borrow and both later reads of `r` (kind Read = 2).
+        self.assertEqual(highlight('&n;'),[('&n',2,first),('r',2,first+1),('r',2,first+2)])
+        self.assertEqual(highlight('&n;',inside=0),highlight('&n;'))
+        # The operand keeps the ordinary symbol highlight (kind Text = 1).
+        self.assertEqual({h[1] for h in highlight('&n;',inside=1)},{1})
+        # Exclusive loan: the `&mut` keyword anywhere in `&mut`; Write = 3.
+        got=highlight('&mut n',inside=2)
+        self.assertEqual(got[0],('&mut n',3,first+3))
+        self.assertEqual({h[1] for h in got},{3})
+        self.assertEqual(client.stop(),0)
+
+    def test_moved_here_notes_reach_related_information(self):
+        for body,note,needle in (
+            ('    let x = new Item { value: 3 };\n    let c = take(move x);\n    return c + take(move x);\n','moved here','move x'),
+            ('    let p = Pair { a: new Item { value: 1 }, b: new Item { value: 2 } };\n    let c = take(move p.a);\n'
+             '    return c + take(move p.a);\n','field moved here','move p.a')):
+            with self.subTest(note=note):
+                text=self.OWNER_HEAD+'fn main(): i32 {\n'+body+'}\n'
+                main=self.write('main.cx',text)
+                client=self.client()
+                client.open(main,text)
+                found=errors(client.diagnostics(main))
+                self.assertEqual([d['code'] for d in found],['E0201'])
+                related=found[0]['relatedInformation']
+                self.assertEqual([r['message'] for r in related],[note])
+                at=related[0]['location']['range']['start']
+                lines=text.split('\n')
+                self.assertEqual(at['character'],lines[at['line']].index(needle))
+                self.assertEqual(lines[at['line']].count(needle),1)
+                self.assertEqual(client.stop(),0)
 
     # ----- code actions (R3c.6, D215, D253) -----
     def actions(self,client,path,text):
