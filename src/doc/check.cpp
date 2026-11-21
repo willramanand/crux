@@ -4,6 +4,7 @@
 #include "doc/model.hpp"
 
 #include <algorithm>
+#include <array>
 #include <set>
 #include <string>
 #include <string_view>
@@ -13,8 +14,8 @@
 namespace crux::doc {
 namespace {
 
-const std::set<std::string, std::less<>> known_tags{"param",   "returns", "fails", "panics",
-                                                    "example", "see",     "since", "deprecated"};
+constexpr std::array<std::string_view, 8> known_tags{"param",   "returns", "fails", "panics",
+                                                     "example", "see",     "since", "deprecated"};
 
 bool is_version(const std::string& text) {
     // Dotted decimal: `0.4`, `1.2.3`.
@@ -50,7 +51,7 @@ struct Checker {
     // Tags every item may carry; returns false for a tag only functions take (handled by the
     // caller), true when handled here.
     bool common_tag(const DocTag& tag) {
-        if (!known_tags.contains(tag.name)) {
+        if (std::ranges::find(known_tags, tag.name) == known_tags.end()) {
             report("W0707", "unknown doc tag '@" + tag.name + "'", tag.span);
             return true;
         }

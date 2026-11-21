@@ -436,6 +436,7 @@ void Source::report(bool json, const std::map<std::string, std::string>& checks,
                     std::ostream& err) const {
     // Errors first, then warnings (same shape, severity from the list).
     std::vector<std::pair<const Diagnostic*, const char*>> all;
+    all.reserve(diagnostics.size() + warnings.size());
     for (const auto& d : diagnostics) {
         all.emplace_back(&d, "error");
     }

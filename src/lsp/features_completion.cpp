@@ -36,10 +36,10 @@ struct Candidate {
     Group group = Items;
     std::string detail;
     std::string documentation;
-    std::string snippet;     // non-empty: a call snippet (insertTextFormat 2)
-    std::string import_line; // non-empty: auto-import, inserted at import_at (D254)
+    std::string snippet;       // non-empty: a call snippet (insertTextFormat 2)
+    std::string import_line{}; // non-empty: auto-import, inserted at import_at (D254)
     size_t import_at = 0;
-    std::string insert; // non-empty: plain insertText (module already imported: `m::x`)
+    std::string insert{}; // non-empty: plain insertText (module already imported: `m::x`)
 };
 constexpr std::array<std::string_view, 19> body_keywords = {
     "let",  "var",   "if",  "else", "while", "return", "break",   "continue", "true", "false",

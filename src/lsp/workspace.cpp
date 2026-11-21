@@ -73,7 +73,7 @@ struct Root {
     fs::path path;
     std::unique_ptr<SourcePlan> plan; // null: standalone
     std::vector<std::string> modules; // '.'-joined, as Import::path holds them
-    fs::path entry;                   // the package's own entry file (empty: standalone)
+    fs::path entry{};                 // the package's own entry file (empty: standalone)
 };
 // `file`'s logical name under `root` (`a/b.cx` -> `a.b`); empty when a part is no identifier.
 std::string logical_name(const fs::path& file, const fs::path& root) {

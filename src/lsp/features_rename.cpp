@@ -36,20 +36,20 @@ std::optional<Server::RenameTarget> Server::rename_target(Document& document, co
     if (!current(document)) {
         return refuse("the document has no analysis");
     }
-    RenameTarget target;
-    target.analysis = document.analysis; // held: waiting for the index may install another
-    const auto& analysis = *target.analysis;
+    RenameTarget renamed;
+    renamed.analysis = document.analysis; // held: waiting for the index may install another
+    const auto& analysis = *renamed.analysis;
     const LineIndex lines(analysis.source->text);
     const auto offset = lines.offset(params.get("position"), utf8);
     if (!offset) {
         return refuse("the position is outside the document");
     }
-    const auto found = resolve_at(*target.analysis, *offset);
+    const auto found = resolve_at(*renamed.analysis, *offset);
     if (!found || found->target.empty() || found->declaration.end <= found->declaration.start) {
         return refuse("no symbol at this position");
     }
-    target.found = *found;
-    target.name = spelled(analysis.source->text, found->span);
+    renamed.found = *found;
+    renamed.name = spelled(analysis.source->text, found->span);
     std::string declared;
     if (const auto* text = unit_text(analysis, found->target)) {
         declared = spelled(*text, found->declaration);
@@ -66,32 +66,32 @@ std::optional<Server::RenameTarget> Server::rename_target(Document& document, co
     const bool aliasable = kind != SymbolReference::Local && kind != SymbolReference::Field &&
                            kind != SymbolReference::Variant && kind != SymbolReference::Method;
     if (kind != SymbolReference::Module && !valid_identifier(declared)) {
-        return refuse("the declaration of '" + target.name + "' is not located");
+        return refuse("the declaration of '" + renamed.name + "' is not located");
     }
-    if (!aliasable && target.name != declared) {
-        return refuse("the declaration of '" + target.name + "' is spelled '" + declared + "'");
+    if (!aliasable && renamed.name != declared) {
+        return refuse("the declaration of '" + renamed.name + "' is spelled '" + declared + "'");
     }
-    target.alias = target.name != declared;
-    if (!target.alias && kind == SymbolReference::Module) {
+    renamed.alias = renamed.name != declared;
+    if (!renamed.alias && kind == SymbolReference::Module) {
         return refuse("modules are renamed by moving their file");
     }
-    if (!valid_identifier(target.name)) {
-        return refuse("'" + target.name + "' is not an identifier");
+    if (!valid_identifier(renamed.name)) {
+        return refuse("'" + renamed.name + "' is not an identifier");
     }
-    if (!target.alias && !editable(path_key(fs::path(found->target)))) {
+    if (!renamed.alias && !editable(path_key(fs::path(found->target)))) {
         return refuse("'" + declared + "' is declared outside the workspace folders");
     }
-    return target;
+    return renamed;
 }
 Json Server::prepare_rename(Document& document, const Json& params) {
-    const auto target = rename_target(document, params);
-    if (!target) {
+    const auto renamed = rename_target(document, params);
+    if (!renamed) {
         return {};
     }
-    const LineIndex lines(target->analysis->source->text);
+    const LineIndex lines(renamed->analysis->source->text);
     return Json::object()
-        .set("range", lines.range(target->found.span, utf8))
-        .set("placeholder", Json::string(target->name));
+        .set("range", lines.range(renamed->found.span, utf8))
+        .set("placeholder", Json::string(renamed->name));
 }
 // D214 / D250: every site spelled like the renamed name, after the collision check over every
 // affected file (each file holding an edited site; for a local, its item only).
@@ -107,23 +107,23 @@ Json Server::rename(Document& document, const Json& params) {
     if (!valid_identifier(name)) {
         return refuse("'" + name + "' is not an identifier");
     }
-    const auto target = rename_target(document, params);
-    if (!target) {
+    const auto renamed = rename_target(document, params);
+    if (!renamed) {
         return {};
     }
-    const auto& analysis = *target->analysis;
-    const auto& found = target->found;
+    const auto& analysis = *renamed->analysis;
+    const auto& found = renamed->found;
     const auto index = current_workspace();
     auto sites = declaration_sites(analysis, found, true, index.get());
     const auto own_key = document.key;
     std::erase_if(sites, [&](const Site& site) {
         // Alias: its binding + uses in this file. Declaration: every site spelled like it
         // (alias spellings keep their alias).
-        return (target->alias && site.key != own_key) ||
-               spelled(*site.text, site.span) != target->name;
+        return (renamed->alias && site.key != own_key) ||
+               spelled(*site.text, site.span) != renamed->name;
     });
     if (sites.empty()) {
-        return refuse("no site of '" + target->name + "' found");
+        return refuse("no site of '" + renamed->name + "' found");
     }
     if (sites.size() > max_rename_edits) {
         return refuse(std::to_string(sites.size()) + " edits exceed the limit of " +
@@ -134,7 +134,7 @@ Json Server::rename(Document& document, const Json& params) {
             return refuse("'" + site.path + "' is outside the workspace folders");
         }
     }
-    if (name == target->name) {
+    if (name == renamed->name) {
         return Json::object().set("documentChanges", Json::array());
     }
     // Collision (D250): another declaration's site spelled `name` in an affected file. A local
@@ -158,6 +158,7 @@ Json Server::rename(Document& document, const Json& params) {
         static const Module none; // unit not found: the whole document is the item
         const auto& module = own_unit ? own_unit->module : none;
         std::vector<size_t> starts;
+        starts.reserve(module.functions.size());
         for (const auto& function : module.functions) { // methods `fn T.m` included
             starts.push_back(function.span.start);
         }

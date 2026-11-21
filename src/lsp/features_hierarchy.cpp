@@ -105,14 +105,14 @@ Json Server::call_hierarchy(const Json& params, bool incoming) {
     if (!subject) {
         return result;
     }
-    const auto& target = index->symbols[*subject];
+    const auto& picked = index->symbols[*subject];
     const auto identity_of = [&](const WorkspaceIndex::Symbol& symbol) {
         return declaration_identity(index->files[symbol.file].key, symbol.span);
     };
     // other symbol index -> call sites (file, span); sorted for a stable answer.
     std::map<size_t, std::vector<WorkspaceIndex::Site>> calls;
     if (incoming) {
-        if (const auto* sites = index->sites(identity_of(target))) {
+        if (const auto* sites = index->sites(identity_of(picked))) {
             for (const auto& site : *sites) {
                 if (site.declaration) {
                     continue;
@@ -135,8 +135,8 @@ Json Server::call_hierarchy(const Json& params, bool incoming) {
                 continue;
             }
             for (const auto& site : sites) {
-                if (!site.declaration && site.file == target.file &&
-                    inside(target.extent, site.span) &&
+                if (!site.declaration && site.file == picked.file &&
+                    inside(picked.extent, site.span) &&
                     enclosing(*index, site.file, site.span) == subject) {
                     calls[callee->second].push_back(site);
                 }

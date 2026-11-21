@@ -206,7 +206,8 @@ Json Server::code_actions(Document& document, const Json& params) {
         if (diagnostic.code == "E0310" && root) {
             const Expr* match = nullptr;
             for (const auto& function : root->module.functions) {
-                if ((match = match_at(function.body.get(), span))) {
+                match = match_at(function.body.get(), span);
+                if (match) {
                     break;
                 }
             }
@@ -275,7 +276,8 @@ Json Server::code_actions(Document& document, const Json& params) {
             std::optional<std::string> name;
             for (const auto* prefix :
                  {"unknown function ", "unknown type ", "unknown binding ", "unknown constant "}) {
-                if ((name = quoted_after(message, prefix))) {
+                name = quoted_after(message, prefix);
+                if (name) {
                     break;
                 }
             }
@@ -368,7 +370,8 @@ Json Server::code_actions(Document& document, const Json& params) {
             const auto module = message.substr(private_to + 22);
             std::optional<std::string> name;
             for (const auto* prefix : {"function ", "type ", "enum ", "constant "}) {
-                if ((name = quoted_after(message, prefix))) {
+                name = quoted_after(message, prefix);
+                if (name) {
                     break;
                 }
             }
