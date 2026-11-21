@@ -312,7 +312,31 @@ fn main(): i32 {
 }
 ```
 
-Not yet: interpolated `$"..."` / `$"""..."""` text (R2 step 6).
+Interpolated text `$"..."` (and raw `$"""..."""`) puts expressions in `{...}` holes; `{{` and `}}`
+are literal braces. Today every hole must be constant text: the compiler folds the whole literal,
+and `"a" + "b"` on constant text, into one static `StringView` (D601, D607). A runtime value in a
+hole, or a hole alignment / format such as `{x,5}` / `{x:X4}`, is `E0901` until the owned `String`
+lands (R5, D600, D562).
+
+```crux run expect-exit=12
+module types::interpolated;
+
+fn main(): i32 {
+    let greeting = $"he{"ll" + "o"} {{x}}";   // "hello {x}": 9 bytes
+    let joined = "ab" + "c";                  // folded at compile time: 3 bytes
+    return (greeting.byte_len() + joined.byte_len()) as i32;
+}
+```
+
+```crux expect-error=E0901
+module types::runtime_hole;
+
+fn main(): i32 {
+    let n = 3;
+    let s = $"n = {n}";   // E0901: runtime holes need R5 `String`
+    return 0;
+}
+```
 
 ## UTF-8: `std::string::utf8`
 
