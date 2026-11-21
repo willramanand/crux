@@ -9,6 +9,8 @@ Usage: test_editor_manifests.py [unittest args]"""
 import json
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import tomllib
 import unittest
 
@@ -56,6 +58,30 @@ class EditorManifestTests(unittest.TestCase):
                 self.assertEqual(config.get("grammar"), name, "config.toml grammar")
                 self.assertIn(config.get("grammar"), extension.get("grammars", {}))
                 self.assertIn(config.get("name"), served, "no language server lists this language")
+
+    def test_zed_runnables_tag_has_tasks(self):
+        # D265: runnables.scm tags `fn main` as crux-main; tasks.json must offer run + test for it.
+        crux = ZED / "languages" / "crux"
+        query = (crux / "runnables.scm").read_text(encoding="utf-8")
+        self.assertIn("(#set! tag crux-main)", query)
+        tasks = json.loads((crux / "tasks.json").read_text(encoding="utf-8"))
+        tagged = {tuple(task["args"]) for task in tasks if "crux-main" in task.get("tags", [])}
+        self.assertEqual(tagged, {("run",), ("test",)})
+        for task in tasks:
+            self.assertEqual(task["command"], "crux")
+
+    def test_vscode_run_lens_targets(self):
+        # D265: the code lens target finder (editors/vscode/src/runnables.ts) under plain node.
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not on PATH")
+        version = subprocess.run([node, "--version"], capture_output=True, text=True).stdout.strip()
+        if tuple(int(p) for p in version.lstrip("v").split(".")[:2]) < (23, 6):
+            self.skipTest(f"node {version} cannot strip TypeScript types")
+        vscode = ROOT / "editors" / "vscode"
+        result = subprocess.run([node, "--no-warnings", "test/check-runnables.mjs"], cwd=vscode,
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr[-2000:])
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
   "name": "crux",
   "displayName": "Crux",
   "description": "Crux language support: syntax highlighting, brackets, indentation and the `crux lsp` language server client.",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "publisher": "crux",
   "private": true,
   "license": "UNLICENSED",
@@ -68,9 +68,27 @@
           "type": "boolean",
           "default": true,
           "markdownDescription": "Show `moved` after the value of each `move` (the place ownership leaves)."
+        },
+        "crux.codeLens.enabled": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Show `Run` above `fn main` (and `Test` in a project's `tests/*.cx`); runs `crux run` / `crux test` as a task in the directory of the nearest `crux.toml`."
         }
       }
     },
+    "taskDefinitions": [
+      {
+        "type": "crux",
+        "required": ["command"],
+        "properties": {
+          "command": {
+            "type": "string",
+            "enum": ["run", "test"],
+            "description": "The crux subcommand to run in the project directory."
+          }
+        }
+      }
+    ],
     "configurationDefaults": {
       "[crux]": {
         "editor.tabSize": 4,
@@ -82,13 +100,23 @@
         "command": "crux.restartServer",
         "title": "Restart Language Server",
         "category": "Crux"
+      },
+      {
+        "command": "crux.run",
+        "title": "Run Project",
+        "category": "Crux"
+      },
+      {
+        "command": "crux.test",
+        "title": "Test Project",
+        "category": "Crux"
       }
     ]
   },
   "scripts": {
     "compile": "tsc --noEmit -p . && esbuild src/extension.ts --bundle --platform=node --format=cjs --target=node20 --external:vscode --minify --outfile=dist/extension.js",
     "watch": "esbuild src/extension.ts --bundle --platform=node --format=cjs --target=node20 --external:vscode --outfile=dist/extension.js --sourcemap --watch",
-    "test": "node test/check-grammar.mjs && vscode-tmgrammar-test -g syntaxes/crux.tmLanguage.json \"test/scopes/*.cx\"",
+    "test": "node test/check-grammar.mjs && node --no-warnings test/check-runnables.mjs && vscode-tmgrammar-test -g syntaxes/crux.tmLanguage.json \"test/scopes/*.cx\"",
     "package": "npm run compile && vsce package --no-dependencies --allow-missing-repository --skip-license -o crux.vsix",
     "test:host": "node test/host/run.mjs"
   },

@@ -1,0 +1,16 @@
+[
+  {
+    "label": "crux run",
+    "command": "crux",
+    "args": ["run"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "tags": ["crux-main"]
+  },
+  {
+    "label": "crux test",
+    "command": "crux",
+    "args": ["test"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "tags": ["crux-main"]
+  }
+]

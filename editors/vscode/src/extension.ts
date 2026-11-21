@@ -1,6 +1,7 @@
 // Crux VS Code extension: registers the language (syntax comes from the TextMate grammar and
 // language-configuration.json) and starts `crux lsp` over stdio when it is available.
-// All language intelligence lives in the server; this file only launches it.
+// All language intelligence lives in the server; this file launches it and adds the run / test
+// code lens (D265), which shells out to `crux run` / `crux test` as a task.
 
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -14,6 +15,7 @@ import {
     ServerOptions,
     TransportKind,
 } from "vscode-languageclient/node";
+import { projectRoot, runTarget } from "./runnables";
 
 let client: LanguageClient | undefined;
 let output: vscode.LogOutputChannel | undefined;
@@ -41,7 +43,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<CruxAp
         vscode.workspace.onDidGrantWorkspaceTrust(async () => {
             await stopServer();
             await startServer();
+            lensChanged.fire();
         }),
+        lensChanged,
+        vscode.workspace.onDidChangeConfiguration((event) => {
+            if (event.affectsConfiguration("crux.codeLens")) {
+                lensChanged.fire();
+            }
+        }),
+        vscode.languages.registerCodeLensProvider({ language: "crux" }, { provideCodeLenses, onDidChangeCodeLenses: lensChanged.event }),
+        vscode.commands.registerCommand("crux.run", (root?: unknown) => runTask("run", root)),
+        vscode.commands.registerCommand("crux.test", (root?: unknown) => runTask("test", root)),
     );
     await startServer();
     return { notifications };
@@ -49,6 +61,60 @@ export async function activate(context: vscode.ExtensionContext): Promise<CruxAp
 
 export async function deactivate(): Promise<void> {
     await stopServer();
+}
+
+// Run / test code lens (D265): `Run` above the free `fn main` of a project file, `Test` when the
+// file is one of the project's tests/*.cx programs. The lens runs `crux run` / `crux test` as a
+// task in the project directory; no LSP command runner.
+const lensChanged = new vscode.EventEmitter<void>();
+
+function provideCodeLenses(document: vscode.TextDocument): vscode.CodeLens[] {
+    if (!vscode.workspace.isTrusted || document.uri.scheme !== "file" ||
+        !vscode.workspace.getConfiguration("crux.codeLens").get<boolean>("enabled", true)) {
+        return [];
+    }
+    const target = runTarget(document.uri.fsPath, document.getText());
+    if (!target) {
+        return [];
+    }
+    const at = document.positionAt(target.offset);
+    const range = new vscode.Range(at, at);
+    const title = target.kind === "test" ? "$(beaker) Test" : "$(play) Run";
+    return [new vscode.CodeLens(range, { title, command: `crux.${target.kind}`, arguments: [target.root] })];
+}
+
+/** `crux run` / `crux test` as a task; `root` from the lens, else the active file's project. */
+async function runTask(kind: "run" | "test", root?: unknown): Promise<void> {
+    if (!vscode.workspace.isTrusted) {
+        void vscode.window.showWarningMessage("Crux: run / test needs a trusted workspace.");
+        return;
+    }
+    let directory = typeof root === "string" ? root : undefined;
+    const active = vscode.window.activeTextEditor?.document;
+    if (!directory && active?.uri.scheme === "file") {
+        directory = projectRoot(active.uri.fsPath);
+    }
+    // Only a directory that holds crux.toml (a command argument is caller input).
+    if (!directory || !path.isAbsolute(directory) || !isFile(path.join(directory, "crux.toml"))) {
+        void vscode.window.showWarningMessage("Crux: no crux.toml found for this file.");
+        return;
+    }
+    const configured = vscode.workspace.getConfiguration("crux.server").get<string>("path", "crux").trim() || "crux";
+    const command = resolveExecutable(configured);
+    if (!command) {
+        void vscode.window.showWarningMessage(`Crux: '${configured}' not found; set 'crux.server.path'.`);
+        return;
+    }
+    const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(directory)) ?? vscode.TaskScope.Workspace;
+    const task = new vscode.Task(
+        { type: "crux", command: kind },
+        folder,
+        `crux ${kind}`,
+        "crux",
+        new vscode.ProcessExecution(command, [kind], { cwd: directory }),
+    );
+    task.presentationOptions = { reveal: vscode.TaskRevealKind.Always, clear: true };
+    await vscode.tasks.executeTask(task);
 }
 
 function inlayHintSettings(): Record<string, boolean> {
