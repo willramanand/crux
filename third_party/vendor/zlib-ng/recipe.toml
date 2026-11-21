@@ -1,0 +1,58 @@
+# zlib-ng 2.2.4 recipe (vendored-c.md step 1). Native zng_ API (ZLIB_COMPAT off), no gzFile API
+# (WITH_GZFILEOP off), portable C path only: no SIMD, no runtime CPU detection (D-C10).
+# Sources = upstream CMakeLists ZLIB_SRCS minus cpu_features.c; upstream CMake / configure never run.
+std = "c11"
+sources = [
+  "arch/generic/adler32_c.c",
+  "arch/generic/adler32_fold_c.c",
+  "arch/generic/chunkset_c.c",
+  "arch/generic/compare256_c.c",
+  "arch/generic/crc32_braid_c.c",
+  "arch/generic/crc32_fold_c.c",
+  "arch/generic/slide_hash_c.c",
+  "adler32.c",
+  "compress.c",
+  "crc32.c",
+  "crc32_braid_comb.c",
+  "deflate.c",
+  "deflate_fast.c",
+  "deflate_huff.c",
+  "deflate_medium.c",
+  "deflate_quick.c",
+  "deflate_rle.c",
+  "deflate_slow.c",
+  "deflate_stored.c",
+  "functable.c",
+  "infback.c",
+  "inflate.c",
+  "inftrees.c",
+  "insert_string.c",
+  "insert_string_roll.c",
+  "trees.c",
+  "uncompr.c",
+  "zutil.c",
+]
+defines = [
+  "DISABLE_RUNTIME_CPU_DETECTION",
+  "HAVE_BUILTIN_CTZ",
+  "HAVE_BUILTIN_CTZLL",
+  "HAVE_ATTRIBUTE_ALIGNED",
+  "HAVE_BUILTIN_ASSUME_ALIGNED",
+]
+defines_windows = ["_CRT_SECURE_NO_DEPRECATE", "_CRT_NONSTDC_NO_DEPRECATE"]
+defines_unix = ["HAVE_VISIBILITY_HIDDEN", "HAVE_POSIX_MEMALIGN"]
+public_headers = ["zlib-ng.h", "zconf-ng.h", "zlib_name_mangling-ng.h"]
+
+# configure_file equivalents: the symbol prefix stays empty here (step 2 renames by prefix header).
+[[generate]]
+input = "zlib-ng.h.in"
+output = "zlib-ng.h"
+replace = { "@ZLIB_SYMBOL_PREFIX@" = "" }
+
+[[generate]]
+input = "zconf-ng.h.in"
+output = "zconf-ng.h"
+
+[[generate]]
+input = "zlib_name_mangling.h.empty"
+output = "zlib_name_mangling-ng.h"

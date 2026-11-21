@@ -535,6 +535,15 @@ if(BUILD_TESTING)
   # R1d step 2: the vendored compiler-rt builtins match their MANIFEST (sha256 + source pin).
   add_test(NAME compiler-rt-vendor COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/vendor_llvm_headers.py"
     --check "${CMAKE_CURRENT_SOURCE_DIR}/third_party/compiler-rt")
+  # Vendored C pipeline (vendored-c.md step 1): fast = MANIFEST + license check; vendor-zlib-ng =
+  # cold fetch (network) + warm offline build + sha / hostile-archive refusals + C smoke.
+  add_test(NAME vendor-zlib-ng-check COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/vendor_c.py"
+    --check zlib-ng --cache "${CMAKE_CURRENT_BINARY_DIR}/vendor-cache")
+  set_tests_properties(vendor-zlib-ng-check PROPERTIES LABELS fast)
+  add_test(NAME vendor-zlib-ng COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/vendor/test_vendor_c.py"
+    "${CMAKE_CURRENT_BINARY_DIR}/test-vendor-zlib-ng")
+  set_tests_properties(vendor-zlib-ng PROPERTIES LABELS "vendor;network" TIMEOUT 600
+    ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
   add_executable(crux-runtime-embed-tests tests/runtime_embed.cpp)
   target_link_libraries(crux-runtime-embed-tests PRIVATE crux_runtime crux_frontend)
   target_compile_options(crux-runtime-embed-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)

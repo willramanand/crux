@@ -106,3 +106,29 @@ symbol check as a hard gate. Phase end: clash gate + all vendor ctests green on 
 - D-C8: `THIRD_PARTY_NOTICES.txt` written beside any output linking a vendored lib. Alt: docs-only notice.
 - D-C9: AWS-LC Windows asm via NASM, a CI-only pipeline tool (users never need it). Alt:
   `OPENSSL_NO_ASM` on Windows (large AES-GCM / SHA perf loss, misses std perf parity).
+- D-C10: zlib-ng step 1 builds the portable C path only (`arch/generic`, `DISABLE_RUNTIME_CPU_DETECTION`,
+  no gzFile API, native `zng_` API); recipe = explicit source list, upstream CMake / configure never run.
+  SIMD (x86 SSE2/AVX2 + runtime dispatch) comes back as a recipe slice once the A/B (std-standards perf
+  parity) is measured. Alt: run upstream CMake (executes upstream build logic, non-hermetic).
+- D-C11: cache = `--cache`, else `$CRUX_VENDOR_CACHE`, else `~/.cache/crux/vendor`, content-addressed
+  `sha256/<hex>.tar.gz`; build output = caller's `--out` (ctest: the build dir). Alt: cache in the repo.
+- D-C12: MANIFEST = flat `key = value` text (name, version, https url, sha256, max_bytes, archive_root,
+  license, license_file, license_sha256); upstream license text committed beside it and re-checked against
+  the tarball's copy at build. Alt: TOML MANIFEST (one more parser at the trust boundary for no gain).
+
+## Notes
+
+- Step 1 (`c-vendor-1`): `scripts/vendor_c.py` (fetch / build / `--check`), `third_party/vendor/zlib-ng/`
+  (MANIFEST 2.2.4, recipe.toml, LICENSE.md), ctests `vendor-zlib-ng-check` (fast) + `vendor-zlib-ng`
+  (labels vendor;network: cold fetch, warm offline build byte-identical, sha / size / hostile refusals,
+  C smoke `tests/vendor/zlib_ng_smoke.c` round trip). COFF determinism needs
+  `-mno-incremental-linker-compatible` (else a timestamp lands in every object). Windows builds load
+  vcvars64 when `INCLUDE` is unset (same as `scripts/build.ps1`).
+- Security (untrusted archive + network): only `fetch` opens a URL (https or file: override for tests);
+  download streamed with a `max_bytes` cap, sha256 checked before the file enters the cache (temp file in
+  the cache dir, atomic rename, deleted on failure); every `build` re-hashes the cached tarball (poisoned
+  cache refused). Extraction is manual, never `extractall`: only regular files + directories; refused =
+  absolute / drive-letter / backslash / NUL names, any `..` component, sym / hard links, devices, members
+  outside `archive_root/`, > 20000 members, > 512 MB unpacked; resolved paths must stay under the
+  destination; files written 0644. Nothing from the tarball is executed (no configure, no scripts): only
+  clang compiles the recipe's listed `.c` files. Each mitigation has a refusal leg in `vendor-zlib-ng`.

@@ -25,3 +25,5 @@ tests/fuzz/manifest/** -text
 docs/hardening-debt.md merge=union
 # Vendored compiler-rt builtins (R1d step 2): bytes must match MANIFEST.
 third_party/compiler-rt/** -text
+# Vendored C pipeline license texts (vendored-c.md): bytes must match MANIFEST license_sha256.
+third_party/vendor/** -text

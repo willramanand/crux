@@ -231,7 +231,8 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] project | lock paths: `locked_path` unresolvable-name test Windows-only (40000-char segment); Linux ENAMETOOLONG path not tested; UNC root names fold ASCII only | src/project.cpp locked_path, tests/test_project.py test_lock_entries_validated_before_loading | HX1
 - [ ] project | D-C1: lock `name` / `version` strings not format-checked before load (compared to the loaded manifest after `package_at`, bounded by metadata_size_limit); no lock fuzz | src/project.cpp locked_selection | R6a
 - [ ] abi | D-C2: bool C round trip is IR-level (no `extern C` / `export C` yet), host triple only (Windows + Linux x86_64 via G4); aarch64 + MSVC-compiled (cl.exe) harness not covered; port to real declarations at M3 | tests/test_compiler.py test_bool_c_round_trip | R6a -> M3
-- [ ] docs | link checker: anchors (`#section`) and bare doc names (`fast-builds.md` without `docs/`) not checked | scripts/check_doc_links.py | D1/D2
+- [ ] docs | link checker: anchors (`#section`) not checked; bare doc names (c-vendor-1) checked by basename only (any docs/ dir counts, so a name cited in the wrong dir passes) | scripts/check_doc_links.py | D1/D2
+- [ ] vendor | step 1: `vendor-zlib-ng` run on Windows only (Linux ELF leg = G4, step 2/7); needs network for the cold leg (no mirror / seed dir for offline CI); tarball sha256 trust-on-first-download (not cross-checked vs a second source / signed tag); no fuzz of `safe_extract`; gzip bomb bounded only by the 512 MB unpacked cap; SIMD recipe + perf A/B vs system zlib not done (D-C10) | scripts/vendor_c.py, tests/vendor/test_vendor_c.py | R6a step 2/7 -> HX
 
 ## Parked
 - (none yet)
