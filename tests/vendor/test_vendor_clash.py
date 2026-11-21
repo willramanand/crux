@@ -45,6 +45,7 @@ fn main(): i32 {{ return 0; }}
 """
 
 HARNESS = r"""#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "zlib-ng.h"  /* installed header: the host's own names stay unprefixed */
 void crux_panic(void* a, void* b, int c, int d) { (void)a; (void)b; (void)c; (void)d; abort(); }
@@ -152,8 +153,7 @@ def main():
     if None in units:
         return 1
     harness = work / "harness.c"
-    harness.write_text(HARNESS.replace("#include <string.h>", "#include <string.h>\n#include <stdlib.h>"),
-                       encoding="utf-8")
+    harness.write_text(HARNESS, encoding="utf-8")
     version = vendor_c.read_manifest(vendor_c.lib_dir("zlib-ng"))["version"]
     for level in ("-O0", "-O2"):
         objs = []
