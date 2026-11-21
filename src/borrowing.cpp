@@ -1195,35 +1195,27 @@ class MayDefs {
         }
         return symbols[find(static_cast<uint32_t>(slot->second))];
     }
-    // Whether `id` lies in storage reachable through the references of the named symbols.
-    bool reaches(const std::vector<int>& named, int id) {
-        auto target = nodes.find(id);
-        if (target == nodes.end()) {
-            return false;
+    // sp6h (sp6 §7): the locals of the indirect Assign `st`'s slot class (none: not indirect).
+    void slot_members(const Stmt& st, std::vector<int>& out) {
+        if (auto slot = slots.find(&st); slot != slots.end()) {
+            append_members(find(static_cast<uint32_t>(slot->second)), out);
         }
-        const uint32_t want = find(target->second);
-        std::vector<uint32_t> work;
+    }
+    // sp6h: the locals of `symbol`'s class and of every class its references reach (a call's
+    // writes through `&mut` arguments and their pointees).
+    void reach_members(int symbol, std::vector<int>& out) {
+        auto at = nodes.find(symbol);
+        if (at == nodes.end()) {
+            return;
+        }
         std::unordered_set<uint32_t> seen;
-        for (int symbol : named) {
-            if (auto at = nodes.find(symbol);
-                at != nodes.end() && seen.insert(find(at->second)).second) {
-                work.push_back(find(at->second));
+        for (uint32_t c = find(at->second); seen.insert(c).second;) {
+            append_members(c, out);
+            if (pointee[c] < 0) {
+                break;
             }
+            c = find(static_cast<uint32_t>(pointee[c]));
         }
-        while (!work.empty()) {
-            const uint32_t at = work.back();
-            work.pop_back();
-            if (at == want) {
-                return true;
-            }
-            if (pointee[at] >= 0) {
-                const uint32_t next = find(static_cast<uint32_t>(pointee[at]));
-                if (seen.insert(next).second) {
-                    work.push_back(next);
-                }
-            }
-        }
-        return false;
     }
     // Every symbol a statement names (its place, right side, match bindings).
     static void named(const Expr& e, std::vector<int>& out) {
@@ -1253,8 +1245,20 @@ class MayDefs {
     std::vector<int32_t> pointee;
     std::vector<uint64_t> symbols; // locals per class (at its root)
     std::unordered_map<int, uint32_t> nodes;
-    std::unordered_map<const Stmt*, int32_t> slots; // indirect Assign -> its place's class
-    std::unordered_set<const Stmt*> counted;        // Assigns already in the may_defs stat
+    std::unordered_map<const Stmt*, int32_t> slots;          // indirect Assign -> its place's class
+    std::unordered_set<const Stmt*> counted;                 // Assigns already in the may_defs stat
+    std::unordered_map<uint32_t, std::vector<int>> members_; // class root -> its locals (lazy)
+
+    void append_members(uint32_t root, std::vector<int>& out) {
+        if (members_.empty()) { // classes are final once built: group the locals once
+            for (const auto& [symbol, at] : nodes) {
+                members_[find(at)].push_back(symbol);
+            }
+        }
+        if (auto found = members_.find(root); found != members_.end()) {
+            out.insert(out.end(), found->second.begin(), found->second.end());
+        }
+    }
 
     uint32_t find(uint32_t x) {
         while (parent[x] != x) {
@@ -1475,6 +1479,129 @@ class MayDefs {
         }
     }
 };
+// sp6h (sp6 §7, D166): static defs, one CSR row per forward-graph step + one per block branch:
+// the symbols a step may define = the symbols it names (place, right side, temporaries,
+// binding / if-let / arm symbols), the closing scope's list (Close), the slot class of an
+// indirect Assign place and, for each call, the classes its arguments' references reach (M).
+// Conservative (I6): a write outside its row is a sparse-engine hole (CROSSCHECK E9000), a row
+// wider than the writes only costs precision. Built off the meter, CROSSCHECK only (sp6i
+// reads the rows for owners); freed with the forward pass.
+class StaticDefs {
+  public:
+    StaticDefs(MayDefs& classes, const borrow_cfg::Forward& graph, bool skip_m) {
+        using borrow_cfg::Step;
+        std::vector<int> row;
+        for (const auto& block : graph.blocks) {
+            first_row.push_back(static_cast<uint32_t>(offsets.size()));
+            for (const auto& step : block.steps) {
+                row.clear();
+                switch (step.kind) {
+                case Step::Simple:
+                    statement(classes, *step.stmt, row, skip_m);
+                    break;
+                case Step::Close: {
+                    const auto& scope = graph.scopes[step.scope];
+                    row.insert(row.end(), scope.begin(), scope.begin() + step.count);
+                    break;
+                }
+                case Step::ArmExpr:
+                    expression(classes, *step.arm->expr, row, skip_m);
+                    break;
+                case Step::Return:
+                    if (step.stmt->expr) {
+                        expression(classes, *step.stmt->expr, row, skip_m);
+                    }
+                    break;
+                default: // Enter / Prune / ClearHeld / End: deaths only
+                    break;
+                }
+                add(row);
+            }
+            row.clear();
+            if (block.stmt && block.branch != borrow_cfg::ForwardBlock::Goto) {
+                statement(classes, *block.stmt, row, skip_m);
+            }
+            add(row);
+        }
+        offsets.push_back(static_cast<uint32_t>(defs.size()));
+    }
+    // Block `block`'s step `index` (index == its step count: the branch).
+    bool contains(uint32_t block, size_t index, int symbol) const {
+        const size_t at = first_row[block] + index;
+        return std::binary_search(defs.begin() + offsets[at], defs.begin() + offsets[at + 1],
+                                  symbol);
+    }
+    size_t size() const {
+        return defs.size();
+    }
+
+  private:
+    std::vector<uint32_t> first_row, offsets;
+    std::vector<int> defs;
+
+    void add(std::vector<int>& row) {
+        std::sort(row.begin(), row.end());
+        row.erase(std::unique(row.begin(), row.end()), row.end());
+        offsets.push_back(static_cast<uint32_t>(defs.size()));
+        defs.insert(defs.end(), row.begin(), row.end());
+    }
+    // The statement's own expressions (a compound statement's branch: its condition / scrutinee).
+    static void statement(MayDefs& classes, const Stmt& st, std::vector<int>& row, bool skip_m) {
+        if (st.symbol >= 0) {
+            row.push_back(st.symbol);
+        }
+        for (const E* e : {&st.place, &st.expr, &st.condition}) {
+            if (*e) {
+                expression(classes, **e, row, skip_m);
+            }
+        }
+        if (!skip_m && st.kind == Stmt::Assign) {
+            classes.slot_members(st, row);
+        }
+        // D419: `if let v = &opt` / `= r` binds into the referent (as a borrowed match).
+        if (!skip_m && st.kind == Stmt::IfLet && st.condition && st.condition->type.reference()) {
+            std::vector<int> scrutinee;
+            MayDefs::named(*st.condition, scrutinee);
+            for (const int symbol : scrutinee) {
+                classes.reach_members(symbol, row);
+            }
+        }
+    }
+    static void expression(MayDefs& classes, const Expr& e, std::vector<int>& row, bool skip_m) {
+        MayDefs::named(e, row);
+        if (!skip_m) {
+            calls(classes, e, row);
+        }
+    }
+    static void calls(MayDefs& classes, const Expr& e, std::vector<int>& row) {
+        // D419: a borrowed `match` scrutinee's payload bindings write the referent's local
+        // (the classes its references reach), like a call's `&mut` argument.
+        const bool borrowed =
+            e.kind == Expr::Match && !e.args.empty() && e.args[0] && e.args[0]->type.reference();
+        if (e.kind == Expr::Call || e.kind == Expr::MethodCall || borrowed) {
+            std::vector<int> args;
+            for (const auto& arg : e.args) {
+                if (arg) {
+                    MayDefs::named(*arg, args);
+                }
+            }
+            for (const int symbol : args) {
+                classes.reach_members(symbol, row);
+            }
+        }
+        for (const auto& arg : e.args) {
+            if (arg) {
+                calls(classes, *arg, row);
+            }
+        }
+        for (const auto& arm : e.arms) {
+            if (arm->expr) {
+                calls(classes, *arm->expr, row);
+            }
+        }
+    }
+};
+
 // The shadow's own work (joins, copies) stays off the meter: units and E0002 must not depend on
 // a test hook.
 struct MeterPause {
@@ -1549,7 +1676,9 @@ Engine borrow_engine() {
 // no such close: the store check always fires first). Reject only (the store still escapes).
 // `=edges` (sp6g3b) records no child-loan edge, so CROSSCHECK's I7 permits hook (`borrow`)
 // raises E9000 at the first reference taken through another one.
-enum class Fault { off, on, replay, replay_stop, addressed, close, edges };
+// static_m (sp6h): static-defs rows without M (no slot class / call reach), so the hook's
+// E9000 on an indirect write can be shown.
+enum class Fault { off, on, replay, replay_stop, addressed, close, edges, static_m };
 Fault sparse_fault() {
     static const Fault fault = [] {
         const auto value = environment_value("CRUX_INTERNAL_BORROW_SPARSE_FAULT").value_or("");
@@ -1559,6 +1688,7 @@ Fault sparse_fault() {
                : value == "addressed"   ? Fault::addressed
                : value == "close"       ? Fault::close
                : value == "edges"       ? Fault::edges
+               : value == "static_m"    ? Fault::static_m
                                         : Fault::off;
     }();
     return fault;
@@ -1692,6 +1822,11 @@ class BorrowChecker {
     SparseShadow* shadow = nullptr;               // CRUX_INTERNAL_SPARSE_CROSSCHECK=1 only (sp5)
     uint32_t shadow_block = 0;
     std::optional<MayDefs> may_def_sets; // with the shadow (D174)
+    // sp6h static-defs hook (CROSSCHECK): the running forward pass's rows, the write log the
+    // hook installs when no shadow log is (sparse engine, oracle pass) and the rows' total.
+    const StaticDefs* step_defs = nullptr;
+    borrow_sparse::WriteLog static_log;
+    uint64_t static_def_count = 0;
     borrow_sparse::Work sparse_work;
     size_t end_locals = 0; // most locals still in a state when the body ends or returns
     int scope = 0;
@@ -4069,7 +4204,6 @@ class BorrowChecker {
             break;
         }
         case Stmt::Assign: {
-            const size_t written_mark = shadow ? shadow->written.size() : 0;
             auto targets = places(*st.place, state, st.op == "=");
             // A destination address into a heap allocation must survive evaluation of the RHS.
             // Reserve each owning handle crossed to reach it; payload reads remain permitted.
@@ -4192,7 +4326,8 @@ class BorrowChecker {
                 }
             }
             if (shadow) {
-                may_def_check(st, written_mark);
+                MeterPause pause;
+                shadow->work.may_defs += may_def_sets->may_defs(st);
             }
             break;
         }
@@ -4234,7 +4369,8 @@ class BorrowChecker {
     // The read of `y` may end y's life (its references cleared in the same step): the source's
     // version is taken before the right side runs (`copy_source`), the copy claimed after.
     std::optional<LoanSet> copy_source(const State& state, const Stmt& st) const {
-        if (!borrow_sparse::writes() || st.op != "=" || st.place->kind != Expr::Name ||
+        // The shadow's log only: the static-defs hook's own log (sp6h) takes no charged copy.
+        if (!shadow || !borrow_sparse::writes() || st.op != "=" || st.place->kind != Expr::Name ||
             st.expr->kind != Expr::Name || !st.expr->link_name.empty() || st.expr->symbol < 0 ||
             st.expr->symbol == st.place->symbol) {
             return std::nullopt;
@@ -4277,31 +4413,29 @@ class BorrowChecker {
             }
         }
     }
-    // D174: an Assign's dense writes, less the symbols it names and those it found dead, stay
-    // inside the storage its named references reach (the Steensgaard may-defs) else E9000.
-    void may_def_check(const Stmt& st, size_t mark) {
-        MeterPause pause;
-        shadow->work.may_defs += may_def_sets->may_defs(st);
-        std::vector<int> named;
-        MayDefs::named(*st.place, named);
-        if (st.expr) {
-            MayDefs::named(*st.expr, named);
+    // sp6h (replaces the D174 Assign-only `reaches` check): every step's writes, less the
+    // symbols it found dead, stay inside its static-defs row (sp6 §7, I6) else E9000.
+    void static_defs_check(uint32_t block, size_t index, size_t mark) {
+        if (!step_defs) {
+            return;
         }
-        const auto& log = shadow->written;
+        MeterPause pause;
+        const auto& log = *borrow_sparse::writes();
+        std::unordered_set<int> died;
+        for (size_t i = mark; i < log.size(); ++i) {
+            if (log[i].second == -3) {
+                died.insert(log[i].first);
+            }
+        }
         for (size_t i = mark; i < log.size(); ++i) {
             const auto [id, origin] = log[i];
-            if (origin == -2 || origin == -3 ||
-                std::find(named.begin(), named.end(), id) != named.end()) {
+            if (origin == -2 || origin == -3 || died.contains(id) ||
+                step_defs->contains(block, index, id)) {
                 continue;
             }
-            bool died = false;
-            for (size_t j = mark; j < log.size() && !died; ++j) {
-                died = log[j].first == id && log[j].second == -3;
-            }
-            if (!died && !may_def_sets->reaches(named, id)) {
-                throw std::logic_error("internal error: sparse may-defs miss symbol " +
-                                       std::to_string(id));
-            }
+            throw std::logic_error("internal error: static defs miss symbol " + std::to_string(id) +
+                                   " (block " + std::to_string(block) + ", step " +
+                                   std::to_string(index) + ")");
         }
     }
     void shadow_check(const borrow_cfg::Step& step, const State& state) {
@@ -4318,10 +4452,37 @@ class BorrowChecker {
                   State state, std::vector<std::optional<State>>& outs) {
         using borrow_cfg::Step;
         outs.assign(block.successors.size(), std::nullopt);
-        for (const auto& step : block.steps) {
+        // sp6h static-defs hook: each step's writes (and the branch's) checked against its row.
+        struct StaticLog {
+            bool own;
+            explicit StaticLog(BorrowChecker& self)
+                : own(self.step_defs != nullptr && borrow_sparse::writes() == nullptr) {
+                if (own) {
+                    self.static_log.clear();
+                    borrow_sparse::writes() = &self.static_log;
+                }
+            }
+            StaticLog(const StaticLog&) = delete;
+            StaticLog& operator=(const StaticLog&) = delete;
+            ~StaticLog() {
+                if (own) {
+                    borrow_sparse::writes() = nullptr;
+                }
+            }
+        } static_scope(*this);
+        const auto block_at = static_cast<uint32_t>(&block - graph.blocks.data());
+        size_t step_index = 0, mark = 0;
+        auto start_step = [&](size_t index) {
+            step_index = index;
+            mark = borrow_sparse::writes() ? borrow_sparse::writes()->size() : 0;
+        };
+        auto defs_check = [&] { static_defs_check(block_at, step_index, mark); };
+        for (size_t index = 0; index < block.steps.size(); ++index) {
+            const auto& step = block.steps[index];
             if (!state.reachable()) {
                 return;
             }
+            start_step(index);
             scope = step.level;
             switch (step.kind) {
             case Step::Enter:
@@ -4354,12 +4515,15 @@ class BorrowChecker {
                 }
                 state.set_held_results(0);
                 check_results(state, st.span);
+                defs_check();
                 return;
             }
             case Step::End:
                 check_results(state, function.span);
+                defs_check();
                 return;
             }
+            defs_check();
             if (shadow && state.reachable()) {
                 shadow_check(step, state);
             }
@@ -4367,16 +4531,17 @@ class BorrowChecker {
         if (!state.reachable()) {
             return;
         }
+        start_step(block.steps.size());
         scope = block.level;
         switch (block.branch) {
         case borrow_cfg::ForwardBlock::Goto:
             for (auto& out : outs) {
                 out = state;
             }
-            return;
+            break;
         case borrow_cfg::ForwardBlock::If:
             branch_if(*block.stmt, std::move(state), outs);
-            return;
+            break;
         case borrow_cfg::ForwardBlock::Loop: {
             const auto& st = *block.stmt;
             if (st.condition) {
@@ -4389,12 +4554,13 @@ class BorrowChecker {
             for (auto& out : outs) {
                 out = state;
             }
-            return;
+            break;
         }
         case borrow_cfg::ForwardBlock::Match:
             branch_match(*block.stmt, std::move(state), outs);
-            return;
+            break;
         }
+        defs_check();
     }
     // An `if let` body is walked by its statements (the forward graph emits no Enter for the
     // block itself), but a3 keys the then-edge deaths (and a `break`'s loop-exit lists) to
@@ -4479,6 +4645,26 @@ class BorrowChecker {
     void forward(State start) {
         const auto graph = borrow_cfg::build_forward(*function.body);
         const auto rank = borrow_cfg::forward_rank(graph);
+        // sp6h: this pass's static-defs rows (CROSSCHECK; the oracle pass nests its own).
+        std::optional<MayDefs> def_classes;
+        std::optional<StaticDefs> defs;
+        if (sparse_crosscheck()) {
+            MeterPause pause;
+            def_classes.emplace(function);
+            defs.emplace(*def_classes, graph, sparse_fault() == Fault::static_m);
+            static_def_count = defs->size();
+        }
+        struct DefsScope {
+            const StaticDefs*& slot;
+            const StaticDefs* outer;
+            DefsScope(const StaticDefs*& slot, const StaticDefs* mine)
+                : slot(slot), outer(std::exchange(slot, mine)) {}
+            DefsScope(const DefsScope&) = delete;
+            DefsScope& operator=(const DefsScope&) = delete;
+            ~DefsScope() {
+                slot = outer;
+            }
+        } defs_scope(step_defs, defs ? &*defs : nullptr);
         const size_t count = graph.blocks.size();
         std::vector<std::optional<State>> entry(count);
         std::vector<std::vector<std::optional<State>>> outs(count);
@@ -5018,7 +5204,7 @@ class BorrowChecker {
                 std::cerr << "sparse-work " << function.name << " runs=" << sparse_work.runs
                           << " edges=" << sparse_work.edges << " updates=" << sparse_work.updates
                           << " may_defs=" << sparse_work.may_defs
-                          << " checks=" << sparse_work.checks
+                          << " checks=" << sparse_work.checks << " static_defs=" << static_def_count
                           << " dovetail_h=" << dovetail_counts().h
                           << " dovetail_c=" << dovetail_counts().c
                           << " dovetail_cut_units=" << dovetail_counts().cut_units << "\n";

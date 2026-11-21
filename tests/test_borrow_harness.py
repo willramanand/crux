@@ -630,6 +630,50 @@ class ShadowTests(unittest.TestCase):
         self.assertEqual(found.get("d"), "0", run.stderr)  # direct writes: no may-defs
         self.assertEqual(found.get("l"), "2", run.stderr)  # was 4: counted per fixpoint visit
 
+    def test_static_defs(self):
+        # sp6h (sp6 §7, D166): CROSSCHECK checks every step's writes (less deaths) against its
+        # static-defs row, under the dense shadow and the sparse engine. One program per step
+        # kind: Simple (binding / assign / indirect / defer / call through &mut), Close, ArmExpr,
+        # Return, and the branches (if, if let, while, match). FAULT=static_m drops M (slot
+        # class + call reach): the indirect write then misses -> E9000.
+        cases = {
+            "simple": "fn add(p: &mut i32, v: i32) { *p = *p + v; } fn g(): i32 { var x: i32 = 1; "
+                      "x = 2; let y: i32 = x; discard y; var z: i32 = 0; defer add(&mut z, 1); return x; }",
+            "indirect": "fn g(c: bool): i32 { var o: i32? = null; var q: i32? = 5; var r = &mut o; "
+                        "if (c) { r = &mut q; } *r = null; return o ?? 0; }",
+            "call": "fn add(p: &mut i32, v: i32) { *p = *p + v; } fn g(): i32 { var x: i32 = 1; "
+                    "var r = &mut x; add(r, 2); return x; }",
+            "close": "fn g(): i32 { var x: i32 = 1; { let a: i32 = 2; let r: &i32 = &x; x = a; } return x; }",
+            "arms": "fn add(p: &mut i32, v: i32) { *p = *p + v; } enum E { a, b, } fn g(e: E): i32 { "
+                    "var t: i32 = 0; match e { .a => add(&mut t, 1), .b => { t = 2; }, } return t; }",
+            "branches": "fn g(c: bool): i32 { var o: i32? = 3; var t: i32 = 0; if let v = o { t = v; } "
+                        "while (c) { t = t + 1; if (t > 3) { break; } } return t; }",
+        }
+        sparse = {"CRUX_INTERNAL_BORROW_SPARSE": "1"}
+        for name, body in cases.items():
+            text = "module defs; " + body + " fn main() {}"
+            for extra in ({}, sparse):
+                with self.subTest(case=name, sparse=bool(extra)):
+                    run = self.run_check_env(text, extra)
+                    self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                    self.assertNotIn("E9000", run.stdout + run.stderr)
+                    rows = re.findall(r"^sparse-work g .* static_defs=(\d+)", run.stderr, re.M)
+                    self.assertTrue(rows and int(rows[0]) > 0, run.stderr)
+        text = "module defs; " + cases["indirect"] + " fn main() {}"
+        for extra in ({}, sparse):
+            with self.subTest(fault="static_m", sparse=bool(extra)):
+                run = self.run_check_env(text, extra | {"CRUX_INTERNAL_BORROW_SPARSE_FAULT": "static_m"})
+                self.assertIn("static defs miss", run.stdout + run.stderr)
+
+    def run_check_env(self, text, extra):
+        root = Path(tempfile.mkdtemp(prefix="defs-", dir=WORK))
+        source = root / "main.cx"
+        source.write_text(text, encoding="utf-8")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("CRUX_INTERNAL_")}
+        env |= {"CRUX_INTERNAL_SPARSE_CROSSCHECK": "1", "CRUX_INTERNAL_LIVENESS_WORK": "1"} | extra
+        return subprocess.run([str(COMPILER), "check", str(source)], capture_output=True, text=True,
+                              encoding="utf-8", env=env, cwd=root, timeout=120)
+
     def test_off_by_default(self):
         run = self.run_check("module shadow; " + self.SAMPLES["straight"] + " fn main() {}", False)
         self.assertNotIn("sparse-work", run.stderr)
