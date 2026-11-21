@@ -224,7 +224,6 @@ ProjectContext project_context(const fs::path& file) {
     if (!manifest_root) {
         return context;
     }
-    context.outside_roots = true; // until a package source root holds the file
     try {
         const auto cached = resolved_graph(fs::canonical(*manifest_root));
         const auto& graph = cached->graph;
@@ -238,6 +237,9 @@ ProjectContext project_context(const fs::path& file) {
             }
         }
         if (!owner) {
+            // Only a resolved graph proves the file is outside every source root; a broken
+            // manifest (resolution throws below) says nothing about the index.
+            context.outside_roots = true;
             context.note = "file is outside the package source roots of " +
                            manifest_root->string() + "; analyzing it as a standalone file";
             return context;
@@ -245,7 +247,6 @@ ProjectContext project_context(const fs::path& file) {
         // The open document is analyzed as the root of its own package.
         context.plan = plan_for(graph, *owner, file);
         context.root = normal(owner->source_root);
-        context.outside_roots = false;
     } catch (const cp::Error& error) {
         context.note = "project context unavailable (" + error.code + ": " + error.what() +
                        "); analyzing this file as a standalone file";

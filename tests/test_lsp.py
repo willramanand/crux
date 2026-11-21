@@ -1732,6 +1732,18 @@ class LspTests(unittest.TestCase):
         self.assertIn('outside its package source roots',found[1]['message'])
         self.assertEqual(client.stop(),0)
 
+    def test_broken_manifest_does_not_claim_the_file_is_outside_source_roots(self):
+        # A half-typed crux.toml makes resolution throw: only the project-context note, no
+        # 'outside source roots' index warning (the graph never said so).
+        self.write('pb/crux.toml','[package\nname = "pb"\n')
+        text='module main;\nfn main() {}\n'
+        path=self.write('pb/src/main.cx',text)
+        client=self.client(folders=[self.root])
+        client.open(path,text)
+        found=client.diagnostics(path)['diagnostics']
+        self.assertEqual([d['code'] for d in found],['project-context'],found)
+        self.assertEqual(client.stop(),0)
+
     def test_only_the_docs_manual_chapter_is_the_manual(self):
         # D360: a `13-diagnostics.md` outside docs/manual is any other non-source file (full
         # restale, project graph resolved again); the real chapter keeps the resolved graph.
