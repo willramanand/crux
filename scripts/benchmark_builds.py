@@ -443,6 +443,13 @@ class Crux(Tool):
         self.version = first_line([str(self.crux), "--version"])
         # Releases before H1.3a have no --debug (and build debug off).
         self.debug_flag = "--debug[=" in tool_help(self.crux)
+        if not self.debug_flag:
+            # `--debug BASE,CANDIDATE` against a pre-H1.3a baseline: such a build is debug off, so
+            # `--debug=none` is its default (dropped); any other level cannot be measured.
+            levels = [arg for arg in self.extra_args if arg.startswith("--debug")]
+            self.extra_args = [arg for arg in self.extra_args if arg != "--debug=none"]
+            if any(level != "--debug=none" for level in levels):
+                self.unavailable(f"{self.crux} predates --debug ({', '.join(levels)})")
 
     def env(self):
         return os.environ | self.extra_env if self.extra_env else None

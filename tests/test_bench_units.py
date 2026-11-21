@@ -1167,5 +1167,37 @@ class OwnerTests(unittest.TestCase):
         self.assertIn(f"-{sys.platform}-", owner, "a Windows run and a WSL run differ")
 
 
+class DebugFlagTests(unittest.TestCase):
+    """`--debug BASE,CANDIDATE` against a baseline that predates --debug (H1.3a): `none` is its
+    default build and is dropped; another level makes the baseline unavailable, never a bad flag."""
+
+    def crux(self, help_text, args):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("crux", "cruxc"):
+                (Path(tmp) / (name + bench.EXE)).write_bytes(b"")
+            old_help, old_first = bench.tool_help, bench.first_line
+            bench.tool_help, bench.first_line = (lambda crux: help_text), (lambda command: "crux 0.3.12")
+            try:
+                return bench.Crux("crux-baseline", Path(tmp) / ("crux" + bench.EXE), extra_args=args)
+            finally:
+                bench.tool_help, bench.first_line = old_help, old_first
+
+    def test_old_baseline_drops_none(self):
+        tool = self.crux("usage: crux build", ["-j", "1", "--debug=none"])
+        self.assertEqual(tool.extra_args, ["-j", "1"])
+        self.assertNotEqual(tool.status, "unavailable")
+        tool.project, tool.opt = Path("p"), "O0"
+        self.assertNotIn("--debug=none", tool.command())
+
+    def test_old_baseline_other_level_unavailable(self):
+        tool = self.crux("usage: crux build", ["--debug=full"])
+        self.assertEqual(tool.status, "unavailable")
+        self.assertIn("predates --debug", tool.reason)
+
+    def test_new_baseline_keeps_level(self):
+        tool = self.crux("usage: crux build [--debug[=LEVEL]]", ["--debug=none"])
+        self.assertEqual(tool.extra_args, ["--debug=none"])
+
+
 if __name__ == "__main__":
     unittest.main()
