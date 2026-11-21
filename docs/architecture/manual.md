@@ -24,7 +24,7 @@ a path for a programmer. Examples in prose rot unless something runs them.
 |---|---|---|
 | 01 | `01-tour.md` | one program end to end: module, fn, `let`/`var`, `for`, exit code |
 | 02 | `02-toolchain.md` | `cruxc check/build/run`, `crux new/build/run/test`, `crux fmt`, `crux lsp`, `.crux/` cache |
-| 03 | `03-types.md` | ints (incl. `i128`), floats, `bool`, `as` casts, checked arithmetic + traps (wrapping `+%` = spec l.157, not in `src/` yet -> "Not yet") |
+| 03 | `03-types.md` | ints (incl. `i128`), floats, `bool`, `as` casts, checked arithmetic + traps (wrapping `+%` = spec §5, not in `src/` yet -> "Not yet") |
 | 04 | `04-structs-methods.md` | structs, field init, methods, receivers (`self: &T` / `&mut T`) |
 | 05 | `05-ownership.md` | moves, copy vs move types, use-after-move errors |
 | 06 | `06-borrowing.md` | `&` / `&mut`, loans, borrowed returns + `from` |

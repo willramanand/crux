@@ -17,7 +17,7 @@ compiles it; d5 runs all of them as `tests/r4_paper/*.cx`.
 | Param | Body may | Admitted args |
 | --- | --- | --- |
 | `T` | move, borrow, store in owned sites, drop implicitly | owned; not linear; no `Result` inside; no loans |
-| `T: Copy` | + copy | + must be copyable (spec l.167-169) |
+| `T: Copy` | + copy | + must be copyable (spec §5 Copy and move) |
 | `T: Linear` | - implicit drop / overwrite / `discard` | + linear, + result-bearing |
 | `ref T` (Q3) | - owned storage; opaque loans held to drop | + borrowed: refs, views, ref structs, closures, `&I` |
 | `F: Fn..` | as `ref F` + call | non-linear closures, fn pointers, named fns |
@@ -32,7 +32,7 @@ compiles it; d5 runs all of them as `tests/r4_paper/*.cx`.
 120. D120: plain `T` = owned value of unknown type: maybe noncopyable, maybe has a destructor. It holds no loans, is
      never linear, never result-bearing, never `void` (D126). The body must write `move` (copyable instances accept
      it: checker.cpp:2076-2080). Borrowed, linear and `Result`-holding args -> bound error at the call. So `ArrayList<T>`,
-     `Map`, `Shared<T>` reject ref structs, linear values and results (answers D113, spec l.235 / l.367; `Shared`
+     `Map`, `Shared<T>` reject ref structs, linear values and results (answers D113, spec §6 Borrowed structs (`ref struct`) / §9 Linear types (must finish); `Shared`
      cycles can never leak a linear value). Alt: plain `T` = any type; rejected: every body would carry all limits.
 121. D121: `Copy` and `Linear` are compiler-implemented marker interfaces in `src/std_ops.cx`. A user `impl` of
      either -> E04xx; `Copy + Linear` -> E04xx. `T: Linear`: every `T` is consumed on each success exit (E0208,
@@ -91,7 +91,7 @@ compiles it; d5 runs all of them as `tests/r4_paper/*.cx`.
      never a type argument (E04xx at the call; else checker.cpp:412 fires in the instance). A type param in a
      `c struct` field (l.574), an `extern` / `export` signature -> E04xx at the definition (C-compat is per type).
 127. D127: impl heads name a nominal constructor (`impl<T: Hash> Hash for Box<T>`). Overlap key = (interface with its
-     type args, constructor), spec l.422 "with given type arguments": two impls overlap when their interface args
+     type args, constructor), spec §11 "with given type arguments": two impls overlap when their interface args
      unify; a generic arg overlaps any concrete one. `impl<T> I for Items<T>` + `impl I for Items<u32>` -> E04xx
      (overlap, c2); `impl<T> Mul<T> for V` + `impl Mul<f32> for V` -> E04xx; `impl Mul<f32> for Vec3` + `impl Mul
      for Vec3` (Rhs = Self) do not overlap, accepted (l.437). D118's one-method-name rule (E0404) would reject that
@@ -283,7 +283,7 @@ fn setup(bus: &mut Bus) { bus.on(wrap(Counter { hits: 0 }, Counter.record)); }
   `impl<T> I for Items<T>`. Alt `fn Items<T>.next`. P2 repeats bounds per method -> d5 friction entry.
 - Q3 `ref` capability spelling: default `<ref T>` / `ref type Item;` (mirrors `ref struct`, l.233). c5.
 - Q4 `Linear` reads as "is linear" but means "may be linear": default keep ROADMAP name.
-- Q5 spec l.449 `a.cost.cmp(b.cost)` vs table l.434 `compare(self: &Self, other: &Self)`: default `compare(&x)`; c7.
+- Q5 spec §11 Closures and callable types `a.cost.cmp(b.cost)` vs table §11 Operators `compare(self: &Self, other: &Self)`: default `compare(&x)`; c7.
 - Q6 `[null; N]` with a noncopyable payload (E0102, checker.cpp:1966): default allow (fresh constant per slot). c6.
 - Q7 `SliceMut<T>.swap(i, j)`, compiler-known like `slice` (only safe path to sort noncopyable `T`): add at c3.
 - Q8 associated-type equality (`I: Iterator<Item = T>`) for `collect`: not in R4; R5 decides.

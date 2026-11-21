@@ -17,7 +17,7 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   sum hits the depth bound (parser.cpp:473, #12). A 400k-segment `::` path takes 15-28 s.
 - No generics: E0901 at parser.cpp:433 / :1030 / :1102. `Type` has no args (crux.hpp:349-462). `interface_text`
   (checker.cpp:3369) carries no bodies. The CGU key (build_cache.cpp:148) assumes a CGU's code comes from its unit.
-- Surface rows not built: `=>` (spec l.91), `wraps` (l.306), `drop T { }` / defaults / `errdefer` / `linear`
+- Surface rows not built: `=>` (spec §4), `wraps` (§8), `drop T { }` / defaults / `errdefer` / `linear`
   (l.318-369), `ref struct` (l.216-240). Destructor today = `drop fn T(self: &mut T)` (parser.cpp:1063,
   checker.cpp:3063-3083).
 - R5 needs more than the rows: `sort_by`, iterator adaptors and stored handlers need closures + `&Interface` (D103).
@@ -32,7 +32,7 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
 - R4c generics: parse + represent, interfaces, generic fns checked once (params opaque, only bounds count),
   instances by clone + substitute, emitted in the CGUs that use them (D114-D117); structs / enums / associated
   types / const generics; `std::ops`.
-- R4d: `&Interface`, closure stages 1-4 (spec l.541), paper code from a1 compiled as tests (dogfood).
+- R4d: `&Interface`, closure stages 1-4 (spec §13 Closure implementation staging), paper code from a1 compiled as tests (dogfood).
 - Lane B seams (R3 rest edits these; R4 never restructures them): checker.cpp:2581-2877 (resolution record
   helpers), `src/resolution.cpp`, `src/lsp_*.cpp`, modules.cpp overlay (`Loader::overlay`), crux.hpp:928-985.
   A new declaration kind adds exactly: one `SymbolReference::Kind` value (appended), one `describe()` overload in
@@ -64,7 +64,7 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      Generics come last because `Linear` / ref-struct bounds and the check-once guarantee need the final engine and
      types. Alt: generics right after R4a (earlier on the R5 path; the surface rows then rebase on generic code).
 103. D103: R4d is not in the rows: `&Interface` + closure stages 1-4, needed by R5 `sort_by`, adaptors and
-     handlers. Range-`for` syntax is unspecified (spec l.252) -> open question for the user, not built; std loops
+     handlers. Range-`for` syntax is unspecified (spec §7) -> open question for the user, not built; std loops
      use `while` + `match it.next()`. Alt: closures as R5 step 0. Range-`for` decided 2026-11-21 -> phase L1
      (`core-ergonomics.md` D627-D632).
 104. D104: CFG = blocks of pointers into the existing AST (no new IR). Transfer = today's `statement` / `evaluate`
@@ -89,16 +89,16 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      conflict: loan live on a path through <span>"). E0902 only when alias identity is lost. Capabilities
      `conservative_analysis_diagnostic` stays E0902.
 110. D110: partial moves are allowed out of aggregates without a custom destructor. Reinitializing the field
-     restores the aggregate; a whole use names the moved field (E0206); destructor types are rejected (spec l.340).
-     Optional / result rules exactly as spec l.263 / l.308; no new syntax.
+     restores the aggregate; a whole use names the moved field (E0206); destructor types are rejected (spec §9).
+     Optional / result rules exactly as spec §7 / §8; no new syntax.
 111. D111: `errdefer` runs on every error exit, including `return call()` / `return r` whose value is `err` at run
-     time (tag test), not only a spelled `err(...)` or a failing `try`. Alt: syntactic only (spec l.355 reads
+     time (tag test), not only a spelled `err(...)` or a failing `try`. Alt: syntactic only (spec §9 reads
      both ways; ask the user at b5 review).
 112. D112: `drop fn` is removed with no compat: the old spelling -> E0003 "write `drop T { }`". Examples + tests
-     (~40 uses) migrated by a scratch script (not committed). `self` is passed by address, no copy (spec l.336).
+     (~40 uses) migrated by a scratch script (not committed). `self` is passed by address, no copy (spec §9).
 113. D113: `ref struct` = `TypeTraits::borrowed` + loans held in the value's reference set (as views work today);
      `Function::borrow_from` becomes a field path. Generic containers of ref structs: rejected by default unless
-     generics-borrowing.md says otherwise (spec l.235).
+     generics-borrowing.md says otherwise (spec §6 Borrowed structs (`ref struct`)).
 114. D114: `Type` gains `args` (shared) + `Form::Parameter`. Canonical name = `module.Name<arg,arg>`, so the
      name-keyed maps (`program.structures`, `nominal_layouts`, `type_facts`, interning) need no rekey; instances
      register under that name.
@@ -114,7 +114,7 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
 117. D117: instantiation is bounded only by the existing representation limits: depth <= `type_nesting_limit`
      (checker.cpp:238), new type text inside `type_name_budget` (crux.hpp:803-809) -> E0002. No instance-count
      cap. New counter `instances` (timings 0.2, additive).
-118. D118: one method name per receiver type across inherent methods + all impls (spec l.95) -> E0404. Two bounds
+118. D118: one method name per receiver type across inherent methods + all impls (spec §4) -> E0404. Two bounds
      giving `T` the same method name -> E0405 (rename; no qualified-call syntax yet). `Copy`, `Linear` and
      `std::ops` are declared in `src/std_ops.cx` (Crux, embedded like the runtime), so R4 does not depend on R2's
      `stdlib/`. Alt: wait for R2's std package.
@@ -158,14 +158,14 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      in a loop is sound, so K4 / K5 / seed 128 would count over-strict).
 146. D146 (a6): D110 scope = `move x.f.g` where every base is a struct value on a chain from a local / parameter /
      binding Name. Through a reference, an `own` allocation or an index -> E0902 "partial moves through references or
-     owned allocations are not implemented"; a struct with a custom destructor on the chain -> E0206 (spec l.340).
+     owned allocations are not implemented"; a struct with a custom destructor on the chain -> E0206 (spec §9).
      The checker records each moved field path per local (`Function::partial_moves`, unreachable code included);
      lowering gives each path an i1 "moved" flag (false at entry, reset at every (re)initialisation) and drops the
      rest field by field in reverse declaration order. `--trace-resources` notes no `crux.drop` for an aggregate
      with a recorded partial move (its drop function never runs, even on paths where it is whole). E0206 also
      names whole uses of a partly moved value ("field 'a' was moved; reinitialise it ..."). Alt: E0201 / E0203
      for whole uses (no new code); per-path dynamic note when every flag is clear.
-147. D147 (a6): "optional matching" = `if let v = &o` / `&mut o` (spec l.263, binds `&T` / `&mut T` to the payload
+147. D147 (a6): "optional matching" = `if let v = &o` / `&mut o` (spec §7, binds `&T` / `&mut T` to the payload
      in place); the loan is the optional's path + the payload projection, both branches stay possible. No optional
      `match` patterns exist in the grammar (`match` is enum-only); they stay with R4b surface. K2 / K3 optional
      forms were already accepted (`return move p`), so they get no new seed.
@@ -233,14 +233,14 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
 - b1 [S] Nits: #10 (pub signature / field / payload naming a non-pub type, aliases followed -> E0116); #12 (a flat
   chain = one tree level, checked + lowered iteratively); `::` path (profile, fix the quadratic site). Check: each
   RED on old (accepted / E0002 / > 10 s Debug at 400k segments).
-- b2 [S] `=>` bodies (spec l.91): the parser at :1133 builds `{ return e; }` / `{ e; }` and sets
+- b2 [S] `=>` bodies (spec §4): the parser at :1133 builds `{ return e; }` / `{ e; }` and sets
   `Function::expression_body` for formatter round trip; `=> {` -> E0003 "use a block body". Formatter, grammars,
   corpus. Check: void / value / `fails` (`=> ok(v)`, `=> call()`) tests, fmt idempotent, grammar check.
-- b3 [O] `wraps` (spec l.306): parse in the enum loop :984; one-step wrap in `try` / `return call()`; E0304
+- b3 [O] `wraps` (spec §8): parse in the enum loop :984; one-step wrap in `try` / `return call()`; E0304
   duplicate wrap; E0305 for chains and for optional / ref / Result targets; `match .io { cause }`; traces when H1
   has them; examples updated; `crux-deep-2`. Check: rejection tests, run tests O0 / O2.
 - b4 [O] `drop T { }` + field defaults (D112): owned `self`; moved-out fields skipped, the rest dropped in reverse
-  order; defaults = const exprs (constant folding), privacy per spec l.322; interface text carries the defaults.
+  order; defaults = const exprs (constant folding), privacy per spec §9; interface text carries the defaults.
   Check: `trace_resources` tests for cleanup order, migration script run, G5 diff explained.
 - b5 [O] `errdefer` (D111) + `linear struct`: error-only cleanup entries in the one cleanup list. A linear value
   must be consumed on every success exit (E0208 names the consumers); aggregates with linear fields are linear,
@@ -249,15 +249,15 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   one-scope loans incl. field assignment; copyability; destructor runs before the loans end. Check: a rejection
   test per storage site; model cases.
 - b7 [O] `ref struct` II: `from self.field`; the spec's `Tokens` example runs; asset-packer + small Rhift-style API
-  test (spec l.240); self-reference rejected. Check: run tests O0 / O2, model differential.
+  test (spec §6 Borrowed structs (`ref struct`)); self-reference rejected. Check: run tests O0 / O2, model differential.
 - b8 [S] Phase end: the a8 set + fuzz seeds for the new syntax, manual chapter list, bump.
 
 ### R4c generics
 - c1 [O] Parse + represent (D114): `<T: A + B, const N: usize>` on fn / struct / enum / interface / alias; type args
-  in types; the expression rule of spec l.423 with a parser test per ambiguous form; formatter, grammars. Any use
+  in types; the expression rule of spec §11 with a parser test per ambiguous form; formatter, grammars. Any use
   past parsing -> E0901 "not checked yet". Check: parser tests, fmt idempotent, corpus, non-generic counters exact.
 - c2 [O] Interfaces + impls on concrete types: `interface`, `impl I for T`, `Self`, associated `type Item = ..`,
-  coherence (spec l.422), one impl per (I, args, T), completeness, lookup in `find_method` (D118); interface text
+  coherence (spec §11), one impl per (I, args, T), completeness, lookup in `find_method` (D118); interface text
   lists impls (`crux-deep-3`). Check: one rejection test per rule.
 - c3 [O] Generic fns checked once (D115): opaque params, bound methods, `Copy` / `Linear` from bounds, inference,
   borrow check once. Calls stay E0901 in executables. Check: body errors reported once, at the definition.
@@ -270,19 +270,19 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   drop. Check: `tests/layout_probe.cpp` vs clang (`Pair<u8, u64>` ..), drop traces.
 - c6 [O] Const generics: `const N` params, `f32[N]` in signatures, `Mat<R, C>`, folded at instantiation. Check:
   tests incl. mismatch rejections.
-- c7 [O] Operators: the `std::ops` table + Crux_Systems_Hardware_Amendment.md:390 (D118); binary / unary at
+- c7 [O] Operators: the `std::ops` table + spec §5 SIMD and numeric hardware (D118); binary / unary at
   checker.cpp:2332 / :2312 dispatch to impls for user types; compound assignment for copyable types; floats get no
   `Order`. Check: one test per operator incl. a trapping impl -> panic exit; non-overloadable operators rejected.
 - c8 [O] Phase end: the a8 set + G9 with `gen_project.py --generics` (compile time + code size vs a monomorphic
-  twin, spec l.443), recheck-instances over the full suite, friction-log review, bump.
+  twin, spec §11 Operators), recheck-instances over the full suite, friction-log review, bump.
 
 ### R4d closures + dyn + dogfood
-- d1 [O] `&I` / `&mut I`: object safety (spec l.445), fat ref {data, vtable}, linkonce vtables per (impl, I). Check:
+- d1 [O] `&I` / `&mut I`: object safety (spec §11 Operators), fat ref {data, vtable}, linkonce vtables per (impl, I). Check:
   run tests, escape rejections.
 - d2 [O] Closure stage 1: non-capturing `fn(..): R { }` / `=> e`, `fn(A): R` pointer type, named fns coerce. Check:
   tests, grammars.
 - d3 [O] Stages 2-3: borrowing closures (anonymous ref struct), Fn / FnMut / FnOnce chosen by the body, static
-  dispatch through bounds, `&Fn` through d1. Check: ownership rejections per stage (spec l.541), model cases.
+  dispatch through bounds, `&Fn` through d1. Check: ownership rejections per stage (spec §13 Closure implementation staging), model cases.
 - d4 [O] Stage 4: `[move x]`, `own Fn..` through `new`, the all-owned rule. Check: trace tests (each capture dropped
   once).
 - d5 [O] Dogfood: a1's paper code as `tests/r4_paper/` run tests (iterators over Slice, sort_by, fixed-capacity Map

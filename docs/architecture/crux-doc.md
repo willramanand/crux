@@ -5,7 +5,7 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
 
 ## Problem
 
-- Spec §2 (`docs/Crux_Language_Spec_v0.md:47`) defines `///` doc comments; nothing reads them except the LSP.
+- Spec §3 (Source and lexical conventions) defines `///` doc comments; nothing reads them except the LSP.
 - Facts (src): lexer keeps comments only as `Trivia::LineComment` spans when the caller asks (`src/crux.hpp:267`,
   `lex(source, &trivia)`, `src/parser.cpp:58`); AST has no doc field. `src/lsp/docs.cpp` (`Docs`, D208) re-scans
   the raw text for `///` lines above a declaration's line, raw Markdown, cut at `max_completion_doc_bytes`; used

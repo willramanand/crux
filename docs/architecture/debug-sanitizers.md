@@ -130,7 +130,7 @@ frames + build id, symbolized out of process by delegating to llvm-symbolizer (D
     fieldless = plain enumeration); optionals / results the same shape with shared `OptionalTag` /
     `ResultTag` enumerations. Debuggers print every payload (inactive = stale bytes) + the tag names the
     active one; formatters (H1.3) hide inactive ones. Alt: union form once storage overlaps payloads.
-- D297 (2c): Crux has no `fn(...)` pointer / fn value types yet (spec l.455, not implemented), so H1.2c's
+- D297 (2c): Crux has no `fn(...)` pointer / fn value types yet (spec §11 Closures and callable types, not implemented), so H1.2c's
     real subroutine types go on subprograms only (debug = full; `lines` keeps the empty `void ()` like
     clang `-gline-tables-only`). A debugger's `&f` already reads as a typed fn pointer
     (`i64 (*)(Slice<i32>, i64)`). When the language adds fn types: a `Pointer` to the same

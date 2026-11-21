@@ -92,8 +92,8 @@ Slices (< 1 h each, each = one commit, spec builds as one file from slice 1):
 4-6. Fold Systems Hardware §0-4, §5-8, §9-10 + Calls (SH1-SH36 stay as an appendix table).
 7. Repoint: manifests (new pin, originals list -> `archive/spec/`), ROADMAP, STATE header, IMPLEMENTATION,
    docs links; `git mv` all sources -> `archive/spec/`; old `Crux_Language_Spec_v0.md` -> archive.
-   Line refs: many docs cite the spec by line (`spec l.423`, `Crux_Language_Spec_v0.md:390`,
-   `Crux_Systems_Hardware_Amendment.md:390`) -> slice 7 converts every line ref to a `§n.k` ref (or `§n`
+   Line refs: many docs cite the spec by line (`spec l.<N>`, `<v0 spec>.md:<N>`,
+   `<Systems Hardware>.md:<N>`) -> slice 7 converts every line ref to a `§n.k` ref (or `§n`
    + heading) before archiving the sources. Count at D3.1 (2026-11-21, grep `spec l.N` + `<spec source>.md:N`
    outside archive/build): 55 refs in 11 files (r4-foundations 22, Systems Hardware 21, generics-borrowing 4,
    1 each: tests/test_compiler.py, src/borrowing.cpp, variadics, manual, debug-sanitizers, crux-doc,

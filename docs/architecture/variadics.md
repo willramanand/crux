@@ -5,7 +5,7 @@ Design for functions taking a variable number of arguments. Models: C# 13 `param
 `&[..]` noise) is not wanted. Calls D615-D624.
 
 ## Problem
-- Spec defines none for Crux functions. C varargs: E0610 / C shim only (Cairn_C_Interop_Addendum.md:23, :260).
+- Spec defines none for Crux functions. C varargs: E0610 / C shim only (spec §14 Supported C surface and implementation order / §14 C interop diagnostics and verification).
 - Crux has no macros (spec §10: format checking is compiler-supported, not macro expansion), so Rust's escape hatch
   (`println!`, `vec!`, `format_args!`) is unavailable; without variadics every `max(a, b, c)` / `log(...)` call
   needs a hand-built array.

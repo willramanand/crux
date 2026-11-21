@@ -25,7 +25,7 @@ Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 3 lanes, order = RO
 **NEXT C:** D3 slice 7 repoint + archive sources + line refs -> § refs (docs/architecture/docs-consolidation.md `## D3 spec fold plan` slice 7; spec_rules --diff: only the 22 Rename-doc rules left unmapped), then D4, D5, then ROADMAP Order "Rebalance" lane C items. D3.6 done (`d-3f-spec`: SH §9 -> §19 E08xx table, §10 -> §18 format bumps + security points + mapping, SH1-SH36 -> spec Appendix A, §20 grammar gaps closed, D395; debt TARGETS.md profile rows). Crux-doc step 4 (LSP docs) stays with lane B after R3d. M sign-offs pending (ROADMAP M). T1.5 Linux timed publish + T1 phase end -> HX1. Lane C next free D396. User review: D335-D377, D190-D199, D300-D306 (manual.md Calls), D307-D334 (crux-doc.md Calls), D378-D384 (docs-consolidation.md Calls), D385-D389 (docs-consolidation.md Calls), D390-D391 (docs-consolidation.md Calls), D392 (docs-consolidation.md Calls), D393 (docs-consolidation.md Calls), D394 (docs-consolidation.md Calls), D395 (docs-consolidation.md Calls)
 Overnight lead calls (user 2026-11-19: decide, review in morning): R3a merged via merge commit not ff (Zed pin). Plans saved
 as written by planners: `editor-tooling-r3.md` (D201-D221), `r4-foundations.md` (D102-D119; 4 sub-phases, R4d =
-closures + `&Interface` added, D103). Range-`for` syntax unspecified (spec l.252) -> std uses `while` + `next()`
+closures + `&Interface` added, D103). Range-`for` syntax unspecified (spec §7) -> std uses `while` + `next()`
 until you decide.
 Old list (superseded by Order block): H1 debug+san (amend §4) -> R1d `int128.md` -> R2 -> R3 (rename 1st; `r3-best-editor`) -> R4 -> H2-H7
    (rawmem layout atomics cond codegen SIMD) -> P2 -> R5 -> R6 -> H8 -> H9 -> G/S.
