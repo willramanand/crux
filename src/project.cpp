@@ -790,13 +790,19 @@ std::optional<Graph> locked_selection(const fs::path& root, const toml::table& d
                      "unsupported locked package metadata requires an explicit migration");
             }
         }
-        LockedEntry row{required(*selection, "id"),
-                        required(*selection, "name"),
-                        required(*selection, "version"),
-                        required(*selection, "declaration"),
-                        required(*selection, "path"),
-                        {},
-                        {}};
+        // Filled in place: a moved LockedEntry would instantiate its implicit move constructor,
+        // which can throw under MSVC (std::map's move constructor allocates a head node).
+        const auto id = required(*selection, "id");
+        const auto [slot, inserted] = entries.try_emplace(id);
+        if (!inserted) {
+            fail("PKG0007", "duplicate locked package identity");
+        }
+        auto& row = slot->second;
+        row.id = id;
+        row.name = required(*selection, "name");
+        row.version = required(*selection, "version");
+        row.declaration = required(*selection, "declaration");
+        row.path = required(*selection, "path");
         if (!row.id.starts_with("p_") || !lock_digest(std::string_view(row.id).substr(2))) {
             fail("PKG0007", "invalid locked package identity: " + row.id);
         }
@@ -817,10 +823,6 @@ std::optional<Graph> locked_selection(const fs::path& root, const toml::table& d
                 fail("PKG0007", "invalid locked dependency edge");
             }
             row.edges.emplace(alias.str(), *selected);
-        }
-        const auto id = row.id;
-        if (!entries.emplace(id, std::move(row)).second) {
-            fail("PKG0007", "duplicate locked package identity");
         }
     }
     if (!entries.contains(entry) || entries.at(entry).selected != root) {
