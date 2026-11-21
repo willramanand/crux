@@ -42,6 +42,8 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] borrow | review nit: RefSet def() / check() / message() all return const LoanSet&, so a wrong-tag use compiles; distinct view types when sp6e+ give tags meaning | src/borrowing.cpp RefSet | R4a+ sp6a
 - [ ] borrow | a body failing before `analyse()` sizes `replaces_parameters` -> E0210 destructor pass indexes [0] out of range (Debug assert hang); only the sp6b fault hook could, now moved after analyse; guard the index | src/borrowing.cpp check_borrow_functions E0210 loop | R4a+ sp6b
 - [ ] borrow | borrow-diff-slow (slow model tier --oracle) not run in sp6b; G2 fast `borrow-diff` only | CMakeLists.txt borrow-diff-slow | R4a+ sp6b
+- [ ] borrow | D182 dense replay on every sparse reject: revisit at sp6j flip (dense engine goes test-only; sparse needs own first-error order or keep dense for diagnostics); "sparse first error differs" 26 on fast corpus, info only | src/borrowing.cpp check_body | R4a+ sp6c
+- [ ] borrow | sp6c: slow-tier --oracle not run (fast mode); a sparse reject at the error limit (recover's E0002 note) or a dense-replay E0002 refusal untested | src/borrowing.cpp check_body | R4a+ sp6c
 - [ ] borrow | sp3 fix verified by builder evidence (borrow_diff hard 0 on 127k bodies, CLOSE_CHECK sweep), no re-review | src/borrowing.cpp branch_if / Binary | R4a+ sp3
 
 - [x] lsp | review should: inlay call skipped when callee name end outside range though args inside | src/lsp/features_hints.cpp:309 | R3c.5b

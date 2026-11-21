@@ -165,6 +165,13 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   regression after sp3, shadow already behind `CRUX_INTERNAL_SPARSE_CROSSCHECK`. Lifted (scale 0) 8.2 s vs refused
   7.1 s: refusal lands near the floor F, ~1.1 us / unit. Inside G3 it measures 11.9-12.8 s (contention). D87
   (refusal <= 10 s Debug CPU) holds alone. Alt: shrink the shape (must stay over F, so CPU barely moves).
+- D182 (sp6c, lead call): sparse engine decides accept / reject; a rejected body is replayed with the dense engine,
+  whose first error is the diagnostic (exact diagnostics: D161 phase 1 meets rest-fact errors before dense's
+  P2-class first on multi-error bodies). Not replayed: E0002 (own refusal; replay doubles the largest bodies' cost),
+  E9000, an error in another source. Dense accepts a sparse reject -> sparse diagnostics kept (oracle hard verdict).
+  Sparse's own first error stays observable: borrow log `replay` {code, span, units, us}; `borrow_diff` `info:` line
+  counts replays + "sparse first error differs" (informational, neither hard nor soft). Revisit at sp6j flip
+  (debt). Alts: soft `order` class in `--oracle` (loosens D171); D161 alt P1 silent (still not dense order).
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
 - sp1 [S] Harness, no engine change. `CRUX_INTERNAL_BORROW_LOG=<dir>` in `check_borrow_functions` (:2707): one JSON
@@ -566,7 +573,7 @@ Slices (Opus, check each; "bench" = borrow_bench units under SPARSE=1, 4n/n <= 4
   (`C:\repos\tmp\r4ap\sp6base`), perf gate exact, fast ctest + CROSSCHECK 0 E9000.
 - [x] sp6b [S] env `CRUX_INTERNAL_BORROW_SPARSE=1` (opt-in, dies sp6j) + DENSE=1; `borrow_diff --oracle`; ctest
   `borrow-diff` (fast; slow label = model slow). Check: harness test oracle 0 diffs + forced-diff env > 0.
-- [ ] sp6c [O] 2 phases + validation (SPARSE=1, eager). Check: --oracle hard 0, one-error code + span 0; fast ctest
+- [x] sp6c [O] 2 phases + validation (SPARSE=1, eager). Check: --oracle hard 0, one-error code + span 0; fast ctest
   SPARSE=1 (allowed: E0002 message units); `forward-work` gains `phase2=` `validations=` (eager: 0, asserted).
 - [ ] sp6d [O] index-only prune, `point_`, exit lists once. Check: --oracle hard 0; CLOSE_CHECK index == dense set;
   bench breaks.
@@ -633,14 +640,19 @@ Calls (planner defaults, lead-accepted 2026-11-21; user may overrule):
   every accepted body; vs 735f079 (`sp6base`) hard 0 soft 0, units differ 0; harness `test_engine_switch`,
   `test_oracle_*` (3).
 
-### sp6c (branch `r4ap-sp6c`; BLOCKED on the oracle check)
+### sp6c (branch `r4ap-sp6c`)
 - `region_checks` member: off in phase 1 (sparse only) at access, close E0204 (+ CLOSE_CHECK hook), store per-ref,
   verify_return, match result, defer capture. `forward` `validate()` = phase 2 in the `while` condition (no code moved):
   RPO over ranked blocks, shadow off, outs compare -> stale = new outs + enqueue succs + `validations++`, resume P1.
   forward-work `phase2=` `validations=`; harness `test_two_phases` (validations 0, runs == dense, E0202 code/span == dense).
-- Gap: --oracle fast hard 52 = 26 bodies (code + span), all ref P2-class first (E0202 x24, E0204 x2) vs cand P1
-  rest-fact (E0201 x16, E0203 x6, E0902 x4); verdicts 2175/2175 equal. D161 picks a different (real) first error on
-  multi-error bodies; borrow_diff `errors` is always 1 (fail throws), so "one-error code + span 0" = every reject.
-  Options: (a) sparse reject -> replay body dense for the diagnostic (exact now; hides sparse error-path bugs);
-  (b) `--oracle` soft `order` class when ref code is P2-class and cand P1-class (loosens D171 rule: needs OK);
-  (c) D161 alt (P1 silent) still not dense order (loop {B; C}: dense errs C iter 1, P2 errs B at fixpoint).
+- First-error order (was the blocker): without replay --oracle fast hard 52 = 26 multi-error bodies, ref P2-class
+  first (E0202 x24, E0204 x2) vs cand P1 rest-fact (E0201 x16, E0203 x6, E0902 x4); verdicts 2175/2175 equal.
+  Lead call D182 = replay. `check_body` (before `BorrowLog`): sparse run; on a local reject (not E0002 / E9000)
+  cut its diagnostics + facts (`borrow_facts_sink` moves / loans back to their sizes), run `BorrowChecker(...,
+  Engine::dense)`; units = sparse + replay (timings counter too). `BorrowChecker` takes its `Engine` (phased +
+  fault hook read the member, not the env). Log `replay` {code, span, units, us}; `borrow_diff.replay_info`.
+  `borrow_diff` masks an E0002 message's spent units (`units_masked`, plan's allowed E0002 message class).
+- Check (Debug, fast): --oracle hard 0 soft 0; info replays 254 (315 ms, 374280 units = 2.2% of the
+  candidate's 17.29M), sparse first error differs 26 (= the old hard 52). Vs `sp6base` (SPARSE=1) hard 0, soft 105
+  = all `related` `moved here` (lane B R3d.5 note, base predates it). Harness `test_replay_on_reject`, FactsTests
+  facts under SPARSE=1 on the two-error body == dense; 7 facts hook points kept.

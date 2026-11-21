@@ -16,10 +16,10 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
   resolution index, `crux lsp` (bounded, backpressure, cancel ids), diagnostics/symbols/hover/def/format.
 ## Next
 Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 3 lanes, order = ROADMAP "Order" block.
-**NEXT A:** R4a+ sp6c BLOCKED (branch `r4ap-sp6c` c4f32fa, Notes `### sp6c`): 2 phases built, verdicts == oracle, but D161 -> 26 multi-error bodies report a P1 rest-fact error before dense's P2-class error = hard code/span in `--oracle`; lead call: body replay vs soft `order` class vs D161 alt.
-  sp6b done (`r4ap-sp6b`, Notes `### sp6b`): `CRUX_INTERNAL_BORROW_SPARSE=1` / `DENSE=1` switch, `borrow_diff --oracle`, ctest `borrow-diff`; next free D182.
+**NEXT A:** R4a+ sp6d (borrow-sparse.md Notes `### sp6 engine design` slice sp6d; Steps line `sp6d`).
+  sp6c done (`r4ap-sp6c`, Notes `### sp6c`): 2 phases + validation; D182 sparse reject -> dense replay for the diagnostic (254 replays / 2.2% units fast corpus; `borrow_diff` `info:` sparse first error differs 26); --oracle hard 0 soft 0. Next free D183.
   sp6a + gate fix done (`r4ap-gatefix`: G8 clean to f4d38c7, ~32 newer lane B/C tidy errors -> debt; nested-loops cap 15 s D181 -> 10 s at sp7). Baseline 735f079 `C:\repos\tmp\r4ap\sp6base\`
-  (vs it hard 0 per slice); base `C:\repos\tmp\r4ap\base\` kept to sp8. nloops3 14.65 debt to sp6i. User review: D151-D170, D181.
+  (vs it hard 0 per slice); base `C:\repos\tmp\r4ap\base\` kept to sp8. nloops3 14.65 debt to sp6i. User review: D151-D170, D181, D182.
 **NEXT B:** R3d step 7 run/test + polish + R3d phase end (`docs/architecture/editor-r3d.md` `## Steps: R3d` step 7, D265, D268). Step 6 done (`r3d-6-owner`: `moved` hints, loan-region highlight, `LoanFact.live` = holder reads, D282-D283; sp6 hook list now has (8) `record_loan_use` in Notes `### R3d.6`, lane A must keep it, `FactsTests` enforces).
   R3b + R3c sign-offs pending. User review: D227-D258, D259-D283 (editor-r3d.md Calls). Lane B next free D284.
 **NEXT C:** bench / docs nits batch 2 (lead picks from `docs/hardening-debt.md` doc/manual/perf lines not tagged HX1/HX2). C nits 1 done (`c-nits-1`: runner panic anchor / counts / contradictory attrs, markdown link scan linear, device page stems, render_site ids, `doc` usage; debt ticked, no D-numbers). Crux-doc step 4 (LSP docs) stays with lane B after R3d. M phase end done (branch `m-phase-end`, crux-doc.md notes `### Phase end`: D332 `--std-root`, site check, security fixes); sign-offs pending (ROADMAP M). T1.5 Linux timed publish + T1 phase end -> HX1. Lane C next free D333. User review: D190-D199, D300-D306 (manual.md Calls), D307-D332 (crux-doc.md Calls)
