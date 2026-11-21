@@ -6,7 +6,8 @@
 //   - E0104 `let` -> `var` on the binding the immutable place names;
 //   - E0204 `from NAME` on an ambiguous returned borrow, one action per borrowed input;
 //   - E0111 make the private declaration `pub` (only inside the workspace roots / open files);
-//   - E0108 `return` stub, E0101 start rename, E0110 import the module, E0102 numeric `as` (D278).
+//   - E0108 `return` stub, E0101 start rename, E0110 import the module, E0102 numeric `as` (D278);
+//   - E0311 remove the unreachable / duplicate arm, E0006 close the block comment at EOF (D346).
 #include "server.hpp"
 #include "workspace.hpp"
 
@@ -143,7 +144,8 @@ ImportInsertion import_insertion(const std::string& text,
 
 Json Server::code_actions(Document& document, const Json& params) {
     auto* analysis = current(document);
-    if (!analysis || !analysis->program) {
+    // A syntax error (E0006) leaves no program: its text-only fixes still apply.
+    if (!analysis || !analysis->source) {
         return Json::array();
     }
     const auto& source = *analysis->source;
@@ -157,9 +159,11 @@ Json Server::code_actions(Document& document, const Json& params) {
         return actions;
     }
     const Unit* root = nullptr;
-    for (const auto& unit : analysis->program->units) {
-        if (unit->source->path == source.path) {
-            root = unit.get();
+    if (analysis->program) {
+        for (const auto& unit : analysis->program->units) {
+            if (unit->source->path == source.path) {
+                root = unit.get();
+            }
         }
     }
     // One single-file edit: open documents carry their version (as rename does).
@@ -500,7 +504,35 @@ Json Server::code_actions(Document& document, const Json& params) {
             }
             action("Convert to " + width + " with 'as'", source.path, text,
                    {{Span{span.end, span.end}, " as " + width}}, true);
-        } else if (diagnostic.code == "E0111") {
+        } else if (diagnostic.code == "E0311" && span.start < span.end) {
+            // The arm span runs to its trailing comma; an arm alone on its line(s) takes the
+            // whole lines with it.
+            auto start = span.start;
+            auto end = span.end;
+            while (end < text.size() && (text[end] == ' ' || text[end] == '\t')) {
+                ++end;
+            }
+            auto line_start = start;
+            while (line_start > 0 &&
+                   (text[line_start - 1] == ' ' || text[line_start - 1] == '\t')) {
+                --line_start;
+            }
+            const bool own_line_before = line_start == 0 || text[line_start - 1] == '\n';
+            size_t line_after = end;
+            if (line_after < text.size() && text[line_after] == '\r') {
+                ++line_after;
+            }
+            const bool own_line_after = line_after >= text.size() || text[line_after] == '\n';
+            if (own_line_before && own_line_after) {
+                start = line_start;
+                end = std::min(text.size(), line_after + 1);
+            }
+            action("Remove the unreachable match arm", source.path, text, {{Span{start, end}, ""}},
+                   true);
+        } else if (diagnostic.code == "E0006") {
+            action("Close the block comment", source.path, text,
+                   {{Span{text.size(), text.size()}, "*/"}}, true);
+        } else if (diagnostic.code == "E0111" && analysis->program) {
             const auto private_to = message.find(" is private to module ");
             if (private_to == std::string::npos) {
                 continue;

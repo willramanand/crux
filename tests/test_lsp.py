@@ -3571,6 +3571,45 @@ class LspTests(unittest.TestCase):
                 self.assertEqual(self.actions(client,main,fixed),{})
                 self.assertEqual(client.stop(),0)
 
+    def test_code_action_removes_the_unreachable_match_arm(self):
+        enum='module main;\n\nenum Shape {\n    dot,\n    line,\n}\n\n'
+        cases=(('fn area(shape: Shape): i32 {\n    return match shape {\n        .dot => 0,\n'
+                '        _ => 1,\n        .line => 2,\n    };\n}\n',
+                '        .line => 2,\n'),                                   # after the catch-all
+               ('fn area(shape: Shape): i32 {\n    match shape {\n        .dot => { return 0; }\n'
+                '        .line => { return 1; },\n        .dot => { return 2; }\n    }\n    return 3;\n}\n',
+                '        .dot => { return 2; }\n'),                         # duplicate block arm
+               ('fn area(shape: Shape): i32 {\n    return match shape { .dot => 0, .line => 1, .dot => 2, };\n}\n',
+                '.dot => 2, '))                                            # one-line match
+        for i,(body,removed) in enumerate(cases):
+            with self.subTest(case=i):
+                text=enum+body+'\nfn main(): i32 {\n    return area(.dot);\n}\n'
+                main=self.write(f'arm{i}/main.cx',text)
+                client=self.client()
+                client.open(main,text)
+                self.assertEqual([d['code'] for d in errors(client.diagnostics(main))],['E0311'])
+                got=self.actions(client,main,text)
+                self.assertEqual(list(got),['Remove the unreachable match arm'])
+                fixed=self.applied(text,got['Remove the unreachable match arm'][0])
+                self.assertEqual(fixed,text.replace(removed,'',1))
+                self.assertEqual(self.recheck(client,main,fixed,2),[])
+                self.assertEqual(client.stop(),0)
+
+    def test_code_action_closes_the_block_comment(self):
+        for i,text in enumerate(('module main;\n\nfn main(): i32 {\n    return 0;\n}\n/* trailing note\n',
+                                 'module main;\n\nfn main(): i32 {\n    return 0;\n}\n/* no newline *')):
+            with self.subTest(case=i):
+                main=self.write(f'comment{i}/main.cx',text)
+                client=self.client()
+                client.open(main,text)
+                self.assertEqual([d['code'] for d in errors(client.diagnostics(main))],['E0006'])
+                got=self.actions(client,main,text)
+                self.assertEqual(list(got),['Close the block comment'])
+                fixed=self.applied(text,got['Close the block comment'][0])
+                self.assertEqual(fixed,text+'*/')
+                self.assertEqual(self.recheck(client,main,fixed,2),[])
+                self.assertEqual(client.stop(),0)
+
     def test_code_action_let_to_var(self):
         text='module main;\n\nfn main(): i32 {\n    let total = 1;\n    total = 2;\n    return total;\n}\n'
         main=self.write('main.cx',text)
