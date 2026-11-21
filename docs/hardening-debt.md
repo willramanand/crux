@@ -157,3 +157,4 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] doc | editor `link_text` duplicates the html.cpp `{@link}` scanner (fence / code-span rule); share one scanner | src/doc/editor.cpp link_text, src/doc/html.cpp body | crux-doc 4
 - [ ] doc | unnamed `@fails text` (non-enum fails) shows its first word as a code name in editor Markdown (DocTag.argument) | src/doc/editor.cpp editor_markdown | crux-doc 4
 - [ ] lsp | `////` no longer shows as docs: no LSP test; VS Code extension.ts manifest watcher not type-checked (no node_modules in worktree), test:host not run | src/lsp/docs.cpp, editors/vscode/src/extension.ts | crux-doc 4
+- [ ] lsp | Docs::entry byte budget counts lines but no longer cuts them (parse_doc_comment copies whole `///` lines) -> one huge doc line bypasses max_completion_doc_bytes | src/lsp/docs.cpp:30-38 | crux-doc 4 review
