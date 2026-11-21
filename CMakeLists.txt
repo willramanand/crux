@@ -403,10 +403,6 @@ if(BUILD_TESTING)
     add_test(NAME debug-info-pdb COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_debugger.py"
       "$<TARGET_FILE:cruxc>" "${CRUX_DEBUG_LLVM_BIN}" "${CMAKE_CURRENT_BINARY_DIR}/test-debug-pdb" pdb)
     set_tests_properties(debug-info-pdb PROPERTIES LABELS fast TIMEOUT 300)
-    # H1.5 slice 5a: --sanitize=address (D84 report, D510 PATH DLL, D509 slot, D508 errors).
-    add_test(NAME sanitize-address COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_sanitizers.py"
-      "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-sanitize-address")
-    set_tests_properties(sanitize-address PROPERTIES LABELS fast TIMEOUT 300)
     find_program(CRUX_CDB NAMES cdb HINTS "C:/Program Files (x86)/Windows Kits/10/Debuggers/x64")
     set(CRUX_EXT_DEBUGGER cdb)
     set(CRUX_EXT_DEBUGGER_PATH "${CRUX_CDB}")
@@ -415,6 +411,12 @@ if(BUILD_TESTING)
     set(CRUX_EXT_DEBUGGER gdb)
     set(CRUX_EXT_DEBUGGER_PATH "${CRUX_GDB}")
   endif()
+  # H1.5 slices 5a (Windows) + 5b (Linux): --sanitize=address (D84 report, D510 PATH DLL, D509
+  # slot, D508 errors). The ASan report symbolizes with the toolchain's llvm-symbolizer (D512).
+  find_program(CRUX_LLVM_SYMBOLIZER NAMES llvm-symbolizer-23 llvm-symbolizer HINTS "${CRUX_DEBUG_LLVM_BIN}")
+  add_test(NAME sanitize-address COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_sanitizers.py"
+    "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-sanitize-address" "${CRUX_LLVM_SYMBOLIZER}")
+  set_tests_properties(sanitize-address PROPERTIES LABELS fast TIMEOUT 300)
   add_test(NAME debug-info-${CRUX_EXT_DEBUGGER} COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_debugger.py"
     "$<TARGET_FILE:cruxc>" "${CRUX_DEBUG_LLVM_BIN}" "${CMAKE_CURRENT_BINARY_DIR}/test-debug-ext" ${CRUX_EXT_DEBUGGER} "${CRUX_EXT_DEBUGGER_PATH}")
   set_tests_properties(debug-info-${CRUX_EXT_DEBUGGER} PROPERTIES LABELS debugger-ext TIMEOUT 300)

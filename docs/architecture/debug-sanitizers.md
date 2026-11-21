@@ -188,6 +188,17 @@ frames + build id, symbolized out of process by delegating to llvm-symbolizer (D
 - D511 (5a): D84 fault hook lives in `crux_allocate` (ASan variants only): with
     `CRUX_INTERNAL_RUNTIME_FAULT=heap-overflow` it reads one byte past the new block, so ASan
     reports `heap-buffer-overflow` with the Crux allocation site as caller frame (`--debug=lines`+).
+    5b: also in the `--trace-resources` allocate path (shared `crux_asan_fault`).
+- D512 (5b): Linux `--sanitize=address` links the static ASan runtime: the extras are the
+    driver's `-fsanitize=address` line minus the plain line, in driver order (`--whole-archive`
+    asan_static + asan archives, `--dynamic-list=<asan .syms>`, `-lpthread -lrt -lm -ldl
+    -lresolv`), all absolute; nothing copied beside the exe. Configure drops the set (E0816) when
+    the asan archive is missing. Tests symbolize with the toolchain's `llvm-symbolizer`
+    (`ASAN_SYMBOLIZER_PATH`); a user without one on PATH gets unsymbolized frames. Alt: shared
+    `libclang_rt.asan-x86_64.so` + rpath.
+- D513 (5b): `--sanitize=address --emit-llvm` keeps the LLVM-API module's printed IR (it holds
+    the `sanitize_address` attrs the asan pass reads; names discarded), not the TextSink text;
+    sanitize off keeps TextSink output byte-identical (G5). Alt: TextSink prints the attr too.
 
 ## File map
 - New: `src/codegen/debug_info.{hpp,cpp}` (DIBuilder wrapper, type cache per CGU), `runtime/debug/crux.natvis`,
@@ -368,6 +379,10 @@ Each < 1 h, own check; D508 E0816 for sets whose slice has not landed.
   DLL copy beside exe (D510); D84 heap-overflow fault (D511). Check: report names Crux file:line;
   planted PATH DLL never loaded; key / slot differ per set; sanitize off = G5 identical.
 - 5b (Linux address): ASan capture on Linux, link; check D84 on WSL ext4 fresh build dir.
+  Done (`h1-5b-sanitize`, D512-D513): Linux capture = driver line minus plain line; 5a carries:
+  test asserts Crux CGU objects call `__asan_report_load4` (fails with the asan pass off; the
+  ASan runtime alone put `__asan_report` in the exe), fault hook in the trace branch
+  (`--trace-resources` test), `--emit-llvm` IR keeps `sanitize_address`.
 - 5c (crux): `crux build|run|test --sanitize=`, manifest `[profile.*] sanitize`, forwarding,
   capabilities `sanitizers`; check: project build reports heap-overflow, no-op per set.
 - 5d (fuzzer passes): `sancov-module` cl::opts once per process (D81), fuzzer + address,fuzzer

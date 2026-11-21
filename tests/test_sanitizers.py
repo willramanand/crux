@@ -73,9 +73,6 @@ def main() -> int:
         return 2
     cruxc, work = sys.argv[1], Path(sys.argv[2])
     symbolizer = sys.argv[3] if len(sys.argv) == 4 else ""
-    if not WINDOWS:
-        print("test_sanitizers: Windows only until slice 5b")
-        return 0
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
     source, cache, out = work / "overflow.cx", work / "cache", work / "out"

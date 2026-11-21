@@ -517,11 +517,14 @@ static int run_compiler(int argc, char** argv) {
                         {0, 0});
         }
         const bool address_sanitizer = sanitize == "address";
-        if (address_sanitizer && (std::string_view(selected->os) != "windows" ||
-                                  asan_link_arguments().empty() || asan_runtime_dll().empty())) {
+        // Windows links the ASan DLL (D510); Linux links the static runtime (slice 5b, D512).
+        const std::string_view os = selected->os;
+        if (address_sanitizer &&
+            (asan_link_arguments().empty() || (os != "windows" && os != "linux") ||
+             (os == "windows" && asan_runtime_dll().empty()))) {
             source.fail("E0816",
                         "--sanitize=address is not available for target '" + target +
-                            "' on this compiler (Windows only until H1.5 slice 5b)",
+                            "' on this compiler",
                         {0, 0});
         }
         std::string_view runtime_bytes;

@@ -107,12 +107,16 @@ if(NOT crux_inputs EQUAL 1 OR NOT crux_outputs EQUAL 1)
   message(FATAL_ERROR "link capture: expected one input and one output placeholder:\n${crux_link_line}")
 endif()
 # H1.5 (D82, D510): the driver's `-fsanitize=address` line, kept as the arguments it adds to the
-# plain line (runtime import lib + thunk), appended by cruxc for `--sanitize=address`. Windows
-# only until slice 5b. `-debug` / `-incremental:no` are dropped: cruxc's --debug level owns /DEBUG.
-# The ASan DLL path is the import lib's directory, absolute: cruxc copies it beside the output.
+# plain line, in the driver's order, appended by cruxc for `--sanitize=address`. Windows: runtime
+# import lib + thunk; `-debug` / `-incremental:no` are dropped (cruxc's --debug level owns /DEBUG);
+# the ASan DLL path is the import lib's directory, absolute: cruxc copies it beside the output.
+# Linux (slice 5b, D512): the static runtime archives (--whole-archive), the --dynamic-list and
+# the runtime's libraries, all absolute, nothing copied. A token the plain line already holds is
+# dropped (`--no-as-needed`: the plain line ends in that state, so the appended libs see it too).
 set(CRUX_LINK_ASAN_ARGUMENTS_CXX "")
 set(CRUX_ASAN_DLL "")
-if(WIN32)
+set(crux_asan_archive "")
+block(SCOPE_FOR VARIABLES PROPAGATE CRUX_LINK_ASAN_ARGUMENTS_CXX CRUX_ASAN_DLL)
   execute_process(
     COMMAND "${CMAKE_COMMAND}" -E env "${crux_link_environment}"
             "${CRUX_CLANG}" "-###" -target "${CRUX_RUNTIME_TRIPLE}" ${crux_link_flags}
@@ -145,14 +149,22 @@ if(WIN32)
       get_filename_component(crux_asan_dir "${token}" DIRECTORY)
       file(TO_CMAKE_PATH "${crux_asan_dir}/clang_rt.asan_dynamic-x86_64.dll" CRUX_ASAN_DLL)
     endif()
+    if(token MATCHES "libclang_rt\\.asan-x86_64\\.a$")
+      set(crux_asan_archive "${token}")
+    endif()
     string(APPEND CRUX_LINK_ASAN_ARGUMENTS_CXX "R\"crux(${token})crux\", ")
   endforeach()
-  if(NOT CRUX_ASAN_DLL OR NOT IS_ABSOLUTE "${CRUX_ASAN_DLL}" OR NOT EXISTS "${CRUX_ASAN_DLL}")
-    message(STATUS "Link capture: no ASan runtime DLL (${CRUX_ASAN_DLL}); --sanitize=address off")
+  if(WIN32)
+    if(NOT CRUX_ASAN_DLL OR NOT IS_ABSOLUTE "${CRUX_ASAN_DLL}" OR NOT EXISTS "${CRUX_ASAN_DLL}")
+      message(STATUS "Link capture: no ASan runtime DLL (${CRUX_ASAN_DLL}); --sanitize=address off")
+      set(CRUX_LINK_ASAN_ARGUMENTS_CXX "")
+      set(CRUX_ASAN_DLL "")
+    endif()
+  elseif(NOT crux_asan_archive OR NOT IS_ABSOLUTE "${crux_asan_archive}" OR NOT EXISTS "${crux_asan_archive}")
+    message(STATUS "Link capture: no ASan runtime archive (${crux_asan_archive}); --sanitize=address off")
     set(CRUX_LINK_ASAN_ARGUMENTS_CXX "")
-    set(CRUX_ASAN_DLL "")
   endif()
-endif()
+endblock()
 if(NOT EXISTS "${CRUX_LINKER}")
   message(FATAL_ERROR "link capture: linker ${CRUX_LINKER} does not exist")
 endif()
