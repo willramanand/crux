@@ -20,8 +20,22 @@ Debug-info rule (from H1): every new lowering feature emits debug info + a scrip
   loop-forest liveness; goal: all D106 shapes linear (nloops2 / nloops3 / chain / depth; data `r4-foundations.md`
   Notes `### a4`). Design + steps sp1-sp8: `docs/architecture/borrow-sparse.md` (D171-D180).
 - Lane B (parallel, disjoint code): R3 editors (R3b -> R3c -> R3d, user 2026-11-20) -> H1 -> R1d -> R2 (M moved to lane C).
+- **Rebalance (user 2026-11-21: lane A overloaded).** Lane A keeps only the serial chain to HX1: R4a+ borrow engine ->
+  R4 generics (step 0 doc + general generics) -> interfaces / closures -> L1 range-for + L7 interface default bodies -> R5.
+  Moved off lane A (no generics / borrow-engine dependency):
+  - Lane B after R2: (1) R4 frontend items without new CFG shapes: `=> expr` bodies, `name wraps E`, private types in
+    `pub` interfaces + iterative operator chains, `ref struct`; L3 `test` decls, L4 `@embed` (security review), L6
+    default + named args. (2) After sp6j flip (dense engine deleted, so borrow changes land once): L2 tuples /
+    destructuring, L5 labeled break / continue, L8 match guards / patterns, R4 destruction redesign. (3) R6a runtime +
+    C interop: C ABI M3, V1 C variadics, P0007 stack-overflow handler, error-return traces, C header import tool.
+    Lane B rebases on lane A each step when it touches borrow / lowering (rule below).
+  - Lane C after D2 (D3-D5 interleave): R6a tooling: lock-entry validation (audit #13), vendored C library pipeline,
+    extern C bool round-trip tests; design docs ahead of the builders (R4 generics step 0 via planner, embeddable
+    libraries, L spec lines); manual chapters + conformance cases per landed L / R4 feature; HX1 pre-clear of
+    non-core `docs/hardening-debt.md` lines (tooling / lsp / manual / bench).
+  - Still 3 builders (machine cap). R6a std wrappers needing generics (Path / files / buffered I/O) stay after R5.
 - Lane C (user 2026-11-19, 3rd builder; tooling / docs only, never compiler core): T1 steps 2-5 -> M -> **D** docs consolidation (after C batch 20) -> bench /
-  docs nits. Lane A skips T1 (stopgap S1 -> S2 -> R4 ..). Lane C timing runs pause A / B builds.
+  docs nits -> rebalance items above. Lane A skips T1 (stopgap S1 -> S2 -> R4 ..). Lane C timing runs pause A / B builds.
 - GOAL (user 2026-11-20): keep the current items + order; each step < 1 h (bigger -> slices). "Hardening" = the
   rigorous TDD layer (RED proofs, oracles, fuzz, test matrices, TSan / Linux sweeps), deferred to HX; perf + DX
   steps are features and keep their own measurement. Harden when issues appear + by testing at the end.
