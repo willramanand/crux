@@ -235,9 +235,9 @@ std::string remap_path(const std::string& path,
         if (separator(a) && separator(b)) {
             return true;
         }
-        if (windows && a < 0x80 && b < 0x80) {
-            return std::tolower(static_cast<unsigned char>(a)) ==
-                   std::tolower(static_cast<unsigned char>(b));
+        const auto ua = static_cast<unsigned char>(a), ub = static_cast<unsigned char>(b);
+        if (windows && ua < 0x80 && ub < 0x80) {
+            return std::tolower(ua) == std::tolower(ub);
         }
         return a == b;
     };

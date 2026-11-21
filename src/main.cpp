@@ -515,7 +515,10 @@ static int run_compiler(int argc, char** argv) {
                                                                                       : "none";
         std::string remap_text;
         for (const auto& [from, to] : remap) {
-            remap_text += from + "=" + to + "\n";
+            remap_text += from;
+            remap_text += '=';
+            remap_text += to;
+            remap_text += '\n';
         }
         const auto fault = ir_fault(environment_value("CRUX_INTERNAL_IR_FAULT"));
         std::string llvm_identity, toolchain, runtime_context, link_identity;
