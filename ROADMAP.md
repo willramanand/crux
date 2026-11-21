@@ -107,13 +107,13 @@ every build; frontend fast (52 ms). Data: `docs/PERFORMANCE.md`, `benchmarks/per
 Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks in doc "Steps"):
 
 - [x] P1a measure + cheap wins (0.3.11; phase end 2026-11-18: gates green Win + Linux, A/B + security review in
-      `docs/PERFORMANCE.md` "P1a phase end", `docs/audits/2026-11-18-p1a-security.md`): generator + twins, `benchmark_builds.py`, counter gate in pre-push,
+      `docs/archive/history/PERFORMANCE-pre-p1c.md` "P1a phase end", `docs/audits/2026-11-18-p1a-security.md`): generator + twins, `benchmark_builds.py`, counter gate in pre-push,
       `struct_step` sanity, direct lld + embedded runtime, O0 IR shape for FastISel (steps 1-6);
       1b remove program-size caps; 1c remaining language/tool caps + large-stack frontend thread (no arbitrary
       limits: list in doc "Step 1b" notes) + `crux fmt` project-scale input (no args = manifest sources, dir arg,
       `@file`; today files-only -> Windows command-line limit ~270 abs paths)
 - [x] P1b in-process LLVM via C API (0.3.12; phase end 2026-11-18: gates green Win + Linux, A/B vs 0.3.11 O0
-      0.69-0.80x, O2 0.89-0.94x, D23 met, in `docs/PERFORMANCE.md` "P1b phase end", audit
+      0.69-0.80x, O2 0.89-0.94x, D23 met, in `docs/archive/history/PERFORMANCE-pre-p1c.md` "P1b phase end", audit
       `docs/audits/2026-11-18-p1b-security.md`): `llvm_ir` profile, LLVM supply, `TextSink` / `LlvmSink`, driver
       switch + ICE rework, security review (steps 7-11)
       - [x] 7 llvm_ir profile; [x] 8a vendor headers + manifest; [x] 8b loader; [x] 8d timings; [x] 8c emit/link;
