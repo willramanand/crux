@@ -352,12 +352,13 @@ Recheck recheck(Analysis& result, Analysis& base, Module& module, const ProjectC
         }
     } catch (const AnalysisCancelled&) {
         base.reusable = true;
-        base.reusable = true;
         throw;
     } catch (const Stop&) {
         return again("stopped");
     } catch (const std::exception& error) {
-        return again(std::string("error: ") + error.what());
+        // One counter key for every exception (crux/stats `fallbacks`); the text goes to the log.
+        std::fprintf(stderr, "crux lsp: root recheck threw, rerunning full: %s\n", error.what());
+        return again("error");
     }
     if (needs_full) {
         return again("shape"); // D242

@@ -269,16 +269,24 @@ void spend_result_positions(Program& program, const Source& source, size_t amoun
     }
 }
 // Same type and the same alias spellings throughout (display only, so operator== ignores them).
-bool same_spellings(const Type& a, const Type& b) {
-    if (&a == &b) {
+// Shared subtrees (element and error may name the same type) are compared once per (a, b)
+// pair: a pair seen before either matched or is being compared further up, where a mismatch
+// already decides the answer, so the walk is linear in the distinct pairs.
+bool same_spellings(const Type& a, const Type& b,
+                    std::set<std::pair<const Type*, const Type*>>& seen) {
+    if (&a == &b || !seen.emplace(&a, &b).second) {
         return true;
     }
     if (a.form != b.form || a.name != b.name || a.spelling != b.spelling ||
         a.length_text != b.length_text || !a.element != !b.element || !a.error != !b.error) {
         return false;
     }
-    return (!a.element || a.element == b.element || same_spellings(*a.element, *b.element)) &&
-           (!a.error || a.error == b.error || same_spellings(*a.error, *b.error));
+    return (!a.element || same_spellings(*a.element, *b.element, seen)) &&
+           (!a.error || same_spellings(*a.error, *b.error, seen));
+}
+bool same_spellings(const Type& a, const Type& b) {
+    std::set<std::pair<const Type*, const Type*>> seen;
+    return same_spellings(a, b, seen);
 }
 size_t type_nesting_limit() {
     return depth_limits().type;
