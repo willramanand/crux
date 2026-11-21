@@ -1,0 +1,25 @@
+// SYNTAX TEST "source.crux" "generic parameters, generic calls, raw text, unsafe"
+fn insert<K: Hash + Eq, const N: usize>(k: K): i32 {
+//        ^ entity.name.type.crux
+//                      ^^^^^ storage.modifier.const.crux
+//                            ^ variable.other.constant.parameter.crux
+    let a = size_of<i32>();
+//          ^^^^^^^ entity.name.function.call.crux
+    let m = swap<Pair<u8, i32>>(x, y);
+//          ^^^^ entity.name.function.call.crux
+    let c = a < b;
+//          ^ - entity.name.function.call.crux
+    unsafe { f(); }
+//  ^^^^^^ storage.modifier.crux
+    let r = """raw "quoted" \n""";
+//          ^^^^^^^^^^^^^^^^^^^^^ string.quoted.triple.crux
+//                 ^ - punctuation.definition.string.end.crux
+    let t = """
+//          ^^^ punctuation.definition.string.begin.crux
+        line one
+//      ^^^^^^^^ string.quoted.triple.crux
+        """;
+//      ^^^ punctuation.definition.string.end.crux
+//         ^ - string.quoted.triple.crux
+    return 0;
+}

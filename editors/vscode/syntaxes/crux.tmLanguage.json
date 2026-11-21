@@ -9,6 +9,7 @@
     { "include": "#annotations" },
     { "include": "#module" },
     { "include": "#imports" },
+    { "include": "#generic-parameters" },
     { "include": "#declarations" },
     { "include": "#keywords" },
     { "include": "#constants" },
@@ -45,6 +46,14 @@
     },
     "strings": {
       "patterns": [
+        {
+          "comment": "Raw text `\"\"\"...\"\"\"` (D561): an opening run of N >= 3 quotes closes at the next run of exactly N; no escapes; may span lines.",
+          "name": "string.quoted.triple.crux",
+          "begin": "(\"{3,})",
+          "end": "\\1(?!\")",
+          "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.crux" } },
+          "endCaptures": { "0": { "name": "punctuation.definition.string.end.crux" } }
+        },
         {
           "comment": "String literals are single-line; an unterminated one ends at the line end.",
           "name": "string.quoted.double.crux",
@@ -281,8 +290,29 @@
       ]
     },
     "calls": {
-      "match": "\\b([a-z_][A-Za-z0-9_]*)\\s*(?=\\()",
-      "captures": { "1": { "name": "entity.name.function.call.crux" } }
+      "patterns": [
+        {
+          "comment": "Generic call `size_of<i32>()` (D560: `<...>` followed by `(`), one nesting level.",
+          "match": "\\b([a-z_][A-Za-z0-9_]*)(?=\\s*<(?:[^<>()]|<[^<>()]*>)*>\\s*\\()",
+          "captures": { "1": { "name": "entity.name.function.call.crux" } }
+        },
+        {
+          "match": "\\b([a-z_][A-Za-z0-9_]*)\\s*(?=\\()",
+          "captures": { "1": { "name": "entity.name.function.call.crux" } }
+        }
+      ]
+    },
+    "generic-parameters": {
+      "patterns": [
+        {
+          "comment": "`const N: usize` in a generic parameter list (D559).",
+          "match": "(?<=[<,])\\s*(const)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*(?=:)",
+          "captures": {
+            "1": { "name": "storage.modifier.const.crux" },
+            "2": { "name": "variable.other.constant.parameter.crux" }
+          }
+        }
+      ]
     },
     "members": {
       "patterns": [

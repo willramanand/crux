@@ -94,8 +94,10 @@ for (const file of files) {
         let stringBalance = 0;
         for (const token of result.tokens) {
             const last = token.scopes.at(-1);
-            if (last === "punctuation.definition.string.begin.crux") stringBalance++;
-            if (last === "punctuation.definition.string.end.crux") stringBalance--;
+            // Raw `"""` text may span lines (D561); only single-line strings must balance.
+            const raw = token.scopes.includes("string.quoted.triple.crux");
+            if (!raw && last === "punctuation.definition.string.begin.crux") stringBalance++;
+            if (!raw && last === "punctuation.definition.string.end.crux") stringBalance--;
             const piece = text.slice(token.startIndex, token.endIndex);
             for (const scope of token.scopes.slice(1)) {
                 scopeCounts.set(scope, (scopeCounts.get(scope) ?? 0) + 1);
