@@ -268,6 +268,13 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   (super, sub) pair (set `linked_`); each entry pairs with a sub edge charged when made, so no extra
   unit. Alt: charge per mark inside the walk after the drop (same units, throw mid-walk = rest
   unmarked but their entries still valid -> stale).
+- D413 (sp6e4, builder call; D165 built): under SPARSE `retain` holds one `Held` per value, 1 unit,
+  with a trimmed copy of the value (RefSet handle + absences + tags + terminal: what
+  `certain_reference` reads); `active` reads its references and computes `certain` there (only a
+  lone reference can be certain). DENSE / default keep one Held per reference (forward-work equal).
+  The nested-loops budget case (480 levels) now fits the sparse budget too: D409 expected class,
+  test_borrow_work_budget accepts it under SPARSE. Alt: hold the handle only + a per-ref certain
+  bitmap made at retain (keeps the per-ref work this removes).
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
 - sp1 [S] Harness, no engine change. `CRUX_INTERNAL_BORROW_LOG=<dir>` in `check_borrow_functions` (:2707): one JSON
@@ -1010,7 +1017,14 @@ fast ctest 0 E9000; bench chain / depth / breaks / nloops2 / nloops3 units <= sp
   CROSSCHECK 19.6 -> 1.1 s (oracle_verify materialize memoized). --oracle (CLOSE_CHECK) hard 0 soft 0
   expected 2; vs sp6base hard 0 soft 105 expected 4; DENSE=1 forward-work 0 diffs (28 probe programs) vs
   slice 2; SPARSE + CROSSCHECK + CLOSE_CHECK fast ctest 74/74, 0 E9000.
-- [ ] sp6e4 Held/value (D165): `retain` :1739 keeps one Held per value carrying the RefSet handle (not per ref);
+- [x] sp6e4 Held/value (D165): `retain` :1739 keeps one Held per value carrying the RefSet handle (not per ref);
   `certain` only at message time. Check: chain retains linear (units logged); always-list.
+  Done (`r4ap-sp6e4`, D412 / D413): review nits first (peek keeps `unseen`, changed() drops entries before its
+  charge, super edges dedup per pair; regions unit test, each fails on the old header). Units SPARSE (n, 2n, 4n,
+  8n): chain 2754 / 5451 / 11482 / 26554 (4n/n 4.17, was 4.60), depth 3578 / 7013 / 13883 / 27623 (3.88; 8n <=
+  42963 met), nloops3 9884 / 28427 / 91870 / 324086 (8n <= 325318 met), breaks / nloops2 equal. SPARSE
+  conformance test_borrow_scaling passes (depth 4.58 debt closed). --oracle hard 0 soft 0 expected 4 (loan chain +
+  nested loops, D409; with CLOSE_CHECK expected 2: nested loops refused again, near the budget); vs sp6base hard 0 soft 105 expected 4; DENSE=1 forward-work 0 diffs (28 probe programs) vs
+  main; test_sparse_retains_linear (chain / depth 4n/n <= 4.4).
 - [ ] sp6e5 (renumbered: the oracle-first crosscheck itself landed in sp6e3 slice 2, D410) stale-snapshot
   sample (P2 finds a changed out) -> `validations > 0` test. Check: CROSSCHECK fast ctest 0 E9000; sample test; always-list.
