@@ -103,17 +103,30 @@ Lexical scan(const std::string& text, size_t end) {
     }
     return result;
 }
-// The word at `start` is (part of) the module declaration's name: `module a::b|;` on its own
-// line. A probe there renames the root module: the checker records nothing for it and the
-// recheck refuses its base ("module name"), so it costs full analyses for keywords only (D339).
+// The word at `start` is (part of) the module declaration's name: `module a::b|;`, the file's
+// first token (the parser needs it first; only blanks and comments come before it). A probe there
+// renames the root module: the checker records nothing for it and the recheck refuses its base
+// ("module name"), so it costs full analyses for keywords only (D339). A later `module` line
+// (a body, a comment's text) is not the declaration (D340).
 bool module_name_slot(const std::string& text, size_t start) {
-    size_t line = start;
-    while (line > 0 && text[line - 1] != '\n') {
-        --line;
+    size_t at = 0;
+    while (at < start) {
+        if (text[at] == ' ' || text[at] == '\t' || text[at] == '\r' || text[at] == '\n') {
+            ++at;
+        } else if (text.compare(at, 2, "//") == 0) {
+            at = text.find('\n', at);
+        } else if (text.compare(at, 2, "/*") == 0) {
+            at = text.find("*/", at + 2);
+            at = at == std::string::npos ? at : at + 2;
+        } else {
+            break;
+        }
+        if (at == std::string::npos) {
+            return false;
+        }
     }
-    size_t at = text.find_first_not_of(" \t", line);
     constexpr std::string_view keyword = "module";
-    if (at == std::string::npos || at >= start || text.compare(at, keyword.size(), keyword) != 0) {
+    if (at >= start || text.compare(at, keyword.size(), keyword) != 0) {
         return false;
     }
     at += keyword.size();

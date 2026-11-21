@@ -1367,6 +1367,30 @@ class LspTests(unittest.TestCase):
         self.assertEqual(sorted(i['label'] for i in probed['items']),got)
         self.assertEqual(fresh.stop(),0)
 
+    def test_completion_module_line_that_is_not_the_declaration_probes(self):
+        # D340 (C bench 6 carry): only the file's first token `module` is the declaration; a later
+        # `module` line (a body, after the declaration, in a block comment) is not its name slot.
+        client,path=self.completion_client()
+        for fragment in ('    module ma|','/*x*/ module ma|'):
+            before=client.result('crux/stats',{})
+            self.complete(client,path,fragment)
+            after=client.result('crux/stats',{})
+            self.assertGreater(after['probe_analyses'],before['probe_analyses'],fragment)
+        self.assertEqual(self.complete(client,path,'/*\nmodule ma|\n*/')['items'],[])
+        # A comment before the declaration keeps the slot: no probe.
+        text='// lead\n/* note */ '+self.COMPLETION_MAIN
+        client.version+=1
+        client.notify('textDocument/didChange',{'textDocument':{'uri':uri(path),'version':client.version},
+                                                'contentChanges':[{'text':text}]})
+        self.assertEqual(errors(client.diagnostics(path,client.version)),[])
+        before=client.result('crux/stats',{})
+        got=client.result('textDocument/completion',{'textDocument':{'uri':uri(path)},
+                                                     'position':position(text,text.index('module ma')+9,False)})
+        self.assertEqual(sorted(i['label'] for i in got['items']),
+                         sorted(['fn','pub','const','type','struct','enum','import']))
+        self.assertEqual(client.result('crux/stats',{})['probe_analyses'],before['probe_analyses'])
+        self.assertEqual(client.stop(),0)
+
     def test_completion_probe_body_scope_matches_unscoped_rechecks(self):
         # D270 differential: the same chained probes with the body scope on (other bodies of the
         # multi-body main.cx skipped) and off (every body rechecked) answer item for item alike.

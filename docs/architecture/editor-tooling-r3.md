@@ -374,6 +374,10 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
      keywords (probe kind None) from that analysis, as the probe did. The probe renamed the root module, so it
      ran full and left a probe base every later probe refused ("module name"). Not analyzed yet -> probes as
      before. Notes `### C bench 5`.
+340. D340 (C bench 6 carry): D339's slot = the file's first token `module` (only blanks / comments before
+     it), not any line starting `module` (a body line, a later top-level line probe as before); doc
+     `plain_text` pairs mixed emphasis runs per CommonMark (closer keeps pairing, strong first, rule of 3),
+     unpaired marks stay literal (`**a*` -> `*a`). Notes `### C bench 6`.
 ## Steps: R3b (diagnostics, R1c, CRLF, E2)
 1. [x] [O] Phase-fn split (commit a: no behavior change, ir_snapshot + full Debug identical) -> per-declaration
    recovery, poison, collector, cap, capability key (commit b). Check: multi-error fixtures for each phase (declare,
