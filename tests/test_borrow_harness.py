@@ -151,6 +151,28 @@ class HookTests(unittest.TestCase):
         self.assertEqual([l["verdict"] for l in (bad, good, main)], ["reject"] * 3)
         self.assertNotEqual(bad["code"], "E9000")
 
+    def test_addressed_miss_runs_dense(self):
+        # sp6d3 (D188): FAULT=addressed runs the sparse engine with A = {}, so every body taking a loan on a
+        # local misses the A guard and reruns dense; verdicts, codes and spans == the dense engine. Real A:
+        # no misses.
+        text = (TWO_ERRORS.replace(" fn main() {}", " ") + REJECTED.replace("module hook; ", "")
+                .replace(" fn main() {}", " ") + borrow_shapes.breaks(3) + " fn main() {}")
+        pick = lambda lines: [(l["function"], l["verdict"], l.get("code"), l.get("span")) for l in lines]
+        _, dense = self.check(text, "dense", engine_env={})
+        _, fault = self.check(text, "fault", engine_env={"CRUX_INTERNAL_BORROW_SPARSE": "1",
+                                                         "CRUX_INTERNAL_BORROW_SPARSE_FAULT": "addressed"})
+        _, real = self.check(text, "real", engine_env={"CRUX_INTERNAL_BORROW_SPARSE": "1"})
+        self.assertEqual(fault.returncode, 1, fault.stdout[:1500])
+        self.assertEqual(json.loads(fault.stdout)["diagnostics"], json.loads(dense.stdout)["diagnostics"])
+        self.assertEqual(pick(self.lines("fault")), pick(self.lines("dense")))
+        missed = [l["function"] for l in self.lines("fault") if l.get("miss")]
+        self.assertEqual(missed, ["f", "bad", "g"])
+        self.assertTrue(all(l["engine"] == "sparse" for l in self.lines("fault")))
+        self.assertEqual([l for l in self.lines("real") if l.get("miss")], [])
+        self.assertEqual(pick(self.lines("real")), pick(self.lines("dense")))
+        info = borrow_diff.replay_info({key(l): [l] for l in self.lines("fault")})
+        self.assertTrue(info.endswith("addressed misses 3"), info)
+
     def test_two_phases(self):
         # sp6c (D161 D162): the sparse engine runs phase 1 with the region checks off, then one RPO
         # phase-2 pass over the fixpoint entries; eager sets never go stale (validations 0). The

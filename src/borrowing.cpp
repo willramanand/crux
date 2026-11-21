@@ -100,6 +100,17 @@ uint64_t& borrow_budget() {
     thread_local uint64_t units = UINT64_MAX;
     return units;
 }
+// D186 (sp6d3): true while the sparse engine runs a body. Its states may keep stale references
+// on a local the holder index dropped (index-only prune, sp6d4); the view masks them (a local's
+// references count only while it is indexed) at unite, local_mut and ==.
+bool& stale_masked() {
+    thread_local bool on = false;
+    return on;
+}
+// D188 (sp6d3): a loan whose root is outside A (Graph::addressed) under the sparse engine. Thrown
+// past run() to check_body, which reruns the body dense; not a std::exception, so no handler on
+// the way swallows it.
+struct AddressedMiss {};
 // borrowing.cpp catches only Stop between charge() and run(), so this always reaches run().
 struct WorkBudgetExceeded : std::exception {
     const char* what() const noexcept override {
@@ -695,7 +706,7 @@ class Locals {
     }
     template <class Join>
     static void merge(std::shared_ptr<Node>& a, const std::shared_ptr<Node>& b, int level,
-                      Join& join) {
+                      uint32_t key, Join& join) {
         if (a == b || !b) {
             return;
         }
@@ -710,13 +721,13 @@ class Locals {
                 if (node.leaf.use_count() > 1) {
                     node.leaf = std::make_shared<Local>(*node.leaf);
                 }
-                join(*node.leaf, *b->leaf);
+                join(static_cast<int>(key), *node.leaf, *b->leaf);
             }
             return;
         }
         auto& node = own(a);
-        for (size_t d = 0; d < 16; ++d) {
-            merge(node.child[d], b->child[d], level - 1, join);
+        for (uint32_t d = 0; d < 16; ++d) {
+            merge(node.child[d], b->child[d], level - 1, key | (d << (4 * level)), join);
         }
     }
     static bool equal(const Node* a, const Node* b, int level) {
@@ -793,13 +804,14 @@ class Locals {
         visit(root.get(), height - 1, 0, f);
     }
     // Joins b into this map: shared subtrees are skipped, subtrees only b has are shared in (one
-    // unit each), and join(mine, theirs) runs on each pair of distinct leaves.
+    // unit each), and join(symbol, mine, theirs) runs on each pair of distinct leaves (sp6d3:
+    // the symbol lets the sparse engine mask a side's stale references, D186).
     template <class Join> void merge(const Locals& b, Join join) {
         Locals other = b;
         const int to = std::max(height, other.height);
         grow(to);
         other.grow(to);
-        merge(root, other.root, height - 1, join);
+        merge(root, other.root, height - 1, 0, join);
     }
     bool operator==(const Locals& b) const {
         if (root == b.root && height == b.height) {
@@ -877,6 +889,16 @@ struct StateTraits {
     }
     static void wrote(int id) {
         borrow_sparse::wrote(id);
+    }
+    // D186: stale references are masked only under the sparse engine.
+    static bool masked() {
+        return stale_masked();
+    }
+    static bool has_refs(const Local& local) {
+        return !local.value.references.empty();
+    }
+    static void drop_refs(Local& local) {
+        local.value.references.clear();
     }
     static void join_local(Local& mine, const Local& theirs) {
         if (mine.status != theirs.status) {
@@ -1276,14 +1298,16 @@ Engine borrow_engine() {
 // check_body replay it dense like a real reject, so a test reaches the "dense accepts a sparse
 // reject" branch (the fault stays the body's diagnostic). `=replay_stop` (sp6d3) is `=replay` whose
 // dense replay throws a bare Stop that adds nothing, so a test shows the sparse diagnostics
-// survive.
-enum class Fault { off, on, replay, replay_stop };
+// survive. `=addressed` (D188) raises no E9000: the sparse engine runs with A = {}, so every
+// local-rooted loan misses the A guard and the body reruns dense (its result is the body's).
+enum class Fault { off, on, replay, replay_stop, addressed };
 Fault sparse_fault() {
     static const Fault fault = [] {
         const auto value = environment_value("CRUX_INTERNAL_BORROW_SPARSE_FAULT").value_or("");
         return value == "1"             ? Fault::on
                : value == "replay"      ? Fault::replay
                : value == "replay_stop" ? Fault::replay_stop
+               : value == "addressed"   ? Fault::addressed
                                         : Fault::off;
     }();
     return fault;
@@ -1302,7 +1326,22 @@ class BorrowChecker {
     // with a loan that overlaps it, so access() skips the live-loan scan when no loan that could
     // conflict overlaps the place; without this, a call passing n references costs O(n^2).
     borrow_place::PlaceIndex place_index{charge, returned_origin};
-    void add_loan(Loan loan) {
+    // `signature`: a reference parameter's own loans (analyse), whose root is not a `&` site.
+    void add_loan(Loan loan, bool signature = false) {
+        // D188 A guard: the sparse engine's stale-reference mask (D186) is sound only while every
+        // loan root is in A, so a root outside it reruns the body dense (check_body); CLOSE_CHECK
+        // turns it into E9000. Globals carry no local state; signature loans are not `&` sites.
+        const Root root = loan.path.root;
+        if (engine == Engine::sparse && !signature && (root.is_local() || root.is_parameter()) &&
+            liveness && !liveness->addressed(root.symbol())) {
+            if (close_check()) {
+                source.fail("E9000",
+                            "internal error: loan root outside the addressed set (A) in '" +
+                                function.name + "'",
+                            loan.span);
+            }
+            throw AddressedMiss{};
+        }
         place_index.add_loan(loan.path.root, loan.path.fields, loan.mut);
         record_loan(source, loan.span, loan.mut); // R3d.5 facts hook (D260)
         loans.push_back(std::move(loan));
@@ -3639,6 +3678,15 @@ class BorrowChecker {
                 loan_pool() = loans;
             }
         } scope_pools(id_table, loan_table);
+        struct Mask { // D186: stale references masked while this run is sparse
+            bool saved;
+            explicit Mask(bool on) : saved(std::exchange(stale_masked(), on)) {}
+            Mask(const Mask&) = delete;
+            Mask& operator=(const Mask&) = delete;
+            ~Mask() {
+                stale_masked() = saved;
+            }
+        } scope_mask(engine == Engine::sparse);
         try {
             analyse();
         } catch (const WorkBudgetExceeded&) {
@@ -3653,7 +3701,8 @@ class BorrowChecker {
         // fault hits exactly the bodies analyse() raised nothing on; a rejected body keeps its
         // own error. Raising it before analyse() would leave replaces_parameters unsized, and
         // the E0210 destructor pass indexes [0] (hardening-debt.md, sp6b).
-        if (engine == Engine::sparse && sparse_fault() != Fault::off) {
+        if (engine == Engine::sparse && sparse_fault() != Fault::off &&
+            sparse_fault() != Fault::addressed) {
             const Fault fault = sparse_fault();
             source.fail("E9000",
                         "internal error: forced sparse borrow-engine fault in '" + function.name +
@@ -3690,6 +3739,20 @@ class BorrowChecker {
     // Loop forest + intervals + death lists (borrow-sparse.md sp3, D155), charged as it builds.
     void compute_liveness() {
         cfg = borrow_cfg::build(*function.body);
+        // D401: a reference parameter's signature loans root at the parameter, so a reborrow
+        // through it takes a loan there; A holds those parameters too.
+        auto& addressed = cfg.addressed;
+        for (const auto& parameter : function.parameters) {
+            if (parameter.type.contains_borrow()) {
+                addressed.insert(
+                    std::lower_bound(addressed.begin(), addressed.end(), parameter.symbol),
+                    parameter.symbol);
+            }
+        }
+        addressed.erase(std::unique(addressed.begin(), addressed.end()), addressed.end());
+        if (engine == Engine::sparse && sparse_fault() == Fault::addressed) {
+            addressed.clear(); // test fault: A = {} (D188)
+        }
         liveness.emplace(cfg, charge);
         const auto& work = liveness->work;
         if (liveness_work_report()) {
@@ -3721,7 +3784,8 @@ class BorrowChecker {
                 for (auto& [at, kind] : paths) {
                     Path path{Root::parameter(parameter.symbol), {}};
                     int id = next_loan(parameter.span);
-                    add_loan({std::move(path), kind == Type::MutableReference, parameter.span});
+                    add_loan({std::move(path), kind == Type::MutableReference, parameter.span},
+                             true);
                     value.references.add({id, {id}, std::move(at)});
                 }
             }
@@ -3756,7 +3820,8 @@ class BorrowChecker {
 struct Replay {
     std::optional<Diagnostic> sparse_first;
     uint64_t sparse_units = 0, micros = 0;
-    bool out_of_budget = false; // the dense replay ran out of the shared budget (E0002 dropped)
+    bool out_of_budget = false;  // the dense replay ran out of the shared budget (E0002 dropped)
+    bool addressed_miss = false; // D188: a loan root outside A; the body was rerun dense
 };
 uint64_t elapsed_micros(std::chrono::steady_clock::time_point start) {
     return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
@@ -3784,6 +3849,15 @@ void check_body(Source& source, Function& function, Program& program, Replay& re
     } const mark;
     try {
         BorrowChecker(source, function, program, engine).run();
+        return;
+    } catch (const AddressedMiss&) {
+        // D188: the dense rerun's result is the body's whole result (verdict, diagnostics,
+        // facts); it continues the sparse run's meter (one budget per body, D184).
+        source.diagnostics.erase(source.diagnostics.begin() + static_cast<std::ptrdiff_t>(first),
+                                 source.diagnostics.end());
+        mark.cut();
+        replay.addressed_miss = true;
+        BorrowChecker(source, function, program, Engine::dense, borrow_work()).run();
         return;
     } catch (const Stop&) {
         if (engine != Engine::sparse || source.diagnostics.size() <= first ||
@@ -3893,6 +3967,9 @@ class BorrowLog {
                     "],\"units\":" + std::to_string(units - replay.sparse_units) +
                     ",\"us\":" + std::to_string(replay.micros) +
                     (replay.out_of_budget ? ",\"out\":true}" : "}");
+        }
+        if (replay.addressed_miss) {
+            line += ",\"miss\":true";
         }
         line += ",\"units\":" + std::to_string(units) +
                 ",\"engine\":" + (borrow_engine() == Engine::sparse ? "\"sparse\"" : "\"dense\"") +

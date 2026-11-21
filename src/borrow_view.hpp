@@ -14,7 +14,8 @@
 // not interpret: Locals (find / at / set / erase / for_each / merge / ==), Local, Ids (IdSet),
 // Held, Deferred, charge(units), facts(Deferred), join_local(Local&, const Local&),
 // join_deferred(std::vector<Deferred>&, const std::vector<Deferred>&), wrote(id) (each local def
-// the mutators make: the sp5 sparse shadow's version log).
+// the mutators make: the sp5 sparse shadow's version log), masked() / has_refs(Local) /
+// drop_refs(Local&) (D186 stale-reference mask, on under the sparse engine).
 
 #include <algorithm>
 #include <cstddef>
@@ -57,8 +58,18 @@ template <class Traits> class Dense {
     const Local& local_at(int id) const {
         return storage.at(id);
     }
+    // D186 revive: under the mask a local the holder index dropped has no references; writing
+    // it clears the stale ones first (dense had cleared them at the prune).
     Local& local_mut(int id) {
         Traits::wrote(id);
+        if (Traits::masked()) {
+            const Local* now = storage.find(id);
+            if (now && Traits::has_refs(*now) && !borrowers_.contains(id)) {
+                Local& local = storage.at(id);
+                Traits::drop_refs(local);
+                return local;
+            }
+        }
         return storage.at(id);
     }
     void set_local(int id, Local local) {
@@ -156,13 +167,17 @@ template <class Traits> class Dense {
         reachable_ = reachable;
     }
 
+    // D189: under the mask the raw storage (stale references included) plus the holder index
+    // (interned: one id compare); stricter than the masked view, so it can only cost extra runs.
     bool operator==(const Dense& other) const {
         Traits::charge(1 + other.held_.size() + other.deferred_.size());
         return held_results_ == other.held_results_ && reachable_ == other.reachable_ &&
-               held_ == other.held_ && deferred_ == other.deferred_ && storage == other.storage;
+               held_ == other.held_ && deferred_ == other.deferred_ &&
+               (!Traits::masked() || borrowers_ == other.borrowers_) && storage == other.storage;
     }
 
-    // Joins b into a (D105): locals both share are skipped; join_local charges each pair.
+    // Joins b into a (D105): locals both share are skipped; join_local charges each pair. Under
+    // the mask (D186) a side that does not index a local adds none of its stale references.
     static Dense unite(Dense a, const Dense& b) {
         if (!a.reachable_) {
             return b;
@@ -175,8 +190,24 @@ template <class Traits> class Dense {
         if (!a.deferred_.empty() || !b.deferred_.empty()) {
             Traits::join_deferred(a.deferred_, b.deferred_);
         }
-        a.storage.merge(b.storage,
-                        [](Local& mine, const Local& theirs) { Traits::join_local(mine, theirs); });
+        if (!Traits::masked()) {
+            a.storage.merge(b.storage, [](int, Local& mine, const Local& theirs) {
+                Traits::join_local(mine, theirs);
+            });
+        } else {
+            a.storage.merge(b.storage, [&](int id, Local& mine, const Local& theirs) {
+                if (Traits::has_refs(mine) && !a.borrowers_.contains(id)) {
+                    Traits::drop_refs(mine);
+                }
+                if (Traits::has_refs(theirs) && !b.borrowers_.contains(id)) {
+                    Local unindexed = theirs;
+                    Traits::drop_refs(unindexed);
+                    Traits::join_local(mine, unindexed);
+                    return;
+                }
+                Traits::join_local(mine, theirs);
+            });
+        }
         a.borrowers_.merge(b.borrowers_);
         a.pending_.merge(b.pending_);
         Traits::charge(b.touched_.size());

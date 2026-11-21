@@ -247,12 +247,15 @@ def report(stats, counts, diffs, sizes, labels):
 def replay_info(records):
     """D182: candidate bodies the sparse engine rejected and replayed with the dense engine; `differs` = the
     sparse engine's own first error (code or span) is not the replayed diagnostic. Informational, never a
-    difference: it keeps sparse error-path bugs visible while the diagnostics come from the replay."""
+    difference: it keeps sparse error-path bugs visible while the diagnostics come from the replay.
+    `addressed misses` (D188, sp6d3): bodies whose loan root fell outside A and were rerun dense."""
     rows = [r for value in records.values() for r in value if "replay" in r]
     differs = sum(1 for r in rows if (r["replay"]["code"], r["replay"]["span"]) != (r.get("code"), r.get("span")))
     ms = sum(r["replay"]["us"] for r in rows) / 1000
     units = sum(r["replay"]["units"] for r in rows)
-    return f"info: replays {len(rows)} ({ms:.1f} ms, {units} units), sparse first error differs {differs}"
+    misses = sum(1 for value in records.values() for r in value if r.get("miss"))
+    return (f"info: replays {len(rows)} ({ms:.1f} ms, {units} units), sparse first error differs {differs}, "
+            f"addressed misses {misses}")
 
 
 def main(argv=None):

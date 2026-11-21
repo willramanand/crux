@@ -87,6 +87,8 @@ class Builder {
             address_root(*e.args[0]);
         } else if (e.kind == Expr::Temporary && e.symbol >= 0) {
             graph.addressed.push_back(e.symbol);
+        } else if (e.kind == Expr::Index && !e.args.empty() && e.args[0]) {
+            address_root(*e.args[0]); // D401: the base is held (a shared loan) while the index runs
         }
         if (e.kind == Expr::Match) {
             if (e.args[0]->type.reference()) {
@@ -126,6 +128,10 @@ class Builder {
             emit({Instruction::Kill, st.symbol});
             break;
         case Stmt::Assign:
+            if (st.place && st.place->kind != Expr::Name) {
+                address_root(
+                    *st.place); // D401: a projected target is reserved (a loan on its root)
+            }
             value(st.place, st.op == "=");
             value(st.expr);
             if (st.place->kind == Expr::Name && st.op == "=") {
