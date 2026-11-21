@@ -205,11 +205,12 @@ class HookTests(unittest.TestCase):
         text = ("module hook; fn noop() {} fn ok(c: bool) { " + prefix + "discard r; } fn bad(c: bool) { "
                 + prefix + "a = 1; discard r; } fn main() {}")
         pick = lambda lines: [(l["function"], l["verdict"], l.get("code")) for l in lines]
-        _, dense = self.check(text, "dense", "--borrow-work-scale", "1", engine_env={})
+        # Both sides pin the hooks that charge extra units (CLOSE_CHECK) or run a shadow, so units compare exactly.
+        hooks = {"CRUX_INTERNAL_CLOSE_CHECK": "0", "CRUX_INTERNAL_SPARSE_CROSSCHECK": "0"}
+        _, dense = self.check(text, "dense", "--borrow-work-scale", "1", engine_env=dict(hooks))
         _, fault = self.check(text, "fault", "--borrow-work-scale", "1",
                               engine_env={"CRUX_INTERNAL_BORROW_SPARSE": "1",
-                                          "CRUX_INTERNAL_BORROW_SPARSE_FAULT": "addressed",
-                                          "CRUX_INTERNAL_CLOSE_CHECK": "0"})
+                                          "CRUX_INTERNAL_BORROW_SPARSE_FAULT": "addressed", **hooks})
         self.assertEqual(fault.returncode, 1, fault.stdout[:1500])
         self.assertEqual(json.loads(fault.stdout)["diagnostics"], json.loads(dense.stdout)["diagnostics"])
         self.assertEqual(pick(self.lines("fault")), pick(self.lines("dense")))
