@@ -14,6 +14,7 @@
 #include "doc/check.hpp"
 #include "doc/html.hpp"
 #include "doc/model.hpp"
+#include "natvis.hpp"
 #include "noop.hpp"
 #include "runtime_embed.hpp"
 #include "stack.hpp"
@@ -1166,8 +1167,12 @@ static int run_compiler(int argc, char** argv) {
                 // The executable records the published PDB name, not the staged one.
                 auto pdb_name = output.filename();
                 pdb_name.replace_extension(".pdb");
+                // H1.3b (D500): the Crux natvis views (fixed + this program's payload enums)
+                // go into the PDB; they change the PDB only, never the objects or the exe code.
+                const auto natvis = staging.path / "crux.natvis";
+                write_file(natvis, natvis_for(program, embedded_natvis()));
                 link_extra = {"/DEBUG:GHASH", "/PDB:" + staged_pdb.path.string(),
-                              "/PDBALTPATH:" + pdb_name.string()};
+                              "/PDBALTPATH:" + pdb_name.string(), "/NATVIS:" + natvis.string()};
             }
             const auto link_args = link_command(link_inputs, staged_output.path,
                                                 staging.path / "link.rsp", link_extra);

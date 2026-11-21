@@ -10,4 +10,6 @@ std::string_view embedded_runtime(std::string_view llvm_triple, bool optimized,
                                   bool trace_resources);
 // The triple the embedded objects were built for; empty when there are none.
 std::string_view embedded_runtime_triple();
+// H1.3b: runtime/debug/crux.natvis as shipped (the fixed views; D500).
+std::string_view embedded_natvis();
 } // namespace crux

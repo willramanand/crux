@@ -101,6 +101,7 @@ file(GLOB CRUX_IDENTITY_INPUTS CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/third_party/tomlplusplus/*.hpp")
 list(APPEND CRUX_IDENTITY_INPUTS "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt"
   "${CMAKE_CURRENT_SOURCE_DIR}/runtime/panic.c" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed_runtime.cmake"
+  "${CMAKE_CURRENT_SOURCE_DIR}/runtime/debug/crux.natvis" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed_text.cmake"
   "${CMAKE_CURRENT_SOURCE_DIR}/scripts/link_command.cmake" "${CMAKE_CURRENT_SOURCE_DIR}/third_party/llvm/MANIFEST")
 list(SORT CRUX_IDENTITY_INPUTS)
 string(REPLACE ";" "\n" CRUX_IDENTITY_LIST "${CRUX_IDENTITY_INPUTS}")
@@ -172,7 +173,16 @@ if(CRUX_RUNTIME_TRIPLE)
 else()
   file(WRITE "${CRUX_RUNTIME_INC}" "// No native backend on this host: no embedded runtime.\n")
 endif()
-add_library(crux_runtime STATIC src/runtime_embed.cpp "${CRUX_RUNTIME_INC}")
+# H1.3b: the natvis views every Windows debug link embeds in its PDB (D500).
+set(CRUX_NATVIS_INC "${CMAKE_CURRENT_BINARY_DIR}/generated/natvis.inc")
+add_custom_command(
+  OUTPUT "${CRUX_NATVIS_INC}"
+  COMMAND "${CMAKE_COMMAND}" "-DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/runtime/debug/crux.natvis"
+          "-DOUTPUT=${CRUX_NATVIS_INC}" -DNAME=natvis_text -P "${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed_text.cmake"
+  DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/runtime/debug/crux.natvis" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed_text.cmake"
+  COMMENT "Embedding crux.natvis"
+  VERBATIM)
+add_library(crux_runtime STATIC src/runtime_embed.cpp "${CRUX_RUNTIME_INC}" "${CRUX_NATVIS_INC}")
 target_include_directories(crux_runtime PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_options(crux_runtime PRIVATE -Wall -Wextra -Wconversion -Wshadow)
 # BLAKE3 (fast-builds P1c 14a, D39): vendored C, third_party/blake3/MANIFEST. SIMD sources get
@@ -210,7 +220,7 @@ endif()
 if(WIN32)
   target_link_libraries(crux_blake3 PUBLIC bcrypt advapi32)
 endif()
-add_library(crux_frontend STATIC src/source.cpp src/hash.cpp src/build_cache.cpp src/file_system.cpp src/process_capture.cpp src/source_plan.cpp src/ir_failure.cpp src/parser.cpp src/modules.cpp src/checker.cpp src/borrowing.cpp src/lowering/builder.cpp src/lowering/text_sink.cpp src/lowering/ir.cpp src/lowering/types.cpp src/lowering/abi.cpp src/lowering/expressions.cpp src/lowering/statements.cpp src/lowering/module.cpp src/lowering/debug_types.cpp src/formatter.cpp src/formatter_config.cpp src/target.cpp src/stack.cpp src/crash.cpp src/resolution.cpp src/borrow_cfg.cpp src/borrow_place.cpp src/borrow_ssa.cpp src/analysis_session.cpp src/doc/doc_comment.cpp src/doc/check.cpp src/doc/model.cpp src/doc/json.cpp src/doc/markdown.cpp src/doc/html.cpp src/doc/editor.cpp src/lsp_json.cpp src/diagnostic_index.cpp)
+add_library(crux_frontend STATIC src/source.cpp src/hash.cpp src/build_cache.cpp src/file_system.cpp src/process_capture.cpp src/source_plan.cpp src/ir_failure.cpp src/parser.cpp src/modules.cpp src/checker.cpp src/borrowing.cpp src/lowering/builder.cpp src/lowering/text_sink.cpp src/lowering/ir.cpp src/lowering/types.cpp src/lowering/abi.cpp src/lowering/expressions.cpp src/lowering/statements.cpp src/lowering/module.cpp src/lowering/debug_types.cpp src/natvis.cpp src/formatter.cpp src/formatter_config.cpp src/target.cpp src/stack.cpp src/crash.cpp src/resolution.cpp src/borrow_cfg.cpp src/borrow_place.cpp src/borrow_ssa.cpp src/analysis_session.cpp src/doc/doc_comment.cpp src/doc/check.cpp src/doc/model.cpp src/doc/json.cpp src/doc/markdown.cpp src/doc/html.cpp src/doc/editor.cpp src/lsp_json.cpp src/diagnostic_index.cpp)
 find_package(Threads REQUIRED)
 target_link_libraries(crux_frontend PUBLIC Threads::Threads crux_blake3)
 target_include_directories(crux_frontend PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
@@ -245,6 +255,9 @@ target_link_libraries(crux PRIVATE crux_tool)
 target_include_directories(crux SYSTEM PRIVATE third_party/tomlplusplus)
 target_compile_options(crux PRIVATE -Wall -Wextra -Wconversion -Wshadow)
 install(TARGETS cruxc crux RUNTIME DESTINATION bin)
+# H1.3b debugger formatters (docs/TOOLCHAIN.md "Debugger formatters").
+install(FILES runtime/debug/crux.natvis runtime/debug/crux_lldb.py runtime/debug/crux_gdb.py
+  DESTINATION share/crux/debug)
 install(FILES third_party/tomlplusplus/LICENSE third_party/tomlplusplus/NOTICE.md DESTINATION share/licenses/crux/tomlplusplus)
 install(FILES third_party/llvm/LICENSE.TXT DESTINATION share/licenses/crux RENAME LICENSE-LLVM.txt)
 install(FILES third_party/blake3/LICENSE_A2 DESTINATION share/licenses/crux RENAME LICENSE-BLAKE3.txt)
@@ -376,7 +389,7 @@ if(BUILD_TESTING)
   # gdb / cdb under label debugger-ext (D292: gates.ps1 G11, excluded from G3 / G4; missing = FAIL).
   get_filename_component(CRUX_DEBUG_LLVM_BIN "${CRUX_CLANG}" DIRECTORY)
   find_program(CRUX_LLDB NAMES lldb-23 lldb HINTS "${CRUX_DEBUG_LLVM_BIN}")
-  foreach(mode code remap corpus lldb lldb-vars lldb-enums lldb-arrays)
+  foreach(mode code remap corpus lldb lldb-vars lldb-enums lldb-arrays lldb-formatters natvis)
     add_test(NAME debug-info-${mode} COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_debugger.py"
       "$<TARGET_FILE:cruxc>" "${CRUX_DEBUG_LLVM_BIN}" "${CMAKE_CURRENT_BINARY_DIR}/test-debug-${mode}" ${mode} "${CRUX_LLDB}")
     set_tests_properties(debug-info-${mode} PROPERTIES LABELS fast TIMEOUT 300)

@@ -2,6 +2,7 @@
 
 namespace crux {
 namespace {
+#include "natvis.inc"
 #include "runtime_objects.inc"
 
 #ifdef CRUX_RUNTIME_TRIPLE
@@ -10,6 +11,10 @@ template <size_t N> std::string_view bytes(const unsigned char (&object)[N]) {
 }
 #endif
 } // namespace
+
+std::string_view embedded_natvis() {
+    return {reinterpret_cast<const char*>(natvis_text), sizeof(natvis_text)};
+}
 
 std::string_view embedded_runtime_triple() {
 #ifdef CRUX_RUNTIME_TRIPLE

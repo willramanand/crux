@@ -15,6 +15,10 @@ MODE:
             enums, optionals, results, a recursive `own` list node, if-let / arm bindings (D296).
   lldb-arrays DEBUGGER = lldb: tests/debugger/arrays.cx at --debug=full O0 prints fixed arrays
             (nested, of structs), a view's len + elements via ptr, real fn signatures (H1.2c).
+  lldb-formatters DEBUGGER = lldb: runtime/debug/crux_lldb.py loaded, views / payload enums /
+            optionals / results / i8 print formatted (H1.3b).
+  natvis    runtime/debug/crux.natvis is well-formed natvis; Windows: the debug PDB embeds it +
+            one entry per payload enum (D500).
   pdb       (Windows) the PDB is published with the executable under `<out>.pdb`, which the
             executable names; nothing staged is left; --debug=none retires it.
   lldb | gdb | cdb
@@ -374,6 +378,136 @@ def check_arrays(debugger: str, cruxc: str, work: Path) -> int:
     return failures
 
 
+FORMATTERS = HERE.parent / "runtime" / "debug"
+
+
+def formatter_cases(kind: str) -> list[tuple[Path, str, int, list[str], list[str]]]:
+    """(source, file, line, expressions, expected) per fixture, as `kind` prints them formatted
+    (H1.3b): a view lists its elements, an enum only its active variant, optional / result
+    read as some / none / ok / err, i8 / u8 as numbers (D295)."""
+    if kind == "lldb":
+        return [
+            (ENUMS, "enums.cx", ENUMS_RETURN_LINE, ["shape", "round", "some", "none", "good", "bad"],
+             ["shape = rect {\n  width = 3\n  height = 9000000000\n}", "round = circle {\n  radius = 5\n}",
+              "(Optional<i32>) some = some(11)", "(Optional<i32>) none = none\n", "good = ok(7) {\n  ok = 7\n}",
+              "bad = err(invalid) {\n  err = invalid\n}"]),
+            (ARRAYS, "arrays.cx", ARRAYS_TOTAL_LINE, ["view"],
+             ["(Slice<i32>) view = len=2 {\n  [0] = 20\n  [1] = 30\n}"]),
+            (VARS, "vars.cx", VARS_INNER_LINE, ["small", "byte"], ["small = -5", "byte = 200"]),
+        ]
+    if kind == "gdb":
+        return [
+            (ENUMS, "enums.cx", ENUMS_RETURN_LINE, ["shape", "round", "some", "none", "good", "bad"],
+             ["rect", "width = 3", "height = 9000000000", "circle", "radius = 5", "some", "value = 11",
+              "none", "ok = 7", "err = invalid"]),
+            (ARRAYS, "arrays.cx", ARRAYS_TOTAL_LINE, ["view"], ["len=2", "20, 30"]),
+            (VARS, "vars.cx", VARS_INNER_LINE, ["small", "byte"], ["= -5", "= 200"]),
+        ]
+    # cdb: natvis from the PDB (`dx` applies visualizers).
+    return [
+        (ENUMS, "enums.cx", ENUMS_RETURN_LINE, ["shape", "round", "some", "none", "good", "bad"],
+         ["rect", "circle", "some(11)", "none", "ok(7)", "err(invalid)"]),
+        (ARRAYS, "arrays.cx", ARRAYS_TOTAL_LINE, ["view"], ["[len]", "[0]", "20", "[1]", "30"]),
+    ]
+
+
+def formatter_session(kind: str, debugger: str, exe: Path, file: str, line: int,
+                      expressions: list[str]) -> list[str]:
+    if kind == "lldb":
+        command = [debugger, "-b", "-o", f"command script import {FORMATTERS / 'crux_lldb.py'}",
+                   "-o", f"b {file}:{line}", "-o", "run"]
+        for expression in expressions:
+            command += ["-o", f"frame variable {expression}"]
+        return command + ["-o", "kill", str(exe)]
+    if kind == "gdb":
+        command = [debugger, "-batch", "-ex", f"source {FORMATTERS / 'crux_gdb.py'}",
+                   "-ex", f"break {file}:{line}", "-ex", "run"]
+        for expression in expressions:
+            command += ["-ex", f"print {expression}"]
+        return command + [str(exe)]
+    shown = "; ".join(f"dx -r1 {expression}" for expression in expressions)
+    return [debugger, "-lines", "-c", f"bp `{file}:{line}`; g; {shown}; q", str(exe)]
+
+
+def check_formatters(kind: str, debugger: str, cruxc: str, work: Path) -> int:
+    # H1.3b: the shipped formatters (lldb / gdb scripts, natvis in the PDB) print each kind.
+    if not debugger or not Path(debugger).exists() and shutil.which(debugger) is None:
+        return fail(f"{kind} not found: {INSTALL[kind]}")
+    environment = lldb_environment() if kind == "lldb" else dict(os.environ)
+    failures = 0
+    for source, file, line, expressions, expected in formatter_cases(kind):
+        exe = work / f"formatted-{kind}-{source.stem}{EXE}"
+        build(cruxc, source, exe, work / f"cache-formatted-{kind}-{source.stem}", "--debug=full")
+        result = subprocess.run(formatter_session(kind, debugger, exe, file, line, expressions),
+                                capture_output=True, text=True, timeout=180, env=environment,
+                                stdin=subprocess.DEVNULL)
+        output = (result.stdout + result.stderr).replace("\r\n", "\n")
+        missing = [e for e in expected if e not in output]
+        if missing:
+            failures += fail(f"{kind} formatters {file}:{line}: missing {missing} in:\n{output[-4000:]}")
+        else:
+            print(f"{kind} formatters {file}:{line}: {len(expected)} values")
+    return failures
+
+
+NATVIS_ELEMENTS = {"AutoVisualizer", "Type", "DisplayString", "Expand", "Item", "ArrayItems", "Size",
+                   "ValuePointer", "ExpandedItem"}
+
+
+def natvis_errors(text: str, where: str) -> list[str]:
+    """Well-formed + only the natvis 2010 elements cruxc uses, all in its namespace."""
+    import xml.etree.ElementTree as ElementTree
+    namespace = "{http://schemas.microsoft.com/vstudio/debugger/natvis/2010}"
+    try:
+        root = ElementTree.fromstring(text)
+    except ElementTree.ParseError as error:
+        return [f"{where}: not well-formed: {error}"]
+    errors = []
+    for element in root.iter():
+        if not element.tag.startswith(namespace) or element.tag[len(namespace):] not in NATVIS_ELEMENTS:
+            errors.append(f"{where}: unexpected element {element.tag}")
+    if root.tag != namespace + "AutoVisualizer":
+        errors.append(f"{where}: root is {root.tag}")
+    for entry in root.iter(namespace + "Type"):
+        if not entry.get("Name"):
+            errors.append(f"{where}: Type without Name")
+    return errors
+
+
+def check_natvis(cruxc: str, llvm_bin: Path, work: Path) -> int:
+    # H1.3b (D500): the shipped natvis is well-formed; on Windows a debug PDB carries it plus one
+    # entry per payload enum (not per C-like enum / result shape), and debug off links no natvis.
+    shipped = (FORMATTERS / "crux.natvis").read_text(encoding="utf-8")
+    errors = natvis_errors(shipped, "crux.natvis")
+    if os.name == "nt":
+        exe = work / f"natvis{EXE}"
+        build(cruxc, ENUMS, exe, work / "cache-natvis", "--debug=full")
+        pdbutil = str(llvm_bin / "llvm-pdbutil")
+        streams = subprocess.run([pdbutil, "dump", "-streams", str(exe.with_suffix(".pdb"))],
+                                 capture_output=True, text=True, timeout=120).stdout
+        found = re.search(r"Stream (\d+) .*Named Stream \"/src/files/[^\"]*crux\.natvis\"", streams)
+        if not found:
+            errors.append(f"PDB has no crux.natvis stream:\n{streams[-2000:]}")
+        else:
+            out = work / "linked.natvis"
+            subprocess.run([pdbutil, "export", f"--stream={found.group(1)}", f"--out={out}",
+                            str(exe.with_suffix(".pdb"))], capture_output=True, timeout=120, check=True)
+            linked = out.read_text(encoding="utf-8")
+            errors += natvis_errors(linked, "linked natvis")
+            for want in ('<Type Name="enums::Shape">', '<ExpandedItem Condition="tag == 2">rect</ExpandedItem>',
+                         '<DisplayString Condition="tag == 0">empty</DisplayString>', 'Name="Slice&lt;*&gt;"'):
+                if want not in linked:
+                    errors.append(f"linked natvis lacks {want}")
+            for unwanted in ('Name="enums::Color"', 'Name="Result&lt;i32', "crux:enums"):
+                if unwanted in linked:
+                    errors.append(f"linked natvis has {unwanted}")
+    for error in errors:
+        fail(error)
+    if not errors:
+        print("natvis: shipped + linked well-formed, payload enum entries present")
+    return len(errors)
+
+
 def main() -> int:
     if len(sys.argv) < 5:
         print(__doc__, file=sys.stderr)
@@ -394,8 +528,17 @@ def main() -> int:
         return check_enums(sys.argv[5] if len(sys.argv) > 5 else "", cruxc, work)
     if mode == "lldb-arrays":
         return check_arrays(sys.argv[5] if len(sys.argv) > 5 else "", cruxc, work)
+    if mode == "lldb-formatters":
+        return check_formatters("lldb", sys.argv[5] if len(sys.argv) > 5 else "", cruxc, work)
+    if mode == "natvis":
+        return check_natvis(cruxc, llvm_bin, work)
     if mode in INSTALL:
-        return check_debugger(mode, sys.argv[5] if len(sys.argv) > 5 else "", cruxc, work)
+        # gdb / cdb (debugger-ext): frames, then the shipped formatters / natvis (H1.3b).
+        debugger = sys.argv[5] if len(sys.argv) > 5 else ""
+        failures = check_debugger(mode, debugger, cruxc, work)
+        if mode != "lldb" and Path(debugger or "missing").exists():
+            failures += check_formatters(mode, debugger, cruxc, work)
+        return failures
     return fail(f"unknown mode {mode}")
 
 

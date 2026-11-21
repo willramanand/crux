@@ -125,6 +125,9 @@ std::shared_ptr<const DebugType> Backend::debug_type(const Type& type) {
     } else if (type.form == Type::Optional) {
         // D296: `{tag: none | some (u8), value: T}` as stored (i1 tag, natural layout).
         made->kind = DebugType::Struct;
+        // D501: named `Optional<T>` (not `T?`) so one natvis wildcard entry and the lldb / gdb
+        // name regexes match every optional, like `Result<T, E>` / `Slice<T>`.
+        made->name = "Optional<" + display_type(*type.element) + ">";
         made->members.push_back(
             {"tag", 0, tag("crux.optional.tag", "OptionalTag", 8, {{"none", 0}, {"some", 1}})});
         const auto element = storage_layout(program, *type.element);

@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Crux debugger views for Visual Studio / cdb / WinDbg (H1.3b, debug-sanitizers.md H1.3).
+     cruxc embeds this file and links it into every Windows debug PDB (/NATVIS); the
+     per-program payload-enum entries are appended where the marker below stands (D500).
+     Shapes as stored (D296, D297): views {ptr, len}; optionals {tag, value}; results
+     {tag, ok, err}; payload enums {tag, <Variant>: {fields}...}. -->
+<AutoVisualizer xmlns="http://schemas.microsoft.com/vstudio/debugger/natvis/2010">
+  <Type Name="Slice&lt;*&gt;">
+    <DisplayString>{{ len={len} }}</DisplayString>
+    <Expand>
+      <Item Name="[len]">len</Item>
+      <ArrayItems>
+        <Size>len</Size>
+        <ValuePointer>ptr</ValuePointer>
+      </ArrayItems>
+    </Expand>
+  </Type>
+  <Type Name="SliceMut&lt;*&gt;">
+    <DisplayString>{{ len={len} }}</DisplayString>
+    <Expand>
+      <Item Name="[len]">len</Item>
+      <ArrayItems>
+        <Size>len</Size>
+        <ValuePointer>ptr</ValuePointer>
+      </ArrayItems>
+    </Expand>
+  </Type>
+  <Type Name="Optional&lt;*&gt;">
+    <DisplayString Condition="tag == 0">none</DisplayString>
+    <DisplayString>some({value})</DisplayString>
+    <Expand>
+      <Item Name="value" Condition="tag == 1">value</Item>
+    </Expand>
+  </Type>
+  <Type Name="Result&lt;*,*&gt;">
+    <DisplayString Condition="tag == 0" Optional="true">ok({ok})</DisplayString>
+    <DisplayString Condition="tag == 0">ok</DisplayString>
+    <DisplayString>err({err})</DisplayString>
+    <Expand>
+      <Item Name="ok" Condition="tag == 0" Optional="true">ok</Item>
+      <Item Name="err" Condition="tag == 1">err</Item>
+    </Expand>
+  </Type>
+  <!-- crux:enums -->
+</AutoVisualizer>
