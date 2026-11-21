@@ -1,26 +1,31 @@
 #pragma once
 
-// Sparse shadow of the loan pass (borrow-sparse.md sp5, D173, slice 1). The dense forward pass
-// still decides; the shadow keeps facts per version beside it and CRUX_INTERNAL_SPARSE_CROSSCHECK=1
+// Sparse shadow of the loan pass (borrow-sparse.md sp5, D173). The dense forward pass still
+// decides; the shadow keeps facts per version beside it and CRUX_INTERNAL_SPARSE_CROSSCHECK=1
 // compares them with the dense State at every forward step (mismatch -> E9000).
 //
-// Versions (slice 1): a block's run defines one version per (out edge, symbol) it wrote, the
-// symbols Dense's named mutators reported (`set_local` / `local_mut` / `erase_local`, sp4 seam,
+// Versions: a block's run defines one version per (out edge, symbol) it wrote, the symbols
+// Dense's named mutators reported (`set_local` / `local_mut` / `erase_local`, sp4 seam,
 // Traits::wrote). A block entry holds one phi version per symbol: the join of each reachable
 // predecessor edge's reaching version (that edge's def, else the predecessor's entry phi), in
 // predecessor order; a loop head first takes its previous phi (the dense `unite(entry, joined)`).
 // Symbols a block never writes carry their entry phi through it, so a step's sparse view of a
 // local is its in-block def (taken from the step's state) or the entry phi.
 //
-// Slice 2 (Steps sp5): Steensgaard may-defs (D174), def-use worklist with phi difference
-// propagation (only the changed operand joins), loan regions; this slice computes each entry phi
-// for every symbol of the dense entry (the dense per-run cost, test hook only).
+// Slice 2 (D158): the reaching versions of a block entry / out edge form one persistent map
+// (`Facts`, a path-copied 16-way trie keyed by symbol id, leaves shared between versions). An
+// out edge = entry map + the block's defs (path copies, one per write); an entry phi starts
+// from the first reachable predecessor's map and joins only the symbols where another
+// operand's map differs (`diff` skips shared subtrees) -> phi work ~ changed operands, not
+// every dense local per run. Steensgaard may-defs (D174) + static versions + loan regions stay
+// open (sp5 slice 3).
 
+#include <array>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
-#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -41,46 +46,120 @@ inline void wrote(int id) {
     }
 }
 
+// Persistent map symbol id -> shared value; copies are O(1), a set path-copies 8 nodes.
+template <class Local> class Facts {
+  public:
+    using Leaf = std::shared_ptr<const Local>;
+
+    const Local* get(int id) const {
+        const Node* node = root_.get();
+        const auto key = static_cast<uint32_t>(id);
+        for (int level = 0; node && level < depth; ++level) {
+            node = node->kids[digit(key, level)].get();
+        }
+        return node ? node->leaf.get() : nullptr;
+    }
+    Leaf leaf(int id) const {
+        const Node* node = root_.get();
+        const auto key = static_cast<uint32_t>(id);
+        for (int level = 0; node && level < depth; ++level) {
+            node = node->kids[digit(key, level)].get();
+        }
+        return node ? node->leaf : Leaf();
+    }
+    void set(int id, Leaf leaf) {
+        root_ = set(root_.get(), static_cast<uint32_t>(id), 0, std::move(leaf));
+    }
+    // f(id, mine, theirs) for every id whose leaf differs (by identity) between the maps.
+    template <class F> void diff(const Facts& other, F f) const {
+        diff(root_.get(), other.root_.get(), 0, 0, f);
+    }
+
+  private:
+    static constexpr int depth = 8, bits = 4;
+    struct Node {
+        std::array<std::shared_ptr<const Node>, 1u << bits> kids;
+        Leaf leaf;
+    };
+    static uint32_t digit(uint32_t key, int level) {
+        return (key >> ((depth - 1 - level) * bits)) & ((1u << bits) - 1);
+    }
+    static std::shared_ptr<const Node> set(const Node* node, uint32_t key, int level, Leaf leaf) {
+        auto copy = node ? std::make_shared<Node>(*node) : std::make_shared<Node>();
+        if (level == depth) {
+            copy->leaf = std::move(leaf);
+        } else {
+            const auto at = digit(key, level);
+            copy->kids[at] = set(copy->kids[at].get(), key, level + 1, std::move(leaf));
+        }
+        return copy;
+    }
+    template <class F>
+    static void diff(const Node* a, const Node* b, int level, uint32_t key, F& f) {
+        if (a == b) {
+            return;
+        }
+        if (level == depth) {
+            const Local* mine = a ? a->leaf.get() : nullptr;
+            const Local* theirs = b ? b->leaf.get() : nullptr;
+            if (mine != theirs) {
+                f(static_cast<int>(key), a ? a->leaf : Leaf(), b ? b->leaf : Leaf());
+            }
+            return;
+        }
+        for (uint32_t i = 0; i < (1u << bits); ++i) {
+            diff(a ? a->kids[i].get() : nullptr, b ? b->kids[i].get() : nullptr, level + 1,
+                 (key << bits) | i, f);
+        }
+    }
+
+    std::shared_ptr<const Node> root_;
+};
+
 // State = borrow_view::Dense<Traits>; Join(Local&, const Local&) = the dense local join.
 template <class State, class Local, class Join> class Shadow {
   public:
-    using Value = std::optional<Local>;
+    using Map = Facts<Local>;
+    using Leaf = typename Map::Leaf;
 
-    explicit Shadow(size_t blocks) : entry_(blocks), defs_(blocks), ran_(blocks, false) {}
+    explicit Shadow(size_t blocks) : entry_(blocks), outs_(blocks), ran_(blocks, false) {}
 
     void start(const State& initial) {
-        initial.for_each_local([&](int id, const Local& local) { initial_[id] = local; });
+        initial.for_each_local([&](int id, const Local& local) {
+            initial_.set(id, std::make_shared<const Local>(local));
+        });
     }
 
-    // Block `at` runs with dense entry `entry`: build its phis from the predecessors' versions.
-    // preds = (from, index) edges, outs(from, index) = the dense out state or null.
+    // Block `at` runs: its entry phis = the first reachable predecessor's map, then each other
+    // operand joined only where its versions differ (identity diff), in predecessor order -> the
+    // dense fold; a loop head re-run joins its previous phis the same way.
+    // preds = (from, index) edges, out(from, index) = the dense out state or null.
     template <class Edges, class Out>
-    void enter(uint32_t at, bool loop_head, const Edges& preds, Out out, const State& entry) {
+    void enter(uint32_t at, bool loop_head, const Edges& preds, Out out, const State&) {
         ++work.runs;
-        std::unordered_map<int, Value> phis;
-        const bool again = ran_[at];
-        entry.for_each_local([&](int id, const Local&) {
-            Value acc;
-            if (at == 0) {
-                acc = lookup(initial_, id);
+        std::optional<Map> acc;
+        if (at == 0) {
+            acc = initial_;
+        }
+        for (const auto& edge : preds) {
+            if (!out(edge.from, edge.index)) {
+                continue;
             }
-            for (const auto& edge : preds) {
-                const State* state = out(edge.from, edge.index);
-                if (!state) {
-                    continue;
-                }
-                ++work.edges;
-                Value v = reaching(edge.from, edge.index, id);
-                acc = join(std::move(acc), v);
+            ++work.edges;
+            const Map& theirs = reaching(edge.from, edge.index);
+            if (!acc) {
+                acc = theirs;
+            } else {
+                merge(*acc, theirs);
             }
-            if (loop_head && again) {
-                acc = join(lookup(entry_[at], id), acc);
-            }
-            phis[id] = std::move(acc);
-        });
-        entry_[at] = std::move(phis);
+        }
+        if (loop_head && ran_[at]) {
+            Map joined = acc ? *acc : Map();
+            acc = entry_[at];
+            merge(*acc, joined);
+        }
+        entry_[at] = acc ? std::move(*acc) : Map();
         ran_[at] = true;
-        defs_[at].clear();
         written.clear();
         in_block.clear();
     }
@@ -93,8 +172,8 @@ template <class State, class Local, class Join> class Shadow {
             if (in_block.contains(id) || !live(id)) {
                 return;
             }
-            auto found = entry_[at].find(id);
-            if (found == entry_[at].end() || !found->second || !(*found->second == local)) {
+            const Local* mine = entry_[at].get(id);
+            if (!mine || !(*mine == local)) {
                 throw std::logic_error("internal error: sparse shadow differs from the dense "
                                        "state for symbol " +
                                        std::to_string(id));
@@ -102,20 +181,36 @@ template <class State, class Local, class Join> class Shadow {
         });
     }
 
-    // The block's run ended: its defs = the written symbols' values per out edge.
+    // The block's run ended: each out edge's map = entry map + the written symbols' values. A
+    // written value equal to its entry phi or to the edge's previous def keeps that leaf (same
+    // version), so only changed versions count and later diffs skip the rest.
     template <class Outs> void finish(uint32_t at, const Outs& outs) {
         absorb();
-        auto& defs = defs_[at];
-        defs.assign(outs.size(), {});
+        auto previous = std::move(outs_[at]);
+        auto& maps = outs_[at];
+        maps.assign(outs.size(), std::nullopt);
         for (size_t i = 0; i < outs.size(); ++i) {
-            if (!outs[i]) {
+            if (!outs[i] || in_block.empty()) {
                 continue;
             }
+            const Map* old = i < previous.size() && previous[i] ? &*previous[i] : nullptr;
+            Map map = entry_[at];
             for (const int id : in_block) {
-                ++work.updates;
                 const Local* local = outs[i]->local(id);
-                defs[i][id] = local ? Value(*local) : Value();
+                const Local* phi = map.get(id);
+                if (local ? phi && *phi == *local : !phi) {
+                    continue;
+                }
+                if (old) {
+                    if (auto leaf = old->leaf(id); local ? leaf && *leaf == *local : !leaf) {
+                        map.set(id, std::move(leaf));
+                        continue;
+                    }
+                }
+                ++work.updates;
+                map.set(id, local ? std::make_shared<const Local>(*local) : Leaf());
             }
+            maps[i] = std::move(map);
         }
     }
 
@@ -123,31 +218,34 @@ template <class State, class Local, class Join> class Shadow {
     Work work;
 
   private:
-    static Value lookup(const std::unordered_map<int, Value>& map, int id) {
-        auto found = map.find(id);
-        return found == map.end() ? Value() : found->second;
-    }
-    static Value join(Value a, const Value& b) {
-        if (!b) {
-            return a;
-        }
-        if (!a) {
-            return b;
-        }
-        if (!(*a == *b)) {
-            Join{}(*a, *b);
-        }
-        return a;
-    }
-    Value reaching(uint32_t from, uint32_t index, int id) const {
-        const auto& defs = defs_[from];
-        if (index < defs.size()) {
-            auto found = defs[index].find(id);
-            if (found != defs[index].end()) {
-                return found->second;
+    // acc[id] = join(acc[id], theirs[id]) for the ids whose versions differ.
+    void merge(Map& acc, const Map& theirs) {
+        std::vector<std::pair<int, Leaf>> changed;
+        acc.diff(theirs, [&](int id, const Leaf& mine, const Leaf& other) {
+            ++work.updates;
+            if (!other) {
+                return;
             }
+            if (!mine) {
+                changed.emplace_back(id, other);
+            } else if (!(*mine == *other)) {
+                Local joined = *mine;
+                Join{}(joined, *other);
+                if (!(joined == *mine)) {
+                    changed.emplace_back(id, std::make_shared<const Local>(std::move(joined)));
+                }
+            }
+        });
+        for (auto& [id, leaf] : changed) {
+            acc.set(id, std::move(leaf));
         }
-        return lookup(entry_[from], id);
+    }
+    const Map& reaching(uint32_t from, uint32_t index) const {
+        const auto& maps = outs_[from];
+        if (index < maps.size() && maps[index]) {
+            return *maps[index];
+        }
+        return entry_[from];
     }
     void absorb() {
         for (const int id : written) {
@@ -156,9 +254,9 @@ template <class State, class Local, class Join> class Shadow {
         written.clear();
     }
 
-    std::unordered_map<int, Value> initial_;
-    std::vector<std::unordered_map<int, Value>> entry_;             // per block: phis
-    std::vector<std::vector<std::unordered_map<int, Value>>> defs_; // per block, per out edge
+    Map initial_;
+    std::vector<Map> entry_;                            // per block: phis
+    std::vector<std::vector<std::optional<Map>>> outs_; // per block, per out edge (null: no defs)
     std::vector<bool> ran_;
     std::unordered_set<int> in_block;
 };
