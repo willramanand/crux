@@ -1,0 +1,15 @@
+module demo;
+fn kind(c:char):i32{
+    let tab='\t'; let big='\u{1F600}'; let q='\'';
+    let b:u8=b'A';
+    let s:StringView="h\u{e9}llo";
+    return match c{
+        'a' ..= 'z'|'A'..='Z'=>1,
+        '0'..='9'   =>  2,
+        ' '|'\t'|'\n'=>3,
+        _=>0,
+    };
+}
+fn sign(x:i32):i32{
+    return match x{ -5..=-1=>-1, 0=>0, 1|2|3=>1, _=>2, };
+}

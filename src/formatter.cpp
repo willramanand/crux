@@ -210,6 +210,10 @@ bool space_between(const Item* previous, const Item& current) {
         current.role == SyntaxLayout::Suffix || current.role == SyntaxLayout::AngleClose) {
         return false;
     }
+    // Match value ranges are tight (`'a'..='z'`, `-128..=-1`), as written in the spec and tests.
+    if (left == ".." || left == "..=" || right == ".." || right == "..=") {
+        return false;
+    }
     if (right == "." && current.role != SyntaxLayout::Prefix) {
         return previous->kind == Token::Number || previous->kind == Token::FloatNumber;
     }
@@ -402,6 +406,25 @@ class Formatter {
         }
     }
 
+    // A pattern bound's `-` (parser pattern_literal) carries no Prefix role: mark it when it
+    // starts a pattern alternative or range end, so `-5..=-1` is not printed `- 5..=- 1`.
+    void mark_pattern_signs() {
+        const Item* before = nullptr;
+        for (size_t i = 0; i < items.size(); ++i) {
+            auto& item = items[i];
+            if (item.comment) {
+                continue;
+            }
+            if (item.text == "-" && item.role == SyntaxLayout::None && before &&
+                (before->text == "..=" || before->text == "|" || before->text == "," ||
+                 before->text == "{") &&
+                i + 1 < items.size() && items[i + 1].kind == Token::Number) {
+                item.role = SyntaxLayout::Prefix;
+            }
+            before = &item;
+        }
+    }
+
   public:
     Formatter(const Source& source, const Syntax& syntax, const FormatOptions& options)
         : source(source), options(options), out(options) {
@@ -421,6 +444,7 @@ class Formatter {
         std::sort(items.begin(), items.end(), [](const auto& left, const auto& right) {
             return left.span.start < right.span.start;
         });
+        mark_pattern_signs();
         closing.resize(items.size());
         std::vector<size_t> stack;
         for (size_t i = 0; i < items.size(); ++i) {
