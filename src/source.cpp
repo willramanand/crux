@@ -555,6 +555,14 @@ void replace_file(const std::filesystem::path& path, const std::string& text) {
     stage_file(staged, text, path);
     publish_file(staged, path);
 }
+namespace {
+// The timeout warning: seconds from 1 s up, else milliseconds (a sub-second bound is not
+// "0 s").
+std::string timeout_text(unsigned timeout_ms) {
+    return timeout_ms >= 1000 ? std::to_string(timeout_ms / 1000) + " s"
+                              : std::to_string(timeout_ms) + " ms";
+}
+} // namespace
 int process(const std::vector<std::string>& arguments, unsigned timeout_ms) {
     // Direct argv invocation: source paths are never interpreted by a shell.
     std::vector<const char*> argv;
@@ -616,7 +624,7 @@ int process(const std::vector<std::string>& arguments, unsigned timeout_ms) {
     CloseHandle(child);
     if (late) {
         throw std::runtime_error(arguments[0] + " timed out after " +
-                                 std::to_string(timeout_ms / 1000) + " s");
+                                 timeout_text(timeout_ms));
     }
     return static_cast<int>(code);
 #else
@@ -645,7 +653,7 @@ int process(const std::vector<std::string>& arguments, unsigned timeout_ms) {
                 kill(pid, SIGKILL);
                 waitpid(pid, &status, 0);
                 throw std::runtime_error(arguments[0] + " timed out after " +
-                                         std::to_string(timeout_ms / 1000) + " s");
+                                         timeout_text(timeout_ms));
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }

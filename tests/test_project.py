@@ -420,12 +420,12 @@ class ProjectTests(unittest.TestCase):
         # A hanging symbolizer is killed at the (lowered) wall-time bound: raw + warning.
         hung,seconds=fake('hang.sh','exec sleep 60',timeout_ms=500)
         self.assertEqual(hung.stdout,log)
-        self.assertIn(b'timed out',hung.stderr)
+        self.assertIn(b'timed out after 500 ms',hung.stderr) # not "after 0 s"
         self.assertLess(seconds,20)
         # A 0 override clamps to 1 ms, never "no timeout" (D529): still killed, not a 60 s hang.
         hung0,seconds=fake('hang0.sh','exec sleep 60',timeout_ms=0)
         self.assertEqual(hung0.stdout,log)
-        self.assertIn(b'timed out',hung0.stderr)
+        self.assertIn(b'timed out after 1 ms',hung0.stderr)
         self.assertLess(seconds,20)
         # A failing symbolizer: raw + warning.
         failed,_=fake('fail.sh','exit 3')
