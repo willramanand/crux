@@ -1,0 +1,185 @@
+================================================================================
+Generic parameters with bounds and const parameters (R4c c1)
+================================================================================
+
+fn insert<K: Hash + Eq, V, const N: usize>(m: &mut Map<K, V>, k: K): Mat<3, -4> {}
+struct Box<T> { v: T; }
+enum Opt<T> { some { v: T }, none }
+type Grid<const W: usize> = Mat<W, W>;
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier)
+        (type_bounds
+          (type_identifier)
+          (type_identifier)))
+      (type_parameter
+        (type_identifier))
+      (const_parameter
+        (identifier)
+        (type_identifier)))
+    (parameter_list
+      (parameter
+        (identifier)
+        (reference_type
+          (mutable_specifier)
+          (generic_type
+            (type_identifier)
+            (type_arguments
+              (type_identifier)
+              (type_identifier)))))
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (generic_type
+      (type_identifier)
+      (type_arguments
+        (const_argument
+          (integer_literal))
+        (const_argument
+          (integer_literal))))
+    (block))
+  (struct_declaration
+    (type_identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier)))
+    (field_declaration_list
+      (field_declaration
+        (field_identifier)
+        (type_identifier))))
+  (enum_declaration
+    (type_identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier)))
+    (enum_variant_list
+      (enum_variant
+        (identifier)
+        (variant_field_list
+          (variant_field
+            (field_identifier)
+            (type_identifier))))
+      (enum_variant
+        (identifier))))
+  (type_alias_declaration
+    (type_identifier)
+    (type_parameters
+      (const_parameter
+        (identifier)
+        (type_identifier)))
+    (generic_type
+      (type_identifier)
+      (type_arguments
+        (type_identifier)
+        (type_identifier)))))
+
+================================================================================
+Type arguments in expressions vs comparisons (D560)
+================================================================================
+
+fn f(): void {
+    let a = size_of<i32>();
+    let p = Pair<u8, i32> { a: 1, b: 2 };
+    let c = a < b;
+    let m = mem::swap<T>(x, y);
+    let n = cast<u8>().value;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list)
+    (type_identifier)
+    (block
+      (let_declaration
+        (identifier)
+        (call_expression
+          (generic_expression
+            (identifier)
+            (type_arguments
+              (type_identifier)))
+          (arguments)))
+      (let_declaration
+        (identifier)
+        (struct_expression
+          (generic_expression
+            (identifier)
+            (type_arguments
+              (type_identifier)
+              (type_identifier)))
+          (initializer_list
+            (field_initializer
+              (field_identifier)
+              (integer_literal))
+            (field_initializer
+              (field_identifier)
+              (integer_literal)))))
+      (let_declaration
+        (identifier)
+        (binary_expression
+          (identifier)
+          (identifier)))
+      (let_declaration
+        (identifier)
+        (call_expression
+          (generic_expression
+            (scoped_identifier
+              (identifier)
+              (identifier))
+            (type_arguments
+              (type_identifier)))
+          (arguments
+            (identifier)
+            (identifier))))
+      (let_declaration
+        (identifier)
+        (member_expression
+          (call_expression
+            (generic_expression
+              (identifier)
+              (type_arguments
+                (type_identifier)))
+            (arguments))
+          (field_identifier))))))
+
+================================================================================
+Raw text literals (D561)
+================================================================================
+
+fn s(): StringView {
+    let a = """raw "quoted" \n""";
+    let b = """
+        line one
+        line two
+        """;
+    let c = """"has """ inside"""";
+    return a;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list)
+    (type_identifier)
+    (block
+      (let_declaration
+        (identifier)
+        (raw_string_literal))
+      (let_declaration
+        (identifier)
+        (raw_string_literal))
+      (let_declaration
+        (identifier)
+        (raw_string_literal))
+      (return_statement
+        (identifier)))))

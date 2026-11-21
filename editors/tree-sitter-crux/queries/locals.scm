@@ -35,5 +35,8 @@
 (type_parameter
   name: (type_identifier) @local.definition)
 
+(const_parameter
+  name: (identifier) @local.definition)
+
 ; References
 (identifier) @local.reference

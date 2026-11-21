@@ -24,4 +24,5 @@
   (line_comment)
   (block_comment)
   (string_literal)
+  (raw_string_literal)
 ] @indent.ignore

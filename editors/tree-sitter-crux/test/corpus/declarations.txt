@@ -506,7 +506,8 @@ async fn load_texture(path: StringView): Texture fails LoadError;
     (type_parameters
       (type_parameter
         (type_identifier)
-        (type_identifier)))
+        (type_bounds
+          (type_identifier))))
     (parameter_list
       (parameter
         (identifier)

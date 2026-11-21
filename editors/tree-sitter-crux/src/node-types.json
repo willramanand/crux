@@ -138,6 +138,10 @@
         "named": true
       },
       {
+        "type": "raw_string_literal",
+        "named": true
+      },
+      {
         "type": "reference_expression",
         "named": true
       },
@@ -769,6 +773,10 @@
           {
             "type": "_expression",
             "named": true
+          },
+          {
+            "type": "generic_expression",
+            "named": true
           }
         ]
       }
@@ -903,6 +911,25 @@
     }
   },
   {
+    "type": "const_argument",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "char_literal",
+          "named": true
+        },
+        {
+          "type": "integer_literal",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "const_declaration",
     "named": true,
     "fields": {
@@ -954,6 +981,32 @@
           "named": true
         }
       ]
+    }
+  },
+  {
+    "type": "const_parameter",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "type": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_type",
+            "named": true
+          }
+        ]
+      }
     }
   },
   {
@@ -1697,6 +1750,36 @@
     }
   },
   {
+    "type": "generic_expression",
+    "named": true,
+    "fields": {
+      "function": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "scoped_identifier",
+            "named": true
+          }
+        ]
+      },
+      "type_arguments": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "type_arguments",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "generic_type",
     "named": true,
     "fields": {
@@ -2125,6 +2208,10 @@
             "named": true
           },
           {
+            "type": "raw_string_literal",
+            "named": true
+          },
+          {
             "type": "reference_expression",
             "named": true
           },
@@ -2349,6 +2436,10 @@
             "named": true
           },
           {
+            "type": "raw_string_literal",
+            "named": true
+          },
+          {
             "type": "reference_expression",
             "named": true
           },
@@ -2400,6 +2491,10 @@
         "types": [
           {
             "type": "_expression",
+            "named": true
+          },
+          {
+            "type": "generic_expression",
             "named": true
           }
         ]
@@ -3077,6 +3172,10 @@
         "required": true,
         "types": [
           {
+            "type": "generic_expression",
+            "named": true
+          },
+          {
             "type": "identifier",
             "named": true
           },
@@ -3184,6 +3283,25 @@
         {
           "type": "_type",
           "named": true
+        },
+        {
+          "type": "const_argument",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "type_bounds",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "_type",
+          "named": true
         }
       ]
     }
@@ -3192,12 +3310,12 @@
     "type": "type_parameter",
     "named": true,
     "fields": {
-      "bound": {
+      "bounds": {
         "multiple": false,
         "required": false,
         "types": [
           {
-            "type": "_type",
+            "type": "type_bounds",
             "named": true
           }
         ]
@@ -3222,6 +3340,10 @@
       "multiple": true,
       "required": true,
       "types": [
+        {
+          "type": "const_parameter",
+          "named": true
+        },
         {
           "type": "type_parameter",
           "named": true
@@ -3796,6 +3918,10 @@
   {
     "type": "own",
     "named": false
+  },
+  {
+    "type": "raw_string_literal",
+    "named": true
   },
   {
     "type": "reflect",

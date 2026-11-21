@@ -74,6 +74,8 @@ module.exports = grammar({
     [$._scrutinee, $.struct_expression],
     // `export C const NAME: T = v;` vs `export C const fn f()`.
     [$.function_modifiers, $.const_declaration],
+    // `a < b` comparison vs `f<T>(..)` type arguments (D560): GLR keeps both.
+    [$._scrutinee, $.generic_expression],
   ],
 
   rules: {
@@ -181,11 +183,21 @@ module.exports = grammar({
       field('type', $._type),
     ),
 
-    type_parameters: $ => seq('<', commaSep1($.type_parameter), '>'),
+    type_parameters: $ => seq('<', commaSep1(choice($.type_parameter, $.const_parameter)), '>'),
 
+    // R4c c1 (D559): `T`, `T: Hash + Eq`, `const N: usize`.
     type_parameter: $ => seq(
       field('name', $._type_identifier),
-      optional(seq(':', field('bound', $._type))),
+      optional(seq(':', field('bounds', $.type_bounds))),
+    ),
+
+    type_bounds: $ => sep1($._type, '+'),
+
+    const_parameter: $ => seq(
+      'const',
+      field('name', $.identifier),
+      ':',
+      field('type', $._type),
     ),
 
     // `drop fn File(self: &mut File) { ... }`
@@ -368,7 +380,13 @@ module.exports = grammar({
       field('arguments', $.type_arguments),
     )),
 
-    type_arguments: $ => seq('<', commaSep1($._type), '>'),
+    // D559: a type, or an integer / char literal (optionally `-`) for a `const` parameter.
+    type_arguments: $ => seq('<', commaSep1(choice($._type, $.const_argument)), '>'),
+
+    const_argument: $ => choice(
+      seq(optional('-'), $.integer_literal),
+      $.char_literal,
+    ),
 
     parenthesized_type: $ => seq('(', $._type, ')'),
 
@@ -490,6 +508,7 @@ module.exports = grammar({
       $.float_literal,
       $.char_literal,
       $.string_literal,
+      $.raw_string_literal,
       $.boolean_literal,
       $.null_literal,
       $.parenthesized_expression,
@@ -521,6 +540,14 @@ module.exports = grammar({
       field('name', $.identifier),
     ),
 
+    // `size_of<i32>()`, `mem::swap<T>(a, b)`, `Pair<u8, i32> { .. }` (D560: the compiler reads
+    // `<` as type arguments iff the matching `>` is followed by `(`, `.`, `::` or `{`; GLR keeps
+    // both readings here and the dynamic precedence prefers this one).
+    generic_expression: $ => prec.dynamic(1, seq(
+      field('function', choice($.identifier, $.scoped_identifier)),
+      field('type_arguments', $.type_arguments),
+    )),
+
     parenthesized_expression: $ => seq('(', $._expression, ')'),
 
     array_expression: $ => seq('[', commaSep($._expression), ']'),
@@ -547,7 +574,8 @@ module.exports = grammar({
     // In `match`/`if let` scrutinees the compiler never reads `{` as an initializer;
     // GLR keeps both readings and the negative dynamic precedence drops this one there.
     struct_expression: $ => prec.dynamic(-1, seq(
-      field('type', choice($.identifier, $.scoped_identifier, $.member_expression)),
+      field('type', choice($.identifier, $.scoped_identifier, $.member_expression,
+        $.generic_expression)),
       field('body', $.initializer_list),
     )),
 
@@ -567,14 +595,14 @@ module.exports = grammar({
     ),
 
     call_expression: $ => prec(PREC.postfix, seq(
-      field('function', $._expression),
+      field('function', choice($._expression, $.generic_expression)),
       field('arguments', $.arguments),
     )),
 
     arguments: $ => seq('(', commaSep($._expression), ')'),
 
     member_expression: $ => prec(PREC.postfix, seq(
-      field('object', $._expression),
+      field('object', choice($._expression, $.generic_expression)),
       '.',
       field('member', $._field_identifier),
     )),
@@ -767,6 +795,15 @@ module.exports = grammar({
       repeat(choice($.string_content, $.escape_sequence)),
       token.immediate('"'),
     ),
+
+    // Raw `"""` text (D561): the opening run of N >= 3 quotes closes at the next run of exactly
+    // N; no escapes; may span lines. The token covers N = 3..5 (a regex cannot count N); the
+    // compiler checks shape + indentation (E0007).
+    raw_string_literal: _ => token(prec(2, choice(
+      /"""([^"]|"[^"]|""[^"])*"""/,
+      /""""([^"]|"[^"]|""[^"]|"""[^"])*""""/,
+      /"""""([^"]|"[^"]|""[^"]|"""[^"]|""""[^"])*"""""/,
+    ))),
 
     string_content: _ => token.immediate(prec(1, /[^"\\\r\n]+/)),
 

@@ -118,6 +118,19 @@
 (integer_literal) @number
 (float_literal) @number
 (string_literal) @string
+(raw_string_literal) @string
+
+(const_parameter
+  name: (identifier) @constant)
+
+(call_expression
+  function: (generic_expression
+    function: (identifier) @function))
+
+(call_expression
+  function: (generic_expression
+    function: (scoped_identifier
+      name: (identifier) @function)))
 (char_literal) @character
 (escape_sequence) @string.escape
 (boolean_literal) @boolean

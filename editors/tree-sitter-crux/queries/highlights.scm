@@ -25,6 +25,18 @@
 (type_parameter
   name: (type_identifier) @type.parameter)
 
+(const_parameter
+  name: (identifier) @constant)
+
+(call_expression
+  function: (generic_expression
+    function: (identifier) @function.call))
+
+(call_expression
+  function: (generic_expression
+    function: (scoped_identifier
+      name: (identifier) @function.call)))
+
 ; ------------------------------------------------------------------ declarations
 
 (module_declaration
@@ -111,6 +123,7 @@
 (integer_literal) @number
 (float_literal) @number.float
 (string_literal) @string
+(raw_string_literal) @string
 (char_literal) @character
 (escape_sequence) @string.escape
 (boolean_literal) @boolean
