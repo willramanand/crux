@@ -18,10 +18,10 @@ from urllib.parse import quote, unquote, urlparse
 
 from ctest_shard import load_tests  # noqa: F401  (CRUX_TEST_SHARD=i/n, gate-speed-t1.md ### 8)
 from host_timing import SCALE, Stopwatch
+from work_dir import work_dir
 
 TOOL=Path(sys.argv[1]).resolve()
-WORK=Path(sys.argv[2]).resolve()
-WORK.mkdir(parents=True,exist_ok=True)
+WORK=work_dir(sys.argv[2])
 sys.argv[1:]=sys.argv[3:]
 TIMEOUT=30*SCALE # hang guard; shared-host load scales it (host_timing.py)
 

@@ -9,10 +9,11 @@ import sys
 import tempfile
 import unittest
 
+from work_dir import work_dir
+
 TOOL=Path(sys.argv[1]).resolve()
-WORK=Path(sys.argv[2]).resolve()
+WORK=work_dir(sys.argv[2])
 ROOT=Path(__file__).resolve().parents[1]
-WORK.mkdir(parents=True,exist_ok=True)
 sys.argv[1:]=sys.argv[3:]
 
 class FormatterTests(unittest.TestCase):

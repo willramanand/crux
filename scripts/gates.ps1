@@ -328,8 +328,17 @@ function Invoke-Gate([string]$Gate, [string]$log) {
             return @{ Ok = $false; Counts = $why }
         }
         'G2' {
+            # C batch 13: the fast tier must leave the tree clean (a harness once left `doc_check_findings/` there).
+            $untracked = { @(git -C $Worktree ls-files --others --exclude-standard 2>$null) }
+            $before = & $untracked
             $step = Invoke-Step (& $ctest) @('--test-dir', $BuildDir, '-C', 'Fast', '-L', 'fast', '-j', '4', '--no-tests=error', '--output-on-failure') $log $Worktree
-            return @{ Ok = ($step.Rc -eq 0); Counts = (Get-CtestCounts $step) }
+            $left = @(& $untracked | Where-Object { $before -notcontains $_ })
+            $counts = Get-CtestCounts $step
+            if ($left.Count) {
+                [IO.File]::AppendAllText($log, "left untracked in ${Worktree}:`n$($left -join "`n")`n", [Text.UTF8Encoding]::new($false))
+                return @{ Ok = $false; Counts = "$counts; left $($left.Count) untracked (first: $($left[0]))" }
+            }
+            return @{ Ok = ($step.Rc -eq 0); Counts = $counts }
         }
         'G7' {
             $step = Invoke-Step (& $ctest) @('--test-dir', $BuildDir, '-C', 'Fast', '-L', '^perf-gate$', '--no-tests=error', '--output-on-failure') $log $Worktree

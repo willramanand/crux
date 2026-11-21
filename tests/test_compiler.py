@@ -17,15 +17,15 @@ import borrow_shapes as shapes
 from host_timing import SCALE  # hang guards x shared-host load (D337)
 from schema_check import validate
 from legacy_syntax import canonical_source
+from work_dir import work_dir
 
 COMPILER = Path(sys.argv[1]).resolve()
-WORK = Path(sys.argv[2]).resolve()
+WORK = work_dir(sys.argv[2])
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = json.loads((ROOT / "docs/diagnostics.schema.json").read_text())
 SEEDS = json.loads((ROOT / "docs/conformance_cases.json").read_text())
 C_INTEROP = json.loads((ROOT / "docs/c_interop_cases.json").read_text())
 SYNTAX = json.loads((ROOT / "docs/syntax_adjustment_cases.json").read_text())
-WORK.mkdir(parents=True, exist_ok=True)
 # D152: the TSan build (CMake CRUX_SANITIZE_THREAD) sets 3; every other build leaves it unset = 1, so no
 # bound moves outside the sanitizer build. Absolute CPU bounds scale by it; CPU ratios give way to units.
 CPU_FACTOR = float(os.environ.get("CRUX_SANITIZER_CPU_FACTOR", "1"))

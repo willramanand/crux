@@ -12,11 +12,11 @@ import unittest
 
 from ctest_shard import load_tests  # noqa: F401  (CRUX_TEST_SHARD=i/n, gate-speed-t1.md ### 8)
 from host_timing import SCALE
+from work_dir import work_dir
 
 TOOL=Path(sys.argv[1]).resolve()
 COMPILER=Path(sys.argv[2]).resolve()
-WORK=Path(sys.argv[3]).resolve()
-WORK.mkdir(parents=True,exist_ok=True)
+WORK=work_dir(sys.argv[3])
 sys.argv[1:]=sys.argv[4:]
 # The interim name before Crux (docs/Crux_Rename_Update.md); spelled in pieces so the rename
 # script never rewrites it.

@@ -21,10 +21,10 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import borrow_diff  # noqa: E402
 import borrow_shapes  # noqa: E402
 import borrow_bench  # noqa: E402
+from work_dir import work_dir  # noqa: E402
 
 COMPILER = Path(sys.argv[1]).resolve()
-WORK = Path(sys.argv[2]).resolve()
-WORK.mkdir(parents=True, exist_ok=True)
+WORK = work_dir(sys.argv[2])
 sys.argv[1:] = sys.argv[3:]
 
 REJECTED = "module hook; fn bad(): i32 { var x: i32 = 0; let r: &i32 = &x; x = 1; return *r; } fn good(): i32 { return 1; } fn main() {}"
