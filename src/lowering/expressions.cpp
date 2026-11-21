@@ -199,12 +199,18 @@ Value Backend::arithmetic(const Expr& e, const Value& x, const Value& y) {
         // the count type, one unsigned `count >= bits` also rejects negative signed counts;
         // otherwise every non-negative count is in range and only `count < 0` traps. That
         // second case is signed only: the smallest unsigned count (u8, max 255) holds 128.
+        // Invariant: operand width <= 128 and every unsigned count type holds >= 128, so the
+        // `else` below is reached for signed counts only (`Slt count, 0` is the right test).
         const auto& count = e.args[1]->type;
         const Wide width = t.bits();
         Value invalid;
         if (width <= maximum(count)) {
             invalid = fn.icmp(Pred::Uge, y, fn.integer(y.type, std::to_string(t.bits())));
         } else {
+            if (!count.signed_int()) {
+                throw std::logic_error(
+                    "internal error: unsigned shift count narrower than operand");
+            }
             invalid = fn.icmp(Pred::Slt, y, fn.integer(y.type, "0"));
         }
         guard(invalid, "P0003", e.span);
