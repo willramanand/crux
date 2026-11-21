@@ -63,7 +63,13 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [x] sanitize | Linux ASan report symbolizes only with `llvm-symbolizer` on PATH or ASAN_SYMBOLIZER_PATH (Ubuntu ships `llvm-symbolizer-23`): cruxc could name the toolchain's one (D512) | tests/test_sanitizers.py, CMakeLists.txt CRUX_LLVM_SYMBOLIZER | H1.5b (done 5c: D514 bakes the configured symbolizer)
 - [ ] sanitize | `--sanitize=address --emit-llvm` IR printed from a names-discarded context (numbered values) and the ir-text fault path parses TextSink text without `sanitize_address` (test-only) | src/main.cpp emit_llvm write | H1.5b
 - [ ] symbolize | 1500 ms timeout text case added to the Linux-only fake-symbolizer test, not run (Windows host, no G4) | tests/test_project.py test_symbolize_bounds_with_fake_symbolizer | R1d.1
-- [ ] int128 | `cruxc build` of an i128 program before steps 2-3: `/` -> E9002 link fail (`__divti3`), other ops unverified (lowering = step 3) | src/lowering/expressions.cpp | R1d.1
+- [x] int128 | `cruxc build` of an i128 program before steps 2-3: `/` -> E9002 link fail (`__divti3`), other ops unverified (lowering = step 3) | src/lowering/expressions.cpp | R1d.1 (div / rem / float casts link + run since R1d.2)
+- [ ] int128 | helper supply Linux leg not run (G4 / WSL mirror skipped, FAST MODE): Linux link order vs libgcc `__divti3`, exe defines each helper once unverified | src/main.cpp link_inputs, CMakeLists.txt CRUX_INT128_SOURCES | R1d.2
+- [ ] int128 | llvm-smoke part 3 (`int128-builtins`, API-built module per op) not written; coverage = test_compiler test_int128_helpers_link_and_run (Crux programs) | tests/llvm_smoke.cpp | R1d.2
+- [ ] int128 | no test that every undefined symbol of int128.a is defined in it (only `_fltused` allowed on Windows) | tests/runtime_embed.cpp | R1d.2
+- [ ] int128 | link A/B (10k project, paired, host lease) skipped: archive = lazy members, expected no cost (D531) | scripts/ | R1d.2
+- [ ] int128 | helper vectors only run through Crux lowering; O2 may constant-fold some calls via inlining (no opaque inputs) | tests/test_compiler.py test_int128_helpers_link_and_run | R1d.2
+- [ ] parser | `if f(x) != y { return 9; }` chains: some unparenthesized `if <call> != <lit> { ... }` conditions fail E0003 "expected '('" (seen in a 14-statement main; parenthesized ok), unreduced | src/parser.cpp | R1d.2
 - [ ] int128 | LSP completion keyword list lacks `i128` / `u128` (lane B excludes src/lsp) | src/lsp/features_completion.cpp:51 | R1d.1
 - [x] int128 | live-spec hash pin stale after the D51 spec line (191000 -> 191226 bytes) | docs/design_extensions_manifest.json:103 | R1d.1 (resolved: D399 unpinned the live spec on main; test_package_integrity passes, R1d.2)
 - [ ] int128 | host `_BitInt(256)` fold not run under UBSan / fuzz replay (step 6 audit (a)) | src/checker.cpp fold | R1d.1
