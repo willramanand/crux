@@ -377,6 +377,14 @@ def prefix_header(symbols, prefix, guard):
     return "\n".join(lines + [f"#endif /* {guard} */", ""])
 
 
+def public_symbols(symbols, headers):
+    """The defined globals a public header names (as a whole identifier): the installed prefix
+    header renames only these, never the library's internal globals."""
+    text = "\n".join(path.read_text(encoding="utf-8") for path in headers if path.is_file())
+    named = set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", text))
+    return {name for name in symbols if name in named}
+
+
 def build(name, out, cache_arg=None, target=None, clang=None, ar=None):
     directory = lib_dir(name)
     manifest = read_manifest(directory)
@@ -404,8 +412,14 @@ def build(name, out, cache_arg=None, target=None, clang=None, ar=None):
     defines = list(recipe.get("defines", [])) + list(recipe.get("defines_windows" if windows else "defines_unix", []))
     prefix_map = f"-ffile-prefix-map={src}=/crux-vendor/{manifest['name']}-{manifest['version']}"
     archive = out / f"{manifest['name']}-{manifest['version']}.a"
+    # Both passes archive into a temp path; only a checked archive is renamed onto the final one.
+    staging = out / f"{archive.name}.tmp"
     tag = manifest["name"].replace("-", "_")
     header_name = f"crux_{tag}_prefix.h"
+    # Internal header (every defined global) is force-included only when compiling the library;
+    # the installed public header renames only the API names its public headers declare, so a
+    # caller's own `read_buf` / `fill_window` keep their names.
+    internal_header = src / f"crux_{tag}_prefix_internal.h"
     header = src / header_name
 
     def compile_all(objects, extra):
@@ -425,29 +439,39 @@ def build(name, out, cache_arg=None, target=None, clang=None, ar=None):
             if run.returncode != 0:
                 raise Refused(f"compile failed: {rel}\n{run.stderr[-4000:]}")
             built.append(str(obj))
-        if archive.exists():
-            archive.unlink()
-        run = subprocess.run([ar, "rcsD", str(archive), *built], capture_output=True, text=True)
+        if staging.exists():
+            staging.unlink()
+        run = subprocess.run([ar, "rcsD", str(staging), *built], capture_output=True, text=True)
         if run.returncode != 0:
             raise Refused(f"llvm-ar failed: {run.stderr}")
         return built
 
+    if archive.exists():
+        archive.unlink()  # a failed rebuild never leaves the previous archive looking current
     # Pass 1: plain build, list the defined globals. Pass 2: force-include the prefix header so
     # definitions and references rename together, independent of object format (D-C4).
-    compile_all(out / "obj-pass1", [])
-    prefix = symbol_prefix(manifest)
-    globals_ = {name for name in archive_symbols(nm, archive, "--defined-only")
-                if not COMDAT_CONSTANT.match(name)}
-    cxx = sorted(name for name in globals_ if CXX_SYMBOL.match(name))
-    if cxx:
-        raise Refused(f"C++ symbols in a vendored C build: {', '.join(cxx[:10])}")
-    header.write_text(prefix_header(globals_, prefix, f"CRUX_{tag.upper()}_PREFIX_H"), encoding="utf-8",
-                      newline="\n")
-    built = compile_all(out / "obj", ["-include", str(header)])
-    shutil.rmtree(out / "obj-pass1")
-    problems = check_symbols(archive, prefix, nm)
-    if problems:
-        raise Refused(f"symbol check failed for {archive}:\n  " + "\n  ".join(problems[:40]))
+    try:
+        compile_all(out / "obj-pass1", [])
+        prefix = symbol_prefix(manifest)
+        globals_ = {name for name in archive_symbols(nm, staging, "--defined-only")
+                    if not COMDAT_CONSTANT.match(name)}
+        cxx = sorted(name for name in globals_ if CXX_SYMBOL.match(name))
+        if cxx:
+            raise Refused(f"C++ symbols in a vendored C build: {', '.join(cxx[:10])}")
+        internal_header.write_text(prefix_header(globals_, prefix, f"CRUX_{tag.upper()}_PREFIX_INTERNAL_H"),
+                                   encoding="utf-8", newline="\n")
+        public_names = public_symbols(globals_, [src / public for public in recipe.get("public_headers", [])])
+        header.write_text(prefix_header(public_names, prefix, f"CRUX_{tag.upper()}_PREFIX_H"), encoding="utf-8",
+                          newline="\n")
+        built = compile_all(out / "obj", ["-include", str(internal_header)])
+        shutil.rmtree(out / "obj-pass1")
+        problems = check_symbols(staging, prefix, nm)
+        if problems:
+            raise Refused(f"symbol check failed for {archive}:\n  " + "\n  ".join(problems[:40]))
+        os.replace(staging, archive)
+    finally:
+        if staging.exists():
+            staging.unlink()
     include = out / "include"
     include.mkdir(exist_ok=True)
     shutil.copyfile(header, include / header_name)

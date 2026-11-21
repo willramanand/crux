@@ -227,6 +227,40 @@ def main():
                    f"rc {run.returncode}: {run.stdout}{run.stderr}")
         expect("notice installed", (work / "out-cold" / "zlib-ng.notice").is_file())
 
+        # Public prefix header = API names only: a caller's own `deflate_fast` / `insert_string` /
+        # `static_ltree` keep their names and link beside the archive's internals.
+        text = header.read_text(encoding="utf-8") if header.is_file() else ""
+        expect("public prefix header has no internals", "zng_deflate" in text
+               and not any(f"#define {n} " in text for n in ("deflate_fast", "insert_string", "static_ltree")),
+               text[:400])
+        own = work / ("own_names.exe" if os.name == "nt" else "own_names")
+        build = subprocess.run([clang, "-O1", "-I", str(work / "out-cold" / "include"), str(HERE / "zlib_ng_own_names.c"),
+                                str(archive), "-o", str(own)], capture_output=True, text=True, env=env)
+        expect("caller own internal names link", build.returncode == 0, build.stdout + build.stderr)
+        if build.returncode == 0:
+            run = subprocess.run([str(own)], capture_output=True, text=True, timeout=60)
+            expect("caller keeps its own symbols", run.returncode == 0 and "own names 41 6 7" in run.stdout,
+                   f"rc {run.returncode}: {run.stdout}{run.stderr}")
+        if os.name != "nt":
+            expect("archive is ELF", archive.read_bytes().find(b"\x7fELF") > 0)
+
+    # A refused symbol check leaves no archive at the final path (built in a temp, renamed after).
+    refused_out = work / "out-refused"
+    final = refused_out / archive.name
+    refused_out.mkdir()
+    final.write_bytes(b"stale")
+    real_check = vendor_c.check_symbols
+    vendor_c.check_symbols = lambda *a, **k: ["planted problem"]
+    try:
+        vendor_c.build("zlib-ng", refused_out, cold)
+        message = "not refused"
+    except vendor_c.Refused as error:
+        message = str(error)
+    finally:
+        vendor_c.check_symbols = real_check
+    expect("refused build leaves no archive", "planted problem" in message and not final.exists()
+           and not list(refused_out.glob("*.tmp")), message)
+
     if failures:
         print(f"test_vendor_c: {len(failures)} failed")
         return 1
