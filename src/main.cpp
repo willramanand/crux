@@ -1081,7 +1081,7 @@ static int run_compiler(int argc, char** argv) {
                             // its `sanitize_address` attributes (added on the LLVM API module
                             // only); sanitize off keeps the TextSink text (G5 snapshots).
                             char* printed = api.LLVMPrintModuleToString(built->module);
-                            write_file(staged_irs / ir_name(cgu), std::string(printed));
+                            write_file(staged_irs / ir_name(cgu), printed);
                             api.LLVMDisposeMessage(printed);
                         } else {
                             write_file(staged_irs / ir_name(cgu),
