@@ -400,6 +400,10 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
      prewarm, then the workspace index. A backed-off prewarm (D342) holds a due background workspace
      build too, and a request cancelling a background build backs the next one off (250 ms doubling to
      8 s, reset when a build finishes). A request that needs the index still builds it at once.
+346. D346 (C bench 8b): rename refuses a builtin type name (the checker's TypeName list) as newName;
+     a client without workspace.workspaceEdit.documentChanges gets `changes` (uri -> edits). E0311
+     quick fix deletes the arm (span to its comma; whole line when alone on it), E0006 appends `*/` at
+     EOF. A workspace change never shortens a build backoff (ready_at = max(backoff, now + debounce)).
 ## Steps: R3b (diagnostics, R1c, CRLF, E2)
 1. [x] [O] Phase-fn split (commit a: no behavior change, ir_snapshot + full Debug identical) -> per-declaration
    recovery, poison, collector, cap, capability key (commit b). Check: multi-error fixtures for each phase (declare,
@@ -932,6 +936,13 @@ re-pinned after any grammar commit is rewritten.
   module scope, next probe rechecks), `test_completion_probe_before_a_disk_event_is_never_a_trusted_base`.
 - Not done (time box): rename builtin-name refusal + `changes` fallback, rename cap / outside-folder
   tests, E0311 / E0006 quick fixes -> C bench 8 slice 2.
+- Slice 2 (C bench 8b, D346): `workspace_changed` keeps the later of backoff / debounce (test
+  `test_workspace_change_never_shortens_the_build_backoff`: cancelled builds old 8, new 4 per 16
+  requests with 8 watched-file saves). Semantic cap test reads `max_semantic_tokens` from bounds.hpp
+  (`bound()` helper). Rename: builtin newName refused, `changes` fallback, outside-folder use site
+  refused (decl open in a dependency, use in its unopened entry), cap 100001 sites refused (ctest
+  `lsp-rename-cap`, slow, ~8 s Debug). Code actions: E0311 remove arm, E0006 close comment (code
+  actions now run without a program: syntax errors).
 ### R3c.8 phase end (D258)
 - `tests/fuzz/fuzz_lsp.cpp`: one input = one `Server` session over a scratch package (`<temp>/crux-fuzz-lsp`,
   `crux.toml` + `src/main.cx` + `src/util.cx`, `src/extra.cx` overlay-only). The harness frames `initialize`

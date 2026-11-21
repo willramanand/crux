@@ -45,7 +45,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 ## Review carries
 - [ ] lsp | D277 `::` respelling skips loader-phase diagnostics (E0110 / E0112 paths) and warnings; a local / field named like a module or import alias (`d.n` with alias `d`) is respelled | src/checker.cpp spell_item_paths | R3d.2b
 - [ ] lsp | polish: inlay hints / borrow facts inside a function with a syntax error drop until it parses (other declarations hold; needs statement-level recovery or last-good per-declaration reuse) | src/lsp/documents.cpp, features_hints.cpp | R3d.7
-- [ ] lsp | polish: mechanical quick fixes not yet offered for E0311 (remove the unreachable arm) and E0006 (close the block comment) | src/lsp/features_actions.cpp | R3d.7
+- [x] lsp | polish: mechanical quick fixes not yet offered for E0311 (remove the unreachable arm) and E0006 (close the block comment) (done C bench 8b, D346) | src/lsp/features_actions.cpp | R3d.7
 - [ ] editors | runnables.scm not compiled locally (no tree-sitter-cli in the worktree); editor-grammars ctest compiles it where `npm ci` ran | editors/zed/languages/crux/runnables.scm | R3d.7
 - [ ] editors | run / test lens untested in a VS Code host (test/host covers server start only); `crux test` has no per-file filter, so `Test` runs the whole suite | editors/vscode/src/extension.ts runTask | R3d.7
 - [ ] editors | lens `fn main` scan is text-based: a `fn main(` inside a multi-line string starting a line gets a lens | editors/vscode/src/runnables.ts findMain | R3d.7
@@ -69,8 +69,12 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [x] lsp | review should: `workspaceFolders: null` (no folder open) falls back to rootUri and indexes it | src/lsp/features_workspace.cpp:154-164 | R3c.3
 - [x] perf | review nit: same_spellings allocates std::set per top-level call; add fast path (closed C bench 6: leaf fast path, 47.5 -> 6.3 ns / leaf call) | src/checker.cpp:287-290 | R3c.3
 - [ ] lsp | rename collision check file-granular (qualified `m::newName` in an affected file refuses); no real scope index | D250, src/lsp/features_rename.cpp | R3c.4
-- [ ] lsp | rename: builtin type names (`i32` ...) not refused; no `changes` fallback when client lacks documentChanges | D250, src/lsp/features_rename.cpp | R3c.4
-- [ ] lsp | rename: edit cap (100001 sites) + outside-folder edit site untested; G10 not run on features_rename.cpp (G8 tidy clean C bench 8) | src/lsp/features_rename.cpp | R3c.4
+- [x] lsp | rename: builtin type names (`i32` ...) not refused; no `changes` fallback when client lacks documentChanges (done C bench 8b, D346) | D250, src/lsp/features_rename.cpp | R3c.4
+- [x] lsp | rename: edit cap (100001 sites) + outside-folder edit site untested (done C bench 8b: lsp-rename-cap slow ctest, outside-folder test); G10 -> line below | src/lsp/features_rename.cpp | R3c.4
+- [ ] lsp | G10 TSan not run on features_rename.cpp; G8 tidy not run on C bench 8b touched files (features_actions / features_rename / server / features_workspace .cpp; FAST MODE) | src/lsp | C bench 8b
+- [ ] lsp | code actions still answer only versioned documentChanges (no `changes` fallback as rename has, D346) | src/lsp/features_actions.cpp action | C bench 8b
+- [ ] lsp | E0311 remove-arm fix: comment lines above the arm stay; arm sharing a line with another arm leaves its own spacing only; no CRLF test | src/lsp/features_actions.cpp E0311 | C bench 8b
+- [ ] lsp | rename builtin refusal covers newName only; no test that the cursor on a builtin type (`i32`) answers no symbol | src/lsp/features_rename.cpp | C bench 8b
 - [x] lsp | review should: local-scope collision assumes units[0] = document module; only fn/struct/enum starts, impl blocks missed (no `impl` in the language: consts / aliases / globals added) | src/lsp/features_rename.cpp:218-244 | R3c.4
 - [x] lsp | review should: alias detection needs every SymbolReference.declaration span = exact name bytes (fields, variants, methods, consts?) -> possible wrong edit (spans verified per kind by test; resolver fallback to a whole-item span now refused) | src/lsp/features_rename.cpp:146 | R3c.4
 - [ ] H1 (lane B, first commit of H1.4): G11 `debug-info-cdb` red on main 79e8d1f: `bp lines.cx:4` -> cdb "Ambiguous symbol" (line 4 = lines_cdb!twice+0x8 and +0x3c; likely epilogue tagged line 4). Fix line table (one stmt address per line, or epilogue on the closing line). gdb case passes (Linux).
