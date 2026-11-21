@@ -49,4 +49,25 @@ bool testing_setting(const Json* settings) {
     const auto* nested = crux && crux->is_object() ? crux->get("testing") : nullptr;
     return nested && nested->as_boolean();
 }
+std::optional<bool> inlay_hint_setting(const Json* settings, const std::string& key) {
+    if (!settings || !settings->is_object()) {
+        return {};
+    }
+    const auto boolean = [](const Json* value) -> std::optional<bool> {
+        if (value && value->is_boolean()) {
+            return value->as_boolean();
+        }
+        return {};
+    };
+    if (const auto flat = boolean(settings->get("crux.inlayHints." + key))) {
+        return flat;
+    }
+    const auto* hints = settings->get("inlayHints");
+    if (const auto* crux = settings->get("crux"); crux && crux->is_object()) {
+        if (const auto* nested = crux->get("inlayHints")) {
+            hints = nested;
+        }
+    }
+    return hints && hints->is_object() ? boolean(hints->get(key)) : std::nullopt;
+}
 } // namespace crux::lsp

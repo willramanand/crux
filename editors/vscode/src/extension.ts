@@ -51,6 +51,15 @@ export async function deactivate(): Promise<void> {
     await stopServer();
 }
 
+function inlayHintSettings(): Record<string, boolean> {
+    const hints = vscode.workspace.getConfiguration("crux.inlayHints");
+    return {
+        bindingTypes: hints.get<boolean>("bindingTypes", true),
+        parameterNames: hints.get<boolean>("parameterNames", true),
+        borrowSources: hints.get<boolean>("borrowSources", true),
+    };
+}
+
 async function startServer(): Promise<void> {
     // Restricted Mode: syntax features only; never run an executable for an untrusted folder.
     if (!vscode.workspace.isTrusted) {
@@ -81,6 +90,10 @@ async function startServer(): Promise<void> {
     let warned = false;
     const clientOptions: LanguageClientOptions = {
         documentSelector: [{ language: "crux" }],
+        // Inlay hint switches (D221): sent at start, then on every change of the `crux`
+        // section as workspace/didChangeConfiguration `{ crux: { inlayHints: {...} } }`.
+        initializationOptions: { crux: { inlayHints: inlayHintSettings() } },
+        synchronize: { configurationSection: "crux" },
         outputChannel: output,
         // Failures are reported once by this extension, not by client popups.
         revealOutputChannelOn: RevealOutputChannelOn.Never,

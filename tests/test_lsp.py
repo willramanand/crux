@@ -2600,5 +2600,83 @@ class LspTests(unittest.TestCase):
         self.assertEqual(stale['data'],again['data'])
         self.assertEqual(client.stop(),0)
 
+    # ----- inlay hints (R3c.5 slice 2, D221, D252) -----
+    HINT_MAIN=('module main;\n\nstruct Inventory {\n    selected: i32;\n}\n\n'
+               'fn Inventory.item(self: &Inventory): &i32 {\n    return &self.selected;\n}\n\n'
+               'fn add(left: i32, right: i32): i32 {\n    return left + right;\n}\n\n'
+               'fn choose(first: &i32, second: &i32): &i32 from second {\n    return second;\n}\n\n'
+               'fn keep(value: &i32, count: i32): &i32 {\n    return value;\n}\n\n'
+               'fn main(): i32 {\n    let inventory = Inventory { selected: 40 };\n'
+               '    let right = 2;\n    var total: i32 = add(1, right);\n'
+               '    let r = keep(inventory.item(), add(total, 3));\n'
+               '    return *choose(&total, r) + total;\n}\n')
+
+    def hints(self,client,path,text,start=0,end=None):
+        end=len(text) if end is None else end
+        got=client.result('textDocument/inlayHint',{'textDocument':{'uri':uri(path)},
+            'range':{'start':position(text,start,False),'end':position(text,end,False)}})
+        lines=text.split('\n')
+        out=[]
+        for hint in got:
+            p=hint['position']
+            offset=sum(len(l)+1 for l in lines[:p['line']])+p['character']
+            # (label, kind, the text right after the hint, padding)
+            out.append((hint['label'],hint['kind'],text[offset:offset+6],
+                        hint.get('paddingLeft',False),hint.get('paddingRight',False)))
+        return out
+
+    def test_inlay_hints_types_parameters_and_borrow_sources(self):
+        text=self.HINT_MAIN
+        main=self.write('main.cx',text)
+        client=self.client()
+        self.assertEqual(client.capabilities['inlayHintProvider'],{'resolveProvider':False})
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        self.assertEqual(self.hints(client,main,text),[
+            # `keep` left `from` implied: the checker picked its one borrowed input. A receiver
+            # source (`Inventory.item`) is the obvious default and shows nothing (D252).
+            ('from value',1,' {\n   ',True,False),
+            (': main::Inventory',1,' = Inv',False,False),
+            (': i32',1,' = 2;\n',False,False),
+            # `add(1, right)`: `right` is the parameter's own name -> no hint; `total` is typed.
+            ('left:',2,'1, rig',False,True),
+            (': &i32',1,' = kee',False,False),
+            # The receiver is not an argument; nested calls get their own hints.
+            ('value:',2,'invent',False,True),('count:',2,'add(to',False,True),
+            ('left:',2,'total,',False,True),('right:',2,'3));\n ',False,True),
+            ('first:',2,'&total',False,True),('second:',2,'r) + t',False,True),
+        ])
+        # A range answers only the hints inside it; a bad range is InvalidParams.
+        start=text.index('    let r ='); end=text.index('    return *choose')
+        self.assertEqual([h[0] for h in self.hints(client,main,text,start,end)],
+                         [': &i32','value:','count:','left:','right:'])
+        bad=client.request('textDocument/inlayHint',{'textDocument':{'uri':uri(main)},
+                                                     'range':{'start':{'line':-1,'character':0}}})
+        self.assertEqual(bad['error']['code'],-32602)
+        self.assertEqual(client.stop(),0)
+
+    def test_inlay_hint_settings_round_trip(self):
+        text=self.HINT_MAIN
+        main=self.write('main.cx',text)
+        # VS Code declares the three switches the server reads (D221: all on by default).
+        package=json.loads((Path(__file__).resolve().parents[1]/'editors/vscode/package.json').read_text())
+        properties=package['contributes']['configuration']['properties']
+        for key in ('bindingTypes','parameterNames','borrowSources'):
+            self.assertIs(properties['crux.inlayHints.'+key]['default'],True)
+        # initializationOptions as the extensions send them: nested `crux.inlayHints`.
+        client=self.client(options={'crux':{'inlayHints':{'parameterNames':False,'borrowSources':False}}})
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        self.assertEqual({h[1] for h in self.hints(client,main,text)},{1})
+        self.assertNotIn('from value',[h[0] for h in self.hints(client,main,text)])
+        # didChangeConfiguration: flat keys too; unnamed switches keep their value.
+        client.notify('workspace/didChangeConfiguration',
+                      {'settings':{'crux.inlayHints.bindingTypes':False,'crux.inlayHints.borrowSources':True}})
+        self.assertEqual([h[0] for h in self.hints(client,main,text)],['from value'])
+        client.notify('workspace/didChangeConfiguration',
+                      {'settings':{'crux':{'inlayHints':{'parameterNames':True}}}})
+        self.assertEqual(sum(h[1]==2 for h in self.hints(client,main,text)),7)
+        self.assertEqual(client.stop(),0)
+
 if __name__=='__main__':
     unittest.main(verbosity=2)

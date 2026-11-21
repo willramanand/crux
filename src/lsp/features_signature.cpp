@@ -50,30 +50,6 @@ std::optional<Span> callee_before(const std::string& text, size_t open) {
     }
     return Span{start, end};
 }
-struct Target {
-    const Unit* owner;
-    const Function* function;
-    Span declaration; // the callee's name in its own unit's text
-};
-// The function a resolved reference declares.
-std::optional<Target> function_at(const Program& program, const SymbolReference& reference) {
-    if (reference.kind != SymbolReference::Function && reference.kind != SymbolReference::Method) {
-        return {};
-    }
-    for (const auto& unit : program.units) {
-        if (unit->source->path != reference.target) {
-            continue;
-        }
-        for (const auto& item : unit->module.functions) {
-            if (item.span.start <= reference.declaration.start &&
-                reference.declaration.end <= item.span.end && item.destructor_target.empty() &&
-                !item.placeholder) {
-                return Target{unit.get(), &item, reference.declaration};
-            }
-        }
-    }
-    return {};
-}
 // The text with the call at `frame` closed and its arguments dropped. An unterminated call also
 // closes the brackets above it and ends the statement; the rest of the cursor's line goes with
 // the arguments. Empty when an unterminated call has no enclosing body.
@@ -117,6 +93,25 @@ struct Utf16Cursor {
 };
 } // namespace
 
+std::optional<CalleeTarget> function_at(const Program& program, const SymbolReference& reference) {
+    if (reference.kind != SymbolReference::Function && reference.kind != SymbolReference::Method) {
+        return {};
+    }
+    for (const auto& unit : program.units) {
+        if (unit->source->path != reference.target) {
+            continue;
+        }
+        for (const auto& item : unit->module.functions) {
+            if (item.span.start <= reference.declaration.start &&
+                reference.declaration.end <= item.span.end && item.destructor_target.empty() &&
+                !item.placeholder) {
+                return CalleeTarget{unit.get(), &item, reference.declaration};
+            }
+        }
+    }
+    return {};
+}
+
 Json Server::signature_help(Document& document, const Json& params) {
     const auto& text = document.text;
     const LineIndex lines(text);
@@ -153,7 +148,7 @@ Json Server::signature_help(Document& document, const Json& params) {
     }
     // Callee: this document's analysis first (a complete call resolves there), then one probe
     // analysis of the closed call.
-    const auto locate = [&](Analysis& analysis) -> std::optional<Target> {
+    const auto locate = [&](Analysis& analysis) -> std::optional<CalleeTarget> {
         if (!analysis.program || analysis.program->units.empty()) {
             return {};
         }
@@ -161,7 +156,7 @@ Json Server::signature_help(Document& document, const Json& params) {
         return found ? function_at(*analysis.program, *found) : std::nullopt;
     };
     std::shared_ptr<Analysis> probed; // keeps `resolved` alive
-    std::optional<Target> resolved;
+    std::optional<CalleeTarget> resolved;
     if (auto* analysis = current(document)) {
         resolved = locate(*analysis);
     }

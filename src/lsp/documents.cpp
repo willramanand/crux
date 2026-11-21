@@ -940,6 +940,14 @@ void Server::did_close(const Json& params) {
         Json::object().set("uri", Json::string(uri)).set("diagnostics", Json::array())));
 }
 void Server::did_change_configuration(const Json& params) {
+    // Hint switches the settings name apply at once; the client re-asks when it supports it.
+    if (apply_hint_settings(params.get("settings")) && hint_refresh) {
+        send(Json::object()
+                 .set("jsonrpc", Json::string("2.0"))
+                 .set("id",
+                      Json::string("crux-inlay-hint-refresh-" + std::to_string(++hint_refreshes)))
+                 .set("method", Json::string("workspace/inlayHint/refresh")));
+    }
     // Settings without a target keep the current one; an empty target selects the host.
     const auto* name = target_setting(params.get("settings"));
     if (!name) {

@@ -48,6 +48,21 @@
           "type": "boolean",
           "default": true,
           "markdownDescription": "Start the Crux language server. Syntax highlighting works without it."
+        },
+        "crux.inlayHints.bindingTypes": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Show the inferred type after a `let` / `var` binding written without one."
+        },
+        "crux.inlayHints.parameterNames": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Show parameter names before call arguments (skipped when the argument is the parameter's own name)."
+        },
+        "crux.inlayHints.borrowSources": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Show the inferred `from p` on a borrow-returning signature that leaves `from` implied."
         }
       }
     },

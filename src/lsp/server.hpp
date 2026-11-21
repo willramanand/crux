@@ -183,6 +183,15 @@ class Server {
     Json semantic_tokens_full(Document& document);
     Json semantic_tokens_delta(Document& document, const Json& params);
     Json semantic_tokens_range(Document& document, const Json& params);
+    // ----- inlay hints (R3c.5 slice 2, D221, D252) -----
+    struct HintSettings {
+        bool binding_types = true, parameter_names = true, borrow_sources = true;
+    } hint_settings;
+    bool hint_refresh = false;   // client workspace.inlayHint.refreshSupport
+    uint64_t hint_refreshes = 0; // workspace/inlayHint/refresh requests sent (their ids)
+    // Applies the hint switches the settings name; true when one changed.
+    bool apply_hint_settings(const Json* settings);
+    Json inlay_hints(Document& document, const Json& params);
     Json stats_result(const Json& params);
     // crux/dumpAnalysis (testing only, D244): the document's analysis as comparable state; with
     // `full`, a fresh full analysis of its current text that is never installed.
@@ -202,4 +211,11 @@ class Server {
     explicit Server(Inbox& source) : inbox(source) {}
     int run();
 };
+struct CalleeTarget {
+    const Unit* owner;
+    const Function* function;
+    Span declaration; // the callee's name in its own unit's text
+};
+// The function a resolved reference declares (signature help, inlay hints).
+std::optional<CalleeTarget> function_at(const Program& program, const SymbolReference& reference);
 } // namespace crux::lsp
