@@ -1588,6 +1588,55 @@ class LspTests(unittest.TestCase):
         self.assertNotIn('E0102',json.dumps(elsewhere))
         self.assertEqual(client.stop(),0)
 
+    def test_completion_probe_double_miss_keeps_the_first_result(self):
+        # D256 miss path (features_completion.cpp): both probe texts of `foo(` miss; the first
+        # miss is let go for the second probe and taken back when that probe did not consume it,
+        # so the answer is scope completion (module scope: the unclosed call hides the body's
+        # locals) and the next probe still rechecks a base.
+        client,path=self.completion_client()
+        self.complete(client,path,'    let r = geo::|;') # full probe: the next one's base
+        before=client.result('crux/stats',{})
+        got={i['label'] for i in self.complete(client,path,'    foo(|')['items']}
+        after=client.result('crux/stats',{})
+        self.assertEqual(after['probe_analyses']-before['probe_analyses'],2,after)
+        self.assertEqual(after['probe_hits'],before['probe_hits'],after)
+        self.assertTrue({'add','Point','local_limit','geo'}<=got,got)
+        before=after
+        got={i['label'] for i in self.complete(client,path,'    let r = |;')['items']}
+        after=client.result('crux/stats',{})
+        self.assertIn('count',got)
+        self.assertEqual(after['probe_hits']-before['probe_hits'],1,after)
+        self.assertEqual(after['probe_rechecks']-before['probe_rechecks'],1,after)
+        self.assertEqual(client.stop(),0)
+
+    def test_completion_probe_before_a_disk_event_is_never_a_trusted_base(self):
+        # D272 (documents.cpp probe()): a probe held while a watched-file event arrives may have
+        # read the old file, so it never becomes the next probe's base: the next completion
+        # reads the changed library instead of trusting a pre-event disk view.
+        client,path=self.completion_client(env={'CRUX_INTERNAL_PROBE_STALL':'main.cx:800:1'})
+        lib=self.root/'shapes'/'geometry.cx'
+        self.complete(client,path,'    let r = geo::|;') # full probe: the next one's base
+        text=self.COMPLETION_MAIN.replace('//BODY','    let r = geo::;')
+        offset=self.COMPLETION_MAIN.index('//BODY')+len('    let r = geo::')
+        client.version+=1
+        client.notify('textDocument/didChange',{'textDocument':{'uri':uri(path),'version':client.version},
+                                                'contentChanges':[{'text':text}]})
+        id,message=client.request_message('textDocument/completion',{'textDocument':{'uri':uri(path)},
+                                                                     'position':position(text,offset,False)})
+        client.send(message)
+        time.sleep(0.3) # inside the 800 ms recheck hold
+        lib.write_bytes((self.COMPLETION_LIBRARY+'pub const fresh_limit: i32 = 9;\n').encode())
+        client.notify('workspace/didChangeWatchedFiles',{'changes':[{'uri':uri(lib),'type':2}]})
+        held=client.response(id)
+        self.assertNotIn('error',held)
+        before=client.result('crux/stats',{})
+        self.assertEqual(before['analysis_holds'],1,'the probe recheck was held')
+        got={i['label'] for i in self.complete(client,path,'    let r = geo::|;')['items']}
+        after=client.result('crux/stats',{})
+        self.assertIn('fresh_limit',got)
+        self.assertEqual(after['probe_disk_trusted'],before['probe_disk_trusted'],'no pre-event trust')
+        self.assertEqual(client.stop(),0)
+
     def test_cancelled_probe_recheck_leaves_a_complete_base(self):
         # A probe recheck moves its base's references; one cancelled inside the recheck must put
         # them back (the root's too), so the next probe and the edit analysis's references /
