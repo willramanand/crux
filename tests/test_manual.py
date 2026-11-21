@@ -12,6 +12,9 @@ Every ```crux fenced block in docs/manual/*.md is a test; the fence info string 
                                  form one --module-root tree; the last block is the entry file and carries the
                                  mode; any prose or other fence between two file= blocks starts a new group
 Usage: test_manual.py CRUXC WORK_DIR [--docs DIR]   (exit 1 on any failure; WORK_DIR is wiped first)
+       test_manual.py CRUXC WORK_DIR --doc-json FILE
+  --doc-json: the `@example` blocks of a `cruxc doc --format json` file (crux-doc.md "`@example` doc-tests",
+  schema 1.1 `examples[]` on every module + item) run as single blocks; failures read `file.cx:LINE: mode: FAIL`.
 """
 from __future__ import annotations
 
@@ -38,6 +41,7 @@ class Block:
     code: str
     expected_output: str | None = None
     prose_before: bool = False  # non-blank text or another fence since the previous crux block (ends a file= group)
+    raw_attrs: str = ""  # doc-json: the example's fence attrs, parsed by run_doc_json
 
 
 @dataclass
@@ -252,7 +256,9 @@ def run_group(group: list[Block], cruxc: list[str], work: Path, cache: Path, rep
     if mode == "ignore":
         report.ignored += len(group)
         return None
-    chapter_dir = work / Path(last.chapter).stem / str(last.line)
+    # a manual chapter -> its stem; a doc-json source file (may sit in a sub-directory) -> its whole path
+    place = Path(last.chapter).stem if last.chapter.endswith(".md") else re.sub(r"[^A-Za-z0-9_-]", "_", last.chapter)
+    chapter_dir = work / place / str(last.line)
     chapter_dir.mkdir(parents=True, exist_ok=True)
     entry = "main.cx"
     extra: list[str] = []
@@ -271,17 +277,66 @@ def run_group(group: list[Block], cruxc: list[str], work: Path, cache: Path, rep
     return check_block(cruxc, mode, last, str(chapter_dir / entry), extra, chapter_dir, cache)
 
 
+def doc_examples(document: dict) -> list[Block]:
+    """Every `examples[]` entry of the modules + items of a doc JSON document, in file order."""
+    blocks: list[Block] = []
+    for module in document.get("modules", []):
+        for owner in [module, *module.get("items", [])]:
+            for example in owner.get("examples", []):
+                blocks.append(Block(str(example["file"]), int(example["line"]), {}, str(example["code"]),
+                                    example.get("output"), raw_attrs=str(example.get("attrs", ""))))
+    return blocks
+
+
+def run_doc_json(path: Path, cruxc: list[str], work: Path) -> Report:
+    report = Report()
+    shutil.rmtree(work, ignore_errors=True)
+    cache = work / "cache"
+    cache.mkdir(parents=True)
+    try:
+        blocks = doc_examples(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        report.failures.append(f"{path.name}: runner: unreadable doc JSON: {error}")
+        return report
+    for block in blocks:
+        report.blocks += 1
+        try:
+            block.attrs = parse_attrs(block.raw_attrs)
+            if "file" in block.attrs:
+                raise ValueError("file= groups are manual-only; an example is one file")
+        except ValueError as error:
+            report.failures.append(f"{block.chapter}:{block.line}: runner: {error}")
+            continue
+        if "expect-output" in block.attrs and block.expected_output is None:
+            report.failures.append(f"{block.chapter}:{block.line}: runner: expect-output example has no ```output block")
+            continue
+        reason = run_group([block], cruxc, work, cache, report)
+        if reason:
+            report.failures.append(f"{block.chapter}:{block.line}: {describe(block)}: FAIL {reason}")
+        elif "ignore" not in block.attrs:
+            report.passed += 1
+    return report
+
+
 def main(argv: list[str]) -> int:
     args = list(argv[1:])
     docs = ROOT / "docs" / "manual"
+    doc_json: Path | None = None
     if "--docs" in args:
         position = args.index("--docs")
         docs = Path(args[position + 1])
         del args[position:position + 2]
+    if "--doc-json" in args:
+        position = args.index("--doc-json")
+        doc_json = Path(args[position + 1])
+        del args[position:position + 2]
     if len(args) != 2:
         print(__doc__, file=sys.stderr)
         return 2
-    report = run_docs(docs, [args[0]], Path(args[1]))
+    if doc_json is not None:
+        report = run_doc_json(doc_json, [args[0]], Path(args[1]))
+    else:
+        report = run_docs(docs, [args[0]], Path(args[1]))
     for failure in report.failures:
         print(failure)
     print(report.summary())

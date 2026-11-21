@@ -4,6 +4,7 @@
 
 #include "crux.hpp"
 
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -40,6 +41,17 @@ struct DocComment {
 // Splits the block at `span` of `text` (as found by doc_blocks) into body + tags. A line starting
 // with `@` inside a ``` fence is body / tag text, not a tag.
 DocComment parse_doc_comment(std::string_view text, Span span);
+
+// One `@example` doc-test (crux-doc.md "`@example` doc-tests"): the first ```crux fence after the
+// tag, before the next tag. `attrs` = tag argument + fence info after `crux` (manual fence attrs,
+// D301); `output` = the body of a ```output fence after it in the same tag (expect-output).
+struct DocExample {
+    std::string attrs, code;
+    std::optional<std::string> output;
+    size_t fence; // byte offset of the opening ```crux line
+};
+// An `@example` with no ```crux fence yields nothing.
+std::vector<DocExample> doc_examples(std::string_view text, Span span);
 std::string summary_of(std::string_view body);
 
 } // namespace crux::doc

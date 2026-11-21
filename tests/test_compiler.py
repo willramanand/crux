@@ -2900,7 +2900,7 @@ fn main():i32{
         self.assertEqual(broken.read_bytes()[span["start_byte"]:span["end_byte"]], b"nope")
 
     def test_doc_json(self):
-        # crux-doc.md step 3: `cruxc doc --format json` schema 1.0 on the two-module fixture.
+        # crux-doc.md step 3: `cruxc doc --format json` schema 1.1 (1.0 + examples[]) on the two-module fixture.
         # Golden = tests/doc/links/expected.json (compared as parsed JSON).
         fixture = ROOT / "tests/doc/links"
         expected = json.loads((fixture / "expected.json").read_text())

@@ -4,8 +4,10 @@ uses a stub compiler because cruxc has no stdout channel yet (the runtime writes
 Usage: test_manual_selftest.py CRUXC WORK_DIR [unittest args]"""
 import io
 import contextlib
+import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -110,6 +112,57 @@ class RunnerTests(unittest.TestCase):
         for needle in ("without a preceding expect-output", "has no ```output block", "cannot combine",
                        "bad file= path", "unterminated code fence"):
             self.assertIn(needle, text)
+
+
+class DocJsonTests(unittest.TestCase):
+    """crux-doc.md "`@example` doc-tests": `cruxc doc --format json` examples[] run by --doc-json."""
+
+    def doc_json(self, source: Path, out: Path) -> Path:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        result = subprocess.run([CRUXC, "doc", str(source), "--format", "json", "--out", str(out)],
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return out
+
+    def test_fixture_examples_pass(self):
+        path = self.doc_json(FIXTURES / "doc" / "examples.cx", WORK / "docjson" / "examples.json")
+        lines = [(e["line"], e["attrs"]) for m in json.loads(path.read_text(encoding="utf-8"))["modules"]
+                 for owner in [m, *m["items"]] for e in owner["examples"]]
+        self.assertEqual(lines, [(4, "run expect-exit=3"), (18, ""), (25, "expect-error=E0102"), (40, "ignore")])
+        report = manual.run_doc_json(path, [CRUXC], WORK / "docjson-pass")
+        self.assertEqual(report.failures, [])
+        self.assertEqual((report.blocks, report.passed, report.ignored), (4, 3, 1))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(manual.main(["x", CRUXC, str(WORK / "docjson-cli"), "--doc-json", str(path)]), 0)
+
+    def test_edited_example_fails_at_its_line(self):
+        with tempfile.TemporaryDirectory(dir=WORK.parent) as raw:
+            source = Path(raw) / "edited.cx"
+            text = (FIXTURES / "doc" / "examples.cx").read_text(encoding="utf-8")
+            source.write_text(text.replace("expect-exit=3", "expect-exit=4"), encoding="utf-8", newline="\n")
+            path = self.doc_json(source, Path(raw) / "edited.json")
+            report = manual.run_doc_json(path, [CRUXC], WORK / "docjson-edited")
+        self.assertEqual(len(report.failures), 1, report.failures)
+        self.assertTrue(report.failures[0].startswith("edited.cx:4: run expect-exit=4: FAIL"), report.failures)
+
+    def test_output_fence_and_runner_errors(self):
+        with tempfile.TemporaryDirectory(dir=WORK.parent) as raw:
+            source = Path(raw) / "out.cx"
+            source.write_text("/// M.\n///\n/// @example run expect-output\n/// ```crux\n/// module a;\n/// ```\n"
+                              "/// ```output\n/// hello\n/// world\n/// ```\n/// @example run expect-output\n"
+                              "/// ```crux\n/// module b;\n/// ```\n/// @example bogus\n/// ```crux\n/// module c;\n"
+                              "/// ```\nmodule out;\n\nfn main() {}\n", encoding="utf-8", newline="\n")
+            path = self.doc_json(source, Path(raw) / "out.json")
+            examples = json.loads(path.read_text(encoding="utf-8"))["modules"][0]["examples"]
+            self.assertEqual([e["output"] for e in examples], ["hello\nworld\n", None, None])
+            WORK.mkdir(parents=True, exist_ok=True)
+            stub = WORK / "stub_cruxc.py"
+            stub.write_text(STUB, encoding="utf-8")
+            report = manual.run_doc_json(path, [sys.executable, "-I", str(stub)], WORK / "docjson-out")
+        self.assertEqual(report.passed, 1, report.failures)
+        text = "\n".join(report.failures)
+        self.assertIn("out.cx:12: runner: expect-output example has no ```output block", text)
+        self.assertIn("out.cx:16: runner: unknown attribute 'bogus'", text)
 
 
 class CodeIndexTests(unittest.TestCase):

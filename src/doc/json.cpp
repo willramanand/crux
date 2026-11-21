@@ -71,13 +71,21 @@ struct Writer {
     std::string module_id;
     std::vector<Entry> entries;
 
-    // `"doc","summary","tags","links"` members of a block (empty block = empty values).
+    std::string file() const {
+        return unit.runtime_path.empty() ? unit.source->path : unit.runtime_path;
+    }
+
+    // `"doc","summary","tags","links","examples"` members of a block (empty block = empty
+    // values). An example carries its own file + fence line, so a doc-test runner needs no
+    // other field (crux-doc.md "`@example` doc-tests").
     std::string block(Span doc, std::string& summary) const {
         DocComment comment;
         std::vector<DocLink> links;
+        std::vector<DocExample> examples;
         if (doc.end != 0) {
             comment = parse_doc_comment(unit.source->text, doc);
             links = doc_links(unit.source->text, doc);
+            examples = doc_examples(unit.source->text, doc);
         }
         summary = comment.summary;
         std::ostringstream out;
@@ -96,6 +104,16 @@ struct Writer {
                 << ",\"label\":" << json_string(links[i].label)
                 << ",\"target\":" << (target ? json_string(*target) : "null") << '}';
         }
+        out << "],\"examples\":[";
+        for (size_t i = 0; i < examples.size(); ++i) {
+            const auto& example = examples[i];
+            const auto line = unit.source->locate({example.fence, example.fence}).start.first;
+            out << (i ? "," : "") << "{\"file\":" << json_string(file()) << ",\"line\":" << line
+                << ",\"attrs\":" << json_string(example.attrs)
+                << ",\"code\":" << json_string(example.code)
+                << ",\"output\":" << (example.output ? json_string(*example.output) : "null")
+                << '}';
+        }
         out << ']';
         return out.str();
     }
@@ -104,13 +122,12 @@ struct Writer {
               std::string_view stops, const std::string& target_json = "[]") {
         Entry entry{span.start, module_id + "::" + name, kind, "", ""};
         const auto location = unit.source->locate(span);
-        const std::string file = unit.runtime_path.empty() ? unit.source->path : unit.runtime_path;
         std::ostringstream out;
         out << "{\"id\":" << json_string(entry.id) << ",\"kind\":" << json_string(kind)
             << ",\"name\":" << json_string(name)
             << ",\"visibility\":" << (is_public ? "\"pub\"" : "\"private\"")
             << ",\"signature\":" << json_string(signature(unit.source->text, span.start, stops))
-            << ",\"targets\":" << target_json << ",\"file\":" << json_string(file)
+            << ",\"targets\":" << target_json << ",\"file\":" << json_string(file())
             << ",\"line\":" << location.start.first << ',' << block(doc, entry.summary) << '}';
         entry.json = out.str();
         entries.push_back(std::move(entry));
@@ -175,7 +192,8 @@ std::string doc_json(const Program& program, const SourcePlan* plan) {
         }
     }
     // Versioned only from a crux source plan (crux.toml), else null (D319).
-    out << "{\"schema_version\":\"1.0\",\"package\":{\"name\":" << json_string(name)
+    // 1.1 (additive): `examples[]` on every block.
+    out << "{\"schema_version\":\"1.1\",\"package\":{\"name\":" << json_string(name)
         << ",\"version\":" << (version ? json_string(*version) : std::string("null"))
         << "},\"modules\":[";
     std::vector<std::tuple<std::string, std::string, std::string>> index;

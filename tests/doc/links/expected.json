@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.0",
+  "schema_version": "1.1",
   "package": {
     "name": "app",
     "version": null
@@ -17,6 +17,7 @@
           "target": "geo"
         }
       ],
+      "examples": [],
       "items": [
         {
           "id": "app::main",
@@ -57,7 +58,8 @@
               "label": "",
               "target": "geo::Side.right"
             }
-          ]
+          ],
+          "examples": []
         },
         {
           "id": "app::origin",
@@ -71,7 +73,8 @@
           "summary": "Where to start.",
           "doc": "Where to start.",
           "tags": [],
-          "links": []
+          "links": [],
+          "examples": []
         }
       ]
     },
@@ -81,6 +84,7 @@
       "doc": "Grid geometry. Points and moves.",
       "tags": [],
       "links": [],
+      "examples": [],
       "items": [
         {
           "id": "geo::Point",
@@ -94,7 +98,8 @@
           "summary": "A point on the grid.",
           "doc": "A point on the grid.",
           "tags": [],
-          "links": []
+          "links": [],
+          "examples": []
         },
         {
           "id": "geo::Point.x",
@@ -108,7 +113,8 @@
           "summary": "Horizontal position.",
           "doc": "Horizontal position.",
           "tags": [],
-          "links": []
+          "links": [],
+          "examples": []
         },
         {
           "id": "geo::Point.y",
@@ -122,7 +128,8 @@
           "summary": "Vertical position.",
           "doc": "Vertical position.",
           "tags": [],
-          "links": []
+          "links": [],
+          "examples": []
         },
         {
           "id": "geo::shift",
@@ -173,7 +180,8 @@
               "label": "",
               "target": "geo::width"
             }
-          ]
+          ],
+          "examples": []
         },
         {
           "id": "geo::Side",
@@ -187,7 +195,8 @@
           "summary": "Which way to go.",
           "doc": "Which way to go.",
           "tags": [],
-          "links": []
+          "links": [],
+          "examples": []
         },
         {
           "id": "geo::Side.left",
@@ -201,7 +210,8 @@
           "summary": "To the left.",
           "doc": "To the left.",
           "tags": [],
-          "links": []
+          "links": [],
+          "examples": []
         },
         {
           "id": "geo::Side.right",
@@ -215,7 +225,8 @@
           "summary": "To the right.",
           "doc": "To the right.",
           "tags": [],
-          "links": []
+          "links": [],
+          "examples": []
         },
         {
           "id": "geo::width",
@@ -235,7 +246,8 @@
               "text": "0.4"
             }
           ],
-          "links": []
+          "links": [],
+          "examples": []
         }
       ]
     }

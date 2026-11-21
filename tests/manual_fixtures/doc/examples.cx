@@ -1,0 +1,45 @@
+/// Doc-test fixture for `test_manual.py --doc-json` (crux-doc.md "`@example` doc-tests").
+///
+/// @example run expect-exit=3
+/// ```crux
+/// module example::exit;
+///
+/// fn main(): i32 {
+///     return 3;
+/// }
+/// ```
+module examples;
+
+/// Adds one.
+///
+/// @param value the input
+/// @returns value + 1
+/// @example
+/// ```crux
+/// module example::check;
+///
+/// fn main() {
+/// }
+/// ```
+/// @example expect-error=E0102
+/// ```crux
+/// module example::error;
+///
+/// fn main(): i32 {
+///     let a: i32 = true;
+///     return a;
+/// }
+/// ```
+pub fn increment(value: i32): i32 {
+    return value + 1;
+}
+
+/// Never run.
+///
+/// @example
+/// ```crux ignore
+/// not Crux at all
+/// ```
+pub fn skipped() {}
+
+fn main() {}

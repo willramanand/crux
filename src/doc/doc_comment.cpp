@@ -232,6 +232,81 @@ DocComment parse_doc_comment(std::string_view text, Span span) {
     return out;
 }
 
+std::vector<DocExample> doc_examples(std::string_view text, Span span) {
+    // stage: 0 = after `@example`, waiting for ```crux; 1 = in it; 2 = waiting for ```output;
+    // 3 = in it; -1 = outside an example.
+    std::vector<DocExample> out;
+    std::vector<DocExample> pending;
+    int stage = -1;
+    bool in_fence = false;
+    auto flush = [&] {
+        if (stage >= 1) {
+            out.push_back(std::move(pending.back()));
+        }
+        pending.clear();
+        stage = -1;
+    };
+    size_t pos = span.start;
+    while (pos < span.end) {
+        auto end = std::min(text.find('\n', pos), static_cast<size_t>(span.end));
+        auto full = text.substr(pos, end - pos);
+        auto raw = trim_left(full);
+        size_t line_start = pos + (full.size() - raw.size());
+        pos = end + 1;
+        if (!raw.starts_with("///")) {
+            continue;
+        }
+        auto line = trim_right(raw.substr(3));
+        if (line.starts_with(' ')) {
+            line.remove_prefix(1);
+        }
+        auto stripped = trim_left(line);
+        if (stripped.starts_with("```")) {
+            in_fence = !in_fence;
+            auto info = stripped.substr(stripped.find_first_not_of('`') == std::string_view::npos
+                                            ? stripped.size()
+                                            : stripped.find_first_not_of('`'));
+            info = trim_left(trim_right(info));
+            if (stage == 0 && in_fence && (info == "crux" || info.starts_with("crux "))) {
+                auto extra = trim_left(info.substr(4));
+                auto& attrs = pending.back().attrs;
+                attrs += attrs.empty() || extra.empty() ? "" : " ";
+                attrs += extra;
+                pending.back().fence = line_start;
+                stage = 1;
+            } else if (stage == 1 && !in_fence) {
+                stage = 2;
+            } else if (stage == 2 && in_fence && info == "output") {
+                pending.back().output = "";
+                stage = 3;
+            } else if (stage == 3 && !in_fence) {
+                flush();
+            }
+            continue;
+        }
+        if (!in_fence && stripped.size() > 1 && stripped[0] == '@' &&
+            is_tag_name_char(stripped[1])) {
+            flush();
+            size_t name_end = 1;
+            while (name_end < stripped.size() && is_tag_name_char(stripped[name_end])) {
+                ++name_end;
+            }
+            if (stripped.substr(1, name_end - 1) == "example") {
+                pending.push_back({std::string(trim_left(stripped.substr(name_end))), "", {}, 0});
+                stage = 0;
+            }
+            continue;
+        }
+        if (stage == 1) {
+            pending.back().code += std::string(line) + "\n";
+        } else if (stage == 3) {
+            *pending.back().output += std::string(line) + "\n";
+        }
+    }
+    flush();
+    return out;
+}
+
 std::string summary_of(std::string_view body) {
     std::string out;
     for (size_t i = 0; i < body.size(); ++i) {
