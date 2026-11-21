@@ -32,6 +32,7 @@ import hashlib
 import http.client
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -409,11 +410,20 @@ def cxx_namespace_matcher(namespace, prefix):
     `_Z..N4bssl16crux_aws_lc_5_12..` (incl. vtables, thunks, local statics, guards) or MSVC
     `..@crux_aws_lc_5_12@bssl@@..`. Anything else C++ (std::, operator new/delete, __cxa_*) is not."""
     inner = prefix.rstrip("_")
-    itanium = re.compile(r"^_Z[^N]*N[rVKRO]*" + re.escape(f"{len(namespace)}{namespace}{len(inner)}{inner}"))
+    # The encoding must *start* with the nested name: `_ZN..`, special names `_ZTV` / `_ZTI` / `_ZTS` /
+    # `_ZTT` / `_ZTW` / `_ZTH` + N, thunks `_ZThn8_N..` / `_ZTv0_n24_N..`, guard / reference temporaries
+    # `_ZGV` / `_ZGR`, local entities `_ZZN..` (also `_ZGVZN..`). A free function whose *parameter* is a
+    # bssl type (`_Z3fooN4bssl..E`) has its own name first and is not the library's.
+    itanium = re.compile(r"^_Z(?:T[VTISWH]|Thn?\d+_|Tvn?\d+_n?\d+_|GV|GR)?Z?N[rVKRO]*"
+                         + re.escape(f"{len(namespace)}{namespace}{len(inner)}{inner}"))
+    # MSVC: `@<prefix>@<namespace>@@` somewhere in the name, but not a global-scope name
+    # (`?free_function@@..PEAUBar@crux_aws_lc_5_12@bssl@@@Z` = parameter type only). Template arguments
+    # carry `@@` too, so the qualified name is not cut at the first one (debt: a function in another
+    # namespace taking a bssl type still passes).
     msvc = f"@{inner}@{namespace}@@"
 
     def own(name):
-        if itanium.match(name) or (name.startswith("?") and msvc in name):
+        if itanium.match(name) or (name.startswith("?") and msvc in name and not cxx_global_identifier(name)):
             return True
         # Global-scope C++ names renamed by macro in pass 2 (cxx_global_identifier): prefixed outer name.
         ident = cxx_global_identifier(name)
@@ -444,22 +454,82 @@ def cxx_global_identifier(name):
     return None
 
 
+def coff_directives(archive):
+    """Linker directives (`.drectve`) per COFF member: {member: [directive, ...]}. ELF -> {}."""
+    readobj = find_tool(None, ["llvm-readobj"])
+    run = subprocess.run([readobj, "--coff-directives", str(archive)], capture_output=True, text=True)
+    found, member = {}, str(archive)
+    for line in run.stdout.splitlines():
+        if line.startswith("File:"):
+            member = line.split(":", 1)[1].strip()
+        elif "Directive(s):" in line:
+            found[member] = shlex.split(line.split("Directive(s):", 1)[1], posix=True)
+    return found
+
+
+# D-C24: MSVC STL headers stamp every C++ object with `/DEFAULTLIB:libcpmt.lib` (or msvcprt) and
+# `/FAILIFMISMATCH` RuntimeLibrary / _ITERATOR_DEBUG_LEVEL / _MSC_VER pins: a host built /MD or debug
+# would refuse the link (LNK2038) or pull the static C++ runtime. libssl needs neither (no C++ runtime
+# reference, checked), so the build strips exactly these. CRT-neutral UCRT header directives (same
+# value for /MT /MD /MTd /MDd hosts) stay; the check refuses any other directive.
+STL_DIRECTIVE = re.compile(r'^/(DEFAULTLIB:(libcpmt|msvcprt)\w*(\.lib)?|'
+                           r'FAILIFMISMATCH:(_MSC_VER|_ITERATOR_DEBUG_LEVEL|RuntimeLibrary|'
+                           r'annotate_(string|vector|optional))=\w+)$', re.IGNORECASE)
+# `/INCLUDE:<sym>` (thread_win.c TLS callback + `_tls_used`, clang's `__empty_global_delete`) is kept by
+# the strip; check_symbols allows it only for `_tls_used` (CRT TLS directory, every CRT) or a symbol the
+# archive defines itself.
+CRT_NEUTRAL_DIRECTIVE = re.compile(r'^/(FAILIFMISMATCH:_CRT_STDIO_ISO_WIDE_SPECIFIERS=0|'
+                                   r'alternatename:_Avx2WmemEnabled=_Avx2WmemEnabledWeakValue|INCLUDE:\S+)$')
+
+
+def strip_stl_directives(obj):
+    """Drop STL_DIRECTIVE entries from one COFF object's `.drectve` (CRT-neutral ones kept); refuse others."""
+    directives = next(iter(coff_directives(obj).values()), [])
+    if not any(STL_DIRECTIVE.match(d) for d in directives):
+        return
+    other = [d for d in directives if not STL_DIRECTIVE.match(d) and not CRT_NEUTRAL_DIRECTIVE.match(d)]
+    if other:
+        raise Refused(f"{obj}: unexpected linker directives {' '.join(other)}")
+    kept = [d for d in directives if CRT_NEUTRAL_DIRECTIVE.match(d)]
+    objcopy = find_tool(None, ["llvm-objcopy"])
+    if kept:
+        body = Path(f"{obj}.drectve")
+        body.write_bytes((" " + " ".join(kept) + " ").encode("ascii"))
+        command = [objcopy, f"--update-section=.drectve={body}", str(obj)]
+    else:
+        body, command = None, [objcopy, "--remove-section=.drectve", str(obj)]
+    run = subprocess.run(command, capture_output=True, text=True)
+    if body:
+        body.unlink()
+    if run.returncode != 0:
+        raise Refused(f"llvm-objcopy failed on {obj}: {run.stderr[-2000:]}")
+
+
 def check_symbols(archive, prefix, nm=None, cxx_namespace=None):
     """Hard gate: every defined global carries `prefix` (COMDAT constants exempt), no C++ symbol
-    defined or referenced, every other undefined reference in ALLOWED_UNDEFINED. Returns problems.
+    defined or referenced, every other undefined reference in ALLOWED_UNDEFINED, no COFF linker
+    directive except CRT_NEUTRAL_DIRECTIVE (a /DEFAULTLIB or RuntimeLibrary pin would bind the host's
+    CRT). Returns problems.
     With `cxx_namespace` (libssl, D-C24) C++ names inside `<cxx_namespace>::<prefix>` pass; every other
     C++ name, defined or referenced (the C++ runtime), still fails."""
     nm = find_tool(nm, ["llvm-nm"])
     if not Path(archive).is_file():
         raise Refused(f"no archive {archive}")
     defined = archive_symbols(nm, archive, "--defined-only")
+
+    def neutral(directive):
+        if directive.upper().startswith("/INCLUDE:"):
+            return directive[len("/INCLUDE:"):] in defined | {"_tls_used"}
+        return bool(CRT_NEUTRAL_DIRECTIVE.match(directive))
+    problems = [f"linker directive in {Path(member).name}: {' '.join(bad)}"
+                for member, directives in sorted(coff_directives(archive).items())
+                for bad in [[d for d in directives if not neutral(d)]] if bad]
     undefined = archive_symbols(nm, archive, "--undefined-only") - defined
     own = cxx_namespace_matcher(cxx_namespace, prefix) if cxx_namespace else (lambda name: False)
     # Defined std:: names = header-only template instantiations (std::atomic<int> members), COMDAT
     # copies without a runtime reference; an *undefined* std:: name is the runtime and fails (D-C24).
     header_only = (lambda name: bool(STD_DEFINED.match(name) or CXX_ABI_HELPER.match(name))) \
         if cxx_namespace else (lambda name: False)
-    problems = []
     for name in sorted(defined | undefined):
         if CXX_SYMBOL.match(name) and not COMDAT_CONSTANT.match(name) and not own(name) \
                 and not (name in defined and header_only(name)):
@@ -579,6 +649,8 @@ def build(name, out, cache_arg=None, target=None, clang=None, ar=None):
             # COFF objects carry a build timestamp unless incremental-linker compatibility is off.
             command.insert(-4, "-mno-incremental-linker-compatible" if windows else "-fPIC")
             run = subprocess.run(command, capture_output=True, text=True, env=env)
+            if run.returncode == 0 and windows and rel.endswith(".cc"):
+                strip_stl_directives(obj)  # MSVC STL CRT pins (D-C24)
             return rel, str(obj), run
 
         # Parallel compile; the archive member order stays the sorted source order (deterministic).

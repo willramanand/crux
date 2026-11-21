@@ -563,6 +563,11 @@ if(BUILD_TESTING)
   add_test(NAME vendor-aws-lc-check COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/vendor_c.py"
     --check aws-lc --cache "${CMAKE_CURRENT_BINARY_DIR}/vendor-cache")
   set_tests_properties(vendor-aws-lc-check PROPERTIES LABELS fast)
+  # D-C24 relaxed C++ check on small COFF + ELF archives (directives, namespace matcher, runtime refs).
+  add_test(NAME vendor-cxx-check COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/vendor/test_vendor_cxx_check.py"
+    "${CMAKE_CURRENT_BINARY_DIR}/test-vendor-cxx-check")
+  set_tests_properties(vendor-cxx-check PROPERTIES LABELS "fast;vendor"
+    ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
   add_test(NAME vendor-aws-lc COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/vendor/test_vendor_aws_lc.py"
     "${CMAKE_CURRENT_BINARY_DIR}/test-vendor-aws-lc" "${CMAKE_CURRENT_BINARY_DIR}/vendor-cache")
   set_tests_properties(vendor-aws-lc PROPERTIES LABELS "vendor;network" TIMEOUT 900
