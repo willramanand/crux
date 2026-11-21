@@ -469,58 +469,104 @@ class Parser {
     }
     // Spec section 11 expression rule (D560): after a name, `<` opens a type-argument list when
     // the tokens up to its matching `>` can form one and that `>` is followed by `(`, `.`, `::`
-    // or `{`; otherwise it is less-than. A bounded token scan (stops at the first token no type
-    // argument holds), so no backtracking parse.
+    // or `{`; otherwise it is less-than. A token scan (stops at the first token no type argument
+    // holds), so no backtracking parse. One scan decides every `<` it passes (each candidate
+    // keeps its own depth / paren base on a deque) and memoizes them, so `a < b, c < d, ...`
+    // costs linear work, not one scan per `<` (c1 review: was quadratic).
     bool type_arguments_follow() const {
         if (type_remainder || !at("<")) {
             return false;
         }
-        size_t depth = 0, parens = 0;
-        for (size_t i = pos; i < ts.size(); ++i) {
+        if (verdicts.empty()) {
+            verdicts.assign(ts.size(), 0);
+        }
+        if (!verdicts[pos]) {
+            scan_type_arguments(pos);
+        }
+        return verdicts[pos] == 1;
+    }
+    // Verdicts per `<` token index: 0 unknown, 1 type arguments, 2 less-than.
+    mutable std::vector<int8_t> verdicts;
+    // Tokens the scans visited (CRUX_INTERNAL_TYPE_SCAN test hook in parse()).
+    mutable uint64_t scanned = 0;
+    void scan_type_arguments(size_t from) const {
+        struct Open {
+            size_t at;
+            long long height, parens;
+        };
+        std::deque<Open> open;
+        long long height = 0, parens = 0;
+        auto fail_all = [&] {
+            for (const auto& o : open) {
+                verdicts[o.at] = 2;
+            }
+            open.clear();
+        };
+        for (size_t i = from; i < ts.size(); ++i) {
             const auto& t = ts[i];
             const auto& x = t.text;
-            const auto& before = i > pos ? ts[i - 1].text : std::string();
+            const auto& before = i > from ? ts[i - 1].text : std::string();
             if (t.kind == Token::End) {
-                return false;
-            }
-            if (x == "<") {
-                ++depth;
+                fail_all();
+            } else if (x == "<") {
+                open.push_back({i, height, parens});
+                ++height;
             } else if (!x.empty() && x.front() == '>') {
                 // `>>` closes two lists; `>=` / `>>=` never end a type-argument list.
-                if (x.find_first_not_of('>') != std::string::npos || x.size() > depth || parens) {
-                    return false;
-                }
-                depth -= x.size();
-                if (depth == 0) {
-                    const auto& next = ts[i + 1].text;
-                    return next == "(" || next == "." || next == "::" || next == "{";
+                if (x.find_first_not_of('>') != std::string::npos) {
+                    fail_all();
+                } else {
+                    // A `>` inside parentheses opened after a candidate ends that candidate.
+                    while (!open.empty() && open.front().parens < parens) {
+                        verdicts[open.front().at] = 2;
+                        open.pop_front();
+                    }
+                    height -= static_cast<long long>(x.size());
+                    while (!open.empty() && open.back().height >= height) {
+                        const auto& o = open.back();
+                        bool closes = o.height == height;
+                        if (closes) {
+                            const auto& next = ts[i + 1].text;
+                            closes = next == "(" || next == "." || next == "::" || next == "{";
+                        }
+                        verdicts[o.at] = closes ? 1 : 2;
+                        open.pop_back();
+                    }
                 }
             } else if (x == "(") {
                 // Only a parenthesized type: never a call such as `f(b)`.
                 if (before != "<" && before != "," && before != "(" && before != "&" &&
                     before != "mut" && before != "own") {
-                    return false;
+                    fail_all();
+                } else {
+                    ++parens;
                 }
-                ++parens;
             } else if (x == ")") {
-                if (!parens) {
-                    return false;
+                // A `)` that closes nothing opened after a candidate ends that candidate.
+                while (!open.empty() && open.back().parens >= parens) {
+                    verdicts[open.back().at] = 2;
+                    open.pop_back();
                 }
                 --parens;
             } else if (x == "-") {
                 if ((before != "<" && before != ",") || ts[i + 1].kind != Token::Number) {
-                    return false;
+                    fail_all();
                 }
             } else if (t.kind == Token::Word) {
                 if (reserved_word(x) && x != "mut" && x != "own") {
-                    return false;
+                    fail_all();
                 }
             } else if (t.kind != Token::Number && t.kind != Token::Char && x != "::" && x != "," &&
                        x != "&" && x != "?" && x != "[" && x != "]") {
-                return false;
+                fail_all();
+            }
+            if (open.empty()) {
+                scanned += i - from + 1;
+                return;
             }
         }
-        return false;
+        fail_all();
+        scanned += ts.size() - from;
     }
     Type type_atom() {
         if (eat("(")) {
@@ -1118,6 +1164,9 @@ class Parser {
   public:
     Parser(Source& s, const std::vector<Token>& ts, SyntaxLayout* layout)
         : s(s), ts(ts), layout(layout) {}
+    uint64_t type_scan_tokens() const {
+        return scanned;
+    }
     Module module() {
         Module m;
         need("module");
@@ -1454,6 +1503,14 @@ class Parser {
     }
 };
 Module parse(Source& source, const std::vector<Token>& tokens, SyntaxLayout* layout) {
-    return Parser(source, tokens, layout).module();
+    Parser parser(source, tokens, layout);
+    auto result = parser.module();
+    // Test hook (c1 review): CRUX_INTERNAL_TYPE_SCAN=1 prints the tokens the type-argument scans
+    // visited, so a test can show the scan stays linear in the source.
+    static const bool report = environment_value("CRUX_INTERNAL_TYPE_SCAN").value_or("") == "1";
+    if (report) {
+        std::cerr << "type-scan " << parser.type_scan_tokens() << '\n';
+    }
+    return result;
 }
 } // namespace crux

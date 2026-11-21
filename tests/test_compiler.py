@@ -4516,6 +4516,29 @@ fn main():i32{
         # `>=` never closes a list: `a < b >= (a)` is a comparison chain, not a generic call.
         self.reject(prelude + " fn main() { let a = 1; let b = 2; let c = a < b >= (a); }", "E0004")
 
+    def test_generic_rule_scan_linear(self):
+        # c1 review: the D560 scan from each `<` ran to the first token no type argument holds,
+        # so `[a < b, a < b, ...]` (and comparison chains) cost one O(n) scan per `<`. One scan
+        # now decides every `<` it passes. CRUX_INTERNAL_TYPE_SCAN=1 prints the tokens visited.
+        env = dict(os.environ, CRUX_INTERNAL_TYPE_SCAN="1")
+        forms = {
+            "list": lambda n: "let c = [" + ", ".join(["a < b"] * n) + "];",
+            "chain": lambda n: "let c = a" + " < b" * n + ";",
+            "nested": lambda n: "let c = [" + ", ".join(["a < f(b)"] * n) + "];",
+        }
+        for form, make in forms.items():
+            def visited(n):
+                source = self.fixture("module scan; fn f(x: i32): i32 { return x; } fn main() { "
+                                      "let a = 1; let b = 2; " + make(n) + " }", f"scan_{form}_{n}")
+                result = self.invoke("check", source, "--format", "json", env=env)
+                lines = [l for l in result.stderr.splitlines() if l.startswith("type-scan ")]
+                self.assertEqual(len(lines), 1, result.stderr[-2000:])
+                return int(lines[0].split()[1])
+            with self.subTest(form=form):
+                small, large = visited(2000), visited(8000)
+                self.assertGreater(small, 0)
+                self.assertLessEqual(large / small, 4.4)
+
     def test_unsupported_and_cli(self):
         # `unsafe {}` (R2 step 5) and string literals (R2 step 3) are implemented: still-future forms only.
         for body in ["struct X:Interface{}", "fn f(x:u8*){} fn main(){}", "fn f(x:(own i32)[2]){} fn main(){}", "async fn main(){}", "fn main(){let f=fn(){};}"]:
