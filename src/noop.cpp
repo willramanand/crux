@@ -197,6 +197,13 @@ std::vector<std::string> noop_context_fields(const NoopRequest& request) {
         // H1.5 (D509): appended only when set, so sanitize-off manifests stay valid.
         fields.push_back("sanitize=" + request.sanitize);
     }
+    // D-C37: the test-only vendored metadata / root overrides change the link; appended only
+    // when set, so manifests written without them stay valid.
+    for (const char* name : {"CRUX_INTERNAL_VENDOR_LINKS", "CRUX_INTERNAL_VENDOR_ROOT"}) {
+        if (const auto value = environment_value(name); value && !value->empty()) {
+            fields.push_back(std::string(name) + "=" + *value);
+        }
+    }
     if (const auto* plan = request.source_plan) {
         fields.push_back(plan->identity);
         fields.push_back(plan->entry_package);

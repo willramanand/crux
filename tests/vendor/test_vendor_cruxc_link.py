@@ -59,6 +59,7 @@ def build(cruxc, work, label, entry, env_extra):
         env.pop(key, None)
     env.update(env_extra)
     env["CRUX_INTERNAL_LINK_LINE"] = str(line_file)
+    line_file.unlink(missing_ok=True)  # a cache hit links nothing -> empty line
     run = subprocess.run([str(cruxc), "build", str(entry), "-o", str(exe), "--cache-root",
                           str(work / ("cache-" + label))], capture_output=True, text=True,
                          timeout=300, cwd=work, env=env)
@@ -107,6 +108,21 @@ def main():
         text = notices.read_text(encoding="utf-8") if notices.is_file() else ""
         expect("notices beside output", "==== fix-top ====" in text and "==== fix-dep ====" in text
                and text.index("fix-top") < text.index("==== fix-dep") and "fix-unused" not in text, text)
+        # Unchanged rebuild is a hit (no link); a deleted notices file is not (D-C36).
+        run, exe, line = build(cruxc, work, "uses", src / "uses.cx", env)
+        expect("unchanged rebuild hits", run.returncode == 0 and line == [], run.stdout + run.stderr)
+        notices.unlink()
+        run, exe, line = build(cruxc, work, "uses", src / "uses.cx", env)
+        expect("deleted notices relinks and rewrites them",
+               run.returncode == 0 and line != [] and notices.is_file(), run.stdout + run.stderr)
+        # Changed vendored metadata relinks (D-C37: overrides in the link identity).
+        run, exe, line = build(cruxc, work, "uses", src / "uses.cx",
+                               {**env, "CRUX_INTERNAL_VENDOR_LINKS": "probe=fix-dep"})
+        expect("changed vendored metadata relinks",
+               run.returncode == 0 and [Path(a).name for a in line if a.endswith("-1.0.a")]
+               == ["fix-dep-1.0.a"], f"{line}\n{run.stdout}{run.stderr}")
+        run, exe, line = build(cruxc, work, "uses", src / "uses.cx", env)
+        expect("restored metadata relinks", run.returncode == 0 and line != [], f"{line}")
 
     # Not vendored: no archive, no notices, and the same line as with no vendored metadata at all.
     run, exe, line = build(cruxc, work, "plain", src / "plain.cx", env)

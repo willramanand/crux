@@ -651,6 +651,12 @@ static int run_compiler(int argc, char** argv) {
             // crux-link-3: H1.6b /PDBSOURCEPATH (D523) changes the PDB.
             link_identity = "crux-link-3\n" + toolchain + "\n" + triple + "\n" + option + "\n" +
                             runtime_context + "\ndebug=" + debug_name;
+            // D-C37: the test-only vendored metadata / root overrides change what is linked.
+            for (const char* name : {"CRUX_INTERNAL_VENDOR_LINKS", "CRUX_INTERNAL_VENDOR_ROOT"}) {
+                if (const auto value = environment_value(name); value && !value->empty()) {
+                    link_identity += std::string("\n") + name + "=" + *value;
+                }
+            }
             if (!sanitize.empty()) {
                 // H1.5 (D509): the ASan link arguments + runtime DLL shape the executable.
                 link_identity += "\nsanitize=" + sanitize_key + "\n" + asan_runtime_dll().string();
@@ -943,6 +949,13 @@ static int run_compiler(int argc, char** argv) {
         // The slot's previous manifest (verified), if any: its earlier entries are carried into
         // the new one (D60), so reverting an edit reuses the objects built before it.
         std::optional<Manifest> manifest;
+        // The used modules' vendored C libraries (D-C35), linked on a miss; on a hit their
+        // notices file must still be beside the output (D-C36).
+        std::vector<std::string> vendor_needed;
+        for (const auto& unit : program.units) {
+            const auto links = module_vendor_links(unit->module.name, unit->shipped_std);
+            vendor_needed.insert(vendor_needed.end(), links.begin(), links.end());
+        }
         const bool hit = timings.measure("artifact_validation", [&] {
             keys = cgu_keys(secret,
                             {compiler_identity, llvm_identity, target_description_json(*selected),
@@ -980,7 +993,8 @@ static int run_compiler(int argc, char** argv) {
             const auto record = executable_record(secret, link_identity, keys, output);
             return record && digest_equal(*record, manifest->executable) &&
                    !debug_pdb_missing(*selected, debug_name, output) &&
-                   !sanitizer_runtime_missing(*selected, sanitize, output);
+                   !sanitizer_runtime_missing(*selected, sanitize, output) &&
+                   (vendor_needed.empty() || fs::is_regular_file(third_party_notices_path(output)));
         });
         // The record of the executable this build linked (none on a hit).
         std::optional<Digest> linked;
@@ -1297,11 +1311,6 @@ static int run_compiler(int argc, char** argv) {
             // closure, every library before its deps, each archive once, after the objects that
             // call them and before the 128-bit helpers. No vendored module -> nothing added and
             // no file access, so the line is byte-identical to a build without vendored C.
-            std::vector<std::string> vendor_needed;
-            for (const auto& unit : program.units) {
-                const auto links = module_vendor_links(unit->module.name, unit->shipped_std);
-                vendor_needed.insert(vendor_needed.end(), links.begin(), links.end());
-            }
             const fs::path vendor_dir = vendor_needed.empty() ? fs::path{} : vendor_root();
             const auto vendored = vendor_link_inputs(vendor_needed, vendor_dir);
             if (!vendored.error.empty()) {
@@ -1539,7 +1548,10 @@ static int run_compiler(int argc, char** argv) {
                 read_bounded(manifest_file, manifest_size_bound(manifest_read_entries(cgu_count)));
             const auto executable = file_product_digest(secret, output, UINT64_MAX);
             // H1.3a: debug / remap builds record one too (their level is a context field).
-            if (use_store && cgu_manifest.status == BoundedRead::Ok && executable) {
+            // D-C36: the manifest does not vouch for the vendored notices file, so a vendored
+            // build records none (it takes the CGU-hit path, which checks the notices).
+            if (use_store && vendor_needed.empty() && cgu_manifest.status == BoundedRead::Ok &&
+                executable) {
                 InputManifest record;
                 record.context = input_context(secret, noop_context_fields(request));
                 record.output = output.string();
