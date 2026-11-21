@@ -125,6 +125,19 @@ what a program means (it re-parses and checks its own output before writing).
 
 Every block in this manual is in `crux fmt` style.
 
+## `crux doc`
+
+`crux doc` builds an API doc site for the package from its `///` doc comments into `build/doc/`.
+The site is plain files: open `build/doc/index.html` in a browser, no server or network needed.
+
+- `crux doc --out DIR`: write the site to `DIR` instead.
+- `crux doc --open`: open `index.html` in the default browser when done.
+
+Pages: an overview (package name, version from `crux.toml`, module list), one page per module and per
+struct / enum, an A-Z list of all items (`all.html`), a search box (hidden when JavaScript is off) and
+a copy of each source file with line anchors. `cruxc doc FILE --format html --out DIR` is the same for
+one file; `cruxc doc FILE --format json` prints the data the site is built from.
+
 ## `crux lsp`
 
 `crux lsp` is a language server over stdio. The Zed and VS Code extensions in `editors/` start it for you.

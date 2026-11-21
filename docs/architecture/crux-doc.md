@@ -133,6 +133,8 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
 7. `crux doc [--out DIR] [--open]` project wrapper (manifest version, D319) + interface impls on type pages;
    search index + `all.html` + vanilla JS search; `@example` doc-tests via `test_manual.py --doc-json`;
    manual ch. 02 `crux doc` section.
+   Slice 1 [x] (branch `m-10-doc-wrap`): wrapper, `all.html`, search, manual ch. 02; interface impls -> R4d
+   (D329). Slice 2 [ ]: `@example` doc-tests (`test_manual.py --doc-json`, JSON `examples[]`).
 8. std pass: `--doc-check` as error on std, ctest `doc-examples-std`; fill missing std docs (may split by module).
 
 ## Verify
@@ -189,6 +191,15 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
   `<pre class="raw">` text so the site still builds; a doc-check code for it = step 8 (std pass).
 - D326: member anchors = bare member name on the type page (`t/geo.Point.html#x`); members of a
   non-struct / enum owner (alias methods) sit on the module page under the member name.
+
+- D327: site page stems are claimed case-folded (ASCII) in JSON order; a clash (`Foo` / `foo`,
+  `a b.cx` / `a_b.cx`) gets `-2`, `-3`, ... (`t/app.foo-2.html`), so no page overwrites another on
+  case-insensitive file systems. `-` never occurs in an identifier, so a suffixed stem never names a type.
+- D328: `cruxc doc` takes the package name + version from the source plan's entry package (crux writes
+  them from `crux.toml`), so `crux doc` needs no extra cruxc flag; module paths + link ids use the user
+  spelling (`display_name`: entry package -> bare `main`, dependency -> `label::m`), never `p_<hash>`.
+- D329: interface impls on type pages wait for interfaces (parser reserves `interface` / `impl`,
+  E0901; ROADMAP R4d `&Interface`). The type page gains an "Implements" table then.
 
 ## Implementation notes
 
@@ -269,3 +280,20 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
   package, `src/<safe file>.html`, lines `id="L<n>"`); no `--out` = E0005.
 - ctest `doc-site` (`tests/test_doc_site.py`, fast): page set, HTML well-nested, unique ids, every
   relative href -> existing page + anchor, link / signature / source targets, badges, raw fallback.
+
+### Step 7 slice 1 (branch `m-10-doc-wrap`)
+
+- Carry first: page stems via `Renderer::claim` (D327; test Foo + foo, `a b.cx` + `a_b.cx`, failing on old);
+  `{@link}` as a Markdown link target (`[t]({@link X})`) -> `#` + marker passes the subset, swapped to the
+  bare URL inside a tag, anchor in text; marker grows (`CRUXDOCLINKX...`) until the body cannot contain it;
+  `cruxc doc --format html` checks protects_input on every page before writing any.
+- `crux doc [--out DIR] [--open]` (`src/project_main.cpp`, graph command, no prepare): runs
+  `cruxc doc ENTRY --source-plan P --cache-root .crux/compiler --target T --format html --out DIR`
+  (default `build/doc`), phase `compiler_doc`; `--open` -> explorer / open / xdg-open, errors ignored.
+  `doc_json(program, plan)`: name + version from the plan (D328); `spell_module` = `display_name`.
+- `all.html` (every module + item by path), `search-index.js` (`window.CRUX_SEARCH = [[path, kind,
+  summary, url], ...]`), `search.js` (~40 lines; prefix then substring, 50 hits, Enter opens first). Header
+  search box `#crux-search` starts `hidden` (JS off = no box). Index title shows the version.
+- Tests: `test_doc_site.py` (stems, link target, all.html order, local scripts, index rows sorted),
+  `test_project.py test_doc_writes_the_site_with_the_manifest_version`; `test_doc_json` now expects
+  user-spelled ids (D328).
