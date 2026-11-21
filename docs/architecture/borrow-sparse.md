@@ -321,6 +321,22 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   lines are unchanged), not `>= dense tables + regions`: sparse pools need not contain dense's
   (sp6g3b dovetail; nloops2(30) 500 < 464 + 90). No size bound changed (tables <= 2 x units holds).
   Alt: print pools on forward-work (every forward-work diff vs older binaries changes).
+- D421 (sp6i slice 2, builder call; tables test): `test_borrow_tables_bounded` bounds the sparse
+  run's tables by 4 x the dense run's on the same body (measured 1.08-2.98 on indirect / reborrows /
+  nloops2 / borrowers; nloops3(30) before shared phis 7.27), replacing slice 1's `tables >= pools +
+  regions` (true by construction). Alt: an absolute per-shape budget.
+- D422 (sp6i slice 2, builder call; share): owner(s, h) = link_top(h) when h's loop holds as many
+  static defs of s as h's top-level loop, else h; link(h) = h's normal exit runs straight (one
+  successor per block, blocks of the parent only) to the parent's only latch. Guard per join: the
+  head's entry edge brings the owner's phi or the owner's entry handle. Anticipation: per symbol
+  and top-level loop, the owner of the innermost loop holding all its defs makes the phi on its
+  first run (also when nothing inner shares). Static defs = sp6h rows (reads count as defs:
+  conservative, fewer shares). Forest built only for >= 2 loop heads, charged blocks + preds +
+  def entries. Alt: owners by a per-symbol virtual tree (shares across partial-def loops too).
+- D423 (sp6i slice 2, builder call): under the sparse engine `Locals::merge` keeps an equal leaf's
+  node (charged as `equal` charges a leaf), so loop states keep sharing nodes and head joins
+  visit only changed locals (nloops3 joins were n^2 before). Dense / default untouched. Alt:
+  compare at the persistent-node level only (no change: nodes diverge after the first join).
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
 - sp1 [S] Harness, no engine change. `CRUX_INTERNAL_BORROW_LOG=<dir>` in `check_borrow_functions` (:2707): one JSON
@@ -734,7 +750,7 @@ Slices (Opus, check each; "bench" = borrow_bench units under SPARSE=1, 4n/n <= 4
   indirect; --oracle hard 0.
 - [x] sp6h [O] static-defs CSR + tightened hook. Check: CROSSCHECK fast ctest 0 E9000; `test_may_defs` + 1 case per
   step kind; stub M = {} -> E9000 on `indirect` (by hand, Notes).
-- [ ] sp6i [O] Forward forest, owners, anticipated phis, guard. Check: bench nloops3; Notes counterexample sample = no
+- [x] sp6i [O] Forward forest, owners, anticipated phis, guard. Check: bench nloops3; Notes counterexample sample = no
   share, 0 E9000, verdict == oracle; CROSSCHECK fast ctest 0 E9000; --oracle hard 0.
 - [ ] sp6j [O] FLIP, sparse decides here: default sparse; delete SPARSE env, Shadow, `sparse-work`, `copy_source` /
   `copy_hint`; D169. Check: full Win ctest + CROSSCHECK 0 E9000; model fast / slow exact; vs base fast + slow hard 0
@@ -1231,3 +1247,28 @@ ctest 0 E9000, DENSE=1 forward-work 0 diffs, SPARSE 8n chain / depth / nloops3 <
 - SPARSE 8n units == sp6h (chain 26820 / depth 27768 / nloops3 324352 / breaks 21914 / nloops2
   34213 / reborrows 27356 / defers 18110 / indirect 46848), plain == CROSSCHECK; nloops3 4n/n 11.38
   unchanged (slice 2 target <= 4.4).
+
+### sp6i slice 2 (branch `r4ap-sp6i2`; forest, owners, anticipated phis, guard: D421-D423)
+
+- Carry first: `test_borrow_tables_bounded` sparse tables <= 4 x dense (D421); `note_append`
+  replay with an erased key documented in borrow_undo.hpp.
+- `ShareForest` (borrowing.cpp, after `StaticDefs`): forest + layout copied from borrow_ssa.cpp
+  (Forward graph), per-symbol def positions from the sp6h rows, `owner` / `owned` per D422.
+  `JoinKey::owner` redirects a head's local-slot phi key to (owner, slot) after the guard;
+  `Regions::anticipate` makes a one-operand phi; `forward` anticipates `owned(at)` on a head's
+  first run (holder index noted). D423 merge identity. `CRUX_INTERNAL_BORROW_SHARE=0` = off (A/B);
+  `shared_joins` on the sparse-work line.
+- Cause found on the way: sharing alone left phis n^2/2 (heads below a symbol's def loop
+  accumulate its changing handle: r_1 = r_0 copies r_0's handle, which changed when r_0's phi was
+  made) -> anticipation at the def-LCA owner, also when nothing inner shares (r_0: a read in loop
+  1 counts as a def). Then joins were n^2 (every head join visited all locals: copied leaves) -> D423.
+- SPARSE 8n units vs sp6h: chain 26820 -> 26578, depth 27768 -> 29295 (+5.5%, forest build),
+  nloops3 324352 -> 39306, breaks 21914 =, nloops2 34213 -> 36379 (+6%, forest build),
+  reborrows 27356 =, defers 18110 =, indirect 46848 =; plain == CROSSCHECK. 4n/n chain 4.14 /
+  depth 3.89 / nloops3 3.91 (was 11.38) / breaks 3.92 / nloops2 4.31 / reborrows 3.98 / defers 3.86 /
+  indirect 3.98. Counterexample sample (`test_sparse_shared_phis`): shared_joins 0, 0 E9000,
+  codes == dense (accept + a conflicting-write reject); nloops3 15 vs 60 <= 4.4, SHARE=0 > 2x.
+- Checks: see STATE / report (fast ctest SPARSE + CROSSCHECK + CLOSE_CHECK, --oracle fast / slow,
+  vs sp6base, forward-work DENSE + default 0 diffs on 28 probes vs main tip binary).
+  vs sp6base fast: hard 2 = `mix` bodies of tests/formatter/wrapping.*.cx only in candidate
+  (wrapping operators b8a18a8 are E0003 in the sp6base binary; not an engine diff), soft 105.
