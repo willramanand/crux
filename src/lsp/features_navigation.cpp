@@ -167,14 +167,79 @@ std::optional<std::pair<Span, std::string>> Server::literal_site(Analysis& analy
                     i = end - 1;
                 }
             }
-            code = (cut < at->text.size() ? at->text.substr(0, cut) + "...\"" : at->text) +
-                   ": std::string::StringView";
-            note = "byte_len " + std::to_string(bytes.size()) + " (UTF-8, static).";
+            // Raw `"""` text (D561): its opening run + first line, so a multi-line literal
+            // stays one short line too.
+            const bool raw = at->text.rfind("\"\"\"", 0) == 0;
+            if (raw) {
+                const auto run = std::min(at->text.find_first_not_of('"'), at->text.size() / 2);
+                const auto newline = at->text.find('\n');
+                cut = std::min({cut, newline == std::string::npos ? at->text.size() : newline});
+                while (cut > 0 && (at->text[cut - 1] == '\r' || at->text[cut - 1] == ' ')) {
+                    --cut;
+                }
+                code = cut < at->text.size()
+                           ? at->text.substr(0, cut) + "..." + std::string(run, '"')
+                           : at->text;
+            } else {
+                code = cut < at->text.size() ? at->text.substr(0, cut) + "...\"" : at->text;
+            }
+            code += ": StringView";
+            note = "byte_len " + std::to_string(bytes.size()) +
+                   (raw ? " (UTF-8, static, raw)." : " (UTF-8, static).");
         }
     } catch (...) {
         return std::nullopt;
     }
     return std::make_pair(at->span, "```crux\n" + code + "\n```\n\n" + note);
+}
+std::vector<GenericSite> generic_sites(const Module& module) {
+    std::vector<GenericSite> sites;
+    const auto add = [&](const std::vector<GenericParam>& params, std::string_view owner) {
+        for (const auto& param : params) {
+            sites.push_back({&param, owner});
+        }
+    };
+    for (const auto& function : module.functions) {
+        add(function.generics, function.name);
+    }
+    for (const auto& structure : module.structures) {
+        add(structure.generics, structure.name);
+    }
+    for (const auto& enumeration : module.enumerations) {
+        add(enumeration.generics, enumeration.name);
+    }
+    for (const auto& alias : module.aliases) {
+        add(alias.generics, alias.name);
+    }
+    return sites;
+}
+// A generic parameter's name (D559): `T: Hash + Eq` / `const N: usize` and its status.
+std::optional<std::pair<Span, std::string>> Server::generic_site(Analysis& analysis,
+                                                                 size_t offset) {
+    if (!analysis.program || analysis.program->units.empty()) {
+        return std::nullopt;
+    }
+    for (const auto& site : generic_sites(analysis.program->units[0]->module)) {
+        const auto& param = *site.param;
+        if (param.span.start > offset || offset >= param.span.end) {
+            continue;
+        }
+        std::string code;
+        if (param.const_type) {
+            code = "const " + param.name + ": " + display_type(*param.const_type);
+        } else {
+            code = param.name;
+            for (size_t i = 0; i < param.bounds.size(); ++i) {
+                code += (i ? " + " : ": ") + param.bounds[i];
+            }
+        }
+        return std::make_pair(param.span,
+                              "```crux\n" + code + "\n```\n\n" +
+                                  (param.const_type ? "Const parameter" : "Type parameter") +
+                                  " of `" + std::string(site.owner) +
+                                  "`. Generics are parsed but not checked yet (E0901).");
+    }
+    return std::nullopt;
 }
 Json Server::hover(Document& document, const Json& params) {
     auto* analysis = current(document);
@@ -193,7 +258,11 @@ Json Server::hover(Document& document, const Json& params) {
         // heap size a `new` allocates, or an item compiled out for the target.
         Span at;
         std::string note;
-        if (explained) {
+        if (const auto generic = generic_site(*analysis, *offset); generic) {
+            // The parameter first; the E0901 explain text (first parameter) after it.
+            at = generic->first;
+            note = generic->second + (explained ? "\n\n---\n\n" + explained->second : "");
+        } else if (explained) {
             at = explained->first;
             note = explained->second;
         } else if (const auto site = new_site(*analysis, *offset); site) {

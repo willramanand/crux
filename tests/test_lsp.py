@@ -4476,9 +4476,54 @@ class LspTests(unittest.TestCase):
         self.assertIn("b'z': u8",value("b'z'",inside=2))
         self.assertIn('Byte value 122 (0x7A)',value("b'z'",inside=2))
         site=self.hover_at(client,main,text,'"h',inside=1)
-        self.assertIn(': std::string::StringView',site['contents']['value'])
+        self.assertIn('": StringView',site['contents']['value'])
+        self.assertNotIn('std::string::',site['contents']['value'])
         self.assertIn('byte_len 4 ',site['contents']['value'])  # h + 2-byte U+00E9 + !
         self.assertEqual(site['range']['end']['character']-site['range']['start']['character'],10)
+        self.assertEqual(client.stop(),0)
+
+    def test_raw_text_hover_and_semantic_tokens(self):
+        # D561: a raw literal hovers as StringView (first line + closing run), and gets one
+        # `string` semantic token per line.
+        text=('module main;\n\nfn main(): i32 {\n    let r = """a "q" \\n""";\n'
+              '    let m = """\n        one\n        two\n        """;\n    return 0;\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        value=lambda *args,**kw: self.hover_at(client,main,text,*args,**kw)['contents']['value']
+        self.assertIn('"""a "q" \\n""": StringView',value('"""a',inside=1))
+        self.assertIn('byte_len 8 (UTF-8, static, raw).',value('"""a',inside=1))  # no escapes
+        multi=value('"""\n',inside=1)
+        self.assertIn('```crux\n"""...""": StringView',multi)
+        self.assertIn('byte_len 7 ',multi)  # "one\ntwo": indentation + closing line stripped
+        full=client.result('textDocument/semanticTokens/full',{'textDocument':{'uri':uri(main)}})
+        strings=[(line,word) for line,_,word,kind,_ in self.decoded(client,text,full['data'])
+                 if kind=='string']
+        self.assertEqual(strings,[(3,'"""a "q" \\n"""'),(4,'"""'),(5,'        one'),
+                                  (6,'        two'),(7,'        """')])
+        self.assertEqual(client.stop(),0)
+
+    def test_generic_parameter_hover_and_tokens(self):
+        # D559: generics are parsed only (E0901), but the parameter names hover with their
+        # bounds / const type and get typeParameter tokens.
+        text=('module main;\n\nfn pick<T: Hash + Eq, const N: usize>(a: i32): i32 { return a; }\n'
+              'fn main(): i32 { return 0; }\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        codes=[d.get('code') for d in client.diagnostics(main)['diagnostics']]
+        self.assertIn('E0901',codes)
+        value=lambda *args,**kw: self.hover_at(client,main,text,*args,**kw)['contents']['value']
+        first=value('T:',inside=0)
+        self.assertIn('```crux\nT: Hash + Eq\n```',first)
+        self.assertIn('Type parameter of `pick`',first)
+        self.assertIn('Const parameter of `pick`',value('N:',inside=0))
+        self.assertIn('const N: usize',value('N:',inside=0))
+        full=client.result('textDocument/semanticTokens/full',{'textDocument':{'uri':uri(main)}})
+        params=[(word,mods) for _,_,word,kind,mods in self.decoded(client,text,full['data'])
+                if kind=='typeParameter']
+        self.assertEqual(params,[('T',['declaration']),('N',['declaration','readonly'])])
         self.assertEqual(client.stop(),0)
 
     def test_hover_long_text_literal_cut_before_escape(self):

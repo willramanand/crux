@@ -16,10 +16,12 @@ enum TokenType : uint32_t {
     MethodName,
     Property,
     Variable,
+    TypeParameter, // R4c c1 generic parameter names (D559), declarations only
+    String,        // raw `"""` text (D561), one token per line
 };
-constexpr std::array<std::string_view, 9> token_types = {"namespace", "type",       "struct",
-                                                         "enum",      "enumMember", "function",
-                                                         "method",    "property",   "variable"};
+constexpr std::array<std::string_view, 11> token_types = {
+    "namespace", "type",     "struct",   "enum",          "enumMember", "function",
+    "method",    "property", "variable", "typeParameter", "string"};
 enum TokenModifier : uint32_t {
     Declaration = 1u << 0,
     Readonly = 1u << 1,
@@ -191,6 +193,38 @@ std::optional<std::vector<uint32_t>> Server::semantic_data(Document& document, s
                                           : modifiers_of(*found) & ~uint32_t{Declaration}});
                 }
             }
+        }
+    }
+    // Generic parameter names (D559): parsed only, so no checker references; `const N` reads as
+    // a readonly type parameter.
+    if (analysis->program && !analysis->program->units.empty()) {
+        for (const auto& site : generic_sites(analysis->program->units[0]->module)) {
+            const auto& span = site.param->span;
+            if (span.end <= span.start || span.end > text.size()) {
+                continue;
+            }
+            tokens.push_back({span.start, span.end, TypeParameter,
+                              Declaration | (site.param->const_type ? Readonly : 0u)});
+        }
+    }
+    // Raw `"""` text (D561) may span lines: one string token per line piece (no client is
+    // assumed to support multiline tokens). Other literals stay with the grammars.
+    for (const auto& token : analysis->layout.tokens) {
+        if (token.kind != crux::Token::Text || token.text.rfind("\"\"\"", 0) != 0 ||
+            token.span.end > text.size()) {
+            continue;
+        }
+        for (auto start = token.span.start; start < token.span.end;) {
+            auto end = text.find('\n', start);
+            end = end == std::string::npos || end > token.span.end ? token.span.end : end;
+            auto piece_end = end;
+            if (piece_end > start && text[piece_end - 1] == '\r') {
+                --piece_end;
+            }
+            if (piece_end > start) {
+                tokens.push_back({start, piece_end, String, 0});
+            }
+            start = end + 1;
         }
     }
     // Sorted, one token per identifier: the first recorded wins at a start, overlaps dropped.

@@ -218,6 +218,7 @@ class Server {
     std::optional<SymbolReference> resolve_at(Analysis& analysis, size_t offset);
     std::optional<std::pair<Span, std::string>> new_site(Analysis& analysis, size_t offset);
     std::optional<std::pair<Span, std::string>> literal_site(Analysis& analysis, size_t offset);
+    std::optional<std::pair<Span, std::string>> generic_site(Analysis& analysis, size_t offset);
     Json hover(Document& document, const Json& params);
     Json definition(Document& document, const Json& params);
     Json type_definition(Document& document, const Json& params);
@@ -280,6 +281,13 @@ struct CalleeTarget {
 };
 // The function a resolved reference declares (signature help, inlay hints).
 std::optional<CalleeTarget> function_at(const Program& program, const SymbolReference& reference);
+// R4c c1 (D559): the generic parameters a module declares (fn / struct / enum / alias), each
+// with its owner's name. Parsed only: the checker stops at them (E0901), so no references exist.
+struct GenericSite {
+    const GenericParam* param;
+    std::string_view owner;
+};
+std::vector<GenericSite> generic_sites(const Module& module);
 // Where an added `import` line goes (code actions, auto-import completion; D253): after the last
 // import line, else after the `module` line, else at the very top.
 struct ImportInsertion {
