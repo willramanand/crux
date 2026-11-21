@@ -139,7 +139,9 @@ class Smoke(unittest.TestCase):
         stats = result["stats"]
         # One analysis per open + per edit of the active doc (edits + import-set edits), the 2k-line
         # tokens doc, the imported doc's open (+ the active doc's restale) and its edits (+ the restale each).
-        self.assertEqual(stats["finished_analyses"], 1 + 2 * edits + 1 + 2 + 2 * edits)
+        # Odd --edits: one more (untimed) import-set edit removes the spare import again.
+        self.assertEqual(stats["finished_analyses"], 1 + 2 * edits + edits % 2 + 1 + 2 + 2 * edits)
+        self.assertTrue(result["import_set_restored"], "import-set edits leave the active doc as found")
         self.assertEqual(stats["position_indexes"], 1)
         positions = len(result["metrics"]["hover"]["samples"])
         for method in ("hover", "definition", "completion", "documentSymbol", "formatting"):
@@ -153,6 +155,12 @@ class Smoke(unittest.TestCase):
         result = self.run_bench("std")
         self.assertEqual(result["active"], "main.cx")
         self.assertEqual(result["metrics"]["hover"]["n"], 3)
+
+    def test_odd_edits_restore_the_active_doc(self):
+        # C bench 4: an odd --edits count ends the import-set row with the spare import in; the bench
+        # removes it so the later rows see the original text (semantic tokens compared before / after).
+        result = self.run_bench("std", samples=2, edits=1)
+        self.assertEqual(result["metrics"]["import_set_change"]["n"], 1)
 
     def test_generated_10k_case_opens_mid_dag_module_without_errors(self):
         result = self.run_bench("10k", samples=2, edits=2)

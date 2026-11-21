@@ -354,6 +354,7 @@ def run_case(crux, case, samples, edits, starts):
     text = case["active"].read_text(encoding="utf-8")
     metrics = {}
     cold, warm = [], []
+    restored = None  # the import-set row left the active doc as found (None: a case without the row)
 
     def index_warm(server, start):
         # Workspace index warm (D209 5 s): initialize -> crux/stats reports the index fresh.
@@ -438,6 +439,7 @@ def run_case(crux, case, samples, edits, starts):
         timings = []
         if case.get("spare_import"):
             at = import_line(text)
+            tokens_before = server.request("textDocument/semanticTokens/full", {"textDocument": {"uri": document}})
             for index in range(edits):
                 change = ({"range": {"start": {"line": at, "character": 0}, "end": {"line": at, "character": 0}},
                            "text": case["spare_import"] + "\n"} if index % 2 == 0 else
@@ -459,6 +461,11 @@ def run_case(crux, case, samples, edits, starts):
                                                   "end": {"line": at + 1, "character": 0}}, "text": ""}]})
                 server.diagnostics(document, version)
                 version += 1
+            # The later rows measure the text the edit rows left: the import-set row must leave it as found.
+            tokens_after = server.request("textDocument/semanticTokens/full", {"textDocument": {"uri": document}})
+            if tokens_after.get("data") != tokens_before.get("data"):  # resultId moves per version
+                raise RuntimeError(f"{case['case']}: import-set edits did not restore the active doc")
+            restored = True
         metrics["import_set_change"] = summary(timings)
         # D209 semantic tokens on a 2k-line file (20 / 5 ms): a generated module opened beside the active doc.
         tokens_text = tokens_2k_text()
@@ -509,7 +516,7 @@ def run_case(crux, case, samples, edits, starts):
         server.stop()
     return {"case": case["case"], "files": case["files"], "active": case["active"].name,
             "active_lines": text.count("\n"), "first_errors": len(errors), "metrics": metrics,
-            "stats": stats, "peak_rss_mib": rss}
+            "stats": stats, "peak_rss_mib": rss, "import_set_restored": restored}
 
 
 def check_budgets(report, budgets):
