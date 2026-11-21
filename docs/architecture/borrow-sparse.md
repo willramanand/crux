@@ -404,6 +404,10 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   function, not in `scaling_probes` (adding it there changes borrow-diff shapes / model counts and
   the bench SIZES tables); measured only, D433 trigger. test_sparse_dovetail pins cut units = 176
   (sum of caps), not the design's 2*16. Alt: probe in scaling_probes + re-pin model counts.
+- D443 (sp7 slice 4b, builder call; gate): the design's chain `pools 4n/n <= 4.4` gate is not
+  added: pools grow n log n (4.90 at 30 -> 120, 5.46 at 60 -> 240) from materialize's prefix
+  LoanSets, not from the fold (units linear: 3.84). Recorded in Notes; the pools gate moves to
+  slice 3b (or a pools-side fix). Alt: gate at the measured ratio (4.9).
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
 - sp1 [S] Harness, no engine change. `CRUX_INTERNAL_BORROW_LOG=<dir>` in `check_borrow_functions` (:2707): one JSON
@@ -1580,3 +1584,26 @@ Build, fast ctest, full Win Debug on tip. borrow-diff `--oracle` fast + slow (CM
   hardening-debt.
 - Perf gate (Win) counters unchanged (the gate project cuts no attempt): no re-record; Linux not
   re-run (same counters expected, phase end G4).
+
+### sp7 slice 4b (branch `r4ap-sp7e`; sp7d review guard + S2 D432 fold)
+
+- Guard (sp7d review): `repoint` joins `borrow_scaling` (fast 30, slow 60 + CPU ratio) via
+  `borrow_shapes.gated_probes` (scaling_probes unchanged: bench / diff corpus / harness count).
+  Pre-D431 (4dad014) repoint 30 -> 120 = 6135 -> 29886 (4.87): the gate fails there.
+- S2 D432: `Regions::closure` -> public `fold<V>(handle, hit, put, leaf, join, stop_fixed)`;
+  `materialize` = `fold<Refs>` with `stop_fixed` (charges as before). `permits_of` / `escape_of`
+  misses = fold over IdSet union / EscapeSummary join (`join_escape`); fixed regions walked
+  (not stopped at), every visited region memoized ((generation) / (generation, scope_version));
+  non-fixed regions visited set `unseen = false`, so `changed` bumps generations above them.
+  CROSSCHECK escape compare (per-reference scan) and H == dense `active` unchanged.
+- Units (Debug, scale 0), 30 / 120 (4n/n), main -> 4b:
+  - chain 5451 / 26554 (4.87; region 834 / 8860) -> 4832 / 18539 (3.84; region 215 / 845);
+    60 -> 240 4.01; base (2291c06) 174049 / 9222424.
+  - repoint 5999 / 24294 -> 6055 / 24560 (4.06); nloops2 7557 / 30737 -> 7587 / 30857 (4.07);
+    nloops3 9916 / 39400 (3.97): a fold miss charges per region visited (+ the base refs once).
+- Pools: chain(30 -> 120) 877 -> 4301 (4.90), 60 -> 240 1829 -> 9983 (5.46): n log n from the
+  materialized prefix LoanSets (Patricia, design Risks) -> the planned `pools 4n/n <= 4.4` gate is
+  not added (D443); chain(30) joined `tables_bounded`'s tables / regions / 4x-dense bounds.
+- Perf gate Win: cold / one-body borrow_work +20 -> re-recorded (reason in expected.json);
+  Linux not re-run (hardening-debt). libFuzzer borrowdiff is Linux-only (CRUX_FUZZ): Windows ran
+  the replay / fault tests only (hardening-debt).

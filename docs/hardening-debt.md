@@ -458,3 +458,5 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] char | match on char (literal arms + ranges, D650) not in step 1 -> R2 step 2 (D538) | docs/architecture/r2-text.md | R2.1
 - [ ] borrow | `live_c` held loop walks valued held entries off the meter (O(held) per C query); charge 1 per entry | src/borrowing.cpp live_c | R4a+ sp7
 - [ ] borrow | D431 clamp not re-run under libFuzzer borrowdiff / Linux perf gate (fast mode; answers unchanged by construction) | src/borrowing.cpp charge | R4a+ sp7
+- [ ] borrow | D443: chain pools n log n (4n/n 4.90 at 30, 5.46 at 60; materialize prefix LoanSets), no pools ratio gate yet | src/borrow_sparse.hpp materialize | R4a+ sp7 3b
+- [ ] borrow | D432 fold: Linux perf gate not re-recorded (Win borrow_work +20), libFuzzer borrowdiff not run (Linux-only) | benchmarks/perf-gate/expected.json, src/borrow_sparse.hpp fold | R4a+ sp8
