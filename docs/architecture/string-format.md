@@ -118,3 +118,8 @@ semantic tokens / hover; docs/Crux_Language_Spec.md §3 + §10; docs/manual chap
   none when a lazy assert holds); borrow tests (hole borrows `&mut` of the receiver -> E0202); no-allocation test (allocator
   counter = 0 for Writer / Buffer forms); perf: `$"{i}"` into Buffer vs hand-written digit loop within 10%.
 - Formatter idempotence + grammar corpus cases for every literal form.
+
+## Implementation notes
+- F0 slice 1 (`r2-6-f0`): raw `"""` literals (lexer extent in src/parser.cpp `lex`, value +
+  indentation rule in src/source.cpp `decode_raw`, D561 CRLF -> LF in r2-text.md Calls). Open: `$"`
+  / `$"""` hole scanning + AST, const `+` / const interpolation folds, D600 diagnostic.

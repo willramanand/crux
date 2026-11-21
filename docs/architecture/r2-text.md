@@ -160,6 +160,10 @@ fuzz seeds, security audit.
      `resolve_type`. Else a callee given a transient view could store it through `&mut StringView`
      (`*out = t`) past the call D557 bounds it to (dangling stack read in safe code). Shared
      `&StringView` stays legal. Lift with D557 when StringView carries loans.
+561. D561 (6): raw `"""` literal line breaks read as LF whatever the source uses (CRLF -> LF; a lone
+     CR inside a multi-line raw literal = E0007), so the value never depends on checkout line
+     endings (git autocrlf). C# keeps the source newline. Blank content lines may be shorter than
+     the closing indentation (C#); a non-blank line not starting with it = E0007.
 
 ## Implementation notes
 
@@ -223,3 +227,12 @@ fuzz seeds, security audit.
   then `unsafe { return ok(StringView.from_utf8_unchecked(bytes)); }` with a SAFETY comment. D554:
   modules.cpp `request` probes the local path for every `std.*` import (E0116) then always routes
   to `std_root()`. Run O0 + O2 Windows; Linux targeted (WSL mirror). Debt: `unsafe |`, `view |`.
+- 6 slice 1 (`r2-6-f0`, D561): c1 carries first: `type_arguments_follow` memoizes verdicts per `<`
+  token; one `scan_type_arguments` pass keeps every open `<` on a deque (height / paren base each),
+  pops closers from the back, paren-crossed `>` from the front -> linear (test hook
+  `CRUX_INTERNAL_TYPE_SCAN=1`, `test_generic_rule_scan_linear` 4n/n <= 4.4); E0901 pinned at each
+  checker type site (all go through `resolve_type_shape`). Raw `"""`: lexer finds the extent (opening
+  run N, next run == N closes, longer = E0007); `decode_raw` (source.cpp, via `decode_text`) checks
+  shape + indentation and builds the value, so a raw literal is an ordinary `Token::Text` ->
+  static StringView, formatter verbatim. Slice 2 (open): `$"..."` / `$"""` holes, const `+` /
+  interpolation folding (D601 / D607), D600 runtime-hole error, conformance cases.
