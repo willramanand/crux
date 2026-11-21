@@ -364,6 +364,15 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   nloops2 + chain (still superlinear) and nloops3 (7.06 u/B > k 7) keep `borrow_growth`, re-pinned
   at 1.5 x the sparse u/B (fast 6 / 11 / 10 at 60, slow 7 / 11 / 11 at 120); fix or recalibrate
   k at sp7. Alt: raise k (loosening, refused) or delete the pins (no guard).
+- D429 (sp7 D427 audit, builder call; soundness): the static-text root is keyed on the operand's
+  ORIGIN, not the StringView type: only a text-literal operand (`"x".bytes()`) gets it. Any other
+  view place (bound local, parameter, `*r`, temporary) borrows that place (scoped like `&v`, so a
+  returned `v.bytes()` is E0204 even for `let v = "abc"`); a non-place view (`g().bytes()`) is E0902
+  "bind the view first". Lane B (utf8::view over borrowed bytes) must still give the view itself
+  borrow facts: the view local's loan does not tie it to the bytes it was made from, so lane B
+  tests `var a: u8[3] = ...; let v = utf8::view(a.slice(0, 3)); a[0] = 5; discard v.byte_len();`
+  -> E0202 and `return utf8::view(local)` -> E0204. Alt: track literal-only locals (accept
+  `let v = "abc"; return v.bytes();`; more code, precision only).
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
 - sp1 [S] Harness, no engine change. `CRUX_INTERNAL_BORROW_LOG=<dir>` in `check_borrow_functions` (:2707): one JSON

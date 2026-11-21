@@ -4417,19 +4417,39 @@ class BorrowChecker {
             [[fallthrough]];
         default: {
             Value result = unknown(e.type);
+            // D427 / D429: `view.bytes()` (a Cast from StringView to Slice<u8>) borrows the
+            // view's bytes, keyed on the view's ORIGIN, never on its type. A text-literal
+            // operand -> a shared loan on the static-text root: program lifetime, never written
+            // (writes stay E0104 in the checker), no local root, so it outlives every scope and
+            // may be returned. Any other view (a bound local, a parameter, `*r`, a temporary)
+            // borrows the view's own place: scoped like `&view`, so it never escapes as static.
+            if (e.kind == Expr::Cast && e.args.size() == 1 && e.args[0]->type.string_view() &&
+                e.type.contains_borrow()) {
+                const auto& view = *e.args[0];
+                if (view.kind == Expr::Integer && view.literal == Expr::Literal::Text) {
+                    expression(view, state);
+                    if (state.reachable()) {
+                        const Access text{{global_root(static_text_name), {}}, {}, false, true};
+                        result.references.add(borrow(e, text, false, state));
+                    }
+                    return result;
+                }
+                if (!view.is_place) {
+                    source.fail("E0902",
+                                "bytes of a computed view are not implemented; bind the view first",
+                                view.span);
+                }
+                const auto paths = places(view, state);
+                if (state.reachable()) {
+                    for (const auto& place : paths) {
+                        result.references.add(borrow(e, place, false, state));
+                    }
+                }
+                return result;
+            }
             for (const auto& arg : e.args) {
                 auto value = expression(*arg, state);
                 result.moves.insert(value.moves.begin(), value.moves.end());
-            }
-            // D427: `view.bytes()` (a Cast from StringView to Slice<u8>) borrows the view's
-            // bytes. Every StringView is a static text literal (D544: the type carries no borrow
-            // facts, so no other view can exist yet) -> a shared loan on the static-text root:
-            // program lifetime, never written (writes through it stay E0104 in the checker),
-            // and no local root, so the view outlives every scope and may be returned.
-            if (e.kind == Expr::Cast && e.args.size() == 1 && e.args[0]->type.string_view() &&
-                e.type.contains_borrow() && state.reachable()) {
-                const Access text{{global_root(static_text_name), {}}, {}, false, true};
-                result.references.add(borrow(e, text, false, state));
             }
             return result;
         }

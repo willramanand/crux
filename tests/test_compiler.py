@@ -3963,6 +3963,11 @@ fn main():i32{
             # nor to a returned local view
             "fn f(p: &i32): Slice<u8> { var arr: u8[2] = [1, 2]; return arr.slice(0, 2); }"
             " fn main() {}": "E0204",
+            # D429: static provenance is keyed on literal ORIGIN, never the StringView type:
+            # a parameter view's bytes borrow the parameter, a bound view's bytes the local
+            "import std::string::StringView; fn f(s: StringView, p: &i32): Slice<u8>"
+            " { return s.bytes(); } fn main() {}": "E0204",
+            "fn f(p: &i32): Slice<u8> { let v = \"abc\"; return v.bytes(); } fn main() {}": "E0204",
         }
         for body, code in cases.items():
             for env in (None, {"CRUX_INTERNAL_SPARSE_CROSSCHECK": "1"}):
