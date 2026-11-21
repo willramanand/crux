@@ -11,6 +11,7 @@ host stub defining the plain API names (`nghttp2_session_client_new` / `ares_ini
 links beside the prefixed archives, each caller reaching its own copy, at -O0 and -O2.
 """
 import http.server
+import os
 import shutil
 import ssl
 import subprocess
@@ -166,6 +167,11 @@ def tls_smoke(work, exe, handler):
                              capture_output=True, text=True, timeout=120)
         expect("https without CAINFO fails verification", run.returncode == 0 and "verify refused" in run.stdout,
                f"rc {run.returncode}: {run.stdout}{run.stderr}")
+        # The D-C31 recipe patch itself: without it native_ca_store stays off and curl's OpenSSL
+        # backend never logs the Windows ROOT store import (refusal alone would still pass).
+        if os.name == "nt":
+            expect("default trust consults the Windows ROOT store", "Windows ROOT store" in run.stderr,
+                   run.stderr[-1500:])
     finally:
         server.shutdown()
         server.server_close()

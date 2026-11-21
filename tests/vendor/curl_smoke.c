@@ -3,7 +3,8 @@
    build's wiring: TLS = AWS-LC, HTTP/2 = nghttp2, async DNS = c-ares, protocols = http + https only
    (D-C26). Built with -DCURL_STATICLIB -DCURL_DISABLE_TYPECHECK against the installed (prefixed)
    headers. Usage: curl_smoke <url> <expected body> [<cainfo or -> <ok | refuse>]: the TLS form
-   (D-C31) passes CURLOPT_CAINFO unless `-` and expects success or CURLE_PEER_FAILED_VERIFICATION. */
+   (D-C31) passes CURLOPT_CAINFO unless `-` and expects success or CURLE_PEER_FAILED_VERIFICATION;
+   `refuse` also turns on CURLOPT_VERBOSE so the ctest sees curl consult the Windows root store. */
 #include <stdio.h>
 #include <string.h>
 #include <curl/curl.h>
@@ -45,6 +46,7 @@ int main(int argc, char** argv) {
     curl_easy_setopt(easy, CURLOPT_TIMEOUT, 30L);
     curl_easy_setopt(easy, CURLOPT_NOPROXY, "*");
     if (tls && strcmp(argv[3], "-") != 0) curl_easy_setopt(easy, CURLOPT_CAINFO, argv[3]);
+    if (refuse) curl_easy_setopt(easy, CURLOPT_VERBOSE, 1L);
     CURLcode rc = curl_easy_perform(easy);
     if (refuse) {
         curl_easy_cleanup(easy);
