@@ -378,8 +378,8 @@ Design doc: `docs/architecture/r2-text.md` (steps 1-7, lane split, D534-D543).
 - [x] `stdlib/` package (`std`), `std::string::utf8` in Crux: validate, decode-next, encode, scalar count
       (r2-text.md step 4; done `r2-4-utf8`, D549-D553)
 - [x] Shared oracle vectors -> generated Crux fixtures, O0/O2, Windows + Linux
-- [ ] Minimal `unsafe fn` + one reviewed retype primitive -> `std::string::utf8::view(Slice<u8>): StringView fails
-      Utf8Error` (general unsafe + raw memory: H2)
+- [x] Minimal `unsafe fn` + one reviewed retype primitive -> `std::string::utf8::view(Slice<u8>): StringView fails
+      Utf8Error` (general unsafe + raw memory: H2) (r2-text.md step 5; done `r2-5-view`, D554-D557)
 - [x] `StringView`/`String` names need explicit import; literals typed without import (StringView:
       step 3 D546; `String` is R5)
 - [ ] Owned `String` + lossy replacement NOT in R2 (allocator, R5)
