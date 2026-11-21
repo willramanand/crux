@@ -11,6 +11,8 @@ For each fuzzer set this compiler builds (`cruxc capabilities` `sanitizers`; Win
   - The shim passes libFuzzer's bytes as the Slice<u8>: replaying the planted input `FUZ` hits
     the P0001 overflow the target hides behind it (finding: non-zero exit, P0001 named).
   - D516: the target is part of the set's key: rebuild = hit, another target = miss.
+  - D517: a two-module program (two CGU objects) built with `address` and each fuzzer set links and
+    runs (the `.init_array` slots keep the sanitizer ctors' comdat).
   - Errors: no --fuzz-target / --fuzz-target without a fuzzer set / unknown or wrongly typed
     target = E0005; Windows plain `fuzzer` = E0816.
 """
@@ -48,6 +50,27 @@ fn wrong(data: Slice<u8>): i32 {
 
 fn main(): i32 {
     return 0;
+}
+"""
+
+
+MULTI_MAIN = """module multi;
+
+import helper;
+
+fn parse(data: Slice<u8>) {
+    discard data.len();
+    discard helper::value();
+}
+
+fn main(): i32 {
+    return helper::value() - 7;
+}
+"""
+MULTI_HELPER = """module helper;
+
+pub fn value(): i32 {
+    return 7;
 }
 """
 
@@ -123,6 +146,27 @@ def main() -> int:
         other = build(f"--sanitize={fuzz_set}", "--fuzz-target=other", "--debug=lines", output=exe)
         check(other.returncode == 0 and not json.loads(timing.read_text())["cache_hit"],
               f"{fuzz_set}: another target must miss: {other.stdout}")
+    # D517: two modules = two CGU objects, each with its own sanitizer module ctor in a same-named
+    # comdat; the `.init_array` slots must sit in that comdat or the second object's slot points
+    # into a discarded section (Linux link error). Plain `address` and every fuzzer set.
+    multi = work / "multi"
+    multi.mkdir()
+    (multi / "multi.cx").write_text(MULTI_MAIN, encoding="utf-8")
+    (multi / "helper.cx").write_text(MULTI_HELPER, encoding="utf-8")
+    for multi_set in (["address"] if "address" in caps["sanitizers"] else []) + sets:
+        fuzzing = "fuzzer" in multi_set
+        exe = work / f"multi-{multi_set.replace(',', '-')}{suffix}"
+        flags = [f"--sanitize={multi_set}", "--debug=lines"] + (["--fuzz-target=parse"] if fuzzing else [])
+        result = cruxc_run("build", str(multi / "multi.cx"), "-o", str(exe), "--cache-root", str(cache / "multi"),
+                           "--format", "json", *flags)
+        check(result.returncode == 0, f"two modules, {multi_set}: build failed: {result.stdout}{result.stderr}")
+        if result.returncode != 0:
+            continue
+        ran = subprocess.run([str(exe), "-runs=50", "-seed=1"] if fuzzing else [str(exe)],
+                             capture_output=True, text=True, timeout=300, cwd=work)
+        check(ran.returncode == 0, f"two modules, {multi_set}: run exit {ran.returncode}: {ran.stderr[-2000:]}")
+        check(not fuzzing or "inline 8-bit counters" in ran.stderr,
+              f"two modules, {multi_set}: libFuzzer saw no coverage counters")
     probe = sets[0] if sets else "address,fuzzer"
     out = work / f"x{suffix}"
     for flags, code in (((f"--sanitize={probe}",), "E0005"),

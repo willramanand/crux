@@ -130,6 +130,8 @@ CRUX_LLVM_FN(LLVMResetFatalErrorHandler)
 CRUX_LLVM_FN(LLVMSetVisibility)
 CRUX_LLVM_FN(LLVMGetOrInsertComdat)
 CRUX_LLVM_FN(LLVMSetComdat)
+CRUX_LLVM_FN(LLVMGetComdat)
+CRUX_LLVM_FN(LLVMIsAGlobalObject)
 // H1.1 debug info (debug-sanitizers.md "Feasibility audit (H1.0)").
 CRUX_LLVM_FN(LLVMDebugMetadataVersion)
 CRUX_LLVM_FN(LLVMCreateDIBuilder)

@@ -225,7 +225,9 @@ frames + build id, symbolized out of process by delegating to llvm-symbolizer (D
 - D517 (5d): the C API target machine leaves UseInitArray off, so on ELF `llvm.global_ctors`
     lowered to `.ctors.65533`, never run by glibc (sancov + asan module ctors were dead since 5b).
     After the sanitizer passes (Linux, any set) each ctor becomes an internal pointer in
-    `.init_array[.<prio>]` and the list is deleted. Sanitize off: untouched (G5). Alt: a C++
+    `.init_array[.<prio>]` (in the comdat of the entry's key, like UseInitArray: the sancov /
+    asan ctors sit in a same-named `comdat any` per object, so a slot outside it dangles into
+    a discarded section from the second CGU on; pinned in `llvm.compiler.used`) and the list is deleted. Sanitize off: untouched (G5). Alt: a C++
     shim setting `TargetOptions::UseInitArray` (no C API setter).
 
 ## File map

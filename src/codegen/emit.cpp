@@ -7,6 +7,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace crux {
 namespace {
@@ -49,6 +50,9 @@ bool initialize_target(const LlvmApi& api, std::string_view triple) {
 // on ELF `llvm.global_ctors` would lower to `.ctors.N`, which glibc never runs: the sanitizer
 // module ctors (sancov counter / PC table registration, asan globals) were dead. Each entry
 // becomes a pointer in `.init_array[.prio]` (what UseInitArray emits) and the list is dropped.
+// The slot joins the comdat of the entry's key (operand 2), as UseInitArray does: the sancov /
+// asan ctors sit in a same-named `comdat any` in every object, so the linker keeps one group, and
+// a slot outside it would point into a discarded section from the second object on.
 void ctors_to_init_array(const LlvmApi& api, LLVMModuleRef module) {
     LLVMValueRef ctors = api.LLVMGetNamedGlobal(module, "llvm.global_ctors");
     if (!ctors) {
@@ -58,6 +62,7 @@ void ctors_to_init_array(const LlvmApi& api, LLVMModuleRef module) {
     const int count = list ? api.LLVMGetNumOperands(list) : 0;
     auto* context = api.LLVMGetModuleContext(module);
     auto* pointer = api.LLVMPointerTypeInContext(context, 0);
+    std::vector<LLVMValueRef> slots;
     for (int i = 0; i < count; ++i) {
         LLVMValueRef entry = api.LLVMGetOperand(list, static_cast<unsigned>(i));
         const auto priority = api.LLVMConstIntGetZExtValue(api.LLVMGetOperand(entry, 0));
@@ -69,8 +74,37 @@ void ctors_to_init_array(const LlvmApi& api, LLVMModuleRef module) {
         api.LLVMSetLinkage(slot, LLVMInternalLinkage);
         api.LLVMSetSection(slot, section.c_str());
         api.LLVMSetAlignment(slot, 8);
+        // Only a function / global carries a comdat (null, alias or constant-expr keys assert).
+        LLVMValueRef key = api.LLVMGetOperand(entry, 2);
+        if (api.LLVMIsAGlobalObject(key)) {
+            if (LLVMComdatRef comdat = api.LLVMGetComdat(key)) {
+                api.LLVMSetComdat(slot, comdat);
+            }
+        }
+        slots.push_back(slot);
     }
     api.LLVMDeleteGlobal(ctors);
+    // Unreferenced internal slots: pin them in `llvm.compiler.used` (merged with the passes' own
+    // entries) so no later pass or the backend may drop them.
+    std::vector<LLVMValueRef> used;
+    if (LLVMValueRef old = api.LLVMGetNamedGlobal(module, "llvm.compiler.used")) {
+        if (LLVMValueRef init = api.LLVMGetInitializer(old)) {
+            const int n = api.LLVMGetNumOperands(init);
+            for (int i = 0; i < n; ++i) {
+                used.push_back(api.LLVMGetOperand(init, static_cast<unsigned>(i)));
+            }
+        }
+        api.LLVMDeleteGlobal(old);
+    }
+    used.insert(used.end(), slots.begin(), slots.end());
+    if (used.empty()) {
+        return;
+    }
+    auto* array_type = api.LLVMArrayType2(pointer, used.size());
+    auto* list_global = api.LLVMAddGlobal(module, array_type, "llvm.compiler.used");
+    api.LLVMSetInitializer(list_global, api.LLVMConstArray2(pointer, used.data(), used.size()));
+    api.LLVMSetLinkage(list_global, LLVMAppendingLinkage);
+    api.LLVMSetSection(list_global, "llvm.metadata");
 }
 } // namespace
 
