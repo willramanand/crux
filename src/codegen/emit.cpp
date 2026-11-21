@@ -45,6 +45,33 @@ bool initialize_target(const LlvmApi& api, std::string_view triple) {
     }();
     return initialized;
 }
+// H1.5 slice 5d (D517): the C API target machine leaves UseInitArray off (clang turns it on), so
+// on ELF `llvm.global_ctors` would lower to `.ctors.N`, which glibc never runs: the sanitizer
+// module ctors (sancov counter / PC table registration, asan globals) were dead. Each entry
+// becomes a pointer in `.init_array[.prio]` (what UseInitArray emits) and the list is dropped.
+void ctors_to_init_array(const LlvmApi& api, LLVMModuleRef module) {
+    LLVMValueRef ctors = api.LLVMGetNamedGlobal(module, "llvm.global_ctors");
+    if (!ctors) {
+        return;
+    }
+    LLVMValueRef list = api.LLVMGetInitializer(ctors);
+    const int count = list ? api.LLVMGetNumOperands(list) : 0;
+    auto* context = api.LLVMGetModuleContext(module);
+    auto* pointer = api.LLVMPointerTypeInContext(context, 0);
+    for (int i = 0; i < count; ++i) {
+        LLVMValueRef entry = api.LLVMGetOperand(list, static_cast<unsigned>(i));
+        const auto priority = api.LLVMConstIntGetZExtValue(api.LLVMGetOperand(entry, 0));
+        const std::string section =
+            priority == 65535 ? ".init_array" : ".init_array." + std::to_string(priority);
+        auto* slot =
+            api.LLVMAddGlobal(module, pointer, ("crux.init_array." + std::to_string(i)).c_str());
+        api.LLVMSetInitializer(slot, api.LLVMGetOperand(entry, 1));
+        api.LLVMSetLinkage(slot, LLVMInternalLinkage);
+        api.LLVMSetSection(slot, section.c_str());
+        api.LLVMSetAlignment(slot, 8);
+    }
+    api.LLVMDeleteGlobal(ctors);
+}
 } // namespace
 
 bool initialize_llvm_target(std::string_view triple) {
@@ -123,6 +150,10 @@ EmitResult emit_object(LLVMModuleRef module, const EmitOptions& options) {
             api.LLVMDisposeErrorMessage(text);
         }
         return result;
+    }
+    if ((options.fuzzer_coverage || options.address_sanitizer) &&
+        options.triple.find("linux") != std::string::npos) {
+        ctors_to_init_array(api, module);
     }
     if (options.verify_after_passes) {
         char* verify_message = nullptr;

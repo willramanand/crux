@@ -180,5 +180,16 @@ CRUX_LLVM_FN(LLVMGetFirstFunction)
 CRUX_LLVM_FN(LLVMGetNextFunction)
 // H1.5 slice 5d (D81): sancov-module reads only cl::opts (set once per process).
 CRUX_LLVM_FN(LLVMParseCommandLineOptions)
+// H1.5 slice 5d (D517): ELF `llvm.global_ctors` -> `.init_array` entries (the C API target
+// machine keeps UseInitArray off, so sanitizer module ctors would land in `.ctors`, never run).
+CRUX_LLVM_FN(LLVMGetNamedGlobal)
+CRUX_LLVM_FN(LLVMGetInitializer)
+CRUX_LLVM_FN(LLVMGetNumOperands)
+CRUX_LLVM_FN(LLVMGetOperand)
+CRUX_LLVM_FN(LLVMConstIntGetZExtValue)
+CRUX_LLVM_FN(LLVMSetSection)
+CRUX_LLVM_FN(LLVMSetAlignment)
+CRUX_LLVM_FN(LLVMDeleteGlobal)
+CRUX_LLVM_FN(LLVMGetModuleContext)
 #undef CRUX_LLVM_FN
 #undef CRUX_LLVM_INIT

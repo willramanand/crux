@@ -717,6 +717,10 @@ void LlvmSink::fuzz_entry_point(const lowering::Callee& target) {
                                  api.LLVMAppendBasicBlockInContext(context, shim, "entry"));
     // As for `main`: an artificial subprogram keeps the call located when the target inlines.
     artificial_subprogram(shim, "LLVMFuzzerTestOneInput");
+    for (unsigned i = 0; i < 2; ++i) {
+        const auto* spelled = local_name(i == 0 ? "%data" : "%size");
+        api.LLVMSetValueName2(api.LLVMGetParam(shim, i), spelled, std::strlen(spelled));
+    }
     auto* callee = function(target);
     // The Slice<u8> view `{ ptr, i64 }` from libFuzzer's (data, size).
     auto* view = api.LLVMBuildInsertValue(builder, api.LLVMGetPoison(type(target.params[0])),
