@@ -444,7 +444,9 @@ Goal: lean, current docs. Move superseded files to `docs/archive/`; never delete
             + `archive/spec/rule-map-before.json`; folded six verified (0 unmapped), records -> `archive/spec/`
       - [x] D3.2 Syntax Addendum -> §5 Copy and move, §11 Interface conformance, §13 inline (D390-D391);
             matcher guards (vacuous rule, code word boundary, `superseded by` links; ctest `doc-spec-rules-selftest`)
-      - [ ] D3.3 C Interop; D3.4-6 Systems Hardware; D3.7 repoint + line refs -> `§n.k`
+      - [x] D3.3 C Interop -> §14 subsections (Supported C surface .. C interop diagnostics), §19 pointer, §20
+            C items; Systems Hardware overrides marked Pending (D392); superseded links need exact heading
+      - [ ] D3.4-6 Systems Hardware; D3.7 repoint + line refs -> `§n.k`
 - [ ] D4 Condense done-phase design docs to decisions + short notes; detail stays in git history / archive
 - [ ] D5 Active-phase docs (borrow-sparse, debug-sanitizers, editor docs) condensed at their phase ends
 - [ ] Check: link checker 0 dead links, `manual-doctest` green, no spec rule lost (diff of rule ids / section map)

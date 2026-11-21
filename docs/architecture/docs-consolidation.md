@@ -73,7 +73,7 @@ Std Imports, Target Platform, Arrays Text (records only) -> D3 verifies each rul
 
 | Source | Changes spec sections | Status |
 | --- | --- | --- |
-| `Cairn_C_Interop_Addendum.md` | §14 (+ §19 diag, §20 extern grammar) | separate, fold |
+| `Cairn_C_Interop_Addendum.md` | §14 (+ §19 diag, §20 extern grammar) | done D3.3 (D392), archive at slice 7 |
 | `Cairn_Syntax_Addendum.md` | §11 interfaces (replaces impl syntax), §5-6 transfers, §13 inline | done D3.2 (D390-D391), archive at slice 7 |
 | `Crux_Module_Syntax_Agent_Update.md` | §4 qualification, §6 visibility, §20 `pub` grammar | done D3.1, archived |
 | `Crux_Ownership_Refinements.md` | §6 returned borrows, last use, §7 borrowed patterns | done D3.1, archived |
@@ -156,6 +156,16 @@ comments keep resolving). `IMPLEMENTATION.md` / `PERFORMANCE.md`: drop per-step 
 - D391: addendum interface codes E0701-E0708 collide with the shipped doc-check block (`E0700`-`E0707`,
   `W07xx`, crux-doc.md D307+). Spec lists the eight meanings with the old numbers marked reassigned; real codes
   are picked when interfaces land (R4 c2, next to its planned E0404). User review.
+- D392: C Interop addendum folded whole into §14 as `###` subsections after the base text (Supported C surface,
+  function declarations, foreign storage, header-only constants, scalars / aliases / qualifiers, enums, structs /
+  unions / incomplete types, pointer + callback contracts, header binding, macros, headers + ABI manifests, C
+  interop diagnostics incl. the E0601-E0612 table + references); §19 gets a one-line code-block pointer, §20 gets
+  representative C item productions (`type_alias`, `c_storage`, `c_enum`, `c_union`, `c_opaque`, `raw_pointee`,
+  named fn-pointer params). Rules the later Systems Hardware amendment changes (packed / bitfields §6, C atomics
+  §7 rule 3, variadics §8.2 E0870 / E0871, named ABIs + `@link::name` §2, `std::dylib` §8.3, `_Float16` §5,
+  volatile §3) keep the addendum text plus a **Pending (Systems Hardware §n)** marker; slices 4-6 replace them
+  (pure later-wins, no conflict). Crux names: `public` -> `pub`, `.crn` -> `.cx`, `cairn bind-c` -> `crux
+  bind-c`, `cairn_*` / `CAIRN_*` example symbols -> `crux_*`. User review.
 
 ## Implementation notes
 - D3.2 (`d-3b-spec`): pure later-wins inside the fold (no D-call): addendum "one named interface per generic

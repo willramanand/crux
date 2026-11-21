@@ -35,5 +35,6 @@
  "Cairn_Syntax_Addendum.md#§6.3": "§5.7 Copy and move: explicit `move`, fresh temporaries, reborrow, no implicit-move default",
  "Cairn_Syntax_Addendum.md#§6.4": "§13.1 13. Reflection, compile-time work, and inlining: inline / noinline hint paragraphs",
  "Cairn_Syntax_Addendum.md#§6.5": "§21.1 21. Conformance and validation gates: designed cases are not executed results; unsupported reported as unsupported (§1)",
- "Cairn_Syntax_Addendum.md#§6.6": "§21.1 21. Conformance and validation gates: honest status (§1 rule 9); no extra inheritance / hidden allocation (§11 Interface conformance)"
+ "Cairn_Syntax_Addendum.md#§6.6": "§21.1 21. Conformance and validation gates: honest status (§1 rule 9); no extra inheritance / hidden allocation (§11 Interface conformance)",
+ "Cairn_C_Interop_Addendum.md#§0.1": "§14.1 14. C interoperability and ABI: addendum 0.2 title; body folded into §14 subsections (Supported C surface .. C interop diagnostics), §19 code-block pointer, §20 C items"
 }

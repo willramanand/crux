@@ -529,7 +529,7 @@ if(BUILD_TESTING)
     --links "${CMAKE_CURRENT_SOURCE_DIR}/docs/archive/spec/rule-links.json"
     --sources Crux_Language_Spec_v0.md Crux_Module_Syntax_Agent_Update.md Crux_Ownership_Refinements.md
       Crux_Editor_Tooling_Requirements.md Crux_Std_Imports_Amendment.md Crux_Target_Platform_Requirements.md
-      Crux_Arrays_Text_Amendment.md Cairn_Syntax_Addendum.md)
+      Crux_Arrays_Text_Amendment.md Cairn_Syntax_Addendum.md Cairn_C_Interop_Addendum.md)
   set_tests_properties(doc-spec-rules PROPERTIES LABELS fast)
   add_test(NAME doc-spec-rules-selftest COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/spec_rules.py" --selftest)
   set_tests_properties(doc-spec-rules-selftest PROPERTIES LABELS fast)
