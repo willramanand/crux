@@ -3731,13 +3731,16 @@ void check_body(Source& source, Function& function, Program& program, Replay& re
     // The facts sink's sizes before the body, so a replay can drop the sparse run's facts.
     struct FactsMark {
         BorrowFacts* facts = borrow_facts_sink();
-        size_t moves = facts ? facts->moves.size() : 0, loans = facts ? facts->loans.size() : 0;
+        size_t moves = facts ? facts->moves.size() : 0, loans = facts ? facts->loans.size() : 0,
+               uses = facts ? facts->uses.size() : 0;
         void cut() const {
             if (facts) {
                 facts->moves.erase(facts->moves.begin() + static_cast<std::ptrdiff_t>(moves),
                                    facts->moves.end());
                 facts->loans.erase(facts->loans.begin() + static_cast<std::ptrdiff_t>(loans),
                                    facts->loans.end());
+                facts->uses.erase(facts->uses.begin() + static_cast<std::ptrdiff_t>(uses),
+                                  facts->uses.end());
             }
         }
     } const mark;

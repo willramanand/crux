@@ -478,6 +478,16 @@ class FactsTests(unittest.TestCase):
         self.assertTrue(dense)
         self.assertEqual(dense, strip(self.check(TWO_ERRORS, {"CRUX_INTERNAL_BORROW_SPARSE": "1"})[1]))
 
+    def test_replay_drops_sparse_uses(self):
+        # D182: the sparse run reads `*r` past dense's first error (`n = 2`); the replay drops that
+        # holder read too, so `live` of `&n` matches dense (0, not 1).
+        text = TWO_ERRORS.replace("n = 2; ", "n = 2; let d = *r; ")
+        strip = lambda facts: [{k: v for k, v in f.items() if k != "file"} for f in facts]  # noqa: E731
+        dense = strip(self.check(text, {"CRUX_INTERNAL_BORROW_DENSE": "1"})[1])
+        live = [f["live"] for f in dense if f["kind"] == "loan" and text[f["taken"][0]:f["taken"][1]] == "&n"]
+        self.assertEqual(live, [0])
+        self.assertEqual(dense, strip(self.check(text, {"CRUX_INTERNAL_BORROW_SPARSE": "1"})[1]))
+
     def test_moved_here_note(self):
         cases = {
             "E0201": "    let x = new Item { value: 3 };\n    let c = take(move x);\n    return c + take(move x);\n",
