@@ -522,4 +522,7 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   which designs the interface AST); debt line. Grammars / editors: lane C follow-up (debt line).
 - Also in this branch: checker diagnostics show `StringView`, not `std.string.StringView` (`display()` ->
   `display_type`, r2-5 review carry). sp6k Linux G4 `test_char_cast_ir` failure was already fixed on main by
-  4d2d544 (IR regex accepts function attributes) and the perf-gate Linux counters by the sp6k re-record.
+  4d2d544 (IR regex accepts function attributes) and the perf-gate Linux counters by the sp6k re-record. G4 on
+  main 7fded95 still failed conformance + ir-sink-equivalence: `test_type_aliases` timeout (59ace31 made
+  `stores_borrow` O(depth^2) per call -> 4000-deep alias 180 s Linux / 240 s Windows; one walk -> 2 s) and
+  `test_unsupported_and_cli` listing `unsafe {}` / string literals, now implemented. Both fixed here.
