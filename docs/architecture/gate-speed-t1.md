@@ -11,7 +11,7 @@ The P1c phase end took 5.5 h. Measured parts:
 - G3 / G4 / G10 run one at a time (gates.ps1:232-261). Logs in `C:\repos\tmp\gates-p1c-1*\`: G3 449-485 s, G4
   ctest 777-1097 s plus build, G10 1081-1202 s plus TSan build.
 - G4 / G10 build on `/mnt/c` (gates.ps1:197-204, `Get-WslPath` :155-158). drvfs I/O is slow there, and
-  `test_migrate_refuses_directories_it_cannot_inspect` fails on drvfs only (fast-builds-p1c-plan.md:568-569).
+  `test_migrate_refuses_directories_it_cannot_inspect` fails on drvfs only (archive/fast-builds-p1c-plan.md:568-569).
 - 0.3.12 is rebuilt and re-timed every phase end, even though the D43 verdict uses the candidate's absolute medians
   against budget (p1c-plan:54, PERFORMANCE.md:392). Its ratios are context only.
 - There is no `--opts-1m`: 1M blocks follow `--opts` (benchmark_builds.py:1122, :1223-1224).

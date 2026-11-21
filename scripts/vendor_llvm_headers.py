@@ -1,4 +1,4 @@
-"""Vendor the LLVM C API headers Crux loads at run time (docs/architecture/fast-builds-p1b-plan.md, D20).
+"""Vendor the LLVM C API headers Crux loads at run time (docs/archive/fast-builds-p1b-plan.md, D20).
 
   vendor_llvm_headers.py copy SRC DEST
   vendor_llvm_headers.py --check DIR

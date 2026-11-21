@@ -19,7 +19,7 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
 - Every analysis is a full reload. `analyze` (lsp_server.cpp:526-579) runs `project_context` (cp::resolve, :470-525),
   `load_program`, `check` and `check_borrows`, all synchronously on the main loop (:1541-1574). Each open document
   owns a whole `Program`. Cost is the P1c 100k one-body frontend: Linux 418-428 ms (load 215, check 111, borrow 94;
-  fast-builds-p1c-plan.md:132-136, D72) per keystroke, and requests queue behind it (LSP.md:112).
+  archive/fast-builds-p1c-plan.md:132-136, D72) per keystroke, and requests queue behind it (LSP.md:112).
 - No latency harness or budgets. LSP.md:116: hover on text that fails early returns null.
 
 ## Approach

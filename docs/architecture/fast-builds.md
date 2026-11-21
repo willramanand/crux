@@ -420,7 +420,7 @@ Phase P1e: O2, link, sign-off:
 9. Static CRT kept. Precompiled runtime embedded (clang needed only to build `cruxc`).
 10. References measured locally on twins; outside claims marked unsourced.
 11. CGU = module (+ hash buckets for > 64 KB). Per-bucket caching waits for the P2 location table. Settled at P1c
-    as `fast-builds-p1c-plan.md` D33 (O0 per-module CGUs, O2 one whole-program CGU until P2 step 20) and D36
+    as `docs/archive/fast-builds-p1c-plan.md` D33 (O0 per-module CGUs, O2 one whole-program CGU until P2 step 20) and D36
     (bucket rule: > 65536 source bytes -> ceil(bytes / 65536) buckets by `fnv_pair(link_name)`).
 12. Doc rules inferred (no project CLAUDE.md; precedent `typed-ir-builder.md` Calls #8): <= ~350 lines, <= 6 steps
     per phase, 22 steps -> 5 phases.
@@ -938,6 +938,6 @@ Step 7 (`llvm_ir` profile): `src/source.cpp` (`Type::bits`), `src/lowering/types
 - Gates: `ir_snapshot` (Windows, step 6's frozen corpus, base vs new): 2362 IR files, 2362 byte-identical. perf-gate
   counters match (no re-record). Linux Debug not run: no platform-specific code.
 
-Steps 8-11 (P1b) + 12-16 (P1c): per-step notes in `fast-builds-p1b-plan.md` / `fast-builds-p1c-plan.md`
+Steps 8-11 (P1b) + 12-16 (P1c): per-step notes in `docs/archive/fast-builds-p1b-plan.md` / `docs/archive/fast-builds-p1c-plan.md`
 Implementation notes. P1c phase end (0.3.13): differential fuzz `scripts/incremental_fuzz.py` (ctest
 `incremental-fuzz-smoke`), G9 results `PERFORMANCE.md` "P1c phase end".

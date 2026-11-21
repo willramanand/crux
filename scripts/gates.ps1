@@ -11,7 +11,7 @@ Needs PowerShell 7+ (`pwsh`); Windows PowerShell 5 exits 2 with a message.
 appended to WSLENV, so the WSL gates (G4, G10) see them inside Linux too. Example: the G5 snapshot with the
 sink + count check: -Gates G5 -GateEnv G5:CRUX_INTERNAL_SINK_CHECK=1.
 
-Gates (commands as in docs/architecture/fast-builds-p1b-plan.md "Gates" and .githooks/pre-push):
+Gates (commands as in docs/archive/fast-builds-p1b-plan.md "Gates" and .githooks/pre-push):
   G1 build             scripts/build.ps1 -SkipTests (Win Debug configure + build)
   G2 fast-ctest        ctest -C Fast -L fast -j 4 --no-tests=error
   G3 full-ctest        ctest (everything, Win Debug tip)

@@ -14,13 +14,13 @@
     "Crux_Arrays_Text_Amendment.md"
   ],
   "agent_instructions": [
-    "Cairn_Code_Agent_Prompt.md",
-    "Cairn_C_Interop_Agent_Update.md",
+    "archive/original/Cairn_Code_Agent_Prompt.md",
+    "archive/Cairn_C_Interop_Agent_Update.md",
     "Cairn_Syntax_Addendum.md section 6",
-    "Cairn_Performance_Agent_Update.md",
+    "archive/Cairn_Performance_Agent_Update.md",
     "Crux_Rename_and_Toolchain_Update.md",
     "Crux_Rename_Update.md",
-    "Crux_Package_Management_Agent_Update.md",
+    "archive/Crux_Package_Management_Agent_Update.md",
     "Crux_Module_Syntax_Agent_Update.md"
   ],
   "case_counts": {
@@ -35,7 +35,7 @@
       "sha256": "2d21ef437fb42875ba0f87124c7b1ae27a52d7bae8b34a833148879d78a323f7"
     },
     {
-      "name": "Cairn_C_Interop_Agent_Update.md",
+      "name": "archive/Cairn_C_Interop_Agent_Update.md",
       "bytes": 3304,
       "sha256": "d3a7def0efe853cd70fcd49f0c71860de7f448a6c4b6d19b2ecbd29753fd063b"
     },
@@ -55,7 +55,7 @@
       "sha256": "6c2e3509852d1e69c57dbb177492501766d0a97ad71080b39bb3ee429be8f357"
     },
     {
-      "name": "Cairn_Performance_Agent_Update.md",
+      "name": "archive/Cairn_Performance_Agent_Update.md",
       "bytes": 6547,
       "sha256": "e6d3d0e002b5e0e440ac5829095a2cc6d4b6b6cd6a0b8c75847af2a0f2a848d5"
     },
@@ -66,11 +66,11 @@
     },
     {
       "name": "Crux_Rename_Update.md",
-      "bytes": 8257,
-      "sha256": "df119b74db49da9bb40d075f1a1851c716029a86622f0397262487e0bae50e16"
+      "bytes": 8265,
+      "sha256": "ec932d29511319da05d5e8d1a2d0b2b47d609bb5a2b239b071873a0440201829"
     },
     {
-      "name": "Crux_Package_Management_Agent_Update.md",
+      "name": "archive/Crux_Package_Management_Agent_Update.md",
       "bytes": 12731,
       "sha256": "b4655d8d153055fde2347f1bc1a6fa73e3849a5bb21e8e23e89671058035751f"
     },
@@ -83,7 +83,7 @@
   "approved_amendments": [
     {
       "name": "Crux_Language_Spec_v0.md",
-      "original_path": "original/Cairn_Language_Spec_v0.md",
+      "original_path": "archive/original/Cairn_Language_Spec_v0.md",
       "bytes": 94972,
       "sha256": "6dbf68968da02a7bcccd0c3d0f122de137ed626e0cd730f20c230efd511438a5",
       "authority": "User compile-time target selection and platform API contracts, 2026-11-16",
@@ -175,7 +175,7 @@
     },
     {
       "name": "diagnostics.schema.json",
-      "original_path": "original/diagnostics.schema.json",
+      "original_path": "archive/original/diagnostics.schema.json",
       "bytes": 5814,
       "sha256": "ef23cf9520dd0386820f8fe5b05b5440bc79e40fbfe19306663f3e96589124eb",
       "authority": "User rename to Crux, 2026-11-17: every name changes, including the protocol identity",

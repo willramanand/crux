@@ -126,7 +126,7 @@
   ],
   "files": [
     {
-      "name": "Cairn_Code_Agent_Prompt.md",
+      "name": "archive/original/Cairn_Code_Agent_Prompt.md",
       "bytes": 11694,
       "sha256": "6ac9caee9ae8676f8cb9ee8e29908b0470dad2482878562b31de0e02afd1d6f9"
     },
@@ -136,7 +136,7 @@
       "sha256": "726e2c7e2a87daf6a94c1644e42c6f3a0aaba50491f71d3078da9d8829f3429f"
     },
     {
-      "name": "README.md",
+      "name": "archive/original/README.md",
       "bytes": 1656,
       "sha256": "ca394b48b2bc5dd1ea6993c6dcf995857d4c946914605df3a7ea4c2d4354df51"
     },
