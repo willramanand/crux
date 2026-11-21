@@ -174,6 +174,19 @@ frames + build id, symbolized out of process by delegating to llvm-symbolizer (D
     unique per process (`.<stem>.crux-staged-<pid>-<n>`), so the PDB differs, and with `/Brepro`
     the exe's PDB GUID + timestamps (20 bytes) follow it. ELF (Linux) is identical (H1.3a test).
     Fix (debt): deterministic staged names under the output lock. Alt: post-link patch the PDB.
+- D508 (5a): H1.5 lands in slices (Notes `### H1.5 slices`); until its slice lands, a parsed but
+    unbuilt set is E0816 naming the slice: Linux address (5b), `fuzzer` / `address,fuzzer` (5d).
+    `thread` stays E0816 (no TSan for Crux programs in H1). Alt: hide the flag until 5e.
+- D509 (5a): `--sanitize=address` is a cruxc build option (`check` E0005, like `--debug`); its set
+    name enters CGU keys, the slot, link identity and the no-op context (`crux-input-4`). Runtime
+    = 4 ASan variants (O0 / O2 x trace) compiled `-fsanitize=address`. Alt: separate slot only.
+- D510 (5a): the ASan DLL is copied beside the output from the dir the ASan link line names
+    (configure-time capture, absolute), on every build incl. no-op hits when missing or different;
+    never searched on PATH. The exe loads it from its own dir (first in the loader's search
+    order), so a DLL planted in a PATH dir is never loaded. Alt: static thunk + `/DELAYLOAD`.
+- D511 (5a): D84 fault hook lives in `crux_allocate` (ASan variants only): with
+    `CRUX_INTERNAL_RUNTIME_FAULT=heap-overflow` it reads one byte past the new block, so ASan
+    reports `heap-buffer-overflow` with the Crux allocation site as caller frame (`--debug=lines`+).
 
 ## File map
 - New: `src/codegen/debug_info.{hpp,cpp}` (DIBuilder wrapper, type cache per CGU), `runtime/debug/crux.natvis`,
@@ -344,6 +357,23 @@ Opus `builder`: 1, 2, 3, 5, 6, 7; Sonnet: 4. Reviewer high: 1, 2, 5, 6, 7; mediu
   Review carries: `cruxc check --debug=lines|full` E0005 test; natvis `{err,en}` kept (cdb ignores `,en`
   on int / struct payloads: G11 `results.cx`); D504 param display = debt (needs by-pointer ABI).
 - 5: captured link lines. 6: CFI measurement (D86), audit link.
+
+### H1.5 slices
+Each < 1 h, own check; D508 E0816 for sets whose slice has not landed.
+- 5a (Win address): review carries (bench `--debug` vs pre-H1.3a baseline; D298 release half);
+  cruxc `--sanitize=` parse (unknown E0005; thread / unbuilt set E0816, D508); set name in CGU key,
+  slot, link identity, no-op context (D509); `sanitize_address` on every Crux fn + `asan` pass
+  after `default<Ox>` (D81); ASan link line captured on Windows (D82); ASan runtime variants;
+  DLL copy beside exe (D510); D84 heap-overflow fault (D511). Check: report names Crux file:line;
+  planted PATH DLL never loaded; key / slot differ per set; sanitize off = G5 identical.
+- 5b (Linux address): ASan capture on Linux, link; check D84 on WSL ext4 fresh build dir.
+- 5c (crux): `crux build|run|test --sanitize=`, manifest `[profile.*] sanitize`, forwarding,
+  capabilities `sanitizers`; check: project build reports heap-overflow, no-op per set.
+- 5d (fuzzer passes): `sancov-module` cl::opts once per process (D81), fuzzer + address,fuzzer
+  capture lines (D82), D83 `LLVMFuzzerTestOneInput` shim; check: shim linked, libFuzzer runs N.
+- 5e (`crux fuzz`): `crux fuzz <module>::<fn> [-- args]`, corpus `target/fuzz/<target>`; check:
+  planted P0001 found < 60 s (Win + Linux).
+- 5f (close): docs TOOLCHAIN / IMPLEMENTATION, G4 + G5 with sanitize off, debt sweep.
 
 ## Feasibility audit (H1.0)
 Verified 2026-11-21 against real files, not docs: headers `C:\repos\llvm-cairn-23\llvm\include\llvm-c` (HEAD
