@@ -28,14 +28,17 @@ enum ItemKind : int {
     TypeItem = 25,
 };
 // Sort groups: locals, then items, then modules, then keywords and builtin types.
-enum Group : char { Locals = '0', Items = '1', Modules = '2', Keywords = '3' };
+// Auto-import items sort last.
+enum Group : char { Locals = '0', Items = '1', Modules = '2', Keywords = '3', AutoImports = '4' };
 struct Candidate {
     std::string label;
     int kind = 0;
     Group group = Items;
     std::string detail;
     std::string documentation;
-    std::string snippet; // non-empty: a call snippet (insertTextFormat 2)
+    std::string snippet;     // non-empty: a call snippet (insertTextFormat 2)
+    std::string import_line; // non-empty: auto-import, inserted at import_at (D254)
+    size_t import_at = 0;
 };
 constexpr std::array<std::string_view, 19> body_keywords = {
     "let",  "var",   "if",  "else", "while", "return", "break",   "continue", "true", "false",
@@ -695,6 +698,80 @@ Json Server::completion(Document& document, const Json& params) {
     // only one (analysis is deferred to idle, and refuse() drops it).
     const PackageSpellingScope spelling(analyzed ? analyzed->spellings : nullptr);
     std::vector<Candidate> candidates;
+    const auto auto_imports = [&](const Analysis& chosen, bool types_only) {
+        const auto index = current_workspace();
+        if (!index) {
+            return;
+        }
+        std::string root_module;
+        for (const auto& unit : chosen.program->units) {
+            if (path_key(fs::path(unit->source->path)) == path_key(fs::path(chosen.source->path))) {
+                root_module = unit->module.name;
+            }
+        }
+        // Import lines go into the document's own text: its current analysis's imports, else
+        // the probe's when they all end before the cursor (a probe text differs only after it).
+        const auto* base = current(document);
+        const auto& imports = base ? base->imports : chosen.imports;
+        for (const auto& [path, where] : imports) {
+            (void)path;
+            if (!base && where.end > start) {
+                return;
+            }
+        }
+        const auto place = import_insertion(text, imports);
+        std::set<std::string> labels;
+        for (const auto& candidate : candidates) {
+            labels.insert(candidate.label);
+        }
+        std::set<std::string> offered; // import paths
+        size_t added = 0;
+        for (const auto& symbol : index->symbols) {
+            if (added >= max_auto_import_items) {
+                break;
+            }
+            if (!symbol.public_symbol || symbol.module.empty() || symbol.module == root_module ||
+                labels.contains(symbol.name) || !starts_with_folded(symbol.name, prefix)) {
+                continue;
+            }
+            int kind = 0;
+            switch (symbol.kind) { // LSP SymbolKind -> CompletionItemKind
+            case 12:
+                kind = FunctionItem;
+                break;
+            case 23:
+                kind = StructItem;
+                break;
+            case 10:
+                kind = EnumItem;
+                break;
+            case 14:
+                kind = ConstantItem;
+                break;
+            case 26:
+                kind = TypeItem;
+                break;
+            default:
+                continue;
+            }
+            if (types_only && kind != StructItem && kind != EnumItem && kind != TypeItem) {
+                continue;
+            }
+            const auto module = import_module_path(symbol.module, symbol.package_entry);
+            if (!module) {
+                continue;
+            }
+            const auto path = *module + "::" + symbol.name;
+            if (!offered.insert(path).second) {
+                continue;
+            }
+            Candidate candidate{symbol.name, kind, AutoImports, "import " + path, {}, {}};
+            candidate.import_line = place.line("import " + path + ';');
+            candidate.import_at = place.at;
+            candidates.push_back(std::move(candidate));
+            ++added;
+        }
+    };
     if (analyzed && analyzed->program && !analyzed->program->units.empty() &&
         analyzed->program->structures) {
         Collector collect(*analyzed->program, snippets);
@@ -731,6 +808,13 @@ Json Server::completion(Document& document, const Json& params) {
             break;
         }
         candidates = collect.take();
+        // Auto-import (R3c.6, D254): pub top-level workspace symbols of other modules that the
+        // scope does not already offer, each adding its `import` line. Unqualified scope and
+        // type slots only, once a prefix is typed.
+        const bool types_only = probe.kind == CompletionProbe::Type && probe.module.empty();
+        if ((probe.kind == CompletionProbe::Scope || types_only) && !prefix.empty()) {
+            auto_imports(*analyzed, types_only);
+        }
     }
     // Response cap: past max_completion_items, the prefix narrows first, then the list is cut
     // and marked incomplete so the client asks again as the user types.
@@ -744,6 +828,7 @@ Json Server::completion(Document& document, const Json& params) {
         ++stats.truncated_responses;
     }
     auto items = Json::array();
+    const LineIndex edit_lines(text);
     for (auto& candidate : candidates) {
         auto item =
             Json::object()
@@ -761,6 +846,14 @@ Json Server::completion(Document& document, const Json& params) {
         if (!candidate.snippet.empty()) {
             item.set("insertText", Json::string(std::move(candidate.snippet)));
             item.set("insertTextFormat", Json::number(2));
+        }
+        if (!candidate.import_line.empty()) {
+            const Span at{candidate.import_at, candidate.import_at};
+            item.set("additionalTextEdits",
+                     Json::array().push(
+                         Json::object()
+                             .set("range", edit_lines.range(at, utf8))
+                             .set("newText", Json::string(std::move(candidate.import_line)))));
         }
         items.push(std::move(item));
     }

@@ -4,6 +4,7 @@
 //   - E0310 fill the missing enum match arms;
 //   - E0100 import the pub symbol, one action per workspace candidate;
 //   - E0104 `let` -> `var` on the binding the immutable place names;
+//   - E0204 `from NAME` on an ambiguous returned borrow, one action per borrowed input;
 //   - E0111 make the private declaration `pub` (only inside the workspace roots / open files).
 #include "server.hpp"
 #include "workspace.hpp"
@@ -106,6 +107,38 @@ size_t line_end(const std::string& text, size_t at) {
     return end > 0 && text[end - 1] == '\r' ? end - 1 : end;
 }
 } // namespace
+
+std::optional<std::string> import_module_path(const std::string& module, bool package_entry) {
+    auto path = display_name(module);
+    // A package this plan can only spell by an internal label is not importable.
+    if (path.find_first_of("#@") != std::string::npos) {
+        return std::nullopt;
+    }
+    // Another package's entry module is imported by the package name alone.
+    if (const auto last = path.rfind("::"); package_entry && last != std::string::npos) {
+        path.erase(last);
+    }
+    return path;
+}
+ImportInsertion import_insertion(const std::string& text,
+                                 const std::vector<std::pair<std::string, Span>>& imports) {
+    ImportInsertion place;
+    if (!imports.empty()) {
+        size_t last = 0;
+        for (const auto& [path, where] : imports) {
+            (void)path;
+            last = std::max(last, where.end);
+        }
+        place.at = line_end(text, std::min(last, text.size()));
+    } else if (const auto module = keyword_path(text, {0, text.size()}, "module");
+               !module.empty()) {
+        // The declaration's own path, not a "module " inside a header comment.
+        place.at = line_end(text, module.back().end);
+    } else {
+        place.top = true;
+    }
+    return place;
+}
 
 Json Server::code_actions(Document& document, const Json& params) {
     auto* analysis = current(document);
@@ -259,43 +292,40 @@ Json Server::code_actions(Document& document, const Json& params) {
                     symbol.module == root->module.name) {
                     continue;
                 }
-                auto path = display_name(symbol.module);
-                // A package this plan can only spell by an internal label is not importable.
-                if (path.find_first_of("#@") != std::string::npos) {
+                const auto path = import_module_path(symbol.module, symbol.package_entry);
+                if (!path) {
                     continue;
                 }
-                // Another package's entry module is imported by the package name alone.
-                if (const auto last = path.rfind("::");
-                    symbol.package_entry && last != std::string::npos) {
-                    path.erase(last);
-                }
-                paths.insert(path + "::" + *name);
+                paths.insert(*path + "::" + *name);
                 if (paths.size() >= max_import_candidates) {
                     break;
                 }
             }
-            // After the last import line, else after the `module` line, else at the top.
-            size_t at = 0;
-            std::string prefix = "\n", suffix;
-            if (!analysis->imports.empty()) {
-                size_t last = 0;
-                for (const auto& [path, where] : analysis->imports) {
-                    (void)path;
-                    last = std::max(last, where.end);
-                }
-                at = line_end(text, std::min(last, text.size()));
-            } else if (const auto module = keyword_path(text, {0, text.size()}, "module");
-                       !module.empty()) {
-                // The declaration's own path, not a "module " inside a header comment.
-                at = line_end(text, module.back().end);
-            } else {
-                prefix.clear();
-                suffix = "\n";
-            }
+            const auto place = import_insertion(text, analysis->imports);
             for (const auto& path : paths) {
                 action("Import " + path, source.path, text,
-                       {{Span{at, at}, prefix + "import " + path + ';' + suffix}},
+                       {{Span{place.at, place.at}, place.line("import " + path + ';')}},
                        paths.size() == 1);
+            }
+        } else if (diagnostic.code == "E0204" && message.starts_with("ambiguous returned borrow") &&
+                   root) {
+            // One `from NAME` per borrowed input, before the body's `{` (D215, D254).
+            for (const auto& function : root->module.functions) {
+                if (function.span.start != span.start || function.span.end != span.end ||
+                    !function.body || function.body->span.start > text.size()) {
+                    continue;
+                }
+                auto at = function.body->span.start;
+                while (at > 0 && std::isspace(static_cast<unsigned char>(text[at - 1]))) {
+                    --at;
+                }
+                for (const auto& parameter : function.parameters) {
+                    if (parameter.type.contains_borrow() && plain_identifier(parameter.name)) {
+                        action("Return a borrow from '" + parameter.name + "'", source.path, text,
+                               {{Span{at, at}, " from " + parameter.name}}, false);
+                    }
+                }
+                break;
             }
         } else if (diagnostic.code == "E0104") {
             const auto found = resolve_at(*analysis, span.start);

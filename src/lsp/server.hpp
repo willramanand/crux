@@ -220,4 +220,18 @@ struct CalleeTarget {
 };
 // The function a resolved reference declares (signature help, inlay hints).
 std::optional<CalleeTarget> function_at(const Program& program, const SymbolReference& reference);
+// Where an added `import` line goes (code actions, auto-import completion; D253): after the last
+// import line, else after the `module` line, else at the very top.
+struct ImportInsertion {
+    size_t at = 0;
+    bool top = false;
+    std::string line(const std::string& import) const {
+        return top ? import + '\n' : '\n' + import;
+    }
+};
+ImportInsertion import_insertion(const std::string& text,
+                                 const std::vector<std::pair<std::string, Span>>& imports);
+// The import path of a workspace module (its display name; another package's entry module by the
+// package name alone), or nullopt when only an internal label spells it.
+std::optional<std::string> import_module_path(const std::string& module, bool package_entry);
 } // namespace crux::lsp

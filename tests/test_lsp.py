@@ -2872,5 +2872,51 @@ class LspTests(unittest.TestCase):
         self.assertEqual(self.recheck(client,main,private,7),[])
         self.assertEqual(client.stop(),0)
 
+    def test_code_action_from_name(self):
+        text=('module main;\n\nfn pick(first: &i32, second: &i32): &i32 {\n    return first;\n}\n\n'
+              'fn main(): i32 {\n    return 0;\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual([d['message'] for d in client.diagnostics(main)['diagnostics']],
+                         ["ambiguous returned borrow; specify 'from NAME'"])
+        got=self.actions(client,main,text)
+        self.assertEqual(sorted(got),["Return a borrow from 'first'","Return a borrow from 'second'"])
+        fixed=self.applied(text,got["Return a borrow from 'first'"][0])
+        self.assertIn('fn pick(first: &i32, second: &i32): &i32 from first {',fixed)
+        self.assertEqual(self.recheck(client,main,fixed,2),[])
+        self.assertEqual(self.actions(client,main,fixed),{})
+        self.assertEqual(client.stop(),0)
+
+    # ----- auto-import completion (R3c.6, D254) -----
+    def test_completion_auto_imports_pub_symbols(self):
+        app,library,files=self.packages()
+        main=app/'src/main.cx'
+        text='module main;\nimport helper;\n\nfn main(): i32 {\n    return helper::twice() + ans;\n}\n'
+        main.write_text(text)
+        client=self.client(folders=[self.root])
+        client.open(main,text)
+        offset=text.index('ans;')+3
+        got=client.result('textDocument/completion',{'textDocument':{'uri':uri(main)},
+                                                      'position':position(text,offset,False)})
+        imports={i['label']:i for i in got['items'] if 'additionalTextEdits' in i}
+        self.assertEqual(list(imports),['answer'])
+        item=imports['answer']
+        self.assertEqual(item['detail'],'import shared::answer')
+        self.assertGreater(item['sortText'],max(i['sortText'] for i in got['items'] if i is not item and 'additionalTextEdits' not in i))
+        # Apply: the completed name and the import line re-check clean.
+        completed=text[:offset-3]+'answer()'+text[offset:]
+        fixed=self.applied(completed,{'edits':item['additionalTextEdits']})
+        self.assertEqual(fixed.split('\n')[:3],['module main;','import helper;','import shared::answer;'])
+        self.assertEqual(self.recheck(client,main,fixed,2),[])
+        # Private symbols (`helper` in lib and in app's helper) are never offered.
+        text2=fixed.replace('answer()','hel()')
+        self.recheck(client,main,text2,3)
+        offset=text2.index('hel()')+3
+        got=client.result('textDocument/completion',{'textDocument':{'uri':uri(main)},
+                                                      'position':position(text2,offset,False)})
+        self.assertEqual([i['label'] for i in got['items'] if 'additionalTextEdits' in i],[])
+        self.assertEqual(client.stop(),0)
+
 if __name__=='__main__':
     unittest.main(verbosity=2)
