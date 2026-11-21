@@ -235,6 +235,34 @@ class HookTests(unittest.TestCase):
         self.assertEqual(rows(text, "shared"), (6, 1))
         self.assertEqual(rows(own, "own"), (6, 2))
 
+    def test_exit_canon_shapes(self):
+        # sp6d3 review carry: canonical_entry / canonical (D187) per shape, with and without CLOSE_CHECK
+        # (Liveness::check: live at the canonical point == live at the record point). breaks(3) = 3 break
+        # rows + the condition exit. Pure chain: a break under nested `if`s chases to the loop exit. Exit
+        # successor stop: the loop exit block's only successor is the body exit, so the chase ends there
+        # (one shared point, also when an impure or branching tail follows). Impure stop: a def (`let`)
+        # or an own read in a break block keeps its own point. Nested loops: one point per loop.
+        base = "module hook; " + borrow_shapes.breaks(3) + " fn main() {}"
+        first = "if (c) { break; } "
+        shapes = {
+            "exit_stop": (base, 1),
+            "chain": (base.replace(first, "if (c) { if (c) { if (c) { break; } } } ", 1), 1),
+            "impure_tail": (base.replace("} } fn main", "} discard b0; } fn main"), 1),
+            "branch_tail": (base.replace("} } fn main", "} if (c) { } a = 2; } fn main"), 1),
+            "own_read": (base.replace(first, "if (c) { discard b0; break; } ", 1), 2),
+            "impure_def": (base.replace(first, "if (c) { let t: &i32 = &a; discard t; break; } ", 1), 2),
+            "nested": ("module hook; fn g(c: bool) { var a: i32 = 0; let b0: &i32 = &a; while (c) { discard b0; "
+                       "while (c) { discard b0; if (c) { break; } } if (c) { break; } } } fn main() {}", 2),
+        }
+        for close in ("0", "1"):
+            for name, (source, points) in shapes.items():
+                _, run = self.check(source, f"{name}{close}", engine_env={"CRUX_INTERNAL_LIVENESS_WORK": "1",
+                                                                          "CRUX_INTERNAL_CLOSE_CHECK": close})
+                self.assertEqual(run.returncode, 0, (name, run.stdout[:1500]))
+                line = next(l for l in run.stderr.splitlines() if l.startswith("liveness-work g "))
+                work = {k: int(v) for k, v in (item.split("=") for item in line.split()[2:])}
+                self.assertEqual((work["exit_rows"], work["exit_points"]), (4, points), (name, close))
+
     def test_off_by_default(self):
         _, run = self.check(REJECTED, log=None)
         self.assertEqual(run.returncode, 1)
