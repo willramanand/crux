@@ -198,6 +198,17 @@ void editor_markdown() {
             "editor markdown: " + markdown);
 }
 
+// Search-index summaries (C bench 4): Markdown marks dropped, text kept.
+void plain_text() {
+    auto plain =
+        crux::doc::plain_text("Moves *a* **point**; see {@link Point.x} and {@link Side.left the "
+                              "left side}, `a * b`, [the lower one]({@link foo}).");
+    require(plain == "Moves a point; see Point.x and the left side, a * b, the lower one.",
+            "plain text: " + plain);
+    plain = crux::doc::plain_text("No marks [here] (x) at\nall.");
+    require(plain == "No marks [here] (x) at all.", "plain text verbatim: " + plain);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -209,6 +220,7 @@ int main(int argc, char** argv) {
         crlf_and_bom();
         indented_fence();
         editor_markdown();
+        plain_text();
         std::puts("Doc comment tests passed.");
         return 0;
     } catch (const std::exception& error) {

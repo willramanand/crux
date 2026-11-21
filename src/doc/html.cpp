@@ -3,6 +3,7 @@
 #include "doc/html.hpp"
 
 #include "crux.hpp"
+#include "doc/editor.hpp"
 #include "doc/markdown.hpp"
 #include "lsp_json.hpp"
 
@@ -698,13 +699,14 @@ class Renderer {
     struct Entry {
         std::string path, kind, summary;
     };
-    // Every module + item, sorted by path (the JSON `index[]` order); summary = plain text.
+    // Every module + item, sorted by path (the JSON `index[]` order); summary = plain text
+    // (plain_text: `{@link X}` -> X, code spans -> their text, emphasis marks dropped).
     std::vector<Entry> entries() const {
         std::vector<Entry> out;
         for (const auto& module : modules_) {
-            out.push_back({module.path, "module", module.block.summary});
+            out.push_back({module.path, "module", plain_text(module.block.summary)});
             for (const auto& item : module.items) {
-                out.push_back({item.id, item.kind, item.block.summary});
+                out.push_back({item.id, item.kind, plain_text(item.block.summary)});
             }
         }
         std::stable_sort(out.begin(), out.end(),

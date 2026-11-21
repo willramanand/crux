@@ -106,7 +106,8 @@ class DocSiteTests(unittest.TestCase):
         queries = out["queries"]
         self.assertEqual(queries["shi"]["rows"][0][:1] + queries["shi"]["rows"][0][2:],
                          ["geo::shift", "../m/geo.html#shift"])
-        self.assertTrue(queries["shi"]["rows"][0][1].startswith(" fn - Moves a point"))
+        # Summary = plain text ({@link} -> its text / label), not raw Markdown (C bench 4).
+        self.assertEqual(queries["shi"]["rows"][0][1], " fn - Moves a point; see Point.x and the left side.")
         self.assertEqual(queries["shi"]["enter"], "../m/geo.html#shift")
         side = [row[0] for row in queries["  SIDE "]["rows"]]
         self.assertEqual(side, ["geo::Side", "geo::Side.left", "geo::Side.right"])  # prefix, then inner
@@ -156,8 +157,10 @@ class DocSiteTests(unittest.TestCase):
                 self.assertFalse(src.startswith(("http:", "https:", "//")), src)
         rows = json.loads(re.sub(r",\n\];\n$", "]", (WORK / "links/search-index.js").read_text(
             encoding="utf-8").removeprefix("window.CRUX_SEARCH = ")))
-        self.assertIn(["geo::shift", "fn", rows[[r[0] for r in rows].index("geo::shift")][2],
+        self.assertIn(["geo::shift", "fn", "Moves a point; see Point.x and the left side.",
                        "m/geo.html#shift"], rows)
+        self.assertFalse([r for r in rows if "{@link" in r[2] or "`" in r[2]], rows)
+        self.assertIn("<td>Moves a point; see Point.x and the left side.</td>", everything)
         self.assertEqual([r[0] for r in rows], sorted(r[0] for r in rows))
         self.assertTrue((WORK / "links/search.js").read_text(encoding="utf-8").startswith("(function"))
 

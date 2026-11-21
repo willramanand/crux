@@ -95,6 +95,42 @@ std::string link_text(std::string_view body) {
     return out;
 }
 
+std::string plain_text(std::string_view text) {
+    const std::string linked = link_text(text);
+    std::string out;
+    bool code = false;
+    size_t label_end = std::string::npos, target_end = std::string::npos;
+    for (size_t at = 0; at < linked.size(); ++at) {
+        const char c = linked[at];
+        if (at == label_end) { // `](target)` of a link whose label was just copied
+            at = target_end;
+            label_end = target_end = std::string::npos;
+            continue;
+        }
+        if (c == '`') {
+            code = !code;
+            continue;
+        }
+        if (!code && c == '*') {
+            continue;
+        }
+        if (!code && c == '[' && label_end == std::string::npos) {
+            const size_t close = linked.find(']', at + 1);
+            if (close != std::string::npos && close + 1 < linked.size() &&
+                linked[close + 1] == '(') {
+                const size_t paren = linked.find(')', close + 2);
+                if (paren != std::string::npos) {
+                    label_end = close;
+                    target_end = paren;
+                    continue;
+                }
+            }
+        }
+        out += c == '\n' || c == '\r' ? ' ' : c;
+    }
+    return out;
+}
+
 std::string tag_line(std::string_view text) {
     std::string folded;
     for (size_t line = 0; line <= text.size();) {
