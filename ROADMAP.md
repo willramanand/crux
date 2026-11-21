@@ -590,9 +590,8 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
 
 ## R6 OS layer (C interop M3a-c first) — split R6a (minimum for fmt + compiler) / R6b (rest), see Order
 
-- [ ] V1 calls to C variadics (`variadics.md` V1, D622-D623): `extern "C" fn f(..., ...)`, `unsafe` calls, C default
-      promotions, C-ABI scalars / pointers only; E0610 narrowed to defining C variadics. Check: printf i32 / f32 /
-      pointer Win + Linux, refused slice, missing `unsafe` error
+- [ ] V1 calls to C variadics = Crux_Systems_Hardware_Amendment.md §8.2 (no implicit promotion, E0870 / E0871;
+      `variadics.md` defers to it). Check: printf c_int / f64 / pointer Win + Linux, f32 / bool / slice -> E0870
 - [ ] Embeddable libraries (design `docs/architecture/embeddable-libraries.md` + spec amendment first; lesson from
       Rhift + C3 stdlib: load-time dbghelp, process-wide crash hooks, two stdlib copies in one host):
       std layered internally per spec §16 (one public `std` root; allocation-free parts pull in no
