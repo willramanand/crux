@@ -6,7 +6,7 @@ Every ```crux fenced block in docs/manual/*.md is a test; the fence info string 
   crux run expect-exit=N         cruxc run: exit N
   crux run expect-output         cruxc run: stdout == the next ```output block (exit 0)
   crux expect-error=CODE         cruxc check --format json: non-zero exit, CODE among diagnostics
-  crux run expect-panic="TEXT"   cruxc run: non-zero exit, stderr has ": TEXT"
+  crux run expect-panic="TEXT"   cruxc run: non-zero exit, a stderr panic line `...:L:C: P000N: TEXT`
   crux ignore                    not run, counted
   file=PATH                      multi-file group: back-to-back blocks with file= (only blank lines between)
                                  form one --module-root tree; the last block is the entry file and carries the
@@ -192,7 +192,9 @@ def check_block(cruxc: list[str], mode: str, block: Block, entry: str, extra: li
         want = attrs["expect-panic"]
         if result.returncode == 0:
             return f"expected panic {want!r}, exit 0"
-        if f": {want}" not in result.stderr:
+        # the panic line = `FILE:LINE:COL: P000N: TEXT`; a compile diagnostic that merely contains the text
+        # (or a program writing it to stderr) is not a panic
+        if not re.search(r"^.*:\d+:\d+: P\d{4}: " + re.escape(want or ""), result.stderr, re.MULTILINE):
             return f"expected panic {want!r}, stderr: {result.stderr.strip()[:200]!r}"
         return None
     if "expect-exit" in attrs:

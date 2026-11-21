@@ -100,6 +100,21 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(len(report.failures), 1)
         self.assertIn("stdout mismatch", report.failures[0])
 
+    def test_expect_panic_needs_the_panic_line(self):
+        """fail-on-old: `: TEXT` anywhere in stderr passed; only a `FILE:L:C: P000N: TEXT` line is a panic."""
+        WORK.mkdir(parents=True, exist_ok=True)
+        block = manual.Block("p.md", 1, {"run": None, "expect-panic": "integer overflow"}, "")
+
+        def verdict(name: str, stderr: str):
+            stub = WORK / f"{name}.py"
+            stub.write_text(f"import sys\nsys.stderr.write({stderr!r})\nsys.exit(1)\n", encoding="utf-8")
+            return manual.check_block([sys.executable, "-I", str(stub)], "run", block, "main.cx", [], WORK, WORK)
+
+        self.assertIsNone(verdict("panic_line", "main.cx:4:18: P0001: integer overflow\n"))
+        self.assertIsNone(verdict("panic_path", "C:\\x\\main.cx:4:18: P0001: integer overflow\n"))
+        self.assertIn("expected panic", verdict("diagnostic", "main.cx:1:1: E0102: note: integer overflow\n"))
+        self.assertIn("expected panic", verdict("noise", "x: integer overflow\n"))
+
     def test_runner_errors(self):
         with tempfile.TemporaryDirectory(dir=WORK.parent) as raw:
             docs = Path(raw)
