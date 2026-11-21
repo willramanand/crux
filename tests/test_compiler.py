@@ -2920,6 +2920,41 @@ fn main():i32{
         span = data["diagnostics"][0]["primary_span"]
         self.assertEqual(broken.read_bytes()[span["start_byte"]:span["end_byte"]], b"nope")
 
+    def doc_check(self, source):
+        return self.envelope(self.invoke("check", source, "--format", "json", "--doc-check"))["diagnostics"]
+
+    def test_doc_checks_methods_links_modules(self):
+        # C nits 2: `self` is no documentable parameter, method / module-alias link targets,
+        # a two-module project, diagnostics in source order (orphan, item check, link mixed).
+        pt = "module m;\nstruct P {\nx: i32;\n}\n"
+        method = self.fixture(pt + "/// Reads.\n/// @param self the receiver\nfn P.get(self: &P): i32 { return self.x; }\nfn main() {}")
+        found = self.doc_check(method)
+        self.assertEqual([d["code"] for d in found], ["E0702"], found)
+        self.assertIn("'self'", found[0]["message"])
+        clean = self.fixture(pt + "/// Adds.\n/// @param n amount\n/// @returns the sum\nfn P.add(self: &P, n: i32): i32 { return self.x + n; }\n"
+                             "/// See {@link P.add} and {@link P.nope}.\nfn f() {}\nfn main() {}")
+        found = self.doc_check(clean)
+        self.assertEqual([(d["code"], d["message"]) for d in found],
+                         [("E0705", "doc link 'P.nope' names nothing in module scope")], found)
+        aliased = self.module_fixture({
+            "main.cx": "module app;\nimport geo as g;\n/// See {@link g::shift} and {@link g::gone}.\nfn main() {}\n",
+            "geo.cx": "module geo;\n/// S.\npub fn shift() {}\n"})
+        found = self.doc_check(aliased)
+        self.assertEqual([(d["code"], d["message"]) for d in found],
+                         [("E0705", "doc link 'g::gone' names nothing in module scope")], found)
+        two = self.module_fixture({
+            "main.cx": "module app;\nimport geo;\npub fn a() {}\nfn main() {}\n",
+            "geo.cx": "module geo;\npub fn b() {}\n/// F.\n/// @bogus x\npub fn c() {}\n"})
+        found = self.doc_check(two)
+        self.assertEqual(sorted(d["message"] for d in found),
+                         ["missing docs on pub fn 'a'", "missing docs on pub fn 'b'",
+                          "unknown doc tag '@bogus'"], found)
+        order = self.fixture("module m;\nfn main() {}\n/// F {@link nope}.\npub fn f() {}\nconst A: i32 = 1; /// trailing\n")
+        found = self.doc_check(order)
+        self.assertEqual([d["code"] for d in found], ["E0705", "W0701"], found)
+        lines = [d["primary_span"]["start_line"] for d in found]
+        self.assertEqual(lines, sorted(lines), found)
+
     def test_doc_json(self):
         # crux-doc.md step 3: `cruxc doc --format json` schema 1.1 (1.0 + examples[]) on the two-module fixture.
         # Golden = tests/doc/links/expected.json (compared as parsed JSON).

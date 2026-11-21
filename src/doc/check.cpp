@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <set>
 #include <string>
 #include <string_view>
@@ -314,6 +315,11 @@ std::vector<Diagnostic> check_docs(Program& program, const std::filesystem::path
         }
         Checker{program, *unit->source, out}.unit(*unit);
         links(program, static_cast<size_t>(&unit - program.units.data()), out);
+        // Source order within the unit (orphans, item checks and links are found in separate
+        // passes).
+        std::stable_sort(
+            out.begin() + static_cast<std::ptrdiff_t>(first), out.end(),
+            [](const Diagnostic& a, const Diagnostic& b) { return a.span.start < b.span.start; });
         if (is_std(std_root, unit->source->path)) {
             promote_std(out, first);
         }
