@@ -180,7 +180,8 @@ class Project:
 def build(crux, app, timings):
     timings.unlink(missing_ok=True)
     run = subprocess.run([str(crux), "build", "--manifest-path", str(app / "crux.toml"), "--offline",
-                          "--timings", str(timings)], capture_output=True, text=True, timeout=900)
+                          "--timings", str(timings), "--debug=none"],  # D506: exe bytes compared
+                         capture_output=True, text=True, timeout=900)
     result = {"crux_exit": run.returncode}
     if run.returncode:
         result["error"] = (run.stdout + run.stderr)[-2000:]

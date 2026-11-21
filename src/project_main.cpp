@@ -216,7 +216,7 @@ void help() {
            "function x N, 0 = unlimited)\n"
            "  crux test [--release]  (standalone tests/*.cx programs; zero means success)\n"
            "  crux build|run|test [--debug[=none|lines|full]]  (debug info; bare = full; "
-           "default: [profile.dev|release] debug, else none)\n"
+           "default: [profile.dev|release] debug, else dev full, release none)\n"
            "  crux doc [--out DIR] [--open]  (API doc site, default build/doc)\n"
            "  crux migrate [DIRECTORY]  (explicit legacy format migration)\n"
            "  crux fmt [FILE|DIR|@LIST]... [--check] [--config PATH]  (no operand = package)\n"
@@ -537,12 +537,14 @@ int run_project(int argc, char** argv) {
                 destination = fs::absolute(destination);
                 guard_metadata(destination, "output");
             }
-            // H1.3a: the flag wins, else the root package's profile, else none (D298).
+            // H1.3a: the flag wins, else the root package's profile, else the profile default:
+            // dev = full, release = none (D79, flipped at H1.4 once the budgets held: D298).
             const auto& profiles = report.graph->packages.at(report.graph->entry);
             const auto& manifest_debug = release ? profiles.debug_release : profiles.debug_dev;
             const std::string debug_level = !debug.empty()            ? debug
                                             : !manifest_debug.empty() ? manifest_debug
-                                                                      : "none";
+                                            : release                 ? "none"
+                                                                      : "full";
             // D70: the no-op check cruxc would run first, run here: a hit spawns no compiler.
             start = std::chrono::steady_clock::now();
             if (report.command != "check") {

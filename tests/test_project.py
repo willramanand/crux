@@ -669,6 +669,17 @@ class ProjectTests(unittest.TestCase):
                 self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
         failed=self.invoke('check','--manifest-path',manifest,'--offline','--debug',expected=1)
         self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
+        # D298 (H1.4): no flag, no profile -> dev = full, release = none: the default build is a
+        # no-op hit on the explicit level's build and a miss on the other.
+        hit=lambda report:any(p['name']=='input_manifest' and p.get('cache_hit') for p in report['phases'])
+        build('--debug=full')
+        self.assertTrue(hit(build()))
+        build('--debug=none')
+        self.assertFalse(hit(build()))
+        build('--release','--debug=none')
+        self.assertTrue(hit(build('--release')))
+        if os.name=='nt':
+            self.assertTrue(exe.with_suffix('.pdb').is_file())
 
     def test_noop_build_runs_in_crux(self):
         """P1c 15 (D70): crux runs cruxc's no-op check (src/noop.hpp) in process. A hit spawns no

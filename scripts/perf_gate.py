@@ -87,8 +87,9 @@ def project_identity(files):
 
 
 def build(crux, app, timings):
+    # Counters were recorded debug off; dev defaults to full since H1.4 (D298, D506).
     command = [str(crux), "build", "--manifest-path", str(app / "crux.toml"), "--offline", "--timings",
-               str(timings)]
+               str(timings), "--debug=none"]
     timings.unlink(missing_ok=True)  # a stale report from an earlier state must never be read back
     run = subprocess.run(command, capture_output=True, text=True, timeout=600)
     if run.returncode:

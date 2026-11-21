@@ -152,6 +152,14 @@ def sha256(path):
     return digest.hexdigest()
 
 
+def tool_help(crux):
+    try:
+        run = subprocess.run([str(crux), "--help"], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return (run.stdout or "") + (run.stderr or "")
+
+
 def first_line(command):
     try:
         run = subprocess.run(command, capture_output=True, text=True, timeout=60)
@@ -426,12 +434,15 @@ class Crux(Tool):
         super().__init__(name)
         self.extra_env = dict(extra_env or {})  # --crux-env: this tool only (A/B test hook)
         self.extra_args = list(extra_args or [])  # --crux-arg: this tool only (e.g. -j 1)
+        self.debug_flag = False
         self.crux = Path(crux).resolve()
         self.cruxc = self.crux.with_name("cruxc" + EXE)
         if not self.crux.is_file() or not self.cruxc.is_file():
             self.unavailable(f"missing {self.crux} or its sibling cruxc")
             return
         self.version = first_line([str(self.crux), "--version"])
+        # Releases before H1.3a have no --debug (and build debug off).
+        self.debug_flag = "--debug[=" in tool_help(self.crux)
 
     def env(self):
         return os.environ | self.extra_env if self.extra_env else None
@@ -441,6 +452,10 @@ class Crux(Tool):
 
     def command(self):
         command = [str(self.crux), "build", "--manifest-path", str(self.app() / "crux.toml"), "--offline"]
+        # D506: dev builds default to debug full since H1.4 (D298); rows stay debug off (comparable
+        # with cached / older baselines) unless a --crux-arg names a level.
+        if self.debug_flag and not any(arg.startswith("--debug") for arg in self.extra_args):
+            command.append("--debug=none")
         return command + (["--release"] if self.opt == "O2" else []) + self.extra_args
 
     def exe(self):
