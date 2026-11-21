@@ -116,6 +116,29 @@ class HookTests(unittest.TestCase):
         # Accepted bodies flip to E9000; `bad` keeps its own first error.
         self.assertEqual([l["code"] for l in self.lines("fault")], [self.lines("log0")[0]["code"], "E9000", "E9000"])
 
+    def test_two_phases(self):
+        # sp6c (D161 D162): the sparse engine runs phase 1 with the region checks off, then one RPO
+        # phase-2 pass over the fixpoint entries; eager sets never go stale (validations 0). The
+        # access conflict in `bad` is a phase-2 error: same code + span as dense.
+        text = REJECTED.replace("module hook; ", "module hook; fn spin(n: i32): i32 { var s: i32 = 0; var i: i32 = 0; "
+                                "while (i < n) { let r: &i32 = &s; i = i + *r; } return i; } ")
+
+        def work(env, log):
+            _, run = self.check(text, log, engine_env=env | {"CRUX_INTERNAL_LIVENESS_WORK": "1"})
+            self.assertEqual(run.returncode, 1, run.stdout[:1500])
+            line = next(l for l in run.stderr.splitlines() if l.startswith("forward-work spin "))
+            return {k: int(v) for k, v in (item.split("=") for item in line.split()[2:])}, self.lines(log)
+
+        dense, dense_lines = work({}, "dense")
+        sparse, sparse_lines = work({"CRUX_INTERNAL_BORROW_SPARSE": "1"}, "sparse")
+        self.assertEqual((dense["phase2"], dense["validations"]), (0, 0))
+        self.assertGreater(sparse["phase2"], 0)
+        self.assertEqual(sparse["validations"], 0)
+        self.assertEqual(sparse["runs"], dense["runs"])
+        pick = lambda lines: [(l["function"], l["verdict"], l.get("code"), l.get("span")) for l in lines]
+        self.assertEqual(pick(sparse_lines), pick(dense_lines))
+        self.assertEqual(sparse_lines[1]["code"], "E0202")
+
     def test_off_by_default(self):
         _, run = self.check(REJECTED, log=None)
         self.assertEqual(run.returncode, 1)

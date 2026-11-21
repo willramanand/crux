@@ -1305,6 +1305,13 @@ class BorrowChecker {
     std::vector<int>* prune_log = nullptr;
     // test hook counters (forward-work line)
     uint64_t forward_runs = 0, forward_steps = 0, forward_scans = 0, prune_scans = 0;
+    // Sparse engine phases (borrow-sparse.md sp6 §4, D161 D162): phase 1 = the worklist with
+    // the Check-tagged checks off (access conflicts, close / store / return / match / defer
+    // E0204-E0902 per reference); phase 2 = one RPO pass over the fixpoint entries, checks on.
+    // Dense keeps them on throughout. phase2_runs = phase-2 block runs, validations = phase-2
+    // passes whose outs differed from phase 1 (stale snapshot: phase 1 resumes; eager = 0).
+    bool region_checks = true;
+    uint64_t phase2_runs = 0, validations = 0;
     borrow_cfg::Graph cfg;                        // outlives `liveness`, which points into it
     std::optional<borrow_ssa::Liveness> liveness; // built by compute_liveness
     SparseShadow* shadow = nullptr;               // CRUX_INTERNAL_SPARSE_CROSSCHECK=1 only (sp5)
@@ -1617,7 +1624,7 @@ class BorrowChecker {
         value.results = std::move(kept);
     }
     void verify_return(const Value& value, Span span) const {
-        if (!function.borrow_source) {
+        if (!function.borrow_source || !region_checks) {
             return;
         }
         const auto& parameter = function.parameters[*function.borrow_source];
@@ -1895,7 +1902,7 @@ class BorrowChecker {
     // every iteration's loan there, so a conflict with it has lost alias identity (E0902).
     void access(const Access& place, bool write, const State& state, Span span,
                 const Expr* site = nullptr) {
-        if (!state.reachable()) {
+        if (!state.reachable() || !region_checks) {
             return;
         }
         if (place_index.overlapping(place.path.root, place.path.fields, !write) == 0) {
@@ -2065,6 +2072,9 @@ class BorrowChecker {
             state.drop_pending(results);
         }
         state.clear_held();
+        if (!region_checks) {
+            return; // phase 1 (sparse): the E0204 scan and its hook run in phase 2
+        }
         if (!loaned) {
             // No loan into a closing local, so none can outlive it. This relies on the scope
             // lists: every root still in the state at `level` is one of `symbols` (inner scopes
@@ -2100,8 +2110,9 @@ class BorrowChecker {
         if (!state.reachable()) {
             return;
         }
-        charge(value.references.check().size()); // one unit per reference checked
-        for (const auto& reference : value.references.check()) {
+        const LoanSet checked = region_checks ? value.references.check() : LoanSet{};
+        charge(checked.size()); // one unit per reference checked
+        for (const auto& reference : checked) {
             const auto& path = loans.at(static_cast<size_t>(reference.loan)).path;
             if (temporary_resources.contains(path.root)) {
                 source.fail("E0902", "bind the owning temporary before retaining a loan into it",
@@ -2520,7 +2531,8 @@ class BorrowChecker {
                 }
                 prune(branch, liveness->arm(arm.get()));
                 auto result = expression(*arm->expr, branch);
-                for (const auto& reference : result.references.check()) {
+                for (const auto& reference :
+                     region_checks ? result.references.check() : LoanSet{}) {
                     if (!branch.reachable()) {
                         break;
                     }
@@ -2801,7 +2813,8 @@ class BorrowChecker {
                     returned_input = argument;
                 }
                 if (capture) {
-                    for (const auto& reference : argument.references.check()) {
+                    for (const auto& reference :
+                         region_checks ? argument.references.check() : LoanSet{}) {
                         const auto& path = loans.at(static_cast<size_t>(reference.loan)).path;
                         if (temporary_resources.contains(path.root)) {
                             source.fail("E0902",
@@ -3423,8 +3436,60 @@ class BorrowChecker {
             may_def_sets.emplace(function);
         }
         std::optional<State> initial = std::move(start);
+        // Sparse engine (sp6 §4): the worklist below is phase 1, checks off; once it drains,
+        // phase 2 re-runs every reached block once in RPO on its fixpoint entry with the checks
+        // on. Outs equal to phase 1's -> done (accept needs a clean pass). Different (a stale
+        // region snapshot; never with eager sets) -> keep the new outs, enqueue the successors
+        // and resume phase 1, then validate again.
+        const bool phased = borrow_engine() == Engine::sparse;
+        std::vector<uint32_t> order;
+        if (phased) {
+            region_checks = false;
+            for (uint32_t block = 0; block < count; ++block) {
+                if (rank[block] != UINT32_MAX) {
+                    order.push_back(block);
+                }
+            }
+            std::sort(order.begin(), order.end(),
+                      [&](uint32_t a, uint32_t b) { return rank[a] < rank[b]; });
+        }
+        auto validate = [&] {
+            if (!phased) {
+                return false;
+            }
+            region_checks = true;
+            SparseShadow* const saved = std::exchange(shadow, nullptr);
+            bool stale = false;
+            std::vector<std::optional<State>> again;
+            for (const uint32_t at : order) {
+                if (!entry[at]) {
+                    continue;
+                }
+                ++phase2_runs;
+                transfer(graph, graph.blocks[at], *entry[at], again);
+                if (again != outs[at]) {
+                    stale = true;
+                    outs[at] = std::move(again);
+                    for (size_t i = 0; i < graph.blocks[at].successors.size(); ++i) {
+                        if (outs[at][i]) {
+                            enqueue(graph.blocks[at].successors[i]);
+                        }
+                    }
+                }
+            }
+            shadow = saved;
+            if (!stale) {
+                return false;
+            }
+            ++validations;
+            region_checks = false;
+            return true;
+        };
         enqueue(0);
-        while (!work.empty()) {
+        while (!work.empty() || validate()) {
+            if (work.empty()) {
+                continue; // stale outs that fed no successor: the next pass is clean
+            }
             const uint32_t at = work.top().second;
             work.pop();
             queued[at] = false;
@@ -3632,6 +3697,7 @@ class BorrowChecker {
             std::cerr << "forward-work " << function.name << " runs=" << forward_runs
                       << " steps=" << forward_steps << " scans=" << forward_scans
                       << " prune_scans=" << prune_scans << " end_locals=" << end_locals
+                      << " phase2=" << phase2_runs << " validations=" << validations
                       << " units=" << borrow_work() << " tables="
                       << id_table.footprint() + loan_table.footprint() + place_index.footprint()
                       << "\n";
