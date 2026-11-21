@@ -732,8 +732,18 @@ Json Server::completion(Document& document, const Json& params) {
         // Modules the document already imports whole -> the name each one binds (its alias,
         // else its last path segment): a symbol there is offered qualified, no import edit.
         std::map<std::string, std::string> bound;
+        // A symbol import (`import m::f;`) binds a symbol, not a module: never a qualifier.
+        const auto names_symbol = [&](const std::string& path, size_t last) {
+            const auto owner = path.substr(0, last), name = path.substr(last + 2);
+            return std::any_of(index->symbols.begin(), index->symbols.end(), [&](const auto& s) {
+                return s.name == name && import_module_path(s.module, s.package_entry) == owner;
+            });
+        };
         for (const auto& [path, where] : imports) {
             const auto last = path.rfind("::");
+            if (last != std::string::npos && names_symbol(path, last)) {
+                continue;
+            }
             std::string name = last == std::string::npos ? path : path.substr(last + 2);
             if (where.start <= where.end && where.end <= text.size()) {
                 const auto line =
