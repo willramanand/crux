@@ -1,0 +1,147 @@
+# Targets and `@target`
+
+Platform-specific code in Crux is chosen by declaration, not by a preprocessor. A declaration can carry
+`@target::...` conditions; the compiler keeps the ones that match the target it is checking for and drops the
+rest before name lookup and type checking. This is Rust's `#[cfg(target_os = "...")]`, not C's `#ifdef`:
+every alternative is still parsed, so a syntax error in Linux-only code fails a Windows build too.
+
+## Choosing a definition
+
+```crux run expect-exit=0
+module targets::select;
+
+@target::os("windows")
+fn platform(): i32 {
+    return 1;
+}
+
+@target::os("linux")
+fn platform(): i32 {
+    return 2;
+}
+
+@target::os("macos")
+fn platform(): i32 {
+    return 3;
+}
+
+@target::family("posix")
+@target::arch("aarch64")
+fn arm_posix(): bool {
+    return true;
+}
+
+fn main(): i32 {
+    if (platform() > 0) {
+        return 0;
+    }
+    return 1;
+}
+```
+
+- The predicates are exactly `os`, `arch` and `family`, each with one string literal:
+  - `os`: `"windows"`, `"linux"`, `"macos"`.
+  - `arch`: `"x86_64"`, `"aarch64"` (`"arm64"` is `E0121`, even though profile names say `arm64`).
+  - `family`: `"windows"`, `"posix"` (Linux + macOS). `posix` is a family, not a promise of identical APIs:
+    Linux-only code should test `os("linux")`.
+- Stacked conditions are AND: `arm_posix` exists only on Linux or macOS on ARM64.
+- Conditions attach to functions, methods, structs, enums, constants and imports. Fields, enum variants,
+  statements and expressions cannot carry them.
+- A target where no alternative is active has no definition at all: calling `platform()` there is an unknown
+  name (`E0100`), so cover every target you build for.
+
+## Conditional imports
+
+An import behind an inactive condition is never opened, so a module that exists only on one platform can be
+imported conditionally:
+
+```crux run expect-exit=0
+module targets::imports;
+
+@target::os("macos")
+import platform::darwin as backend;
+
+fn main(): i32 {
+    return 0;
+}
+```
+
+There is no `platform/darwin.cx` beside this file. Checking it with `--target macos-arm64` would report the
+missing module (`E0110`); every other target never looks.
+
+## Errors
+
+Two definitions active for the same target is `E0123`. Conditions have no precedence, so an unconditional
+definition next to a conditional one overlaps on every target the condition matches:
+
+```crux expect-error=E0123
+module targets::overlap;
+
+fn platform(): i32 {
+    return 0;
+}
+
+@target::os("windows")
+fn platform(): i32 {
+    return 1;
+}
+
+@target::os("linux")
+fn platform(): i32 {
+    return 2;
+}
+
+fn main(): i32 {
+    return platform();
+}
+```
+
+An unknown predicate is `E0120`, an unknown value `E0121`:
+
+```crux expect-error=E0120
+module targets::unknown_predicate;
+
+@target::cpu("x86_64")
+fn fast(): i32 {
+    return 1;
+}
+
+fn main(): i32 {
+    return 0;
+}
+```
+
+```crux expect-error=E0121
+module targets::unknown_value;
+
+@target::os("win64")
+fn fast(): i32 {
+    return 1;
+}
+
+fn main(): i32 {
+    return 0;
+}
+```
+
+`E0122` is a condition in a place that cannot carry one, or with an argument that is not a string literal.
+
+## `--target` and `capabilities`
+
+```text
+cruxc check main.cx --target macos-arm64
+cruxc check main.cx --target linux-arm64 --format json
+crux check --target linux-x64 --offline --locked
+cruxc capabilities
+```
+
+- Profiles: `windows-x64`, `windows-arm64`, `linux-x64`, `linux-arm64`, `macos-x64`, `macos-arm64`.
+- `--target` selects declarations and checks the program as that target would see it. Only the host target
+  generates code: `cruxc build --target linux-x64` on Windows is `E0901` ("use check for cross-target
+  analysis"). Checking every profile in CI catches code that only compiles on the host.
+- `cruxc capabilities` prints JSON: the host, supported features, and one entry per profile with its OS,
+  architecture, ABI, pointer width, families and `code_generation` (`host_only` or `analysis_only`).
+- `crux fmt` keeps every alternative as written; it never selects for the host.
+
+Not yet: cross-compilation, 32-bit / musl / freestanding profiles (ROADMAP H8) and general annotations.
+Details: `docs/TARGETS.md`.
