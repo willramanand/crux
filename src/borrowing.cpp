@@ -1,5 +1,6 @@
 #include "borrow_cfg.hpp"
 #include "borrow_place.hpp"
+#include "borrow_ssa.hpp"
 #include "crux.hpp"
 #include "hash.hpp"
 
@@ -2953,6 +2954,40 @@ class BorrowChecker {
         static const bool on = environment_value("CRUX_INTERNAL_CLOSE_CHECK").value_or("") == "1";
         return on;
     }
+    // Test hook (borrow-sparse.md sp3): CRUX_INTERNAL_LIVENESS_DIFF=1 also builds the sparse
+    // liveness (uncharged) and checks it against the worklist's AST sets at every record site,
+    // plus its SSA invariants; a mismatch is an internal error (E9000).
+    static bool liveness_diff() {
+        static const bool on = environment_value("CRUX_INTERNAL_LIVENESS_DIFF").value_or("") == "1";
+        return on;
+    }
+    void diff_liveness(const borrow_cfg::Graph& graph) const {
+        // Charged against the body's budget (a body the sparse tables would refuse refuses here
+        // too), then the units are put back so the hook changes no unit count.
+        const uint64_t saved = borrow_work();
+        const borrow_ssa::Liveness sparse(graph, charge);
+        borrow_work() = saved;
+        if (liveness_work_report()) {
+            const auto& w = sparse.work;
+            std::cerr << "liveness-sparse " << function.name << " points=" << w.points
+                      << " visits=" << w.visits << " transfers=" << w.transfers
+                      << " intervals=" << w.intervals << " deaths=" << w.deaths
+                      << " phis=" << w.phis << "\n";
+        }
+        const auto counts = sparse.live_counts();
+        sparse.for_each_site([&](const std::vector<int>* old, uint32_t point) {
+            bool same = counts[point] == old->size();
+            for (size_t i = 0; same && i < old->size(); ++i) {
+                same = sparse.live((*old)[i], point);
+            }
+            if (!same) {
+                throw std::logic_error(
+                    "internal error: sparse liveness differs from the worklist in '" +
+                    function.name + "' at point " + std::to_string(point));
+            }
+        });
+        sparse.check();
+    }
     void compute_liveness() {
         auto graph = borrow_cfg::build(*function.body);
         const auto work = borrow_cfg::liveness(graph, charge);
@@ -2960,6 +2995,9 @@ class BorrowChecker {
             std::cerr << "liveness-work " << function.name << " blocks=" << work.blocks
                       << " instructions=" << work.instructions << " visits=" << work.visits
                       << " transfers=" << work.transfers << "\n";
+        }
+        if (liveness_diff()) {
+            diff_liveness(graph);
         }
     }
     void analyse() {
