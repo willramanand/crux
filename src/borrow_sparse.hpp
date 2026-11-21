@@ -168,6 +168,16 @@ template <class Refs, class Ops> class Regions {
         // D407: the loans of a phi-free region (a base, or a union of phi-free regions), which
         // never change once made; materialize stops here. Null under a phi (mutable).
         std::optional<Refs> fixed;
+        // D411: the regions with this one among their subs (stale ones after a replace are
+        // harmless: they only over-invalidate). Not kept on fixed regions (never change).
+        mutable std::vector<const Region*> supers;
+        // D411: no memo entry above has been made through this region since its last
+        // invalidation (a walk clears it), so a further change stops here.
+        mutable bool unseen = true;
+        // D411: n-ary join of a non-head phi: the block join (run) that last set its operands
+        // and the operands gathered so far in that run (committed by end_join).
+        uint64_t run = 0;
+        std::vector<const Region*> pending;
     };
     using Handle = const Region*;
     using Key = std::pair<uint32_t, int>;
@@ -216,8 +226,40 @@ template <class Refs, class Ops> class Regions {
             spend(1, 2);
             regions_.push_back({std::nullopt, {a, b}, std::move(fixed)});
             found->second = &regions_.back();
+            link(&regions_.back(), a);
+            link(&regions_.back(), b);
         }
         return found->second;
+    }
+    // D411: one block's entry join (forward, sparse): between begin_join and end_join a non-head
+    // phi gathers every predecessor pair's operands and takes them once at end_join (one
+    // replace per block run instead of a replace + grow per pairwise unite).
+    void begin_join() {
+        ++run_;
+    }
+    void end_join() {
+        for (Region* own : touched_) {
+            if (own->subs != own->pending) {
+                spend(0, own->pending.size());
+                edges_ -= own->subs.size();
+                for (Handle sub : own->pending) {
+                    if (std::find(own->subs.begin(), own->subs.end(), sub) == own->subs.end()) {
+                        link(own, sub);
+                    }
+                }
+                own->subs = own->pending;
+                changed(own);
+            }
+            own->pending.clear();
+        }
+        touched_.clear();
+    }
+    // A join cut short by a throw (budget, stop): its gathered operands are dropped.
+    void abandon_join() noexcept {
+        for (Region* own : touched_) {
+            own->pending.clear();
+        }
+        touched_.clear();
     }
     // The phi of `key` over `operands` (distinct, non-null, in order). One operand and no phi
     // yet -> that operand (no region). The key's phi already made: a loop head (`keep`) or a
@@ -229,54 +271,85 @@ template <class Refs, class Ops> class Regions {
         if (node != phis_.end()) {
             Region* own = node->second;
             const bool self = std::erase(operands, own) > 0;
-            if (keep || self) {
+            if (!keep && run_ != 0 && own->run == run_) {
+                // D411: a later predecessor pair of this block run: gather, end_join takes them
                 for (Handle sub : operands) {
-                    if (std::find(own->subs.begin(), own->subs.end(), sub) == own->subs.end()) {
-                        spend(0, 1);
-                        own->subs.push_back(sub);
-                        ++version_;
+                    if (std::find(own->pending.begin(), own->pending.end(), sub) ==
+                        own->pending.end()) {
+                        own->pending.push_back(sub);
                     }
                 }
                 return own;
             }
+            if (keep || self) {
+                bool grew = false;
+                for (Handle sub : operands) {
+                    if (std::find(own->subs.begin(), own->subs.end(), sub) == own->subs.end()) {
+                        spend(0, 1);
+                        own->subs.push_back(sub);
+                        link(own, sub);
+                        grew = true;
+                    }
+                }
+                if (grew) {
+                    changed(own);
+                }
+                return own;
+            }
             if (operands.size() > 1) {
+                if (run_ != 0) { // D411: this run's first pair; end_join compares and takes them
+                    own->run = run_;
+                    own->pending = std::move(operands);
+                    touched_.push_back(own);
+                    return own;
+                }
                 if (own->subs == operands) { // this run's operands = the last run's
                     return own;
                 }
                 spend(0, operands.size());
                 edges_ -= own->subs.size();
+                for (Handle sub : operands) {
+                    link(own, sub);
+                }
                 own->subs = std::move(operands);
-                ++version_;
+                changed(own);
                 return own;
             }
             return operands.empty() ? nullptr : operands[0];
         }
         if (operands.size() > 1) {
             spend(1, operands.size());
-            regions_.push_back({std::nullopt, std::move(operands), std::nullopt});
-            phis_.emplace(key, &regions_.back());
-            return &regions_.back();
+            regions_.push_back({std::nullopt, operands, std::nullopt});
+            Region* own = &regions_.back();
+            for (Handle sub : operands) {
+                link(own, sub);
+            }
+            if (!keep && run_ != 0) {
+                own->run = run_;
+                own->pending = std::move(operands);
+                touched_.push_back(own);
+            }
+            phis_.emplace(key, own);
+            return own;
         }
         return operands.empty() ? nullptr : operands[0];
     }
     // The loans of `region`: the union of every reachable base (a region DAG with cycles
     // through phis; each region visited once). A phi-free region's loans are kept (D407), so
     // the walk ends there: a union chain built by joins materializes in O(1).
-    // A region under a phi is walked once per phi version (D408): the result is memoized until
-    // any phi's subs change (1 unit per hit; entries <= regions, in `footprint`).
+    // A region under a phi is memoized (D408; 1 unit per hit; entries <= regions, in
+    // `footprint`). D411: an entry is dropped only when a phi it reaches changes (the change
+    // walks the super edges up, stopping at regions no memo entry was made through since).
     Refs materialize(Handle region) const {
         if (!region || region->fixed) {
             return walk(region, true);
         }
         auto [found, fresh] = memo_.try_emplace(region);
-        if (!fresh && found->second.first == version_) {
-            if (charge_) {
-                charge_(1);
-            }
-            return found->second.second;
+        if (!fresh && found->second.first) {
+            return found->second.second; // D411: a valid entry is a fixed set (D407): uncharged
         }
-        found->second = {version_, walk(region, true)};
-        return found->second.second;
+        closure(region);
+        return memo_.at(region).second;
     }
     // materialize off the meter: consistency checks (CROSSCHECK) only.
     Refs peek(Handle region) const {
@@ -319,6 +392,94 @@ template <class Refs, class Ops> class Regions {
     }
 
   private:
+    // D411 (SCC memo): Tarjan over the regions under `region` not memoized yet; every region of a
+    // finished strongly connected component (one loop's phis: they hold each other) gets the
+    // component's loans memoized, so each region is walked once until a change it reaches.
+    // 1 unit per region visited and per memoized or fixed region it stops at (as walk + hit).
+    void closure(Handle region) const {
+        struct Info {
+            uint32_t index;
+            uint32_t low;
+            bool open;
+            Refs loans;
+        };
+        std::unordered_map<Handle, Info> info;
+        std::vector<Handle> open;
+        std::vector<std::pair<Handle, size_t>> frames;
+        uint32_t next = 0;
+        auto enter = [&](Handle at) {
+            if (charge_) {
+                charge_(1);
+            }
+            at->unseen = false;
+            info.emplace(at, Info{next, next, true, Refs()});
+            ++next;
+            open.push_back(at);
+            frames.emplace_back(at, 0);
+        };
+        enter(region);
+        while (!frames.empty()) {
+            auto& [at, sub_at] = frames.back();
+            Info& mine = info.at(at);
+            if (sub_at < at->subs.size()) {
+                Handle sub = at->subs[sub_at++];
+                if (!sub) {
+                    continue;
+                }
+                if (sub->fixed) {
+                    if (charge_) {
+                        charge_(1);
+                    }
+                    Ops::unite(mine.loans, *sub->fixed);
+                    continue;
+                }
+                if (auto seen = info.find(sub); seen != info.end()) {
+                    if (seen->second.open) {
+                        mine.low = std::min(mine.low, seen->second.index);
+                    } else {
+                        Ops::unite(mine.loans, memo_.at(sub).second);
+                    }
+                    continue;
+                }
+                if (auto memo = memo_.find(sub); memo != memo_.end() && memo->second.first) {
+                    if (charge_) {
+                        charge_(1);
+                    }
+                    Ops::unite(mine.loans, memo->second.second);
+                    continue;
+                }
+                enter(sub);
+                continue;
+            }
+            const Handle done = at;
+            frames.pop_back();
+            if (mine.low == mine.index) {
+                Refs loans;
+                size_t from = open.size();
+                while (open[from - 1] != done) {
+                    --from;
+                }
+                --from;
+                for (size_t i = from; i < open.size(); ++i) {
+                    Ops::unite(loans, info.at(open[i]).loans);
+                }
+                for (size_t i = from; i < open.size(); ++i) {
+                    info.at(open[i]).open = false;
+                    memo_[open[i]] = {true, loans};
+                }
+                open.resize(from);
+            }
+            if (!frames.empty()) {
+                Info& parent = info.at(frames.back().first);
+                const Info& child = info.at(done);
+                if (child.open) {
+                    parent.low = std::min(parent.low, child.low);
+                } else {
+                    Ops::unite(parent.loans, memo_.at(done).second);
+                }
+            }
+        }
+    }
     Refs walk(Handle region, bool charged) const {
         if (region && region->fixed) { // O(1), like an eager set copy: uncharged
             return *region->fixed;
@@ -342,11 +503,40 @@ template <class Refs, class Ops> class Regions {
                 Ops::unite(result, *at->fixed);
                 continue;
             }
+            at->unseen = false;
             for (Handle sub : at->subs) {
                 stack.push_back(sub);
             }
         }
         return result;
+    }
+    // D411: `super` gains `sub` (super edge kept only under a mutable sub).
+    static void link(const Region* super, Handle sub) {
+        if (sub && !sub->fixed && (sub->supers.empty() || sub->supers.back() != super)) {
+            sub->supers.push_back(super);
+        }
+    }
+    // D411: `region`'s loans changed: drop the memo entries made through it (1 unit per region
+    // marked); a region still unseen since its last mark has none above it.
+    void changed(const Region* region) {
+        std::vector<const Region*> stack{region};
+        while (!stack.empty()) {
+            const Region* at = stack.back();
+            stack.pop_back();
+            if (at->unseen) {
+                continue;
+            }
+            at->unseen = true;
+            if (charge_) {
+                charge_(1);
+            }
+            if (auto found = memo_.find(at); found != memo_.end()) {
+                found->second.first = false;
+            }
+            for (const Region* super : at->supers) {
+                stack.push_back(super);
+            }
+        }
     }
     // Charged growth: `nodes` new regions + `edges` new sub edges, 1 unit each.
     void spend(uint64_t nodes, uint64_t edges) {
@@ -369,9 +559,10 @@ template <class Refs, class Ops> class Regions {
     };
     Charge charge_;
     uint64_t edges_ = 0;
-    uint64_t aliases_ = 0; // union memo entries naming one side (D407)
-    uint64_t version_ = 0; // bumped whenever a phi's subs change (D408)
-    mutable std::unordered_map<Handle, std::pair<uint64_t, Refs>> memo_;
+    uint64_t aliases_ = 0;         // union memo entries naming one side (D407)
+    uint64_t run_ = 0;             // D411: block joins begun (0 = none: replace at once)
+    std::vector<Region*> touched_; // D411: phis gathering this run's operands
+    mutable std::unordered_map<Handle, std::pair<bool, Refs>> memo_; // valid, loans (D408 / D411)
     mutable std::unordered_set<Handle> holding_; // holds_loans() == true (regions only grow)
     std::deque<Region> regions_;
     std::unordered_map<uint64_t, Handle> bases_;

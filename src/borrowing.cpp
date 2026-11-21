@@ -3824,11 +3824,15 @@ class BorrowChecker {
                         key->block = at;
                         key->head = head;
                         join_key() = key;
+                        ref_regions()->begin_join(); // D411: n-ary non-head phis
                     }
                 }
                 Keyed(const Keyed&) = delete;
                 Keyed& operator=(const Keyed&) = delete;
                 ~Keyed() {
+                    if (join_key()) { // a throw mid-join: drop what it gathered (end_join charges)
+                        ref_regions()->abandon_join();
+                    }
                     join_key() = nullptr;
                 }
             };
@@ -3849,6 +3853,9 @@ class BorrowChecker {
             }
             if (block.loop_head && entry[at] && joined) {
                 joined = unite(*entry[at], *joined);
+            }
+            if (join_key()) {
+                ref_regions()->end_join();
             }
             keyed.reset();
             if (!joined) {

@@ -41,6 +41,7 @@ void check(bool ok, const char* what) {
 } // namespace
 
 static void charged_check();
+static void nary_check();
 
 static void run() {
     Table table;
@@ -113,6 +114,46 @@ static void charged_check() {
     const uint64_t before = spent;
     table.materialize(q);
     check(spent == before + 3, "materialize charges per region visited");
+    table.materialize(q);
+    check(spent == before + 3, "D411: a valid memo entry is uncharged");
+    nary_check();
+}
+
+// D411: a non-head phi's block join gathers every pair's operands and takes them once at
+// end_join; memo entries drop only when a phi under them changes (SCC memo).
+static void nary_check() {
+    Table table(meter);
+    const auto a = table.base({1});
+    const auto b = table.base({2});
+    const auto c = table.base({3});
+    table.begin_join();
+    const auto p = table.phi({5, 1}, {a, b}, false);
+    check(table.phi({5, 1}, {p, c}, false) == p, "later pair keeps the phi");
+    table.end_join();
+    check(table.materialize(p) == Refs({1, 2, 3}), "three preds, one phi");
+    const uint64_t before = spent;
+    const uint64_t held = table.footprint();
+    table.begin_join();
+    table.phi({5, 1}, {a, b}, false);
+    table.phi({5, 1}, {p, c}, false);
+    table.end_join();
+    check(spent == before && table.footprint() == held, "same operands: no replace, no charge");
+    check(table.materialize(p) == Refs({1, 2, 3}), "memo kept");
+    // a loop: head h over {a, inner}, inner over {h, b}; one SCC
+    const auto d = table.base({4});
+    const auto h = table.phi({6, 1}, {a, d}, true);
+    table.begin_join();
+    const auto inner = table.phi({7, 1}, {h, b}, false);
+    table.end_join();
+    table.phi({6, 1}, {inner}, true);
+    check(table.materialize(h) == Refs({1, 2, 4}) && table.materialize(inner) == Refs({1, 2, 4}),
+          "SCC members share loans");
+    table.phi({6, 1}, {c}, true); // the head grows: both members' entries drop
+    check(table.materialize(inner) == Refs({1, 2, 3, 4}), "growth reaches the member's memo");
+    // p (unrelated) keeps its entry: materialize uncharged
+    const uint64_t kept = spent;
+    table.materialize(p);
+    check(spent == kept, "an unrelated phi's memo survives");
 }
 
 int main() {
