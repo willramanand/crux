@@ -257,8 +257,9 @@ Why here: every later lowering feature ships its debug info from day one (rule a
         llvm-symbolizer, project run reports Crux line, no-op per set)
   - [x] 5d fuzzer passes + shim (D516-D517: `--fuzz-target`, libFuzzer finds planted P0001 Win +
         Linux, ELF ctors into `.init_array`)
-  - [ ] 5e `crux fuzz`, 5f close
-        (debug-sanitizers.md Notes `### H1.5 slices`)
+  - [x] 5e `crux fuzz` (D518: build / run / test refuse fuzzer sets, corpus
+        `target/fuzz/M.F/corpus`, planted P0001 found Win + Linux; D517 comdat fix)
+  - [ ] 5f close (debug-sanitizers.md Notes `### H1.5 slices`)
 - [ ] H1.6 [O] Traces: programs emit raw frames + build id; out-of-process symbolization (`crux run|test|symbolize`);
       security review `docs/audits/<date>-h1-security.md` (debug-format parsing = untrusted input). Check: nested
       panic prints symbolized frames; symbolizer fuzz run or delegation test

@@ -229,6 +229,15 @@ frames + build id, symbolized out of process by delegating to llvm-symbolizer (D
     asan ctors sit in a same-named `comdat any` per object, so a slot outside it dangles into
     a discarded section from the second CGU on; pinned in `llvm.compiler.used`) and the list is deleted. Sanitize off: untouched (G5). Alt: a C++
     shim setting `TargetOptions::UseInitArray` (no C API setter).
+- D518 (5e): `crux fuzz MODULE::FN [--sanitize=fuzzer|address,fuzzer] [-- libFuzzer args]`
+    builds `.crux/build/fuzz-dev|fuzz-release/MODULE.FN` (cruxc `--fuzz-target=MODULE::FN`;
+    MODULE = the root module's declared name, another module E0005) and runs it with
+    `-artifact_prefix=target/fuzz/MODULE.FN/artifacts/`, the user args, then the corpus
+    `target/fuzz/MODULE.FN/corpus` (`::` -> `.`: no `:` in Windows names; findings apart from
+    the corpus). Set = flag, else a fuzzer profile set, else `address,fuzzer`. build / run /
+    test refuse a fuzzer set (flag or profile) with PKG0001 naming `crux fuzz`; fuzz refuses a
+    non-fuzzer set. Exit = libFuzzer's (finding non-zero). Alt: corpus straight in
+    `target/fuzz/<target>`, crash files beside it.
 
 ## File map
 - New: `src/codegen/debug_info.{hpp,cpp}` (DIBuilder wrapper, type cache per CGU), `runtime/debug/crux.natvis`,
@@ -433,6 +442,10 @@ Each < 1 h, own check; D508 E0816 for sets whose slice has not landed.
   Linux ELF ctors were never run (D517); fixing it also arms asan global registration.
 - 5e (`crux fuzz`): `crux fuzz <module>::<fn> [-- args]`, corpus `target/fuzz/<target>`; check:
   planted P0001 found < 60 s (Win + Linux).
+  Done (`h1-5d-fuzzer`, D518): `crux fuzz`, build / run / test refuse fuzzer sets, cruxc takes
+  `MODULE::FN`; `test_project.py test_fuzz_project` (planted P0001 `main.cx:9` + crash file
+  within `-max_total_time=60`, PKG0001 / E0005 cases). 5d review fix: `.init_array` slots keep
+  the ctor comdat + `llvm.compiler.used` (two-module Linux address / fuzzer link failed).
 - 5f (close): docs TOOLCHAIN / IMPLEMENTATION, G4 + G5 with sanitize off, debt sweep.
 
 ## Feasibility audit (H1.0)
