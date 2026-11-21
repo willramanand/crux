@@ -399,7 +399,7 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   view). borrow_diff vs base fast: 2167 bodies, hard 0, soft 2 = sp3's two E0002 message units (5200052 /
   5200003, unchanged). Perf gate Windows exact (`borrow_work` = sp3 pin).
 
-### sp5 (branch `r4ap-5-shadow`; slices 1-2 of 3)
+### sp5 (branch `r4ap-5-shadow`; slices 1-6, done)
 - Code: `src/borrow_sparse.hpp` (new): `Shadow<State, Local, Join>` = per-block entry phis + per (block, out edge)
   defs, `borrow_sparse::writes()` thread-local log fed by `Dense::set_local` / `local_mut` / `erase_local`
   (`Traits::wrote`). borrowing.cpp: `forward` builds the shadow under `CRUX_INTERNAL_SPARSE_CROSSCHECK=1`
@@ -467,3 +467,20 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   `&x` / reference copies / reference-typed subexpressions per body, `*r = v` / `r.f = v` may-define pts(r);
   crosscheck per Assign step = written - (symbols named in the statement) - died subset of pts(root) else
   E9000. Both open lines: hardening-debt.md Borrow (lane A).
+- Slice 6 (branch `r4ap-5f-maydefs`, D174 built): `MayDefs` in borrowing.cpp (built with the shadow): two-level
+  Steensgaard union-find per body, field-insensitive (struct / array / owner payload = its local's storage),
+  class -> pointee class; `&x`, reference copies, bindings, `if let` / match binds unify; a call conflates its
+  arguments with their pointees (returned borrows, `&mut` argument writes). An Assign through a reference
+  (`*r = v`, member / index of a reference base) records its place's slot class; `may_defs` += that class's
+  local count. Check per Assign: each dense write minus named symbols minus died lies in storage reachable
+  (pointee closure) from some symbol the statement names, else E9000 `sparse may-defs miss`. Deviation from
+  the slice 5 shape: closure of every named symbol, not pts(root) only (a right side `f(&mut *q)` writes
+  pts(q)). The shadow already takes these writes as defs from the dense log; sp6 (sparse decides) places them
+  from the slot class instead. Refs to reference-containing storage are E0902 today, so may-defs only carry
+  Optional / result / moved-field facts. Check failing on a stub (`reaches` always false) shown by hand
+  (sample `g` -> E9000). sparse-work n = 15 / 60 unchanged (nloops3 14.65, rest <= 3.95); may_defs:
+  indirect 15 / 60, reborrows 1 / 1, other shapes 0. Checker temporaries (`Expr::Temporary`) count as named:
+  the first crosscheck run missed them (conformance-smoke `test_aggregate_scratch_reuse`, rvalue receivers /
+  scrutinees). Checks: fast ctest with crosscheck 48/48 after that fix, 0 E9000; borrow_diff fast vs base
+  (candidate crosscheck): 2167 bodies, hard 0, soft 2 (budget message units); ShadowTests incl.
+  `test_may_defs` (m / w = 2, d = 0).
