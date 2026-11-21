@@ -328,7 +328,9 @@ Why here: every later lowering feature ships its debug info from day one (rule a
   - [x] Step 2 helper supply: vendored compiler-rt builtins (12 measured + 2 closure) as embedded `int128.a` (D531)
   - [x] Step 3 lowering: shifts in count width (D48), f32 bounds / u128 -> f32 trap (D51), Direct results by
         8-byte words (D47); ops / traps / aggregates O0 + O2 Win + Linux
-  - [ ] Step 4 wrapping operators, 5 boundary matrix + docs, 6 phase end (`int128.md` Steps)
+  - [x] Step 4 wrapping operators `+% -% *%`, unary `-%`, compound forms, every width (D49); extern C i128 =
+        D532 (no surface until R6 / M3)
+  - [ ] Step 5 boundary matrix + docs, 6 phase end (`int128.md` Steps)
 - [ ] Layout + ABI: 16-byte alignment (x86-64 + AArch64 datalayout), `extern C` params / returns match clang
       `__int128` (C twin call test both ways), Direct-passing leaf rules (`direct_result_leaves`)
 - [ ] Runtime helpers: 128-bit div / rem / mul-overflow / float conversion (`__divti3`, `__udivti3`, `__muloti4`,

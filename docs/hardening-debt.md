@@ -75,6 +75,12 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] int128 | LSP completion keyword list lacks `i128` / `u128` (lane B excludes src/lsp) | src/lsp/features_completion.cpp:51 | R1d.1
 - [x] int128 | live-spec hash pin stale after the D51 spec line (191000 -> 191226 bytes) | docs/design_extensions_manifest.json:103 | R1d.1 (resolved: D399 unpinned the live spec on main; test_package_integrity passes, R1d.2)
 - [ ] int128 | host `_BitInt(256)` fold not run under UBSan / fuzz replay (step 6 audit (a)) | src/checker.cpp fold | R1d.1
+- [ ] wrapping | fuzz seeds for `+% -% *%` / `-%` / compound forms not added (lexer / parser / formatter regressions, FAST MODE) | tests/fuzz/regressions | R1d.4
+- [ ] wrapping | tree-sitter grammar + Zed / VS Code highlights lack `+% -% *% +%= -%= *%=` (lane B excludes editors/) | editors/tree-sitter-crux/grammar.js, editors/*/highlights.scm | R1d.4
+- [ ] wrapping | array-length folding (`fold_length_value`) still allows only `+ - * /`; `+%` in an array length -> E0102 | src/checker.cpp fold_length_value | R1d.4
+- [ ] wrapping | LSP hover / semantic tokens / completion not checked for the new tokens (src/lsp other lane) | src/lsp | R1d.4
+- [ ] tidy | G8 on r1d-4 tip: only finding = `bugprone-exception-escape` in `LockedEntry` (from main 2e6afb5, lane C, not R1d.4 code) | src/project.cpp:696 | R1d.4
+- [ ] wrapping | G5 IR snapshot / perf-gate not run (FAST MODE; no-wrapping programs unchanged by construction) | src/lowering/expressions.cpp | R1d.4
 
 ## Review carries
 - [x] lsp | D277 pinned part (C batch 16, narrowed C batch 17): loader E0110 import message spells `::` (import_spelling); a local named like an import alias (`d.n`, alias `d`) is not respelled in E0102 / E0202 messages | tests/test_compiler.py test_diagnostics_d277_loader_spells_colons_and_alias_named_locals_keep_dots | R3d.2b
