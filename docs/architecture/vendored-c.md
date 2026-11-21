@@ -31,7 +31,7 @@ checkable pins per library (version, source hash, license); (4) no C++ runtime o
 - **Ship:** `<prefix>/lib/crux/<triple>/vendor/<lib>-<ver>.a` + `<lib>.notice`; cruxc adds an archive to
   the final link only when a linked std module declares it (`links = ["awslc"]` in module metadata). A Crux
   static library never bundles vendor archives; the final link (cruxc or a host via the emitted link
-  manifest) adds each once (D-C6; same rule as `embeddable-libraries.md` "one std copy at final link"). Prebuilt in CI per target, dev builds cache by MANIFEST + recipe + clang
+  manifest) adds each once (D-C6; same rule as ROADMAP "Embeddable libraries" "one std copy at final link"; its design doc is planned). Prebuilt in CI per target, dev builds cache by MANIFEST + recipe + clang
   version (D-C7). Binaries linking a vendored lib get `THIRD_PARTY_NOTICES.txt` beside them (D-C8).
 
 ## Libraries (licenses recorded per MANIFEST; notices installed under `share/licenses/crux/<lib>`)

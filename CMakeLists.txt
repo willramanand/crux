@@ -561,6 +561,8 @@ if(BUILD_TESTING)
   # Relative Markdown links + backticked docs/ paths resolve; docs/archive/ exempt (docs-consolidation.md).
   add_test(NAME doc-links COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_doc_links.py" "${CMAKE_CURRENT_SOURCE_DIR}")
   set_tests_properties(doc-links PROPERTIES LABELS fast)
+  add_test(NAME doc-links-selftest COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_doc_links.py" "${CMAKE_CURRENT_BINARY_DIR}/test-doc-links-work")
+  set_tests_properties(doc-links-selftest PROPERTIES LABELS fast)
   # D3 spec fold: every rule of every folded source (all of rule-map-before.json) hits docs/Crux_Language_Spec.md
   # or a rule-links.json entry (docs-consolidation.md).
   add_test(NAME doc-spec-rules COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/spec_rules.py"

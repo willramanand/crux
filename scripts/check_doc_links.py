@@ -19,6 +19,17 @@ SKIP_DIRS = {".git", "node_modules", "third_party", ".crux", "target"}
 SKIP_PREFIXES = ("docs/archive/", ".claude/worktrees/", "editors/zed/grammars/")
 LINK = re.compile(r"\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 TICKED = re.compile(r"`(docs/[^`\s]+)`")
+# Bare doc names (`vendored-c.md`, no path): must name a real doc in the file's own directory, the repo
+# root or anywhere under docs/ (archive + manual included); a cited design doc that does not exist yet
+# reads as a real source. ROADMAP.md is exempt like its paths (D380).
+BARE_DOC = re.compile(r"`([A-Za-z0-9_-][A-Za-z0-9_.-]*\.md)(?:[#:][^`\s]*)?`")
+
+
+def known_doc_names():
+    names = {n for n in os.listdir(ROOT) if n.endswith(".md")}
+    for dirpath, _dirnames, filenames in os.walk(os.path.join(ROOT, "docs")):
+        names.update(n for n in filenames if n.endswith(".md"))
+    return names
 PLACEHOLDER = re.compile(r"[<>*{}]|\.\.\.|\bNN\b")
 CODE_SPAN = re.compile(r"`[^`]*`")
 # ROADMAP names design docs of future phases before they exist (D380): only its real links are checked.
@@ -55,6 +66,7 @@ def clean_ticked(path):
 
 def main():
     dead = []
+    docs = known_doc_names()
     for rel in md_files():
         with open(os.path.join(ROOT, rel), encoding="utf-8", errors="replace") as handle:
             lines = strip_code_blocks(handle.read())
@@ -76,6 +88,9 @@ def main():
                     continue
                 if not os.path.exists(os.path.join(ROOT, path)):
                     dead.append(f"{rel}:{number}: path {target}")
+            for name in BARE_DOC.findall(line):
+                if name not in docs and not os.path.exists(os.path.join(base, name)):
+                    dead.append(f"{rel}:{number}: doc {name}")
     for entry in dead:
         print(entry)
     print(f"check_doc_links: {len(dead)} dead")
