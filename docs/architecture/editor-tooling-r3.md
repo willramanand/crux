@@ -459,6 +459,13 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
      text) while the file has a syntax error; remap = text identity + start shift, not an edit-delta
      log (editor-r3d.md "Last-good inlay hints"). Labels of kept functions may lag a signature edit
      elsewhere until the file parses. Alt: delta log per didChange; statement-level recovery.
+     C batch 19: only borrow-derived hints (`moved`, `from p`) come from the memo; binding / parameter
+     labels stay current.
+376. D376 (C batch 19): whole-workspace rebuild per change measured (`scripts/lsp_rebuild_bench.py`, notes
+     `### C batch 19`): references after a didChange waits the full rebuild -> 0.38 / 1.5 / 25 s at 50 /
+     200 / 1000 modules (superlinear), D209 references 100 ms met only on a warm index. Per-file reuse not
+     built in batch 19 (time box): design note in the notes section, debt line kept open (R3c.7 latency).
+     Alt: serve the last index for unchanged files + the changed doc's own analysis (no wait).
 ## Steps: R3b (diagnostics, R1c, CRLF, E2)
 1. [x] [O] Phase-fn split (commit a: no behavior change, ir_snapshot + full Debug identical) -> per-declaration
    recovery, poison, collector, cap, capability key (commit b). Check: multi-error fixtures for each phase (declare,
@@ -998,6 +1005,29 @@ re-pinned after any grammar commit is rewritten.
   refused (decl open in a dependency, use in its unopened entry), cap 100001 sites refused (ctest
   `lsp-rename-cap`, slow, ~8 s Debug). Code actions: E0311 remove arm, E0006 close comment (code
   actions now run without a program: syntax errors).
+### C batch 19 workspace rebuild measure (D376)
+- `scripts/lsp_rebuild_bench.py --crux <Release crux.exe> [--sizes 50,200,1000] [--edits N]`: gen_project
+  (`--modules N --lines 50N --packages N/50`, seed 1), mid-DAG active doc, references at its first
+  `pub fn` (needs the index; a local answers from the doc alone). Rows per edit: didChange -> references,
+  didChange -> whole-doc inlayHint, -> `workspace_fresh`, then references on the fresh index.
+- Release crux.exe (build-release, 2026-11-20), Windows, shared host (~50 % CPU busy, unleased: shape, not
+  a gate). p50 / p95 ms:
+
+  | modules | index warm | change -> references | change -> hints | change -> fresh | refs warm |
+  | --- | --- | --- | --- | --- | --- |
+  | 51 (10 edits) | 528 | 377 / 451 | 24 / 29 | 537 / 638 | 0.6 / 1.1 |
+  | 204 (10 edits) | 3949 | 1478 / 4146 | 25 / 66 | 1659 / 4089 | 0.5 / 0.9 |
+  | 1020 (2 edits) | 25973 | 24808 / 26015 | 17 / 18 | 25035 / 25588 | 0.4 / 0.4 |
+
+- Read: hints never wait (own analysis). References after any edit wait one whole rebuild (D246): over
+  D209's 100 ms at every size; 5x modules -> ~17x time (superlinear; cause not profiled, suspect: each of the 20
+  programs rechecks its dependency packages). 1000 modules also miss the 5 s index-warm row (D209 case = 100k = ~200 modules: met).
+- Per-file reuse (not built, time box) design: keep the last WorkspaceIndex + per-program file stamps;
+  a change marks only the program owning the file and its reverse dependents; unchanged programs keep
+  their entries; within a dirty program a body-only edit (signature hash unchanged) re-collects that
+  file's sites only. Cheaper first step (D376 alt): references serve the last index for every file but
+  the changed doc and take the changed doc's sites from its own fresh analysis (no wait) when the edit
+  left its public signatures unchanged. Check: this bench, change -> references p95 <= 100 ms at 200.
 ### R3c.8 phase end (D258)
 - `tests/fuzz/fuzz_lsp.cpp`: one input = one `Server` session over a scratch package (`<temp>/crux-fuzz-lsp`,
   `crux.toml` + `src/main.cx` + `src/util.cx`, `src/extra.cx` overlay-only). The harness frames `initialize`
