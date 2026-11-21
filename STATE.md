@@ -16,9 +16,9 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
   resolution index, `crux lsp` (bounded, backpressure, cancel ids), diagnostics/symbols/hover/def/format.
 ## Next
 Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 3 lanes, order = ROADMAP "Order" block.
-**NEXT A:** R4a+ sp5 sparse shadow (borrow-sparse.md `## Steps` sp5, line 161). sp4 seam done (branch `r4ap-4-seam`,
-  `src/borrow_view.hpp`, Notes `### sp4` = whole-state inventory; Linux perf-gate `borrow_work` re-record still due at
-  next G4); base build `C:\repos\tmp\r4ap\base\` kept to sp8. User review: D151-D155, D156 (seam = Dense<Traits>).
+**NEXT A:** R4a+ sp5 slice 2: Steensgaard may-defs + phi difference propagation + regions, sparse-work linear
+  (borrow-sparse.md `## Steps` sp5, Notes `### sp5` "Slice 2"). Slice 1 shadow + crosscheck done (branch `r4ap-5-shadow`,
+  `src/borrow_sparse.hpp`); then sp6. Base build `C:\repos\tmp\r4ap\base\` kept to sp8. User review: D151-D156, D157.
 **NEXT B:** R3c step 6 (editor-tooling-r3.md `## Steps: R3c` step 6, code actions D215 + auto-import + callHierarchy).
   Done: R3c.1-5 (tokens D251, inlay hints D252, Notes `### R3c.5 slice 2`). R3b sign-off pending (ROADMAP R3b checklist, Zed + VS Code). User review:
   D227-D236, D237 (hover `::` vs diag `lib.Point`), D238, D239-D244 (worker, root recheck), D245-D249 (workspace refs), D250 (rename), D251 (tokens), D252 (hints).

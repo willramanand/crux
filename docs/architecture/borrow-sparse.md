@@ -136,6 +136,13 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   value-level joins `join_local` / `join_deferred`). Compiler enforces the seam (private), the grep test guards it.
   Named mutators (`set_local`, `local_mut`, `erase_local`, `add_borrower`, `drop_borrowers`, `hold`, `defer`, ...)
   are the def sites sp5 hooks. Alt: abstract base / virtual view (indirect call per access on the hot path).
+- D157 (sp5 slice 1, builder call): shadow versions = per (forward block run, out edge, symbol written), the
+  symbols the seam mutators report (`Traits::wrote`), not borrow_ssa's static instruction versions (whole-symbol
+  Kill / arm defs only, D155); entry phis join the predecessors' reaching versions in predecessor order (dense
+  join order, loop heads previous phi first). Crosscheck runs after each step with a record point (Enter = Before,
+  Simple / Prune = After), live locals only, written-in-block locals skipped (their version is that state).
+  Shadow off the meter (`MeterPause`). Alt: static statement-level versions now (needs D173 partial / move /
+  may-def defs in borrow_ssa first = slice 2).
 
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
@@ -376,3 +383,21 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
 - Checks: `test_borrow_seam` (borrow-harness: no State member pattern in borrowing.cpp, members private in the
   view). borrow_diff vs base fast: 2167 bodies, hard 0, soft 2 = sp3's two E0002 message units (5200052 /
   5200003, unchanged). Perf gate Windows exact (`borrow_work` = sp3 pin).
+
+### sp5 (branch `r4ap-5-shadow`; slice 1 of 2)
+- Code: `src/borrow_sparse.hpp` (new): `Shadow<State, Local, Join>` = per-block entry phis + per (block, out edge)
+  defs, `borrow_sparse::writes()` thread-local log fed by `Dense::set_local` / `local_mut` / `erase_local`
+  (`Traits::wrote`). borrowing.cpp: `forward` builds the shadow under `CRUX_INTERNAL_SPARSE_CROSSCHECK=1`
+  (`enter` before each transfer, `finish` after), `shadow_check` per step, `MeterPause` keeps units / budget
+  untouched, `sparse-work` line (runs, edges, updates, may_defs = 0 this slice, checks) beside `forward-work`.
+  D157 above.
+- Checks (fast mode): fast ctest with the crosscheck on: 46 tests, 0 E9000 (borrow-model fast inside). borrow_diff
+  fast vs base (candidate env crosscheck): 2167 bodies, hard 0, soft 2 (the sp3 E0002 message units). Tip vs tip
+  with the hook: units differ in 0. `ShadowTests` (borrow-harness): samples + all 14 shapes at 3 agree, no E9000.
+- sparse-work (runs + edges + updates) n = 15 / 60, ratio: whiles 137 / 542 3.96, widematch 3.92, depth 3.97,
+  one-block shapes constant; seqloops 12.39, borrowers 13.76, nloops2 13.31, nloops3 13.04, chain 12.25, breaks
+  13.86 (each block run joins every dense local: slice 2 difference propagation).
+- Slice 2 (open): Steensgaard may-defs (D174) + static versions for D173 partial / move / may-defs, def-use worklist
+  with phi difference propagation (only the changed operand joins, per-symbol not per-local-per-run), loan regions;
+  then `sparse-work` <= c x size with 4n / n <= 4.4 on every shape; slow corpora + full ctest + libFuzzer stage
+  (HX1 lines).

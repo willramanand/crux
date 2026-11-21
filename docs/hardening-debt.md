@@ -48,3 +48,6 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] lsp | inlay hints: call args scanned lexically per call (`scan_text` once per request, whole doc even for a small range); no hints on unclosed calls / stale analysis | src/lsp/features_hints.cpp inlay_hints | R3c.5b
 - [ ] lsp | inlay hints: `from p` placed by backward whitespace skip from the body; a comment between result type and body puts it after the comment | src/lsp/features_hints.cpp borrow sources | R3c.5b
 - [ ] editors | VS Code host test not run (`tsc --noEmit` passed on a scratch copy); Zed `cargo check` only, no live Zed / VS Code check of hint settings | editors/vscode/src/extension.ts, editors/zed/src/lib.rs | R3c.5b
+- [ ] borrow | sp5 crosscheck not run on full ctest / borrow_diff slow corpora / model slow (fast only) | tests/borrow_diff.py --tier slow --candidate-env CRUX_INTERNAL_SPARSE_CROSSCHECK=1 | R4a+ sp5
+- [ ] borrow | sp5 libFuzzer borrow stage with the crosscheck (a8 run count) not run | tests/fuzz_frontend.cpp stage 3 | R4a+ sp5
+- [ ] borrow | sp5 crosscheck never shown to fire (no mutation proof that a missed def -> E9000) | src/borrow_sparse.hpp Shadow::check | R4a+ sp5
