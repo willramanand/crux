@@ -1156,9 +1156,12 @@ This grammar summarizes the core parser contract; the typed rules above resolve 
 module      = "module" module_path ";" { import } { declaration } ;
 import      = "import" module_path [ "as" identifier ] ";" ;
 module_path = identifier { "::" identifier } ;
+declaration = { target_annotation } ( function | constant | struct | destructor | type_alias
+              | c_storage | c_enum | c_union | c_opaque ) ;
 function    = modifiers "fn" [ identifier "." ] identifier
               [ generic_params ] "(" [ parameters ] ")"
               [ ":" type ] [ "fails" type ] [ "from" identifier ] ( block | "=>" expression ";" | ";" ) ;
+parameters  = parameter { "," parameter } ;
 parameter   = [ "var" ] identifier ":" type ;
 binding     = ( "let" | "var" ) identifier [ ":" type ] "=" expression ";" ;
 constant    = [ "pub" ] "const" identifier ":" type "=" const_expr ";" ;
@@ -1172,11 +1175,13 @@ postfix_type= atom_type { "*" | "[" const_expr "]" } ;
 atom_type   = module_path [ "<" type { "," type } ">" ] | "(" type ")"
             | "extern" "C" "fn" "(" [ fn_ptr_param { "," fn_ptr_param } ] ")" [ ":" type ] ;
 fn_ptr_param= [ identifier ":" ] type ;
-raw_pointee = "const" atom_type "*" ;
+raw_pointee = "const" atom_type { "[" const_expr "]" } "*" { "*" | "[" const_expr "]" } ;
 type_alias  = [ "pub" ] "type" identifier "=" type ";" ;
 c_storage   = ( "extern" "C" ( "let" | "var" ) identifier ":" type
               | "export" "C" ( "let" | "var" | "const" ) identifier ":" type "=" const_expr ) ";" ;
-c_enum      = [ "pub" ] "c" "enum" identifier ":" type "{" { identifier "=" const_expr "," } "}" ;
+c_enum      = [ "pub" ] "c" "enum" identifier ":" type
+              "{" [ c_enumerator { "," c_enumerator } [ "," ] ] "}" ;
+c_enumerator= identifier "=" const_expr ;
 c_union     = [ "pub" ] "c" "union" identifier "{" { [ "pub" ] identifier ":" type ";" } "}" ;
 c_opaque    = [ "pub" ] "c" "opaque" identifier ";" ;
 initializer = [ module_path [ "." identifier ] ] "{" [ field_init { "," field_init } [ "," ] ] "}" ;
@@ -1189,7 +1194,7 @@ await_expr  = "await" unary_expression ;
 spawn_expr  = "spawn" unary_expression ;
 ```
 
-Prefix type parsing consumes the reference/owner expression before an unparenthesized optional suffix, giving the grouping defined in section 5. `&mut` is two tokens, `&` followed by `mut`; the EBNF spelling is shorthand. `try await f()` parses as `try (await f())`. C interop items (section 14): `extern C`/`export C` functions use `function` with those modifiers; `raw_pointee` spells `const T*` (parenthesize it before `?`: `(const T*)?`); function-pointer parameter names do not affect type identity. `T[N]*` is a pointer to a fixed array; explicit parentheses may be used for clarity. Angle-bracket nesting is parsed in type context without treating two closing generic brackets as a shift. Declaration modifier combinations are validated rather than accepting all permutations; the formatter emits `pub`, `export C`/`extern C`, `unsafe`, `async`, `inline`/`noinline`, `const` in that order where legal. Zero or more target annotations may precede an import/declaration and combine with AND semantics. Imports with no alias introduce the last path component as their module binding or selected symbol name.
+Prefix type parsing consumes the reference/owner expression before an unparenthesized optional suffix, giving the grouping defined in section 5. `&mut` is two tokens, `&` followed by `mut`; the EBNF spelling is shorthand. `try await f()` parses as `try (await f())`. C interop items (section 14): `extern C`/`export C` functions use `function` with those modifiers; `raw_pointee` spells `const T*`, `const T**` and `const T[N]*` (the `const` qualifies the innermost pointee; parenthesize it before `?`: `(const T*)?`); C item productions are `declaration` alternatives, so the grammar has one closed top level (statement and expression productions below `function` bodies are summarized, not exhaustive); function-pointer parameter names do not affect type identity. `T[N]*` is a pointer to a fixed array; explicit parentheses may be used for clarity. Angle-bracket nesting is parsed in type context without treating two closing generic brackets as a shift. Declaration modifier combinations are validated rather than accepting all permutations; the formatter emits `pub`, `export C`/`extern C`, `unsafe`, `async`, `inline`/`noinline`, `const` in that order where legal. Zero or more target annotations may precede an import/declaration and combine with AND semantics. Imports with no alias introduce the last path component as their module binding or selected symbol name.
 
 ## 21. Conformance and validation gates
 
