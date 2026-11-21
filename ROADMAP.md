@@ -326,7 +326,9 @@ Why here: every later lowering feature ships its debug info from day one (rule a
   - [x] Step 1 names + host constants (check only): `Wide = _BitInt(256)` (D44), u128 -> f32 constant E0501 (D51);
         H1.7 carries 4a5522f (symbolize ms timeout), 03c87d3 (caps debug_info assert), 88697c4 (D530 cite)
   - [x] Step 2 helper supply: vendored compiler-rt builtins (12 measured + 2 closure) as embedded `int128.a` (D531)
-  - [ ] Step 3 lowering, 4 wrapping operators, 5 boundary matrix + docs, 6 phase end (`int128.md` Steps)
+  - [x] Step 3 lowering: shifts in count width (D48), f32 bounds / u128 -> f32 trap (D51), Direct results by
+        8-byte words (D47); ops / traps / aggregates O0 + O2 Win + Linux
+  - [ ] Step 4 wrapping operators, 5 boundary matrix + docs, 6 phase end (`int128.md` Steps)
 - [ ] Layout + ABI: 16-byte alignment (x86-64 + AArch64 datalayout), `extern C` params / returns match clang
       `__int128` (C twin call test both ways), Direct-passing leaf rules (`direct_result_leaves`)
 - [ ] Runtime helpers: 128-bit div / rem / mul-overflow / float conversion (`__divti3`, `__udivti3`, `__muloti4`,
@@ -705,7 +707,7 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
       `zeroext i1`, step 6b; MSVC dirty-upper-bit exposure)
 - [ ] ASan "C twin" (H1 D84): a C `extern` heap overflow called from Crux under `--sanitize=address`, report
       names the Crux caller file:line (H1.5 used the test-only `CRUX_INTERNAL_RUNTIME_FAULT=heap-overflow`)
-- [ ] C ABI imports/exports (M3), `std::io` errors, `std::fs::file_size_utf8` + conformance + fault injection
+- [ ] C ABI imports/exports (M3; incl. `i128` / `u128` twin call test vs clang `__int128`, int128.md D46), `std::io` errors, `std::fs::file_size_utf8` + conformance + fault injection
 - [ ] Path/PathView, files, buffered I/O, env, args, time
 
 - [ ] C header import tool (SDL3, Vulkan, OpenGL, platform APIs), C callbacks; imports keep calling conventions (H6),
