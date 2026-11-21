@@ -8,6 +8,8 @@ usage: test_doc_site.py CRUXC WORKDIR
 """
 
 import html.parser
+import json
+import re
 import shutil
 import subprocess
 import sys
@@ -85,7 +87,7 @@ class DocSiteTests(unittest.TestCase):
     def test_links_fixture(self):
         pages = build_site(ROOT / "tests/doc/links/app.cx", WORK / "links")
         self.assertEqual(sorted(pages), [
-            "index.html", "m/app.html", "m/geo.html", "src/app.cx.html", "src/geo.cx.html",
+            "all.html", "index.html", "m/app.html", "m/geo.html", "src/app.cx.html", "src/geo.cx.html",
             "t/geo.Point.html", "t/geo.Side.html"])
         check_links(self, pages)
         geo = pages["m/geo.html"][1]
@@ -106,7 +108,23 @@ class DocSiteTests(unittest.TestCase):
         self.assertIn('<span id="L22"><a class="n" href="#L22">22</a>pub fn shift(', source)
         index = pages["index.html"][1]
         self.assertIn('<a href="m/geo.html"><code>geo</code></a>', index)
-        self.assertNotIn("<script", "".join(text for _, text in pages.values()))
+        # Step 7: A-Z index + search. Scripts are local files only (offline, no CDN); the box
+        # starts hidden so the site works with JS off.
+        everything = pages["all.html"][1]
+        self.assertLess(everything.index("<code>app</code>"), everything.index("<code>geo::Point</code>"))
+        self.assertIn('<a href="t/geo.Point.html#x"><code>geo::Point.x</code></a>', everything)
+        self.assertIn('<input id="crux-search" type="search" placeholder="Search" '
+                      'aria-label="Search" hidden>', index)
+        self.assertIn('<script src="../search.js" data-root="../"></script>', geo)
+        for _, text in pages.values():
+            for src in re.findall(r'<script src="([^"]*)"', text):
+                self.assertFalse(src.startswith(("http:", "https:", "//")), src)
+        rows = json.loads(re.sub(r",\n\];\n$", "]", (WORK / "links/search-index.js").read_text(
+            encoding="utf-8").removeprefix("window.CRUX_SEARCH = ")))
+        self.assertIn(["geo::shift", "fn", rows[[r[0] for r in rows].index("geo::shift")][2],
+                       "m/geo.html#shift"], rows)
+        self.assertEqual([r[0] for r in rows], sorted(r[0] for r in rows))
+        self.assertTrue((WORK / "links/search.js").read_text(encoding="utf-8").startswith("(function"))
 
     def test_badges_methods_escaping(self):
         source = WORK / "badges" / "lib.cx"

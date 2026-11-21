@@ -2,6 +2,7 @@
 
 #include "doc/html.hpp"
 
+#include "crux.hpp"
 #include "doc/markdown.hpp"
 #include "lsp_json.hpp"
 
@@ -49,7 +50,51 @@ td, th { border-bottom:1px solid var(--line); padding:.3rem .5rem; text-align:le
 pre.source span { display:block; }
 pre.source a.n { display:inline-block; width:3.5em; color:var(--muted); text-decoration:none; }
 pre.source span:target { background:var(--badge-bg); }
+header .all { margin-left:1rem; }
+#crux-search { margin-left:1rem; padding:.15rem .4rem; font:inherit; background:var(--bg); color:var(--fg);
+  border:1px solid var(--line); border-radius:3px; }
+#crux-results { list-style:none; margin:.3rem 0 0; padding:0; max-width:60rem; }
+#crux-results li { padding:.1rem 0; }
 )css";
+
+// Vanilla search over search-index.js (no deps): prefix matches first, then substring.
+constexpr std::string_view search_script = R"js((function () {
+  var me = document.currentScript, root = (me && me.getAttribute("data-root")) || "";
+  var box = document.getElementById("crux-search"), list = document.getElementById("crux-results");
+  var rows = window.CRUX_SEARCH;
+  if (!box || !list || !rows) { return; }
+  box.hidden = false;
+  function show(query) {
+    while (list.firstChild) { list.removeChild(list.firstChild); }
+    query = query.trim().toLowerCase();
+    if (!query) { return; }
+    var prefix = [], inner = [];
+    for (var i = 0; i < rows.length; i++) {
+      var path = rows[i][0].toLowerCase(), name = path.split(/::|\./).pop();
+      if (path.indexOf(query) === 0 || name.indexOf(query) === 0) { prefix.push(rows[i]); }
+      else if (path.indexOf(query) >= 0) { inner.push(rows[i]); }
+    }
+    var hits = prefix.concat(inner).slice(0, 50);
+    for (var j = 0; j < hits.length; j++) {
+      var li = document.createElement("li"), a = document.createElement("a");
+      var code = document.createElement("code"), kind = document.createElement("span");
+      a.href = root + hits[j][3];
+      code.textContent = hits[j][0];
+      a.appendChild(code);
+      kind.className = "muted";
+      kind.textContent = " " + hits[j][1] + (hits[j][2] ? " - " + hits[j][2] : "");
+      li.appendChild(a);
+      li.appendChild(kind);
+      list.appendChild(li);
+    }
+  }
+  box.addEventListener("input", function () { show(box.value); });
+  box.addEventListener("keydown", function (event) {
+    var first = list.querySelector("a");
+    if (event.key === "Enter" && first) { window.location.href = first.href; }
+  });
+})();
+)js";
 
 std::string escape(std::string_view text) {
     std::string out;
@@ -197,6 +242,9 @@ class Renderer {
     std::vector<SitePage> run() {
         std::vector<SitePage> pages;
         pages.push_back({"index.html", index()});
+        pages.push_back({"all.html", all_page()});
+        pages.push_back({"search-index.js", search_index()});
+        pages.push_back({"search.js", std::string(search_script)});
         for (const auto& module : modules_) {
             pages.push_back({urls_[module.path], module_page(module)});
             for (const auto& item : module.items) {
@@ -270,11 +318,17 @@ class Renderer {
         if (!module.empty()) {
             nav += " :: <a href=\"" + href(module, page_path) + "\">" + escape(module) + "</a>";
         }
+        const auto root = up(page_path);
+        // Search box stays hidden unless search.js runs (the site works with JS off).
+        nav += " <a class=\"all\" href=\"" + root +
+               "all.html\">All items</a><input id=\"crux-search\" type=\"search\" "
+               "placeholder=\"Search\" aria-label=\"Search\" hidden><ul id=\"crux-results\"></ul>";
         return "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta "
                "name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>" +
                escape(title) + " - " + escape(package_) + " docs</title><style>" +
                std::string(style) + "</style></head>\n<body><header>" + nav + "</header><main>\n" +
-               body + "</main></body></html>\n";
+               body + "</main><script src=\"" + root + "search-index.js\"></script><script src=\"" +
+               root + "search.js\" data-root=\"" + root + "\"></script></body></html>\n";
     }
 
     // Markdown body with `{@link}` mapped to `<a>` (crux-doc.md Step 5 note): links outside fences
@@ -540,6 +594,45 @@ class Renderer {
                    inline_text(item->block.summary, item->block, page_path) + "</td></tr>";
         }
         return out + "</table>\n";
+    }
+
+    struct Entry {
+        std::string path, kind, summary;
+    };
+    // Every module + item, sorted by path (the JSON `index[]` order); summary = plain text.
+    std::vector<Entry> entries() const {
+        std::vector<Entry> out;
+        for (const auto& module : modules_) {
+            out.push_back({module.path, "module", module.block.summary});
+            for (const auto& item : module.items) {
+                out.push_back({item.id, item.kind, item.block.summary});
+            }
+        }
+        std::stable_sort(out.begin(), out.end(),
+                         [](const Entry& a, const Entry& b) { return a.path < b.path; });
+        return out;
+    }
+
+    std::string all_page() const {
+        std::string out = "<h1>All items</h1><table>";
+        for (const auto& entry : entries()) {
+            out += "<tr><td><a href=\"" + escape(href(entry.path, "all.html")) + "\"><code>" +
+                   escape(entry.path) + "</code></a></td><td class=\"muted\">" +
+                   escape(entry.kind) + "</td><td>" + escape(entry.summary) + "</td></tr>";
+        }
+        return page("All items", "all.html", "", out + "</table>\n");
+    }
+
+    // `[path, kind, summary, url]` rows (crux-doc.md "HTML site"); url relative to the root.
+    std::string search_index() const {
+        std::string out = "window.CRUX_SEARCH = [\n";
+        for (const auto& entry : entries()) {
+            auto url = urls_.find(entry.path);
+            out += "[" + json_string(entry.path) + "," + json_string(entry.kind) + "," +
+                   json_string(entry.summary) + "," +
+                   json_string(url == urls_.end() ? std::string() : url->second) + "],\n";
+        }
+        return out + "];\n";
     }
 
     std::string index() const {
