@@ -3117,6 +3117,11 @@ class LspTests(unittest.TestCase):
         for name in ('i128x','u8s','boolean'):
             with self.subTest(name=name):
                 self.assertIn('documentChanges',self.rename(client,lib,files[lib],'answer',name)['result'])
+        # The cursor on a builtin type (`i32`) is no symbol: no rename range, no edit.
+        prepared=self.rename(client,lib,files[lib],'i32',None,method='textDocument/prepareRename')
+        self.assertIsNone(prepared.get('result'),prepared)
+        renamed=self.rename(client,lib,files[lib],'i32','whole')
+        self.assertIsNone(renamed.get('result'),renamed)
         self.assertEqual(client.stop(),0)
 
     def test_initialize_extra_capabilities_keep_document_changes(self):
