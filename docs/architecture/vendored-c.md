@@ -69,7 +69,8 @@ Choice per library still confirmed in its std module design doc (std-standards: 
 3. **Clash gate.** `tests/vendor/clash`: host C program links its own unprefixed zlib-ng copy + two
    separately compiled Crux units that each call the vendored one (IR-level like D-C2 until `export C`, M3).
    Check: links with no duplicate symbol, each caller reaches its own copy (marker values), O0 + O2.
-4. **AWS-LC.** Native prefix build, libcrypto + libssl, C only; Windows asm through NASM (CI tool). Check:
+4. **AWS-LC.** Native prefix build, libcrypto + libssl (C, libssl C++ per D-C24); slices 1-2 ship no asm
+   (OPENSSL_NO_ASM), Windows asm through NASM + Linux `.S` = slice 3 (D-C25). Check:
    `--check-symbols` clean; host-linked OpenSSL-named stub + prefixed AWS-LC coexist (clash gate case);
    AWS-LC `crypto_test` / `ssl_test` pass in CI (C++ tests, not shipped); size + build time recorded.
 5. **curl + nghttp2 + c-ares.** Own rename; curl built against prefixed AWS-LC headers. Check: symbol check
@@ -164,7 +165,19 @@ symbol check as a hard gate. Phase end: clash gate + all vendor ctests green on 
   (`__global_delete`, no `operator delete` reference); every undefined C++ name (operator new / delete,
   `__cxa_*`, `std::` runtime) still fails. Result: zero C++ runtime references on COFF and ELF; a plain
   C driver links it. Alt: keep libssl out (TLS through another engine), or allow the C++ runtime.
-  User review.
+  User review. Slice 3a: the namespace match is anchored (Itanium encoding must open with the nested
+  name `N4bssl16crux..`, special / thunk / guard / local forms allowed; MSVC: `@crux_..@bssl@@` and not
+  a global-scope `?name@@` form, since template args carry `@@` too), so a free function taking a bssl
+  parameter fails. COFF linker
+  directives: MSVC STL headers stamp each libssl object `/DEFAULTLIB:libcpmt.lib` + `/FAILIFMISMATCH`
+  `RuntimeLibrary=MT_StaticRelease` / `_ITERATOR_DEBUG_LEVEL=0` / `_MSC_VER=1900` / `annotate_*=0` (a `/MD`, debug or ASan host
+  would fail LNK2038). Neither `-fms-omit-default-lib` nor `_HAS_EXCEPTIONS=0` removes them (header
+  pragmas; only `_CRTBLD` does, too broad), so the build rewrites `.drectve` after each C++ compile
+  (`llvm-objcopy`): STL pins dropped, CRT-neutral UCRT ones kept (`_CRT_STDIO_ISO_WIDE_SPECIFIERS=0`,
+  `/alternatename:_Avx2WmemEnabled..`, `/INCLUDE:` kept), anything else refused; `check_symbols` refuses
+  every other directive on any archive, `/INCLUDE:<sym>` only when `<sym>` is `_tls_used` or defined by
+  the archive (libcrypto thread_win.c TLS callback, clang `__empty_global_delete`). Alt: `-D_ALLOW_*_MISMATCH` + keep `/DEFAULTLIB:libcpmt` (host pulls the
+  static C++ lib), or drop STL headers from libssl (patch upstream).
 
 ## Notes
 
@@ -253,3 +266,10 @@ symbol check as a hard gate. Phase end: clash gate + all vendor ctests green on 
   libssl 1.39 MB (293 objects, 4227 C names renamed), both archives 40 s wall (Windows, 2 passes incl.
   extract). Asm (Windows NASM + Linux `.S` + s2n-bignum, nasm `.inc` / asm prefix headers, perf A/B,
   D-C25) = slice 3.
+- Step 4 slice 3a (`c-vendor-4c`, slice 2 review carry): anchored namespace match + COFF `.drectve`
+  policy (D-C24 slice 3a text). Directives found in the real pass-1 objects (Windows, libcrypto +
+  libssl): 41x `_CRT_STDIO_ISO_WIDE_SPECIFIERS=0` + `_Avx2WmemEnabled` alternatename (UCRT
+  headers, C and C++), one libssl object with the STL pins (`libcpmt`, RuntimeLibrary, IDL, `_MSC_VER`,
+  `annotate_*`), `/INCLUDE:_tls_used` + TLS callback, `/INCLUDE:?__empty_global_delete..`. ctest
+  `vendor-cxx-check` (fast, `tests/vendor/test_vendor_cxx_check.py`): small COFF + ELF archives by
+  cross-target `clang -c` (no SDK headers). Asm = slice 3b (not started: time box).
