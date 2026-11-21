@@ -1272,11 +1272,16 @@ Engine borrow_engine() {
 // `borrow_diff --oracle` sees a difference. A body analyse() rejected (any error, E0002 included)
 // keeps its own first error. The fault is raised before the cross-function E0210 destructor pass,
 // which still runs on the faulted bodies. Reject only: it can never turn a rejected program into
-// an accepted one. Ignored by the dense engine.
-bool sparse_fault() {
-    static const bool on =
-        environment_value("CRUX_INTERNAL_BORROW_SPARSE_FAULT").value_or("") == "1";
-    return on;
+// an accepted one. Ignored by the dense engine. `=replay` (D183) raises the same fault but lets
+// check_body replay it dense like a real reject, so a test reaches the "dense accepts a sparse
+// reject" branch (the fault stays the body's diagnostic).
+enum class Fault { off, on, replay };
+Fault sparse_fault() {
+    static const Fault fault = [] {
+        const auto value = environment_value("CRUX_INTERNAL_BORROW_SPARSE_FAULT").value_or("");
+        return value == "1" ? Fault::on : value == "replay" ? Fault::replay : Fault::off;
+    }();
+    return fault;
 }
 
 class BorrowChecker {
@@ -3631,7 +3636,7 @@ class BorrowChecker {
         // fault hits exactly the bodies analyse() raised nothing on; a rejected body keeps its
         // own error. Raising it before analyse() would leave replaces_parameters unsized, and
         // the E0210 destructor pass indexes [0] (hardening-debt.md, sp6b).
-        if (engine == Engine::sparse && sparse_fault()) {
+        if (engine == Engine::sparse && sparse_fault() != Fault::off) {
             source.fail("E9000",
                         "internal error: forced sparse borrow-engine fault in '" + function.name +
                             "' (CRUX_INTERNAL_BORROW_SPARSE_FAULT=1)",
@@ -3722,9 +3727,9 @@ class BorrowChecker {
 // dense engine, whose first error becomes the body's diagnostic (on multi-error bodies phase 1
 // can meet a rest-fact error before dense's first, D161). Not replayed: E0002 (a budget
 // refusal is the engine's own verdict, and replaying it doubles the cost of the largest bodies),
-// E9000 (the fault hook), an error in another source. A replay the dense engine accepts (a
-// verdict difference, the oracle's hard case) keeps the sparse diagnostics. `replay` tells the
-// borrow log what happened, incl. the sparse engine's own first error.
+// E9000 (the fault hook, unless FAULT=replay, D183), an error in another source. A replay the dense
+// engine accepts (a verdict difference, the oracle's hard case) keeps the sparse diagnostics.
+// `replay` tells the borrow log what happened, incl. the sparse engine's own first error.
 struct Replay {
     bool done = false;
     std::optional<Diagnostic> sparse_first;
@@ -3755,7 +3760,7 @@ void check_body(Source& source, Function& function, Program& program, Replay& re
     } catch (const Stop&) {
         if (engine != Engine::sparse || source.diagnostics.size() <= first ||
             last_failure().source != &source || source.diagnostics[first].code == "E0002" ||
-            source.diagnostics[first].code == "E9000") {
+            (source.diagnostics[first].code == "E9000" && sparse_fault() != Fault::replay)) {
             throw;
         }
     }

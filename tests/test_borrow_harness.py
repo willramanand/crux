@@ -123,6 +123,19 @@ class HookTests(unittest.TestCase):
         # Accepted bodies flip to E9000; `bad` keeps its own first error.
         self.assertEqual([l["code"] for l in self.lines("fault")], [self.lines("log0")[0]["code"], "E9000", "E9000"])
 
+    def test_dense_accepts_a_sparse_reject(self):
+        # D182 / D183: FAULT=replay replays the fault dense; dense accepts, so the sparse diagnostic stays.
+        _, run = self.check(REJECTED, "rep", engine_env={"CRUX_INTERNAL_BORROW_SPARSE": "1",
+                                                         "CRUX_INTERNAL_BORROW_SPARSE_FAULT": "replay"})
+        self.assertEqual(run.returncode, 1, run.stdout[:1500])
+        codes = [d["code"] for d in json.loads(run.stdout)["diagnostics"]]
+        self.assertEqual(codes.count("E9000"), 2, codes)
+        bad, good, main = self.lines("rep")
+        self.assertEqual([good["verdict"], good["code"], main["code"]], ["reject", "E9000", "E9000"])
+        self.assertEqual(good["replay"]["code"], "E9000")
+        self.assertGreater(good["units"], good["replay"]["units"])  # sparse run + dense replay
+        self.assertNotEqual(bad["code"], "E9000")  # a real reject keeps its own (replayed) error
+
     def test_two_phases(self):
         # sp6c (D161 D162): the sparse engine runs phase 1 with the region checks off, then one RPO
         # phase-2 pass over the fixpoint entries; eager sets never go stale (validations 0). The
