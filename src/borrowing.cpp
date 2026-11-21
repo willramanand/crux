@@ -3022,7 +3022,6 @@ class BorrowChecker {
                 borrow_sparse::writes() = nullptr;
                 MeterPause pause;
                 sparse->finish(at, outs[at]);
-                sparse_work = sparse->work;
             }
             for (size_t i = 0; i < block.successors.size(); ++i) {
                 if (outs[at][i]) {

@@ -295,10 +295,11 @@ template <class State, class Ops> class Shadow {
                 const Refs& refs = Ops::refs(*local);
                 Fact fact = split(*local, def.dense ? nullptr : def.region);
                 if (def.dense) {
-                    if (keeps(phi, fact, refs) || keeps(before, fact, refs)) {
-                        if (!keeps(phi, fact, refs)) {
-                            map.set(id, before);
-                        }
+                    if (keeps(phi, fact, refs)) {
+                        continue;
+                    }
+                    if (keeps(before, fact, refs)) {
+                        map.set(id, before);
                         continue;
                     }
                     fact.region = base(refs);
@@ -411,8 +412,13 @@ template <class State, class Ops> class Shadow {
         const Region* region = nullptr;
         if (node != phis_.end()) {
             Region* own = node->second;
-            std::erase(regions, own);
-            if (keep) {
+            // Rewriting a non-head phi's subs in place is safe for the versions earlier runs
+            // handed downstream: dense is monotone, so this run's operands cover every earlier
+            // run's, and regions are read only at the fixpoint (`verify`). The exception is
+            // `own` among its own operands (it flowed back around a loop): own = own + the rest,
+            // so its subs must grow, not be replaced (that would drop the old operands' loans).
+            const bool self = std::erase(regions, own) > 0;
+            if (keep || self) {
                 for (const Region* sub : regions) {
                     if (std::find(own->subs.begin(), own->subs.end(), sub) == own->subs.end()) {
                         own->subs.push_back(sub);
