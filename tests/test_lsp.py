@@ -3170,6 +3170,15 @@ class LspTests(unittest.TestCase):
                 text=bare.replace('import shared::answer;',above+'import shared::answer;')
                 self.assertEqual(self.recheck(client,helper,text,version),[]); version+=1
                 self.refused(self.rename(client,helper,text,'twice','answer'),"'answer' already names")
+        # Batch 18 review: a comment ending in the word `import` right before a qualified path
+        # (`// see import\nshared::answer()`) is no symbol import -> the rename still applies.
+        self.assertEqual(self.recheck(client,helper,files[helper],version),[])
+        commented=files[main].replace(' + shared::answer()',' +\n        // see import\n        shared::answer()')
+        client.open(main,commented)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        got=self.rename(client,helper,files[helper],'twice','answer')
+        self.assertNotIn('error',got)
+        self.assertEqual(set(self.edits(got)),{uri_key(uri(helper)),uri_key(uri(main))})
         self.assertEqual(client.stop(),0)
 
     def test_rename_each_member_kind_edits_its_declaration(self):

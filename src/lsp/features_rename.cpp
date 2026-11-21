@@ -22,6 +22,18 @@ bool word(char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' ||
            static_cast<unsigned char>(c) >= 0x80;
 }
+// `at` sits inside a `//` comment on its line or an unclosed `/* */` before it (batch 18 review:
+// `// see import\nm::name()` is no symbol import). String literals are not scanned.
+bool in_comment(const std::string& text, size_t at) {
+    const auto line = text.rfind('\n', at == 0 ? 0 : at - 1);
+    const auto start = line == std::string::npos ? 0 : line + 1;
+    if (const auto slash = text.find("//", start); slash != std::string::npos && slash < at) {
+        return true;
+    }
+    const auto open = text.rfind("/*", at);
+    const auto close = text.rfind("*/", at);
+    return open != std::string::npos && (close == std::string::npos || close < open);
+}
 // `m::name`: the site's own qualifier picks its module, so the bare new name cannot capture it.
 // A symbol import (`import m::name;`) binds `name` in the module, so it stays a collision
 // unless an alias (`as other`) binds another name.
@@ -60,7 +72,8 @@ bool qualified(const std::string& text, Span span) {
     while (keyword > 0 && word(text[keyword - 1])) {
         --keyword;
     }
-    if (from - keyword != 6 || text.compare(keyword, 6, "import") != 0) {
+    if (from - keyword != 6 || text.compare(keyword, 6, "import") != 0 ||
+        in_comment(text, keyword)) {
         return true;
     }
     auto after = std::min(span.end, text.size());
