@@ -207,6 +207,12 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
 - D406 (sp6e slices, builder call): slice e2 makes RefSet a region handle before keyed joins (e3), so its `==` =
   same handle or equal materialized sets (charged); unnormalized pair unions would churn loop-head handles and the
   fixpoint would not converge. e3 drops it (handle `==` only, I1). Alt: land e2 + e3 as one slice (> 1 h).
+- D407 (sp6e2, builder call): a phi-free region (base, or union of phi-free ones) keeps its loans (`fixed`, set
+  when made: never changes), so materialize of it is O(1) and uncharged (like an eager set copy); a walk charges
+  1 per region visited and stops at fixed ones. Union of two fixed sides where one holds the other's loans = that
+  side (memo entry, 1 unit, `aliases` in footprint): loop-head joins of unchanged sets make no region. Measured
+  first without it: chain(15) units 8950 -> 319391, (30) 33402 -> 5943267 (DAG re-walk per Def / `==`). Phis
+  (e3) stay walked. Alt: plan text as written (uncached walk, chain x35-x180) or base(merged) per join (= eager).
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
 - sp1 [S] Harness, no engine change. `CRUX_INTERNAL_BORROW_LOG=<dir>` in `check_borrow_functions` (:2707): one JSON
@@ -896,12 +902,24 @@ fast ctest 0 E9000; bench chain / depth / breaks / nloops2 / nloops3 units <= sp
   sp6base SPARSE hard 0 soft 105; SPARSE + CROSSCHECK + CLOSE_CHECK fast ctest 0 E9000. Carry: `tables` counts memo
   ids (`exit_memo_ids`, empty entry 1), exit_drop binds full_plain(h) once. Regions not charged / not in `tables`
   yet (shadow only, CROSSCHECK): e2 charges + counts them when the engine owns one.
-- [ ] sp6e2 RefSet handle (SPARSE=1 only; DENSE / default stay eager): per-body `Regions` owned by the checker
+- [x] sp6e2 RefSet handle (SPARSE=1 only; DENSE / default stay eager): per-body `Regions` owned by the checker
   (thread-local pointer like `writes()`), RefSet = handle; Copy/Join symbolic (`= empty clear`, `join` = union memo,
   `add` = base(materialize + ref)); Def / Check / Message sites materialize (P1 snapshot, uncached). D406: until
   keyed joins land, RefSet `==` = same handle or equal materialized sets (charged), so the dense fixpoint converges
   as today (unnormalized unions would make loop-head handles churn). `tables` += regions. Check: always-list;
   bench units logged (materialize cost, chain unchanged until e3).
+  Done (`r4ap-sp6e2`): carry first (Regions charged: 1 per region / sub edge / alias, `footprint` in `tables`,
+  hash_combine PairHash). `ref_regions()` thread-local installed by `run` when sparse; RefSet = `LoanSet loans_`
+  (eager) + `region_` handle (symbolic); def / check / message / eager return a LoanSet by value (snapshot), 8
+  loops that asked `def().size()` per reference hoist one snapshot; shadow Ops `refs` by value + `clear_refs`.
+  D407 fixed-loans memo + subset absorb. `test_borrow_tables_bounded` + SPARSE probes (indirect, reborrows,
+  nloops2, borrowers: tables <= 2 units). Bench SPARSE units sp6e1 -> e2 (n, 2n, 4n, 8n): chain 8974 / 33426 /
+  156466 / 888825 -> 9535 / 35442 / 164092 / 918471 (+6.2..3.3%), depth 3845 / 8004 / 17702 / 42558 -> 3921 / 8155 /
+  18003 / 43159 (+2.0..1.4%), breaks +0.6%, nloops2 7711 -> 7741 (30), nloops3 35741 -> 35789 (30): the growth
+  is region / edge charges (bases per `add`, unions per join), logged per the slice line. --oracle (candidate
+  CLOSE_CHECK) hard 0 soft 0 (2185 bodies, replays 254); vs sp6base SPARSE hard 0 soft 105; DENSE=1
+  forward-work 0 diffs on 28 probe programs (14 shapes x 15 / 60) vs sp6e1; SPARSE + CROSSCHECK + CLOSE_CHECK
+  fast ctest 69/69, 0 E9000; clang-tidy borrowing.cpp + borrow_regions.cpp clean.
 - [ ] sp6e3 keyed joins (§2): `Locals::merge` passes id; `join_local` / `join_deferred` -> `Regions::phi`, ctx
   (block, loop_head) thread-local set by `forward` before `unite`; head keeps all operands, non-head = this run's,
   self-sub grows, operand == phi or a sub -> no-op; drop D406's materialize `==` (handle only, I1). Check: bench
