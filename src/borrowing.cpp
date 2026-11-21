@@ -1322,7 +1322,8 @@ class BorrowChecker {
     // Dense keeps them on throughout. phase2_runs = phase-2 block runs, validations = phase-2
     // passes whose outs differed from phase 1 (stale snapshot: phase 1 resumes; eager = 0).
     bool region_checks = true;
-    Engine engine; // this run's engine: check_body replays a sparse reject with the dense one
+    Engine engine;  // this run's engine: check_body replays a sparse reject with the dense one
+    uint64_t spent; // units on the meter when run() starts (a replay's sparse run)
     uint64_t phase2_runs = 0, validations = 0;
     borrow_cfg::Graph cfg;                        // outlives `liveness`, which points into it
     std::optional<borrow_ssa::Liveness> liveness; // built by compute_liveness
@@ -3563,8 +3564,11 @@ class BorrowChecker {
     }
 
   public:
-    BorrowChecker(Source& source, Function& function, Program& program, Engine engine)
-        : source(source), function(function), program(program), engine(engine) {}
+    // `spent` = units this body already used (a dense replay of a sparse reject, D182): the meter
+    // starts there, so the two runs share one budget.
+    BorrowChecker(Source& source, Function& function, Program& program, Engine engine,
+                  uint64_t spent = 0)
+        : source(source), function(function), program(program), engine(engine), spent(spent) {}
     void check_results(const State& state, Span span) {
         if (state.held_results()) {
             source.fail("E0301",
@@ -3597,7 +3601,7 @@ class BorrowChecker {
         }
     }
     void run() {
-        borrow_work() = 0;
+        borrow_work() = spent;
         const uint64_t bytes = function.span.end - function.span.start;
         const uint64_t budget = work_budget(bytes, borrow_work_scale());
         struct Budget {
@@ -3639,7 +3643,8 @@ class BorrowChecker {
         if (engine == Engine::sparse && sparse_fault() != Fault::off) {
             source.fail("E9000",
                         "internal error: forced sparse borrow-engine fault in '" + function.name +
-                            "' (CRUX_INTERNAL_BORROW_SPARSE_FAULT=1)",
+                            "' (CRUX_INTERNAL_BORROW_SPARSE_FAULT=" +
+                            (sparse_fault() == Fault::replay ? "replay" : "1") + ")",
                         function.span);
         }
     }
@@ -3731,7 +3736,6 @@ class BorrowChecker {
 // engine accepts (a verdict difference, the oracle's hard case) keeps the sparse diagnostics.
 // `replay` tells the borrow log what happened, incl. the sparse engine's own first error.
 struct Replay {
-    bool done = false;
     std::optional<Diagnostic> sparse_first;
     uint64_t sparse_units = 0, micros = 0;
 };
@@ -3768,7 +3772,6 @@ void check_body(Source& source, Function& function, Program& program, Replay& re
     std::vector<Diagnostic> sparse(source.diagnostics.begin() + offset, source.diagnostics.end());
     source.diagnostics.erase(source.diagnostics.begin() + offset, source.diagnostics.end());
     mark.cut();
-    replay.done = true;
     replay.sparse_first = sparse.front();
     replay.sparse_units = borrow_work();
     const auto start = std::chrono::steady_clock::now();
@@ -3776,15 +3779,18 @@ void check_body(Source& source, Function& function, Program& program, Replay& re
         replay.micros = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
                                                   std::chrono::steady_clock::now() - start)
                                                   .count());
-        borrow_work() = borrow_work() > UINT64_MAX - replay.sparse_units
-                            ? UINT64_MAX
-                            : borrow_work() + replay.sparse_units;
     };
+    // The replay continues the sparse run's meter (one budget per body, not two). A replay that
+    // runs out of it keeps the sparse diagnostics: the body is rejected either way, and the
+    // sparse error is real, where E0002 would only say the diagnostic got too expensive.
     try {
-        BorrowChecker(source, function, program, Engine::dense).run();
+        BorrowChecker(source, function, program, Engine::dense, replay.sparse_units).run();
     } catch (const Stop&) {
         stop();
-        throw;
+        if (source.diagnostics.size() > first && source.diagnostics[first].code != "E0002") {
+            throw;
+        }
+        source.diagnostics.erase(source.diagnostics.begin() + offset, source.diagnostics.end());
     }
     stop();
     source.diagnostics.insert(source.diagnostics.end(), sparse.begin(), sparse.end());
@@ -3848,7 +3854,7 @@ class BorrowLog {
             }
             line += ']';
         }
-        if (replay.done && replay.sparse_first) {
+        if (replay.sparse_first) {
             const auto& d = *replay.sparse_first;
             line += ",\"replay\":{\"code\":" + json_string(d.code) + ",\"span\":[" +
                     std::to_string(d.span.start) + "," + std::to_string(d.span.end) +

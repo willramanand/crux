@@ -130,6 +130,8 @@ class HookTests(unittest.TestCase):
         self.assertEqual(run.returncode, 1, run.stdout[:1500])
         codes = [d["code"] for d in json.loads(run.stdout)["diagnostics"]]
         self.assertEqual(codes.count("E9000"), 2, codes)
+        faults = [d["message"] for d in json.loads(run.stdout)["diagnostics"] if d["code"] == "E9000"]
+        self.assertTrue(all(m.endswith("(CRUX_INTERNAL_BORROW_SPARSE_FAULT=replay)") for m in faults), faults)
         bad, good, main = self.lines("rep")
         self.assertEqual([good["verdict"], good["code"], main["code"]], ["reject", "E9000", "E9000"])
         self.assertEqual(good["replay"]["code"], "E9000")
@@ -180,6 +182,20 @@ class HookTests(unittest.TestCase):
         self.assertEqual([l["function"] for l in self.lines("sparse") if "replay" in l], ["f"])
         info = borrow_diff.replay_info({key(f_sparse): [f_sparse]})
         self.assertRegex(info, r"replays 1 \(.* ms, \d+ units\), sparse first error differs 1")
+
+    def test_replay_shares_the_budget(self):
+        # sp6d review carry: the dense replay continues the sparse run's meter (one budget per body).
+        # `g` n = 600: sparse ~3.3M units, replay ~3.3M, budget 5.2M (scale 1): the replay runs out,
+        # so the body keeps the sparse diagnostic (E0202, not E0002) and never spends two budgets.
+        text = ("module hook; " + borrow_shapes.live_borrowers(600).replace("discard b0; ", "a = 1; discard b0; ")
+                + " fn main() {}")
+        _, run = self.check(text, "budget", "--borrow-work-scale", "1",
+                            engine_env={"CRUX_INTERNAL_BORROW_SPARSE": "1"})
+        self.assertEqual(run.returncode, 1, run.stdout[:1500])
+        self.assertEqual([d["code"] for d in json.loads(run.stdout)["diagnostics"]], ["E0202"])
+        g = next(l for l in self.lines("budget") if l["function"] == "g")
+        self.assertEqual((g["code"], g["replay"]["code"]), ("E0202", "E0202"))
+        self.assertLessEqual(g["units"], 5_200_000 + 100_000)
 
     def test_off_by_default(self):
         _, run = self.check(REJECTED, log=None)
