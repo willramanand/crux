@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import random
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -80,6 +81,78 @@ sys.argv[1:] = sys.argv[3:]
 def adapt_legacy_source(text):
     """Materialize archived language syntax without changing original artifacts or foreign files."""
     return canonical_source(text)
+
+
+WIDE_TYPES = {"i128": (-2**127, 2**127 - 1), "u128": (0, 2**128 - 1)}
+NARROW_TYPES = {"i8": (-2**7, 2**7 - 1), "i16": (-2**15, 2**15 - 1), "i32": (-2**31, 2**31 - 1),
+                "i64": (-2**63, 2**63 - 1), "isize": (-2**63, 2**63 - 1), "u8": (0, 2**8 - 1),
+                "u16": (0, 2**16 - 1), "u32": (0, 2**32 - 1), "u64": (0, 2**64 - 1),
+                "usize": (0, 2**64 - 1)}
+WIDE_OPS = {"add": "+", "sub": "-", "mul": "*", "div": "/", "rem": "%", "shl": "<<", "shr": ">>",
+            "and": "&", "or": "|", "xor": "^", "eq": "==", "ne": "!=", "lt": "<", "le": "<=",
+            "gt": ">", "ge": ">="}
+
+
+def wide_values(t):
+    """The boundary values of i128 / u128 (min, min+1, -1, 0, 1, 2^63-1, 2^63, 2^64-1, 2^64,
+    max-1, max; u128 swaps -1 for 2 and 2^127 since it has no negatives)."""
+    low, high = WIDE_TYPES[t]
+    extra = [-1] if low < 0 else [2, 2**127]
+    return sorted({low, low + 1, 0, 1, 2**63 - 1, 2**63, 2**64 - 1, 2**64, high - 1, high, *extra})
+
+
+def wide_counts(t):
+    """Shift counts of type `t`: in range, the first out of range, a negative, a huge one."""
+    return sorted({0, 1, 2, 63, 64, 127, 128, 2**64, WIDE_TYPES[t][1]} | ({-1} if t == "i128" else set()))
+
+
+def wide_model(op, a, b, t):
+    """Exact result of `a op b` as ("ok", value) or ("trap", panic code), from Python integers."""
+    low, high = WIDE_TYPES[t]
+    if op in ("+", "-", "*"):
+        r = a + b if op == "+" else a - b if op == "-" else a * b
+        return ("ok", r) if low <= r <= high else ("trap", "P0001")
+    if op in ("/", "%"):
+        if b == 0:
+            return ("trap", "P0002")
+        if a == low and b == -1 and low < 0:
+            return ("trap", "P0001")
+        q = abs(a) // abs(b)
+        q = -q if (a < 0) != (b < 0) else q
+        return ("ok", q if op == "/" else a - q * b)
+    if op in ("<<", ">>"):
+        if b < 0 or b >= 128:
+            return ("trap", "P0003")
+        r = (a << b if op == "<<" else a >> b) & (2**128 - 1)
+        return ("ok", r - 2**128 if low < 0 and r > high else r)
+    if op in ("&", "|", "^"):
+        return ("ok", a & b if op == "&" else a | b if op == "|" else a ^ b)
+    return ("ok", {"==": a == b, "!=": a != b, "<": a < b, "<=": a <= b, ">": a > b, ">=": a >= b}[op])
+
+
+def int_to_f32(n):
+    """Round-to-nearest-even of an integer straight to f32 (no double rounding); None = +-inf."""
+    magnitude = abs(n)
+    if magnitude.bit_length() > 24:
+        shift = magnitude.bit_length() - 24
+        q, r = divmod(magnitude, 1 << shift)
+        q += r > (1 << (shift - 1)) or (r == (1 << (shift - 1)) and q & 1)
+        magnitude = q << shift
+    return None if magnitude >= 2**128 else float(-magnitude if n < 0 else magnitude)
+
+
+def wide_literal(v):
+    return str(v) if isinstance(v, int) else (repr(v) if v >= 0 else "-" + repr(-v)).replace("e+", "e")
+
+
+def wide_cast_model(value, source, target):
+    """Result of `value as target`: ("ok", int | float | exact-f32-as-float) or ("trap", "P0004")."""
+    if target in ("f32", "f64"):
+        r = int_to_f32(value) if target == "f32" else float(value)
+        return ("trap", "P0004") if r is None else ("ok", r)
+    number = int(value)  # float sources truncate toward zero
+    low, high = WIDE_TYPES.get(target) or NARROW_TYPES[target]
+    return ("ok", number) if low <= number <= high else ("trap", "P0004")
 
 
 class CompilerTests(unittest.TestCase):
@@ -3500,6 +3573,138 @@ fn main():i32{
                 # One diagnostic, the wrapping one (not the generic numeric / integers message).
                 self.assertEqual([(d["code"], d["message"]) for d in data["diagnostics"]],
                                  [("E0102", "wrapping operator requires integers")], data)
+
+    def wide_build(self, text, mode):
+        """Build `text`, return (run result, source folder). Compile must succeed."""
+        source = self.fixture(text)
+        executable = source.parent / ("program.exe" if os.name == "nt" else "program")
+        args = ["build", source, "-o", executable, "--format", "json"]
+        if mode == "release":
+            args.append("--release")
+        result = self.invoke(*args)
+        data = self.envelope(result)
+        self.assertEqual(result.returncode, 0, [d["message"] for d in data["diagnostics"]][:5])
+        return subprocess.run([str(executable)], capture_output=True, text=True, timeout=30 * SCALE)
+
+    def wide_matrix_program(self, t):
+        """One program per type: every non-trapping boundary case, parameter-fed (functions) and
+        folded (constants), returning 1 + index % 250 of the first wrong check, else 42. Also
+        returns the (op / cast, operands, panic) cases the model says must trap."""
+        other = "u128" if t == "i128" else "i128"
+        values = wide_values(t)
+        names = {}
+        consts = []
+
+        def const(type_, v):
+            if (type_, v) not in names:
+                names[(type_, v)] = f"k{len(names)}"
+                consts.append(f"const {names[(type_, v)]}:{type_}={wide_literal(v)};")
+            return names[(type_, v)]
+        defs, checks, traps, fold_traps = [], [], [], []
+        for name, op in WIDE_OPS.items():
+            result = "bool" if op in ("==", "!=", "<", "<=", ">", ">=") else t
+            defs.append(f"fn {name}(a:{t},b:{t}):{result}{{return a{op}b;}}")
+            for a in values:
+                for b in (wide_counts(t) if op in ("<<", ">>") else values):
+                    kind, expect = wide_model(op, a, b, t)
+                    if kind == "trap":
+                        traps.append((op, a, b, expect))
+                        fold_traps.append(f"let x:{result}={const(t, a)}{op}{const(t, b)};")
+                        continue
+                    text = str(expect).lower() if result == "bool" else wide_literal(expect)
+                    checks.append(f"{name}({wide_literal(a)},{wide_literal(b)})!={text}")
+                    checks.append(f"({const(t, a)}{op}{const(t, b)})!={text}")
+        casts = []
+        for v in values:
+            casts += [(t, dst, v) for dst in [*NARROW_TYPES, other, "f32", "f64"]]
+        for narrow, (low, high) in NARROW_TYPES.items():
+            casts += [(narrow, t, v) for v in sorted({low, 0, 1, high, *([-1] if low < 0 else [])})]
+        f32max = (2 - 2.0**-23) * 2.0**127
+        round32 = lambda x: struct.unpack("f", struct.pack("f", x))[0]
+        casts += [("f32", t, v) for v in (0.0, 1.5, -1.5, 2.0**63, 2.0**64, -2.0**63, 2.0**127, -2.0**127,
+                                          f32max, -f32max, round32(1e30), round32(-1e30), 1.0, -1.0)]
+        casts += [("f64", t, v) for v in (0.0, 1.5, -1.5, -0.5, 2.0**63, 2.0**64, -2.0**63, 1e30, -1e30,
+                                          2.0**127, -2.0**127, 2.0**128 - 2.0**75, 2.0**128, 1e39, -1.0)]
+        cast_traps = []
+        defined = set()
+        for src, dst, v in casts:
+            if (src, dst) not in defined:
+                defined.add((src, dst))
+                ret = "f64" if dst in ("f32", "f64") else dst
+                body = f"let f:f32=a as f32;return f as f64;" if dst == "f32" else f"return a as {dst};"
+                defs.append(f"fn c_{src}_{dst}(a:{src}):{ret}{{{body}}}")
+            kind, expect = wide_cast_model(v, src, dst)
+            if kind == "trap":
+                cast_traps.append((src, dst, v, expect))
+                if src not in ("f32", "f64"):
+                    fold_traps.append(f"let x:{dst}={const(src, v)} as {dst};")
+                continue
+            text = wide_literal(expect)
+            checks.append(f"c_{src}_{dst}({wide_literal(v)})!={text}")
+            if src not in ("f32", "f64"):
+                if dst == "f32":
+                    checks.append(f"(({const(src, v)} as f32) as f64)!={text}")
+                else:
+                    checks.append(f"({const(src, v)} as {dst})!={text}")
+        body = "".join(f"if({c}){{return {1 + i % 250};}}" for i, c in enumerate(checks))
+        program = (f"module wide_matrix; {''.join(consts)} {''.join(defs)} "
+                   f"fn main():i32{{{body}return 42;}}")
+        return program, checks, traps, cast_traps, fold_traps, consts
+
+    def test_int128_matrix(self):
+        # R1d step 5: every boundary value x {+ - * / % << >> & | ^ compares, `as` to / from each
+        # integer type, f32, f64} against exact Python integers (int -> f32 rounds once,
+        # nearest-even). Folded constants and parameter-fed calls agree: a trapping model result
+        # is E0501 folded (one check per case) and a run-time panic (one tiny program per kind;
+        # O0 and O2 alternate across kinds). The two features R1d adds are advertised.
+        caps = json.loads(self.invoke("capabilities", "--format", "json").stdout)
+        self.assertIn("int128", caps["features"])
+        self.assertIn("wrapping_operators", caps["features"])
+        for t in ("i128", "u128"):
+            program, checks, traps, cast_traps, fold_traps, consts = self.wide_matrix_program(t)
+            for mode in ("debug", "release"):
+                with self.subTest(type=t, mode=mode):
+                    run = self.wide_build(program, mode)
+                    if run.returncode != 42:
+                        index = run.returncode - 1
+                        self.fail(f"{t} {mode}: exit {run.returncode} {run.stderr[:200]} first bad "
+                                  f"check(s) {[c for i, c in enumerate(checks) if i % 250 == index][:4]}")
+            # Folded constants that must trap are E0501, exactly those (one diagnostic per fn).
+            lines = ["module wide_fold;", *consts]
+            first = len(lines) + 1
+            lines += [f"fn t{i}(){{{case}}}" for i, case in enumerate(fold_traps)]
+            lines.append("fn main(){}")
+            source = self.fixture("\n".join(lines))
+            result = self.invoke("check", source, "--format", "json", "--error-limit", "0")
+            data = self.envelope(result)
+            self.assertEqual({d["code"] for d in data["diagnostics"]}, {"E0501"}, data["diagnostics"][:3])
+            self.assertEqual(sorted(d["primary_span"]["start_line"] for d in data["diagnostics"]),
+                             list(range(first, first + len(fold_traps))), t)
+            # Run time: one program per trap kind (op + panic code, or cast direction).
+            kinds = {}
+            for op, a, b, code in traps:
+                kinds.setdefault((op, code, b < 0), []).append((op, a, b, code))
+            for src, dst, v, code in cast_traps:
+                if dst in ("i8", "u64", "f32", "u128", "i128") or src in ("f32", "f64", "i8", "i64"):
+                    kinds.setdefault((src, dst, code), []).append((src, dst, v, code))
+            for index, (key, cases) in enumerate(sorted(kinds.items(), key=str)):
+                mode = ("debug", "release")[index % 2]
+                first, second = cases[0], cases[-1]
+                case = first if mode == "debug" else second
+                with self.subTest(type=t, kind=key, mode=mode):
+                    if len(key) == 3 and key[0] in WIDE_OPS.values():
+                        op, a, b, code = case
+                        body = (f"fn f(a:{t},b:{t}):{t}{{return a{op}b;}} fn main():i32{{"
+                                f"let x=f({wide_literal(a)},{wide_literal(b)});return 0;}}")
+                    else:
+                        src, dst, v, code = case
+                        ret = "f64" if dst in ("f32", "f64") else dst
+                        cast = "let f:f32=a as f32;return f as f64;" if dst == "f32" else f"return a as {dst};"
+                        body = (f"fn f(a:{src}):{ret}{{{cast}}} fn main():i32{{"
+                                f"let x=f({wide_literal(v)});return 0;}}")
+                    run = self.wide_build(f"module wide_trap; {body}", mode)
+                    self.assertNotEqual(run.returncode, 0, case)
+                    self.assertIn(code, run.stderr, case)
 
     def test_int128_names_and_constants(self):
         # R1d step 1 (check only): i128 / u128 names, full-range constants (D44), D51 f32 bound.
