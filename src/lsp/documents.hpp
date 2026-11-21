@@ -100,6 +100,7 @@ fs::path normal(const fs::path& path);
 ProjectContext project_context(const fs::path& file);
 void forget_project_contexts();
 int64_t project_resolutions(); // cp::resolve calls so far (crux/stats)
+int64_t analysis_holds();      // test holds begun inside a root recheck so far (crux/stats)
 // One analysis of `text` (the document at `path`, `version`). `probing`: the text holds the
 // completion probe; checking records it (D207). Runs on the analysis worker (D212): reads only
 // its arguments, and stops with AnalysisCancelled when the thread's cancellation flag is set.

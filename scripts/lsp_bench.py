@@ -158,9 +158,11 @@ def std_case(work):
 
 # ----- client -----
 class Server:
-    def __init__(self, crux, cwd):
+    def __init__(self, crux, cwd, env=None):
+        """`env`: extra environment variables for the server process."""
         self.process = subprocess.Popen([str(crux), "lsp", "--stdio"], stdin=subprocess.PIPE,
-                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=cwd)
+                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=cwd,
+                                        env={**os.environ, **env} if env else None)
         self.inbox = queue.Queue()
         self.next_id = 0
         threading.Thread(target=self._read, daemon=True).start()

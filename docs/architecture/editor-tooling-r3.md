@@ -587,6 +587,13 @@ re-pinned after any grammar commit is rewritten.
   fixture: 60 structs in Result / array / ref signatures, 300 back-to-back rechecks, no full between; every edit
   a recheck and `interned_type_name_bytes` flat (RED on 94defc2: 10690 -> 1978409; fixed: 4031 -> 4031). Tip run: 1343 edits, 1032 root rechecks,
   fallbacks {imports 117, import changed 113, shape 64}, 0 failures.
+- Cancelled recheck (fix round 2): env `CRUX_INTERNAL_ANALYSIS_STALL=<file>:<ms>:<poll>` holds once per process at the
+  `<poll>`th cancellation poll of the first root recheck after `install_root` (`PollObserver`, `source.cpp`; stat
+  `analysis_holds`). `run_cancelled` (polls 1 / 6 / 25 / 45 / 54 of a ~55-poll recheck: first declaration, early
+  signatures, mid phases, borrow check): v1 open, v2 held, v3 cancels it; v3 must be a root recheck equal to a full
+  analysis (no fallback), exactly one cancelled analysis, then v4 / v5 too. RED: second `forget_root_checking` skipped
+  -> FAIL at polls 25 / 45 / 54 (alias_result_positions, layouts, nominal; polls 1 / 6 stop before any phase state
+  changes); `base.reusable = false` in the cancel catch -> FAIL at all 5 (`not reusable`).
 - RED: forget skipped -> 10 FAIL (alias_result_positions, layouts, nominal) then a "string too long" throw; spelling
   rule off -> only the "shape fallback taken" meta-assert fails (nested spellings unobservable, D242).
 - R3c.1 tests rechecked: all 8 pass on the tip (lsp 63 s).

@@ -120,6 +120,16 @@ class CancellationScope {
     const std::atomic<bool>* previous;
 };
 void poll_cancellation();
+// Test-only observer of this thread's polls (the editor's CRUX_INTERNAL_ANALYSIS_STALL hold inside
+// a root recheck): while alive it runs at the start of every poll_cancellation(), itself unbound
+// for the call so it may poll in turn. A thread with none pays one null test per poll.
+class PollObserver {
+  public:
+    explicit PollObserver(std::function<void()> observer);
+    ~PollObserver();
+    PollObserver(const PollObserver&) = delete;
+    PollObserver& operator=(const PollObserver&) = delete;
+};
 // Per-declaration recovery (editor-tooling-r3.md D201, D204). Runs `body`; returns true when it
 // completes. A Poisoned use, or an error `source` reported since entry, returns false: the
 // caller poisons the declaration and moves on. Everything else stays fatal and propagates: a

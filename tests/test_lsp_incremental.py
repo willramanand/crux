@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -104,8 +105,8 @@ def uri(path):
     return lsp_bench.uri(path)
 
 
-def start_server(crux, root):
-    server = lsp_bench.Server(crux, root)
+def start_server(crux, root, env=None):
+    server = lsp_bench.Server(crux, root, env)
     server.request("initialize", {"processId": None, "rootUri": uri(root), "capabilities": {},
                                   "initializationOptions": {"crux": {"testing": True}}})
     server.notify("initialized", {})
@@ -119,8 +120,8 @@ class Session:
     always start from a fresh table; with the oracle apart they run back to back over a live one
     (the common case while typing)."""
 
-    def __init__(self, crux, root, oracle=True):
-        self.server = start_server(crux, root)
+    def __init__(self, crux, root, oracle=True, env=None):
+        self.server = start_server(crux, root, env)  # `env` only for the server under test
         self.oracle = start_server(crux, root) if oracle else None
         self.versions = {}
 
@@ -384,6 +385,79 @@ def run_shapes(crux, work, sequences, rng, checker):
         session.stop()
 
 
+# Lines of the cancelled-recheck fixture: signatures, bodies, a type error, composites.
+CANCEL_LINES = {
+    "v1": ["fn a0(r: Result<i64, Mine>): u64 { return 0; }"],
+    "v2": ["type T0 = Result<i64, Mine>;", "type V1 = lib::R;", "struct S2 { f: Result<u8, Mine>; }",
+           "fn a3(r: Result<u16, lib::E>): u64 { return 0; }",
+           "fn b4(): u64 { let x: lib::R = lib::make(4); return take(x); }",
+           "fn bad5(): u64 { let w: bool = 5; return 0; }",
+           "fn c6(c: lib::Cells): u64 { let q: lib::R = err(.bad); return take(q); }"],
+    "v3": ["struct S2 { f: Result<u8, Mine>; }", "fn a7(r: Result<u64, bool>): u64 { return 0; }",
+           "fn b4(): u64 { let x: lib::R = lib::make(4); return take(x); }",
+           "fn k8(): u64 { return take(lib::make(8)); }"],
+    "v4": ["type V1 = lib::R;", "fn k8(): u64 { return take(lib::make(8)); }"],
+    "v5": ["type T0 = Result<i64, Mine>;", "fn a3(r: Result<u16, lib::E>): u64 { return 0; }",
+           "fn bad9(): u64 { let w: bool = 9; return 0; }"],
+}
+# Cancellation polls into the held recheck (each root declaration and borrow-checked function
+# polls once per phase): the first declaration, early signatures, the middle of the phases, the
+# borrow check.
+CANCEL_POLLS = (1, 6, 25, 45, 54)
+CANCEL_HOLD_MS = 15000
+
+
+def cancel_text(version):
+    return MAIN + "\n" + "\n".join(CANCEL_LINES[version]) + "\n"
+
+
+def wait_hold(session, started):
+    deadline = time.monotonic() + 60
+    while session.stats()["analysis_holds"] <= started:
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.01)
+    return True
+
+
+def run_cancelled(crux, work, poll, checker):
+    """D241: a recheck cancelled by a newer edit after the new root was installed (the hold sits
+    at the `poll`th cancellation poll of its checking) leaves its base reusable: forget_root_checking
+    runs again first. The newer edit must still be a root recheck and equal a full analysis, and so
+    must the ones after it."""
+    root = work / f"cancelled-{poll}"
+    if root.exists():
+        shutil.rmtree(root)
+    root.mkdir(parents=True)
+    (root / "lib.cx").write_text(LIB, encoding="utf-8")
+    main = root / "main.cx"
+    session = Session(crux, root, env={"CRUX_INTERNAL_ANALYSIS_STALL": f"main.cx:{CANCEL_HOLD_MS}:{poll}"})
+    failures_before = checker.failures
+    label = f"cancelled recheck at poll {poll}"
+    try:
+        session.open(main, cancel_text("v1"))
+        checker.check(session, main, f"{label}: open", root_only=False)
+        started = session.stats()
+        session.change(main, cancel_text("v2"))
+        if not wait_hold(session, started["analysis_holds"]):
+            checker.failures += 1
+            print(f"FAIL {label}: the recheck never reached the hold (fewer polls than {poll}?)")
+            return
+        session.change(main, cancel_text("v3"))  # cancels the held recheck of v2
+        checker.check(session, main, f"{label}: v3 after the cancel", root_only=True)
+        stats = session.stats()
+        if stats["cancelled_analyses"] - started["cancelled_analyses"] != 1:
+            checker.failures += 1
+            print(f"FAIL {label}: expected exactly one cancelled analysis, stats {stats}")
+        for version in ("v4", "v5"):
+            session.change(main, cancel_text(version))
+            checker.check(session, main, f"{label}: {version}", root_only=True)
+    finally:
+        session.stop()
+    if checker.failures == failures_before:
+        print(f"cancelled recheck at poll {poll}: ok")
+
+
 BOUNDED_STRUCTS = 60
 BOUNDED_EDITS = 300
 
@@ -446,24 +520,31 @@ def main(argv=None):
     parser.add_argument("work")
     parser.add_argument("--sequences", type=int, default=300)
     parser.add_argument("--seed", type=int, default=241)
+    parser.add_argument("--cancelled-only", action="store_true", help="only the cancelled-recheck runs")
     args = parser.parse_args(argv)
     crux = Path(args.crux).resolve()
     work = Path(args.work).resolve()
     work.mkdir(parents=True, exist_ok=True)
     rng = random.Random(args.seed)
     checker = Checker()
-    shapes = args.sequences // 5
-    projects = (3, 4, 5)
-    per_project = (args.sequences - shapes) // len(projects)
-    for index, seed in enumerate(projects):
-        count = per_project + (1 if index < (args.sequences - shapes) % len(projects) else 0)
-        run_generated(crux, work, seed, count, rng, checker)
-    run_shapes(crux, work, shapes, rng, checker)
-    bounded = run_bounded(crux, work)
+    bounded = True
+    if not args.cancelled_only:
+        shapes = args.sequences // 5
+        projects = (3, 4, 5)
+        per_project = (args.sequences - shapes) // len(projects)
+        for index, seed in enumerate(projects):
+            count = per_project + (1 if index < (args.sequences - shapes) % len(projects) else 0)
+            run_generated(crux, work, seed, count, rng, checker)
+        run_shapes(crux, work, shapes, rng, checker)
+        bounded = run_bounded(crux, work)
+    for poll in CANCEL_POLLS:
+        run_cancelled(crux, work, poll, checker)
     print(f"{checker.edits} edits, {checker.rechecks} root rechecks, fallbacks {checker.fallbacks}, "
           f"{checker.failures} failures")
     if checker.failures or not bounded:
         return 1
+    if args.cancelled_only:
+        return 0
     if not checker.rechecks or "shape" not in checker.fallbacks:
         print("FAIL the run never took both a root recheck and a shape fallback (D242)")
         return 1

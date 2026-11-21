@@ -346,6 +346,7 @@ Json Server::stats_result(const Json&) {
         .set("analyses_started", Json::number(stats.analyses_started))
         .set("cancelled_analyses", Json::number(stats.cancelled_analyses))
         .set("project_resolutions", Json::number(project_resolutions()))
+        .set("analysis_holds", Json::number(analysis_holds()))
         .set("analyzing", Json::boolean(in_flight.has_value()))
         .set("position_indexes", Json::number(stats.position_indexes))
         .set("truncated_responses", Json::number(stats.truncated_responses))

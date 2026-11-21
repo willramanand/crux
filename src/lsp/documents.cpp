@@ -110,24 +110,62 @@ std::shared_ptr<const CachedGraph> resolved_graph(const fs::path& root) {
     cache.graphs[root] = entry;
     return entry;
 }
-// Test-only hold (LSP.md): CRUX_INTERNAL_ANALYSIS_STALL="<file name>:<ms>" keeps the analysis of
-// that document running for at least <ms> (it still stops at once on cancellation), so the
-// cancellation tests need no build-speed-dependent fixture. Unset in normal use.
-void stall_for_tests(const fs::path& path) {
+// Test-only hold (LSP.md): CRUX_INTERNAL_ANALYSIS_STALL="<file name>:<ms>[:<poll>]" keeps the
+// analysis of that document running for at least <ms> (it still stops at once on cancellation),
+// so the cancellation tests need no build-speed-dependent fixture. Without <poll> the hold is at
+// the start of every analysis; with it, once per process at the <poll>th cancellation poll of the
+// first root recheck after the new root is installed (1 = its first declaration), which puts a
+// cancel inside a recheck. Unset in normal use.
+struct StallSpec {
+    long millis = 0;
+    long poll = 0; // 0: at the start
+};
+std::optional<StallSpec> stall_spec(const fs::path& path) {
     static const std::string spec =
         environment_value("CRUX_INTERNAL_ANALYSIS_STALL").value_or(std::string());
-    const auto colon = spec.rfind(':');
-    if (colon == std::string::npos || spec.substr(0, colon) != path.filename().string()) {
-        return;
+    const auto first = spec.find(':');
+    const auto last = spec.rfind(':');
+    if (last == std::string::npos || spec.substr(0, first) != path.filename().string()) {
+        return std::nullopt;
     }
-    const auto millis = std::clamp(std::strtol(spec.c_str() + colon + 1, nullptr, 10), 0L, 60000L);
+    StallSpec found;
+    found.millis = std::clamp(std::strtol(spec.c_str() + first + 1, nullptr, 10), 0L, 60000L);
+    if (last != first) {
+        found.poll = std::max(1L, std::strtol(spec.c_str() + last + 1, nullptr, 10));
+    }
+    return found;
+}
+std::atomic<int64_t> holds_begun{0};
+void hold_for(long millis) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(millis);
     while (std::chrono::steady_clock::now() < deadline) {
         poll_cancellation();
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 }
+void stall_for_tests(const fs::path& path) {
+    if (const auto spec = stall_spec(path); spec && spec->poll == 0) {
+        hold_for(spec->millis);
+    }
+}
+// The hold inside a recheck: installs the poll observer that holds once (see above).
+std::function<void()> recheck_hold(const fs::path& path) {
+    static std::atomic<bool> used{false};
+    const auto spec = stall_spec(path);
+    if (!spec || spec->poll == 0 || used.exchange(true)) {
+        return nullptr;
+    }
+    return [millis = spec->millis, at = spec->poll, seen = 0L]() mutable {
+        if (++seen == at) {
+            holds_begun.fetch_add(1, std::memory_order_relaxed);
+            hold_for(millis);
+        }
+    };
+}
 } // namespace
+int64_t analysis_holds() {
+    return holds_begun.load(std::memory_order_relaxed);
+}
 void forget_project_contexts() {
     auto& cache = context_cache();
     std::lock_guard guard(cache.lock);
@@ -298,6 +336,10 @@ Recheck recheck(Analysis& result, Analysis& base, Module& module, const ProjectC
                 result.index.references.push_back(reference); // the other units' links
             }
         }
+        std::optional<PollObserver> hold_observer; // test hold inside the recheck
+        if (auto observer = recheck_hold(source.path)) {
+            hold_observer.emplace(std::move(observer));
+        }
         try {
             recheck_root(program, false, needs_full);
             if (syntax_failed) {
@@ -309,6 +351,7 @@ Recheck recheck(Analysis& result, Analysis& base, Module& module, const ProjectC
             stopped = true;
         }
     } catch (const AnalysisCancelled&) {
+        base.reusable = true;
         base.reusable = true;
         throw;
     } catch (const Stop&) {
