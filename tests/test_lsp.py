@@ -3690,10 +3690,22 @@ class LspTests(unittest.TestCase):
                 '        .line => 2, // why\n'),                           # trailing comment goes too
                ('fn area(shape: Shape): i32 {\n    return match shape {\n        .dot => 0,\n'
                 '        _ => 1,\n        .line => 2, /* why */\n    };\n}\n',
-                '        .line => 2, /* why */\n'))                        # trailing block comment too
+                '        .line => 2, /* why */\n'),                        # trailing block comment too
+               ('fn area(shape: Shape): i32 {\n    return match shape {\n        .dot => 0,\n'
+                '        _ => 1,\n        // stale\n        // note\n        .line => 2,\n    };\n}\n',
+                '        // stale\n        // note\n        .line => 2,\n'),  # D356: comment lines above go
+               ('fn area(shape: Shape): i32 {\n    return match shape {\n        .dot => 0,\n'
+                '        _ => 1,\n        // kept\n\n        .line => 2,\n    };\n}\n',
+                '        .line => 2,\n'),                                   # a blank line keeps the comment
+               ('fn area(shape: Shape): i32 {\n    return match shape {\n'
+                '        .dot => 0, _ => 1, .line => 2,\n    };\n}\n',
+                ' .line => 2,'))                                            # D356: last on a shared line
+        # D356: CRLF documents (comment lines above + shared line).
+        cases+=tuple((body.replace('\n','\r\n'),removed.replace('\n','\r\n')) for body,removed in cases[5:8:2])
         for i,(body,removed) in enumerate(cases):
             with self.subTest(case=i):
-                text=enum+body+'\nfn main(): i32 {\n    return area(.dot);\n}\n'
+                newline='\r\n' if '\r\n' in body else '\n'
+                text=enum.replace('\n',newline)+body+'\nfn main(): i32 {\n    return area(.dot);\n}\n'.replace('\n',newline)
                 main=self.write(f'arm{i}/main.cx',text)
                 client=self.client()
                 client.open(main,text)

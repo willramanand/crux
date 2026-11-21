@@ -554,6 +554,27 @@ Json Server::code_actions(Document& document, const Json& params) {
             if (own_line_before && own_line_after) {
                 start = line_start;
                 end = std::min(text.size(), line_after + 1);
+                // `//` comment lines right above the arm (no blank line between) describe it:
+                // they go too (D356).
+                while (start > 0) {
+                    const size_t newline = start - 1;
+                    size_t begin = newline;
+                    while (begin > 0 && text[begin - 1] != '\n') {
+                        --begin;
+                    }
+                    size_t first = begin;
+                    while (first < newline && (text[first] == ' ' || text[first] == '\t')) {
+                        ++first;
+                    }
+                    if (text.compare(first, 2, "//") != 0) {
+                        break;
+                    }
+                    start = begin;
+                }
+            } else if (own_line_after) {
+                // The last arm on a line shared with another arm: the spacing before it goes,
+                // so no trailing whitespace is left (D356).
+                start = line_start;
             }
             action("Remove the unreachable match arm", source.path, text, {{Span{start, end}, ""}},
                    true);
