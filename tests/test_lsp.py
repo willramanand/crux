@@ -3023,29 +3023,40 @@ class LspTests(unittest.TestCase):
         self.assertEqual(stale['data'],again['data'])
         self.assertEqual(client.stop(),0)
 
-    def test_semantic_tokens_cut_at_the_cap(self):
-        # bounds.hpp max_semantic_tokens (200000), lowered to 2000 by the test-only
-        # crux.semanticTokenCap (D343: the 1 MiB doc took ~10 s Debug; the 200000 path was shown
-        # failing with the cap removed, C bench 6): a generated doc of ~4300 identifier references
-        # -> the first 2000 in document order, counted + announced once per response.
+    def semantic_cap_case(self,functions,cap):
+        # ~310 identifier references per generated fn -> the first `cap` in document order,
+        # counted + announced once per response; None = the real bounds.hpp cap.
         body='    var x = a;\n'+'    x = x + a;\n'*100+'    return x;\n'
-        text='module main;\n\n'+''.join(f'fn g{i}(a: i32): i32 {{\n{body}}}\n' for i in range(14))
+        text='module main;\n\n'+''.join(f'fn g{i}(a: i32): i32 {{\n{body}}}\n' for i in range(functions))
         main=self.write('main.cx',text)
-        client=self.client(options={'crux':{'testing':True,'semanticTokenCap':2000}})
+        crux={'testing':True} if cap is None else {'testing':True,'semanticTokenCap':cap}
+        client=self.client(options={'crux':crux})
         client.open(main,text)
         self.assertEqual(errors(client.diagnostics(main)),[])
+        expected=200000 if cap is None else cap
         full=client.result('textDocument/semanticTokens/full',{'textDocument':{'uri':uri(main)}})
-        self.assertEqual(len(full['data']),5*2000)
+        self.assertEqual(len(full['data']),5*expected)
         last_line=sum(full['data'][0::5])
         self.assertLess(last_line,text.count('\n')-100,'cut before the end of the document')
         notice=client.wait(lambda m: m.get('method')=='window/showMessage')
-        self.assertIn('cut at 2000 ',notice['params']['message'])
+        self.assertIn(f'cut at {expected} ',notice['params']['message'])
         self.assertEqual(client.result('crux/stats',{})['truncated_responses'],1)
         # A range past the cut still answers: the cap counts tokens inside the range only.
         tail={'start':{'line':last_line+10,'character':0},'end':{'line':last_line+20,'character':0}}
         ranged=client.result('textDocument/semanticTokens/range',{'textDocument':{'uri':uri(main)},'range':tail})
         self.assertGreater(len(ranged['data']),0)
         self.assertEqual(client.stop(),0)
+
+    def test_semantic_tokens_cut_at_the_cap(self):
+        # bounds.hpp max_semantic_tokens (200000), lowered to 2000 by the test-only
+        # crux.semanticTokenCap (D343: the 1 MiB doc took ~10 s Debug); the real cap runs in
+        # test_semantic_tokens_cut_at_the_real_cap (full tier).
+        self.semantic_cap_case(14,2000)
+
+    @unittest.skipUnless(os.environ.get("CRUX_SLOW_TESTS"),"slow: its own ctest (lsp-semantic-cap)")
+    def test_semantic_tokens_cut_at_the_real_cap(self):
+        # C bench 7 review carry: the unlowered 200000 path once (~1 MiB doc, ~215000 references).
+        self.semantic_cap_case(700,None)
 
     # ----- inlay hints (R3c.5 slice 2, D221, D252) -----
     HINT_MAIN=('module main;\n\nstruct Inventory {\n    selected: i32;\n}\n\n'

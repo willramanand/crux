@@ -513,6 +513,11 @@ if(BUILD_TESTING)
     set_tests_properties(lsp-${shard} PROPERTIES TIMEOUT 300 ENVIRONMENT CRUX_TEST_SHARD=${shard}/4)
     list(APPEND CRUX_FAST_SHARDS lsp-${shard})
   endforeach()
+  # C bench 8: the real bounds.hpp semantic token cap (200000), ~10 s Debug -> full tier only.
+  add_test(NAME lsp-semantic-cap COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_lsp.py" "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-lsp-semantic-cap-work"
+    LspTests.test_semantic_tokens_cut_at_the_real_cap)
+  set_tests_properties(lsp-semantic-cap PROPERTIES LABELS slow TIMEOUT 300 ENVIRONMENT CRUX_SLOW_TESTS=1
+                       FAIL_REGULAR_EXPRESSION "skipped")
   add_test(NAME lsp-bench COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_lsp_bench.py" "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-lsp-bench-work")
   set_tests_properties(lsp-bench PROPERTIES TIMEOUT 300)
   # Root recheck equivalence (R3c.2, D241-D244): seeded edit sequences, each edit's analysis
