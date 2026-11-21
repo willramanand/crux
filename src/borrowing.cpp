@@ -344,6 +344,11 @@ class LoanSet {
     }
     bool operator==(const LoanSet&) const = default;
 };
+// The empty set, for `region_checks ? set.check() : no_loans()` (a reference, no copy).
+const LoanSet& no_loans() {
+    static const LoanSet empty;
+    return empty;
+}
 
 // A value's references (sp6a, D160 region-dense): later a handle into the body's loan regions,
 // for now eager only (holds the materialized LoanSet, behaviour identical). Every use goes through
@@ -2112,7 +2117,7 @@ class BorrowChecker {
         if (!state.reachable()) {
             return;
         }
-        const LoanSet checked = region_checks ? value.references.check() : LoanSet{};
+        const LoanSet& checked = region_checks ? value.references.check() : no_loans();
         charge(checked.size()); // one unit per reference checked
         for (const auto& reference : checked) {
             const auto& path = loans.at(static_cast<size_t>(reference.loan)).path;
@@ -2534,7 +2539,7 @@ class BorrowChecker {
                 prune(branch, liveness->arm(arm.get()));
                 auto result = expression(*arm->expr, branch);
                 for (const auto& reference :
-                     region_checks ? result.references.check() : LoanSet{}) {
+                     region_checks ? result.references.check() : no_loans()) {
                     if (!branch.reachable()) {
                         break;
                     }
@@ -2816,7 +2821,7 @@ class BorrowChecker {
                 }
                 if (capture) {
                     for (const auto& reference :
-                         region_checks ? argument.references.check() : LoanSet{}) {
+                         region_checks ? argument.references.check() : no_loans()) {
                         const auto& path = loans.at(static_cast<size_t>(reference.loan)).path;
                         if (temporary_resources.contains(path.root)) {
                             source.fail("E0902",
