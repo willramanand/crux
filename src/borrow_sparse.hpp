@@ -149,8 +149,8 @@ template <class Local> class Facts {
 };
 
 // Ops: Local, Refs (the reference set), refs(const Local&) -> Refs, clear_refs(Local&),
-// join(Local&, const Local&) (the
-// dense local join), unite(Refs&, const Refs&). State = borrow_view::Dense<Traits>.
+// join(Local&, const Local&) (the dense local join), unite(Refs&, const Refs&).
+// State = borrow_view::Dense<Traits>.
 // sp6e1 (borrow-sparse.md sp6 §1): a body's loan regions, out of the shadow so the engine's
 // RefSet can hold one (slice e2). A region is a base (an explicit set, hash-consed by
 // `Ops::key`, so equal sets are one region), a pair union (memo per unordered pair) or a keyed
@@ -258,6 +258,22 @@ template <class Refs, class Ops> class Regions {
     // through phis; each region visited once). A phi-free region's loans are kept (D407), so
     // the walk ends there: a union chain built by joins materializes in O(1).
     Refs materialize(Handle region) const {
+        return walk(region, true);
+    }
+    // materialize off the meter: consistency checks (CROSSCHECK) only.
+    Refs peek(Handle region) const {
+        return walk(region, false);
+    }
+    size_t size() const {
+        return regions_.size();
+    }
+    // Regions + sub edges held (each charged once when made): the forward-work `tables` term.
+    uint64_t footprint() const {
+        return regions_.size() + edges_ + aliases_;
+    }
+
+  private:
+    Refs walk(Handle region, bool charged) const {
         if (region && region->fixed) { // O(1), like an eager set copy: uncharged
             return *region->fixed;
         }
@@ -273,7 +289,7 @@ template <class Refs, class Ops> class Regions {
             if (!seen.insert(at).second) {
                 continue;
             }
-            if (charge_) {
+            if (charge_ && charged) {
                 charge_(1);
             }
             if (at->fixed) {
@@ -286,15 +302,6 @@ template <class Refs, class Ops> class Regions {
         }
         return result;
     }
-    size_t size() const {
-        return regions_.size();
-    }
-    // Regions + sub edges held (each charged once when made): the forward-work `tables` term.
-    uint64_t footprint() const {
-        return regions_.size() + edges_ + aliases_;
-    }
-
-  private:
     // Charged growth: `nodes` new regions + `edges` new sub edges, 1 unit each.
     void spend(uint64_t nodes, uint64_t edges) {
         if (charge_) {

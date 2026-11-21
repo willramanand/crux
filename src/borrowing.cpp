@@ -413,9 +413,21 @@ class RefSet {
         const RefRegions* table = ref_regions();
         return table ? table->materialize(region_) : loans_;
     }
+    // The symbolic invariant empty() and == rely on: null = empty, a non-null region holds a
+    // loan (base() makes none for an empty set; unions / phis only join non-null handles).
+    // Checked off the meter under CROSSCHECK (an uncached walk per call).
+    void verify() const {
+        static const bool on =
+            environment_value("CRUX_INTERNAL_SPARSE_CROSSCHECK").value_or("") == "1";
+        const RefRegions* table = ref_regions();
+        if (on && region_ && table && table->peek(region_) == LoanSet()) {
+            throw std::logic_error("internal error: a non-null loan region holds no loans");
+        }
+    }
 
   public:
     bool empty() const {
+        verify();
         return !region_ && loans_.empty();
     }
     void clear() {
@@ -452,6 +464,8 @@ class RefSet {
         return loans();
     }
     bool operator==(const RefSet& other) const {
+        verify();
+        other.verify();
         if (region_ == other.region_) {
             return loans_ == other.loans_;
         }
@@ -3972,9 +3986,9 @@ class BorrowChecker {
                       << " units=" << borrow_work() << " tables="
                       << id_table.footprint() + loan_table.footprint() + place_index.footprint() +
                              exit_memo_ids + region_table.footprint()
-                      << " exit_hits=" << exit_hits << " exit_misses=" << exit_misses
-                      << " revives=" << revive_count() << " addressed_misses=" << addressed_misses
-                      << "\n";
+                      << " regions=" << region_table.footprint() << " exit_hits=" << exit_hits
+                      << " exit_misses=" << exit_misses << " revives=" << revive_count()
+                      << " addressed_misses=" << addressed_misses << "\n";
             if (sparse_crosscheck()) {
                 std::cerr << "sparse-work " << function.name << " runs=" << sparse_work.runs
                           << " edges=" << sparse_work.edges << " updates=" << sparse_work.updates
