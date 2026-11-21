@@ -3819,7 +3819,7 @@ fn main():i32{
                                   f"check(s) {[c for i, c in enumerate(checks) if i % 250 == index][:4]}")
             # Folded constants that must trap are E0501, exactly those (one diagnostic per fn).
             lines = ["module wide_fold;", *consts]
-            first = len(lines) + 1
+            first_e0501_line = len(lines) + 1  # 1-based line of fn t0, the first expected E0501
             lines += [f"fn t{i}(){{{case}}}" for i, case in enumerate(fold_traps)]
             lines.append("fn main(){}")
             source = self.fixture("\n".join(lines))
@@ -3827,7 +3827,7 @@ fn main():i32{
             data = self.envelope(result)
             self.assertEqual({d["code"] for d in data["diagnostics"]}, {"E0501"}, data["diagnostics"][:3])
             self.assertEqual(sorted(d["primary_span"]["start_line"] for d in data["diagnostics"]),
-                             list(range(first, first + len(fold_traps))), t)
+                             list(range(first_e0501_line, first_e0501_line + len(fold_traps))), t)
             # Run time: one program per trap kind (op + panic code, or cast direction).
             kinds = {}
             for op, a, b, code in traps:
@@ -3837,8 +3837,7 @@ fn main():i32{
                     kinds.setdefault((src, dst, code), []).append((src, dst, v, code))
             for index, (key, cases) in enumerate(sorted(kinds.items(), key=str)):
                 mode = ("debug", "release")[index % 2]
-                first, second = cases[0], cases[-1]
-                case = first if mode == "debug" else second
+                case = cases[0] if mode == "debug" else cases[-1]
                 with self.subTest(type=t, kind=key, mode=mode):
                     if len(key) == 3 and key[0] in WIDE_OPS.values():
                         op, a, b, code = case
