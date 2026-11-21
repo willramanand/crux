@@ -62,6 +62,11 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] sanitize | ASan link extras = token diff vs the plain line (order-free assumption for lld-link; Linux: drops a repeated `--no-as-needed`, extras appended after crtn.o, ok for GNU ld + lld, unchecked for others); `-debug` / `-incremental:no` dropped | scripts/link_command.cmake | H1.5a/b
 - [x] sanitize | Linux ASan report symbolizes only with `llvm-symbolizer` on PATH or ASAN_SYMBOLIZER_PATH (Ubuntu ships `llvm-symbolizer-23`): cruxc could name the toolchain's one (D512) | tests/test_sanitizers.py, CMakeLists.txt CRUX_LLVM_SYMBOLIZER | H1.5b (done 5c: D514 bakes the configured symbolizer)
 - [ ] sanitize | `--sanitize=address --emit-llvm` IR printed from a names-discarded context (numbered values) and the ir-text fault path parses TextSink text without `sanitize_address` (test-only) | src/main.cpp emit_llvm write | H1.5b
+- [ ] symbolize | 1500 ms timeout text case added to the Linux-only fake-symbolizer test, not run (Windows host, no G4) | tests/test_project.py test_symbolize_bounds_with_fake_symbolizer | R1d.1
+- [ ] int128 | `cruxc build` of an i128 program before steps 2-3: `/` -> E9002 link fail (`__divti3`), other ops unverified (lowering = step 3) | src/lowering/expressions.cpp | R1d.1
+- [ ] int128 | LSP completion keyword list lacks `i128` / `u128` (lane B excludes src/lsp) | src/lsp/features_completion.cpp:51 | R1d.1
+- [ ] int128 | live-spec hash pin stale after the D51 spec line (191000 -> 191226 bytes): test_package_integrity fails on that pin only; repin with lane C D4 (D399), not here | docs/design_extensions_manifest.json:103 | R1d.1
+- [ ] int128 | host `_BitInt(256)` fold not run under UBSan / fuzz replay (step 6 audit (a)) | src/checker.cpp fold | R1d.1
 
 ## Review carries
 - [x] lsp | D277 pinned part (C batch 16, narrowed C batch 17): loader E0110 import message spells `::` (import_spelling); a local named like an import alias (`d.n`, alias `d`) is not respelled in E0102 / E0202 messages | tests/test_compiler.py test_diagnostics_d277_loader_spells_colons_and_alias_named_locals_keep_dots | R3d.2b

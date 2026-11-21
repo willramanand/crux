@@ -772,10 +772,11 @@ template <class Build> Type interned(const TypeKey& key, Build build) {
 }
 } // namespace
 const std::shared_ptr<const std::string>* TypeName::builtin_text(std::string_view name) {
-    static const std::array<std::shared_ptr<const std::string>, 15> names = [] {
-        std::array<std::shared_ptr<const std::string>, 15> made;
-        const char* spellings[] = {"void", "bool", "i8",  "i16", "i32",   "i64",   "u8",  "u16",
-                                   "u32",  "u64",  "f32", "f64", "isize", "usize", "char"};
+    static const std::array<std::shared_ptr<const std::string>, 17> names = [] {
+        std::array<std::shared_ptr<const std::string>, 17> made;
+        const char* spellings[] = {"void", "bool", "i8",   "i16",   "i32",  "i64",
+                                   "i128", "u8",   "u16",  "u32",   "u64",  "u128",
+                                   "f32",  "f64",  "char", "isize", "usize"};
         for (size_t i = 0; i < made.size(); ++i) {
             made[i] = std::make_shared<const std::string>(spellings[i]);
         }
@@ -884,6 +885,9 @@ int Type::bits() const {
         }
         return n == "i64"sv || n == "u64"sv || n == "f64"sv ? 64 : 0;
     case 4:
+        if (n == "i128"sv || n == "u128"sv) {
+            return 128;
+        }
         return n == "bool"sv ? 1 : 0;
     case 5:
         return n == "isize"sv || n == "usize"sv ? 64 : 0;
@@ -893,14 +897,14 @@ int Type::bits() const {
 }
 Wide minimum(const Type& t) {
     int bits = t.bits();
-    if (bits < 1 || bits > 64 || (!t.integer() && t.name != "bool")) {
+    if (bits < 1 || bits > 128 || (!t.integer() && t.name != "bool")) {
         throw std::logic_error("integer range queried for a non-integer type");
     }
     return t.signed_int() ? -(Wide{1} << (bits - 1)) : 0;
 }
 Wide maximum(const Type& t) {
     int bits = t.bits();
-    if (bits < 1 || bits > 64 || (!t.integer() && t.name != "bool")) {
+    if (bits < 1 || bits > 128 || (!t.integer() && t.name != "bool")) {
         throw std::logic_error("integer range queried for a non-integer type");
     }
     return (Wide{1} << (bits - (t.signed_int() ? 1 : 0))) - 1;

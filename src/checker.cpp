@@ -2016,7 +2016,8 @@ class Checker {
         } else if (op == "-") {
             v = a - b;
         } else if (op == "*") {
-            // Bound magnitudes before multiplication: even u64*u64 never overflows the host Wide.
+            // Bound magnitudes before multiplication (invalid() does not return): a product that
+            // passes is within the type's range, so the 256-bit host Wide never overflows (D44).
             Wide aa = a < 0 ? -a : a, bb = b < 0 ? -b : b, limit = (a < 0) != (b < 0) ? -low : high;
             if (bb && aa > limit / bb) {
                 invalid();
@@ -2478,6 +2479,13 @@ class Checker {
             if (e->args[0]->constant) {
                 auto value = *e->args[0]->constant;
                 if (e->type.floating()) {
+                    // D51: an integer that rounds to +-inf as f32 (|v| >= 2^128 - 2^103, only
+                    // u128 reaches it) is out of range, as f64 -> f32 overflow is.
+                    const Wide f32_overflow = (Wide{1} << 128) - (Wide{1} << 103);
+                    if (e->type.name == "f32" &&
+                        (value >= f32_overflow || value <= -f32_overflow)) {
+                        s.fail("E0501", "constant integer-to-float cast is out of range", e->span);
+                    }
                     e->floating_constant = integer_to_floating(value, e->type);
                 } else {
                     if (value < minimum(e->type) || value > maximum(e->type)) {

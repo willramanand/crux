@@ -136,6 +136,12 @@ void run() {
         constants[i].constant.reset();
         require(!constants[i].constant, "wide constant reset must clear presence");
     }
+    // D44: the host integer holds far past u128 (fold intermediates), both signs.
+    for (const auto huge : {crux::Wide{1} << 200, -(crux::Wide{1} << 254) * 2}) {
+        constants[0].constant = huge;
+        require(*constants[0].constant == huge && (huge > 0 ? huge >> 200 == 1 : huge >> 255 == -1),
+                "wide constants must keep 2^200 and -2^255");
+    }
     auto resource = Type{"Resource"};
     resource.traits = std::make_shared<crux::TypeTraits>();
     resource.traits->copyable = false;

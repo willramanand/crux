@@ -567,8 +567,11 @@ size_t interned_type_name_bytes();
 void reset_type_interning();
 // The shared Type of a primitive or other leaf name, so composites built on it intern.
 Type canonical_type(const TypeName& name);
-using Wide = __int128;
-// MSVC record layout gives optional<__int128> only eight-byte alignment, while
+// Host integer for constants (D44): operands lie in [-2^127, 2^128 - 1] (i128 min .. u128 max),
+// so every fold intermediate (sums < 2^129, bounded products, `(a & mask) << 127` < 2^255) fits
+// and the final range check is exact. Clang C++ extension (warns only under -pedantic).
+using Wide = _BitInt(256);
+// MSVC record layout may give the host integer less than sixteen-byte alignment, while
 // optimized Clang stores may require sixteen. Keep host constants explicitly aligned.
 class alignas(16) WideConstant {
     Wide value = 0;

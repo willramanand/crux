@@ -3331,6 +3331,54 @@ fn main():i32{
             with self.subTest(body=body):
                 self.reject('module tests::bad;\n'+body, code)
 
+    def test_int128_names_and_constants(self):
+        # R1d step 1 (check only): i128 / u128 names, full-range constants (D44), D51 f32 bound.
+        umax = str(2**128-1)
+        imin = str(2**127)
+        f32_inf = 2**128-2**103  # rounds to +inf as f32 (D51)
+        accepted = [
+            f"fn main(){{let x:u128={umax};}}",
+            f"fn main(){{let x:i128=-{imin};}}",
+            f"fn main(){{let x:i128={2**127-1};}}",
+            "fn main(){let x:u128=0x" + "ffff_"*7 + "ffff;}",
+            "fn main(){let x:u128=0b1" + "_0000"*31 + "000;}",
+            "fn main(){let x:u128=1<<127; let y:i128=-1<<127;}",
+            f"fn main(){{let x:u128={umax}/3*3+{umax}%3;}}",
+            "fn main(){let a:u64=1; let b:u128=a; let c:i128=a as i128;}",
+            f"const M:u128={f32_inf-1}; fn main(){{let f=M as f32; let g=M as f64;}}",
+            f"const N:i128=-{imin}; fn main(){{let f=N as f32;}}",
+        ]
+        for body in accepted:
+            with self.subTest(body=body):
+                self.accept('module tests::wide;\n'+body)
+        rejected = [
+            (f"fn main(){{let x:u128={2**128};}}", "E0501"),
+            (f"fn main(){{let x:i128=-{2**127+1};}}", "E0501"),
+            (f"fn main(){{let x:i128={imin};}}", "E0501"),
+            ("fn main(){let x=-1 as u128;}", "E0501"),
+            (f"fn main(){{let x:i128=-{imin}/-1;}}", "E0501"),
+            (f"fn main(){{let x:i128=-{imin}%0;}}", "E0501"),
+            ("fn main(){let x:u128=1<<128;}", "E0501"),
+            (f"fn main(){{let x:u128={umax}*2;}}", "E0501"),
+            (f"fn main(){{let x:u128={umax}+1;}}", "E0501"),
+            (f"fn main(){{let x:i128=-{imin}-1;}}", "E0501"),
+            (f"fn main(){{let x:i128=-(-{imin});}}", "E0501"),
+            (f"const M:u128={umax}; fn main(){{let f=M as f32;}}", "E0501"),
+            (f"const M:u128={f32_inf}; fn main(){{let f=M as f32;}}", "E0501"),
+            (f"fn main(){{let x={umax} as u64;}}", "E0501"),
+            ("fn main(){let a:u64=1; let b:i128=a;}", "E0102"),
+            ("fn main(){let a:i128=1; let b:i64=a;}", "E0102"),
+        ]
+        for body, code in rejected:
+            with self.subTest(body=body):
+                self.reject('module tests::wide;\n'+body, code)
+        # pub const u128 max crosses a module boundary (interface text keeps every digit).
+        source = self.module_fixture({
+            "main.cx": "module main; import wide; fn main(){let x:u128=wide::top; let y:i128=wide::low;}",
+            "wide.cx": f"module wide; pub const top:u128={umax}; pub const low:i128=-{imin};"})
+        result = self.invoke("check", source, "--format", "json")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+
     def test_unsupported_and_cli(self):
         for body in ["struct X:Interface{}", "fn main(){unsafe {}}", "fn f(x:(own i32)[2]){} fn main(){}", "async fn main(){}", "fn main(){let x=\"hello\";}"]:
             self.reject('module tests::future;\n'+body, "E0901", "unsupported")

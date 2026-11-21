@@ -177,6 +177,7 @@ Arithmetic rules:
 - Shift counts must be non-negative and less than bit width. Left shifts are fixed-width bit operations discarding outgoing bits; signed right shift is arithmetic. These are not unchecked multiply/divide substitutes.
 - Lossless same-signedness integer widening is implicit. Narrowing, signedness changes, and integer/float conversions require `as` with checked runtime semantics. A failed checked cast traps; fallible conversion functions are also available. Float-to-integer conversion rejects non-finite and out-of-range values.
 - Float-to-integer `as`: the value is truncated toward zero first, then range-checked against the target type. `-0.5 as u8 == 0`, `255.5 as u8 == 255`; `256.0`, `-1.0`, NaN and infinities trap.
+- Integer-to-`f32` `as` rounds to nearest, ties to even; a value that rounds to infinity (magnitude at least 2^128 - 2^103, reachable only from `u128`) traps like `f64`-to-`f32` overflow, and is a compile error as a constant.
 - Ordinary floating-point expressions do not enable fast-math reassociation. Bit-identical floating-point results across all platforms are not promised.
 - Operands, receivers, function arguments, and initializer expressions evaluate left to right. `&&`, `||`, and `??` short-circuit.
 - Operator precedence follows the conventional C arithmetic hierarchy, except implicit integer truthiness is absent. Chained comparisons such as `a < b < c` are errors.
