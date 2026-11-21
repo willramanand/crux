@@ -1,4 +1,5 @@
 #include "config.hpp"
+#include "diagnostic_index.hpp"
 #include "formatter.hpp"
 #include "lsp.hpp"
 #include "noop.hpp"
@@ -261,6 +262,9 @@ std::optional<InProcessHit> noop_in_process(const fs::path& compiler, const std:
 int run_project(int argc, char** argv) {
     if (argc > 1 && std::string_view(argv[1]) == "fmt") {
         return crux::run_formatter(argc - 1, argv + 1);
+    }
+    if (argc > 1 && std::string_view(argv[1]) == "explain") {
+        return crux::run_explain(argc - 1, argv + 1);
     }
     if (argc > 1 && std::string_view(argv[1]) == "lsp") {
         return crux::lsp::run_language_server(argc - 1, argv + 1);
