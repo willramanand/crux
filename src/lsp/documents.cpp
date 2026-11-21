@@ -271,6 +271,15 @@ std::vector<WorkspacePackage> workspace_packages(const fs::path& manifest_root,
     return result;
 }
 namespace {
+std::vector<std::string> overlay_keys(const Overlays& overlays) {
+    std::vector<std::string> keys;
+    keys.reserve(overlays.texts.size());
+    for (const auto& [key, text] : overlays.texts) {
+        (void)text;
+        keys.push_back(key);
+    }
+    return keys;
+}
 std::string path_bytes(const fs::path& path) {
     const auto text = path.generic_u8string();
     return {text.begin(), text.end()};
@@ -312,7 +321,7 @@ enum class Recheck { Refused, Rerun, Complete, Stopped };
 // differ from a full analysis's, which must run from scratch (reason in `rerun`).
 Recheck recheck(Analysis& result, Analysis& base, Module& module, const ProjectContext& context,
                 const TargetDescription& target, const SourceProvider& overlays, bool syntax_failed,
-                std::string& rerun) {
+                bool trust_disk, std::string& rerun) {
     auto& source = *result.source;
     const auto refuse = [&](std::string reason) {
         result.fallback = std::move(reason);
@@ -328,7 +337,7 @@ Recheck recheck(Analysis& result, Analysis& base, Module& module, const ProjectC
     if (base.project != result.project) {
         return refuse("project");
     }
-    if (auto why = base_blocker(program, base.origins, overlays); !why.empty()) {
+    if (auto why = base_blocker(program, base.origins, overlays, trust_disk); !why.empty()) {
         return refuse(std::move(why));
     }
     if (auto why = root_blocker(program, module, context.plan.get(), source.text.size());
@@ -417,7 +426,7 @@ Recheck recheck(Analysis& result, Analysis& base, Module& module, const ProjectC
 std::shared_ptr<Analysis> analyze_once(const fs::path& path, const std::string& text,
                                        int64_t version, const SourceProvider& overlays,
                                        const TargetDescription& target, bool probing,
-                                       Analysis* base, std::optional<size_t> focus,
+                                       Analysis* base, std::optional<size_t> focus, bool trust_disk,
                                        std::string& rerun) {
     auto result = std::make_shared<Analysis>();
     result->version = version;
@@ -464,9 +473,9 @@ std::shared_ptr<Analysis> analyze_once(const fs::path& path, const std::string& 
         if (base && probing && !all_bodies) {
             result->index.probe_focus = focus;
         }
-        const auto outcome =
-            base ? recheck(*result, *base, module, context, target, overlays, syntax_failed, rerun)
-                 : Recheck::Refused;
+        const auto outcome = base ? recheck(*result, *base, module, context, target, overlays,
+                                            syntax_failed, trust_disk, rerun)
+                                  : Recheck::Refused;
         if (outcome == Recheck::Rerun) {
             return nullptr;
         }
@@ -517,17 +526,17 @@ std::shared_ptr<Analysis> analyze_once(const fs::path& path, const std::string& 
 std::shared_ptr<Analysis> analyze(const fs::path& path, const std::string& text, int64_t version,
                                   const SourceProvider& overlays, const TargetDescription& target,
                                   bool probing, const std::shared_ptr<Analysis>& base,
-                                  std::optional<size_t> focus) {
+                                  std::optional<size_t> focus, bool trust_disk) {
     poll_cancellation(); // superseded before it started
     if (!probing) {
         stall_for_tests(path);
     }
     std::string rerun;
-    auto result =
-        analyze_once(path, text, version, overlays, target, probing, base.get(), focus, rerun);
+    auto result = analyze_once(path, text, version, overlays, target, probing, base.get(), focus,
+                               trust_disk, rerun);
     if (!result) {
-        result =
-            analyze_once(path, text, version, overlays, target, probing, nullptr, focus, rerun);
+        result = analyze_once(path, text, version, overlays, target, probing, nullptr, focus, false,
+                              rerun);
         result->fallback = rerun;
     }
     result->interned_type_name_bytes = interned_type_name_bytes();
@@ -687,6 +696,11 @@ AnalysisJob Server::job_for(const Document& document, std::shared_ptr<const std:
     // still holds (an earlier miss kept by completion) is not taken from under it.
     if (probing && document.probe_base && document.probe_base.use_count() == 1) {
         job.base = document.probe_base;
+        // D272: no disk event since the base's disk view was checked and the same documents
+        // open -> its file-system probes and stamps answer as then. Edits never trust: an
+        // external write without a watch event is seen by the next edit's analysis.
+        job.trust_disk = job.base->disk_checked > disk_event_ticket &&
+                         job.base->overlay_keys == overlay_keys(*job.overlays);
     }
     return job;
 }
@@ -825,10 +839,19 @@ std::shared_ptr<Analysis> Server::probe(const Document& document, std::string te
     auto job = job_for(document, std::make_shared<const std::string>(std::move(text)), true);
     job.focus = focus;
     const auto ticket = job.ticket;
+    const bool trusted = job.trust_disk;
+    const uint64_t base_checked = job.base ? job.base->disk_checked : 0;
+    auto keys = overlay_keys(*job.overlays);
     in_flight = InFlight{ticket, document.key, document.generation, true, false, job.cancel};
     ++stats.probe_analyses;
     worker.submit(std::move(job));
     auto result = await(ticket);
+    if (result) {
+        // D272: a trusted recheck keeps its base's disk view; anything else read the disk now.
+        result->disk_checked = trusted && result->incremental ? base_checked : ticket;
+        result->overlay_keys = std::move(keys);
+        stats.probe_disk_trusted += trusted && result->incremental ? 1 : 0;
+    }
     if (result && result->incremental) {
         ++stats.probe_rechecks;
         if (result->index.probe_bodies_skipped > 0) {

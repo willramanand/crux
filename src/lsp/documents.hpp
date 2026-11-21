@@ -44,6 +44,11 @@ struct Analysis {
     bool reusable = false;
     std::vector<UnitOrigin> origins;
     std::string project; // the project context the program was loaded under (root + plan)
+    // Probe bases (D272): the ticket of the job that last checked `program`'s disk view (loaded
+    // it, or revalidated it in base_blocker) and the open-document paths it saw then. Set by
+    // the main thread when the probe returns.
+    uint64_t disk_checked = 0;
+    std::vector<std::string> overlay_keys;
     // Bytes of composite type names the worker thread's interning table held when this analysis
     // finished (crux/stats, testing): a recheck must not let it grow edit after edit.
     size_t interned_type_name_bytes = 0;
@@ -128,10 +133,12 @@ int64_t analysis_holds();      // test holds begun inside a root recheck so far 
 // `base`: the document's latest earlier analysis (an older version, never read by the main
 // thread again), whose program a root recheck takes over when the rules allow (D241); an
 // interrupted recheck leaves it reusable. `focus`: a probe's cursor byte offset; a probe
-// recheck then checks only the root function body holding it (D270).
+// recheck then checks only the root function body holding it (D270). `trust_disk`: the base's
+// disk view is known current (D272, base_blocker).
 std::shared_ptr<Analysis> analyze(const fs::path& path, const std::string& text, int64_t version,
                                   const SourceProvider& overlays, const TargetDescription& target,
                                   bool probing = false,
                                   const std::shared_ptr<Analysis>& base = nullptr,
-                                  std::optional<size_t> focus = std::nullopt);
+                                  std::optional<size_t> focus = std::nullopt,
+                                  bool trust_disk = false);
 } // namespace crux::lsp

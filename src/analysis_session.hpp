@@ -26,9 +26,12 @@ std::vector<UnitOrigin> unit_origins(const Program& program, const SourceProvide
 // through an interrupted recheck, which forget_root_checking undoes), no unit but the root may
 // hold a diagnostic, every file-system probe the loader made must answer
 // the same now (as the loader asks it, open documents included), and every imported unit's text
-// must be what the loader would read now.
+// must be what the loader would read now. `trust_disk` (editor-r3d.md D272): the caller knows
+// no file changed on disk and the set of open documents is the same since `program`'s disk view
+// was last checked; the file-system probes and disk stamps are skipped then (open documents'
+// texts are still compared).
 std::string base_blocker(const Program& program, const std::vector<UnitOrigin>& origins,
-                         const SourceProvider& sources);
+                         const SourceProvider& sources, bool trust_disk = false);
 
 // Why the new root `module` (parsed and target-selected, the loader's input) cannot replace
 // units[0] of `program`; empty when it can: the same module identity under `plan`, the same

@@ -1358,6 +1358,34 @@ class LspTests(unittest.TestCase):
                 self.assertTrue(a)
                 self.assertEqual(a,b)
 
+    def test_completion_probe_trusts_disk_until_an_event(self):
+        # D272: a probe recheck skips the base's disk revalidation while no disk event arrived;
+        # an edit's analysis never does, so an external write without a watch event is seen by
+        # the next real check, and the watch event ends the probes' trust.
+        client,path=self.completion_client()
+        lib=self.root/'shapes'/'geometry.cx'
+        uses=self.COMPLETION_MAIN.replace('//BODY','    total = total + geo::fresh_limit;')
+        def check(text):
+            client.version+=1
+            client.notify('textDocument/didChange',{'textDocument':{'uri':uri(path),'version':client.version},
+                                                    'contentChanges':[{'text':text}]})
+            return errors(client.diagnostics(path,client.version))
+        self.assertNotEqual(check(uses),[],'fresh_limit does not exist yet')
+        self.complete(client,path,'    let r = geo::|;') # full probe: the next one's base
+        before=client.result('crux/stats',{})
+        self.complete(client,path,'    let r = |;')
+        after=client.result('crux/stats',{})
+        self.assertEqual(after['probe_disk_trusted']-before['probe_disk_trusted'],1)
+        lib.write_bytes((self.COMPLETION_LIBRARY+'pub const fresh_limit: i32 = 9;\n').encode())
+        self.assertEqual(check(uses),[],'the edit analysis read the external write')
+        client.notify('workspace/didChangeWatchedFiles',{'changes':[{'uri':uri(lib),'type':2}]})
+        before=client.result('crux/stats',{})
+        got={i['label'] for i in self.complete(client,path,'    let r = geo::|;')['items']}
+        after=client.result('crux/stats',{})
+        self.assertIn('fresh_limit',got)
+        self.assertEqual(after['probe_disk_trusted'],before['probe_disk_trusted'],'the event ends the trust')
+        self.assertEqual(client.stop(),0)
+
     def test_completion_details_docs_snippets_and_counters(self):
         client,path=self.completion_client()
         stats=client.result('crux/stats',{})

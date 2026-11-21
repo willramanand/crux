@@ -111,7 +111,7 @@ std::vector<UnitOrigin> unit_origins(const Program& program, const SourceProvide
 }
 
 std::string base_blocker(const Program& program, const std::vector<UnitOrigin>& origins,
-                         const SourceProvider& sources) {
+                         const SourceProvider& sources, bool trust_disk) {
     if (program.units.empty() || !program.structures || !program.enumerations) {
         return "unchecked";
     }
@@ -123,7 +123,9 @@ std::string base_blocker(const Program& program, const std::vector<UnitOrigin>& 
             return "import diagnostics";
         }
     }
-    for (const auto& probe : program.inputs_log) {
+    // D272: with the disk and the open-document set unchanged, every probe answers as before.
+    for (size_t i = 0; !trust_disk && i < program.inputs_log.size(); ++i) {
+        const auto& probe = program.inputs_log[i];
         if (loader_answer(probe, sources) != probe.result) {
             return "inputs";
         }
@@ -139,6 +141,9 @@ std::string base_blocker(const Program& program, const std::vector<UnitOrigin>& 
                 return "import changed";
             }
             continue;
+        }
+        if (trust_disk && origin.stamped) {
+            continue; // D272: read from disk, which did not change
         }
         const auto now = origin.stamped ? stamp(source.path) : std::nullopt;
         if (!now || now->first != origin.size || now->second != origin.time) {

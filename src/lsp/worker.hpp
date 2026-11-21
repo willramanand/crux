@@ -15,6 +15,7 @@ struct AnalysisJob {
     const TargetDescription* target = nullptr;
     bool probing = false;
     std::optional<size_t> focus; // a probe's cursor byte offset (D270)
+    bool trust_disk = false;     // the base's disk view is current (D272)
     // The document's latest earlier analysis (an older version) for a root recheck (D241):
     // from submission on, only the worker touches its program.
     std::shared_ptr<Analysis> base;

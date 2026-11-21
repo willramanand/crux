@@ -43,6 +43,7 @@ class Server {
         int64_t probe_hits = 0;          // completions whose probe the checker recorded
         int64_t probe_rechecks = 0;      // probes that rechecked the previous probe's root (D256)
         int64_t probe_body_rechecks = 0; // of those, rechecks that skipped other bodies (D270)
+        int64_t probe_disk_trusted = 0;  // of those, rechecks that skipped disk revalidation (D272)
         std::map<std::string, int64_t> probe_fallbacks; // why an offered probe base was not reused
         // Workspace index (R3c.3): finished / cancelled builds, and of the latest finished one
         // the programs built and files indexed.
