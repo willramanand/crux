@@ -295,6 +295,12 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   `add_borrower` / `touch` holder index the same writes feed: O(1) per already-charged write), pairs in
   `footprint` (tables bound sees them). Charging 1 unit per new pair cost chain / depth / nloops3 8n
   +1.7-2.7% (over the +1% slice bound) for no query change. Alt: charge it (honest O(writes) term).
+- D417 (sp6g3, builder call; CLOSE_CHECK hook): the no-loan shortcut's hook scan skips a loan whose
+  root local closed earlier (not in the state, not closing now: an escape the store rejects in the
+  same pass) and is off the meter (the old scan charged 1 per loan through `outliving_loan`, which
+  also ran close C + crosscheck). H's real close scan is unchanged (it can meet such a loan only with
+  a loaned closing local, which needs an escaping store in that scope, raised first). Alt: filter
+  dead roots in H too (H == C then holds even under FAULT=close shapes); kept as the hook-only fix.
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
 - sp1 [S] Harness, no engine change. `CRUX_INTERNAL_BORROW_LOG=<dir>` in `check_borrow_functions` (:2707): one JSON
@@ -1134,7 +1140,20 @@ ctest 0 E9000, DENSE=1 forward-work 0 diffs, SPARSE 8n chain / depth / nloops3 <
   E9000; --oracle fast hard 0 soft 0 expected 4, slow hard 0 soft 0 expected 4 (slow with candidate
   CLOSE_CHECK: hard 4 = 2 bodies' E9000 close hook, pre-existing at sp6g2, debt); vs sp6base hard 0 soft
   105 expected 4; G8 borrow files clean (lane B project_symbolize.cpp errors pre-existing).
-- [ ] sp6g3 dovetail: H / C interleaved step for step on one meter, first done decides (access +
+- [x] sp6g3 soundness carry (split: 60 min box; dovetail / permits / bench -> sp6g3b).
+  Done (`r4ap-sp6g3`, D417): slow CLOSE_CHECK hard 4 (model_s1463 / model_s10685 E9000 'scope close
+  skipped a loan') = hook false alarm: sparse phase 2 enters the loop body with the fixpoint's
+  back-edge loan on a local of a sibling scope at the same depth (else-branch / inner-loop body),
+  closes the then-branch / earlier sibling before reaching the store that raises E0204; the hook's
+  depth scan (root scope >= level) took the dead-root loan for a skipped close. Verdict was right
+  (store E0204). Fix: `close_check_scan` skips loans whose root local is gone and not closing now
+  (D417). Reduced programs = test_sparse_c_side `close_sibling_branch` / `close_sibling_loop` (E9000
+  on old). Index completeness: FAULT=note_<site> (`NoteSite`, one per note_holder call site) ->
+  test_sparse_holder_index_fault shows CROSSCHECK E9000 for store / join_local / defer / retain;
+  field / reinstate / join_deferred: no user shape found (struct fields cannot hold references,
+  E0204; deferred join regions equal) -> debt. Fault::close skips only the body's first escaping
+  store (span start), not every sparse store.
+- [ ] sp6g3b dovetail: H / C interleaved step for step on one meter, first done decides (access +
   close); permits hook (CROSSCHECK: I7 permits == own + parents' permits per new reference); bench
-  nloops2 / reborrows / defers / indirect under SPARSE (4n/n <= 4.4 where §6 predicts linear); --oracle
-  fast + slow hard 0.
+  nloops2 (4n/n 6.05) / reborrows (14.15: prune dead listed keys) / defers / indirect under SPARSE
+  (4n/n <= 4.4 where §6 predicts linear); --oracle fast + slow hard 0.
