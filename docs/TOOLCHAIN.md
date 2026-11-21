@@ -25,7 +25,7 @@ The current file loader first resolves an exact module path; otherwise it resolv
 
 Compiler options retain the actual subcommand spelling: `cruxc check FILE`, `cruxc build FILE -o OUTPUT`, `--release`, `--format human|json`, `--timings FILE`, `--module-root DIRECTORY`, `--trace-resources`, `--source-plan FILE`, `--cache-root DIRECTORY`, `--error-limit N`. Illustrative `--check`/emit flags in the design are not extra implemented options. Source-plan and module-root modes are mutually exclusive. The compiler does not read manifests, resolve/fetch packages or execute native recipes.
 
-Project commands accept `--manifest-path PATH` (an existing manifest or directory), `--locked`, `--offline`, and `--format human|json` as applicable. `build`/`run` accept `-o`; `build`/`run`/`test` accept `--release`; `check`/`build`/`run`/`test` accept `--error-limit N`. Tests are sorted standalone root-package `tests/*.cx` programs compiled separately against the same dependencies. Zero exit means success; compilation/nonzero execution stops with failure. An empty set reports an empty list. Attribute-based language test discovery is future work.
+Project commands accept `--manifest-path PATH` (an existing manifest or directory), `--locked`, `--offline`, and `--format human|json` as applicable. `build`/`run` accept `-o`; `build`/`run`/`test` accept `--release` and `--debug[=none|lines|full]` (bare = `full`; forwarded to `cruxc build --debug=<level>`, which also takes `--remap-path-prefix=FROM=TO`); `check`/`build`/`run`/`test` accept `--error-limit N`. Tests are sorted standalone root-package `tests/*.cx` programs compiled separately against the same dependencies. Zero exit means success; compilation/nonzero execution stops with failure. An empty set reports an empty list. Attribute-based language test discovery is future work.
 
 Git/registry sources, download/prebuilt caches, native recipes/adapters/system providers, binding generation, C ABI execution, API/ABI/symbol queries, standalone library artifacts, publishing and cross compilation are explicitly unsupported. Reserved routes never silently dispatch to another provider. Configured-target checking is supported independently of native cross compilation; `TARGETS.md` documents profiles, built-in conditions and host separation. Both tools accept `--target PROFILE`, and the project tool forwards that exact profile to compiler checking. `FORMATTING.md` documents the implemented formatter separately.
 
@@ -39,7 +39,15 @@ entry = "src/main.cx"
 
 [dependencies]
 vortex_common = { path = "../vortex-common", version = "0.1.0" }
+
+[profile.dev]
+debug = "full"      # none | lines | full (default none until H1.4, D298)
+
+[profile.release]
+debug = "none"
 ~~~
+
+Debug level: `--debug` flag, else the root package's `[profile.dev]` / `[profile.release]` `debug`, else `none`. Only `dev` / `release` and the `debug` key exist; any other profile, key or value is `PKG0001`. Windows writes CodeView into `<exe>.pdb` beside the executable (retired by a debug-off build); Linux keeps DWARF 5 inside the executable. Each level has its own cache keys: changing it rebuilds, repeating it is a no-op.
 
 Defaults are `source_root="src"` and an existing `src/main.cx` or `src/lib.cx` entry. Versions currently mean optional exact local-package versions. Dependency keys are explicit source identifiers; package hyphens are not converted. Paths canonicalize for containment and deduplication. Cycles, conflicting aliases, missing sources, version mismatches, duplicate/colliding identities and unsupported provider/source fields fail explicitly. Limits: 256 MiB per manifest/lock, checked on read and before write, written via staged file + rename (the root legacy manifest/lock read by `crux migrate` stays 1 MiB); no package-count or dependency-depth cap (graph walks use an explicit stack). Legacy-lock migration keeps its 1..128 selection bound.
 

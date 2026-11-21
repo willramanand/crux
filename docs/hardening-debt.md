@@ -8,13 +8,13 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] all | G8 tidy, G7 perf-gate, G3 full ctest, G4 Linux, G10 TSan per step -> phase end only | gates.ps1 | fast mode
 - [ ] all | RED / mutant proofs for feature guards, seeded oracles, fuzz harnesses for new features | brief.md | fast mode
 
-- [ ] debug | H1.1 lldb break / panic-site check not run on WSL Linux (G4 not run in fast mode; Linux lldb-23 + DWARF 5 path untested) | tests/test_debugger.py lldb | H1.1
+- [x] debug | H1.1 lldb break / panic-site check not run on WSL Linux (G4 not run in fast mode; Linux lldb-23 + DWARF 5 path untested) | tests/test_debugger.py lldb | H1.1 (done H1.3a: WSL ext4 lldb-23, debug-info-* 7/7)
 - [ ] debug | G11 runs Windows `debugger-ext` only; Linux gdb case has no gate (D292) | scripts/gates.ps1 G11 | H1.1
 - [ ] debug | CU `isOptimized` always 0 (LoweringOptions has no O-level); set from --release | src/codegen/llvm_sink.cpp debug_file | H1.1
 - [ ] debug | `--emit-llvm` with debug != none writes TextSink text (no metadata), D75 wants the LLVM-printed module | src/main.cpp emit_llvm write | H1.1
-- [ ] debug | no-op context + `crux` forward of --debug / remap (D76 rest, D294) | src/noop.cpp, src/project_main.cpp | H1.1 -> H1.3
+- [x] debug | no-op context + `crux` forward of --debug / remap (D76 rest, D294) | src/noop.cpp, src/project_main.cpp | H1.1 -> H1.3 (done H1.3a: crux-input-3 debug + remap fields, crux forwards --debug; remap stays a cruxc flag)
 - [x] debug | drop helpers + `main` shim carry no subprogram / `!dbg` (plan: every instruction) | src/lowering/module.cpp emit_drop | H1.1 (done H1.2a: artificial subprograms)
-- [ ] debug | H1.2a lldb-vars not run on WSL Linux (DWARF path: typedef name, i8 as number untested) | tests/test_debugger.py check_vars | H1.2a
+- [x] debug | H1.2a lldb-vars not run on WSL Linux (DWARF path: typedef name, i8 as number untested) | tests/test_debugger.py check_vars | H1.2a (done H1.3a: passes, `view.corner.x` on DWARF)
 - [ ] debug | gdb / cdb variants of lldb-vars not written (debugger-ext, G11; cdb absent) | tests/test_debugger.py | H1.2a
 - [ ] debug | failed-link case of PDB staging untested (no partial PDB after a link error) | src/main.cpp staged_pdb | H1.2a
 - [ ] debug | no test that drop helper / shim subprograms are artificial (only post-pass verifier over corpus) | src/codegen/llvm_sink.cpp artificial_subprogram | H1.2a
@@ -22,8 +22,8 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] debug | struct / alias DI nodes have line 0 + file scope (no decl line, no module namespace) | src/codegen/llvm_sink.cpp debug_type | H1.2a
 - [x] debug | `if let` / arm bindings + statement locals get no variable record (2b) | src/lowering/statements.cpp statement_local | H1.2a (done H1.2b: if-let + arm bindings; checker temporaries stay unnamed)
 - [ ] debug | D289 DWARF variant parts (text-IR parse + named metadata) not tried (time box): DWARF uses D296 struct form, gdb / lldb show all payloads | src/codegen/llvm_sink.cpp debug_type | H1.2b
-- [ ] debug | H1.2b lldb-enums not run on WSL Linux (DWARF enum / forward-decl path untested) | tests/test_debugger.py check_enums | H1.2b
-- [ ] debug | H1.2c lldb-arrays not run on WSL Linux (DWARF array / view / `i32` signature names untested; H1.2 Linux check open) | tests/test_debugger.py check_arrays | H1.2c
+- [x] debug | H1.2b lldb-enums not run on WSL Linux (DWARF enum / forward-decl path untested) | tests/test_debugger.py check_enums | H1.2b (done H1.3a: passes unchanged)
+- [x] debug | H1.2c lldb-arrays not run on WSL Linux (DWARF array / view / `i32` signature names untested; H1.2 Linux check open) | tests/test_debugger.py check_arrays | H1.2c (done H1.3a: passes, C builtin names + `image lookup -v` FuncType on Linux)
 - [ ] debug | gdb / cdb variants of lldb-arrays not written (debugger-ext, G11; cdb + gdb absent) | tests/test_debugger.py | H1.2c
 - [ ] debug | fn pointer / fn value DI types: language has no `fn(...)` type yet (D297); add Pointer -> subroutine when it lands | src/lowering/debug_types.cpp | H1.2c
 - [ ] debug | arrays: zero-length `T[0]`, saturated-size arrays, array of `own T` into an open struct, `SliceMut` naming untested | src/lowering/debug_types.cpp | H1.2c
@@ -34,6 +34,13 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [x] debug | clang-tidy not run on H1.2a touched C++ (bash env lacks MSVC includes; G8 at phase end) | src/lowering/debug_types.cpp, src/codegen/llvm_sink.cpp, src/codegen/emit.cpp, src/main.cpp | H1.2a (done H1.2b: tidy with CRUX_HOST_INCLUDE; fixed module.cpp remap compare char sign, main.cpp concat)
 - [ ] debug | `char` DI type (DW_ATE_UTF) untested: no char literal syntax yet | src/codegen/llvm_sink.cpp debug_type | H1.2a
 - [ ] debug | RED for key field (lines build must not reuse none objects) not shown failing on old code (fast mode) | src/build_cache.cpp cgu_keys | H1.1
+- [ ] debug | PDB checked by existence only, no digest in the exe record / no-op products (D299; a replaced PDB of another build is trusted) | src/noop.cpp debug_pdb_missing | H1.3a
+- [ ] debug | CGU slot not per level: toggling levels relinks + rewrites CGU / input manifests each time (D299; objects reused from the store) | src/noop.cpp cache_slot | H1.3a
+- [ ] debug | Windows debug exe not byte-reproducible across relinks (PDB records the staged exe name `.x.crux-staged-<n>.exe`); ELF is (test checks ELF only) | src/main.cpp link_extra | H1.3a -> H1.4
+- [ ] debug | D79 dev default `full` not flipped (D298; waits for H1.4 budgets) | src/project_main.cpp debug_level | H1.3a
+- [ ] debug | `crux` does not forward `--remap-path-prefix` (cruxc flag only); `crux test` with --debug untested; no RED for the input-manifest level field (fast mode) | src/project_main.cpp | H1.3a
+- [ ] debug | clang-tidy not run on H1.3a touched C++ (fast mode, G8 phase end) | src/noop.cpp, src/project.cpp, src/project_main.cpp, src/main.cpp | H1.3a
+- [ ] debug | gdb absent in WSL (no sudo run): `debug-info-gdb` red, G11 Linux gdb case still unrun (D290 / D292) | tests/test_debugger.py gdb | H1.3a
 
 ## Review carries
 - [ ] lsp | D277 `::` respelling skips loader-phase diagnostics (E0110 / E0112 paths) and warnings; a local / field named like a module or import alias (`d.n` with alias `d`) is respelled | src/checker.cpp spell_item_paths | R3d.2b

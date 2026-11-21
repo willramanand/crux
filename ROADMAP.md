@@ -186,7 +186,7 @@ Why here: every later lowering feature ships its debug info from day one (rule a
       incl. checks, cleanup, panic calls; `--remap-path-prefix`. Check: G5 IR snapshot unchanged with debug off;
       `.text` identical debug on / off O0 + O2; scripted lldb + gdb (Linux), cdb (Win) break by file:line
       (done: G5 32/32, object code equal, lldb Win; gdb / cdb wait for install = G11, Linux lldb -> debt)
-- [ ] H1.2 [O] Types + variables (scalars, structs, enums, optionals, results, arrays, views, `own T`, refs,
+- [x] H1.2 [O] Types + variables (scalars, structs, enums, optionals, results, arrays, views, `own T`, refs,
       aliases), params + locals. Check: scripted debugger prints each kind = expected text, Win + Linux
       - [x] H1.2a scalars, structs, aliases, refs, params + locals (+ H1.1 review carry: remap, PDB staging,
         artificial subprograms); lldb Win, code equal none/lines/full O0 + O2; Linux lldb -> debt (D295)
@@ -196,8 +196,12 @@ Why here: every later lowering feature ships its debug info from day one (rule a
       - [x] H1.2c arrays, views, `own T`, real subroutine types (D293)
         (done: array + subrange, view `{ptr, len}`, signatures at full, lldb Win; fn pointer types wait for
         the language (D297); Linux lldb -> debt, so H1.2 stays open for the Linux run)
+      - (Linux run done H1.3a: WSL lldb-23 debug-info-* 7/7 after 3 DWARF-shaped expectation fixes)
 - [ ] H1.3 [O] Output + config: PDB / DWARF 5, `debug = none|lines|full` (manifest + `--debug`), cache key bump,
       `crux.natvis` + LLDB / GDB formatters. Check: cache invalidation tests; formatter output tests
+      - [x] H1.3a `[profile.dev|release] debug` + `crux --debug[=level]` forward, `crux-input-3` level-keyed
+        no-op (debug builds hit again), PDB beside exe (deleted -> relink); D298 default flip -> H1.4, D299
+      - [ ] H1.3b `crux.natvis` + LLDB / GDB formatters
 - [ ] H1.4 [S] Budgets (SH17): `benchmark_builds.py` debug rows (cold, one-body edit, link), byte-identical
       rebuild with debug, perf-gate counters. Check: A/B in `docs/PERFORMANCE.md` "H1"; met or named cause
 - [ ] H1.5 [O] Sanitizers: `--sanitize=address|fuzzer` for Crux programs + runtime variant, `crux fuzz`.

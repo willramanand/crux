@@ -137,6 +137,14 @@ frames + build id, symbolized out of process by delegating to llvm-symbolizer (D
     `DebugSignature` subroutine. Views are `{ptr: *T, len: usize}` structs named `Slice<T>` /
     `SliceMut<T>` (as stored); H1.3 formatters show them as element lists. Alt: DWARF `DW_TAG_array_type`
     with a `DW_AT_count` expression over `len` (Fortran-style; lldb / CodeView support is thin).
+- D298 (3a): D79 default flip (dev = `full`) deferred to H1.4: 3a keeps both profile defaults `none` until
+    the budgets (SH17) are measured, so every existing `crux build` / test / perf row stays debug off.
+    Precedence: `--debug[=level]` flag > root package `[profile.dev|release] debug` > `none`; bare
+    `--debug` = `full`; dependency packages' profiles are validated but ignored (Cargo rule). Alt: flip now.
+- D299 (3a): the CGU cache slot is not keyed by level (one slot per output): a revisited level reuses
+    its objects from the content store, but its CGU manifest (+ input manifest) is replaced on each level
+    change, so toggling relinks every time. A PDB is checked by existence only (no digest in the exe record
+    yet): deleted -> relink, objects reused. Alt: per-level slots (`crux-cache-6`) + PDB digest (H1.3b / H1.4).
 
 ## File map
 - New: `src/codegen/debug_info.{hpp,cpp}` (DIBuilder wrapper, type cache per CGU), `runtime/debug/crux.natvis`,
@@ -270,6 +278,19 @@ Opus `builder`: 1, 2, 3, 5, 6, 7; Sonnet: 4. Reviewer high: 1, 2, 5, 6, 7; mediu
   `(long long (*)(Slice<i32>, long long))`, `&reset` -> `(void (*)(arrays::Pair *))` (`&main` is
   ambiguous with the C shim). Tests: `debug-info-lldb-arrays` (fast), `code` adds arrays.cx, `corpus`
   at full O0 + O2. G5 40/40 identical (frozen examples + debugger fixtures, base = carry commit).
+- 3a (`h1-3a-config`): Linux carry first: WSL ext4 lldb-23 run of `debug-info-*` (all values right);
+  three Windows-shaped expectations fixed: DWARF `&T` read with `.` (`view.corner.x`), lldb maps DWARF
+  base types to clang builtins (`int[4]`, `long`), `p &total` cannot evaluate in a PIE (`$` link name)
+  -> `image lookup -v -n total` FuncType `"long (struct Slice<i32>, long)"`. H1.2 closed. Config:
+  `Package::debug_dev|debug_release` (project.cpp bounded enum, PKG0001: unknown profile / key / value,
+  value never echoed); `crux --debug[=level]` (PKG0001 bad value, build/run/test only) forwards
+  `--debug=<level>` only when != none. No-op: `NoopRequest::debug|remap` context fields (`crux-input-3`),
+  D294 bypass removed (debug builds write + hit their input manifest); `debug_pdb_missing` (noop.hpp)
+  -> no-op miss + exe-record miss = relink. cruxc help lists `--debug` / `--remap-path-prefix`. Windows
+  debug exes are not byte-reproducible across relinks (PDB records the staged exe name; ELF is) -> H1.4.
+  Tests: `test_project.py` `test_debug_levels_rebuild_and_reuse` (none -> lines -> full -> none, same
+  level = hit, PDB beside exe / retired / deleted -> relink), `test_debug_manifest_profile` (8 bad
+  manifests, 3 bad flags, flag wins); Win + Linux.
 - 4: A/B table. 5: captured link lines. 6: CFI measurement (D86), audit link.
 
 ## Feasibility audit (H1.0)
