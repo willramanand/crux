@@ -17,7 +17,8 @@ WORK = Path(sys.argv[2]).resolve()
 WORK.mkdir(parents=True, exist_ok=True)
 sys.argv[1:] = sys.argv[3:]
 METRICS = {"cold_first_diagnostics", "hover", "definition", "completion", "document_symbol", "formatting",
-           "edit_diagnostics"}
+           "edit_diagnostics", "workspace_index_warm", "signature_help", "highlight", "references",
+           "prepare_rename", "semantic_tokens_full", "semantic_tokens_range", "inlay_hints"}
 
 
 class Helpers(unittest.TestCase):
@@ -28,6 +29,26 @@ class Helpers(unittest.TestCase):
         self.assertEqual(bench.percentile([7.0], 0.95), 7.0)
         self.assertEqual(bench.percentile([3, 1, 2], 0.5), 2)
         self.assertEqual(bench.percentile([1, 2, 3, 4], 0.95), 4)
+
+    def test_check_budgets_names_each_miss(self):
+        budgets = json.loads((ROOT / "benchmarks" / "budgets.json").read_text(encoding="utf-8"))
+        self.assertEqual(budgets["lsp"]["case"], "100k")
+        rows = budgets["lsp"]["p95_ms"]
+        report = {"cases": [{"case": "100k", "peak_rss_mib": 100.0,
+                             "metrics": {name: {"n": 1, "p95": budget} for name, budget in rows.items()}}]}
+        self.assertEqual(bench.check_budgets(report, budgets), [])  # p95 == budget is met
+        report["cases"][0]["metrics"]["completion"]["p95"] = 41.5
+        del report["cases"][0]["metrics"]["references"]
+        report["cases"][0]["peak_rss_mib"] = 4096.0
+        self.assertEqual(bench.check_budgets(report, budgets),
+                         ["completion: p95 41.50 ms > 40 ms", "references: not measured (budget 100 ms)",
+                          "peak_rss_mib: 4096.0 > 2048"])
+        self.assertEqual(bench.check_budgets({"cases": []}, budgets), ["case 100k: not in the report"])
+        saved = WORK / "judge.json"
+        saved.write_text(json.dumps(report), encoding="utf-8")
+        with mock.patch("builtins.print"):
+            self.assertEqual(bench.main(["--check", str(ROOT / "benchmarks" / "budgets.json"),
+                                         "--from", str(saved)]), 1)
 
     def test_summary(self):
         self.assertEqual(bench.summary([]), {"n": 0})

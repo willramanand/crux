@@ -13,14 +13,18 @@ Per case (wall ms, measured at the client, request -> response):
   edit_diagnostics        --edits non-import didChange edits (indent a body line, then undo) ->
                           publishDiagnostics of that version
 plus `crux/stats` (deterministic counters; the server runs with crux.testing) and the server's
-peak RSS. Budgets are checked at phase ends only (D210); this script records, it does not judge.
+peak RSS. Budgets are judged at phase ends only (D210), by --check (below). R3c rows: signature_help,
+highlight, references, prepare_rename (same positions), semantic_tokens_full / _range (50 lines),
+inlay_hints (whole doc), workspace_index_warm (initialize -> crux/stats workspace_fresh, one sample).
 
 Timing on a shared host (memory `shared-bench-host`): pass --lease to hold the host lease
 (scripts/host_lease.py) for the timed block; it is renewed before every case (yielding to a waiter).
 
 Usage: lsp_bench.py --crux PATH [--cases 10k,100k,std] [--work DIR] [--out FILE]
                     [--samples N] [--edits N] [--starts N] [--build LABEL]
-                    [--lease PATH --lease-owner NAME]
+                    [--lease PATH --lease-owner NAME] [--check benchmarks/budgets.json]
+       lsp_bench.py --check benchmarks/budgets.json --from REPORT   (judge a saved report)
+--check judges the budget case's p95 rows + peak RSS against budgets.json `lsp` (D209); exit 1 on a miss.
 """
 import argparse
 import contextlib
@@ -206,12 +210,12 @@ class Server:
             if predicate(message):
                 return message
 
-    def request(self, method, params):
+    def request(self, method, params, refusal_ok=False):
         self.next_id += 1
         ident = self.next_id
         self.send({"jsonrpc": "2.0", "id": ident, "method": method, "params": params})
         response = self.wait(lambda m: m.get("id") == ident and "method" not in m)
-        if "error" in response:
+        if "error" in response and not refusal_ok:
             raise RuntimeError(f"{method}: {response['error']}")
         return response.get("result")
 
@@ -296,8 +300,15 @@ def run_case(crux, case, samples, edits, starts):
         cold.append(ms(start))
         server.stop()
     metrics["cold_first_diagnostics"] = summary(cold)
+    start = time.perf_counter()
     server, document, first = open_server(crux, case, text)
     try:
+        # Workspace index warm (D209 5 s): initialize -> crux/stats reports the index fresh.
+        while not server.request("crux/stats", {}).get("workspace_fresh"):
+            if time.perf_counter() - start > TIMEOUT_S:
+                raise RuntimeError(f"{case['case']}: workspace index never became fresh")
+            time.sleep(0.005)
+        metrics["workspace_index_warm"] = summary([ms(start)])
         errors = [d for d in first["params"]["diagnostics"] if d.get("severity") == 1]
         if errors:
             # Every case is a valid program; errors mean a broken setup, not a slow server.
@@ -311,9 +322,30 @@ def run_case(crux, case, samples, edits, starts):
                 server.request(method, {"textDocument": {"uri": document}, "position": where})
                 timings.append(ms(start))
             metrics[name] = summary(timings)
+        # R3c requests at the same positions (the warm workspace index answers references).
+        for name, method, params in (
+                ("signature_help", "textDocument/signatureHelp", {}),
+                ("highlight", "textDocument/documentHighlight", {}),
+                ("references", "textDocument/references", {"context": {"includeDeclaration": True}}),
+                ("prepare_rename", "textDocument/prepareRename", {})):
+            timings = []
+            for where in positions:
+                start = time.perf_counter()
+                # A refusal (prepareRename on a keyword-adjacent / builtin name) is an answer too.
+                server.request(method, {"textDocument": {"uri": document}, "position": where} | params,
+                               refusal_ok=name == "prepare_rename")
+                timings.append(ms(start))
+            metrics[name] = summary(timings)
+        lines = text.count("\n")
+        window = body_line(text)
+        whole = {"start": {"line": 0, "character": 0}, "end": {"line": lines + 1, "character": 0}}
+        screen = {"start": {"line": window, "character": 0}, "end": {"line": window + 50, "character": 0}}
         for name, method, params in (
                 ("document_symbol", "textDocument/documentSymbol", {}),
-                ("formatting", "textDocument/formatting", {"options": {"tabSize": 4, "insertSpaces": True}})):
+                ("formatting", "textDocument/formatting", {"options": {"tabSize": 4, "insertSpaces": True}}),
+                ("semantic_tokens_full", "textDocument/semanticTokens/full", {}),
+                ("semantic_tokens_range", "textDocument/semanticTokens/range", {"range": screen}),
+                ("inlay_hints", "textDocument/inlayHint", {"range": whole})):
             timings = []
             for _ in range(samples):
                 start = time.perf_counter()
@@ -343,9 +375,29 @@ def run_case(crux, case, samples, edits, starts):
             "stats": stats, "peak_rss_mib": rss}
 
 
+def check_budgets(report, budgets):
+    """D209 rows (budgets.json `lsp`): p95 of each named metric on the budget case, plus peak RSS.
+    Returns the miss lines (empty = all met); a budgeted metric the report lacks is a miss."""
+    lsp = budgets["lsp"]
+    cases = {case["case"]: case for case in report["cases"]}
+    case = cases.get(lsp["case"])
+    if case is None:
+        return [f"case {lsp['case']}: not in the report"]
+    misses = []
+    for name, budget in lsp["p95_ms"].items():
+        metric = case["metrics"].get(name)
+        if metric is None or not metric["n"]:
+            misses.append(f"{name}: not measured (budget {budget} ms)")
+        elif metric["p95"] > budget:
+            misses.append(f"{name}: p95 {metric['p95']:.2f} ms > {budget} ms")
+    if case["peak_rss_mib"] is not None and case["peak_rss_mib"] > lsp["peak_rss_mib"]:
+        misses.append(f"peak_rss_mib: {case['peak_rss_mib']} > {lsp['peak_rss_mib']}")
+    return misses
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
-    parser.add_argument("--crux", required=True, type=Path)
+    parser.add_argument("--crux", type=Path)
     parser.add_argument("--cases", default="10k,100k,std")
     parser.add_argument("--work", type=Path, default=Path("C:/repos/tmp/lsp-bench") if os.name == "nt"
                         else Path.home() / "tmp" / "lsp-bench")
@@ -356,7 +408,17 @@ def main(argv=None):
     parser.add_argument("--build", default="unknown", help="label, e.g. Release / Debug")
     parser.add_argument("--lease", type=Path)
     parser.add_argument("--lease-owner", default=f"crux-{sys.platform}-{platform.node()}-{os.getpid()}")
+    parser.add_argument("--check", type=Path, metavar="BUDGETS",
+                        help="benchmarks/budgets.json: judge the `lsp` section (D209); exit 1 on a miss")
+    parser.add_argument("--from", dest="report", type=Path, metavar="REPORT",
+                        help="with --check: judge an existing report instead of running")
     args = parser.parse_args(argv)
+    if args.report:
+        if not args.check:
+            parser.error("--from needs --check")
+        return judge(json.loads(args.report.read_text(encoding="utf-8")), args.check)
+    if not args.crux:
+        parser.error("--crux is required (unless --check --from REPORT)")
     args.work.mkdir(parents=True, exist_ok=True)
     cases = []
     for name in args.cases.split(","):
@@ -396,7 +458,15 @@ def main(argv=None):
     for case in results:
         line = ", ".join(f"{name} p50 {m['p50']:.2f} p95 {m['p95']:.2f}" for name, m in case["metrics"].items() if m["n"])
         print(f"{case['case']}: {line}; rss {case['peak_rss_mib']} MiB")
-    return 0
+    return judge(report, args.check) if args.check else 0
+
+
+def judge(report, budgets_path):
+    misses = check_budgets(report, json.loads(Path(budgets_path).read_text(encoding="utf-8")))
+    for miss in misses:
+        print(f"budget miss: {miss}")
+    print("lsp budgets: " + (f"{len(misses)} miss" if misses else "all met"))
+    return 1 if misses else 0
 
 
 if __name__ == "__main__":

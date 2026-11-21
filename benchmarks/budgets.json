@@ -51,5 +51,24 @@
     "link-only": 300
    }
   }
+ },
+ "lsp": {
+  "source": "docs/architecture/editor-tooling-r3.md D209 (p95 ms, Release, 100k gen project, active doc mid-DAG); judged by scripts/lsp_bench.py --check",
+  "case": "100k",
+  "p95_ms": {
+   "hover": 15,
+   "definition": 15,
+   "signature_help": 15,
+   "highlight": 15,
+   "completion": 40,
+   "edit_diagnostics": 60,
+   "semantic_tokens_full": 20,
+   "semantic_tokens_range": 5,
+   "references": 100,
+   "prepare_rename": 100,
+   "cold_first_diagnostics": 1500,
+   "workspace_index_warm": 5000
+  },
+  "peak_rss_mib": 2048
  }
 }
