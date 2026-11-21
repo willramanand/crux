@@ -70,7 +70,7 @@ Choice per library still confirmed in its std module design doc (std-standards: 
    separately compiled Crux units that each call the vendored one (IR-level like D-C2 until `export C`, M3).
    Check: links with no duplicate symbol, each caller reaches its own copy (marker values), O0 + O2.
 4. **AWS-LC.** Native prefix build, libcrypto + libssl (C, libssl C++ per D-C24); slices 1-2 ship no asm
-   (OPENSSL_NO_ASM), Windows asm through NASM + Linux `.S` = slice 3 (D-C25). Check:
+   (OPENSSL_NO_ASM), Windows asm through NASM + Linux `.S` = slice 3b (D-C25; slice 3a = review carry). Check:
    `--check-symbols` clean; host-linked OpenSSL-named stub + prefixed AWS-LC coexist (clash gate case);
    AWS-LC `crypto_test` / `ssl_test` pass in CI (C++ tests, not shipped); size + build time recorded.
 5. **curl + nghttp2 + c-ares.** Own rename; curl built against prefixed AWS-LC headers. Check: symbol check
@@ -156,28 +156,39 @@ symbol check as a hard gate. Phase end: clash gate + all vendor ctests green on 
 - D-C23: AWS-LC 5.12.0 pinned (2026-10-23 release, 4 weeks old at pin), archive name `aws-lc-5.12.0.a`
   holds libcrypto only; libssl gets its own archive in slice 2. Alt: newest 5.15.0 (5 days old).
 - D-C24: libssl (C++ upstream) ships as `aws-lc-ssl-<ver>.a`, compiled `-fno-exceptions -fno-rtti` in
-  upstream's no-C++-runtime mode (no `BORINGSSL_ALLOW_CXX_RUNTIME`), MSVC STL `_USE_STD_VECTOR_ALGORITHMS=0`.
-  The C++-symbol check relaxes for that archive only: defined C++ names must be inside
-  `bssl::crux_aws_lc_<maj>_<min>` (BORINGSSL_PREFIX inline namespace), or global-scope names whose outer
-  identifier pass 2 renames by macro like a C global (`struct ssl_st` ctor / dtor, `lh_*_call_*` inline
-  helpers, two global-namespace upstream functions), or defined `std::` header-only instantiations
-  (`std::atomic<int>` members, COMDAT) and the clang MSVC-ABI deleting-dtor helpers
-  (`__global_delete`, no `operator delete` reference); every undefined C++ name (operator new / delete,
-  `__cxa_*`, `std::` runtime) still fails. Result: zero C++ runtime references on COFF and ELF; a plain
-  C driver links it. Alt: keep libssl out (TLS through another engine), or allow the C++ runtime.
-  User review. Slice 3a: the namespace match is anchored (Itanium encoding must open with the nested
-  name `N4bssl16crux..`, special / thunk / guard / local forms allowed; MSVC: `@crux_..@bssl@@` and not
-  a global-scope `?name@@` form, since template args carry `@@` too), so a free function taking a bssl
-  parameter fails. COFF linker
-  directives: MSVC STL headers stamp each libssl object `/DEFAULTLIB:libcpmt.lib` + `/FAILIFMISMATCH`
-  `RuntimeLibrary=MT_StaticRelease` / `_ITERATOR_DEBUG_LEVEL=0` / `_MSC_VER=1900` / `annotate_*=0` (a `/MD`, debug or ASan host
-  would fail LNK2038). Neither `-fms-omit-default-lib` nor `_HAS_EXCEPTIONS=0` removes them (header
-  pragmas; only `_CRTBLD` does, too broad), so the build rewrites `.drectve` after each C++ compile
-  (`llvm-objcopy`): STL pins dropped, CRT-neutral UCRT ones kept (`_CRT_STDIO_ISO_WIDE_SPECIFIERS=0`,
-  `/alternatename:_Avx2WmemEnabled..`, `/INCLUDE:` kept), anything else refused; `check_symbols` refuses
-  every other directive on any archive, `/INCLUDE:<sym>` only when `<sym>` is `_tls_used` or defined by
-  the archive (libcrypto thread_win.c TLS callback, clang `__empty_global_delete`). Alt: `-D_ALLOW_*_MISMATCH` + keep `/DEFAULTLIB:libcpmt` (host pulls the
-  static C++ lib), or drop STL headers from libssl (patch upstream).
+  upstream's no-C++-runtime mode (no `BORINGSSL_ALLOW_CXX_RUNTIME`), MSVC STL
+  `_USE_STD_VECTOR_ALGORITHMS=0`. The C++-symbol check relaxes for that archive only: defined C++ names
+  must be inside `bssl::crux_aws_lc_<maj>_<min>` (BORINGSSL_PREFIX inline namespace), or global-scope
+  names whose outer identifier pass 2 renames by macro like a C global (`struct ssl_st` ctor / dtor,
+  `lh_*_call_*` inline helpers, two global-namespace upstream functions), or listed `std::` header-only
+  instantiations (COMDAT) and the clang MSVC-ABI deleting-dtor helpers (`__global_delete`, no
+  `operator delete` reference); every undefined C++ name (operator new / delete, `__cxa_*`, `std::`
+  runtime) still fails. Result: zero C++ runtime references on COFF and ELF; a plain C driver links it.
+  Alt: keep libssl out (TLS through another engine), or allow the C++ runtime. User review.
+  Slice 3a: the namespace match is anchored (Itanium encoding must open with the nested name
+  `N4bssl16crux..`, special / thunk / guard / local forms allowed; MSVC: `@crux_..@bssl@@` and not a
+  global-scope `?name@@` form, since template args carry `@@` too), so a free function taking a bssl
+  parameter fails. COFF linker directives: MSVC STL headers stamp each libssl object
+  `/DEFAULTLIB:libcpmt.lib` + `/FAILIFMISMATCH` `RuntimeLibrary=MT_StaticRelease` /
+  `_ITERATOR_DEBUG_LEVEL=0` / `_MSC_VER=1900` / `annotate_*=0` (a `/MD`, debug or ASan host would fail
+  LNK2038). Neither `-fms-omit-default-lib` nor `_HAS_EXCEPTIONS=0` removes them (header pragmas; only
+  `_CRTBLD` does, too broad), so the build rewrites `.drectve` after each C++ compile (`llvm-objcopy`):
+  STL pins dropped, CRT-neutral UCRT ones kept (`_CRT_STDIO_ISO_WIDE_SPECIFIERS=0`,
+  `/alternatename:_Avx2WmemEnabled..`, `/INCLUDE:` kept), anything else refused; `check_symbols`
+  refuses every other directive on any archive, `/INCLUDE:<sym>` only when `<sym>` is `_tls_used` or
+  defined by the archive (libcrypto thread_win.c TLS callback, clang `__empty_global_delete`); a
+  readobj failure or unparsable output refuses (fail closed). Alt: `-D_ALLOW_*_MISMATCH` + keep
+  `/DEFAULTLIB:libcpmt` (host pulls the static C++ lib), or drop STL headers from libssl (patch
+  upstream).
+  Slice 3b: the `std::` exemption is an exact allow-list (`std_header_only`), taken from nm on the real
+  archives: MSVC STL `std::atomic<int>` ctor, `_Atomic_integral<int,4>::fetch_add`,
+  `_Atomic_storage<int,4>::load` (refcounts); libstdc++ `std::unique_ptr<bssl::T,
+  bssl::internal::Deleter>` reset / dtor / move-assign (MSVC's copies match the namespace substring).
+  Why stripping the RuntimeLibrary / `_ITERATOR_DEBUG_LEVEL` pins is sound: those pins guard STL
+  objects whose layout or code changes with the CRT flavor / debug level (containers, iterators,
+  runtime calls); the allowed instantiations are an `int` atomic and a pointer holder whose layout is
+  the same in every flavor, and every other `std::` definition now fails the build, so a future STL
+  use that would make the pins matter is refused instead of silently mislinked.
 
 ## Notes
 
@@ -265,7 +276,7 @@ symbol check as a hard gate. Phase end: clash gate + all vendor ctests green on 
   clang-23): `crypto_test` 3096 pass / 1 skip (80 s run), `ssl_test` 2607 pass / 49 skip; `vendor-aws-lc` 19/19. Numbers: libcrypto 5.07 MB,
   libssl 1.39 MB (293 objects, 4227 C names renamed), both archives 40 s wall (Windows, 2 passes incl.
   extract). Asm (Windows NASM + Linux `.S` + s2n-bignum, nasm `.inc` / asm prefix headers, perf A/B,
-  D-C25) = slice 3.
+  D-C25) = slice 3b (slice 3 split: 3a = slice 2 review carry, 3b = asm).
 - Step 4 slice 3a (`c-vendor-4c`, slice 2 review carry): anchored namespace match + COFF `.drectve`
   policy (D-C24 slice 3a text). Directives found in the real pass-1 objects (Windows, libcrypto +
   libssl): 41x `_CRT_STDIO_ISO_WIDE_SPECIFIERS=0` + `_Avx2WmemEnabled` alternatename (UCRT
