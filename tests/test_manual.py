@@ -143,7 +143,13 @@ def parse_chapter(path: Path) -> tuple[list[Block], list[str]]:
 
 def mode_of(attrs: dict[str, str | None]) -> str:
     """check | error | run | ignore; ValueError on a contradictory attribute set."""
+    modes = [k for k in attrs if k not in ("file", "compile", "ignore")]
+    if "compile" in attrs and modes:
+        raise ValueError(f"compile cannot combine with {' / '.join(modes)}")
     if "ignore" in attrs:
+        if modes or "compile" in attrs:
+            others = " / ".join(k for k in attrs if k not in ("file", "ignore"))
+            raise ValueError(f"ignore cannot combine with {others}")
         return "ignore"
     if "expect-error" in attrs:
         if "run" in attrs or any(k in attrs for k in RUN_ATTRS):
@@ -283,12 +289,16 @@ def run_group(group: list[Block], cruxc: list[str], work: Path, cache: Path, rep
     chapter_dir.mkdir(parents=True, exist_ok=True)
     entry = "main.cx"
     extra: list[str] = []
+    seen: set[str] = set()
     for block in group:
         name = "main.cx"
         if multi:
             name = safe_relative(block.attrs["file"] or "")
             if name is None:
                 return f"bad file= path {block.attrs['file']!r}"
+            if name.casefold() in seen:  # the later block would silently overwrite the earlier one
+                return f"duplicate file= path {block.attrs['file']!r} in one group"
+            seen.add(name.casefold())
         target = chapter_dir / name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(block.code, encoding="utf-8", newline="\n")

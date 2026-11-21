@@ -105,6 +105,25 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual((report.blocks, report.passed, report.failed), (3, 0, 3))
         self.assertEqual(report.summary(), "3 blocks, 0 pass, 3 fail, 0 ignored")
 
+    def test_contradictory_attrs_are_rejected(self):
+        """fail-on-old: `compile run` and a repeated file= path in one group were accepted."""
+        one = "module lib::one;\n\npub fn value(): i32 {\n    return 1;\n}\n"
+        main = "module app;\n\nimport lib::one;\n\nfn main(): i32 {\n    return one::value();\n}\n"
+        text = ("# t\n\n```crux compile run\nmodule a;\n\nfn main() {\n}\n```\n\n"
+                "```crux ignore expect-error=E0102\nmodule a;\n```\n\n"
+                f"```crux file=lib/one.cx\n{one}```\n\n```crux file=lib/one.cx\n{one}```\n\n"
+                f"```crux run expect-exit=1 file=main.cx\n{main}```\n")
+        with tempfile.TemporaryDirectory(dir=WORK.parent) as raw:
+            docs = Path(raw)
+            (docs / "contra.md").write_text(text, encoding="utf-8", newline="\n")
+            report = run_real(docs, "contra")
+        joined = "\n".join(report.failures)
+        self.assertEqual(len(report.failures), 3, report.failures)
+        self.assertIn("compile cannot combine with run", joined)
+        self.assertIn("ignore cannot combine with expect-error", joined)
+        self.assertIn("duplicate file= path 'lib/one.cx'", joined)
+        self.assertEqual((report.blocks, report.passed, report.ignored), (5, 0, 0))
+
     def test_expect_output_against_stub(self):
         WORK.mkdir(parents=True, exist_ok=True)
         stub = WORK / "stub_cruxc.py"

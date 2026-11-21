@@ -55,9 +55,9 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 
 - [ ] manual | doc-test runner: no Linux run (G4 not run; cache already private via `--cache-root WORK/cache`); no timeout / multi-file negative tests beyond `file=../`; block count not capped | tests/test_manual.py | M step 1
 - [ ] manual | `expect-output` only stub-tested: activate with a real chapter block once a print / stdout builtin lands | tests/test_manual.py check_block | M step 1
-- [ ] manual | `expect-panic` matches `: TEXT` anywhere in stderr -> a compile diagnostic message could match; anchor to the `P0001:` panic line | tests/test_manual.py:185 | M step 1 review
-- [ ] manual | a failing file= group counts as one failure (N blocks); blocks with an unknown attribute are not counted in `blocks` | tests/test_manual.py:217-233 | M step 1 review
-- [ ] manual | contradictory attrs accepted: `compile run`, duplicate `file=` path inside one group (later block overwrites) | tests/test_manual.py parse_attrs / mode_of / run_group | M step 1 review
+- [x] manual | `expect-panic` matches `: TEXT` anywhere in stderr -> a compile diagnostic message could match; anchor to the `P0001:` panic line | tests/test_manual.py:185 | M step 1 review (done C nits 1)
+- [x] manual | a failing file= group counts as one failure (N blocks); blocks with an unknown attribute are not counted in `blocks` | tests/test_manual.py:217-233 | M step 1 review (done C nits 1)
+- [x] manual | contradictory attrs accepted: `compile run`, duplicate `file=` path inside one group (later block overwrites) | tests/test_manual.py parse_attrs / mode_of / run_group | M step 1 review (done C nits 1: also `ignore` + a mode)
 - [x] manual | `--docs` as last arg without a value -> IndexError, not usage text | tests/test_manual.py:278 | M step 1 review (done M phase end)
 - [ ] manual | invalid-annotation blocks (12-targets E0120 / E0121) cannot pass `crux fmt --check` (FMT0003, unformattable by design); runner has no fmt check anyway | docs/manual/12-targets.md | M step 2 slice 3
 - [ ] doc | doc_comment: no CRLF fixture, no BOM-first-line module doc test, no tag-inside-indented-fence (`  ````) case; block size / tag count not capped | src/doc/doc_comment.cpp, tests/doc_comment.cpp | M step 5
