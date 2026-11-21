@@ -331,7 +331,8 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] H1 | H1.7: G10 TSan, G5 IR snapshot + `CRUX_INTERNAL_SINK_CHECK`, G6 escapes not run at the phase end | scripts/gates.ps1 | H1.7 -> HX1
 - [ ] H1 | H1.7: G9 paired Release A/B vs 0.3.14 not run (H1.4 A/B in PERFORMANCE.md "H1" stands); Release suite O0 + O2 with `full` default not run | PERFORMANCE.md, debug-sanitizers.md ### 7 | H1.7 -> HX1
 - [ ] H1 | H1.7: long fuzz (fuzz_symbolize 1 h per host, Windows libFuzzer) not run; only the 6c 10 min Linux run | tests/fuzz/fuzz_symbolize.cpp | H1.7 -> HX1
-- [ ] H1 | H1.7: G11 cdb (Windows debugger-ext) not rerun on the tip (Linux gdb G11 green); natvis still never rendered in VS (sign-off) | scripts/gates.ps1 G11 | H1.7
+- [ ] H1 | H1.7: natvis still never rendered in VS / VS Code (G11 cdb + Linux gdb green on the tip; VS = sign-off) | runtime/debug/crux.natvis | H1.7
+- [ ] H1 | H1.7 G3 Win 91/94: the 3 fails are the known main ones (conformance + ir-sink-equivalence = `test_package_integrity` spec_v0 pin, line above D3 slice 7; gen-project cold-build exe digests, afed3b0 line) | tests/test_compiler.py, tests/test_gen_project.py | H1.7
 - [ ] symbolize | D529: 0-override + ms-text tests are Linux-only (fake symbolizers are #! scripts); no Windows case | tests/test_project.py test_symbolize_bounds_with_fake_symbolizer | H1.7
 - [ ] docs D3.1 | spec_rules.py matcher = word / code-span containment (D385); no fuzz, no test of the link validator beyond the ctest run; a paraphrase can pass with >= 75 % shared words | scripts/spec_rules.py
 - [ ] docs D3.1 | `.gitattributes` still lists D2-archived paths (Cairn_* files, original/*, Crux_Package_Management_Agent_Update.md, now under docs/archive/) -> their `-text` no longer applies (all LF today) | .gitattributes
