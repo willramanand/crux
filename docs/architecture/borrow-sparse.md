@@ -564,7 +564,7 @@ Alternatives (honest call):
 Slices (Opus, check each; "bench" = borrow_bench units under SPARSE=1, 4n/n <= 4.4; diff vs base = fast, hard 0):
 - [x] sp6a [O] RefSet wrapper, eager only; script tags 53 sites (table in Notes). Check: unit diffs 0 vs 735f079 build
   (`C:\repos\tmp\r4ap\sp6base`), perf gate exact, fast ctest + CROSSCHECK 0 E9000.
-- [ ] sp6b [S] env `CRUX_INTERNAL_BORROW_SPARSE=1` (opt-in, dies sp6j) + DENSE=1; `borrow_diff --oracle`; ctest
+- [x] sp6b [S] env `CRUX_INTERNAL_BORROW_SPARSE=1` (opt-in, dies sp6j) + DENSE=1; `borrow_diff --oracle`; ctest
   `borrow-diff` (fast; slow label = model slow). Check: harness test oracle 0 diffs + forced-diff env > 0.
 - [ ] sp6c [O] 2 phases + validation (SPARSE=1, eager). Check: --oracle hard 0, one-error code + span 0; fast ctest
   SPARSE=1 (allowed: E0002 message units); `forward-work` gains `phase2=` `validations=` (eager: 0, asserted).
@@ -619,3 +619,14 @@ Calls (planner defaults, lead-accepted 2026-11-21; user may overrule):
 - Check vs 735f079 Debug build (`C:\repos\tmp\r4ap\sp6base\`, `cruxc.exe` + `crux.exe`): borrow_diff fast 411 programs /
   2170 bodies, hard 0 soft 0, units differ 0; forward-work counters (LIVENESS_WORK, 32 shape programs n = 15 / 60,
   68 lines) 0 diffs; perf gate (G7) exact; fast ctest + CROSSCHECK=1 0 E9000.
+
+### sp6b (branch `r4ap-sp6b`)
+- `borrow_engine()` (borrowing.cpp, before `BorrowChecker`): `CRUX_INTERNAL_BORROW_SPARSE=1` -> sparse, `CRUX_INTERNAL_BORROW_DENSE=1`
+  -> dense and wins; default dense. Both run the same eager path until sp6c gives sparse its phases. Borrow log gains
+  `"engine"` (never compared). `CRUX_INTERNAL_BORROW_SPARSE_FAULT=1` (sparse only): E9000 after `analyse()` on bodies it
+  accepted (before `analyse()` breaks the E0210 destructor pass: `replaces_parameters` unsized -> Debug assert hang).
+- `borrow_diff --oracle <cruxc>`: one binary, reference DENSE=1 + SPARSE="", candidate SPARSE=1 + DENSE=""; a record from
+  the wrong engine = hard `engine` diff. ctest `borrow-diff` (fast) + `borrow-diff-slow` (slow model tier).
+- Check: --oracle fast 414 programs / 2175 bodies hard 0 soft 0, units differ 0; forced (SPARSE_FAULT=1) hard 1918 =
+  every accepted body; vs 735f079 (`sp6base`) hard 0 soft 0, units differ 0; harness `test_engine_switch`,
+  `test_oracle_*` (3).

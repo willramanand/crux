@@ -341,7 +341,7 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
       linear, verdicts equal to the a4 engine
       - [x] sp1 harness (log hook, `borrow_shapes` / `borrow_diff` / `borrow_bench`; Notes `### sp1`); [x] sp2 interning (Notes `### sp2`, D154);
         [x] sp3 loop forest + versions + liveness (Notes `### sp3`, D155); [x] sp4 seam (`borrow_view.hpp`, Notes `### sp4`, D156);
-        [x] sp5 sparse shadow (slice 3 regions done D159; slice 4 = slice 3 nits + collapse finding; slice 5 = docs only: static versions / nloops3 missed (14.65, cause in Notes) + may-defs not built -> own short slice, debt lines; slice 6 = Steensgaard may-defs D174 built + crosschecked; all slices done, nloops3 14.65 stays debt for sp6); [ ] sp6 switch (region-dense sp6a-k; [x] sp6a RefSet; [x] gate fix G8 tidy + G3 nested-loops cap D181); [ ] sp7 meter + budget + perf; [ ] sp8 phase end (sign-off + bump, D180)
+        [x] sp5 sparse shadow (slice 3 regions done D159; slice 4 = slice 3 nits + collapse finding; slice 5 = docs only: static versions / nloops3 missed (14.65, cause in Notes) + may-defs not built -> own short slice, debt lines; slice 6 = Steensgaard may-defs D174 built + crosschecked; all slices done, nloops3 14.65 stays debt for sp6); [ ] sp6 switch (region-dense sp6a-k; [x] sp6a RefSet; [x] sp6b oracle env + borrow_diff --oracle; [x] gate fix G8 tidy + G3 nested-loops cap D181); [ ] sp7 meter + budget + perf; [ ] sp8 phase end (sign-off + bump, D180)
 - [ ] Reject private types in `pub` interfaces (audit #10, spec clarified); iterative operator chains (#12)
 - [ ] Operator interfaces (§11 table + amendment §5 rule 10: `BitAnd` `BitOr` `BitXor` `Shl` `Shr` `BitNot`), with
       generics; tests per operator incl. trap behaviour

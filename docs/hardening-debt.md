@@ -40,6 +40,8 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] borrow | CLOSE_CHECK hook-only depth scaling fails (no gate runs it) | borrow-sparse.md Notes ### sp3 | R4a+ sp3
 - [ ] test | nested-loops budget case cap 15 s (D181) -> back to 10 s once sp7 recalibrates forward units (~1.1 us / unit Debug) | tests/test_compiler.py test_borrow_work_budget | R4a+ sp7
 - [ ] borrow | review nit: RefSet def() / check() / message() all return const LoanSet&, so a wrong-tag use compiles; distinct view types when sp6e+ give tags meaning | src/borrowing.cpp RefSet | R4a+ sp6a
+- [ ] borrow | a body failing before `analyse()` sizes `replaces_parameters` -> E0210 destructor pass indexes [0] out of range (Debug assert hang); only the sp6b fault hook could, now moved after analyse; guard the index | src/borrowing.cpp check_borrow_functions E0210 loop | R4a+ sp6b
+- [ ] borrow | borrow-diff-slow (slow model tier --oracle) not run in sp6b; G2 fast `borrow-diff` only | CMakeLists.txt borrow-diff-slow | R4a+ sp6b
 - [ ] borrow | sp3 fix verified by builder evidence (borrow_diff hard 0 on 127k bodies, CLOSE_CHECK sweep), no re-review | src/borrowing.cpp branch_if / Binary | R4a+ sp3
 
 - [x] lsp | review should: inlay call skipped when callee name end outside range though args inside | src/lsp/features_hints.cpp:309 | R3c.5b
