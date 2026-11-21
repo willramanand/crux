@@ -371,12 +371,14 @@ Design doc: `docs/architecture/r2-text.md` (steps 1-7, lane split, D534-D543).
       Done `r2-1-char` (r2-text.md step 1); match ranges on char -> step 2 (D538).
 - [x] `char` + integer patterns in `match`: literal arms, `'a'..='z'` ranges, or-patterns (r2-text.md step 2;
       done `r2-2-match`, D539-D543)
-- [ ] String literal -> static `StringView` (no allocation), `.bytes(): Slice<u8>`, `.byte_len()`
+- [x] String literal -> static `StringView` (no allocation), `.bytes(): Slice<u8>`, `.byte_len()`
+      (r2-text.md step 3; done `r2-3-strview`, D544-D548)
 - [ ] `stdlib/` package (`std`), `std::string::utf8` in Crux: validate, decode-next, encode, scalar count
 - [ ] Shared oracle vectors -> generated Crux fixtures, O0/O2, Windows + Linux
 - [ ] Minimal `unsafe fn` + one reviewed retype primitive -> `std::string::utf8::view(Slice<u8>): StringView fails
       Utf8Error` (general unsafe + raw memory: H2)
-- [ ] `StringView`/`String` names need explicit import; literals typed without import
+- [x] `StringView`/`String` names need explicit import; literals typed without import (StringView:
+      step 3 D546; `String` is R5)
 - [ ] Owned `String` + lossy replacement NOT in R2 (allocator, R5)
 - [ ] F0 text syntax (`docs/architecture/string-format.md` F0): `$"..."` / raw `"""` / `$"""` lexing (`$$` deferred, D626) +
       AST, const `+` + const interpolation folding (D601, D607), runtime holes = error until R5 (D600),
