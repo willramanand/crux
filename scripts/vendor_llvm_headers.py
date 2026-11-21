@@ -25,6 +25,7 @@ SOURCE_COMMIT = "6dfe1677"
 ROOTS = [
     "llvm-c/Core.h", "llvm-c/Target.h", "llvm-c/TargetMachine.h", "llvm-c/Analysis.h", "llvm-c/IRReader.h",
     "llvm-c/Error.h", "llvm-c/ErrorHandling.h", "llvm-c/Transforms/PassBuilder.h", "llvm-c/Comdat.h",
+    "llvm-c/DebugInfo.h", "llvm-c/Support.h",
 ]
 # Named by the plan but not reached by the include closure of ROOTS.
 EXTRA_ROOTS = ["llvm/Config/abi-breaking.h"]
