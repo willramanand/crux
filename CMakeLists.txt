@@ -519,6 +519,9 @@ if(BUILD_TESTING)
   set_tests_properties(manual-doctest PROPERTIES LABELS fast)
   add_test(NAME manual-doctest-selftest COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_manual_selftest.py" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-manual-selftest-work")
   set_tests_properties(manual-doctest-selftest PROPERTIES LABELS fast)
+  # Relative Markdown links + backticked docs/ paths resolve; docs/archive/ exempt (docs-consolidation.md).
+  add_test(NAME doc-links COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_doc_links.py" "${CMAKE_CURRENT_SOURCE_DIR}")
+  set_tests_properties(doc-links PROPERTIES LABELS fast)
   # `crux explain` + the generated diagnostic index (src/diagnostic_index.inc) in sync with manual chapter 13 (D263).
   add_test(NAME diagnostic-index COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_explain.py" "$<TARGET_FILE:crux>")
   set_tests_properties(diagnostic-index PROPERTIES LABELS fast)
