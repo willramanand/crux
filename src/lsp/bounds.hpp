@@ -29,7 +29,8 @@ constexpr size_t max_hover_bytes = size_t{64} * 1024;
 // `///` documentation per item (cut on a UTF-8 boundary + `...`). Hover and signatureHelp cut
 // their `///` documentation at the same size (D234).
 constexpr size_t max_completion_items = 1000;
-constexpr size_t max_auto_import_items = 50; // auto-import completion items per request (D254)
+constexpr size_t max_auto_import_items = 50;      // auto-import completion items per request (D254)
+constexpr size_t max_call_hierarchy_calls = 1000; // incoming / outgoing call entries (D254)
 constexpr size_t max_completion_doc_bytes = 4096;
 // signatureHelp (D234): the label is cut on a UTF-8 boundary (+ `...`); parameters past the cut
 // are dropped.

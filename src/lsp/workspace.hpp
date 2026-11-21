@@ -57,6 +57,7 @@ struct WorkspaceIndex {
         std::string module;
         bool public_symbol = false;
         bool package_entry = false; // the module is its package's entry: imported by package name
+        Span extent; // functions and methods: the whole declaration (call hierarchy, D254)
     };
     std::vector<Symbol> symbols; // declarations in files under the folders (D248)
     size_t programs = 0;

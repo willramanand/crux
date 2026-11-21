@@ -194,6 +194,9 @@ class Server {
     Json inlay_hints(Document& document, const Json& params);
     // ----- code actions (R3c.6, D215, D253) -----
     Json code_actions(Document& document, const Json& params);
+    // ----- call hierarchy (R3c.6, D254) -----
+    Json prepare_call_hierarchy(Document& document, const Json& params);
+    Json call_hierarchy(const Json& params, bool incoming);
     Json stats_result(const Json& params);
     // crux/dumpAnalysis (testing only, D244): the document's analysis as comparable state; with
     // `full`, a fresh full analysis of its current text that is never installed.

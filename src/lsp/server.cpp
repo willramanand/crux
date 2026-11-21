@@ -148,6 +148,7 @@ Json Server::initialize(const Json& params) {
                      .set("range", Json::boolean(true))
                      .set("full", Json::object().set("delta", Json::boolean(true))))
             .set("inlayHintProvider", Json::object().set("resolveProvider", Json::boolean(false)))
+            .set("callHierarchyProvider", Json::boolean(true))
             .set(
                 "codeActionProvider",
                 Json::object().set("codeActionKinds", Json::array().push(Json::string("quickfix"))))
@@ -173,6 +174,7 @@ enum class ParamShape {
     Positions, // + positions: [position], at most max_selection_positions (D236)
     Query,     // query: string of at most max_workspace_query_bytes (no textDocument)
     Rename,    // Position + newName: string of at most max_rename_name_bytes
+    Item,      // item: {uri: string, selectionRange: {start, end}} (no textDocument)
 };
 bool valid_position(const Json* position) {
     if (!position || !position->is_object()) {
@@ -195,6 +197,16 @@ std::string params_problem(ParamShape shape, const Json& params) {
         if (!query || query->size() > max_workspace_query_bytes) {
             return "params.query must be a string of at most " +
                    std::to_string(max_workspace_query_bytes) + " bytes";
+        }
+        return {};
+    }
+    if (shape == ParamShape::Item) {
+        const auto* item = params.get("item");
+        const auto* range = item && item->is_object() ? item->get("selectionRange") : nullptr;
+        if (!item || !item->is_object() || !item->string_at("uri") || !range ||
+            !range->is_object() || !valid_position(range->get("start")) ||
+            !valid_position(range->get("end"))) {
+            return "params.item must hold uri: string and selectionRange: {start, end}";
         }
         return {};
     }
@@ -388,6 +400,20 @@ const std::vector<Server::RequestSpec>& Server::request_table() {
              [](Server& server, Document& document, const Json& params) {
                  return server.code_actions(document, params);
              }},
+        {.method = "textDocument/prepareCallHierarchy",
+         .params = ParamShape::Position,
+         .document_handler =
+             [](Server& server, Document& document, const Json& params) {
+                 return server.prepare_call_hierarchy(document, params);
+             }},
+        {.method = "callHierarchy/incomingCalls",
+         .params = ParamShape::Item,
+         .handler = [](Server& server,
+                       const Json& params) { return server.call_hierarchy(params, true); }},
+        {.method = "callHierarchy/outgoingCalls",
+         .params = ParamShape::Item,
+         .handler = [](Server& server,
+                       const Json& params) { return server.call_hierarchy(params, false); }},
         {.method = "workspace/symbol",
          .params = ParamShape::Query,
          .handler = [](Server& server,

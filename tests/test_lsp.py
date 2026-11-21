@@ -2918,5 +2918,44 @@ class LspTests(unittest.TestCase):
         self.assertEqual([i['label'] for i in got['items'] if 'additionalTextEdits' in i],[])
         self.assertEqual(client.stop(),0)
 
+    # ----- call hierarchy (R3c.6, D254) -----
+    def test_call_hierarchy_incoming_and_outgoing(self):
+        app,library,files=self.packages()
+        lib=library/'src/lib.cx'; helper=app/'src/helper.cx'; main=app/'src/main.cx'
+        client=self.client(folders=[self.root])
+        self.assertIs(client.capabilities['callHierarchyProvider'],True)
+        client.open(lib,files[lib])
+        self.assertEqual(errors(client.diagnostics(lib)),[])
+        index=files[lib].index('answer')
+        items=client.result('textDocument/prepareCallHierarchy',{'textDocument':{'uri':uri(lib)},
+                                                                 'position':position(files[lib],index,False)})
+        self.assertEqual([(i['name'],i['kind']) for i in items],[('answer',12)])
+        item=items[0]
+        self.assertEqual(item['selectionRange']['start'],position(files[lib],index,False))
+        # Incoming: `twice` calls it through the `reply` alias, `main` by path; the import
+        # path segment is not a call.
+        incoming=client.result('callHierarchy/incomingCalls',{'item':item})
+        got={(c['from']['name'],uri_key(c['from']['uri'])):[self.at_range(r) for r in c['fromRanges']] for c in incoming}
+        self.assertEqual(got,{('twice',uri_key(uri(helper))):[self.at(helper,files[helper],'reply',1)[1:]],
+                              ('main',uri_key(uri(main))):[self.at(main,files[main],'answer')[1:]]})
+        # Outgoing: answer -> lib's private helper.
+        outgoing=client.result('callHierarchy/outgoingCalls',{'item':item})
+        self.assertEqual([(c['to']['name'],uri_key(c['to']['uri'])) for c in outgoing],[('helper',uri_key(uri(lib)))])
+        # `data` is never trusted, the item is re-resolved: a forged one in a file outside the
+        # index answers nothing.
+        forged=dict(item,uri=uri(self.root/'elsewhere.cx'),data={'identity':'x'})
+        self.assertEqual(client.result('callHierarchy/incomingCalls',{'item':forged}),[])
+        # Outgoing from main: twice and answer, one entry each.
+        main_index=files[main].index('fn main')+3
+        client.open(main,files[main])
+        items=client.result('textDocument/prepareCallHierarchy',{'textDocument':{'uri':uri(main)},
+                                                                 'position':position(files[main],main_index,False)})
+        outgoing=client.result('callHierarchy/outgoingCalls',{'item':items[0]})
+        self.assertEqual(sorted(c['to']['name'] for c in outgoing),['answer','twice'])
+        self.assertEqual(client.stop(),0)
+
+    def at_range(self,r):
+        return (r['start']['line'],r['start']['character'],r['end']['character'])
+
 if __name__=='__main__':
     unittest.main(verbosity=2)

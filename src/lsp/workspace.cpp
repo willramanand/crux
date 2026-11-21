@@ -337,11 +337,11 @@ class Builder {
         const auto container = display_name(unit.module.name);
         const bool entry = !entry_file.empty() && path_key(entry_file) == path_key(path);
         const auto add = [&](std::string name, std::string owner, int kind, Span span,
-                             std::optional<bool> top_level = std::nullopt) {
+                             std::optional<bool> top_level = std::nullopt, Span extent = {}) {
             if (span.end > span.start) {
                 index->symbols.push_back({std::move(name), std::move(owner), kind, file, span,
                                           top_level ? unit.module.name : std::string{},
-                                          top_level.value_or(false), top_level && entry});
+                                          top_level.value_or(false), top_level && entry, extent});
             }
         };
         for (const auto& function : unit.module.functions) {
@@ -351,10 +351,10 @@ class Builder {
             const auto dot = function.name.find('.');
             const auto span = describe(unit, function).declaration;
             if (dot == std::string::npos) {
-                add(function.name, container, 12, span, function.public_symbol);
+                add(function.name, container, 12, span, function.public_symbol, function.span);
             } else {
                 add(function.name.substr(dot + 1), container + "::" + function.name.substr(0, dot),
-                    6, span);
+                    6, span, std::nullopt, function.span);
             }
         }
         for (const auto& structure : unit.module.structures) {
