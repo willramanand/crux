@@ -210,6 +210,10 @@ The P1c phase end took 5.5 h. Measured parts:
     sequences, full 300 = `lsp-incremental-full` (no `fast` label -> G3 / phase end). incremental-fuzz-smoke keeps
     10 sequences (already the smoke of the 500-sequence phase-end run). Alt: balanced lists of names in CMake
     (rejected: a new case could miss every shard); raise G2 `-j 4` (not needed: 72 s at -j 4).
+336. D336 (C bench 1, lead-overrulable): G2 load flake fix = hang guards x `CRUX_TEST_TIMEOUT_SCALE` (gates.ps1
+    samples host CPU before G2 / G3: 1 at <= 25 % busy .. 4 at >= 90 %), perf guards in server CPU time, fixed
+    ctest TIMEOUT as the true-hang bound (project-tool 600 s). Alt: ctest RESOURCE_LOCK / PROCESSORS (rejected:
+    load is external, 4 jobs on 32 cores; would only slow idle runs); retries (rejected: masks real hangs).
 
 ## Steps
 ### 1 [S] Bench flags + Windows load from WSL
@@ -452,3 +456,22 @@ Reviewers at medium effort; step 5 at high (phase-end-class verdict claim).
 - Coverage: shards partition the cases (63 = 21+21+21, 69 = 18+17+17+17, union = unsharded list); full 300 runs in
   G3 as `lsp-incremental-full` (passed, 243 s serial). G3 54/56: conformance + ir-sink-equivalence fail
   `test_package_integrity` (spec 94972 B vs manifest 94940: `0f70862` spec edit without manifest refresh, on main). No case, assertion or expectation changed.
+
+### G2 load flake (branch c-bench-1, C bench 1) - done (D336)
+- Seen: `gates-r3d-6-owner` G2 (168 s, shared host busy) lsp-0 = `test_flood_is_bounded_by_backpressure`
+  30 s message wait (`TIMEOUT`), project-tool-0 = `crux new` 45 s `subprocess` timeout. Reruns passed.
+- Measured (Debug, ctest -j 4, 32 cores; synthetic load = N python busy loops at normal priority, own PIDs,
+  time limit + stop file): idle 93 s (lsp-0 44, project-tool-0 27, project-tool-2 19 s); N=32 220 s PASS
+  (lsp-0 76, project-tool-0 79, project-tool-2 85 s); N=64 434 s FAIL lsp-0
+  `test_selection_ranges_stop_climbing_at_the_level_cap` wall 8.59 s > 8 s guard (lsp-0 132, project-tool-2
+  269, conformance-smoke 291 s). Cause = fixed wall-clock bounds (hang guards + two perf guards) while other
+  processes hold the cores; not ctest concurrency (4 jobs on 32 cores), so no RESOURCE_LOCK / PROCESSORS.
+- Fix: `tests/host_timing.py` `SCALE` (CRUX_TEST_TIMEOUT_SCALE >= 1) on hang guards (test_lsp `TIMEOUT`,
+  test_project `SLOW`); perf guards (two selectionRange caps) time the server's CPU (`Stopwatch`,
+  GetProcessTimes / `/proc/<pid>/stat`), strength unchanged. `gates.ps1` G2 / G3 sample CPU busy % (3 x 1 s)
+  before ctest -> scale 1 (<= 25 %) .. 4 (>= 90 %), unless -GateEnv / caller env sets it; env line in the log.
+  project-tool shards get ctest TIMEOUT 600 (was the 1500 s default; 333 s seen under N=64) = fixed outer
+  bound: a true hang still fails. No retries.
+- After, N=64 (scale 4): 3/3 PASS 596 / 597 / 595 s (lsp-0 116 / 117 / 112, project-tool-2 294 / 289 / 333 s;
+  load held for the whole run, so wall ~ the 600 s load window). Idle after: 96 s PASS (scale 1; 93 s before,
+  noise). Debt: load arriving mid-run not seen by the one sample (hardening-debt.md "G2 load scale").

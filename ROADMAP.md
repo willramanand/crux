@@ -126,6 +126,8 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
         cache + near-budget re-measure (D134-D136); [x] T1.4 phase-end runner (D137-D139); [ ] T1.5 validation + publish (part 1 verdicts done, D190-D193; part 2 timed + PERFORMANCE.md tables after T1.6); [x] T1.6 CPU-time
         timed gates, paired; Windows needs no quiet host, the Linux T1 / T2 parts keep the lease (user 2026-11-20; D194-D198)
         [x] T1.8 fast-tier trim: G2 wall 342 s -> 72 s (ctest shards, lsp-incremental 50 fast / 300 in G3; D199)
+        [x] T1.9 G2 load flake (C bench 1): hang guards x CRUX_TEST_TIMEOUT_SCALE from sampled host load, perf
+        guards in server CPU time, project-tool ctest TIMEOUT 600 (gate-speed-t1.md `### G2 load flake`)
 - [ ] Sign-off: user edits a 100k-line generated project; one-body edit rebuild codegen + link part <= 150 ms
       (frontend time reported, its target moves to P2)
 - Moved out (user 2026-11-18 reorder): old P1d borrow-checker scaling -> R4 CFG worklist; old P1d frontend
