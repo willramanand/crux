@@ -17,8 +17,8 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
 ## Next
 Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 3 lanes, order = ROADMAP "Order" block.
 **NEXT A:** R4a+ sp6b oracle env + borrow_diff --oracle (borrow-sparse.md Notes `### sp6 engine design` slice sp6b).
-  sp6a done (`r4ap-6a-refset`, Notes `### sp6a`: RefSet eager, 53 sites tagged). Baseline 735f079 `C:\repos\tmp\r4ap\sp6base\`
-  (vs it hard 0 per slice); base `C:\repos\tmp\r4ap\base\` kept to sp8. nloops3 14.65 debt to sp6i. User review: D151-D170.
+  sp6a + gate fix done (`r4ap-gatefix`: G8 tidy clean, nested-loops cap 15 s D181 -> 10 s at sp7). Baseline 735f079 `C:\repos\tmp\r4ap\sp6base\`
+  (vs it hard 0 per slice); base `C:\repos\tmp\r4ap\base\` kept to sp8. nloops3 14.65 debt to sp6i. User review: D151-D170, D181.
 **NEXT B:** R3d step 3 quick fixes + typeDefinition (`docs/architecture/editor-r3d.md` `## Steps: R3d` step 3). Step 2 done (slice 2 `r3d-2b-names`: D266 `::` spelling via `spell_item_paths`, D277; carry: `manual_link`, cached manual dir; Notes `### R3d.2`).
   R3b + R3c sign-offs pending. User review: D227-D258, D259-D277 (editor-r3d.md Calls). Lane B next free D278.
 **NEXT C:** crux-doc phase end (`docs/architecture/crux-doc.md` `## Verify`: offline site check JS off/on, perf counter `--doc-check` off = 0 cost; phase-end gates). Step 8 done (branch `m-11-doc-std`, notes `### Step 8`): std doc errors E0700/E0707 (D331), ctest `doc-examples-std` on `examples/imports` std fixture (retarget to `stdlib/` in R2), `--doc-json --module-root`. crux-doc step 4 (LSP docs, `src/lsp`) -> lane B after R3d. T1.5 Linux timed publish + T1 phase end -> HX1 (hardening-debt.md Tooling). Lane C next free D332. User review: D190-D199, D300-D306 (manual.md Calls), D307-D331 (crux-doc.md Calls)
