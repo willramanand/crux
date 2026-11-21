@@ -1249,8 +1249,9 @@ Engine borrow_engine() {
     return engine;
 }
 // Test hook (sp6b): CRUX_INTERNAL_BORROW_SPARSE_FAULT=1 makes the sparse engine reject every body
-// with E9000, so a harness test can show `borrow_diff --oracle` sees a difference. Reject only:
-// it can never turn a rejected program into an accepted one. Ignored by the dense engine.
+// it accepted with E9000, so a harness test can show `borrow_diff --oracle` sees a difference.
+// Reject only: it can never turn a rejected program into an accepted one. Ignored by the dense
+// engine.
 bool sparse_fault() {
     static const bool on =
         environment_value("CRUX_INTERNAL_BORROW_SPARSE_FAULT").value_or("") == "1";
@@ -3507,12 +3508,6 @@ class BorrowChecker {
                 loan_pool() = loans;
             }
         } scope_pools(id_table, loan_table);
-        if (borrow_engine() == Engine::sparse && sparse_fault()) {
-            source.fail("E9000",
-                        "internal error: forced sparse borrow-engine fault in '" + function.name +
-                            "' (CRUX_INTERNAL_BORROW_SPARSE_FAULT=1)",
-                        function.span);
-        }
         try {
             analyse();
         } catch (const WorkBudgetExceeded&) {
@@ -3521,6 +3516,14 @@ class BorrowChecker {
                             std::to_string(borrow_work()) + " > " + std::to_string(budget) +
                             " for " + std::to_string(bytes) +
                             " source bytes); split the function or pass --borrow-work-scale 0",
+                        function.span);
+        }
+        // After analyse(): a body that fails before it sizes replaces_parameters breaks the
+        // destructor E0210 pass, so the fault only rejects bodies the engine accepted.
+        if (borrow_engine() == Engine::sparse && sparse_fault()) {
+            source.fail("E9000",
+                        "internal error: forced sparse borrow-engine fault in '" + function.name +
+                            "' (CRUX_INTERNAL_BORROW_SPARSE_FAULT=1)",
                         function.span);
         }
     }

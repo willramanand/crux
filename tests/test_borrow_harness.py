@@ -113,7 +113,8 @@ class HookTests(unittest.TestCase):
             self.assertEqual([l["verdict"] for l in lines], ["reject", "accept", "accept"], env)
         _, run = self.check(REJECTED, "fault", engine_env={"CRUX_INTERNAL_BORROW_SPARSE": "1",
                                                            "CRUX_INTERNAL_BORROW_SPARSE_FAULT": "1"})
-        self.assertEqual([l["code"] for l in self.lines("fault")], ["E9000"] * 3)
+        # Accepted bodies flip to E9000; `bad` keeps its own first error.
+        self.assertEqual([l["code"] for l in self.lines("fault")], [self.lines("log0")[0]["code"], "E9000", "E9000"])
 
     def test_off_by_default(self):
         _, run = self.check(REJECTED, log=None)
