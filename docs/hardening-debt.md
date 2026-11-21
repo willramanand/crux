@@ -297,4 +297,4 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] borrow | D411: Regions::abandon_join (throw mid block join) has no test; end_join charge path covered only via probes | src/borrow_sparse.hpp abandon_join | HX2
 - [ ] sanitize | D518 fuzz dir `::` -> `.` ambiguous once module names hold `.` (`a.b::c` vs `a::b.c`; validator already admits `.` in names) -> escape or nest per segment when non-root targets land | src/project_main.cpp fuzz_directory | H1.5 5f
 - [ ] sanitize | `crux fuzz --format json` tail keep (last 4 MiB per stream) untested (needs > 4 MiB fuzzer output); tail seek uses `long` ftell (> 2 GiB stream on Windows) | src/process_capture.cpp contents | H1.5 5f
-- [ ] sanitize | text `crux fuzz` Ctrl-C path untested (inherited console; child gets the signal directly) | src/project_main.cpp fuzz | H1.5 5f
+- [ ] sanitize | text `crux fuzz` Ctrl-C path untested (inherited console; child gets the signal directly); H1.6a InterruptGuard (crux waits, returns child code) also untested: needs a console process group + GenerateConsoleCtrlEvent / killpg harness | src/project_main.cpp InterruptGuard | H1.6a

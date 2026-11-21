@@ -15,7 +15,15 @@
 #include <string_view>
 #ifdef _WIN32
 #include <process.h>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 #else
+#include <csignal>
 #include <fcntl.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -34,6 +42,43 @@ constexpr const char* executable_suffix = "";
 // (Compiler output is captured whole; see capture_process.)
 constexpr size_t program_output_limit = size_t{4} * 1024 * 1024;
 const char* const host = crux::host_target().name;
+#ifdef _WIN32
+BOOL WINAPI ignore_interrupt(DWORD event) {
+    return event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT;
+}
+#else
+void ignore_interrupt(int) {}
+#endif
+// Ctrl-C in the console reaches both crux and an inheriting child (libFuzzer): crux keeps
+// waiting while the child writes its final report, then returns the child's status. A handler,
+// not SIG_IGN / a NULL console handler, so the child does not inherit the ignore.
+class InterruptGuard {
+#ifndef _WIN32
+    struct sigaction previous{};
+#endif
+
+  public:
+    InterruptGuard() {
+#ifdef _WIN32
+        SetConsoleCtrlHandler(ignore_interrupt, TRUE);
+#else
+        struct sigaction action{};
+        action.sa_handler = ignore_interrupt;
+        action.sa_flags = SA_RESTART;
+        sigemptyset(&action.sa_mask);
+        sigaction(SIGINT, &action, &previous);
+#endif
+    }
+    InterruptGuard(const InterruptGuard&) = delete;
+    InterruptGuard& operator=(const InterruptGuard&) = delete;
+    ~InterruptGuard() {
+#ifdef _WIN32
+        SetConsoleCtrlHandler(ignore_interrupt, FALSE);
+#else
+        sigaction(SIGINT, &previous, nullptr);
+#endif
+    }
+};
 // CRUX_INTERNAL_MIGRATE_FAULT (src/project.hpp): only the exact value `restore` injects a fault.
 // Unlike the driver's environment_value (src/main.cpp), an unreadable environment is not an
 // error here: the hook is test-only, so failing to read it must leave migrate uninjected.
@@ -732,6 +777,7 @@ int run_project(int argc, char** argv) {
                 std::cout.flush();
                 std::cerr.flush();
                 std::fflush(nullptr);
+                InterruptGuard interrupt;
                 const int code = crux::process(run);
                 report.phases.push_back({"execution", elapsed(start), std::nullopt});
                 return code;
