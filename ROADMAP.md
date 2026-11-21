@@ -232,6 +232,9 @@ Why here: every later lowering feature ships its debug info from day one (rule a
 - [ ] H1.5 [O] Sanitizers: `--sanitize=address|fuzzer` for Crux programs + runtime variant, `crux fuzz`.
       Check: planted overflow (C twin writing into a Crux array) reported with Crux source line; fuzzer finds a
       planted bug in a Crux function; Win + Linux
+  - [x] 5a Win `cruxc --sanitize=address` (D508-D511: D84 report names Crux line, PATH DLL never loaded)
+  - [ ] 5b Linux address, 5c crux forwarding + manifest, 5d fuzzer passes + shim, 5e `crux fuzz`, 5f close
+        (debug-sanitizers.md Notes `### H1.5 slices`)
 - [ ] H1.6 [O] Traces: programs emit raw frames + build id; out-of-process symbolization (`crux run|test|symbolize`);
       security review `docs/audits/<date>-h1-security.md` (debug-format parsing = untrusted input). Check: nested
       panic prints symbolized frames; symbolizer fuzz run or delegation test
