@@ -704,7 +704,8 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
       with its own OpenSSL/curl, no clashes; C over C++ deps (no C++ runtime/exceptions in std)
   - [x] Design doc `docs/architecture/vendored-c.md` (D-C3-D-C9; 8 steps, each with its check)
   - [x] Step 1 pipeline + zlib-ng host triple (`vendor_c.py`, ctest `vendor-zlib-ng`, D-C10-D-C12)
-  - [ ] Steps 2-8 (`vendored-c.md` Steps): rename + symbol check, clash gate, AWS-LC,
+  - [x] Step 2 two-pass rename + `--check-symbols` (COFF + ELF, D-C13-D-C15)
+  - [ ] Steps 3-8 (`vendored-c.md` Steps): clash gate, AWS-LC,
         curl + nghttp2 + c-ares, toolchain shipping + link, targets + reproducibility, supply chain
 - [ ] `P0007 stack overflow` runtime handler (Windows vectored handler, Linux sigaltstack), best-effort location;
       executables only, opt-in; never installed by a library

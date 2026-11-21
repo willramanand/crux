@@ -238,6 +238,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] abi | D-C2: bool C round trip is IR-level (no `extern C` / `export C` yet), host triple only (Windows + Linux x86_64 via G4); aarch64 + MSVC-compiled (cl.exe) harness not covered; port to real declarations at M3 | tests/test_compiler.py test_bool_c_round_trip | R6a -> M3
 - [ ] docs | link checker: anchors (`#section`) not checked; bare doc names (c-vendor-1) checked by basename only (any docs/ dir counts, so a name cited in the wrong dir passes) | scripts/check_doc_links.py | D1/D2
 - [ ] vendor | step 1: `vendor-zlib-ng` run on Windows only (Linux ELF leg = G4, step 2/7); needs network for the cold leg (no mirror / seed dir for offline CI); tarball sha256 trust-on-first-download (not cross-checked vs a second source / signed tag); no fuzz of `safe_extract`; gzip bomb bounded only by the 512 MB unpacked cap; SIMD recipe + perf A/B vs system zlib not done (D-C10) | scripts/vendor_c.py, tests/vendor/test_vendor_c.py | R6a step 2/7 -> HX
+- [ ] vendor | step 2: Linux ELF leg run by hand in the WSL mirror (39 ok), not a ctest / G4 leg yet; `.eh_frame` from C++ TUs not inspected (C++ found by symbol names only); allow-list `ALLOWED_UNDEFINED` global, not per target / per library; prefix header renames by macro, so a symbol name reused as a struct field / local in upstream source renames too (consistent, unchecked); one combined commit for step 1 carry + step 2 (same files) | scripts/vendor_c.py check_symbols, build | R6a step 7 -> HX
 
 ## Parked
 - (none yet)
