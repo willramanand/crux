@@ -321,7 +321,7 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
       linear, verdicts equal to the a4 engine
       - [x] sp1 harness (log hook, `borrow_shapes` / `borrow_diff` / `borrow_bench`; Notes `### sp1`); [x] sp2 interning (Notes `### sp2`, D154);
         [x] sp3 loop forest + versions + liveness (Notes `### sp3`, D155); [x] sp4 seam (`borrow_view.hpp`, Notes `### sp4`, D156);
-        [ ] sp5 sparse shadow; [ ] sp6 switch; [ ] sp7 meter + budget + perf; [ ] sp8 phase end (sign-off + bump, D180)
+        [x] sp5 sparse shadow (slice 3 regions open, D158); [ ] sp6 switch; [ ] sp7 meter + budget + perf; [ ] sp8 phase end (sign-off + bump, D180)
 - [ ] Reject private types in `pub` interfaces (audit #10, spec clarified); iterative operator chains (#12)
 - [ ] Operator interfaces (§11 table + amendment §5 rule 10: `BitAnd` `BitOr` `BitXor` `Shl` `Shr` `BitNot`), with
       generics; tests per operator incl. trap behaviour

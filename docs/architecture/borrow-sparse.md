@@ -143,7 +143,13 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   Simple / Prune = After), live locals only, written-in-block locals skipped (their version is that state).
   Shadow off the meter (`MeterPause`). Alt: static statement-level versions now (needs D173 partial / move /
   may-def defs in borrow_ssa first = slice 2).
-
+- D158: sp5 slice 2 version maps = persistent 16-way trie per block entry / out edge (path copy per def, leaves
+  shared); an entry phi starts from the first reachable operand and joins only identity-differing leaves; a def
+  equal to its phi / previous def keeps that leaf. Delta re-join (diff operand then vs now) tried: worse (nloops3
+  11.4 vs 9.2), dropped. chain / nloops3 / breaks stay quadratic: r_k's loan set gains one loan per iteration
+  (k changes each, n^2 total) -> no version scheme over explicit loan sets is linear there; slice 3 = loan regions
+  (subset edges r_k >= r_{k-1}, sets materialized only at queries). Alt: hash-consed Local leaves (identity ==
+  value), same asymptotics.
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
 - sp1 [S] Harness, no engine change. `CRUX_INTERNAL_BORROW_LOG=<dir>` in `check_borrow_functions` (:2707): one JSON
@@ -384,7 +390,7 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   view). borrow_diff vs base fast: 2167 bodies, hard 0, soft 2 = sp3's two E0002 message units (5200052 /
   5200003, unchanged). Perf gate Windows exact (`borrow_work` = sp3 pin).
 
-### sp5 (branch `r4ap-5-shadow`; slice 1 of 2)
+### sp5 (branch `r4ap-5-shadow`; slices 1-2 of 3)
 - Code: `src/borrow_sparse.hpp` (new): `Shadow<State, Local, Join>` = per-block entry phis + per (block, out edge)
   defs, `borrow_sparse::writes()` thread-local log fed by `Dense::set_local` / `local_mut` / `erase_local`
   (`Traits::wrote`). borrowing.cpp: `forward` builds the shadow under `CRUX_INTERNAL_SPARSE_CROSSCHECK=1`
@@ -397,7 +403,12 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
 - sparse-work (runs + edges + updates) n = 15 / 60, ratio: whiles 137 / 542 3.96, widematch 3.92, depth 3.97,
   one-block shapes constant; seqloops 12.39, borrowers 13.76, nloops2 13.31, nloops3 13.04, chain 12.25, breaks
   13.86 (each block run joins every dense local: slice 2 difference propagation).
-- Slice 2 (open): Steensgaard may-defs (D174) + static versions for D173 partial / move / may-defs, def-use worklist
-  with phi difference propagation (only the changed operand joins, per-symbol not per-local-per-run), loan regions;
-  then `sparse-work` <= c x size with 4n / n <= 4.4 on every shape; slow corpora + full ctest + libFuzzer stage
-  (HX1 lines).
+- Slice 2 (branch `r4ap-5b-shadow`, D158): `Facts<Local>` persistent trie + `diff` in borrow_sparse.hpp; `enter`
+  merges identity-differing leaves only, `finish` reuses phi / previous-def leaves. ShadowTests now sum `checks=`
+  (> 0 per shape). sparse-work n = 15 / 60: whiles 3.93, seqloops 3.94 (was 12.39), widematch 3.92, borrowers
+  3.88 (13.76), nloops2 4.00 (13.31), depth 3.93, one-block shapes 1.00; nloops3 9.22 (13.04), chain 12.88
+  (12.25), breaks 13.79 (13.86) = loan-set growth (D158). Checks: fast ctest with crosscheck 46/46, 0 E9000; borrow_diff fast
+  vs base (candidate crosscheck): 2167 bodies, hard 0, soft 2 (sp3 E0002 message units).
+- Slice 3 (open): loan regions (subset edges, D158) for chain / nloops3 / breaks linear; Steensgaard may-defs
+  (D174) + static versions for D173 partial / move / may-defs; def-use worklist (statement re-runs on changed input
+  version); then 4n / n <= 4.4 on every shape; slow corpora + full ctest + libFuzzer stage (HX1 lines).

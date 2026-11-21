@@ -16,9 +16,9 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
   resolution index, `crux lsp` (bounded, backpressure, cancel ids), diagnostics/symbols/hover/def/format.
 ## Next
 Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 3 lanes, order = ROADMAP "Order" block.
-**NEXT A:** R4a+ sp5 slice 2: Steensgaard may-defs + phi difference propagation + regions, sparse-work linear
-  (borrow-sparse.md `## Steps` sp5, Notes `### sp5` "Slice 2"). Slice 1 shadow + crosscheck done (branch `r4ap-5-shadow`,
-  `src/borrow_sparse.hpp`); then sp6. Base build `C:\repos\tmp\r4ap\base\` kept to sp8. User review: D151-D156, D157.
+**NEXT A:** R4a+ sp6 (borrow-sparse.md `## Steps` sp6); first sp5 slice 3 = loan regions (chain / nloops3 / breaks still
+  quadratic, D158) + Steensgaard may-defs + static versions (Notes `### sp5` "Slice 3"). sp5 slices 1-2 done (branches
+  `r4ap-5-shadow`, `r4ap-5b-shadow`; `src/borrow_sparse.hpp`). Base `C:\repos\tmp\r4ap\base\` kept to sp8. User review: D151-D157, D158.
 **NEXT B:** R3c step 6 slice 2: E0204 `from NAME` action, auto-import completion items, `callHierarchy` (editor-tooling-r3.md
   `## Steps: R3c` step 6, D215, D253; Notes `### R3c.6 slice 1`); then step 7. Done: R3c.1-5, R3c.6 slice 1 (actions). R3b sign-off pending (ROADMAP R3b checklist, Zed + VS Code). User review:
   D227-D236, D237 (hover `::` vs diag `lib.Point`), D238, D239-D244 (worker, root recheck), D245-D249 (workspace refs), D250 (rename), D251 (tokens), D252 (hints), D253 (actions).
