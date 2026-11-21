@@ -306,6 +306,13 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
      never leaves the folders); `.cx` outside every manifest directory -> standalone root from its `module` path
      (the directories must spell it; else noted and skipped); a file under a manifest dir but outside its source
      roots is not indexed (as project_context treats it standalone only when opened).
+250. D250 (R3c.4): rename. Sites = the D247 reference set; edited = sites spelled like the cursor's name (an
+     `as` alias spelling keeps its alias; at an alias: its binding + uses in that file only). Collision = any
+     other declaration's site spelled `newName` in an affected file (each file with an edit), for a local only
+     inside its item (item start .. next item start): conservative, so a qualified `other::newName` in the file
+     also refuses. Modules refuse (renamed by moving files). Refusals = error -32803 with the reason, for both
+     prepareRename and rename. `newName` > 256 B -> -32602; > 100000 edits -> refused whole (never cut).
+     Builtin type names (`i32`, ...) are not refused (not parser keywords).
 ## Steps: R3b (diagnostics, R1c, CRLF, E2)
 1. [x] [O] Phase-fn split (commit a: no behavior change, ir_snapshot + full Debug identical) -> per-declaration
    recovery, poison, collector, cap, capability key (commit b). Check: multi-error fixtures for each phase (declare,
@@ -345,7 +352,7 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
 3. [x] [O] Workspace program (all-modules loader mode) + background refresh + `workspace/symbol` (query <= 256 B,
    <= 1000 results) + `references` + `documentHighlight`. Check: test_lsp cross-package cases, privacy, alias
    identities, stale-version refusal.
-4. [O] `prepareRename` / `rename` per D214. Check: test_lsp alias, shadowing, collision refusal, cross-module,
+4. [x] [O] `prepareRename` / `rename` per D214. Check: test_lsp alias, shadowing, collision refusal, cross-module,
    open-but-unsaved files carry versions, refusal outside roots.
 5. [O] Semantic tokens (full / range / delta, one resultId per doc) + inlay hints (D221). Check: golden token
    streams on examples; delta == full after random edits; hint cases; extension settings round-trip.
@@ -652,3 +659,18 @@ re-pinned after any grammar commit is rewritten.
 - Gaps: whole rebuild per change (no per-file reuse; R3c.7 if D209 budgets miss); entry modules whose `module` name
   does not match their path are skipped; disk changes seen only via watchers / didSave.
 - Gates (fast mode, rebased tip): G1 98 steps, G2 41/41 (incl. `lsp`); G8 / G10 skipped -> hardening-debt.md; each commit builds alone.
+
+### R3c.4 prepareRename / rename (D250)
+- `src/parser.cpp` / `crux.hpp`: `reserved_word` + `valid_identifier` (the parser's own reserved set, now shared).
+- `src/lsp/features_workspace.cpp`: `declaration_sites` (the D247 site set, own analysis + index) shared by
+  `references` and rename. `src/lsp/features_rename.cpp` (new): `rename_target` (resolve, alias = cursor
+  spelling != declaration spelling, module / non-identifier / outside-folders refusals), `prepare_rename`,
+  `rename` (D250 filter, edit cap, `editable` = open document or under a folder, collision scan, versioned
+  `documentChanges`). `server.cpp`: `renameProvider {prepareProvider}`, `ParamShape::Rename`, handler
+  `failure` -> error reply (-32803 `RequestFailed`). Bounds: `max_rename_name_bytes` 256, `max_rename_edits` 100000.
+- Tests (`tests/test_lsp.py`, fast mode): cross-module rename keeps the `reply` alias + open version 7 / others
+  null; collisions in an affected file; alias-only rename; module / keyword / non-identifier / 257 B refusals;
+  locals (other function's name ok, sibling local / captured call / shadowing local refused); unsaved v2 text
+  renamed with version 2; declaration in a dependency outside the folders refused.
+- Gaps: collision check is file-granular (conservative); no client `documentChanges` capability fallback to
+  `changes`; edits from the index assume its texts match disk for closed files (D246 freshness).

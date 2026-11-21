@@ -19,6 +19,9 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] lsp | review should: local module named like a dep alias (src/vortex_common.cx + dep vortex_common) resolved by synthetic import, local dropped | src/lsp/workspace.cpp:170, src/modules.cpp:57-75 | R3c.3
 - [ ] lsp | review should: `workspaceFolders: null` (no folder open) falls back to rootUri and indexes it | src/lsp/features_workspace.cpp:154-164 | R3c.3
 - [ ] perf | review nit: same_spellings allocates std::set per top-level call; add fast path | src/checker.cpp:287-290 | R3c.3
+- [ ] lsp | rename collision check file-granular (qualified `m::newName` in an affected file refuses); no real scope index | D250, src/lsp/features_rename.cpp | R3c.4
+- [ ] lsp | rename: builtin type names (`i32` ...) not refused; no `changes` fallback when client lacks documentChanges | D250, src/lsp/features_rename.cpp | R3c.4
+- [ ] lsp | rename: edit cap (100001 sites) + outside-folder edit site untested; G8 tidy / G10 not run on features_rename.cpp | src/lsp/features_rename.cpp | R3c.4
 
 ## Parked
 - (none yet)
