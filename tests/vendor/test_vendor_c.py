@@ -249,6 +249,9 @@ def main():
     final = refused_out / archive.name
     refused_out.mkdir()
     final.write_bytes(b"stale")
+    stale_header = refused_out / "include" / "crux_zlib_ng_prefix.h"
+    stale_header.parent.mkdir()
+    stale_header.write_text("/* stale */\n", encoding="utf-8")
     real_check = vendor_c.check_symbols
     vendor_c.check_symbols = lambda *a, **k: ["planted problem"]
     try:
@@ -260,6 +263,22 @@ def main():
         vendor_c.check_symbols = real_check
     expect("refused build leaves no archive", "planted problem" in message and not final.exists()
            and not list(refused_out.glob("*.tmp")), message)
+    expect("refused build leaves no stale headers", not stale_header.exists()
+           and not (refused_out / "include.tmp").exists())
+
+    # $CRUX_CLANG as a bare name is found on PATH, not resolved against the current directory.
+    saved = os.environ.get("CRUX_CLANG")
+    on_path = shutil.which("clang")
+    if on_path:
+        os.environ["CRUX_CLANG"] = "clang"
+        try:
+            expect("bare CRUX_CLANG found on PATH", vendor_c.clang_dir() == Path(on_path).resolve().parent,
+                   str(vendor_c.clang_dir()))
+        finally:
+            if saved is None:
+                del os.environ["CRUX_CLANG"]
+            else:
+                os.environ["CRUX_CLANG"] = saved
 
     if failures:
         print(f"test_vendor_c: {len(failures)} failed")

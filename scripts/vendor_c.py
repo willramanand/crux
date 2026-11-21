@@ -280,6 +280,16 @@ def msvc_environment():
     return env
 
 
+def clang_dir():
+    """Real directory of $CRUX_CLANG. A bare name (`clang-23`) is looked up on PATH first: resolving
+    it as a path would land in the current directory."""
+    configured = os.environ.get("CRUX_CLANG")
+    if not configured:
+        return None
+    found = shutil.which(configured) if not any(sep in configured for sep in "/\\") else None
+    return Path(found or configured).resolve().parent
+
+
 def find_tool(explicit, names):
     if explicit:
         return explicit
@@ -288,10 +298,11 @@ def find_tool(explicit, names):
     if configured:
         return configured
     hints = [Path(r"C:\Program Files\LLVM\bin")] if os.name == "nt" else []
-    if os.environ.get("CRUX_CLANG"):
+    configured_clang = clang_dir()
+    if configured_clang:
         # Linux packages name tools llvm-nm-23 etc.; the configured clang's real directory
         # (/usr/lib/llvm-23/bin) holds the plain names, so ctest needs no extra variable.
-        hints.insert(0, Path(os.environ["CRUX_CLANG"]).resolve().parent)
+        hints.insert(0, configured_clang)
     for name in names:
         found = shutil.which(name)
         if found:
@@ -450,8 +461,13 @@ def build(name, out, cache_arg=None, target=None, clang=None, ar=None):
             raise Refused(f"llvm-ar failed: {run.stderr}")
         return built
 
+    include = out / "include"
+    include_staging = out / "include.tmp"
     if archive.exists():
         archive.unlink()  # a failed rebuild never leaves the previous archive looking current
+    for stale in (include, include_staging):
+        if stale.exists():
+            shutil.rmtree(stale)  # nor the previous build's headers (prefix header names old symbols)
     # Pass 1: plain build, list the defined globals. Pass 2: force-include the prefix header so
     # definitions and references rename together, independent of object format (D-C4).
     try:
@@ -476,14 +492,15 @@ def build(name, out, cache_arg=None, target=None, clang=None, ar=None):
     finally:
         if staging.exists():
             staging.unlink()
-    include = out / "include"
-    include.mkdir(exist_ok=True)
-    shutil.copyfile(header, include / header_name)
+    # Headers staged beside the archive and renamed in one step: never a half-written include dir.
+    include_staging.mkdir()
+    shutil.copyfile(header, include_staging / header_name)
     for public in recipe.get("public_headers", []):
         # Callers see the prefixed names through the same header the archive was built with.
         text = (src / public).read_text(encoding="utf-8")
-        (include / PurePosixPath(public).name).write_text(f'#include "{header_name}"\n' + text,
-                                                          encoding="utf-8", newline="\n")
+        (include_staging / PurePosixPath(public).name).write_text(f'#include "{header_name}"\n' + text,
+                                                                  encoding="utf-8", newline="\n")
+    os.replace(include_staging, include)
     shutil.copyfile(license_path, out / f"{manifest['name']}.notice")
     print(f"vendor_c: built {archive} ({len(built)} objects, {len(globals_)} symbols -> {prefix}*, {target})")
     return archive
