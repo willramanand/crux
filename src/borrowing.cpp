@@ -832,12 +832,20 @@ struct StateTraits {
     }
 };
 using State = borrow_view::Dense<StateTraits>;
-struct LocalJoin {
-    void operator()(Local& mine, const Local& theirs) const {
+struct SparseOps {
+    using Local = crux::Local;
+    using Refs = LoanSet;
+    static Refs& refs(Local& local) {
+        return local.value.references;
+    }
+    static void join(Local& mine, const Local& theirs) {
         StateTraits::join_local(mine, theirs);
     }
+    static void unite(Refs& mine, const Refs& theirs) {
+        mine.merge(theirs);
+    }
 };
-using SparseShadow = borrow_sparse::Shadow<State, Local, LocalJoin>;
+using SparseShadow = borrow_sparse::Shadow<State, SparseOps>;
 // The shadow's own work (joins, copies) stays off the meter: units and E0002 must not depend on
 // a test hook.
 struct MeterPause {
@@ -1577,6 +1585,7 @@ class BorrowChecker {
             const auto* local = state.local(id);
             if (local && !local->value.references.empty()) {
                 state.local_mut(id).value.references.clear();
+                borrow_sparse::died(id);
                 dropped.insert(id);
             } else if (state.borrowers().contains(id)) {
                 dropped.insert(id);
@@ -2581,6 +2590,7 @@ class BorrowChecker {
                     access(place, false, state, st.span);
                 }
             }
+            const auto copied = copy_source(state, st);
             auto value = expression(st.op == "=" ? *st.expr : *st.expr->args[1], state);
             if (!state.reachable()) {
                 return;
@@ -2627,6 +2637,7 @@ class BorrowChecker {
                 }
                 const int level = state.local_at(id).scope;
                 store(state, id, st.type, std::move(value), level, st.span);
+                copy_hint(state, id, st, copied);
             } else if (st.place->kind != Expr::Index) {
                 // Array elements are copyable values without references or result obligations.
                 for (const auto& target : targets) {
@@ -2700,14 +2711,64 @@ class BorrowChecker {
     // Runs one forward-graph block from `state`; outs[i] = the state its successor i receives.
     // sp5 crosscheck: after a step with a record point, each live local the block has not written
     // equals its sparse entry phi.
-    void shadow_check(const borrow_cfg::Step& step, const State& state) {
+    uint32_t record_point(const borrow_cfg::Step& step) const {
         using borrow_cfg::Step;
-        uint32_t point = borrow_ssa::none;
         if (step.kind == Step::Enter) {
-            point = liveness->before(step.stmt);
-        } else if (step.kind == Step::Simple || step.kind == Step::Prune) {
-            point = liveness->after(step.stmt);
+            return liveness->before(step.stmt);
         }
+        if (step.kind == Step::Simple || step.kind == Step::Prune) {
+            return liveness->after(step.stmt);
+        }
+        return borrow_ssa::none;
+    }
+    // sp5 slice 3 (D159): `x = y` of whole locals left x's references == y's -> x's sparse
+    // version shares y's loan region (checked here, so the hint never claims a false copy).
+    // The read of `y` may end y's life (its references cleared in the same step): the source's
+    // version is taken before the right side runs (`copy_source`), the copy claimed after.
+    std::optional<LoanSet> copy_source(const State& state, const Stmt& st) const {
+        if (!borrow_sparse::writes() || st.op != "=" || st.place->kind != Expr::Name ||
+            st.expr->kind != Expr::Name || !st.expr->link_name.empty() || st.expr->symbol < 0 ||
+            st.expr->symbol == st.place->symbol) {
+            return std::nullopt;
+        }
+        const Local* source = state.local(st.expr->symbol);
+        if (!source) {
+            return std::nullopt;
+        }
+        borrow_sparse::snapshot(st.expr->symbol);
+        return source->value.references;
+    }
+    void copy_hint(const State& state, int id, const Stmt& st,
+                   const std::optional<LoanSet>& source) const {
+        if (!source || !state.reachable()) {
+            return;
+        }
+        if (const Local* target = state.local(id); target && target->value.references == *source) {
+            borrow_sparse::copied(id, st.expr->symbol);
+        }
+    }
+    // After the fixpoint: each block's live entry locals == the sparse entry phis, references
+    // materialized from their regions (mid-iteration regions already hold later rounds' loans).
+    void shadow_verify(const borrow_cfg::Forward& graph,
+                       const std::vector<std::optional<State>>& entry) {
+        MeterPause pause;
+        for (uint32_t at = 0; at < graph.blocks.size(); ++at) {
+            if (!entry[at] || !entry[at]->reachable()) {
+                continue;
+            }
+            uint32_t point = borrow_ssa::none;
+            for (const auto& step : graph.blocks[at].steps) {
+                if ((point = record_point(step)) != borrow_ssa::none) {
+                    break;
+                }
+            }
+            if (point != borrow_ssa::none) {
+                shadow->verify(at, *entry[at], [&](int id) { return liveness->live(id, point); });
+            }
+        }
+    }
+    void shadow_check(const borrow_cfg::Step& step, const State& state) {
+        const uint32_t point = record_point(step);
         if (point == borrow_ssa::none) {
             return;
         }
@@ -2942,16 +3003,14 @@ class BorrowChecker {
             forward_steps += block.steps.size();
             if (sparse) {
                 MeterPause pause;
-                sparse->enter(
-                    at, block.loop_head, block.predecessors,
-                    [&](uint32_t from, uint32_t index) -> const State* {
-                        if (index >= outs[from].size() || !outs[from][index] ||
-                            !outs[from][index]->reachable()) {
-                            return nullptr;
-                        }
-                        return &*outs[from][index];
-                    },
-                    *entry[at]);
+                sparse->enter(at, block.loop_head, block.predecessors,
+                              [&](uint32_t from, uint32_t index) -> const State* {
+                                  if (index >= outs[from].size() || !outs[from][index] ||
+                                      !outs[from][index]->reachable()) {
+                                      return nullptr;
+                                  }
+                                  return &*outs[from][index];
+                              });
                 shadow_block = at;
                 borrow_sparse::writes() = &sparse->written;
             }
@@ -2967,6 +3026,10 @@ class BorrowChecker {
                     enqueue(block.successors[i]);
                 }
             }
+        }
+        if (sparse) {
+            shadow_verify(graph, entry);
+            sparse_work = sparse->work;
         }
     }
 

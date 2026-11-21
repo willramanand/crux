@@ -231,7 +231,27 @@ class ShadowTests(unittest.TestCase):
                     "if (c) { r = &y; } else { x = 2; } return *r; }",
         "write_through": "fn g(): i32 { var o: i32? = null; let r = &mut o; *r = 1; return o ?? 0; }",
         "rejected": REJECTED.split(";", 1)[1].replace(" fn main() {}", ""),
+        # slice 3 (D159): copies share regions through a branch and a loop, then a fixpoint read.
+        "copies": "fn g(c: bool): i32 { var x: i32 = 0; var y: i32 = 1; var r: &i32 = &x; "
+                  "var s: &i32 = &y; while (c) { if (c) { s = r; } else { r = s; } r = &y; } "
+                  "return *s + *r; }",
     }
+
+    def sparse_work(self, text):
+        run = self.run_check(text, True)
+        self.assertNotIn("E9000", run.stdout + run.stderr)
+        found = re.findall(r"^sparse-work .* runs=(\d+) edges=(\d+) updates=(\d+)", run.stderr, re.M)
+        self.assertTrue(found, run.stderr)
+        return sum(int(n) for row in found for n in row)
+
+    def test_regions_linear(self):
+        # sp5 slice 3: copies share loan regions (chain), dead drops keep versions (breaks).
+        small, big = borrow_shapes.scaling_probes(15), borrow_shapes.scaling_probes(60)
+        for shape in ("chain", "breaks"):
+            with self.subTest(shape=shape):
+                a = self.sparse_work("module shadow; " + small[shape])
+                b = self.sparse_work("module shadow; " + big[shape])
+                self.assertLessEqual(b / a, 4.4, (shape, a, b))
 
     def run_check(self, text, crosscheck):
         root = Path(tempfile.mkdtemp(prefix="shadow-", dir=WORK))
