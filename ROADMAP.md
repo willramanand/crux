@@ -752,8 +752,9 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
   - [x] Step 4 slice 2: AWS-LC libssl, still no-asm (C++ inside the prefixed namespace, D-C24) + upstream `crypto_test` / `ssl_test` (ctest `vendor-aws-lc-upstream`)
   - [x] Step 4 slice 3a: slice 2 review carry (anchored bssl namespace match, MSVC STL `.drectve` CRT pins stripped + refused, ctest `vendor-cxx-check`)
   - [x] Step 4 slice 3b: AWS-LC asm (Windows NASM + Linux perlasm / s2n-bignum), perf A/B vs no-asm, default (D-C25)
-  - [ ] Steps 5-8 (`vendored-c.md` Steps):
-        curl + nghttp2 + c-ares, toolchain shipping + link, targets + reproducibility, supply chain
+  - [x] Step 5: curl + nghttp2 + c-ares, own rename, curl on prefixed AWS-LC (Windows; ctests `vendor-{nghttp2,c-ares,curl}`, D-C26-D-C30; Linux configs + upstream suites = debt)
+  - [ ] Steps 6-8 (`vendored-c.md` Steps):
+        toolchain shipping + link, targets + reproducibility, supply chain
 - [ ] `P0007 stack overflow` runtime handler (Windows vectored handler, Linux sigaltstack), best-effort location;
       executables only, opt-in; never installed by a library
 - [ ] Error-return traces (spec §8): per-thread buffer on try/err paths, on in debug/fast-dev, printed by

@@ -76,6 +76,8 @@ Choice per library still confirmed in its std module design doc (std-standards: 
    AWS-LC `crypto_test` / `ssl_test` pass in CI (C++ tests, not shipped); size + build time recorded.
 5. **curl + nghttp2 + c-ares.** Own rename; curl built against prefixed AWS-LC headers. Check: symbol check
    for all three; curl unit tests (offline subset) pass; clash gate with a host defining `curl_easy_init`.
+   Done on Windows (`c-vendor-5`, D-C26-D-C30): symbol check + clash + offline smokes; upstream suites
+   and Linux c-ares / curl configs, TLS / HTTP/2-over-socket smoke = debt (Notes `- Step 5`).
 6. **Toolchain shipping + link.** Install layout, `links = [...]` metadata, cruxc adds archives only when
    used, notices file. Check: link-line test (used -> archive once; unused -> absent), install tree test,
    notices beside output. Needs `src/codegen/link.*` owner.
@@ -199,6 +201,32 @@ symbol check as a hard gate. Phase end: clash gate + all vendor ctests green on 
   AES-128-GCM seal 16 KiB 0.031 / 0.030, X25519 1.00 / 0.46 (no s2n-bignum on Windows, upstream
   same), ECDSA P-256 verify 0.40 / 0.44. Alt: no-asm default (portable C, 2-33x slower).
   User review.
+- D-C26: pins nghttp2 1.66.0 + c-ares 1.34.5 (upstream release tarballs, both MIT); curl feature trim
+  (slice 2) = HTTP + HTTPS only: no FTP / FTPS, LDAP, SMB, TELNET, DICT, GOPHER, RTSP, MQTT, TFTP,
+  POP3 / IMAP / SMTP, FILE, SCP / SFTP, WebSocket later -> smaller attack surface. Alt: curl's default
+  protocol set. User review.
+- D-C27: nghttp2 on Windows compiles with `ssize_t=__int64` (upstream config.h defines it from a
+  type-size check; win64 `SSIZE_T` width); consumers build with `NGHTTP2_STATICLIB` +
+  `NGHTTP2_NO_SSIZE_T` (only the `nghttp2_ssize` API, no ssize_t in the ABI), c-ares consumers with
+  `CARES_STATICLIB` (step 6 link metadata carries these defines). Alt: patch the installed headers.
+- D-C28: COFF `/DEFAULTLIB:ws2_32 | advapi32 | iphlpapi` directives (c-ares `ares.h` `#pragma
+  comment(lib)`) pass the directive check: OS import libraries, CRT-neutral; any other `/DEFAULTLIB`
+  still refused. `ALLOWED_UNDEFINED` grows by the Win32 / IP Helper / registry / IOCP names c-ares
+  calls (`SystemFunction036` = RtlGenRandom; `rand` / `srand` only on c-ares' last-resort RNG path).
+  Alt: strip the pragmas, final link names the libs. User review.
+- D-C29: installed prefix header also renames globals matched by recipe `public_symbol_patterns`
+  (AWS-LC: `^[A-Z]`, `^(d2i|i2d)_`): macro-declared API (`DECLARE_PEM_rw`, ASN1 families) never
+  appears whole in a header, so D-C17 missed it (curl's `PEM_read_bio_X509` failed to link).
+  Lowercase internals still keep caller names. Alt: rename every global (upstream's
+  boringssl_prefix_symbols.h does). User review.
+- D-C30: curl 8.14.1 pinned; no zlib-ng content-encoding yet (zlib-ng is built `zng_` native,
+  curl wants the zlib API: needs ZLIB_COMPAT or a shim) and no HTTP/2 smoke over a socket (no h2
+  server without nghttp2 apps; nghttp2's own in-process client -> server round trip covers the
+  engine, curl's HTTP/2 wiring checked by `CURL_VERSION_HTTP2`). curl library build defines
+  `CURL_DISABLE_TYPECHECK` + `CURL_ALLOW_OLD_MULTI_SOCKET` and drops five `#undef curl_*` lines
+  (generate) so the rename survives; callers define `CURL_STATICLIB` + `CURL_DISABLE_TYPECHECK`
+  (else typecheck-gcc.h macros call the plain names). Recipe `deps` = vendored libs built first into
+  sibling dirs; their prefixes are allowed undefined in the symbol check. User review.
 
 ## Notes
 
@@ -308,3 +336,18 @@ symbol check as a hard gate. Phase end: clash gate + all vendor ctests green on 
   `vendor-aws-lc` + `vendor-cxx-check` green both (Linux by hand in the WSL ext4 mirror, also re-run
   no-asm against the new matcher: crypto 3096 / ssl 2607). A/B: `tests/vendor/aws_lc_bench.py`
   (numbers in D-C25; Windows `GetProcessTimes` ticks 15.6 ms, so scale 10).
+- Step 5 (`c-vendor-5`, Windows x86_64): lane C nits first (debt dup line, LSP literal hover cut
+  before an escape, fmt range comment; slice-range fixture -> debt, slice ranges do not parse).
+  `third_party/vendor/{nghttp2,c-ares,curl}/` (MANIFEST + recipe + license). nghttp2 1.66.0: lib/
+  only, 26 objects, 418 names -> `crux_nghttp2_1_66_*`, 0.46 MB, ~13 s (2 passes incl. extract).
+  c-ares 1.34.5: 91 objects, 526 names -> `crux_c_ares_1_34_*`, 0.65 MB, ~14 s; Windows uses the
+  shipped config-win32.h. curl 8.14.1: 175 objects (vquic / protocol files compile empty), 918
+  names -> `crux_curl_8_14_*`, 1.85 MB, ~17 s after its deps (AWS-LC ~50 s). Pipeline: recipe
+  `deps` (sibling dirs, `-I` their installed headers, their prefixes allowed undefined), recipe
+  `public_symbol_patterns` (D-C29), `[[generate]]` input = output patches a source in place,
+  allow-list + D-C28. ctests `vendor-{nghttp2,c-ares,curl}-check` (fast) + `vendor-{lib}`
+  (`tests/vendor/test_vendor_net.py`: symbol check, prefix header, C-only, smoke, clash -O0 / -O2
+  with host stubs `nghttp2_session_client_new` / `ares_init` / `curl_easy_init`). Upstream suites not
+  run: curl `runtests.pl` needs the curl tool + libtest + its test servers (Git's perl exists, the
+  rest is not vendored), c-ares tests = C++ gtest, nghttp2 tests = munit: debt lines. Linux: only
+  nghttp2 ctest (c-ares / curl need ares_config.h / curl_config.h; debt).

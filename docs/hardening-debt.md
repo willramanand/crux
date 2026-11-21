@@ -449,6 +449,11 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] fmt | pattern-sign rule is token-local (`-` + number after `{ , | ..=` with no parser role); no fuzz over value patterns | src/formatter.cpp mark_pattern_signs | R2.C
 - [ ] vendor | aws_lc_bench calibration / 100 ms refusal not run on a real AWS-LC build (needs both archives, ~min); checked by py_compile only | tests/vendor/aws_lc_bench.py | VC4
 - [ ] vendor | `<archive>.rsp` try/finally has no test (needs a missing llvm-ar) | scripts/vendor_c.py build | VC4
+- [ ] vendor | c-ares + curl Linux builds missing: need ares_config.h / curl_config.h (upstream host checks), so `vendor-c-ares` / `vendor-curl` are WIN32-only ctests; nghttp2 Linux build not run (no G4) | CMakeLists.txt vendor-net, third_party/vendor/{c-ares,curl}/recipe.toml | VC5
+- [ ] vendor | upstream suites not run: curl `runtests.pl` (needs curl tool + libtest + test servers), c-ares C++ gtest, nghttp2 munit tests | tests/vendor/test_vendor_net.py | VC5
+- [ ] vendor | curl smoke = HTTP/1.1 only: no HTTPS (self-signed cert server) and no HTTP/2 over a socket (no h2 server; wiring by CURL_VERSION_HTTP2 only); no zlib-ng content-encoding (D-C30) | tests/vendor/curl_smoke.c | VC5
+- [ ] vendor | callers must define CURL_STATICLIB + CURL_DISABLE_TYPECHECK / NGHTTP2_STATICLIB / CARES_STATICLIB (D-C27): a caller missing CURL_DISABLE_TYPECHECK silently calls plain names; step 6 metadata or installed header should force it | vendor_c.py build install | VC5
+- [ ] vendor | D-C29 AWS-LC uppercase pattern renames more caller-visible names; no test that a caller's own uppercase-led name clashing with an AWS-LC internal is handled; recipe `deps` / patterns / in-place generate have no refusal legs | scripts/vendor_c.py | VC5
 - [ ] char | `char.from_u32` recognised by spelling only (`char` local shadows it; no `char` type-member namespace, no other char methods) | src/checker.cpp:2420 | R2.1
 - [ ] char | `char?` from_u32 constant folds only to E0501 (no constant optional): valid constant still checks at run time (LLVM folds) | src/lowering/expressions.cpp:404 | R2.1
 - [ ] char | match on char (literal arms + ranges, D650) not in step 1 -> R2 step 2 (D538) | docs/architecture/r2-text.md | R2.1
