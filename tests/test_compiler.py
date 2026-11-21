@@ -3763,6 +3763,19 @@ fn main():i32{
         self.accept("module m; fn f(x: u8): i32 { return match x { 0..=127 => 1, 128..=255 => 2,"
                     " }; } fn main() {}")
 
+    def test_match_value_overlap_names_every_arm(self):
+        # [0,10] covers both later arms: 2..=3 is the diagnostic, 5..=6 (not adjacent to
+        # [0,10] after sorting) a related location, not silently dropped.
+        data = self.reject("module m; fn f(x: u8): i32 { return match x { 0..=10 => 1, 2..=3 => 2,"
+                           " 5..=6 => 3, _ => 4, }; } fn main() {}", "E0311")
+        related = data["diagnostics"][0]["related"]
+        self.assertEqual([r["message"] for r in related], ["also overlaps (value 5)"], data)
+
+    def test_match_negative_char_rejected(self):
+        data = self.reject("module m; fn f(c: char): i32 { return match c { -'a' => 1, _ => 2, }; }"
+                           " fn main() {}", "E0003")
+        self.assertIn("negative char literal", data["diagnostics"][0]["message"], data)
+
     def test_match_value_switch_ir(self):
         # Literal arms (more than switch_chain_limit = 4) -> one `switch`; the range -> sub + ule.
         for ir in self.generated_ir(self.MATCH_VALUE_PROGRAM):

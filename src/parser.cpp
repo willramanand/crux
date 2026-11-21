@@ -545,6 +545,10 @@ class Parser {
             s.fail("E0003", "expected a pattern: `_`, `.variant`, or an integer / char literal",
                    t.span);
         }
+        if (negative && t.kind == Token::Char) {
+            s.fail("E0003", "negative char literal: a char or byte pattern cannot be negated",
+                   {start, t.span.end});
+        }
         auto value = std::make_unique<Expr>();
         value->kind = Expr::Integer;
         value->text = t.text;

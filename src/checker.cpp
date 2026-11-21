@@ -1320,16 +1320,31 @@ class Checker {
         }
         std::sort(intervals.begin(), intervals.end(),
                   [](const Interval& a, const Interval& b) { return a.low < b.low; });
-        for (size_t i = 1; i < intervals.size(); ++i) {
-            const auto& previous = intervals[i - 1];
+        // Sweep with the interval reaching furthest so far, so a wide pattern clashes with every
+        // later-sorted pattern it covers, not only its sort neighbour. The first clash is the
+        // diagnostic; every further clashing pattern is a related location on it.
+        std::optional<Diagnostic> overlap;
+        for (size_t i = 1, reach = 0; i < intervals.size(); ++i) {
+            const auto& previous = intervals[reach];
             const auto& next = intervals[i];
             if (next.low <= previous.high) {
                 const auto& later = previous.span.start > next.span.start ? previous : next;
-                s.fail("E0311",
-                       "match pattern overlaps an earlier pattern (value " +
-                           wide_decimal(next.low) + ")",
-                       later.span);
+                const auto value = wide_decimal(next.low);
+                if (!overlap) {
+                    overlap = Diagnostic{
+                        "E0311", "match pattern overlaps an earlier pattern (value " + value + ")",
+                        later.span, s.locate(later.span)};
+                } else {
+                    overlap->related.push_back(
+                        {s.locate(later.span), "also overlaps (value " + value + ")"});
+                }
             }
+            if (next.high > previous.high) {
+                reach = i;
+            }
+        }
+        if (overlap) {
+            s.fail(std::move(*overlap));
         }
         if (!wildcard) {
             // Domain gaps: char excludes the surrogates 0xD800..=0xDFFF.
