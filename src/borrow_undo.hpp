@@ -64,7 +64,9 @@ template <class Map, class Key> void note_fill(Map& map, const Key& key) {
 
 // Records how to undo appends to the vector `map[key]`: erase a new key, else truncate back to
 // today's length. O(1) per note (no copy of the vector), so a loop that appends to one key many
-// times under a scope stays linear.
+// times under a scope stays linear. Unlike note_fill, a key erased before the replay stays erased
+// (the old prefix was not copied, so it cannot be put back): same precondition as above, no
+// erase of a noted key while a scope is open.
 template <class Map, class Key> void note_append(Map& map, const Key& key) {
     State& undo = state();
     if (undo.depth == 0) {
