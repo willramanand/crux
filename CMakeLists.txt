@@ -320,6 +320,9 @@ install(FILES runtime/debug/crux.natvis runtime/debug/crux_lldb.py runtime/debug
   DESTINATION share/crux/debug)
 install(FILES third_party/tomlplusplus/LICENSE third_party/tomlplusplus/NOTICE.md DESTINATION share/licenses/crux/tomlplusplus)
 install(FILES third_party/llvm/LICENSE.TXT DESTINATION share/licenses/crux RENAME LICENSE-LLVM.txt)
+# R1d audit (b): compiler-rt's LICENSE.TXT adds the legacy UIUC / MIT terms to the LLVM one; the
+# int128.a helpers built from it are embedded in cruxc and linked into every program.
+install(FILES third_party/compiler-rt/LICENSE.TXT DESTINATION share/licenses/crux RENAME LICENSE-compiler-rt.txt)
 install(FILES third_party/blake3/LICENSE_A2 DESTINATION share/licenses/crux RENAME LICENSE-BLAKE3.txt)
 if(WIN32)
   # Every executable that runs frontend code reserves main_thread_stack_size (src/stack.hpp,
