@@ -19,12 +19,13 @@ bool is_doc_line(const std::string& text, const Trivia& trivia) {
 }
 
 // Only spaces / tabs between the line start and `at`: a `///` after code on its line is a
-// trailing comment, never the start of a block (it would document the next line's item).
+// trailing comment, never the start of a block (it would document the next line's item). A UTF-8
+// byte order mark at the file start is not code: `\xEF\xBB\xBF/// x` on line 1 starts a block.
 bool starts_line(const std::string& text, size_t at) {
     while (at > 0 && (text[at - 1] == ' ' || text[at - 1] == '\t')) {
         --at;
     }
-    return at == 0 || text[at - 1] == '\n';
+    return at == 0 || text[at - 1] == '\n' || (at == 3 && text.starts_with("\xEF\xBB\xBF"));
 }
 
 size_t newlines(const std::string& text, Span span) {

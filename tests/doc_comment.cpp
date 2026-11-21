@@ -132,6 +132,57 @@ void trailing_and_import() {
     require(slice(source, warnings[1].span) == "/// the answer", "trailing orphan");
 }
 
+crux::Module parse_doc(crux::Source& source, std::vector<crux::Diagnostic>& warnings) {
+    std::vector<crux::Trivia> trivia;
+    auto tokens = crux::lex(source, &trivia);
+    auto module = crux::parse(source, tokens);
+    require(source.diagnostics.empty(), source.path + " parses");
+    warnings = crux::doc::attach_doc_comments(source, tokens, trivia, module);
+    return module;
+}
+
+void crlf_and_bom() {
+    // CRLF lines: the `\r` never lands in body / tag text; blocks still attach.
+    crux::Source crlf{
+        "crlf.cx",
+        "/// Mod doc.\r\nmodule m;\r\n/// Adds.\r\n/// More.\r\n/// @returns the sum\r\n"
+        "///   on two lines\r\nfn a() {}\r\n",
+        {}};
+    std::vector<crux::Diagnostic> warnings;
+    auto module = parse_doc(crlf, warnings);
+    require(warnings.empty(), "crlf: no orphan");
+    auto fn = crux::doc::parse_doc_comment(crlf.text, named(module.functions, "a").doc);
+    require(fn.body == "Adds.\nMore." && fn.summary == "Adds.", "crlf body: " + fn.body);
+    require(fn.tags.size() == 1 && fn.tags[0].text == "the sum\n  on two lines", "crlf tag text");
+    require(crux::doc::parse_doc_comment(crlf.text, module.doc).body == "Mod doc.", "crlf module");
+
+    // A UTF-8 BOM before a `///` on the first line: the line still starts the block, so the
+    // module doc attaches (it used to be an orphan: the BOM bytes counted as code before it).
+    crux::Source bom{"bom.cx", "\xEF\xBB\xBF/// Mod doc.\nmodule m;\n", {}};
+    auto bom_module = parse_doc(bom, warnings);
+    require(warnings.empty(), "bom: module doc is no orphan");
+    require(crux::doc::parse_doc_comment(bom.text, bom_module.doc).body == "Mod doc.", "bom doc");
+}
+
+void indented_fence() {
+    // An `@` line inside an indented fence (`///   ```crux`) is body, not a tag; the example
+    // fence is found through the indent too.
+    crux::Source source{
+        "fence.cx",
+        "module m;\n/// Does it.\n///   ```crux\n///   @example nope\n///   "
+        "```\n/// @example run\n///   ```crux\n///   fn x() {}\n///   ```\nfn a() {}\n",
+        {}};
+    std::vector<crux::Diagnostic> warnings;
+    auto module = parse_doc(source, warnings);
+    const auto& doc = named(module.functions, "a").doc;
+    auto parsed = crux::doc::parse_doc_comment(source.text, doc);
+    require(parsed.body.find("@example nope") != std::string::npos, "indented fence keeps @ line");
+    require(parsed.tags.size() == 1 && parsed.tags[0].argument == "run", "one real tag");
+    auto examples = crux::doc::doc_examples(source.text, doc);
+    require(examples.size() == 1 && examples[0].code == "  fn x() {}\n",
+            "example in indented fence");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -140,6 +191,8 @@ int main(int argc, char** argv) {
         fixture(argv[1]);
         edge_cases();
         trailing_and_import();
+        crlf_and_bom();
+        indented_fence();
         std::puts("Doc comment tests passed.");
         return 0;
     } catch (const std::exception& error) {
