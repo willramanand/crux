@@ -353,6 +353,12 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
      Import-set change (500 ms) and importing-docs refresh (1 s) rows not measured yet (R3c.7 slice 2).
      Auto-import of a symbol whose module the document already imports whole -> `insertText` `m::x` (alias
      when `import m as a;`), no import edit.
+256. D256 (R3c.7 slice 2): probes recheck against their own `Document::probe_base` (latest reusable probe
+     analysis), never the edits' `base`: up to two programs per open document (RSS at 100k unchanged, 505 MiB).
+     A base a request still holds is not offered; the first probe after open / a disk event is full.
+257. D257 (R3c.7 slice 2): completion (p95 ~100 / 40 ms) and signatureHelp (~26 / 15 ms) stay over D209 at
+     100k; floor = one root recheck (~27 ms). Accepted for R3c; function-body recheck / probe without borrow
+     check -> R3d latency step. Other D209 rows met (slice 1).
 ## Steps: R3b (diagnostics, R1c, CRLF, E2)
 1. [x] [O] Phase-fn split (commit a: no behavior change, ir_snapshot + full Debug identical) -> per-declaration
    recovery, poison, collector, cap, capability key (commit b). Check: multi-error fixtures for each phase (declare,
@@ -781,3 +787,23 @@ re-pinned after any grammar commit is rewritten.
 - Slice 2: probe root recheck (own probe base slot or reusable probe results; differential edit+probe
   sequences in `test_lsp_incremental.py`), then the two unmeasured rows (import-set change, importing docs),
   paired leased Win + Linux run, `--check` all met.
+
+### R3c.7 slice 2 probe root recheck (D256, D257)
+- `Document::probe_base` (`src/lsp/documents.hpp`): latest reusable probe analysis; `job_for(.., true)` offers
+  it when `use_count() == 1` (no request holds it); `Server::probe` installs a reusable result (ticket past
+  `disk_event_ticket`) or drops a consumed / broken slot. Reset with `base` (disk events, `forget_bases`,
+  `refuse`). `analyze_once`: probes record origins, `reusable` no longer excludes probes, `index.probing` set
+  before the recheck. Edit base + installed analysis never feed a probe -> next edit still rechecks.
+- Completion (`features_completion.cpp` probe loop): an earlier miss is released (weak_ptr) before the next
+  probe text so it can be rechecked; restored only if not consumed (and not a committed-then-rejected base).
+- `crux/stats`: `probe_rechecks`, `probe_fallbacks` (bench: 34 of 37 probes rechecked; 1 `module name`).
+- Tests: `test_completion_probe_rechecks_match_fresh_probes` (7 chained completions == fresh full probes,
+  >= 6 rechecks); `test_signature_help` asserts rechecks grew. completion/signature suite 13/13.
+- Measured (Win Release 100k, 30 samples, 10 edits, unleased (lease held by Linux bench, CPU ~60%), paired
+  base/new/base/new x2, `C:\repos\tmp\r3c7b` scratch), p95 ms: completion base 157 / 158 / 158 / 161 -> new
+  105 / 103 / 95 / 94 (p50 77 -> 28), signature 71 / 71 / 71 / 74 -> 26 / 27 / 26 / 27. Edit diagnostics
+  and RSS unchanged (28 ms, 505 MiB). D209 40 / 15 still MISS -> D257.
+- Cause of the rest: one root recheck of the ~500-line active unit costs ~27 ms (= edit diagnostics p95);
+  completion p95 = first probe after open (full, ~95 ms) + two-text probes (in place miss -> closed: 2
+  rechecks ~55 ms). Below needs a sub-root recheck (function-body-only) or a lighter probe (no borrow check).
+- Bound map: symbol imports (`import m::f;`) no longer enter `bound` (only module imports qualify).

@@ -19,9 +19,9 @@ Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 3 lanes, order = RO
 **NEXT A:** R4a+ sp6 (borrow-sparse.md `## Steps` sp6, line 193); first the short sp5 may-defs slice (D174, Notes `### sp5`
   "Slice 5" last lines). sp5 slice 5 = docs only: nloops3 sparse-work 14.65 > 4.4 kept (cause + sharing condition in Notes;
   debt line; sp6 decides if it blocks the switch). `src/borrow_sparse.hpp`. Base `C:\repos\tmp\r4ap\base\` kept to sp8. Review: D151-D159.
-**NEXT B:** R3c.7 slice 2: probe root recheck (completion p95 156/40, signature 73/15 ms), import-set + importing-docs rows, paired
-  leased Win+Linux `lsp_bench.py --check` (editor-tooling-r3.md `### R3c.7 slice 1` last bullet, D241, D255); then R3c step 8 phase end
-  (`## Steps: R3c` step 8, fuzz_lsp, push). R3b sign-off pending. User review: D227-D255 (editor-tooling-r3.md Calls; D255 budget check).
+**NEXT B:** R3c step 8 phase end (editor-tooling-r3.md `## Steps: R3c` step 8; phaseEnd gates + fuzz_lsp, push). R3c.7 done (branch
+  `r3c-7b-probes`, notes `### R3c.7 slice 2`): probe recheck D256, completion/signature still over D209 -> D257; leftovers in
+  hardening-debt.md (import-set rows, leased Win+Linux run). R3b sign-off pending. User review: D227-D257 (editor-tooling-r3.md Calls).
 **NEXT C:** M step 2 slice 3: chapters 10-13 (modules + `pub` + imports, arrays/views, `@target`, diagnostics) per `manual.md` `## Chapter map`; each block green under `manual-doctest`; then tick ROADMAP M1 line. Slices 1-2 done (branches `m-2-chapters-1` 01-04, `m-2-chapters-2` 05-09 + toolchain/runner bug carry). Facts: `examples/{imports,modules,arrays_views.cx}`, `docs/TARGETS.md`, IMPLEMENTATION.md item 4 (code list). Gotcha: `spawn` etc. reserved keywords (E0003); fmt check blocks via `crux fmt --check` on runner work dir. T1 code done (c3a90dc); T1.5 Linux timed publish + T1 phase end -> HX1 (hardening-debt.md Tooling). Lane C D-range D300+. User review: D190-D199, D300-D306 (manual.md Calls)
 Overnight lead calls (user 2026-11-19: decide, review in morning): R3a merged via merge commit not ff (Zed pin). Plans saved
 as written by planners: `editor-tooling-r3.md` (D201-D221), `r4-foundations.md` (D102-D119; 4 sub-phases, R4d =

@@ -72,6 +72,10 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] lsp | review nit: E0204 ` from NAME` placed by whitespace walk back from `{`; comment before `{` -> wrong spot | src/lsp/features_actions.cpp:316 | R3c.6 slice 2
 - [x] lsp | review nit (carried to R3c.7 first commit): auto-import offers `import m::x;` when `import m;` already present (should offer `m::x`) | src/lsp/features_completion.cpp auto_imports | R3c.6 slice 2
 - [ ] lsp | qualified auto-import: alias read textually from the import span (`as NAME`); no test for multi-segment module import (`import a::b;` -> `b::x`) or a module + symbol import of the same path | src/lsp/features_completion.cpp auto_imports | R3c.7
+- [ ] lsp | bound map symbol-import skip: no failing-on-old test (needs a module and a symbol sharing one import path) | src/lsp/features_completion.cpp auto_imports names_symbol | R3c.7 slice 2
+- [ ] lsp | probe recheck (D256): no differential edit+probe sequences in test_lsp_incremental.py (only 7 chained-vs-fresh completions); cancelled probe recheck untested | tests/test_lsp_incremental.py, src/lsp/documents.cpp Server::probe | R3c.7 slice 2
+- [ ] lsp | D209 rows import-set change (500 ms) + importing-docs refresh (1 s) unmeasured; no leased paired Win + Linux `--check` run (host lease held) | scripts/lsp_bench.py | R3c.7 slice 2
+- [ ] lsp | completion / signature D209 miss (D257): root recheck ~27 ms floor at 100k; function-body recheck or borrow-free probe | src/lsp/documents.cpp recheck | R3c.7 slice 2 -> R3d
 - [ ] lsp | lsp_bench R3c rows: no smoke assertion on values (only metric names), workspace warm one sample per run, R3c.7 slice 1 numbers unleased + Windows only | scripts/lsp_bench.py run_case | R3c.7
 - [ ] borrow | sp5 slice 2 sparse-work still quadratic on chain / nloops3 / breaks (loan-set growth; needs regions, D158) | src/borrow_sparse.hpp Shadow::enter | R4a+ sp5 slice 3
 - [ ] borrow | sp5 slice 3 sparse-work still quadratic on nloops3 (14.65: n nested heads x n - j phis; chain / breaks fixed, D159; slice 4 dynamic collapse no gain -> static versions) | src/borrow_sparse.hpp Shadow::phi | R4a+ sp5 slice 5
