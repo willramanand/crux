@@ -1274,12 +1274,17 @@ Engine borrow_engine() {
 // which still runs on the faulted bodies. Reject only: it can never turn a rejected program into
 // an accepted one. Ignored by the dense engine. `=replay` (D183) raises the same fault but lets
 // check_body replay it dense like a real reject, so a test reaches the "dense accepts a sparse
-// reject" branch (the fault stays the body's diagnostic).
-enum class Fault { off, on, replay };
+// reject" branch (the fault stays the body's diagnostic). `=replay_stop` (sp6d3) is `=replay` whose
+// dense replay throws a bare Stop that adds nothing, so a test shows the sparse diagnostics
+// survive.
+enum class Fault { off, on, replay, replay_stop };
 Fault sparse_fault() {
     static const Fault fault = [] {
         const auto value = environment_value("CRUX_INTERNAL_BORROW_SPARSE_FAULT").value_or("");
-        return value == "1" ? Fault::on : value == "replay" ? Fault::replay : Fault::off;
+        return value == "1"             ? Fault::on
+               : value == "replay"      ? Fault::replay
+               : value == "replay_stop" ? Fault::replay_stop
+                                        : Fault::off;
     }();
     return fault;
 }
@@ -3649,10 +3654,14 @@ class BorrowChecker {
         // own error. Raising it before analyse() would leave replaces_parameters unsized, and
         // the E0210 destructor pass indexes [0] (hardening-debt.md, sp6b).
         if (engine == Engine::sparse && sparse_fault() != Fault::off) {
+            const Fault fault = sparse_fault();
             source.fail("E9000",
                         "internal error: forced sparse borrow-engine fault in '" + function.name +
                             "' (CRUX_INTERNAL_BORROW_SPARSE_FAULT=" +
-                            (sparse_fault() == Fault::replay ? "replay" : "1") + ")",
+                            (fault == Fault::replay        ? "replay"
+                             : fault == Fault::replay_stop ? "replay_stop"
+                                                           : "1") +
+                            ")",
                         function.span);
         }
     }
@@ -3779,7 +3788,8 @@ void check_body(Source& source, Function& function, Program& program, Replay& re
     } catch (const Stop&) {
         if (engine != Engine::sparse || source.diagnostics.size() <= first ||
             last_failure().source != &source || source.diagnostics[first].code == "E0002" ||
-            (source.diagnostics[first].code == "E9000" && sparse_fault() != Fault::replay)) {
+            (source.diagnostics[first].code == "E9000" && sparse_fault() != Fault::replay &&
+             sparse_fault() != Fault::replay_stop)) {
             throw;
         }
     }
@@ -3794,13 +3804,20 @@ void check_body(Source& source, Function& function, Program& program, Replay& re
     // runs out of it keeps the sparse diagnostics: the body is rejected either way, and the
     // sparse error is real, where E0002 would only say the diagnostic got too expensive; the
     // borrow log records the cut ("out":true). Any other Stop (E9000 from a check hook, a
-    // failure in another source) is the replay's own verdict and propagates unchanged.
+    // failure in another source) is the replay's own verdict and propagates unchanged; a Stop
+    // that added nothing here gets the sparse diagnostics back, so the rejected body keeps one.
     try {
+        if (sparse_fault() == Fault::replay_stop) {
+            throw Stop{};
+        }
         BorrowChecker(source, function, program, Engine::dense, replay.sparse_units).run();
     } catch (const Stop&) {
         if (source.diagnostics.size() <= first || last_failure().source != &source ||
             source.diagnostics[first].code != "E0002") {
             replay.micros = elapsed_micros(start);
+            if (source.diagnostics.size() <= first) {
+                source.diagnostics.insert(source.diagnostics.end(), sparse.begin(), sparse.end());
+            }
             throw;
         }
         source.diagnostics.erase(source.diagnostics.begin() + offset, source.diagnostics.end());

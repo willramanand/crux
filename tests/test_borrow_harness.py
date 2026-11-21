@@ -138,6 +138,19 @@ class HookTests(unittest.TestCase):
         self.assertGreater(good["units"], good["replay"]["units"])  # sparse run + dense replay
         self.assertNotEqual(bad["code"], "E9000")  # a real reject keeps its own (replayed) error
 
+    def test_replay_bare_stop_keeps_sparse_diagnostics(self):
+        # sp6d3 review carry: a dense replay that throws a Stop adding nothing (FAULT=replay_stop) leaves
+        # every rejected body its sparse diagnostics (before: erased, the body rejected with none).
+        _, run = self.check(REJECTED, "stop", engine_env={"CRUX_INTERNAL_BORROW_SPARSE": "1",
+                                                          "CRUX_INTERNAL_BORROW_SPARSE_FAULT": "replay_stop"})
+        self.assertEqual(run.returncode, 1, run.stdout[:1500])
+        codes = [d["code"] for d in json.loads(run.stdout)["diagnostics"]]
+        self.assertEqual(codes.count("E9000"), 2, codes)
+        self.assertEqual(len(codes), 3, codes)
+        bad, good, main = self.lines("stop")
+        self.assertEqual([l["verdict"] for l in (bad, good, main)], ["reject"] * 3)
+        self.assertNotEqual(bad["code"], "E9000")
+
     def test_two_phases(self):
         # sp6c (D161 D162): the sparse engine runs phase 1 with the region checks off, then one RPO
         # phase-2 pass over the fixpoint entries; eager sets never go stale (validations 0). The
