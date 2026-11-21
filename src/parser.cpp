@@ -98,7 +98,18 @@ static InterpolationHole scan_hole(Source& s, size_t at) {
             s.fail("E0007", "unterminated interpolation hole: expected '}'", {at, i});
         }
         const char c = s.text[i];
-        if (c == '$' && s.text.compare(i, 2, "$\"") == 0) {
+        if (s.text.compare(i, 2, "//") == 0) {
+            // Comments inside a hole are trivia (C#): their braces and quotes do not count.
+            while (i < n && s.text[i] != '\n') {
+                ++i;
+            }
+        } else if (s.text.compare(i, 2, "/*") == 0) {
+            const auto end = s.text.find("*/", i + 2);
+            if (end == std::string::npos) {
+                s.fail("E0006", "unterminated block comment", {i, n});
+            }
+            i = end + 2;
+        } else if (c == '$' && s.text.compare(i, 2, "$\"") == 0) {
             i = scan_interpolated(s, i, nullptr);
         } else if (c == '"') {
             i = s.text.compare(i, 3, "\"\"\"") == 0 ? scan_raw_text(s, i) : scan_plain_text(s, i);

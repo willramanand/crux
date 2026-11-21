@@ -4005,6 +4005,19 @@ fn main():i32{
                            '    let s = ("y" + "z") + a;\n}\n', "E0102")
         self.assertIn("constant text (D601)", data["diagnostics"][0]["message"], data)
 
+    def test_interpolated_hole_comments(self):
+        # Step 6 slice 2 review nit: comments inside a hole are trivia (C#); a `}` or `"` in
+        # them used to end the hole or open a literal.
+        self.native('module hole_comments;\nfn main(): i32 {\n'
+                    '    let a = $"<{"x" /* } " */ + "y"}>";\n'
+                    '    let b = $"{"z" // }"\n    }!";\n'
+                    '    if (a.byte_len() != 4 || a.bytes()[2] != 121) { return 1; }\n'
+                    '    if (b.byte_len() != 2 || b.bytes()[1] != 33) { return 2; }\n'
+                    '    return 42;\n}\n', exit_code=42)
+        data = self.reject('module hole_comments;\nfn main() {\n    let s = $"{"a" /* }";\n}\n',
+                           "E0006")
+        self.assertIn("unterminated block comment", data["diagnostics"][0]["message"], data)
+
     def test_interpolated_text_rejects(self):
         cases = {
             "runtime hole": ('let n = 3; let s = $"{n}"; }', "E0901", "runtime interpolation"),
