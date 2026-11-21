@@ -69,7 +69,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] int128 | no test that every undefined symbol of int128.a is defined in it (only `_fltused` allowed on Windows) | tests/runtime_embed.cpp | R1d.2
 - [ ] int128 | link A/B (10k project, paired, host lease) skipped: archive = lazy members, expected no cost (D531) | scripts/ | R1d.2
 - [ ] int128 | helper vectors only run through Crux lowering; O2 may constant-fold some calls via inlining (no opaque inputs) | tests/test_compiler.py test_int128_helpers_link_and_run | R1d.2
-- [ ] parser | `if f(x) != y { return 9; }` chains: some unparenthesized `if <call> != <lit> { ... }` conditions fail E0003 "expected '('" (seen in a 14-statement main; parenthesized ok), unreduced | src/parser.cpp | R1d.2
+- [x] parser | `if f(x) != y { return 9; }` chains: some unparenthesized `if <call> != <lit> { ... }` conditions fail E0003 "expected '('" (seen in a 14-statement main; parenthesized ok), unreduced | src/parser.cpp | R1d.2 (R1d.3: no bug, every unparenthesized `if` / `while` condition fails E0003 by grammar, parser.cpp stmt() `need("(")`, as all spec examples; `if x != 2 {` and `if f(1) != 2 {` both fail; "some" was a misread)
 - [ ] int128 | LSP completion keyword list lacks `i128` / `u128` (lane B excludes src/lsp) | src/lsp/features_completion.cpp:51 | R1d.1
 - [x] int128 | live-spec hash pin stale after the D51 spec line (191000 -> 191226 bytes) | docs/design_extensions_manifest.json:103 | R1d.1 (resolved: D399 unpinned the live spec on main; test_package_integrity passes, R1d.2)
 - [ ] int128 | host `_BitInt(256)` fold not run under UBSan / fuzz replay (step 6 audit (a)) | src/checker.cpp fold | R1d.1
