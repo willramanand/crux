@@ -145,6 +145,18 @@ frames + build id, symbolized out of process by delegating to llvm-symbolizer (D
     its objects from the content store, but its CGU manifest (+ input manifest) is replaced on each level
     change, so toggling relinks every time. A PDB is checked by existence only (no digest in the exe record
     yet): deleted -> relink, objects reused. Alt: per-level slots (`crux-cache-6`) + PDB digest (H1.3b / H1.4).
+- D500 (3b): natvis wildcards match template arguments only, and payload enums have plain names
+    (`enums::Shape`), so cruxc writes the natvis per link: the embedded `runtime/debug/crux.natvis`
+    (Slice / SliceMut / Optional / Result wildcards) + one `<Type>` per checked payload enum (D296
+    member names, `tag == i` -> active variant; C-like enums + result shapes skipped) into staging,
+    `/NATVIS:` on the link. PDB only: objects + exe code unchanged. Alt: rustc-style `enum2$<E>`
+    CodeView names + `variant<i>` members (one static file, but renames what lldb shows).
+- D501 (3b): optionals are named `Optional<T>` in debug info (DWARF + CodeView; was `i32?`): one
+    natvis wildcard + the lldb / gdb name regexes match every optional, like `Result<T, E>`. Alt:
+    keep `T?` and list each optional type per link.
+- D502 (3b): `own T` stays a plain pointer (no DI marks it apart from `*T`), so no formatter
+    dereferences it: VS / natvis expand pointers natively, lldb / gdb read `p->field` / `*p`.
+    Alt: a named wrapper type `Own<T>` in debug info + deref formatters.
 
 ## File map
 - New: `src/codegen/debug_info.{hpp,cpp}` (DIBuilder wrapper, type cache per CGU), `runtime/debug/crux.natvis`,
@@ -291,6 +303,19 @@ Opus `builder`: 1, 2, 3, 5, 6, 7; Sonnet: 4. Reviewer high: 1, 2, 5, 6, 7; mediu
   Tests: `test_project.py` `test_debug_levels_rebuild_and_reuse` (none -> lines -> full -> none, same
   level = hit, PDB beside exe / retired / deleted -> relink), `test_debug_manifest_profile` (8 bad
   manifests, 3 bad flags, flag wins); Win + Linux.
+- 3b (`h1-3b-formatters`): carry first: dead `check` guard on the `--debug` forward removed, every
+  bad manifest value (number, case, NUL, unknown) asserted PKG0001 + never echoed, tidy over H1.3a C++
+  clean. Formatters (`runtime/debug/`, installed `share/crux/debug/`): `crux.natvis` embedded via
+  `scripts/embed_text.cmake` -> `embedded_natvis()`; `natvis_for(program, fixed)` (src/natvis.cpp)
+  adds payload enums at `<!-- crux:enums -->`; Windows debug link writes `staging/crux.natvis` +
+  `/NATVIS:` (PDB stream `/src/files/<staging>/crux.natvis`). `crux_lldb.py`: regex synthetic +
+  summary (`-e`) for `^Slice(Mut)?<`, `^Optional<`, `^Result<`; payload enums by recognizer
+  function (first member `tag` of `<E>::tag`); `type format` d / u on `signed char` / `unsigned char`.
+  Windows lldb shows `shape = rect { width = 3 height = 9000000000 }`, `some = some(11) { value = 11 }`,
+  `none = none`, `good = ok(7) { ok = 7 }`, `view = len=2 { [0] = 20 [1] = 30 }`, `small = -5`.
+  `crux_gdb.py`: lookup printers for the same kinds (unrun: gdb absent). Tests:
+  `debug-info-lldb-formatters`, `debug-info-natvis` (fast; shipped + PDB-exported natvis
+  well-formed, allowed elements, enum entries); gdb / cdb formatter cases in debugger-ext (G11).
 - 4: A/B table. 5: captured link lines. 6: CFI measurement (D86), audit link.
 
 ## Feasibility audit (H1.0)

@@ -40,6 +40,10 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] debug | D79 dev default `full` not flipped (D298; waits for H1.4 budgets) | src/project_main.cpp debug_level | H1.3a
 - [ ] debug | `crux` does not forward `--remap-path-prefix` (cruxc flag only); `crux test` with --debug untested; no RED for the input-manifest level field (fast mode) | src/project_main.cpp | H1.3a
 - [x] debug | clang-tidy not run on H1.3a touched C++ (fast mode, G8 phase end) | src/noop.cpp, src/project.cpp, src/project_main.cpp, src/main.cpp | H1.3a (done H1.3b: tidy with CRUX_HOST_INCLUDE, 0 findings)
+- [ ] debug | gdb printers + cdb natvis expectations written blind (gdb / cdb absent): strings may need fixing on first G11 run; natvis never rendered by a real VS / cdb | tests/test_debugger.py formatter_cases, runtime/debug/crux_gdb.py | H1.3b
+- [ ] debug | natvis only checked well-formed + allowed elements (no natvis.xsd validation: stdlib has no XSD) | tests/test_debugger.py natvis_errors | H1.3b
+- [ ] debug | lldb formatters: no test for void-`ok` Result, empty / garbage-len view, nested enum in optional, struct payload in optional | runtime/debug/crux_lldb.py | H1.3b
+- [ ] debug | natvis stream path names the staging dir (PDB differs per link; part of Windows non-reproducible PDB, H1.4) | src/main.cpp link_extra natvis | H1.3b
 - [ ] debug | gdb absent in WSL (no sudo run): `debug-info-gdb` red, G11 Linux gdb case still unrun (D290 / D292) | tests/test_debugger.py gdb | H1.3a
 
 ## Review carries
