@@ -48,6 +48,15 @@ static void crux_asan_fault(const void* block, size_t bytes) {
         (void)*past;
     }
 }
+// H1.5 slice 5c (D514): the configured absolute llvm-symbolizer (crux_asan_options.h, force-
+// included by CMake), so the report names Crux file:line with nothing on PATH. A user's
+// ASAN_SYMBOLIZER_PATH still wins (these defaults would override it); ASAN_OPTIONS parses last.
+#if defined(CRUX_ASAN_SYMBOLIZER) && !defined(_WIN32)
+__attribute__((no_sanitize("address"), used, visibility("default")))
+const char* __asan_default_options(void) {
+    return getenv("ASAN_SYMBOLIZER_PATH") ? "" : "external_symbolizer_path=\"" CRUX_ASAN_SYMBOLIZER "\"";
+}
+#endif
 #endif
 #endif
 void* crux_allocate(size_t bytes, const char* type, const char* file, unsigned line, unsigned column) {

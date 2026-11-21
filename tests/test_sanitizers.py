@@ -15,7 +15,9 @@ Slices 5a (Windows) + 5b (Linux), `--sanitize=address`:
     runtime (D512): no file beside the exe.
   - D509: the sanitized build has its own cache slot; rebuilding the same set is a hit.
   - D508: thread / fuzzer sets are E0816, an unknown set E0005, `check --sanitize` E0005.
-LLVM_SYMBOLIZER (optional) becomes ASAN_SYMBOLIZER_PATH for the programs off Windows.
+LLVM_SYMBOLIZER (optional, empty or `*-NOTFOUND` = none): the absolute llvm-symbolizer path the
+ASan runtime variants bake in (D514). The programs run WITHOUT ASAN_SYMBOLIZER_PATH, so off
+Windows the report names the Crux file:line through the baked path alone.
 """
 import json
 import os
@@ -67,22 +69,31 @@ def objects(cache: Path) -> dict[Path, bytes]:
     return {p: p.read_bytes() for p in (cache / "objects").rglob("*") if p.is_file()}
 
 
+def symbolizer_argument(value: str) -> str:
+    """CMake passes an unfound program as `<VAR>-NOTFOUND`: that is no symbolizer."""
+    return "" if not value or value.endswith("-NOTFOUND") else value
+
+
 def main() -> int:
     if len(sys.argv) not in (3, 4):
         print(__doc__, file=sys.stderr)
         return 2
     cruxc, work = sys.argv[1], Path(sys.argv[2])
-    symbolizer = sys.argv[3] if len(sys.argv) == 4 else ""
+    symbolizer = symbolizer_argument(sys.argv[3] if len(sys.argv) == 4 else "")
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
     source, cache, out = work / "overflow.cx", work / "cache", work / "out"
     source.write_text(SOURCE, encoding="utf-8")
     suffix = ".exe" if WINDOWS else ""
     exe, traced, timing = out / f"o{suffix}", out / f"t{suffix}", work / "timing.json"
-    run_env = dict(os.environ)
-    if symbolizer and not WINDOWS:
-        run_env["ASAN_SYMBOLIZER_PATH"] = symbolizer
+    # D514: a plain user run, no symbolizer in the environment; the baked path symbolizes.
+    run_env = {k: v for k, v in os.environ.items() if k not in ("ASAN_SYMBOLIZER_PATH", "ASAN_OPTIONS")}
+    if not WINDOWS:
+        # No PATH either: the ASan runtime would otherwise fall back to an llvm-symbolizer or
+        # binutils addr2line found there (absent on a stock Ubuntu with only llvm-symbolizer-23).
+        run_env["PATH"] = ""
     f = Failures()
+    f.check(symbolizer_argument("CRUX_LLVM_SYMBOLIZER-NOTFOUND") == "", "NOTFOUND taken as a symbolizer path")
 
     def build(*flags: str, output: Path = exe) -> bool:
         result = cruxc_run(cruxc, "build", str(source), "-o", str(output), "--cache-root", str(cache),
@@ -123,6 +134,11 @@ def main() -> int:
     f.check(not WINDOWS or (out / DLL).is_file(), "ASan DLL not published beside the executable")
     f.check(WINDOWS or not (out / DLL).exists(), "Linux sanitized build published a DLL")
     f.check(build(*asan), "unchanged sanitized rebuild must hit")
+    if not WINDOWS:
+        # D514: the configured absolute symbolizer is baked into the sanitized program.
+        f.check(not symbolizer or os.path.isabs(symbolizer), f"symbolizer path not absolute: {symbolizer}")
+        f.check(not symbolizer or f"external_symbolizer_path=\"{symbolizer}\"".encode() in exe.read_bytes(),
+                f"sanitized program does not name the configured symbolizer {symbolizer}")
     # D84 / D511: clean run, then the planted heap overflow names the Crux line (plain + traced).
     reports_line(exe, "sanitized program")
     build(*asan, "--trace-resources", output=traced)
