@@ -117,6 +117,13 @@ Json Server::initialize(const Json& params) {
         const auto* crux = options && options->is_object() ? options->get("crux") : nullptr;
         const auto* value = crux && crux->is_object() ? crux->get("prewarm") : nullptr;
         prewarm = value && value->is_boolean() ? value->as_boolean() : !testing;
+        // D343: test-only lower semantic token cap, crux.semanticTokenCap in
+        // [1, max_semantic_tokens], read only with crux.testing (the cap test's time).
+        const auto cap = testing && crux && crux->is_object() ? crux->integer_at("semanticTokenCap")
+                                                              : std::optional<int64_t>{};
+        semantic_token_cap = cap && *cap >= 1 && static_cast<uint64_t>(*cap) <= max_semantic_tokens
+                                 ? static_cast<size_t>(*cap)
+                                 : max_semantic_tokens;
     }
     set_folders(params);
     initialized = true;

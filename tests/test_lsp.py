@@ -3016,20 +3016,22 @@ class LspTests(unittest.TestCase):
         self.assertEqual(client.stop(),0)
 
     def test_semantic_tokens_cut_at_the_cap(self):
-        # bounds.hpp max_semantic_tokens (200000): a ~1 MiB generated doc of ~215000 identifier
-        # references -> the first 200000 in document order, counted + announced once per response.
+        # bounds.hpp max_semantic_tokens (200000), lowered to 2000 by the test-only
+        # crux.semanticTokenCap (D343: the 1 MiB doc took ~10 s Debug; the 200000 path was shown
+        # failing with the cap removed, C bench 6): a generated doc of ~4300 identifier references
+        # -> the first 2000 in document order, counted + announced once per response.
         body='    var x = a;\n'+'    x = x + a;\n'*100+'    return x;\n'
-        text='module main;\n\n'+''.join(f'fn g{i}(a: i32): i32 {{\n{body}}}\n' for i in range(700))
+        text='module main;\n\n'+''.join(f'fn g{i}(a: i32): i32 {{\n{body}}}\n' for i in range(14))
         main=self.write('main.cx',text)
-        client=self.client(options={'crux':{'testing':True}})
+        client=self.client(options={'crux':{'testing':True,'semanticTokenCap':2000}})
         client.open(main,text)
         self.assertEqual(errors(client.diagnostics(main)),[])
         full=client.result('textDocument/semanticTokens/full',{'textDocument':{'uri':uri(main)}})
-        self.assertEqual(len(full['data']),5*200000)
+        self.assertEqual(len(full['data']),5*2000)
         last_line=sum(full['data'][0::5])
         self.assertLess(last_line,text.count('\n')-100,'cut before the end of the document')
         notice=client.wait(lambda m: m.get('method')=='window/showMessage')
-        self.assertIn('cut at 200000',notice['params']['message'])
+        self.assertIn('cut at 2000 ',notice['params']['message'])
         self.assertEqual(client.result('crux/stats',{})['truncated_responses'],1)
         # A range past the cut still answers: the cap counts tokens inside the range only.
         tail={'start':{'line':last_line+10,'character':0},'end':{'line':last_line+20,'character':0}}

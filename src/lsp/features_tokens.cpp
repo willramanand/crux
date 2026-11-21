@@ -94,7 +94,7 @@ Json Server::semantic_tokens_legend() {
         .set("tokenModifiers", std::move(modifiers));
 }
 // The encoded token stream of the document's analysis over [from, to) bytes, at most
-// max_semantic_tokens tokens (more -> cut, counted, announced).
+// semantic_token_cap tokens (max_semantic_tokens; more -> cut, counted, announced).
 std::optional<std::vector<uint32_t>> Server::semantic_data(Document& document, size_t from,
                                                            size_t to) {
     auto* analysis = current(document);
@@ -148,7 +148,7 @@ std::optional<std::vector<uint32_t>> Server::semantic_data(Document& document, s
         if ((kept && token.start < previous_end) || token.end <= from || token.start >= to) {
             continue;
         }
-        if (kept == max_semantic_tokens) {
+        if (kept == semantic_token_cap) {
             truncated = true;
             break;
         }
@@ -173,7 +173,7 @@ std::optional<std::vector<uint32_t>> Server::semantic_data(Document& document, s
     }
     if (truncated) {
         ++stats.truncated_responses;
-        show_message(2, "Crux semantic tokens cut at " + std::to_string(max_semantic_tokens) +
+        show_message(2, "Crux semantic tokens cut at " + std::to_string(semantic_token_cap) +
                             " tokens for " + document.uri);
     }
     return data;

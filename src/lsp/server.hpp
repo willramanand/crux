@@ -122,6 +122,7 @@ class Server {
     // off (prewarm_backoff, doubling per request cancel up to max_prewarm_backoff, reset when
     // a prewarm is kept), so a stream of requests does not restart a full probe each idle gap.
     bool prewarm = true;
+    size_t semantic_token_cap = max_semantic_tokens; // lower only under crux.testing (D343)
     std::string active_key;
     uint64_t activity = 0;                 // the last Document::active_tick handed out
     std::weak_ptr<Analysis> prewarmed;     // the prewarm base installed last
