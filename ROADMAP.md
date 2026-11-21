@@ -702,8 +702,8 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
       executables only, opt-in; never installed by a library
 - [ ] Error-return traces (spec §8): per-thread buffer on try/err paths, on in debug/fast-dev, printed by
       `crux test` + `std::debug::error_trace()`; symbolized out of process (H1.6)
-- [ ] Lock entries validated (reachable) before loading (audit #13)
-- [ ] extern C bool round-trip tests C->Crux and Crux->C, both triples (Crux args `i8 zeroext` / results
+- [x] Lock entries validated (reachable) before loading (audit #13; R6a, D-C1, `r6a-tooling.md`)
+- [x] extern C bool round-trip tests C->Crux and Crux->C, both triples (R6a IR-level until M3, D-C2) (Crux args `i8 zeroext` / results
       `zeroext i1`, step 6b; MSVC dirty-upper-bit exposure)
 - [ ] ASan "C twin" (H1 D84): a C `extern` heap overflow called from Crux under `--sanitize=address`, report
       names the Crux caller file:line (H1.5 used the test-only `CRUX_INTERNAL_RUNTIME_FAULT=heap-overflow`)
