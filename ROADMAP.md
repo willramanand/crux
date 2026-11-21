@@ -136,6 +136,9 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
         [x] T1.12 bench / doc debt (C bench 4): leased Win + Linux Release lsp_bench pair (only miss = completion
         D257), lsp_bench republish guard, full conformance + lsp-incremental-full run (gate-speed-t1.md
         `### G2 load flake`), plain-text search / A-Z summaries
+        [x] T1.13 completion tail (C bench 5, D339): no probe at the module name -> D257 completion p95 met Win
+        + Linux (9.7 / 6.9 vs 40 ms, editor-tooling-r3.md `### C bench 5`); plain_text literal `*` / `_`;
+        odd --edits restore asserted
 - [ ] Sign-off: user edits a 100k-line generated project; one-body edit rebuild codegen + link part <= 150 ms
       (frontend time reported, its target moves to P2)
 - Moved out (user 2026-11-18 reorder): old P1d borrow-checker scaling -> R4 CFG worklist; old P1d frontend

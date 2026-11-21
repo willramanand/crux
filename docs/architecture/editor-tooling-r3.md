@@ -369,6 +369,11 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
      active doc); importing docs refreshed = edit (trailing newline) an open module the active doc imports ->
      the active doc's next publishDiagnostics; semantic tokens 2k = a generated 2000-line module opened beside
      the active doc (`semantic_tokens_full_2k` / `_range_2k`; the ~500-line rows stay). Notes `### C bench 3`.
+339. D339 (C bench 5): completion with the cursor in the module declaration's name (`module a::b|;`, lexical
+     check, `module_name_slot`) runs no probe when the document's analysis is current: it answers top-level
+     keywords (probe kind None) from that analysis, as the probe did. The probe renamed the root module, so it
+     ran full and left a probe base every later probe refused ("module name"). Not analyzed yet -> probes as
+     before. Notes `### C bench 5`.
 ## Steps: R3b (diagnostics, R1c, CRLF, E2)
 1. [x] [O] Phase-fn split (commit a: no behavior change, ir_snapshot + full Debug identical) -> per-declaration
    recovery, poison, collector, cap, capability key (commit b). Check: multi-error fixtures for each phase (declare,
@@ -837,6 +842,25 @@ re-pinned after any grammar commit is rewritten.
 - C bench 4 bench fixes: `republished()` waits <= 60 s (REPUBLISH_S) for the importer republish the refresh
   row depends on and names that dependency on failure (was a bare 600 s hang); odd `--edits` removes the
   spare import after import_set_change.
+### C bench 5 completion tail (D257, D339)
+- Measure: 100k samples (Win Release, C bench 4 build) = [73, 82, then 3-9 ms]: p95 at 30 samples = the 2nd
+  largest, so the miss was the first two requests, not scoring / sorting / docs / JSON (p50 4.6 ms).
+  `crux/stats`: 37 probes, 34 rechecks, 1 fallback `module name`. Bench position 1 = `module unit75|;`:
+  the probe renames the root module -> no recheck possible, full analyses (in place miss + retries) for an
+  answer of keywords only; its result became the probe base, so position 2's probe refused it ("module
+  name") and ran full too. No profiler needed: counters + per-sample timings name it.
+- Fix (D339, `module_name_slot` in `features_completion.cpp`): cursor in the module declaration's name +
+  current analysis -> no probe, answer from that analysis (same 7 keywords). Results on the 30 bench
+  positions of 100k + std byte-identical before / after (completion JSON diffed, `C:\repos\tmp\c5`).
+  Test `test_completion_at_the_module_name_runs_no_probe` (fails on the old binary: 1 probe).
+- A/B (100k + std, 30 samples, 10 edits, 3 starts, host lease, base/new/base/new per OS, Win then Linux,
+  2026-11-21; base = main aaa0d2b; -> `benchmarks/lsp/2026-11-21/{windows,linux}-release-c-bench-5.json` =
+  new run 1), 100k completion p95 ms base -> new: Win 78.4 / 94.4 -> 9.7 / 13.9, Linux 63.5 / 57.6 -> 6.9 /
+  7.7 (budget 40: met both, `--check` all met on every new run, 1 miss on every base run). Probes 37 -> 36,
+  fallbacks 1 -> 0. Signature / edit / RSS unchanged within noise (Win host busy: base 2 edit p95 97 ms).
+- Left: the first completion after open still runs one full probe (no probe base yet) = the row's max (Win
+  82-118, Linux 66-71 ms), outside p95 at 30 samples. Plan: idle prewarm of the active doc's probe base
+  (cancellable background probe job) -> debt line `C bench 5: first completion after open`.
 ### R3c.8 phase end (D258)
 - `tests/fuzz/fuzz_lsp.cpp`: one input = one `Server` session over a scratch package (`<temp>/crux-fuzz-lsp`,
   `crux.toml` + `src/main.cx` + `src/util.cx`, `src/extra.cx` overlay-only). The harness frames `initialize`
