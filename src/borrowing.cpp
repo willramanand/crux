@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -1529,6 +1530,24 @@ class BorrowChecker {
         IdSet permits;
     };
     std::unordered_map<RefRegions::Handle, PermitEntry> permit_memo;
+    // sp6f2 (sp6 §6): a region's escape summary for the store / match / defer checks: the
+    // deepest root scope its loans borrow from and whether any borrows a temporary resource /
+    // root. Valid while the region's generation and `scope_version` (bumped when root_scopes
+    // or the temporary sets change) are unchanged; same charges + bound as permit_memo.
+    struct EscapeSummary {
+        int max_scope = std::numeric_limits<int>::min();
+        bool temp_resource = false;
+        bool temp_root = false;
+        bool foreign = false; // a root other than the `from` input (verify_return)
+        bool operator==(const EscapeSummary&) const = default;
+    };
+    struct EscapeEntry {
+        uint64_t generation;
+        uint64_t scopes;
+        EscapeSummary summary;
+    };
+    std::unordered_map<RefRegions::Handle, EscapeEntry> escape_memo;
+    uint64_t scope_version = 0;
     // Sparse engine phases (borrow-sparse.md sp6 §4, D161 D162): phase 1 = the worklist with
     // the Check-tagged checks off (access conflicts, close / store / return / match / defer
     // E0204-E0902 per reference); phase 2 = one RPO pass over the fixpoint entries, checks on.
@@ -1855,8 +1874,13 @@ class BorrowChecker {
         }
         value.results = std::move(kept);
     }
-    void verify_return(const Value& value, Span span) const {
+    void verify_return(const Value& value, Span span) {
         if (!function.borrow_source || !region_checks) {
+            return;
+        }
+        // sp6f2: sparse -> the escape summary's `foreign` flag decides; a hit replays the scan.
+        const bool sparse = h_side();
+        if (sparse && !escape_of(value.references).foreign) {
             return;
         }
         const auto& parameter = function.parameters[*function.borrow_source];
@@ -1867,6 +1891,9 @@ class BorrowChecker {
                             "returned reference must borrow from input '" + parameter.name + "'",
                             span);
             }
+        }
+        if (sparse) {
+            throw std::logic_error("internal error: the replay of a return check raised nothing");
         }
     }
     bool match_arm_possible(const Expr& e, const MatchArm& arm, const Value& value) const {
@@ -2181,6 +2208,52 @@ class BorrowChecker {
         }
         permit_memo[region] = {region->generation, permits};
         return permits;
+    }
+    // The escape summary of explicit references (one unit each): the per-reference scan.
+    EscapeSummary escape_explicit(const LoanSet& refs) {
+        EscapeSummary summary;
+        const std::optional<Root> origin =
+            function.borrow_source ? std::optional<Root>(Root::parameter(
+                                         function.parameters[*function.borrow_source].symbol))
+                                   : std::nullopt;
+        for (const auto& reference : refs) {
+            charge(1);
+            const auto& root = loans.at(static_cast<size_t>(reference.loan)).path.root;
+            summary.foreign = summary.foreign || (origin && root != *origin);
+            summary.temp_resource = summary.temp_resource || temporary_resources.contains(root);
+            summary.temp_root = summary.temp_root || temporary_roots.contains(root);
+            if (auto found = root_scopes.find(root); found != root_scopes.end()) {
+                summary.max_scope = std::max(summary.max_scope, found->second);
+            }
+        }
+        return summary;
+    }
+    // sp6f2: the frozen region summary (memoized per handle). CROSSCHECK: == the per-reference
+    // scan of the materialized set (E9000 on a difference).
+    EscapeSummary escape_of(const RefSet& refs) {
+        const RefRegions::Handle region = refs.region();
+        if (!region) {
+            return {};
+        }
+        EscapeSummary summary;
+        auto found = escape_memo.find(region);
+        if (found != escape_memo.end() && found->second.generation == region->generation &&
+            found->second.scopes == scope_version) {
+            charge(1);
+            summary = found->second.summary;
+        } else {
+            charge(1);
+            summary = escape_explicit(refs.check());
+            escape_memo[region] = {region->generation, scope_version, summary};
+        }
+        if (sparse_crosscheck()) {
+            MeterPause pause;
+            if (summary != escape_explicit(refs.check())) {
+                throw std::logic_error(
+                    "internal error: the escape summary differs from the per-reference scan");
+            }
+        }
+        return summary;
     }
     IdSet active_h(const State& state, int ignore_local = -1,
                    std::optional<size_t> held_limit = {}) {
@@ -2557,7 +2630,24 @@ class BorrowChecker {
         if (!state.reachable()) {
             return;
         }
-        const LoanSet& checked = region_checks ? value.references.check() : no_loans();
+        if (h_side()) {
+            // sp6f2: the region's escape summary decides; a hit replays the per-reference scan,
+            // which raises the exact diagnostic (first reference, first rule). Raising nothing
+            // = E9000.
+            if (region_checks) {
+                const auto summary = escape_of(value.references);
+                if (summary.temp_resource || summary.temp_root || summary.max_scope > level) {
+                    store_scan(value.references.check(), level, span);
+                    throw std::logic_error(
+                        "internal error: the replay of a store check raised nothing");
+                }
+            }
+        } else {
+            store_scan(region_checks ? value.references.check() : no_loans(), level, span);
+        }
+        store_value(state, id, std::move(type), std::move(value), level);
+    }
+    void store_scan(const LoanSet& checked, int level, Span span) {
         charge(checked.size()); // one unit per reference checked
         for (const auto& reference : checked) {
             const auto& path = loans.at(static_cast<size_t>(reference.loan)).path;
@@ -2575,6 +2665,23 @@ class BorrowChecker {
                             span);
             }
         }
+    }
+    // A deferred call's captured references must not borrow a temporary (resource / root).
+    void defer_scan(const LoanSet& checked, Span span) {
+        for (const auto& reference : checked) {
+            const auto& path = loans.at(static_cast<size_t>(reference.loan)).path;
+            if (temporary_resources.contains(path.root)) {
+                source.fail("E0902",
+                            "bind the owning receiver/temporary before deferring a loan into it",
+                            span);
+            }
+            if (temporary_roots.contains(path.root)) {
+                source.fail("E0204", "a deferred reference cannot borrow a temporary receiver",
+                            span);
+            }
+        }
+    }
+    void store_value(State& state, int id, Type type, Value value, int level) {
         value.moves.clear();
         // Mutable callees can change scalar optional storage. Do not retain stale tag facts.
         if (!type.contains_borrow() && !type.contains_result()) {
@@ -2590,7 +2697,11 @@ class BorrowChecker {
         }
         state.set_local(
             id, {Local::Ready, std::move(type), std::move(value), level, std::move(pending), {}});
-        root_scopes[local_root(id)] = level;
+        if (auto [at, added] = root_scopes.try_emplace(local_root(id), level);
+            added || at->second != level) {
+            at->second = level;
+            ++scope_version;
+        }
     }
     // A place's paths after one top-level use of it, checked against its root's moved fields.
     std::vector<Access> places(const Expr& e, State& state, bool overwrite = false) {
@@ -2738,9 +2849,11 @@ class BorrowChecker {
         }
         case Expr::Temporary: {
             auto value = expression(*e.args[0], state);
-            temporary_roots.insert(local_root(e.symbol));
-            if (e.type.needs_cleanup()) {
-                temporary_resources.insert(local_root(e.symbol));
+            if (temporary_roots.insert(local_root(e.symbol)).second) {
+                ++scope_version;
+            }
+            if (e.type.needs_cleanup() && temporary_resources.insert(local_root(e.symbol)).second) {
+                ++scope_version;
             }
             store(state, e.symbol, e.type, std::move(value), scope, e.span);
             return {{{local_root(e.symbol), {}}, {}, true, true}};
@@ -2980,17 +3093,21 @@ class BorrowChecker {
                 }
                 prune(branch, liveness->arm(arm.get()));
                 auto result = expression(*arm->expr, branch);
-                for (const auto& reference :
-                     region_checks ? result.references.check() : no_loans()) {
-                    if (!branch.reachable()) {
-                        break;
-                    }
+                // sp6f2: under the sparse engine the escape summary decides; a hit replays the
+                // per-reference scan below (raising nothing = E9000).
+                const bool scan = region_checks && branch.reachable() &&
+                                  (!h_side() || escape_of(result.references).max_scope >= scope);
+                for (const auto& reference : scan ? result.references.check() : no_loans()) {
                     auto origin =
                         root_scopes.find(loans.at(static_cast<size_t>(reference.loan)).path.root);
                     if (origin != root_scopes.end() && origin->second >= scope) {
                         source.fail("E0204", "a match result cannot borrow an arm-local payload",
                                     arm->span);
                     }
+                }
+                if (scan && h_side()) {
+                    throw std::logic_error(
+                        "internal error: the replay of a match result check raised nothing");
                 }
                 close(branch, scope, arm->symbols.data(), arm->symbols.size());
                 --scope;
@@ -3263,21 +3380,18 @@ class BorrowChecker {
                     returned_input = argument;
                 }
                 if (capture) {
-                    for (const auto& reference :
-                         region_checks ? argument.references.check() : no_loans()) {
-                        const auto& path = loans.at(static_cast<size_t>(reference.loan)).path;
-                        if (temporary_resources.contains(path.root)) {
-                            source.fail("E0902",
-                                        "bind the owning receiver/temporary before deferring a "
-                                        "loan into it",
-                                        arg->span);
-                        }
-                        if (temporary_roots.contains(path.root)) {
-                            source.fail("E0204",
-                                        "a deferred reference cannot borrow a temporary receiver",
-                                        arg->span);
-                        }
+                    // sp6f2: sparse -> the escape summary's temporary flags decide; a hit replays
+                    // the per-reference scan (raising nothing = E9000).
+                    const bool scan = region_checks && (!h_side() || [&] {
+                                          const auto summary = escape_of(argument.references);
+                                          return summary.temp_resource || summary.temp_root;
+                                      }());
+                    if (scan && h_side()) {
+                        defer_scan(argument.references.check(), arg->span);
+                        throw std::logic_error(
+                            "internal error: the replay of a defer check raised nothing");
                     }
+                    defer_scan(scan ? argument.references.check() : no_loans(), arg->span);
                     argument.moves.clear();
                     arguments.push_back(std::move(argument));
                 }
@@ -4386,7 +4500,8 @@ class BorrowChecker {
                       << " phase2=" << phase2_runs << " validations=" << validations
                       << " units=" << borrow_work() << " tables="
                       << id_table.footprint() + loan_table.footprint() + place_index.footprint() +
-                             exit_memo_ids + region_table.footprint() + permit_memo.size()
+                             exit_memo_ids + region_table.footprint() + permit_memo.size() +
+                             escape_memo.size()
                       << " regions=" << region_table.footprint() << " exit_hits=" << exit_hits
                       << " exit_misses=" << exit_misses << " revives=" << revive_count()
                       << " addressed_misses=" << addressed_misses << "\n";

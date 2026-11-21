@@ -2734,6 +2734,68 @@ class CompilerTests(unittest.TestCase):
         self.assertEqual(len(same),3,rejects)
         self.assertEqual([row["replay"]["code"] for row in rejects if row not in same],["E0205"])
 
+    def test_sparse_escape_summaries(self):
+        # R4a+ sp6f2: under the sparse engine the store / match / defer checks read a frozen
+        # per-region escape summary (deepest root scope, temporary resource / root flags); a hit
+        # replays the per-reference scan, which raises the exact diagnostic. CROSSCHECK compares
+        # every summary with the per-reference scan (E9000 on a difference). The log's "replay"
+        # field is the sparse engine's own first error: it must equal the dense code + span.
+        log=RUN/"escape_log"
+        log.mkdir()
+        env={"CRUX_INTERNAL_BORROW_SPARSE":"1","CRUX_INTERNAL_SPARSE_CROSSCHECK":"1",
+             "CRUX_INTERNAL_BORROW_LOG":str(log)}
+        cases=[
+            # store: a reference escapes its source storage's scope
+            ("store","fn main(){var escaped:&i32?=null;{let x=1;escaped=&x;}if let r=escaped{let seen=*r;}}",
+             "E0204","error"),
+            # store through a cyclic region: the inner loop-head phi of t (self-sub) holds &b
+            ("store_cycle","fn f(c:bool){let a=1;var out:&i32=&a;while(c){let b=2;var t:&i32=&b;"
+             "while(c){let u=t;t=u;}out=t;}discard out;} fn main(){}","E0204","error"),
+            # store: retaining a loan into an owning temporary (E0902 site)
+            ("store_temp","struct Item{value:i32;} fn main(){let r=&(new Item{value:1}).value;let n=*r;}",
+             "E0902","unsupported"),
+            # match result borrowing an arm-local payload
+            ("match","enum E{data{n:i32},}fn get(e:&E):&i32{let local=E.data{n:1};"
+             "return match &local{.data{n}=>n,};}fn main(){}","E0204","error"),
+            # return: the reference borrows from an input other than the `from` one
+            ("return","fn get(a:&i32,b:&i32):&i32 from a{return b;} fn main(){}","E0204","error"),
+            # defer capturing a loan into a temporary resource (E0902 site)
+            ("defer","struct Item{value:i32;} fn inspect(x:&i32){} fn main(){defer inspect(&(new Item{value:1}).value);}",
+             "E0902","unsupported"),
+        ]
+        for name,body,code,status in cases:
+            with self.subTest(case=name):
+                self.reject("module escapes; "+body,code,status,env)
+        rows=[json.loads(line) for path in log.glob("*.jsonl") for line in path.read_text().splitlines()]
+        rejects=[row for row in rows if row["verdict"]=="reject"]
+        self.assertEqual(len(rejects),len(cases),rows)
+        for row in rejects:
+            self.assertEqual((row["replay"]["code"],row["replay"]["span"]),(row["code"],row["span"]),row)
+        # Accepts: summaries of loop-carried (cyclic) regions whose loans all outlive the target.
+        self.accept("module escapes_ok; fn f(c:bool){let a=1;var out:&i32=&a;var t:&i32=&a;"
+                    "while(c){let u=t;t=u;out=t;}discard out;} fn main(){}",env)
+
+    def test_sparse_stale_snapshot(self):
+        # R4a+ sp6e5: r's loop-head phi grows in place on the 3rd head run (r = s carries s's
+        # &y one iteration late), so the head entry compares equal and the body's phase-1
+        # snapshot of `&*r` (only &x) is stale. Phase 2 re-runs on the frozen regions, finds
+        # changed outs (validations > 0), resumes phase 1; the verdict equals dense (accept).
+        text=("module stale; fn a(c:bool){var x:i32=1;var y:i32=2;var r:&i32=&x;var s:&i32=&x;"
+              "var k:&i32=&x;while(c){let t:&i32=&*r;k=t;r=s;s=&y;}discard k;} fn main(){}")
+        source=self.fixture(text)
+        for env in ({"CRUX_INTERNAL_BORROW_DENSE":"1"},{"CRUX_INTERNAL_BORROW_SPARSE":"1"},
+                    {"CRUX_INTERNAL_BORROW_SPARSE":"1","CRUX_INTERNAL_SPARSE_CROSSCHECK":"1",
+                     "CRUX_INTERNAL_CLOSE_CHECK":"1"}):
+            with self.subTest(env=env):
+                result=self.invoke("check",source,env=env|{"CRUX_INTERNAL_LIVENESS_WORK":"1"})
+                self.assertEqual(result.returncode,0,result.stderr[:1500])
+                line=next(l for l in result.stderr.splitlines() if l.startswith("forward-work a "))
+                work={k:int(v) for k,v in (item.split("=") for item in line.split()[2:])}
+                if "CRUX_INTERNAL_BORROW_DENSE" in env:
+                    self.assertEqual(work["validations"],0,line)
+                else:
+                    self.assertGreater(work["validations"],0,line)
+
     def check_conflict_messages(self, env=None):
         # D109 (r4-foundations.md a5): every may-conflict is E0202, an error, not E0902
         # "unsupported". The message says whether the loan is live on every path (certain) or
