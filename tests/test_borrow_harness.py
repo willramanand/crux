@@ -281,6 +281,22 @@ class ShadowTests(unittest.TestCase):
         self.assertGreater(total, 0, "shadow ran no crosschecks")
         self.assertNotEqual(self.run_check(cases["rejected"], True).returncode, 0)
 
+    def test_may_defs(self):
+        # sp5 slice 6 (D174): `*r = v` may define every local r's Steensgaard class holds; the dense
+        # writes stay inside it (else E9000) and the hook line counts them.
+        text = ("module shadow; fn m(c: bool): i32 { var o: i32? = null; var q: i32? = 5; var r = &mut o; "
+                "if (c) { r = &mut q; } *r = null; return o ?? 0; } "
+                "fn w(c: bool): i32 { var o: i32? = null; var q: i32? = 5; var t: i32 = 0; while (c) { "
+                "var r = &mut o; if (c) { r = &mut q; } *r = 3; t = t + (q ?? 1); } return t + (o ?? 0); } "
+                "fn d(): i32 { var x: i32 = 1; x = 2; return x; } fn main() {}")
+        run = self.run_check(text, True)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertNotIn("E9000", run.stdout + run.stderr)
+        found = dict(re.findall(r"^sparse-work (\w+) .* may_defs=(\d+)", run.stderr, re.M))
+        self.assertEqual(found.get("m"), "2", run.stderr)  # {o, q}
+        self.assertEqual(found.get("w"), "2", run.stderr)
+        self.assertEqual(found.get("d"), "0", run.stderr)  # direct writes: no may-defs
+
     def test_off_by_default(self):
         run = self.run_check("module shadow; " + self.SAMPLES["straight"] + " fn main() {}", False)
         self.assertNotIn("sparse-work", run.stderr)

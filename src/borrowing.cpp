@@ -849,6 +849,308 @@ struct SparseOps {
     }
 };
 using SparseShadow = borrow_sparse::Shadow<State, SparseOps>;
+// sp5 slice 6 (D174): flow-insensitive Steensgaard points-to over one body. A class (union-find
+// node) stands for the storage of some locals, field-insensitive (a struct, array or owner
+// payload is its local's storage); its pointee class holds what that storage's references
+// may point to. `&x` / reference copies / bindings unify; a call conflates its arguments and
+// their pointees (returned borrows, writes through `&mut` arguments). An indirect write
+// (`*r = v`, `r.f = v`, `(*r).f = v` through references) may define every local of its place's
+// slot class: the may-defs a sparse engine needs. The crosscheck asks the dense pass's write
+// log to stay inside them (a missed may-def = an unsound sparse accept).
+class MayDefs {
+  public:
+    explicit MayDefs(const Function& function) {
+        for (const auto& parameter : function.parameters) {
+            node(parameter.symbol);
+        }
+        if (function.body) {
+            statement(*function.body);
+        }
+    }
+    // Locals the indirect write at `st` may define (0: a direct write or not an Assign).
+    uint64_t may_defs(const Stmt& st) {
+        auto slot = slots.find(&st);
+        return slot == slots.end() ? 0 : symbols[find(slot->second)];
+    }
+    // Whether `id` lies in storage reachable through the references of the named symbols.
+    bool reaches(const std::vector<int>& named, int id) {
+        auto target = nodes.find(id);
+        if (target == nodes.end()) {
+            return false;
+        }
+        const uint32_t want = find(target->second);
+        std::vector<uint32_t> work;
+        std::unordered_set<uint32_t> seen;
+        for (int symbol : named) {
+            if (auto at = nodes.find(symbol);
+                at != nodes.end() && seen.insert(find(at->second)).second) {
+                work.push_back(find(at->second));
+            }
+        }
+        while (!work.empty()) {
+            const uint32_t at = work.back();
+            work.pop_back();
+            if (at == want) {
+                return true;
+            }
+            if (pointee[at] >= 0) {
+                const uint32_t next = find(static_cast<uint32_t>(pointee[at]));
+                if (seen.insert(next).second) {
+                    work.push_back(next);
+                }
+            }
+        }
+        return false;
+    }
+    // Every symbol a statement names (its place, right side, match bindings).
+    static void named(const Expr& e, std::vector<int>& out) {
+        // A checker temporary (rvalue receiver / scrutinee / array base) is defined here too.
+        if ((e.kind == Expr::Name || e.kind == Expr::Temporary) && e.symbol >= 0) {
+            out.push_back(e.symbol);
+        }
+        for (const auto& arg : e.args) {
+            if (arg) {
+                named(*arg, out);
+            }
+        }
+        for (const auto& arm : e.arms) {
+            for (int symbol : arm->symbols) {
+                if (symbol >= 0) {
+                    out.push_back(symbol);
+                }
+            }
+            if (arm->expr) {
+                named(*arm->expr, out);
+            }
+        }
+    }
+
+  private:
+    std::vector<uint32_t> parent, size;
+    std::vector<int32_t> pointee;
+    std::vector<uint64_t> symbols; // locals per class (at its root)
+    std::unordered_map<int, uint32_t> nodes;
+    std::unordered_map<const Stmt*, int32_t> slots; // indirect Assign -> its place's class
+
+    uint32_t find(uint32_t x) {
+        while (parent[x] != x) {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        return x;
+    }
+    int32_t fresh() {
+        const auto id = static_cast<uint32_t>(parent.size());
+        parent.push_back(id);
+        size.push_back(1);
+        pointee.push_back(-1);
+        symbols.push_back(0);
+        return static_cast<int32_t>(id);
+    }
+    int32_t node(int symbol) {
+        if (symbol < 0) {
+            return fresh();
+        }
+        if (auto at = nodes.find(symbol); at != nodes.end()) {
+            return static_cast<int32_t>(find(at->second));
+        }
+        const int32_t id = fresh();
+        symbols[static_cast<size_t>(id)] = 1;
+        nodes.emplace(symbol, static_cast<uint32_t>(id));
+        return id;
+    }
+    // Steensgaard join: unify two classes and, recursively, their pointees.
+    int32_t unify(int32_t a, int32_t b) {
+        if (a < 0) {
+            return b;
+        }
+        if (b < 0) {
+            return a;
+        }
+        std::vector<std::pair<uint32_t, uint32_t>> todo{
+            {static_cast<uint32_t>(a), static_cast<uint32_t>(b)}};
+        while (!todo.empty()) {
+            auto [x, y] = todo.back();
+            todo.pop_back();
+            x = find(x);
+            y = find(y);
+            if (x == y) {
+                continue;
+            }
+            if (size[x] < size[y]) {
+                std::swap(x, y);
+            }
+            parent[y] = x;
+            size[x] += size[y];
+            symbols[x] += symbols[y];
+            if (pointee[x] < 0) {
+                pointee[x] = pointee[y];
+            } else if (pointee[y] >= 0) {
+                todo.emplace_back(static_cast<uint32_t>(pointee[x]),
+                                  static_cast<uint32_t>(pointee[y]));
+            }
+        }
+        return static_cast<int32_t>(find(static_cast<uint32_t>(a)));
+    }
+    int32_t deref(int32_t c) {
+        if (c < 0) {
+            return -1;
+        }
+        const uint32_t at = find(static_cast<uint32_t>(c));
+        if (pointee[at] < 0) {
+            const int32_t next = fresh();
+            pointee[find(static_cast<uint32_t>(c))] = next;
+            return next;
+        }
+        return static_cast<int32_t>(find(static_cast<uint32_t>(pointee[at])));
+    }
+    static bool owner(const Expr& e) {
+        return e.type.form == Type::Owner;
+    }
+    // The class whose storage `place` designates.
+    int32_t address(const Expr& e) {
+        switch (e.kind) {
+        case Expr::Name:
+            return node(e.symbol);
+        case Expr::Member:
+        case Expr::Index:
+        case Expr::Subslice:
+        case Expr::Length: {
+            for (size_t i = 1; i < e.args.size(); ++i) {
+                value(*e.args[i]);
+            }
+            const auto& base = *e.args[0];
+            return base.type.reference() ? value(base) : address(base);
+        }
+        case Expr::Dereference:
+            return owner(*e.args[0]) ? address(*e.args[0]) : value(*e.args[0]);
+        case Expr::Temporary:
+            value(e);
+            return node(e.symbol);
+        default: {
+            const int32_t contents = value(e);
+            const int32_t slot = fresh();
+            pointee[static_cast<size_t>(slot)] = contents;
+            return slot;
+        }
+        }
+    }
+    // The class `e`'s references may point to (-1: none seen).
+    int32_t value(const Expr& e) {
+        switch (e.kind) {
+        case Expr::Name:
+            return e.symbol >= 0 ? deref(node(e.symbol)) : -1;
+        case Expr::Borrow:
+            return address(*e.args[0]);
+        case Expr::Temporary: {
+            const int32_t v = value(*e.args[0]);
+            bind(e.symbol, v, false);
+            return v;
+        }
+        case Expr::Dereference:
+            return owner(*e.args[0]) ? value(*e.args[0]) : deref(value(*e.args[0]));
+        case Expr::Member:
+        case Expr::Index:
+        case Expr::Subslice:
+        case Expr::Length:
+            return deref(address(e));
+        case Expr::Match: {
+            const int32_t scrutinee = value(*e.args[0]);
+            int32_t joined = -1;
+            for (const auto& arm : e.arms) {
+                for (int symbol : arm->symbols) {
+                    bind(symbol, scrutinee, e.args[0]->type.reference());
+                }
+                if (arm->expr) {
+                    joined = unify(joined, value(*arm->expr));
+                }
+                if (arm->body) {
+                    statement(*arm->body);
+                }
+            }
+            return joined;
+        }
+        default: {
+            const bool call = e.kind == Expr::Call || e.kind == Expr::MethodCall;
+            int32_t joined = -1;
+            for (const auto& arg : e.args) {
+                if (!arg) {
+                    continue;
+                }
+                const int32_t v = value(*arg);
+                joined = unify(joined, v);
+                if (call && v >= 0) {
+                    joined = unify(joined, deref(joined));
+                }
+            }
+            return joined;
+        }
+        }
+    }
+    // A binding of `symbol` from `source`'s references; a borrowed scrutinee may bind either
+    // a reference into the referent or a payload copy.
+    void bind(int symbol, int32_t source, bool borrowed) {
+        if (symbol < 0) {
+            return;
+        }
+        const int32_t mine = deref(node(symbol));
+        unify(mine, source);
+        if (borrowed) {
+            unify(mine, deref(source));
+        }
+    }
+    static bool indirect(const Expr& e) {
+        switch (e.kind) {
+        case Expr::Dereference:
+            return !owner(*e.args[0]) || indirect(*e.args[0]);
+        case Expr::Member:
+        case Expr::Index:
+        case Expr::Subslice:
+            return e.args[0]->type.reference() || indirect(*e.args[0]);
+        default:
+            return false;
+        }
+    }
+    void statement(const Stmt& st) {
+        switch (st.kind) {
+        case Stmt::Binding:
+            if (st.expr) {
+                bind(st.symbol, value(*st.expr), false);
+            }
+            break;
+        case Stmt::Assign: {
+            const int32_t v = st.expr ? value(*st.expr) : -1;
+            const int32_t slot = address(*st.place);
+            unify(deref(slot), v);
+            if (indirect(*st.place)) {
+                slots[&st] = slot;
+            }
+            break;
+        }
+        case Stmt::IfLet: {
+            const int32_t v = value(*st.condition);
+            bind(st.symbol, v, false);
+            break;
+        }
+        default:
+            for (const E* e : {&st.expr, &st.condition, &st.place}) {
+                if (*e) {
+                    value(**e);
+                }
+            }
+            break;
+        }
+        for (const auto& child : st.statements) {
+            statement(*child);
+        }
+        for (const Stmt* child :
+             {st.init.get(), st.body.get(), st.otherwise.get(), st.increment.get()}) {
+            if (child) {
+                statement(*child);
+            }
+        }
+    }
+};
 // The shadow's own work (joins, copies) stays off the meter: units and E0002 must not depend on
 // a test hook.
 struct MeterPause {
@@ -918,6 +1220,7 @@ class BorrowChecker {
     std::optional<borrow_ssa::Liveness> liveness; // built by compute_liveness
     SparseShadow* shadow = nullptr;               // CRUX_INTERNAL_SPARSE_CROSSCHECK=1 only (sp5)
     uint32_t shadow_block = 0;
+    std::optional<MayDefs> may_def_sets; // with the shadow (D174)
     borrow_sparse::Work sparse_work;
     size_t end_locals = 0; // most locals still in a state when the body ends or returns
     int scope = 0;
@@ -2571,6 +2874,7 @@ class BorrowChecker {
             break;
         }
         case Stmt::Assign: {
+            const size_t written_mark = shadow ? shadow->written.size() : 0;
             auto targets = places(*st.place, state, st.op == "=");
             // A destination address into a heap allocation must survive evaluation of the RHS.
             // Reserve each owning handle crossed to reach it; payload reads remain permitted.
@@ -2689,6 +2993,9 @@ class BorrowChecker {
                     }
                 }
             }
+            if (shadow) {
+                may_def_check(st, written_mark);
+            }
             break;
         }
         case Stmt::Expression:
@@ -2767,6 +3074,33 @@ class BorrowChecker {
             }
             if (point != borrow_ssa::none) {
                 shadow->verify(at, *entry[at], [&](int id) { return liveness->live(id, point); });
+            }
+        }
+    }
+    // D174: an Assign's dense writes, less the symbols it names and those it found dead, stay
+    // inside the storage its named references reach (the Steensgaard may-defs) else E9000.
+    void may_def_check(const Stmt& st, size_t mark) {
+        MeterPause pause;
+        shadow->work.may_defs += may_def_sets->may_defs(st);
+        std::vector<int> named;
+        MayDefs::named(*st.place, named);
+        if (st.expr) {
+            MayDefs::named(*st.expr, named);
+        }
+        const auto& log = shadow->written;
+        for (size_t i = mark; i < log.size(); ++i) {
+            const auto [id, source] = log[i];
+            if (source == -2 || source == -3 ||
+                std::find(named.begin(), named.end(), id) != named.end()) {
+                continue;
+            }
+            bool died = false;
+            for (size_t j = mark; j < log.size() && !died; ++j) {
+                died = log[j].first == id && log[j].second == -3;
+            }
+            if (!died && !may_def_sets->reaches(named, id)) {
+                throw std::logic_error("internal error: sparse may-defs miss symbol " +
+                                       std::to_string(id));
             }
         }
     }
@@ -2971,6 +3305,7 @@ class BorrowChecker {
             sparse.emplace(count);
             sparse->start(start);
             shadow = &*sparse;
+            may_def_sets.emplace(function);
         }
         std::optional<State> initial = std::move(start);
         enqueue(0);
