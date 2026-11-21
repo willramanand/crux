@@ -15,7 +15,8 @@ import sys
 
 ROOT = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), ".."))
 SKIP_DIRS = {".git", "node_modules", "third_party", ".crux", "target"}
-SKIP_PREFIXES = ("docs/archive/", ".claude/worktrees/")
+# editors/zed/grammars/ = gitignored grammar checkouts Zed clones (full repo copies at old revs).
+SKIP_PREFIXES = ("docs/archive/", ".claude/worktrees/", "editors/zed/grammars/")
 LINK = re.compile(r"\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 TICKED = re.compile(r"`(docs/[^`\s]+)`")
 PLACEHOLDER = re.compile(r"[<>*{}]|\.\.\.|\bNN\b")
