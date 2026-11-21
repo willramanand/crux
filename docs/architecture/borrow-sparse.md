@@ -443,8 +443,24 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   sparse-work n = 15 / 60 unchanged from slice 3 (nloops3 3167 / 46412 14.65, rest <= 3.95). Checks: fast ctest
   with crosscheck 47/47, 0 E9000; borrow_diff fast vs base (candidate crosscheck): 2167 bodies, hard 0, soft 2
   (budget message units); ShadowTests 3/3 incl. `test_regions_linear`.
-- Slice 5 (open): static versions (D173: defs from borrow_ssa incl. partial / move / may-def, before the
-  worklist) + loop-forest phi sharing above -> nloops3 <= 4.4; then Steensgaard may-defs (D174, may_defs = 0
-  still): union-find over `&x` / reference copies per body, an indirect store `*r = v` may-defines pts(r),
-  crosscheck = every symbol dense writes in that step outside the named target is in pts(r) (else E9000);
-  def-use worklist; slow corpora + full ctest + libFuzzer stage (HX1 lines).
+- Slice 5 (branch `r4ap-5e-static`, docs only; lead rule: miss -> numbers + cause + debt, on to sp6): static
+  versions not built in the step's box, nloops3 stays 14.65. Breakdown n = 15 / 60 (runs, edges, updates):
+  149 / 599, 191 / 776 (both linear, ~10n / 13n), updates 2827 / 45037 (quadratic) = the (head, symbol) leaf
+  transitions slice 4 named. Cause = two missing pieces, neither in the tree today:
+  (1) a static def set on the Forward graph: borrow_ssa's versions live on `borrow_cfg::Graph` (private,
+  whole-symbol Kill / arm defs only, D155), the shadow sees only `Forward` blocks + the dynamic write log, so a
+  loop head's first run cannot know which symbols its loop will define (anticipated phi = the only way the
+  leaf never changes; O(symbols) total if only the outermost owning head creates it, inner heads inherit it
+  by identity through the preheader);
+  (2) the exactness condition for sharing. Inner phi = outer phi + inner back edges, so sharing is exact only
+  if the inner head's version reaches an outer latch unkilled. Counterexample to naive sharing:
+  `while (c) { discard s; while (c) { s = &a; } s = &b; }`: inner {pre, b, a}, dense outer {pre, b}; a shared
+  region over-approximates the outer head -> verify E9000 (and an unsound reject once sparse decides, sp6).
+  Breaks carry body versions that bypass the inner head; a `return` after the inner loop makes the outer
+  latch unreachable from it. Condition to build: share (s, outer L) with inner head h only when every def of s
+  in L lies inside h's loop and h's exit reaches every latch of L without a def of s (per-symbol reach over
+  the loop forest, charged as `sparse-work`).
+  Steensgaard may-defs (D174) not built either (may_defs = 0): own short slice. Shape there: union-find over
+  `&x` / reference copies / reference-typed subexpressions per body, `*r = v` / `r.f = v` may-define pts(r);
+  crosscheck per Assign step = written - (symbols named in the statement) - died subset of pts(root) else
+  E9000. Both open lines: hardening-debt.md Borrow (lane A).

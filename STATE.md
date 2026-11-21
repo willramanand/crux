@@ -16,9 +16,9 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
   resolution index, `crux lsp` (bounded, backpressure, cancel ids), diagnostics/symbols/hover/def/format.
 ## Next
 Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 3 lanes, order = ROADMAP "Order" block.
-**NEXT A:** sp5 slice 5: static versions D173 + loop-forest phi sharing (nloops3 14.65 -> <= 4.4; dynamic collapse
-  tried, no gain) + Steensgaard may-defs D174 (borrow-sparse.md Notes `### sp5` "Slice 5"); then sp6 (`## Steps`). Slices 1-4
-  done (`r4ap-5-shadow` .. `r4ap-5d-maydefs`; `src/borrow_sparse.hpp`). Base `C:\repos\tmp\r4ap\base\` kept to sp8. Review: D151-D159.
+**NEXT A:** R4a+ sp6 (borrow-sparse.md `## Steps` sp6, line 193); first the short sp5 may-defs slice (D174, Notes `### sp5`
+  "Slice 5" last lines). sp5 slice 5 = docs only: nloops3 sparse-work 14.65 > 4.4 kept (cause + sharing condition in Notes;
+  debt line; sp6 decides if it blocks the switch). `src/borrow_sparse.hpp`. Base `C:\repos\tmp\r4ap\base\` kept to sp8. Review: D151-D159.
 **NEXT B:** R3c.7 slice 2: probe root recheck (completion p95 156/40, signature 73/15 ms), import-set + importing-docs rows, paired
   leased Win+Linux `lsp_bench.py --check` (editor-tooling-r3.md `### R3c.7 slice 1` last bullet, D241, D255); then R3c step 8 phase end
   (`## Steps: R3c` step 8, fuzz_lsp, push). R3b sign-off pending. User review: D227-D255 (editor-tooling-r3.md Calls; D255 budget check).
