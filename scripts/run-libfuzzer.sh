@@ -4,7 +4,7 @@
 # seed corpus (the seeds in the tree stay untouched).
 # Usage: run-libfuzzer.sh RUNS [HARNESS [SEED_DIR...]]
 #   HARNESS manifest (default; P1c: 28200000 runs) seeds tests/fuzz/manifest.
-#   HARNESS lexer | parser | checker | borrow | formatter (frontend stages, tests/fuzz/fuzz_frontend.cpp; R4a.8: borrow,
+#   HARNESS lexer | parser | checker | borrow | formatter | borrowdiff (frontend stages, tests/fuzz/fuzz_frontend.cpp; R4a.8: borrow,
 #   D151) seeds every *.cx under examples/ and tests/fuzz/regressions, plus every *.cx under each SEED_DIR.
 # D196: RUNS is the total, split over CRUX_FUZZ_WORKERS libFuzzer jobs (default: one per core, `nproc`); each job runs
 # ceil(RUNS / WORKERS) inputs (-jobs=W -workers=W, all on the one shared corpus dir), so the total is >= RUNS.
@@ -12,7 +12,7 @@
 # printed directory.
 set -euo pipefail
 repo_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-usage='Usage: run-libfuzzer.sh RUNS (a positive integer) [manifest|lexer|parser|checker|borrow|formatter [SEED_DIR...]]'
+usage='Usage: run-libfuzzer.sh RUNS (a positive integer) [manifest|lexer|parser|checker|borrow|formatter|borrowdiff [SEED_DIR...]]'
 runs="${1:-}"
 workers="${CRUX_FUZZ_WORKERS:-$(nproc)}"
 for value in "$runs" "$workers"; do
@@ -26,7 +26,7 @@ for value in "$runs" "$workers"; do
 done
 target="${2:-manifest}"
 case "$target" in
-  manifest|lexer|parser|checker|borrow|formatter) ;;
+  manifest|lexer|parser|checker|borrow|formatter|borrowdiff) ;;
   *) printf '%s\n' "$usage" >&2; exit 2 ;;
 esac
 extra_seeds=("${@:3}")

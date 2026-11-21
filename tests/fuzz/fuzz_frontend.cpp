@@ -5,6 +5,7 @@
 #include "crux.hpp"
 #include "formatter.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -35,8 +36,85 @@ const std::filesystem::path& empty_module_root() {
     std::_Exit(3);
 #endif
 }
+// Stage 5 (borrow-sparse.md sp6j, D424): one input through the borrow pass with one engine. The
+// borrow diagnostics (code, primary span start), or nothing when an earlier stage diagnosed it.
+using BorrowOutcome = std::vector<std::pair<std::string, size_t>>;
+[[maybe_unused]] std::optional<BorrowOutcome> borrow_outcome(const std::string& text, bool dense) {
+    using namespace crux;
+    struct Engine {
+        explicit Engine(bool dense) {
+            set_borrow_engine_for_testing(dense);
+        }
+        Engine(const Engine&) = delete;
+        Engine& operator=(const Engine&) = delete;
+        ~Engine() {
+            set_borrow_engine_for_testing(std::nullopt);
+            reset_type_interning();
+        }
+    } engine(dense);
+    Source source{"fuzz.cx", text, {}};
+    size_t first = 0;
+    bool borrowing = false;
+    try {
+        source.validate();
+        auto tokens = lex(source);
+        auto module = parse(source, tokens);
+        const bool syntax_failed = !source.diagnostics.empty();
+        auto program = load_program(source, std::move(module), empty_module_root());
+        check(program, false);
+        if (syntax_failed) {
+            return std::nullopt;
+        }
+        first = source.diagnostics.size();
+        borrowing = true;
+        uint64_t work = 0;
+        check_borrows(program, work);
+    } catch (const Stop&) {
+        if (!borrowing) {
+            return std::nullopt;
+        }
+    }
+    BorrowOutcome outcome;
+    for (size_t i = first; i < source.diagnostics.size(); ++i) {
+        outcome.emplace_back(source.diagnostics[i].code, source.diagnostics[i].span.start);
+    }
+    return outcome;
+}
 void run_stage(crux::Source& source) {
     using namespace crux;
+    if constexpr (CRUX_FUZZ_STAGE == 5) {
+        // The default (sparse) engine against the dense oracle (D176): same diagnostics, except
+        // a budget refusal (E0002) on either side (D169: units differ by design). E9000 on
+        // either side is a finding too.
+        const auto sparse = borrow_outcome(source.text, false);
+        const auto dense = borrow_outcome(source.text, true);
+        const auto has = [](const std::optional<BorrowOutcome>& outcome, const char* code) {
+            return outcome && std::any_of(outcome->begin(), outcome->end(),
+                                          [&](const auto& entry) { return entry.first == code; });
+        };
+        if (has(sparse, "E9000") || has(dense, "E9000") ||
+            (!has(sparse, "E0002") && !has(dense, "E0002") && sparse != dense)) {
+            const auto show = [](const char* side, const std::optional<BorrowOutcome>& outcome) {
+                std::fprintf(stderr, "%s:", side);
+                if (!outcome) {
+                    std::fprintf(stderr, " (not borrow-checked)");
+                } else {
+                    for (const auto& [code, start] : *outcome) {
+                        std::fprintf(stderr, " %s@%zu", code.c_str(), start);
+                    }
+                }
+                std::fprintf(stderr, "\n");
+            };
+            std::fprintf(stderr, "borrow differential: sparse != dense oracle\n");
+            show("sparse", sparse);
+            show("dense", dense);
+            crash();
+        }
+        if (!sparse || !sparse->empty()) {
+            throw Stop{};
+        }
+        return;
+    }
     source.validate();
     if constexpr (CRUX_FUZZ_STAGE == 4) {
         try {

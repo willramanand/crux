@@ -337,7 +337,7 @@ include(CTest)
 if(BUILD_TESTING OR CRUX_FUZZ)
   # One harness per frontend stage. With CRUX_FUZZ these are libFuzzer binaries; otherwise a
   # replay main runs them over examples/ as a portable crash regression (fuzz-replay-*).
-  set(CRUX_FUZZ_STAGES lexer parser checker borrow formatter)
+  set(CRUX_FUZZ_STAGES lexer parser checker borrow formatter borrowdiff)
   set(CRUX_FUZZ_STAGE_INDEX 0)
   foreach(stage IN LISTS CRUX_FUZZ_STAGES)
     add_executable(crux-fuzz-${stage} tests/fuzz/fuzz_frontend.cpp)
@@ -354,6 +354,13 @@ if(BUILD_TESTING OR CRUX_FUZZ)
     endif()
     math(EXPR CRUX_FUZZ_STAGE_INDEX "${CRUX_FUZZ_STAGE_INDEX} + 1")
   endforeach()
+  if(BUILD_TESTING AND NOT CRUX_FUZZ)
+    # sp6j (D424): the borrow differential sees a sparse-only fault (E9000 on every accepted body).
+    add_test(NAME fuzz-borrowdiff-fault COMMAND crux-fuzz-borrowdiff "${CMAKE_CURRENT_SOURCE_DIR}/examples")
+    set_tests_properties(fuzz-borrowdiff-fault PROPERTIES LABELS fast
+      ENVIRONMENT CRUX_INTERNAL_BORROW_SPARSE_FAULT=1
+      PASS_REGULAR_EXPRESSION "borrow differential: sparse != dense oracle")
+  endif()
   # Build cache manifest parser (P1c 14c): the manifest is untrusted input from the cache dir.
   add_executable(crux-fuzz-manifest tests/fuzz/fuzz_manifest.cpp)
   target_link_libraries(crux-fuzz-manifest PRIVATE crux_frontend)
