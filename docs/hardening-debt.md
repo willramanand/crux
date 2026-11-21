@@ -46,6 +46,8 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] manual | contradictory attrs accepted: `compile run`, duplicate `file=` path inside one group (later block overwrites) | tests/test_manual.py parse_attrs / mode_of / run_group | M step 1 review
 - [ ] manual | `--docs` as last arg without a value -> IndexError, not usage text | tests/test_manual.py:278 | M step 1 review
 - [ ] manual | invalid-annotation blocks (12-targets E0120 / E0121) cannot pass `crux fmt --check` (FMT0003, unformattable by design); runner has no fmt check anyway | docs/manual/12-targets.md | M step 2 slice 3
+- [ ] doc | doc_comment: no CRLF fixture, no BOM-first-line module doc test, no tag-inside-indented-fence (`  ````) case; block size / tag count not capped | src/doc/doc_comment.cpp, tests/doc_comment.cpp | M step 5
+- [ ] doc | W0701 only returned by attach_doc_comments, not reported by cruxc yet (step 2 `--doc-check`) | src/doc/doc_comment.cpp attach_doc_comments | M step 5
 - [ ] manual | `--target` / packages (`crux` + crux.toml) shown only as `text` / `ignore` blocks: runner has no flags or multi-package mode | docs/manual/10-modules.md, 12-targets.md | M step 2 slice 3
 
 ## Parked

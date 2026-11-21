@@ -744,6 +744,7 @@ struct Function {
     // checker for every such move, reachable or not; lowering gives each a drop flag. Sorted,
     // unique (a vector: a std::map member would make Function's moves throwing).
     std::vector<std::pair<int, std::vector<size_t>>> partial_moves;
+    Span doc = {}; // `///` block directly above (doc::attach_doc_comments); empty = none
 };
 struct Constant {
     std::string name, link_name;
@@ -755,6 +756,7 @@ struct Constant {
     std::vector<TargetPredicate> target_conditions = {};
     bool poisoned = false;    // failed to check; uses abort silently (D201)
     bool placeholder = false; // failed to parse; kept by name, poisoned (R3b.2, D227)
+    Span doc = {};            // `///` block directly above (doc::attach_doc_comments); empty = none
 };
 struct Import {
     std::string path, alias;
@@ -766,6 +768,7 @@ struct Field {
     Type type;
     Span span;
     bool public_symbol = false;
+    Span doc = {}; // `///` block directly above (doc::attach_doc_comments); empty = none
 };
 struct Structure {
     std::string name, module_name;
@@ -777,11 +780,13 @@ struct Structure {
     std::vector<TargetPredicate> target_conditions = {};
     bool poisoned = false;    // failed to check; uses abort silently (D201)
     bool placeholder = false; // failed to parse; kept by name, poisoned (R3b.2, D227)
+    Span doc = {};            // `///` block directly above (doc::attach_doc_comments); empty = none
 };
 struct Variant {
     std::string name;
     Span span;
     std::vector<Field> fields;
+    Span doc = {}; // `///` block directly above (doc::attach_doc_comments); empty = none
 };
 struct Enumeration {
     std::string name, module_name;
@@ -800,6 +805,7 @@ struct Enumeration {
     int import_phase = 5; // Program::phase_never
     bool reclaim = false;
     bool root_seen = false;
+    Span doc = {}; // `///` block directly above (doc::attach_doc_comments); empty = none
 };
 struct GlobalDeclaration {
     std::string name;
@@ -808,6 +814,7 @@ struct GlobalDeclaration {
     E initializer;
     bool mutable_binding = false, public_symbol = false;
     std::vector<TargetPredicate> target_conditions = {};
+    Span doc = {}; // `///` block directly above (doc::attach_doc_comments); empty = none
 };
 // `[pub] type Name = Target;`: a transparent name for Target, resolved on first use in the
 // declaring unit and memoized; `active` detects cycles.
@@ -826,6 +833,7 @@ struct TypeAlias {
     size_t result_positions = 0;
     bool poisoned = false;    // failed to check; uses abort silently (D201)
     bool placeholder = false; // failed to parse; kept by name, poisoned (R3b.2, D227)
+    Span doc = {};            // `///` block directly above (doc::attach_doc_comments); empty = none
 };
 struct Module {
     std::string name;
@@ -839,6 +847,7 @@ struct Module {
     // Name -> position in `constants` / `aliases`, filled by the checker's declare pass so
     // lookups stay logarithmic on large (untrusted) modules. Boxed: Module moves stay noexcept.
     std::unique_ptr<std::map<std::string, size_t>> constant_index, alias_index;
+    Span doc = {}; // `///` block directly above (doc::attach_doc_comments); empty = none
 };
 struct Unit {
     Source* source;

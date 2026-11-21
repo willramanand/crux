@@ -1,0 +1,47 @@
+/// Geometry helpers. Second sentence.
+///
+/// More detail.
+module geo;
+
+/// Why a point fails to load.
+pub enum LoadError {
+    /// The file is missing.
+    missing,
+    invalid,
+}
+
+/// A point on the grid.
+pub struct Point {
+    /// Horizontal position.
+    pub x: i32;
+    y: i32;
+}
+
+/// Scales a value.
+/// Continues the summary.
+///
+/// ```crux
+/// @not_a_tag inside a fence
+/// ```
+///
+/// @param value the input,
+///   wrapped onto a second line
+/// @param factor how much
+/// @returns the scaled value
+/// @fails missing when absent
+/// @example run expect-exit=0
+/// ```crux
+/// module m;
+/// ```
+pub fn scale(value: i32, factor: i32): i32 fails LoadError {
+    return ok(value * factor);
+}
+
+fn body() {
+    /// orphan inside a body
+    let a = 1;
+}
+
+/// orphan above a blank line
+
+fn tail() {}

@@ -1,0 +1,45 @@
+#pragma once
+// `///` doc comments (docs/architecture/crux-doc.md "Source", "Tags"): block detection from lexer
+// trivia, attachment to the items they sit directly above, and the body + block-tag split.
+
+#include "crux.hpp"
+
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace crux::doc {
+
+// A run of consecutive `///` lines (one newline apart, nothing else between). `target` = the
+// byte offset of the token directly below the block, or npos when a blank line, another comment
+// or the end of file follows (such a block documents nothing).
+struct DocBlock {
+    Span span;
+    size_t target;
+};
+std::vector<DocBlock> doc_blocks(const std::string& text, const std::vector<Trivia>& trivia);
+
+// Sets `doc` on the module (block above `module x;`) and on every fn, method, const, type alias,
+// struct, field, enum, variant and global whose first token sits directly below a block.
+// Returns a W0701 warning per block that attaches to nothing (not followed by an item).
+std::vector<Diagnostic> attach_doc_comments(const Source& source, const std::vector<Token>& tokens,
+                                            const std::vector<Trivia>& trivia, Module& module);
+
+// One block tag (`@name argument text`). `argument` = first word for tags keyed by a name
+// (`@param`, `@fails`, `@see`), the rest of the tag line for `@example` (fence attrs), else empty.
+// `text` continues on following lines until the next tag (fences kept verbatim).
+struct DocTag {
+    std::string name, argument, text;
+    Span span; // the tag line, from `@`
+};
+struct DocComment {
+    std::string body;    // Markdown before the first tag, `/// ` prefix stripped
+    std::string summary; // first sentence of the body, newlines folded to spaces
+    std::vector<DocTag> tags;
+};
+// Splits the block at `span` of `text` (as found by doc_blocks) into body + tags. A line starting
+// with `@` inside a ``` fence is body / tag text, not a tag.
+DocComment parse_doc_comment(std::string_view text, Span span);
+std::string summary_of(std::string_view body);
+
+} // namespace crux::doc

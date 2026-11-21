@@ -271,7 +271,7 @@ workspace symbols), incremental frontend for per-keystroke latency, measured lat
         items; search; source links; `@target` availability badges
       - JSON output (versioned schema) feeds LSP hover / completion docs -> same text in editor and site
       - [x] Design doc `docs/architecture/crux-doc.md` (D307-D314, 8 steps)
-      - [ ] Steps 1-8 per crux-doc.md `## Steps`
+      - [ ] Steps 1-8 per crux-doc.md `## Steps` (1 done: `///` spans in AST + body/tag split)
 - [ ] Sign-off: user reads tour + ownership chapters, writes a small program from the manual alone
 
 ## R4 Compiler foundations for library growth

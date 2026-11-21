@@ -108,7 +108,7 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
 
 ## Steps (each < 1 h, FAST MODE)
 
-1. Doc comments in the AST: parser attaches `///` block span to items (trivia pass), `doc_comment` splits body +
+1. [x] Doc comments in the AST: parser attaches `///` block span to items (trivia pass), `doc_comment` splits body +
    tags; unit test on a fixture (fn with params/returns/fails, struct + field, module doc, orphan W0701).
 2. Checks: param / returns / fails names vs signature, unknown tag, missing docs on `pub` (W0700) behind
    `cruxc check --doc-check`; conformance cases for each code + manual ch. 13 index rows.
@@ -153,4 +153,18 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
 
 ## Implementation notes
 
-(filled per step)
+### Step 1 (branch `m-5-doc-ast`)
+
+- `Span doc` on `Module`, `Function`, `Constant`, `TypeAlias`, `GlobalDeclaration`, `Structure`, `Field`,
+  `Enumeration`, `Variant` (`src/crux.hpp`); empty span = no doc.
+- Attachment is a separate pass, `doc::attach_doc_comments(source, tokens, trivia, module)`
+  (`src/doc/doc_comment.cpp`), not inside `parse()` (file map said `src/parser.cpp`): `parse()` never sees
+  trivia, and plain builds keep zero doc work (D309). Items are keyed by first-token offset (`span.start`,
+  which already covers `@target` + `pub`; fields: the `pub` token before the name).
+- Block = `///` (not `////`) lines one newline apart. Directly above = at most one newline, then the item's
+  first token; a blank line, a plain / block comment or EOF in between -> orphan `W0701`, returned as
+  `Diagnostic`s (no warning channel in `Source` yet; step 2 reports them under `--doc-check`).
+- `parse_doc_comment`: strips `///` + one space; tag = line starting `@letters` outside a ``` fence.
+  `argument` = first word for `@param` / `@fails` / `@see`, fence attrs for `@example`. Non-enum `fails`
+  unnamed `@fails text` (D313): step 2 re-joins `argument + text` when `E` is not an enum.
+- Test: `crux-doc-tests` (ctest `doc-comment`, fast) on `tests/doc/basic.cx` + inline edge cases.
