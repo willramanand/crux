@@ -296,7 +296,7 @@ Why here: every later lowering feature ships its debug info from day one (rule a
       Utf8Error` (general unsafe + raw memory: H2)
 - [ ] `StringView`/`String` names need explicit import; literals typed without import
 - [ ] Owned `String` + lossy replacement NOT in R2 (allocator, R5)
-- [ ] F0 text syntax (`docs/architecture/string-format.md` F0): `$"..."` / raw `"""` / `$$"""` lexing +
+- [ ] F0 text syntax (`docs/architecture/string-format.md` F0): `$"..."` / raw `"""` / `$"""` lexing (`$$` deferred, D626) +
       AST, const `+` + const interpolation folding (D601, D607), runtime holes = error until R5 (D600),
       formatter + grammars + LSP inside holes. Check: string-format.md verification (lexer tables, fold IR)
 
@@ -582,7 +582,7 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
 - [ ] Map/Set, formatting into writers, binary primitives
 - [ ] F1 interpolation handlers (`string-format.md` F1): sealed std handler set (Writer, Buffer.try_write,
       String.format / append, lazy assert), C#-subset numeric formats checked at compile time (D610-D614).
-      Check: .NET-invariant output vectors, 0 allocations for Writer / Buffer, short-circuit side-effect tests
+      Check: .NET-invariant output vectors, 0 allocations for Writer / Buffer, every-hole-evaluated side-effect tests (D608)
       (F2 user `Format` / handler interfaces: after spec §11 interfaces)
 - [ ] V0 `params` variadics (`docs/architecture/variadics.md` V0, D615-D621, D624): last param `params x: Slice<T>`,
       call site builds stack array, explicit slice pass-through, LSP signature help. Check: variadics.md

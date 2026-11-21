@@ -4,7 +4,7 @@ Design for text formatting syntax. Follows C# (interpolated strings `$"..."`, ra
 string handlers; https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/tokens/interpolated) where it fits
 spec §10: formatting into a writer is distinct from allocating text, allocation + allocator choice visible,
 format-literal checking = bounded compiler feature (no macros). User call 2026-11-21: C# where possible; the four
-deviations below accepted as defaults (D600-D603). Calls D600-D614, D625.
+deviations below accepted as defaults (D600-D603). Calls D600-D614, D625-D626.
 
 ## Problem
 - No interpolation, no concatenation, no formatting API. Literals = static `StringView` (spec §10; R2 open), escapes
@@ -25,9 +25,10 @@ deviations below accepted as defaults (D600-D603). Calls D600-D614, D625.
   Single-line: opening + closing on one line. Multi-line: opening quotes end their line, closing quotes start their
   own line; the closing line's leading whitespace is removed from every content line (each line must start with that
   exact whitespace, else error); first + last newline not part of the value. No escapes in raw content.
-- **Raw interpolated:** `$"""..."""`; `$$"""..."""` -> holes are `{{expr}}`, single `{` / `}` are content (JSON).
-  N dollars = N braces open / close a hole; content brace runs must be shorter than N; a run of N+k braces
-  (k < N) before / after a hole = k literal braces + the hole delimiter (C# rule).
+- **Raw interpolated:** `$"""..."""` (F0). Brace-count form `$$"""..."""` -> holes are `{{expr}}`, single `{` / `}`
+  are content (JSON): **deferred, low priority (D626)**, lands only if `{{` / `}}` escapes prove painful in real
+  code. When added: N dollars = N braces open / close a hole; content brace runs shorter than N; a run of N+k
+  braces (k < N) before / after a hole = k literal braces + the hole delimiter (C# rule).
 - **Not adopted (D606):** verbatim `@"..."` (`@` = attributes; raw literals replace it); C#-only escapes
   (`\a \b \f \v \x \U \e`) - spec §3 escape set stays; culture / `IFormatProvider` (spec §10: locale = library).
 
@@ -38,7 +39,7 @@ deviations below accepted as defaults (D600-D603). Calls D600-D614, D625.
 2. **`+` on text (D601):** only constant `StringView` operands, folded at compile time to one static literal
    (`const GREETING = "Hello, " + NAME;`). Runtime operands -> error naming `$"{a}{b}"` into a target or
    `String.append`. No `string + object` conversion, no implicit `to_string`.
-3. **Invariant formatting only (D602):** fixed `.` decimal separator, `,` group separator for `N`, no currency.
+3. **Invariant formatting only (D602):** fixed `.` decimal separator, no grouping, no currency.
 4. **Formattable types (D603):** until interfaces (spec §11) only built-ins format: integers (incl. 128-bit), floats,
    `bool`, `char`, `StringView` / `String`. Other hole types -> error. User types + derived enum names: F2.
 - **Constant interpolation (C# 10, D607):** every hole a constant `StringView` and no alignment / format -> folds to
@@ -48,29 +49,33 @@ deviations below accepted as defaults (D600-D603). Calls D600-D614, D625.
 A handler is a type the compiler lowers `$"..."` into; no intermediate string, no allocation unless the handler
 allocates. Lowering of `f($"a{x,4:X}b")` where `f` takes a handler parameter `h: H`:
 ```
-let h = H.begin(literal_len = 2, hole_count = 1 [, receiver/args]) [-> enabled: bool];
-if (enabled) { h.literal("a") && h.formatted(x, 4, "X") && h.literal("b"); }
-f(h);
+h.literal("a"); h.formatted(x, 4, "X"); h.literal("b");   // h = the target (writer / buffer / String)
 ```
-- Holes evaluated left to right, each once, inside the `&&` chain: an `Append` that returns `false` (buffer full)
-  skips the remaining holes **and their side effects** (C# rule, D608; documented gotcha). `enabled = false` (lazy
-  log / assert) skips all holes.
-- Handler argument (C# `InterpolatedStringHandlerArgument`, D609): a handler may take earlier call arguments into
-  `begin` (receiver `w` in `w.write($"...")`, allocator in `String.format(alloc, $"...")`).
+Simplified from C# (spec §1 rule 11: what you see runs):
+- **Every hole always evaluated (D608):** left to right, each once, no `bool`-returning appends, no short-circuit.
+  A full `Buffer` records the overflow and ignores later appends; `try_write` then fails `FormatOverflow`.
+  (C# skips the remaining holes and their side effects - not adopted.)
+- **Whole-message laziness only (D609):** `assert(cond, $"...")` / debug log evaluate the message (all holes)
+  only when it is emitted, like an `if` around the whole call - visible at the call site by name, never per hole.
+  No `begin` / `enabled` / `literal_len` protocol, no C# `InterpolatedStringHandlerArgument`: the target is the
+  receiver or first argument (`w.write($"...")`, `String.format(alloc, $"...")`), fixed by the sealed set.
 - Borrowing: holes are evaluated as ordinary expressions (temporaries end at the statement); `formatted` takes
   `&T`; the handler holds `&mut` of its receiver for the call. Borrow checker sees the lowered calls (no new rules).
 - F1 handler set = compiler-known, std-only (sealed list, D610): `std::fmt::Writer` sink (`w.write($"...")`,
   `std::io::print($"...")` once R6 has stdout), `std::fmt::Buffer` fixed buffer
   (`buf.try_write($"...") fails FormatOverflow`, C# `TryWrite` into `Span`), `String.format(alloc?, $"...")`
-  (allocator per R5 default-allocator rule), `String.append($"...")`, lazy `assert(cond, $"...")` / debug log.
+  (allocator per R5 default-allocator rule), `String.append($"...")`, lazy `assert(cond, $"...")` / debug log (D609).
   User handlers via `interface InterpolationHandler` once interfaces land (F2).
 
-## Format specifiers (C# standard numeric subset, D611)
-- Integers: `D[n]` (min digits), `X` / `x[n]` hex, `B[n]` binary (.NET 8), `N[n]` grouped, default = `D`.
-- Floats: `F[n]`, `E` / `e[n]`, `G[n]`, `N[n]`, `P[n]` (x100 + ` %`, invariant); default = shortest round-trip
+## Format specifiers (core C# subset, D611)
+- Built-in set = `D X x B F E e G` only (spec §1 rule 11: language keeps the core; app-level conveniences such as
+  `N` grouping / `P` percent / custom pictures = library functions returning formatted values, F2).
+- Integers: `D[n]` (min digits), `X` / `x[n]` hex, `B[n]` binary (.NET 8), default = `D`.
+- Floats: `F[n]`, `E` / `e[n]`, `G[n]`; default = shortest round-trip
   (C# `R` behaviour); `NaN`, `Infinity`, `-Infinity` (invariant culture symbols).
 - `bool` -> `true` / `false` (Crux spelling, D612; C# prints `True`). `char` -> the scalar. Text -> as is.
-- Custom picture formats (`"0.00"`, `"#,##0"`) + `C` currency: not adopted in F1 (culture / later, D613).
+- `N`, `P`, custom pictures (`"0.00"`, `"#,##0"`), `C` currency: not built in (D613; `N` / `P` / pictures may come
+  as std library helpers, currency = locale library).
 - **Checked at compile time (D614):** format text is a constant; unknown specifier, precision out of range, or
   specifier vs hole type mismatch -> error at the hole (C# throws `FormatException` at run time). Precision cap = the
   .NET cap (999,999,999) -> representation limit, no arbitrary lower cap.
@@ -88,13 +93,13 @@ f(h);
 - Rust `{:>8.2}` / `{:#x}` mini-language not adopted: C# `,align` + `:F2` / `:X` chosen (user call).
 
 ## Phases + roadmap slots
-- **F0 (R2, allocation-free):** lexer `$"`, `"""`, `$$..."""` tokens + hole scanning (nested literals, newline
+- **F0 (R2, allocation-free):** lexer `$"`, `"""`, `$"""` tokens (`$$` = D626, deferred) + hole scanning (nested literals, newline
   rules); parser AST `Interpolated{segments, holes}`; constant `+` folding (D601); constant interpolation (D607);
   D600 error for runtime holes until F1; formatter (`crux fmt` keeps literals byte-identical, formats hole exprs),
   tree-sitter + VS Code grammars (hole injections), LSP semantic tokens / hover / go-to-def inside holes.
 - **F1 (R5, with `String` + allocators + writers):** handler lowering + sealed handler set (D610), primitive
   formatting (D611, fast paths: no temp strings, integer digits written backwards into a stack scratch), format
-  checks (D614), lazy handlers, `Buffer.try_write`.
+  checks (D614), lazy assert / log (D609), `Buffer.try_write`.
 - **F2 (after spec §11 interfaces):** `interface Format` for user types, `interface InterpolationHandler`, derived
   fieldless-enum names, `const fn` numeric formatting in constants.
 
@@ -104,12 +109,12 @@ src/formatter.cpp; editors/zed/languages/crux/*.scm + tree-sitter grammar, edito
 semantic tokens / hover; docs/Crux_Language_Spec_v0.md §3 + §10 (amendment lines); docs/manual chapter on text.
 
 ## Verification plan
-- Lexer / parser tables: every C# raw-literal rule (quote runs, indentation errors, `$$` brace runs, newline holes)
+- Lexer / parser tables: every C# raw-literal rule (quote runs, indentation errors, newline holes; `$$` brace runs with D626)
   as conformance cases (`docs/conformance_cases.json`), positive + negative with spans; libFuzzer lexer harness gets
   `$` / `"""` seeds.
 - Fold tests: const `+` / const interpolation produce byte-identical static data (IR snapshot), 0 runtime calls.
 - F1: format output vectors cross-checked against .NET invariant culture output (generated once, committed, cited);
-  shortest round-trip floats vs a reference (Ryu-class) on random + edge vectors; short-circuit + lazy tests count
-  hole side effects; borrow tests (hole borrows `&mut` of the receiver -> E0202); no-allocation test (allocator
+  shortest round-trip floats vs a reference (Ryu-class) on random + edge vectors; tests count hole side effects (all holes run on overflow;
+  none when a lazy assert holds); borrow tests (hole borrows `&mut` of the receiver -> E0202); no-allocation test (allocator
   counter = 0 for Writer / Buffer forms); perf: `$"{i}"` into Buffer vs hand-written digit loop within 10%.
 - Formatter idempotence + grammar corpus cases for every literal form.
