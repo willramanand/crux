@@ -189,6 +189,9 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
         [x] T1.16l (C batch 18): rename qualified-site import check walks the path by token
         (comment above `import` no longer hides it); E0202 pin keeps `at 1:<col>`; last-good inlay
         hints per unchanged function while the file has a syntax error (D375)
+        [x] T1.16m (C batch 19): last-good hints memo keeps only borrow facts (fresh param labels),
+        twin keys, rehash-safe lookup; rename ignores `import` inside a comment; workspace rebuild
+        per change measured (`lsp_rebuild_bench.py`, D376: 25 s at 1000 modules, reuse = design note)
 - [ ] Sign-off: user edits a 100k-line generated project; one-body edit rebuild codegen + link part <= 150 ms
       (frontend time reported, its target moves to P2)
 - Moved out (user 2026-11-18 reorder): old P1d borrow-checker scaling -> R4 CFG worklist; old P1d frontend
