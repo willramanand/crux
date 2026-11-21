@@ -2516,41 +2516,19 @@ class CompilerTests(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stdout[:2000])
         return json.loads(timing.read_text())["counters"]["borrow_work"],len(source.read_bytes()),self.last_cpu
 
-    def borrow_scaling(self,sizes,cpu_ratio=None):
+    def borrow_scaling(self,sizes,cpu_ratio=None,ceiling=7):
         # D106: borrow work linear in the body. Each probe at n and 4n: units ratio <= 4.4 and
-        # units / source byte <= 7 (D52 k, recalibrated at R4a.5: D144); with cpu_ratio, CPU time
-        # ratio too. The budget is lifted, so the old engine's superlinear shapes report their units
-        # instead of E0002.
+        # units / source byte <= `ceiling` (7 = D52 k at R4a.5: D144; D444: a linearity bound per
+        # call, not k); with cpu_ratio, CPU time ratio too. The budget is lifted, so the old
+        # engine's superlinear shapes report their units instead of E0002.
         for name,n in sizes.items():
             (small,_,cpu_small),(large,size,cpu_large)=(self.scaling_units(name,k) for k in (n,4*n))
             with self.subTest(probe=name,units=(small,large),bytes=size,cpu=(cpu_small,cpu_large)):
                 self.assertLessEqual(large/small,4.4)
-                self.assertLessEqual(large/size,7)
+                self.assertLessEqual(large/size,ceiling)
                 # D152: under TSan the units ratio above gates (instrumentation skews CPU by phase).
                 if cpu_ratio and CPU_FACTOR==1:
                     self.assertLessEqual(cpu_large/max(cpu_small,0.05),cpu_ratio)
-
-    def borrow_growth(self,sizes):
-        # D142: nloops2 / nloops3 / chain / depth hold fact sets or need passes that grow with
-        # n (r4-foundations.md Notes a4), so their units stay superlinear under the a4 engine
-        # and the work budget bounds them (D107). Pinned so they cannot get worse: units / source
-        # byte at n, 2n, 4n grows at most quadratically, each doubling <= 4 x 1.1 (D106 margin),
-        # and u/B at 4n stays <= `ceiling` = 1.5 x the a4 value (D143; the a3 engine fails it
-        # on nloops2 / nloops3 / depth: 46 / 3750 / 372 u/B at 60). The meter counts each holder
-        # prune scans (round 2 of the R4a.4 review), which raised a4's own units: u/B at 60 was
-        # 18.9 / 74.1 / 278 / 12.8, now 25.7 / 99.4 / 659 / 13.5, so chain's ceiling (989) sits
-        # above the a3 engine's 654. a4 doubling ratios at 15 -> 60: nloops2 2.5 3.0, chain
-        # 3.6 3.8, nloops3 2.0 2.2, depth 1.7 1.8 (nloops2 and chain tend to 4: units cubic).
-        # Phase R4a+ (sparse borrow engine) aims at linear.
-        for name,(n,ceiling) in sizes.items():
-            density=[]
-            for k in (n,2*n,4*n):
-                units,size,_=self.scaling_units(name,k)
-                density.append(units/size)
-            with self.subTest(probe=name,units_per_byte=[round(d,1) for d in density]):
-                for small,large in zip(density,density[1:]):
-                    self.assertLessEqual(large/small,4.4)
-                self.assertLessEqual(density[-1],ceiling)
 
     def test_borrow_scaling(self):
         # Sizes keep the old engine under the 20 s invoke timeout (whiles 8: ~10 s Debug).
@@ -2578,7 +2556,10 @@ class CompilerTests(unittest.TestCase):
         # region) instead of scanning each store's materialized set, so chain is linear (30 ->
         # 120: 3.84, region units 215 -> 845; main 4.87, region 834 -> 8860).
         self.borrow_scaling({"chain":30})
-        self.borrow_growth({"nloops3":(15,11)})
+        # sp7 slice 3b (D441 / D444): nloops3 is linear (units 4n/n ~3.97, u/B 6.5 -> 7.07 at
+        # 15 -> 120, constant only); its growth pin becomes the D106 gate with a u/B ceiling of 8
+        # (1.13 x 7.07). Base (dense, 2291c06): u/B 99.4 at 60 -> fails.
+        self.borrow_scaling({"nloops3":15},ceiling=8)
 
     def test_sparse_retains_linear(self):
         # R4a+ sp6e4 (D165): the sparse engine retains one Held per value (its RefSet handle, 1
@@ -2740,7 +2721,8 @@ class CompilerTests(unittest.TestCase):
         self.borrow_scaling({"nloops2":60,"repoint":60},cpu_ratio=6)
         # sp7 slice 4b (D432): chain linear (60 -> 240: 4.01), Release CPU ratio <= 6.
         self.borrow_scaling({"chain":60},cpu_ratio=6)
-        self.borrow_growth({"nloops3":(30,11)})
+        # sp7 slice 3b (D444): nloops3 linear (see test_borrow_scaling), Release CPU ratio <= 6.
+        self.borrow_scaling({"nloops3":30},cpu_ratio=6,ceiling=8)
 
     def test_borrow_work_counter(self):
         # Borrow stopgap S1 (borrow-stopgap.md): the timings counter `borrow_work` is
