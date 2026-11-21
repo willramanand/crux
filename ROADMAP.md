@@ -159,6 +159,10 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
         `doc_links` scan fixed (100k: +4.2 s -> +0.56 s Debug); markdown repr = Python (generated
         table); heading ids deduped across bodies; non-ASCII stem case test. `crux doc` project
         tests + site CRLF / multi-dir tests dropped (time box, debt lines open)
+        [x] T1.16e (C batch 11, D352-D354): heading dedupe reset per page; hover error over warning by
+        severity; `crux doc` dependency / `--error-limit` / input-guard tests; site CRLF + nested
+        source tests; `doc_links` scaling guard (old code fails 20.9 vs bound 9); markdown fuzz
+        container shapes (0 divergences). Page-path containment direct test dropped (unreachable)
 - [ ] Sign-off: user edits a 100k-line generated project; one-body edit rebuild codegen + link part <= 150 ms
       (frontend time reported, its target moves to P2)
 - Moved out (user 2026-11-18 reorder): old P1d borrow-checker scaling -> R4 CFG worklist; old P1d frontend

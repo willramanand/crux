@@ -186,6 +186,12 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
   silent loss. Manual `.md` link rule kept behind `MarkdownOptions::known` (empty for doc comments).
 - D322: emphasis boundaries use Python `\w` / `\s` on ASCII; any non-ASCII byte counts as a word
   character (Python: by Unicode class, so `—*x*` differs). Vectors stay ASCII-boundary there.
+- D354 (C batch 11): `doc_links` linear-scaling guard = in-process timing ratio (6k vs 24k blocks,
+  best of 5, bound 9; linear 4.0, old quadratic 20.9), no work counter (`find` has none to count).
+- D353 (C batch 11): diagnostic hover on overlapping explained spans picks by LSP severity (error
+  over doc warning), ties to the lower id (`lowest_rank`), not by id order.
+- D352 (C batch 11): heading-id dedupe state is per page and reset when the page starts rendering
+  (`dedupe_heading_ids` over caller-owned state), so a page's ids never depend on render count / order.
 - D351 (C batch 10): page stems keep an ASCII-only case fold, no Unicode lowercase: a stem keeps
   only ASCII alnum / `.-_` bytes (non-ASCII -> `_`), so names differing in non-ASCII case fold to one
   stem and the clash suffix (`-2`) keeps the pages apart. Cost: non-ASCII names give `_` URLs.
