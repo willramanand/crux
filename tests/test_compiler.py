@@ -1479,6 +1479,16 @@ class CompilerTests(unittest.TestCase):
         result=self.envelope(self.invoke("check",source,"--source-plan",plan,"--module-root",source.parent,"--format","json"))
         self.assertEqual(result["diagnostics"][0]["code"],"E0005")
 
+    def test_check_rejects_debug_level(self):
+        # D505: check emits no code, so `cruxc check --debug=lines|full` is E0005; none is accepted.
+        source = WORK / "check_debug.cx"
+        source.write_text("module check_debug;\nfn main(): i32 { return 0; }\n")
+        self.assertEqual(self.envelope(self.invoke("check", source, "--debug=none", "--format", "json"))["diagnostics"], [])
+        for level in ("lines", "full"):
+            with self.subTest(level=level):
+                result = self.envelope(self.invoke("check", source, f"--debug={level}", "--format", "json"))
+                self.assertEqual([d["code"] for d in result["diagnostics"]], ["E0005"], result)
+
     def test_supplied_seed_cases(self):
         capabilities = json.loads(self.invoke("capabilities", "--format", "json").stdout)
         supported = set(capabilities["supported_seed_cases"])
