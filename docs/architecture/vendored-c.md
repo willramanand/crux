@@ -69,8 +69,9 @@ Choice per library still confirmed in its std module design doc (std-standards: 
 3. **Clash gate.** `tests/vendor/clash`: host C program links its own unprefixed zlib-ng copy + two
    separately compiled Crux units that each call the vendored one (IR-level like D-C2 until `export C`, M3).
    Check: links with no duplicate symbol, each caller reaches its own copy (marker values), O0 + O2.
-4. **AWS-LC.** Native prefix build, libcrypto + libssl (C, libssl C++ per D-C24); slices 1-2 ship no asm
-   (OPENSSL_NO_ASM), Windows asm through NASM + Linux `.S` = slice 3b (D-C25; slice 3a = review carry). Check:
+4. **AWS-LC.** Native prefix build, libcrypto + libssl (C, libssl C++ per D-C24); slices 1-2 shipped no
+   asm (OPENSSL_NO_ASM), slice 3b: Windows asm through NASM + Linux `.S`, asm default (D-C25; slice 3a =
+   review carry). Check:
    `--check-symbols` clean; host-linked OpenSSL-named stub + prefixed AWS-LC coexist (clash gate case);
    AWS-LC `crypto_test` / `ssl_test` pass in CI (C++ tests, not shipped); size + build time recorded.
 5. **curl + nghttp2 + c-ares.** Own rename; curl built against prefixed AWS-LC headers. Check: symbol check
@@ -189,6 +190,15 @@ symbol check as a hard gate. Phase end: clash gate + all vendor ctests green on 
   runtime calls); the allowed instantiations are an `int` atomic and a pointer holder whose layout is
   the same in every flavor, and every other `std::` definition now fails the build, so a future STL
   use that would make the pins matter is refused instead of silently mislinked.
+- D-C25: AWS-LC builds with asm by default on x86_64 Windows + Linux: upstream's pre-generated perlasm
+  from the tarball (no Perl / Go), NASM `-fwin64` on Windows (`shutil.which`, `CRUX_NASM`, per-user
+  fallback; never installed by us), clang for Linux `.S` + s2n-bignum + hrss + mlkem / mldsa native
+  asm (upstream's lists). `--no-asm` / `CRUX_VENDOR_ASM=0` keeps the OPENSSL_NO_ASM build (targets
+  without an asm list get it automatically). Measured (paired interleaved, process CPU time, host
+  lease, A/A noise <= 3.6%; asm / no-asm ns per op): SHA-256 16 KiB 0.18 / 0.18 (Win / Linux),
+  AES-128-GCM seal 16 KiB 0.031 / 0.030, X25519 1.00 / 0.46 (no s2n-bignum on Windows, upstream
+  same), ECDSA P-256 verify 0.40 / 0.44. Alt: no-asm default (portable C, 2-33x slower).
+  User review.
 
 ## Notes
 
@@ -284,3 +294,17 @@ symbol check as a hard gate. Phase end: clash gate + all vendor ctests green on 
   `annotate_*`), `/INCLUDE:_tls_used` + TLS callback, `/INCLUDE:?__empty_global_delete..`. ctest
   `vendor-cxx-check` (fast, `tests/vendor/test_vendor_cxx_check.py`): small COFF + ELF archives by
   cross-target `clang -c` (no SDK headers). Asm = slice 3b (not started: time box).
+- Step 4 slice 3b (`c-vendor-4d`): slice 3a review carry first (readobj fail closed, Itanium nested
+  locals / `_ZGV` / `_ZTC` / `_ZTc`, exact `std::` allow-list `std_header_only` from nm: MSVC 3
+  atomic<int> members, libstdc++ unique_ptr<bssl::T, Deleter> reset / dtor / move-assign; D-C24
+  rewrapped). Asm (D-C25): recipe `asm_windows_x86_64` (26 `.asm`) / `asm_unix_x86_64` (26 perlasm
+  `.S` + 52 s2n-bignum + hrss + mlkem / mldsa globs) + `noasm_defines`; `.asm` -> NASM `-fwin64
+  --reproducible -I include/`, `.S` -> clang `-x assembler-with-cpp`; pass 2 also writes
+  `boringssl_prefix_symbols_asm.h` (ELF, `BORINGSSL_ADD_PREFIX`) + `_nasm.inc` (`%xdefine sym
+  crux_..sym`), restored to upstream's empty ones afterwards. New undefined: `RtlVirtualUnwind`
+  (win64 SEH handlers), `__stdio_common_vsscanf` / `__isoc23_sscanf` (cpucap). Results: Windows
+  319 objects / 4384 names, `crypto_test` 3128 pass / 1 skip (+43 ABI tests vs no-asm), `ssl_test`
+  2607 / 49 skip; Linux 410 objects / 4490 names, `crypto_test` 3140 / 1, `ssl_test` 2607 / 49;
+  `vendor-aws-lc` + `vendor-cxx-check` green both (Linux by hand in the WSL ext4 mirror, also re-run
+  no-asm against the new matcher: crypto 3096 / ssl 2607). A/B: `tests/vendor/aws_lc_bench.py`
+  (numbers in D-C25; Windows `GetProcessTimes` ticks 15.6 ms, so scale 10).
