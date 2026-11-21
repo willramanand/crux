@@ -16,7 +16,7 @@ One line per live doc. Superseded text lives in [archive/](archive/) (history ke
   `scripts/spec_rules.py`).
 - [Crux_Language_Spec_v0.md](Crux_Language_Spec_v0.md): pinned base spec, kept until D3 slice 7.
 - [Cairn_C_Interop_Addendum.md](Cairn_C_Interop_Addendum.md): C interop + ABI (spec §14), not yet folded.
-- [Cairn_Syntax_Addendum.md](Cairn_Syntax_Addendum.md): interfaces, ownership transfers, inline, not yet folded.
+- [Cairn_Syntax_Addendum.md](Cairn_Syntax_Addendum.md): interfaces, ownership transfers, inline; folded into `Crux_Language_Spec.md` (D3.2), archived at D3.7.
 - Folded records: [archive/spec/](archive/spec/) (module syntax, ownership, editor tooling, std imports, target
   platform, arrays / text; `rule-map-before.json`, `rule-links.json`).
 - [Crux_Systems_Hardware_Amendment.md](Crux_Systems_Hardware_Amendment.md): freestanding, raw memory, SIMD, atomics.

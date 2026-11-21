@@ -177,6 +177,29 @@ An aggregate is eligible for implicit copy only when all fields are copyable and
 
 Transferring an existing noncopyable binding, field, or argument requires `move value`. Newly produced temporaries transfer directly. Returning an existing owned binding also requires `return move value;`. `.clone()` is explicit, may allocate, and is not universally available. `&mut T` can be temporarily reborrowed for a call; this does not duplicate its exclusive capability.
 
+`upload` takes an owning value; `inspect` and `resize` borrow it. The transfer remains visible at the call site. The compiler does not silently turn `upload(image)` into a move or a clone.
+
+```c
+fn inspect(image: &Image);
+fn resize(image: &mut Image);
+fn upload(image: Image);
+
+fn example() {
+    var image = Image { pixels: Array<u8>.filled(64, 0) };
+    inspect(&image);
+    resize(&mut image);
+    upload(move image);
+    // inspect(&image); // Error: ownership was transferred.
+    upload(Image { pixels: Array<u8>.filled(64, 0) }); // fresh temporary: no `move`
+}
+```
+
+A named noncopyable value needs `move` when assigned, passed by value, inserted into an owning aggregate, returned, or captured by ownership: `let destination = move source;`, `let wrapper: Wrapper = { image: move image };`, `return move result;`, `return ok(move result);`. A use after transfer remains an error. Existing borrow conflicts and destructor-transfer behavior are unchanged.
+
+An owned value produced directly by an expression has no existing binding whose ownership must be marked as leaving: `upload(Image { ... })`, `return Image { ... };` and `return ok(Image { ... });` need no `move`. Likewise a factory call returning an owner can initialize a local or be forwarded directly. No `move` is required around the fresh temporary. Copyable scalars and eligible aggregates still copy normally. Compiler-defined temporary reborrowing of an existing `&mut T` for a call remains permitted; this does not transfer ownership of the referent or duplicate its exclusive access. Closure ownership captures retain the explicit `[move name]` form (section 11); there is no silent capture-by-ownership, and escaping borrowed closures stay invalid. Task argument/capture transfers follow the same rules.
+
+Removing explicit `move` (implicit moves) is not adopted. A separate future implicit-move experiment may compare representative programs for reading clarity, accidental consuming calls, diagnostic quality, and annotation burden. It must keep the same safety model and measure usability rather than assume fewer keywords means clearer code. Do not add a partially implicit default, a new ownership-transfer symbol, or an unadvertised compiler flag; any future adoption requires a deliberate specification/test change. In particular, a required explicit move must not be automatically inserted as a machine-applicable fix merely because it makes the program compile; it can invalidate subsequent uses or change intended resource ownership. A diagnostic can explain both consuming and borrowing alternatives for review. Implicit-move alternatives must not appear as currently supported capability hints. Ownership tests must continue rejecting omitted transfers and use-after-move, and the existing ownership diagnostics `E0201`-`E0205` are retained.
+
 ## 6. Ownership and borrowing
 
 ```c
@@ -454,6 +477,41 @@ interface Iterator {
 - Coherence: an `impl I for T` must be declared in the module defining `I` or the module defining `T`. At most one `impl` of an interface (with given type arguments) exists per type. Implementation lookup never searches other modules.
 - Explicit type arguments in expressions use angle brackets with a deterministic rule: after an identifier or path, `<` starts a type-argument list when it parses as one and its matching `>` is followed by `(`, `.`, `::` or `{`; otherwise `<` is less-than. Examples: `size_of<T>()`, `ArrayList<u8>.create()`. The rule needs parser tests for every ambiguous form.
 
+### Interface conformance
+
+`impl I for T { ... }` is the one source form declaring that `T` conforms to `I`; its methods are the implementing methods (D390: the 2026-11-16 addendum form `struct Sprite: Drawable` with module-scope `fn Sprite.draw(...)` definitions is superseded by the later associated-type, coherence and operator rules above; user review). Do not keep both syntaxes as undocumented alternatives. The compiler may retain an internal conformance/implementation table; internal representation does not dictate source syntax. Interface names resolve through normal module paths. Recursive conformance constraints and interface inheritance are excluded.
+
+The compiler must verify conformance before allowing the type to satisfy an interface constraint or form an interface reference. Merely having methods with matching names does not establish conformance.
+
+An implementation must match the requirement's receiver capability, parameter types and ownership modes, return type, error type, async behavior, and unsafe obligations after substituting the implementing type for `Self`. Parameter names do not affect type identity. No implicit cloning, ownership conversion, error conversion, or capability strengthening is inserted to make a signature fit.
+
+Conformance is declared only where the coherence rule allows. Reopening a foreign type elsewhere, attaching conformance through a transparent alias, or searching unrelated packages for matching extension methods is not supported. A program can introduce a local adapter struct around a foreign type instead.
+
+For an externally exposed public type implementing a public interface, required implementing methods must be public. Module-local types/interfaces may use private methods. Conformance must not silently change a method's visibility.
+
+If interfaces implemented by one type require the same method name with incompatible signatures, conformance is rejected; Crux does not choose an implementation by declaration order or add overload resolution. Use distinct methods/interfaces or adapter types. Implementing the same interface (with the same type arguments) twice is an error.
+
+Conformance is not inheritance of fields or method bodies. There are no interface default bodies or class inheritance.
+
+At a typed borrowing boundary, a reference to a verified conforming concrete type may form the corresponding interface reference. This is a compiler-defined borrow-preserving conversion, not implicit allocation or a user-defined conversion. Exclusive access cannot be created from a read-only reference. Interface references retain the original loan and obey the same no-escape restrictions as other references. An interface cannot bypass the returned-borrow dependency contracts or borrowed-field (`ref struct`) rules of section 6. Object-safety restrictions below still apply.
+
+Declaring conformance adds no hidden fields or mandatory per-instance vtable pointer. It does not change a struct's copyability, ownership, destructor behavior, or C layout. A `c struct` may conform under the same rules without changing its foreign representation; native interface references still cannot cross a C ABI directly. Alias conformance and retroactive external conformance outside the coherence rule are not introduced.
+
+Interface diagnostics, added once the corresponding syntax/semantic capability is advertised (D391: the addendum numbers belong to doc checks now, manual ch. 13; new codes are assigned when interfaces land):
+
+| Meaning | Addendum 0.3 code (reassigned) |
+| --- | --- |
+| Interface source form not accepted (legacy or unsupported conformance syntax) | E0701 |
+| A declared interface requirement has no implementation | E0702 |
+| Implementing method has an incompatible signature or effects | E0703 |
+| Type has not explicitly declared the required conformance | E0704 |
+| Conformance is being attached outside a module the coherence rule allows | E0705 |
+| Same-named interface requirements have incompatible signatures | E0706 |
+| Public conformance has an insufficiently visible method | E0707 |
+| Interface conformance is declared more than once | E0708 |
+
+Related spans should point to the conformance declaration, the interface requirement, and the conflicting/missing method as appropriate. Existing schema-versioned JSON output remains applicable; no schema change is required by these codes. `syntax_adjustment_cases.json` supplements the core and C-interop seed cases with designed examples, not executed compiler results; interface fixtures keep their expected behaviors in the accepted declaration form.
+
 ### Operators
 
 Operators on user types are available only by implementing fixed `std::ops` interfaces; there are no custom operators, no overload resolution and no implicit conversions.
@@ -567,6 +625,18 @@ Compile-time `const fn` evaluates ordinary checked code in constant contexts. It
 Compiler-supported derived equality/hash/serialization may be considered after M4; they are not arbitrary user macros and are not needed to implement this draft. Serialization must define an explicit schema/versioning contract; native layout and runtime type IDs are not durable file formats.
 
 `inline` and `noinline` are optimization requests, not alternate execution semantics. There is no mandatory force-inline feature initially. Cross-module inlining may invalidate caller caches when an implementation changes; ordinary non-inlined callers depend on published interface hashes. Expensive whole-program optimization and LTO are opt-in.
+
+`inline` asks the optimizer to consider substituting a function's body at a call site instead of making an ordinary call. It is unrelated to header inclusion, multiple-definition permission, syntax macros, or whether a function is visible to another module. Those language/linkage rules remain independent.
+
+The compiler may inline ordinary functions without an annotation. It may decline an `inline` request, especially in development builds prioritizing compilation speed and debugging. `noinline` expresses the opposite preference; neither spelling establishes a correctness guarantee. There is no force-inline feature.
+
+Within a module, the backend can already inspect function bodies. Across modules, the compiler can make selected typed bodies/IR available through explicit optimization metadata; this does not require source headers. Body availability and inlining are separate choices. A declaration alone, including a plain imported C function signature, does not supply an inlineable implementation. If a caller actually depends on another module's body for inlining or specialization, that body hash becomes a build-cache dependency and changing it may rebuild affected callers. Unrelated non-inlined callers retain the normal interface-only dependency behavior. Cross-module optimization is not a reason to parse every dependency's source on every edit.
+
+Inlining must not change argument evaluation count/order, ownership transfer, borrowing restrictions, cleanup, error propagation, panic semantics, or the asynchronous execution model. Required runtime checks remain unless proven unnecessary. A function is checked under its own declared signature; an optimizer that can see one caller does not legalize an invalid function body.
+
+`const fn` governs eligibility for compile-time evaluation and is separate from `inline`. Constant folding may occur without either annotation when semantics permit. Taking a function address or exporting a C symbol still requires the appropriate callable implementation/symbol regardless of which internal calls are inlined. Ordinary `inline fn` does not emit its body into a generated C header or change its ABI.
+
+The default guidance is to omit `inline` from application code unless profiling/build measurements justify a hint. Use optimization reports to explain actual decisions; do not write tests requiring one exact assembly expansion as a language guarantee. Inline tests check behavior and safety in both build modes. Benchmark call overhead, code size, and compilation/rebuild cost together.
 
 ### Closure implementation staging
 

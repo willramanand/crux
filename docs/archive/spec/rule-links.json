@@ -1,5 +1,5 @@
 {
- "_about": "Source rules the text matcher in scripts/spec_rules.py cannot place (titles, paraphrased or process rules). Value = '§n.k <spec heading or rule text prefix>' then ': why'. The validator checks the prefix exists in spec section n (k is informational; ids shift as slices fold text in). D3 slice 1 (docs-consolidation.md).",
+ "_about": "Source rules the text matcher in scripts/spec_rules.py cannot place (titles, paraphrased or process rules). Value = '§n.k <spec heading or rule text prefix>' then ': why', or the same after 'superseded by ' when a later rule wins. The validator checks the prefix exists in spec section n (k is informational; ids shift as slices fold text in). D3 slice 1 (docs-consolidation.md).",
  "Crux_Module_Syntax_Agent_Update.md#§1.1": "§4.1 4. Declarations and ordinary syntax: canonical module/member forms are the §4 opening paragraph",
  "Crux_Module_Syntax_Agent_Update.md#§1.2": "§4.5 Importing a symbol does not re-export it: §4 'A fully qualified path requires an available declared import and grants no extra visibility or package fetching'",
  "Crux_Module_Syntax_Agent_Update.md#§2.1": "§4.1 4. Declarations and ordinary syntax: `::` namespace vs `.` member access, §4 opening paragraph",
@@ -23,5 +23,17 @@
  "Crux_Target_Platform_Requirements.md#§3.3": "§16.6 For the proposed filesystem read operation: 'never convert read failures into successful truncated output'",
  "Crux_Target_Platform_Requirements.md#§6.1": "§21.1 21. Conformance and validation gates: implementation work list of the record (process, not language rules)",
  "Crux_Arrays_Text_Amendment.md#§0.1": "§10.1 10. Text, bytes, arrays, and paths: record title; body folded into §10 subsections, §5, §4, §7, §8",
- "Crux_Arrays_Text_Amendment.md#§7.1": "§5.1 5. Types and numeric behavior: audit clarifications folded into §5 (casts), §4 (pub interfaces), §7 (divergent loops)"
+ "Crux_Arrays_Text_Amendment.md#§7.1": "§5.1 5. Types and numeric behavior: audit clarifications folded into §5 (casts), §4 (pub interfaces), §7 (divergent loops)",
+ "Cairn_Syntax_Addendum.md#§0.1": "§11.4 Interface conformance: addendum 0.3 title; its parts fold into §11 Interface conformance, §5 Copy and move, §13 inlining",
+ "Cairn_Syntax_Addendum.md#§2.6": "§11.4 Interface conformance: same-name / listed-twice rules there; 'one named interface per generic type parameter' superseded by §11 `+` bounds (2026-11-18 spec text, later)",
+ "Cairn_Syntax_Addendum.md#§2.7": "§11.4 Interface conformance: dispatch + layout paragraphs; 'ban on user-returned borrowed references' superseded by §6 returned borrows (Ownership Refinements, later)",
+ "Cairn_Syntax_Addendum.md#§2.8": "superseded by §11.4 Interface conformance: D390 keeps `impl I for T` (later 2026-11-18 text + R4 plan), so the `struct_decl ... : interface_name` grammar and module-scope method form are not adopted; name resolution + no-dual-syntax rules kept",
+ "Cairn_Syntax_Addendum.md#§3.2": "§5.7 Copy and move: fresh temporaries / factory results need no `move`",
+ "Cairn_Syntax_Addendum.md#§5.1": "§11.4 Interface conformance: diagnostics table (numbers reassigned, D391), related spans, JSON schema, acceptance cases",
+ "Cairn_Syntax_Addendum.md#§6.1": "§21.1 21. Conformance and validation gates: agent work checklist of the addendum (D385: checklists -> §21)",
+ "Cairn_Syntax_Addendum.md#§6.2": "superseded by §11.4 Interface conformance: D390 keeps `impl I for T`; exact-requirement verification kept",
+ "Cairn_Syntax_Addendum.md#§6.3": "§5.7 Copy and move: explicit `move`, fresh temporaries, reborrow, no implicit-move default",
+ "Cairn_Syntax_Addendum.md#§6.4": "§13.1 13. Reflection, compile-time work, and inlining: inline / noinline hint paragraphs",
+ "Cairn_Syntax_Addendum.md#§6.5": "§21.1 21. Conformance and validation gates: designed cases are not executed results; unsupported reported as unsupported (§1)",
+ "Cairn_Syntax_Addendum.md#§6.6": "§21.1 21. Conformance and validation gates: honest status (§1 rule 9); no extra inheritance / hidden allocation (§11 Interface conformance)"
 }

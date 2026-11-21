@@ -74,7 +74,7 @@ Std Imports, Target Platform, Arrays Text (records only) -> D3 verifies each rul
 | Source | Changes spec sections | Status |
 | --- | --- | --- |
 | `Cairn_C_Interop_Addendum.md` | §14 (+ §19 diag, §20 extern grammar) | separate, fold |
-| `Cairn_Syntax_Addendum.md` | §11 interfaces (replaces impl syntax), §5-6 transfers, §13 inline | separate, fold |
+| `Cairn_Syntax_Addendum.md` | §11 interfaces (replaces impl syntax), §5-6 transfers, §13 inline | done D3.2 (D390-D391), archive at slice 7 |
 | `Crux_Module_Syntax_Agent_Update.md` | §4 qualification, §6 visibility, §20 `pub` grammar | done D3.1, archived |
 | `Crux_Ownership_Refinements.md` | §6 returned borrows, last use, §7 borrowed patterns | done D3.1, archived |
 | `Crux_Editor_Tooling_Requirements.md` | §2 editor milestone, §18 formatter, §19 editor services | done D3.1, archived |
@@ -144,8 +144,27 @@ comments keep resolving). `IMPLEMENTATION.md` / `PERFORMANCE.md`: drop per-step 
   (historical evidence hashes, not paths).
 - D389: STATE.md header line repointed (spec gaps -> `Crux_Language_Spec.md`) besides NEXT C: the old path
   would fail `doc-links`.
+- D390: interface conformance source form = `impl I for T { ... }` (spec keeps it), not the addendum 0.3
+  (2026-11-16) `struct Sprite: Drawable` + module-scope `fn Sprite.draw(...)`. Not a pure later-wins: the
+  2026-11-17 rename update restates the addendum form, but the later 2026-11-18 spec text (3e09c20: associated
+  types "An `impl` defines each", coherence "`impl I for T` in the module defining I or T", operators
+  `impl Mul<f32> for Vec3`) and the R4 plan c2 (`r4-foundations.md`, D118) build on `impl`. Interfaces are not
+  implemented yet (parser keywords only), so flipping costs spec text + R4 plan edits. Every syntax-independent
+  addendum rule folded into §11 `### Interface conformance` (verification, exact signatures, visibility,
+  same-name rejection, no inheritance, borrow-preserving interface refs, no hidden fields / layout change);
+  the addendum's struct grammar + E0701 legacy-impl rejection are linked as superseded. User review.
+- D391: addendum interface codes E0701-E0708 collide with the shipped doc-check block (`E0700`-`E0707`,
+  `W07xx`, crux-doc.md D307+). Spec lists the eight meanings with the old numbers marked reassigned; real codes
+  are picked when interfaces land (R4 c2, next to its planned E0404). User review.
 
 ## Implementation notes
+- D3.2 (`d-3b-spec`): pure later-wins inside the fold (no D-call): addendum "one named interface per generic
+  type parameter" -> §11 `+` bounds; "ban on user-returned borrowed references" -> §6 returned borrows
+  (Ownership Refinements); "conformance in the type's defining module" + "scalar conformance not introduced"
+  -> §11 coherence (I's or T's module, `impl Mul<Vec3> for f32`). `Cairn` -> `Crux` in folded text. §20
+  grammar has no `impl` production yet (left for the R4 c2 step that implements it). Matcher: vacuous rules
+  (no content words / code spans) report `needs-link`; codes match on identifier boundaries; links accept
+  `superseded by §n.k PREFIX: why` (`--selftest`, ctest `doc-spec-rules-selftest`).
 - D1/D2 branch `d-1-docs`. `test_package_integrity`: all 23 pinned paths resolve; the one mismatch
   (`Crux_Language_Spec_v0.md` edited after its pin, 9377456 and earlier) is pre-existing on main -> D3 slice 7
   re-pins (hardening-debt).
