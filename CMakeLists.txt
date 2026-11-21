@@ -544,6 +544,11 @@ if(BUILD_TESTING)
     "${CMAKE_CURRENT_BINARY_DIR}/test-vendor-zlib-ng")
   set_tests_properties(vendor-zlib-ng PROPERTIES LABELS "vendor;network" TIMEOUT 600
     ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
+  # Clash gate (vendored-c.md step 3): host's own unprefixed zlib-ng + vendored archive + two Crux units.
+  add_test(NAME vendor-clash COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/vendor/test_vendor_clash.py"
+    "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-vendor-clash" "${CMAKE_CURRENT_BINARY_DIR}/vendor-cache")
+  set_tests_properties(vendor-clash PROPERTIES LABELS "vendor;network" TIMEOUT 600
+    ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
   add_executable(crux-runtime-embed-tests tests/runtime_embed.cpp)
   target_link_libraries(crux-runtime-embed-tests PRIVATE crux_runtime crux_frontend)
   target_compile_options(crux-runtime-embed-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)

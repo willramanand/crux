@@ -123,6 +123,14 @@ symbol check as a hard gate. Phase end: clash gate + all vendor ctests green on 
   stay unprefixed: `selectany` + named by content, so copies always fold to identical bytes. Alt: rename
   them by objcopy (COFF-only edge case, no gain).
 
+- D-C16: clash gate marker = host's own copy patched (`zlibng_version` -> `"host-copy"`), Crux calls
+  made by IR rewrite (stub -> `declare` of the prefixed name; the C `const char*` result read as a
+  Crux `u64`, x86_64 only) until `extern C` / `export C` (M3). Alt: compare function addresses only
+  (proves link identity, not which copy runs), or wait for M3.
+- D-C17: installed prefix header = defined globals named as an identifier in a public header; the
+  internal all-globals header is build-only. Alt: hand-listed API per recipe (drifts on update), or
+  rename callers too (breaks a caller's own same-named globals: the step 2 bug).
+
 ## Notes
 
 - Step 1 (`c-vendor-1`): `scripts/vendor_c.py` (fetch / build / `--check`), `third_party/vendor/zlib-ng/`
@@ -153,3 +161,16 @@ symbol check as a hard gate. Phase end: clash gate + all vendor ctests green on 
   target (recipe `replace_unix` / `replace_windows`; missing replacement text refused). `fetch` maps
   HTTPException (IncompleteRead) / ValueError to a refusal (URLError, RemoteDisconnected are OSError).
   `.eh_frame` from C++ TUs not inspected (debt).
+- Step 3 (`c-vendor-3`): step 2 carry first: pass 2 force-includes `src/crux_<lib>_prefix_internal.h`
+  (every defined global); installed `crux_<lib>_prefix.h` renames only the defined globals that the
+  public headers name as an identifier (zlib-ng internals `deflate_fast`, `insert_string`,
+  `static_ltree` stay caller names; `zlib_ng_own_names.c` leg, RED on old = lld duplicate symbol).
+  Both passes archive to `<lib>-<ver>.a.tmp`, `os.replace` onto the final path only after
+  `check_symbols`; a stale final archive is removed first. Linux legs: `vendor-zlib-ng` + `vendor-clash`
+  are plain ctests, so G4 (full Linux ctest) runs them (labels vendor;network); `archive is ELF` leg.
+  Clash gate `tests/vendor/test_vendor_clash.py` (ctest `vendor-clash`): host copy = same pin built
+  plain from the extracted tree, `zlibng_version` patched to return `host-copy` (marker); two cruxc
+  units (`--emit-llvm`, separate cache roots) with stubs rewritten to `declare` the prefixed
+  `zlibng_version` / `zng_compressBound` (D-C2 style, D-C16); one clang link of both units + harness +
+  vendored + host archives at -O0 and -O2: no duplicate symbol, host sees `host-copy`, each unit the pinned
+  version, plain and prefixed `zlibng_version` distinct.
