@@ -73,7 +73,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] lsp | workspace build on the worker thread not run under G10 TSan (preempt / cancel / await paths) | src/lsp/features_workspace.cpp, src/lsp/workspace.cpp | R3c.3
 - [x] lsp | G8 tidy not run on new workspace files | src/lsp/workspace.cpp, src/lsp/features_workspace.cpp | R3c.3 | closed C bench 8
 - [ ] lsp | whole workspace rebuild per change, no per-file reuse (R3c.7 if D209 `references` budget misses) | D246, src/lsp/workspace.cpp | R3c.3
-- [ ] lsp | `.cx` whose `module` name does not match its path is skipped from the index, only noted | D249, src/lsp/workspace.cpp | R3c.3
+- [x] lsp | `.cx` whose `module` name does not match its path is skipped from the index, only noted (done C batch 13, D361: workspace-index warning) | D249, src/lsp/workspace.cpp | R3c.3
 - [ ] lsp | disk edits outside watchers / didSave never refresh the index | D246 | R3c.3
 - [x] lsp | workspace scan + symbol query = untrusted input: no fuzz yet (fuzz_lsp at R3c.8) | src/lsp/workspace.cpp | R3c.3
 - [ ] lsp | fuzz_lsp 1 h per host (Linux ASan + a Windows run) not done; 15 min Linux only at R3c.8; Linux Debug + TSan suite not rerun at the R3c phase end | tests/fuzz/fuzz_lsp.cpp, LSP.md Limitations | R3c.8
@@ -123,7 +123,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] borrow | sp3 fix verified by builder evidence (borrow_diff hard 0 on 127k bodies, CLOSE_CHECK sweep), no re-review | src/borrowing.cpp branch_if / Binary | R4a+ sp3
 
 - [x] lsp | review should: inlay call skipped when callee name end outside range though args inside | src/lsp/features_hints.cpp:309 | R3c.5b
-- [ ] lsp | review nits: receiver skip assumes value.method(); refreshSupport path untested | src/lsp/features_hints.cpp:355, tests/test_lsp.py:688 | R3c.5b
+- [x] lsp | review nits: receiver skip assumes value.method(); refreshSupport path untested (done C batch 13, D362: Type.method(value) labels self; refresh test) | src/lsp/features_hints.cpp:355, tests/test_lsp.py:688 | R3c.5b
 
 - [ ] lsp | bug-carry review nits: hints walk every call before range end (perf on big files); no-imports placement matches identifier `module` w/o module decl; modules.cpp:63 dep path probed twice | src/lsp/features_hints.cpp:71, features_actions.cpp:287, src/modules.cpp:63 | r3c-bugs-1
 
@@ -179,7 +179,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] doc | site tests: no JS-off / offline browser check (~~multi-directory source paths, CRLF source page~~ done C batch 11: `test_crlf_and_nested_source_pages`) | tests/test_doc_site.py | M step 9
 - [ ] manual | `--target` / packages (`crux` + crux.toml) shown only as `text` / `ignore` blocks: runner has no flags or multi-package mode | docs/manual/10-modules.md, 12-targets.md | M step 2 slice 3
 - [x] lsp | C bench 6 prewarm: no test that a request needing the worker during a running prewarm answers within budget (cancel latency = next declaration boundary; small test doc finishes first) (closed C batch 9: test_completion_cancels_a_running_prewarm_within_budget, 5000-fn doc, completion on another doc < 2 s, prewarms_cancelled 1; same-doc request awaits it by design) | tests/test_lsp.py test_completion_prewarm_makes_the_first_probe_a_recheck | C bench 6
-- [ ] lsp | BUG (lead, C batch 13 first): tests/test_lsp.py test_doc_check_findings_publish_as_warnings leaks `doc_check_findings/lsp work-*` dirs into the CWD (found in main tree after a G2 run; moved to C:\repos\tmp\stray) -> create under the test's temp dir, assert CWD clean | tests/test_lsp.py:3596 | C batch 9
+- [x] lsp | BUG (lead, C batch 13 first; done: a relative WORK arg, e.g. a test name, resolved against the CWD -> tests/work_dir.py puts it under temp, work-dirs ctest, G2 fails on new untracked files): tests/test_lsp.py test_doc_check_findings_publish_as_warnings leaks `doc_check_findings/lsp work-*` dirs into the CWD (found in main tree after a G2 run; moved to C:\repos\tmp\stray) -> create under the test's temp dir, assert CWD clean | tests/test_lsp.py:3596 | C batch 9
 
 ## Parked
 - (none yet)
@@ -246,6 +246,10 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] borrow | sp6e2 RefSet `add` in a loop makes one base region per reference added (n intermediate bases, charged + in tables); batch the adds (one base per statement) if chain units matter before e3 | src/borrowing.cpp RefSet::add | R4a+ sp6e3
 - [ ] borrow | sp6e2 chain / depth bench units +3-6% / +1-2% vs sp6e1 (region growth charged), logged not fixed; e3 keyed joins expected to drop chain | docs/architecture/borrow-sparse.md sp6e slices | R4a+ sp6e3
 - [ ] lsp | D353 hover rank (error over doc warning) has no LSP-level test: doc warnings run only on an error-free file, so they never overlap an error (unit test only) | src/lsp/diagnostics.cpp diagnostic_hover | C batch 12
-- [ ] lsp | manual link cache stays for the session on a client without watched-file support (no stat / mtime check) | src/lsp/diagnostics.cpp Server::manual_uri | C batch 12
-- [ ] lsp | E0311 remove-arm: `/* */` comment lines above the arm stay (only `//` lines go) | src/lsp/features_actions.cpp E0311 | C batch 12
-- [ ] lsp | dropped C batch 12 (time box): module-name / path mismatch warning (line 72) + review nits receiver skip / refreshSupport (line 122) | src/lsp/workspace.cpp, src/lsp/features_hints.cpp | C batch 12
+- [x] lsp | manual link cache stays for the session on a client without watched-file support (no stat / mtime check) (done C batch 13, D363: no cache without watchers) | src/lsp/diagnostics.cpp Server::manual_uri | C batch 12
+- [ ] lsp | E0311 remove-arm: `/* */` comment lines above the arm stay (only `//` lines go; C batch 13 D359: only at the arm's indent, no `=>`) | src/lsp/features_actions.cpp E0311 | C batch 12
+- [x] lsp | dropped C batch 12 (time box): module-name / path mismatch warning (line 72) + review nits receiver skip / refreshSupport (line 122) (done C batch 13, D361 + D362) | src/lsp/workspace.cpp, src/lsp/features_hints.cpp | C batch 12
+- [ ] lsp | C batch 13 (time box): hints still walk every reference before the range end (no call-span index; bound test not written) | src/lsp/features_hints.cpp inlay_hints | C batch 13
+- [ ] test | work_dir.py not used by -I / positional harnesses (doc_site, lsp_bench, gen_project, hash, host_lease, runtime_struct_step, utf8, debugger, layout, manual_selftest, sanitizers): a relative WORK there still lands in the CWD | tests/*.py | C batch 13
+- [ ] lsp | D362 type-qualified receiver check is textual: a type alias (`Spot.pick(v)`) still skips the receiver | src/lsp/features_hints.cpp type_qualified | C batch 13
+- [ ] lsp | D361 index-skip warning: no test for a degraded project (context note) or a multi-part name mismatch in a parent directory | src/lsp/diagnostics.cpp | C batch 13

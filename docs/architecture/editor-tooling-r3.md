@@ -414,6 +414,18 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
      without watched files keep the session cache.
 358. D358 (C batch 12): VS Code run lens marks comments / text literals like src/parser.cpp lexes them
      (no `/*` back-search); Crux text cannot span lines (E0007), so no multi-line string case exists.
+359. D359 (C batch 13): the D356 walk-up takes only `//` lines at the arm's own indent holding no `=>`:
+     a commented-out arm or a less-indented note stays.
+360. D360 (C batch 13): only `docs/manual/13-diagnostics.md` is the manual chapter event; a same-named
+     file elsewhere is any other non-source change (full restale).
+361. D361 (C batch 13): a standalone file under a workspace folder whose `module` name disagrees with
+     its path (the index skips it) gets a `workspace-index` warning on the mismatched part. Degraded
+     projects (context note) and files outside every folder get none; a type alias spelling is not
+     matched.
+362. D362 (C batch 13): parameter hints skip the receiver only for `value.method(...)`;
+     `Type.method(value, ...)` (identifier before the dot = the method's type) labels `self` too.
+363. D363 (C batch 13): a client without watched files gets no manual link cache: the lookup runs
+     per use (a few stats per publish) instead of an mtime check.
 ## Steps: R3b (diagnostics, R1c, CRLF, E2)
 1. [x] [O] Phase-fn split (commit a: no behavior change, ir_snapshot + full Debug identical) -> per-declaration
    recovery, poison, collector, cap, capability key (commit b). Check: multi-error fixtures for each phase (declare,

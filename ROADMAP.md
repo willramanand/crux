@@ -167,6 +167,10 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
         E0311 remove-arm comment lines / shared line / CRLF; manual link cache drops on watched event;
         VS Code lens lexer-style scan; doc_links guard interleaved + retried. D353 LSP test dropped
         (unreachable); module-path mismatch warning + hints nits dropped (time box, debt lines open)
+        [x] T1.16g (C batch 13, D359-D363): relative test WORK out of the CWD (work_dir.py, work-dirs
+        ctest, G2 untracked-file check); E0311 walk-up indent rule; manual event path rule; index-skip
+        warning; Type.method receiver hint + refresh test; no manual cache without watchers. Hints
+        range walk via index dropped (time box, debt line open)
 - [ ] Sign-off: user edits a 100k-line generated project; one-body edit rebuild codegen + link part <= 150 ms
       (frontend time reported, its target moves to P2)
 - Moved out (user 2026-11-18 reorder): old P1d borrow-checker scaling -> R4 CFG worklist; old P1d frontend
