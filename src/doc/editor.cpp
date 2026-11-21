@@ -105,13 +105,17 @@ bool punct(char c) {
     return std::ispunct(static_cast<unsigned char>(c)) != 0;
 }
 
-// Emphasis delimiter runs (`*` / `_`) outside code spans that pair with an equal run,
-// CommonMark-ish: a run opens when left-flanking and closes when right-flanking; `_` inside a word
-// (snake_case) neither opens nor closes. Unpaired runs (`a * b`, `2*n`) stay literal.
+// Emphasis delimiter runs (`*` / `_`) outside code spans, paired by CommonMark's delimiter rules:
+// a run opens when left-flanking and closes when right-flanking; `_` inside a word (snake_case)
+// neither opens nor closes. A closer pairs with the nearest opener of its mark, two marks (strong)
+// when both have two left, else one, and keeps pairing while marks remain (`***a* b**`); the rule
+// of 3 refuses a pair when either run both opens and closes and the lengths sum to a multiple of 3
+// unless both are. Unpaired marks (`a * b`, `2*n`, the first `*` of `**a*`) stay literal (D340).
 std::vector<bool> emphasis_marks(const std::string& text) {
     struct Run {
-        size_t at, size;
+        size_t at, size, length; // remaining marks [at, at + size); `length` = the whole run
         char mark;
+        bool both;
     };
     std::vector<bool> drop(text.size(), false);
     std::vector<Run> openers;
@@ -135,21 +139,31 @@ std::vector<bool> emphasis_marks(const std::string& text) {
         const bool right = !blank(before) && (!punct(before) || blank(after) || punct(after));
         const bool opens = c == '*' ? left : left && (!right || punct(before));
         const bool closes = c == '*' ? right : right && (!left || punct(after));
-        bool matched = false;
-        if (closes) {
-            for (size_t k = openers.size(); k-- > 0;) {
-                if (openers[k].mark == c && openers[k].size == end - at) {
-                    std::fill_n(drop.begin() + static_cast<std::ptrdiff_t>(openers[k].at),
-                                openers[k].size, true);
-                    std::fill_n(drop.begin() + static_cast<std::ptrdiff_t>(at), end - at, true);
-                    openers.resize(k);
-                    matched = true;
+        const size_t length = end - at;
+        size_t from = at;
+        while (closes && from < end) {
+            size_t k = openers.size();
+            while (k-- > 0) {
+                const Run& o = openers[k];
+                const bool three = (o.both || (opens && closes)) && (o.length + length) % 3 == 0 &&
+                                   (o.length % 3 != 0 || length % 3 != 0);
+                if (o.mark == c && !three) {
                     break;
                 }
             }
+            if (k == static_cast<size_t>(-1)) {
+                break;
+            }
+            Run& o = openers[k];
+            const size_t use = o.size >= 2 && end - from >= 2 ? 2 : 1;
+            o.size -= use;
+            std::fill_n(drop.begin() + static_cast<std::ptrdiff_t>(o.at + o.size), use, true);
+            std::fill_n(drop.begin() + static_cast<std::ptrdiff_t>(from), use, true);
+            from += use;
+            openers.resize(o.size == 0 ? k : k + 1);
         }
-        if (!matched && opens) {
-            openers.push_back({at, end - at, c});
+        if (from < end && opens) {
+            openers.push_back({from, end - from, length, c, opens && closes});
         }
         at = end;
     }

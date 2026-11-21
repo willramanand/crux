@@ -212,6 +212,14 @@ void plain_text() {
         crux::doc::plain_text("Returns a * b or 2*n for snake_case __bold__ _it_ ***both*** *x.");
     require(plain == "Returns a * b or 2*n for snake_case bold it both *x.",
             "plain text literal marks: " + plain);
+    // C bench 6 (D340): mixed-length runs pair per CommonMark; only the unpaired mark stays.
+    const std::pair<const char*, const char*> mixed[] = {{"***a* b**", "a b"}, {"**c* x", "*c x"},
+                                                         {"x *d**", "x d*"},   {"***e***", "e"},
+                                                         {"*f**g**h*", "fgh"}, {"a**b*", "a**b*"}};
+    for (const auto& [markdown, want] : mixed) {
+        plain = crux::doc::plain_text(markdown);
+        require(plain == want, std::string("plain text mixed runs: ") + markdown + " -> " + plain);
+    }
 }
 
 } // namespace
