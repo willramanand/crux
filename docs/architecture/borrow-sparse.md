@@ -1072,3 +1072,22 @@ CLOSE_CHECK fast ctest 0 E9000; DENSE=1 forward-work 0 diffs; SPARSE 8n chain / 
   accept), test_sparse_stale_snapshot (sp6e5: phi grows in place on the 3rd head run -> validations 1,
   accept == dense). SPARSE units (8n) chain 26820 (+0.9% vs 26578), depth 27768 (+0.4%), nloops3 324352
   (+0.1%): memo miss = 1 + refs vs refs before. Checks: see the commit report.
+
+### sp6g slices (builder 2026-11-21; from sp6 §6 (C) + Steps sp6g; each < 1 h)
+Always: as sp6f slices (--oracle fast hard 0, vs sp6base hard 0, SPARSE + CROSSCHECK + CLOSE_CHECK fast
+ctest 0 E9000, DENSE=1 forward-work 0 diffs, SPARSE 8n chain / depth / nloops3 <= sp6f2 +1%).
+- [x] sp6g1 C query + H == C hook (access only, CROSSCHECK only, off the meter; verdicts unchanged).
+  Reverse indexes: `loans_by_root` (add_loan), `loan_children` (borrow: every permit -> new loan, so
+  "permits L" = loan in {L} + children(L), no closure), `loan_bases` (loan -> base regions, from
+  `Regions::made_bases()`), `Region::ups` (every super edge, fixed subs too; stale phi edges kept =
+  over-approx). `active_c`: candidates (root list, conflicting, not permitted) -> bases of L + children
+  -> up-walk -> holder region (borrowers / deferred / held under limit) -> exact permits check; value-less
+  held entries direct. CROSSCHECK: `active_c` == explicit conflicting set per access (E9000 on diff).
+- [ ] sp6g2 direct-parent child edges (Access carries the dereferenced refs' loans; query BFS closure),
+  edges recorded under SPARSE always (n not n^2 on chain), C charged; maintained region -> holders index
+  (no per-query holder scan); close: per-root list (roots with scope >= level) = C for `outliving_loan`,
+  H == C there too.
+- [ ] sp6g3 dovetail: H / C interleaved step for step on one meter, first done decides (access +
+  close); permits hook (CROSSCHECK: I7 permits == own + parents' permits per new reference); bench
+  nloops2 / reborrows / defers / indirect under SPARSE (4n/n <= 4.4 where §6 predicts linear); --oracle
+  fast + slow hard 0.
