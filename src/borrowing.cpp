@@ -145,11 +145,50 @@ uint64_t work_budget(uint64_t source_bytes, uint64_t scale) {
         std::max(borrow_work_floor, saturating_multiply(borrow_work_per_byte, source_bytes));
     return saturating_multiply(base, scale);
 }
+// sp6g3b dovetail (borrow-sparse.md sp6 §6): the meter reading at which the current H / C
+// attempt stops (UINT64_MAX = no attempt running). Thrown past it, caught by `dovetail` only.
+uint64_t& dovetail_limit() {
+    thread_local uint64_t units = UINT64_MAX;
+    return units;
+}
+struct DovetailCap : std::exception {
+    const char* what() const noexcept override {
+        return "borrow-check dovetail attempt cap";
+    }
+};
 void charge(uint64_t units) {
     auto& total = borrow_work();
     total = units > UINT64_MAX - total ? UINT64_MAX : total + units;
     if (total > borrow_budget()) {
         throw WorkBudgetExceeded{};
+    }
+    if (total > dovetail_limit()) {
+        throw DovetailCap{};
+    }
+}
+// Runs H and C (same answer, pure but for memo / index fills that are valid when cut short)
+// in turns with a doubling cap, so the first to finish decides at <= ~4x the cheaper one's
+// units (+ the first cap): H's O(1) accesses never pay C's walk and the reverse (reborrows:
+// H; long holder lists: C). The answer of a cut attempt is discarded, its units stay charged.
+constexpr uint64_t dovetail_first_cap = 16;
+template <class H, class C> auto dovetail(H h_query, C c_query) -> decltype(h_query()) {
+    struct Restore {
+        uint64_t limit = dovetail_limit();
+        ~Restore() {
+            dovetail_limit() = limit;
+        }
+    } restore;
+    for (uint64_t cap = dovetail_first_cap;; cap = cap > UINT64_MAX / 2 ? UINT64_MAX : cap * 2) {
+        for (int side = 0; side < 2; ++side) {
+            const uint64_t start = borrow_work();
+            dovetail_limit() = cap > UINT64_MAX - start ? UINT64_MAX : start + cap;
+            try {
+                auto answer = side == 0 ? h_query() : c_query();
+                dovetail_limit() = restore.limit;
+                return answer;
+            } catch (const DovetailCap&) { // NOLINT(bugprone-empty-catch): cut, next turn
+            }
+        }
     }
 }
 
@@ -1424,15 +1463,17 @@ class MayDefs {
 // The shadow's own work (joins, copies) stays off the meter: units and E0002 must not depend on
 // a test hook.
 struct MeterPause {
-    uint64_t work = borrow_work(), budget = borrow_budget();
+    uint64_t work = borrow_work(), budget = borrow_budget(), limit = dovetail_limit();
     MeterPause() {
         borrow_budget() = UINT64_MAX;
+        dovetail_limit() = UINT64_MAX;
     }
     MeterPause(const MeterPause&) = delete;
     MeterPause& operator=(const MeterPause&) = delete;
     ~MeterPause() {
         borrow_work() = work;
         borrow_budget() = budget;
+        dovetail_limit() = limit;
     }
 };
 
@@ -2617,19 +2658,26 @@ class BorrowChecker {
             // H finds whether any live loan conflicts; a hit replays the step's query with the
             // explicit sets on the same state, which raises the exact dense diagnostic (lowest
             // loan id, certain / may wording, E0902). A replay that raises nothing = E9000.
-            bool hit = false;
-            for (const int id :
-                 active_h(state, place.ignore_local, place.held_limit).minus(place.permits)) {
-                charge(1);
-                if (conflicting(place, write, id)) {
-                    hit = true;
-                    break;
+            auto h_query = [&] {
+                for (const int id :
+                     active_h(state, place.ignore_local, place.held_limit).minus(place.permits)) {
+                    charge(1);
+                    if (conflicting(place, write, id)) {
+                        return true;
+                    }
                 }
-            }
-            // sp6g2: C charged beside H (H decides until the sp6g3 dovetail).
-            const IdSet c_side = active_c(place, write, state);
+                return false;
+            };
+            // sp6g3b: H and C dovetailed, the first done decides.
+            const bool hit =
+                dovetail(h_query, [&] { return !active_c(place, write, state).empty(); });
             if (sparse_crosscheck()) {
                 MeterPause pause;
+                const IdSet c_side = active_c(place, write, state);
+                if (h_query() != hit) {
+                    throw std::logic_error(
+                        "internal error: the dovetail answer differs from the H query (access)");
+                }
                 IdSet expected;
                 for (const int id :
                      active(state, place.ignore_local, place.held_limit).all.minus(place.permits)) {
@@ -2969,22 +3017,28 @@ class BorrowChecker {
     }
     // The first active loan whose root storage is declared at `level` or deeper (closing now).
     // sp6f: the H query under the sparse engine (the scan needs no wording, so no replay).
-    // sp6g2: C (`outliving_c`, the closing roots' loans) runs charged beside H, which decides
-    // until the sp6g3 dovetail; CROSSCHECK: H == C (E9000 on a difference).
+    // sp6g2: C (`outliving_c`, the closing roots' loans); sp6g3b: dovetailed with H, the first
+    // done decides; CROSSCHECK: H == C == the answer (E9000 on a difference).
     const Loan* outliving_loan(const State& state, int level, const std::vector<Root>& closing) {
-        const Loan* found = nullptr;
-        for (const int id : h_side() ? active_h(state) : active(state).all) {
-            charge(1);
-            const auto& loan = loans.at(static_cast<size_t>(id));
-            auto root = root_scopes.find(loan.path.root);
-            if (root != root_scopes.end() && root->second >= level) {
-                found = &loan;
-                break;
+        auto h_query = [&]() -> const Loan* {
+            for (const int id : h_side() ? active_h(state) : active(state).all) {
+                charge(1);
+                const auto& loan = loans.at(static_cast<size_t>(id));
+                auto root = root_scopes.find(loan.path.root);
+                if (root != root_scopes.end() && root->second >= level) {
+                    return &loan;
+                }
             }
+            return nullptr;
+        };
+        if (!h_side()) {
+            return h_query();
         }
-        if (h_side()) {
-            const Loan* c_side = outliving_c(state, level, closing);
-            if (sparse_crosscheck() && c_side != found) {
+        // sp6g3b: H and C dovetailed, the first done decides.
+        const Loan* found = dovetail(h_query, [&] { return outliving_c(state, level, closing); });
+        if (sparse_crosscheck()) {
+            MeterPause pause;
+            if (h_query() != found || outliving_c(state, level, closing) != found) {
                 throw std::logic_error(
                     "internal error: the close C query differs from the H query (outliving loan)");
             }
