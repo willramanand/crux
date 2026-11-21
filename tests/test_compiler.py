@@ -6313,6 +6313,109 @@ fn main(): i32 {
         self.assertNotIn("FastISel missed call", remarks.stderr)
         self.assertNotRegex(remarks.stderr, r"missed terminator: +ret i1 ")
 
+    BOOL_C_CRUX = """module main;
+noinline fn c_probe(b: bool): bool { return b; }
+noinline fn take(b: bool): i32 { if (b) { return 1; } return 0; }
+noinline fn give(n: i32): bool { return n != 0; }
+noinline fn run(): i32 {
+    if (!c_probe(true)) { return 1; }
+    if (c_probe(false)) { return 2; }
+    return 0;
+}
+fn main(): i32 { return run(); }
+"""
+
+    BOOL_C_HARNESS = r"""// No headers: linked through cruxc's own captured link line (libcmt / libc).
+int printf(const char*, ...);
+void abort(void);
+void crux_panic(void* a, void* b, int c, int d) { (void)a; (void)b; (void)c; (void)d; abort(); }
+void* crux_allocate(long long n, void* a, void* b, int c, int d) {
+    (void)n; (void)a; (void)b; (void)c; (void)d; abort(); return 0; }
+void crux_deallocate(void* a, void* b) { (void)a; (void)b; abort(); }
+void crux_note_drop(void* a) { (void)a; }
+int take(_Bool b) __asm__("crux_fn_main$take");
+_Bool give(int n) __asm__("crux_fn_main$give");
+int take_raw(unsigned b) __asm__("crux_fn_main$take");
+int run_crux(void) __asm__("crux_fn_main$run");
+static unsigned seen[2], calls, dirty;
+unsigned c_probe(unsigned b) __asm__("crux_fn_main$c_probe");
+unsigned c_probe(unsigned b) {
+    seen[calls++ & 1] = b;
+    // MSVC returns a bool in AL only; the rest of EAX is whatever the callee left there.
+    return dirty ? ((b & 0xffu) | 0xabcd00u) : b;
+}
+int main(void) {
+    printf("c-crux take %d %d\n", take(1), take(0));
+    printf("c-crux give %d %d\n", (int)give(5), (int)give(0));
+    int ran = run_crux();
+    printf("crux-c run %d seen 0x%x 0x%x\n", ran, seen[0], seen[1]);
+    // MSVC passes a bool in CL with the upper bits unspecified: 0x100 is false, 0x..01 true.
+    printf("dirty c-crux take %d %d\n", take_raw(0x100u), take_raw(0xabcdef01u));
+    dirty = 1;
+    printf("dirty crux-c run %d\n", run_crux());
+    return 0;
+}
+"""
+
+    def test_bool_c_round_trip(self):
+        # R6a (D-C2): bool across a C boundary both ways (`i8 zeroext` args, `zeroext i1`
+        # results, step 6b), before `extern C` / `export C` exist (C_ABI_execution unsupported):
+        # Crux IR with `take` / `give` / `run` made external and `c_probe` turned into a
+        # declaration, a C harness defines `c_probe` and calls in, linked by cruxc's captured
+        # link line. Dirty upper bits (MSVC's contract) are asserted on Windows only; on SysV
+        # the caller extends to 32 bits, so a dirty caller is outside the ABI there.
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import benchmark_compile
+        clang = benchmark_compile.cache_values(COMPILER.parent).get("CRUX_CLANG")
+        config = COMPILER.parent / "generated" / "config.hpp"
+        if not clang or not config.is_file():
+            self.skipTest("compiler build has no CRUX_CLANG / generated/config.hpp")
+        ir = self.generated_ir(self.BOOL_C_CRUX)[0]
+        ir = re.sub(r"define internal (.*@crux_fn_main\$(take|give|run)\()", r"define \1", ir)
+        ir, probes = re.subn(r"define internal (zeroext i1 @crux_fn_main\$c_probe\(i8 zeroext) "
+                             r"%arg0\)[^\n]*\{\n.*?\n\}\n", r"declare \1)\n", ir, flags=re.S)
+        self.assertEqual(probes, 1, ir)
+        self.assertEqual(ir.count("define i32 @main()"), 1, ir)
+        ir = ir.replace("define i32 @main()", "define i32 @crux_shim_main()")
+        text = config.read_text()
+        linker = re.search(r'#define CRUX_LINKER_PATH R"\((.*)\)"', text).group(1)
+        captured = re.findall(r'R"crux\((.*?)\)crux"',
+                              re.search(r"#define CRUX_LINK_ARGUMENTS (.*)", text).group(1))
+        placeholder_in = re.search(r'#define CRUX_LINK_INPUT_PLACEHOLDER "(.*)"', text).group(1)
+        placeholder_out = re.search(r'#define CRUX_LINK_OUTPUT_PLACEHOLDER "(.*)"', text).group(1)
+        folder = RUN / "bool_c"
+        folder.mkdir(exist_ok=True)
+        (folder / "crux.ll").write_text(ir)
+        (folder / "harness.c").write_text(self.BOOL_C_HARNESS)
+        windows = os.name == "nt"
+        for level in ("-O0", "-O2"):
+            with self.subTest(level=level):
+                objects = [str(folder / f"{stem}{level}.o") for stem in ("crux", "harness")]
+                program = folder / (f"program{level}" + (".exe" if windows else ""))
+                for source, obj in zip(("crux.ll", "harness.c"), objects):
+                    built = subprocess.run([clang, level, "-Wno-override-module", "-c",
+                                            str(folder / source), "-o", obj],
+                                           capture_output=True, text=True, timeout=120)
+                    self.assertEqual(built.returncode, 0, built.stderr)
+                line = [linker]
+                for argument in captured:
+                    if argument == placeholder_in:
+                        line += objects
+                    elif placeholder_out and argument.endswith(placeholder_out):
+                        line.append(argument[:-len(placeholder_out)] + str(program))
+                    else:
+                        line.append(argument)
+                linked = subprocess.run(line, capture_output=True, text=True, timeout=120)
+                self.assertEqual(linked.returncode, 0, linked.stdout + linked.stderr)
+                ran = subprocess.run([str(program)], capture_output=True, text=True, timeout=60)
+                self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+                out = ran.stdout.splitlines()
+                self.assertEqual(out[:3], ["c-crux take 1 0", "c-crux give 1 0",
+                                           "crux-c run 0 seen 0x1 0x0"], ran.stdout)
+                if windows:
+                    self.assertEqual(out[3:], ["dirty c-crux take 0 1", "dirty crux-c run 0"],
+                                     ran.stdout)
+
     # A scratch copy (a discarded or viewed rvalue, a deferred call's result) is dead once its
     # statement ends or its scalar is read, so frames grow with the values live at once, not with
     # call sites: 14 sites of a ~600 KB value once took 14 slots and overflowed the stack.
