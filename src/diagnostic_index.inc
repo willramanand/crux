@@ -69,6 +69,8 @@ static const DiagnosticCode diagnostic_codes[] = {
     {"E0005", "invalid command-line arguments or formatter configuration", 3, 1},
     {"E0006", "unterminated block comment", 4, 0},
     {"E0007", "malformed text literal (unterminated, raw newline)", 4, 0},
+    {"E0008", "malformed char or byte literal (empty, more than one scalar, bad escape, non-scalar `\\u{..}`)", 4, 0},
+    {"E0009", "byte literal outside ASCII", 4, 0},
     {"E0100", "unknown name (or invalid character)", 4, 1},
     {"E0101", "duplicate name", 5, 1},
     {"E0102", "type mismatch", 6, 2},

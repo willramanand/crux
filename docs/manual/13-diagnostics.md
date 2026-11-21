@@ -96,6 +96,8 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0005` | invalid command-line arguments or formatter configuration | [2](02-toolchain.md) |
 | `E0006` | unterminated block comment | |
 | `E0007` | malformed text literal (unterminated, raw newline) | |
+| `E0008` | malformed char or byte literal (empty, more than one scalar, bad escape, non-scalar `\u{..}`) | |
+| `E0009` | byte literal outside ASCII | |
 | `E0100` | unknown name (or invalid character) | [12](12-targets.md) |
 | `E0101` | duplicate name | [4](04-structs-methods.md) |
 | `E0102` | type mismatch | [3](03-types.md), [9](09-errors.md) |
