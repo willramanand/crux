@@ -15,7 +15,11 @@ Per case (wall ms, measured at the client, request -> response):
 plus `crux/stats` (deterministic counters; the server runs with crux.testing) and the server's
 peak RSS. Budgets are judged at phase ends only (D210), by --check (below). R3c rows: signature_help,
 highlight, references, prepare_rename (same positions), semantic_tokens_full / _range (50 lines),
-inlay_hints (whole doc), workspace_index_warm (initialize -> crux/stats workspace_fresh, one sample).
+inlay_hints (whole doc), workspace_index_warm (initialize -> crux/stats workspace_fresh, one sample per
+start + the measured run). C bench 3 rows: import_set_change (--edits didChange adding / removing an unused
+`import` of a lower same-package module -> that version's diagnostics), semantic_tokens_full_2k / _range_2k
+(a generated 2000-line module opened beside the active doc), importing_docs_refresh (--edits didChange of an
+open module the active doc imports -> the active doc's next publishDiagnostics).
 
 Timing on a shared host (memory `shared-bench-host`): pass --lease to hold the host lease
 (scripts/host_lease.py) for the timed block; it is renewed before every case (yielding to a waiter).
@@ -126,6 +130,39 @@ def body_line(text):
     raise ValueError("no return line to edit")
 
 
+def import_line(text):
+    """Index of the line after the last top-level `import`, where the import-set edit goes."""
+    lines = text.split("\n")
+    found = [index for index, line in enumerate(lines) if line.startswith("import ")]
+    if not found:
+        raise ValueError("no import line")
+    return found[-1] + 1
+
+
+def spare_import(modules, paths, active):
+    """A same-package module `active` does not import and that cannot import it (lower import
+    height, so no cycle): the import-set change row adds / removes `import <it>;`. None when none."""
+    heights = import_heights(modules)
+    below = sorted((name for name, h in heights.items()
+                    if h < heights[active] and name not in modules[active] and name != active
+                    and paths[name].parent == paths[active].parent), key=lambda n: (len(n), n))
+    return f"import {below[0]};" if below else None
+
+
+def tokens_2k_text(lines=2000):
+    """A valid `lines`-line module for the D209 "semantic tokens, full 2k-line file" row: 5-line
+    functions (params, a let, arithmetic, a call) so each line carries identifier tokens."""
+    out = ["module bench_tokens_2k;", ""]
+    index = 0
+    while len(out) + 5 <= lines:
+        callee = f"t{index - 1}(a, c)" if index else "a"
+        out += [f"fn t{index}(a: i32, b: i32): i32 {{", f"    let c = a + b * {index % 7};",
+                f"    return c - {callee};", "}", ""]
+        index += 1
+    out += [""] * (lines - len(out))
+    return "\n".join(out)
+
+
 # ----- cases -----
 def uri(path):
     text = Path(path).resolve().as_posix()
@@ -152,13 +189,19 @@ def generated_case(size, work, crux):
         modules[path.stem] = re.findall(r"^import (?:\w+::)?(unit\d+);", text, flags=re.M)
         paths[path.stem] = path
     active = mid_dag_module(modules)
-    return {"case": size, "root": out / "crux", "active": paths[active], "files": len(files)}
+    # The importing-docs row opens one module the active doc imports (same package first) and edits it.
+    imported = sorted((name for name in modules[active] if name in paths),
+                      key=lambda n: (paths[n].parent != paths[active].parent, len(n), n))
+    return {"case": size, "root": out / "crux", "active": paths[active], "files": len(files),
+            "spare_import": spare_import(modules, paths, active),
+            "imported": paths[imported[0]] if imported else None}
 
 
 def std_case(work):
     del work
     root = ROOT / "examples" / "imports"
-    return {"case": "std", "root": root, "active": root / "main.cx", "files": len(list(root.rglob("*.cx")))}
+    return {"case": "std", "root": root, "active": root / "main.cx", "files": len(list(root.rglob("*.cx"))),
+            "spare_import": "import std::collection;", "imported": root / "graphics.cx"}
 
 
 # ----- client -----
@@ -294,22 +337,29 @@ def open_server(crux, case, text):
 def run_case(crux, case, samples, edits, starts):
     text = case["active"].read_text(encoding="utf-8")
     metrics = {}
-    cold = []
-    for _ in range(starts):
-        start = time.perf_counter()
-        server, document, first = open_server(crux, case, text)
-        cold.append(ms(start))
-        server.stop()
-    metrics["cold_first_diagnostics"] = summary(cold)
-    start = time.perf_counter()
-    server, document, first = open_server(crux, case, text)
-    try:
+    cold, warm = [], []
+
+    def index_warm(server, start):
         # Workspace index warm (D209 5 s): initialize -> crux/stats reports the index fresh.
         while not server.request("crux/stats", {}).get("workspace_fresh"):
             if time.perf_counter() - start > TIMEOUT_S:
                 raise RuntimeError(f"{case['case']}: workspace index never became fresh")
             time.sleep(0.005)
-        metrics["workspace_index_warm"] = summary([ms(start)])
+        warm.append(ms(start))
+    for _ in range(starts):
+        start = time.perf_counter()
+        server, document, first = open_server(crux, case, text)
+        cold.append(ms(start))
+        try:
+            index_warm(server, start)  # one warm sample per start + the measured run's
+        finally:
+            server.stop()
+    metrics["cold_first_diagnostics"] = summary(cold)
+    start = time.perf_counter()
+    server, document, first = open_server(crux, case, text)
+    try:
+        index_warm(server, start)
+        metrics["workspace_index_warm"] = summary(warm)
         errors = [d for d in first["params"]["diagnostics"] if d.get("severity") == 1]
         if errors:
             # Every case is a valid program; errors mean a broken setup, not a slow server.
@@ -367,6 +417,71 @@ def run_case(crux, case, samples, edits, starts):
             server.diagnostics(document, version)
             timings.append(ms(start))
         metrics["edit_diagnostics"] = summary(timings)
+        version = 2 + edits
+        # D209 import-set change / full analysis (500 ms): add, then remove, the spare import line.
+        timings = []
+        if case.get("spare_import"):
+            at = import_line(text)
+            for index in range(edits):
+                change = ({"range": {"start": {"line": at, "character": 0}, "end": {"line": at, "character": 0}},
+                           "text": case["spare_import"] + "\n"} if index % 2 == 0 else
+                          {"range": {"start": {"line": at, "character": 0},
+                                     "end": {"line": at + 1, "character": 0}}, "text": ""})
+                start = time.perf_counter()
+                server.notify("textDocument/didChange", {"textDocument": {"uri": document, "version": version},
+                                                         "contentChanges": [change]})
+                published = server.diagnostics(document, version)
+                timings.append(ms(start))
+                version += 1
+                broken = [d for d in published["params"]["diagnostics"] if d.get("severity") == 1]
+                if broken:  # a spare import that does not resolve measures an error path, not the row
+                    raise RuntimeError(f"{case['case']}: import-set edit: {broken[0]['message'][:200]}")
+        metrics["import_set_change"] = summary(timings)
+        # D209 semantic tokens on a 2k-line file (20 / 5 ms): a generated module opened beside the active doc.
+        tokens_text = tokens_2k_text()
+        tokens_doc = uri(case["active"].parent / "bench_tokens_2k.cx")
+        server.notify("textDocument/didOpen", {"textDocument": {"uri": tokens_doc, "languageId": "crux",
+                                                                "version": 1, "text": tokens_text}})
+        broken = [d for d in server.diagnostics(tokens_doc, 1)["params"]["diagnostics"] if d.get("severity") == 1]
+        if broken:
+            raise RuntimeError(f"{case['case']}: 2k-line tokens doc: {broken[0]['message'][:200]}")
+        window = tokens_text.count("\n") // 2
+        screen = {"start": {"line": window, "character": 0}, "end": {"line": window + 50, "character": 0}}
+        for name, method, params in (
+                ("semantic_tokens_full_2k", "textDocument/semanticTokens/full", {}),
+                ("semantic_tokens_range_2k", "textDocument/semanticTokens/range", {"range": screen})):
+            timings = []
+            for _ in range(samples):
+                start = time.perf_counter()
+                result = server.request(method, {"textDocument": {"uri": tokens_doc}} | params)
+                timings.append(ms(start))
+                if not result or not result.get("data"):
+                    raise RuntimeError(f"{case['case']}: {name}: no tokens for the 2k-line doc")
+            metrics[name] = summary(timings)
+        # D209 importing open docs refreshed (1 s): edit a module the active doc imports (append /
+        # remove a trailing newline) -> the active doc's next publishDiagnostics.
+        timings = []
+        if case.get("imported"):
+            imported_text = case["imported"].read_text(encoding="utf-8")
+            imported = uri(case["imported"])
+            server.notify("textDocument/didOpen", {"textDocument": {"uri": imported, "languageId": "crux",
+                                                                    "version": 1, "text": imported_text}})
+            server.diagnostics(imported, 1)
+            # The open restales its importers: the active doc re-publishes once before the timed edits.
+            server.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics"
+                        and m["params"]["uri"] == document)
+            end = lsp_position(imported_text, len(imported_text))
+            after = {"line": end["line"] + 1, "character": 0}
+            for index in range(edits):
+                change = ({"range": {"start": end, "end": end}, "text": "\n"} if index % 2 == 0 else
+                          {"range": {"start": end, "end": after}, "text": ""})
+                start = time.perf_counter()
+                server.notify("textDocument/didChange", {"textDocument": {"uri": imported, "version": 2 + index},
+                                                         "contentChanges": [change]})
+                server.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics"
+                            and m["params"]["uri"] == document)
+                timings.append(ms(start))
+        metrics["importing_docs_refresh"] = summary(timings)
         stats = server.request("crux/stats", {})
         rss = server.peak_rss_mib()
     finally:

@@ -18,7 +18,9 @@ WORK.mkdir(parents=True, exist_ok=True)
 sys.argv[1:] = sys.argv[3:]
 METRICS = {"cold_first_diagnostics", "hover", "definition", "completion", "document_symbol", "formatting",
            "edit_diagnostics", "workspace_index_warm", "signature_help", "highlight", "references",
-           "prepare_rename", "semantic_tokens_full", "semantic_tokens_range", "inlay_hints"}
+           "prepare_rename", "semantic_tokens_full", "semantic_tokens_range", "inlay_hints",
+           "import_set_change", "semantic_tokens_full_2k", "semantic_tokens_range_2k", "importing_docs_refresh"}
+SANE_MS = 60000  # a smoke row over a minute is a broken measurement (or a hang), not a slow server
 
 
 class Helpers(unittest.TestCase):
@@ -88,6 +90,22 @@ class Helpers(unittest.TestCase):
         with self.assertRaises(ValueError):
             bench.import_heights({"a": ["b"], "b": ["a"]})
 
+    def test_import_line_and_spare_import(self):
+        self.assertEqual(bench.import_line("module m;\nimport a;\nimport b::c;\nfn f() {}\n"), 3)
+        with self.assertRaises(ValueError):
+            bench.import_line("module m;\n")
+        modules = {"unit0": [], "unit1": ["unit0"], "unit2": ["unit1"], "unit3": ["unit2"], "unit9": []}
+        paths = {name: Path("p") / f"{name}.cx" for name in modules} | {"unit9": Path("q") / "unit9.cx"}
+        # unit3 imports unit2 only: unit0 / unit1 are below it in its package; unit9 is another package.
+        self.assertEqual(bench.spare_import(modules, paths, "unit3"), "import unit0;")
+        self.assertIsNone(bench.spare_import(modules, paths, "unit0"), "nothing below a leaf")
+
+    def test_tokens_2k_text_is_2000_lines(self):
+        text = bench.tokens_2k_text()
+        self.assertEqual(text.count("\n") + 1, 2000)
+        self.assertTrue(text.startswith("module bench_tokens_2k;\n"))
+        self.assertGreater(len(bench.identifier_offsets(text, 100000)), 4000)
+
     def test_body_line(self):
         self.assertEqual(bench.body_line("fn f(): i32 {\n    return 1;\n}\n"), 1)
         with self.assertRaises(ValueError):
@@ -106,8 +124,22 @@ class Smoke(unittest.TestCase):
         result = report["cases"][0]
         self.assertEqual(set(result["metrics"]), METRICS)
         self.assertEqual(result["first_errors"], 0)
+        for name, metric in result["metrics"].items():
+            with self.subTest(metric=name):
+                expected = {"cold_first_diagnostics": 1, "workspace_index_warm": 2}.get(name)
+                if name in ("edit_diagnostics", "import_set_change", "importing_docs_refresh"):
+                    expected = edits
+                self.assertEqual(metric["n"], expected if expected is not None else samples)
+                self.assertEqual(len(metric["samples"]), metric["n"])
+                self.assertTrue(all(0 < s < SANE_MS for s in metric["samples"]), metric["samples"])
+                self.assertLessEqual(metric["p50"], metric["p95"])
+                self.assertLessEqual(metric["p95"], metric["max"])
+                self.assertEqual(metric["max"], max(metric["samples"]))
+        self.assertGreater(result["peak_rss_mib"] or 1, 0)
         stats = result["stats"]
-        self.assertEqual(stats["finished_analyses"], 1 + edits, "one analysis per open + per edit")
+        # One analysis per open + per edit of the active doc (edits + import-set edits), the 2k-line
+        # tokens doc, the imported doc's open (+ the active doc's restale) and its edits (+ the restale each).
+        self.assertEqual(stats["finished_analyses"], 1 + 2 * edits + 1 + 2 + 2 * edits)
         self.assertEqual(stats["position_indexes"], 1)
         positions = len(result["metrics"]["hover"]["samples"])
         for method in ("hover", "definition", "completion", "documentSymbol", "formatting"):
