@@ -466,6 +466,11 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
      200 / 1000 modules (superlinear), D209 references 100 ms met only on a warm index. Per-file reuse not
      built in batch 19 (time box): design note in the notes section, debt line kept open (R3c.7 latency).
      Alt: serve the last index for unchanged files + the changed doc's own analysis (no wait).
+377. D377 (C batch 20): doc-warning quick fixes. W0701 -> "Make it a plain comment" (each `///` of the
+     stray block -> `//`); W0703 / W0707 / E0702 -> "Remove the @tag tag" = the tag line plus its
+     continuation `///` lines up to the next tag or the block end (fence-aware, as the doc parser
+     groups them). No fix for W0709 / W0711 / W0706 (needs a version / fence / text the user picks).
+     Alt: W0707 "did you mean @known" respell; remove only the first line.
 ## Steps: R3b (diagnostics, R1c, CRLF, E2)
 1. [x] [O] Phase-fn split (commit a: no behavior change, ir_snapshot + full Debug identical) -> per-declaration
    recovery, poison, collector, cap, capability key (commit b). Check: multi-error fixtures for each phase (declare,

@@ -7,7 +7,8 @@
 //   - E0204 `from NAME` on an ambiguous returned borrow, one action per borrowed input;
 //   - E0111 make the private declaration `pub` (only inside the workspace roots / open files);
 //   - E0108 `return` stub, E0101 start rename, E0110 import the module, E0102 numeric `as` (D278);
-//   - E0311 remove the unreachable / duplicate arm, E0006 close the block comment at EOF (D346).
+//   - E0311 remove the unreachable / duplicate arm, E0006 close the block comment at EOF (D346);
+//   - doc warnings: W0701 `///` -> `//`, W0703 / W0707 / E0702 remove the tag (D377).
 #include "server.hpp"
 #include "workspace.hpp"
 
@@ -662,6 +663,74 @@ Json Server::code_actions(Document& document, const Json& params) {
                        {{Span{at, at}, "pub "}}, true);
                 break;
             }
+        }
+    }
+    // Doc-check warnings of the open file (D347, D377): W0701 turns the stray `///` block into
+    // plain `//` comments; a tag the check rejects (W0703 @returns on nothing, W0707 unknown
+    // tag, E0702 bad @param) is removed with its continuation lines (the `///` lines up to the
+    // next tag or the block end, as the doc parser groups them).
+    const auto line_start = [&](size_t at) {
+        while (at > 0 && text[at - 1] != '\n') {
+            --at;
+        }
+        return at;
+    };
+    const auto first_non_blank = [&](size_t at) {
+        while (at < text.size() && (text[at] == ' ' || text[at] == '\t')) {
+            ++at;
+        }
+        return at;
+    };
+    for (const auto& warning : source.warnings) {
+        const auto span = warning.span;
+        if (span.end < *from || span.start > *to || span.end > text.size() ||
+            span.start >= span.end) {
+            continue;
+        }
+        if (warning.code == "W0701") {
+            std::vector<std::pair<Span, std::string>> edits;
+            for (auto at = span.start; at < span.end;) {
+                const auto mark = first_non_blank(at);
+                if (text.compare(mark, 3, "///") == 0) {
+                    edits.push_back({Span{mark, mark + 3}, "//"});
+                }
+                const auto next = text.find('\n', mark);
+                if (next == std::string::npos) {
+                    break;
+                }
+                at = next + 1;
+            }
+            if (!edits.empty()) {
+                action("Make it a plain comment", source.path, text, std::move(edits), true);
+            }
+        } else if (warning.code == "W0703" || warning.code == "W0707" || warning.code == "E0702") {
+            const auto start = line_start(span.start);
+            const auto own = first_non_blank(start);
+            if (text.compare(own, 3, "///") != 0) {
+                continue; // a tag not at the start of its doc line: leave it
+            }
+            auto end = text.find('\n', span.start);
+            end = end == std::string::npos ? text.size() : end + 1;
+            bool fence = false;
+            while (end < text.size()) {
+                const auto mark = first_non_blank(end);
+                if (text.compare(mark, 3, "///") != 0) {
+                    break; // the block ends
+                }
+                auto rest = first_non_blank(mark + 3);
+                if (text.compare(rest, 3, "```") == 0) {
+                    fence = !fence;
+                }
+                if (!fence && rest + 1 < text.size() && text[rest] == '@' &&
+                    std::isalpha(static_cast<unsigned char>(text[rest + 1]))) {
+                    break; // the next tag
+                }
+                const auto next = text.find('\n', mark);
+                end = next == std::string::npos ? text.size() : next + 1;
+            }
+            const auto tag_end = text.find_first_of(" \t\r\n", span.start);
+            const auto tag = text.substr(span.start, std::min(tag_end, span.end) - span.start);
+            action("Remove the " + tag + " tag", source.path, text, {{Span{start, end}, ""}}, true);
         }
     }
     return actions;

@@ -4162,6 +4162,35 @@ class LspTests(unittest.TestCase):
                 self.assertEqual(self.recheck(client,main,fixed,2),[])
                 self.assertEqual(client.stop(),0)
 
+    def test_code_action_fixes_doc_warnings(self):
+        # D377 (hardening-debt D348 quick fixes): a stray `///` block becomes `//` comments; a
+        # rejected tag goes with its continuation lines, up to the next tag.
+        cases=(('W0701','Make it a plain comment',
+                'module main;\n\nfn main() {}\n    /// stray\n    /// note\n\nfn g() {}\n',
+                'module main;\n\nfn main() {}\n    // stray\n    // note\n\nfn g() {}\n'),
+               ('W0707','Remove the @bogus tag',
+                'module main;\n/// G.\n/// @bogus z\n///   more z\n/// @since 0.4\nfn g() {}\nfn main() {}\n',
+                'module main;\n/// G.\n/// @since 0.4\nfn g() {}\nfn main() {}\n'),
+               ('W0703','Remove the @returns tag',
+                'module main;\n/// G.\n/// @returns a value\nfn g() {}\nfn main() {}\n',
+                'module main;\n/// G.\nfn g() {}\nfn main() {}\n'),
+               ('E0702','Remove the @param tag',
+                'module main;\n/// F.\n/// @param y none\nfn f(x: i32) {}\nfn main() {}\n',
+                'module main;\n/// F.\nfn f(x: i32) {}\nfn main() {}\n'))
+        for i,(code,title,text,expected) in enumerate(cases):
+            with self.subTest(code=code):
+                main=self.write(f'docfix{i}/main.cx',text)
+                client=self.client()
+                client.open(main,text)
+                self.assertEqual([d['code'] for d in client.diagnostics(main)['diagnostics']],[code])
+                got=self.actions(client,main,text)
+                self.assertEqual(list(got),[title])
+                fixed=self.applied(text,got[title][0])
+                self.assertEqual(fixed,expected)
+                self.change(client,main,2,fixed)
+                self.assertEqual(client.diagnostics(main,2)['diagnostics'],[])
+                self.assertEqual(client.stop(),0)
+
     def test_code_action_let_to_var(self):
         text='module main;\n\nfn main(): i32 {\n    let total = 1;\n    total = 2;\n    return total;\n}\n'
         main=self.write('main.cx',text)
