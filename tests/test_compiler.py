@@ -1966,14 +1966,14 @@ class CompilerTests(unittest.TestCase):
         self.assertIn("'nothere::inner'",data["diagnostics"][0]["message"])
         prefix="module app; import data as d; struct P{n:i32;} fn main(){var d:P=P{n:1}; "
         for body,code,message in [
-            ("let b:bool=d.n;}","E0102","expected bool, found i32"),
-            ("let r=&d.n; d.n=2; let z:i32=*r;}","E0202","access conflicts with shared loan at "),
+            ("let b:bool=d.n;}","E0102",r"expected bool, found i32"),
+            ("let r=&d.n; d.n=2; let z:i32=*r;}","E0202",r"access conflicts with shared loan at 1:\d+"),
         ]:
             with self.subTest(code=code):
                 source.write_text(prefix+body)
                 data=self.envelope(self.invoke("check",source,"--format","json"))
                 self.assertEqual(data["diagnostics"][0]["code"],code)
-                self.assertTrue(data["diagnostics"][0]["message"].startswith(message),data["diagnostics"][0]["message"])
+                self.assertRegex(data["diagnostics"][0]["message"],"^"+message)
                 self.assertNotIn("d::",self.invoke("check",source).stderr)
 
     def test_struct_modules_and_privacy(self):
