@@ -179,6 +179,10 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
 - D184 (sp6d review carry, builder call): the D182 replay continues the sparse run's meter (one budget per body);
   a replay that runs out keeps the sparse diagnostics (reject either way, sparse error real) instead of E0002.
   Alt: replay gets its own budget (2x worst case) or raises E0002 (loses the real error).
+- D400 (sp6d2, builder call): the D187 canonical points are not charged on their own: each block's instructions
+  are scanned at most twice (purity prefix, whole-block purity, memoized chase), bounded by the instructions +
+  blocks liveness already charges; the A-split second full table skips its row charge. Keeps forward-work units
+  == sp6d slice 1 (0 diffs gate). Alt: charge 1 per chased block / scanned instruction (units shift, re-record).
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
 - sp1 [S] Harness, no engine change. `CRUX_INTERNAL_BORROW_LOG=<dir>` in `check_borrow_functions` (:2707): one JSON
@@ -728,7 +732,7 @@ Calls (planner defaults, lead-accepted 2026-11-21; user may overrule):
   :2043 unchanged. Shadow :901-904 :3188 :3196 = live-only (dies sp6j). `prune_log` :2036 unchanged (assert operand
   prunes never hit exit rows).
 - Slices (Opus; "fast" = Debug fast tier; vs base = `C:\repos\tmp\r4ap\sp6base`):
-- [ ] sp6d2 [O] Liveness only, engine unchanged. Graph `addressed` list; `Liveness::addressed(sym)`; c per exit row
+- [x] sp6d2 [O] (branch `r4ap-sp6d2`; done, notes below) Liveness only, engine unchanged. Graph `addressed` list; `Liveness::addressed(sym)`; c per exit row
   (borrow_ssa.cpp:359-373, charged); split `for_each_death` (borrow_ssa.hpp:51) -> `for_each_edge_death` +
   `for_each_exit(point, f(h, c))`; `full` CSR split into plain / addressed by A; `check()`: per row, full(h) live at
   first_record == live at c. Check: forward-work on the 32 shape programs 0 diffs vs slice-1 tip (DENSE + SPARSE);
@@ -766,3 +770,17 @@ Calls (planner defaults, lead-accepted 2026-11-21; user may overrule):
   Probe `breaks2` measured in sp6k; fix = c-shared rows (open). Bump: none (D180). Security: per-body tables (A,
   c, memo) O(source), charged, freed per body; reviewer high on sp6d3 + sp6d4. Edits: §5 points here; slice
   list sp6d -> sp6d2-6.
+
+### sp6d2 (branch `r4ap-sp6d2`; liveness only, engine unchanged)
+- Review carry first: replay catch swallows only an E0002 in this source (log `replay.out:true`), any other Stop
+  (incl. one that added nothing here) propagates; replay timed once. `test_replay_shares_the_budget` asserts `out`.
+- `Graph::addressed` (borrow_cfg Builder `address_root`: `&` operand roots through Member / Index / Dereference,
+  every `Expr::Temporary`, `match` / `if let` scrutinee roots of reference type), sorted unique;
+  `Liveness::addressed` = binary search. Full CSR -> `full_plain(h)` / `full_addressed(h)`; exit rows carry
+  `{loop, point}` (canonical c, D187; Arm with bindings = impure); `for_each_death` -> `for_each_edge_death` +
+  `for_each_exit(point, f(h, c))`; prune walks plain then addressed (same walked count). `check()`: A split +
+  per exit row live(full(h), record point) == live(c). liveness-work gains `exit_rows=` `exit_points=`.
+- Check: forward-work 32 shape programs (n 15 / 60 + lw nested / chain, 136 lines DENSE + SPARSE) 0 diffs vs
+  slice-1 tip (units equal, D400); `test_exit_canon` breaks(5) rows 6 / points 1, `{ discard b0; break; }` 6 / 2;
+  --oracle fast hard 0 soft 0 (replays 254, 374280 units); vs sp6base hard 0 soft 105 (all `moved here`, units
+  differ 0); CLOSE_CHECK fast ctest 0 E9000.
