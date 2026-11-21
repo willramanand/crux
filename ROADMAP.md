@@ -763,9 +763,12 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
         implies /OPT:NOREF; ld.lld no --gc-sections), Crux objects not split per function, std source compiled
         whole. Fix: link `/OPT:REF /OPT:ICF` (also with /DEBUG) + `--gc-sections --icf=safe`; vendored C
         `-ffunction-sections -fdata-sections` on COFF too; Crux codegen function / data sections + internal
-        linkage for non-exported fns; emit only reachable std fns (also cuts compile time). Check: size gate
-        (hello + zlib-using program bytes recorded, unused vendored fn absent via llvm-nm), debug info still
-        valid, perf-gate counters, no runtime regression.
+        linkage for non-exported fns; emit only reachable std fns (also cuts compile time); runtime `panic.o`
+        (linked whole today) -> archive / per-function sections. Principle (user 2026-11-21): pay only for what
+        you use: hello world = print path + minimal runtime, zero vendored C, no unused std. Check: size gate
+        hello world <= C twin (same toolchain, same CRT) + llvm-nm symbol list pinned (no std / vendored
+        extras); zlib-using program: unused vendored fns absent; debug info still valid, perf-gate counters,
+        no runtime regression.
 - [ ] `P0007 stack overflow` runtime handler (Windows vectored handler, Linux sigaltstack), best-effort location;
       executables only, opt-in; never installed by a library
 - [ ] Error-return traces (spec §8): per-thread buffer on try/err paths, on in debug/fast-dev, printed by
