@@ -2,7 +2,7 @@
 
 Usage: python -I tests/vendor/test_vendor_aws_lc.py <work_dir> <cache_dir>
 
-Fetch (cache hit after the first run) -> build (native BORINGSSL_PREFIX rename, OPENSSL_NO_ASM)
+Fetch (cache hit after the first run) -> build (native BORINGSSL_PREFIX rename, asm by default D-C25; CRUX_VENDOR_ASM=0 = OPENSSL_NO_ASM)
 -> --check-symbols -> installed headers rename the API -> C smoke (SHA-256 known answer, RAND_bytes,
 AES-128-GCM round trip) -> clash case: a host OpenSSL-named stub (plain `SHA256`, `OpenSSL_version`)
 links beside the prefixed archive, each caller reaching its own copy, at -O0 and -O2.

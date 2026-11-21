@@ -1,7 +1,8 @@
 # AWS-LC 5.12.0 recipe (vendored-c.md step 4, slice 1): libcrypto only, C, non-FIPS, portable C path.
 # Sources = upstream crypto/CMakeLists.txt crypto_objects (C list) + generated-src/err_data.c +
 # crypto/fipsmodule non-FIPS module (bcm.c, fips_shared_support.c, cpucap/cpucap.c); upstream CMake,
-# Go and Perl never run. OPENSSL_NO_ASM (D-C18: no NASM on the Windows host; asm path = CI slice).
+# Go and Perl never run. Asm (slice 3b, D-C25): upstream pre-generated perlasm output from the tarball
+# (NASM on Windows, `.S` via clang on Linux); `--no-asm` / CRUX_VENDOR_ASM=0 = OPENSSL_NO_ASM build.
 # DISABLE_CPU_JITTER_ENTROPY: OS entropy only, jitterentropy (BSD OR GPL-2.0) not vendored (D-C19).
 # Rename = native BORINGSSL_PREFIX: pass 2 writes include/openssl/boringssl_prefix_symbols.h (D-C20).
 std = "c11"
@@ -260,7 +261,71 @@ sources = [
   "crypto/x509/x_x509a.c",
   "generated-src/err_data.c",
 ]
-defines = ["OPENSSL_NO_ASM", "BORINGSSL_IMPLEMENTATION", "S2N_BN_HIDE_SYMBOLS", "DISABLE_CPU_JITTER_ENTROPY"]
+asm_windows_x86_64 = ["generated-src/win-x86_64/crypto/**/*.asm"]
+# Linux x86_64: perlasm `.S` + s2n-bignum (upstream crypto/fipsmodule/CMakeLists.txt BCM_ASM_SOURCES,
+# common + x86_64 blocks; hrss + mlkem-native + mldsa-native globs as upstream; C code expects these
+# when !OPENSSL_NO_ASM on Linux x86_64).
+asm_unix_x86_64 = [
+  "generated-src/linux-x86_64/crypto/**/*.S",
+  "crypto/hrss/asm/poly_rq_mul.S",
+  "crypto/fipsmodule/ml_kem/mlkem/native/x86_64/src/*.S",
+  "crypto/fipsmodule/ml_dsa/mldsa/native/x86_64/src/*.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/p256/p256_montjscalarmul.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/p256/p256_montjscalarmul_alt.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/p256/bignum_montinv_p256.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/p384/bignum_add_p384.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/p384/bignum_sub_p384.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/p384/bignum_neg_p384.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/p384/bignum_tomont_p384.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/p384/bignum_deamont_p384.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/p384/bignum_montmul_p384.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/p384/bignum_montmul_p384_alt.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/p384/bignum_montsqr_p384.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/p384/bignum_montsqr_p384_alt.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/p384/bignum_nonzero_6.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/p384/bignum_littleendian_6.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/p384/p384_montjdouble.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/p384/p384_montjdouble_alt.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/p384/p384_montjscalarmul.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/p384/p384_montjscalarmul_alt.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/p384/bignum_montinv_p384.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/p521/bignum_add_p521.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/p521/bignum_sub_p521.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/p521/bignum_neg_p521.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/p521/bignum_mul_p521.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/p521/bignum_mul_p521_alt.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/p521/bignum_sqr_p521.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/p521/bignum_sqr_p521_alt.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/p521/bignum_tolebytes_p521.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/p521/bignum_fromlebytes_p521.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/p521/p521_jdouble.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/p521/p521_jdouble_alt.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/p521/p521_jscalarmul.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/p521/p521_jscalarmul_alt.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/p521/bignum_inv_p521.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/curve25519/bignum_mod_n25519.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/curve25519/bignum_neg_p25519.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/curve25519/bignum_madd_n25519.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/curve25519/bignum_madd_n25519_alt.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/curve25519/edwards25519_decode.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/curve25519/edwards25519_decode_alt.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/curve25519/edwards25519_encode.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/curve25519/edwards25519_scalarmulbase.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/curve25519/edwards25519_scalarmulbase_alt.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/curve25519/edwards25519_scalarmuldouble.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/curve25519/edwards25519_scalarmuldouble_alt.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/sha3/sha3_keccak_f1600.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/sha3/sha3_keccak4_f1600_alt.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/p384/bignum_tomont_p384_alt.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/p384/bignum_deamont_p384_alt.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/curve25519/curve25519_x25519.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/curve25519/curve25519_x25519_alt.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/curve25519/curve25519_x25519base.S",
+  "third_party/s2n-bignum/s2n-bignum-imported/x86_att/curve25519/curve25519_x25519base_alt.S",
+]
+# A target without an asm list (or a --no-asm build) adds these.
+noasm_defines = ["OPENSSL_NO_ASM"]
+defines = ["BORINGSSL_IMPLEMENTATION", "S2N_BN_HIDE_SYMBOLS", "DISABLE_CPU_JITTER_ENTROPY"]
 # _USE_STD_VECTOR_ALGORITHMS=0: MSVC STL std::find stays header-only (else __std_find_trivial_1 from
 # msvcprt, a C++ runtime reference; D-C24).
 defines_windows = ["_HAS_EXCEPTIONS=0", "WIN32_LEAN_AND_MEAN", "NOMINMAX", "_CRT_SECURE_NO_WARNINGS",
