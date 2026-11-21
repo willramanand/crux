@@ -63,7 +63,7 @@ R3c editor = correct + complete (diagnostics, nav, refs, rename, tokens, hints, 
 - Tests: `tests/test_lsp.py`, `tests/test_compiler.py`, `editors/vscode/test/`, `scripts/lsp_bench.py`.
 
 ## Steps: R3d (FAST MODE, each < 1 h; slice if over)
-1. [O] Latency (D257, D259): probe skips borrow check; edit inside one fn body -> recheck that body only (other
+1. [O] Latency (D257, D259; slice 1 done D270 / D271, slice 2 open): probe skips borrow check; edit inside one fn body -> recheck that body only (other
    bodies + declarations reused from `probe_base`), counter `probe_body_rechecks`. Check: `lsp_bench.py` Win
    Release 100k paired base/new, completion <= 40 / signature <= 15 ms p95 or new call with the floor measured;
    completion suite + `test_completion_probe_rechecks_match_fresh_probes` pass.
@@ -114,5 +114,28 @@ R3c editor = correct + complete (diagnostics, nav, refs, rename, tokens, hints, 
 267. D267 (closes D227): new check value `partial` (types checked on what parsed); JSON schema 1.1, additive.
 268. D268: "feels great" checklist = editor-feedback.md + sign-off notes; default list (step 7) if empty.
 269. D269: DAP = config over existing adapters (lldb-dap, cppvsdbg), no own adapter; after H1.3.
+270. D270 (R3d.1): body scope = a probe recheck re-runs the root's declaration phases + checks only the root
+     function body holding the cursor (`ResolutionIndex::probe_focus`); other root bodies are skipped, not
+     reused (a probe reads none of their results). Applies to every probe recheck (edit inside or outside a
+     body: declarations rerun anyway). Full probes (first after open / disk event, fallbacks) check every body,
+     so they stay the reference the chained-vs-fresh test compares against.
+271. D271 (R3d.1): measured floor of a probe recheck at 100k = disk revalidation of the base in
+     `base_blocker` (237 `inputs_log` probes incl. 23 `fs::canonical` + 22 import stamps, ~20-60 ms Win,
+     host-load dependent) + copying the other units' references (~4-8 ms); checking itself ~0.06 ms. D209
+     completion 40 / signature 15 still MISS -> slice 2 cuts revalidation (below).
 
 ## Notes (filled per step)
+### R3d.1 slice 1 latency (D259, D270, D271)
+- Probes skip `check_borrows` (full + recheck path, `src/lsp/documents.cpp`). Probe recheck sets
+  `ResolutionIndex::probe_focus` (cursor byte: probe identifier, or the callee start for signature help via
+  `Server::probe(.., focus)`); `Checker::run` (checker.cpp) skips root bodies not holding it and counts them.
+  `crux/stats` `probe_body_rechecks`. Test `test_completion_probe_rechecks_match_fresh_probes` asserts every
+  chained recheck is body-scoped and still equals a fresh full probe; completion + signature suite 13/13.
+- Measured (Win Release 100k, 30 samples, 10 edits, leased, paired base/new/base/new, CPU busy), p95 ms:
+  completion 91 / 104 / 94 / 76, signature 27.5 / 74.5 / 26.3 / 26.2, edit diagnostics 29 / 44 / 30 / 29
+  (run 2 noisy). No gain: temp timers (removed) put the recheck at parse ~1.2, context ~1, base_blocker
+  22-70, references copy 4-9, check 0.06 ms -> D271.
+- Slice 2: probe rechecks reuse the base's disk validation while no disk event arrived (`disk_event_ticket`
+  epoch; overlays still compared) or cache the loader answers per epoch for edits too; references of other
+  units shared, not copied. Then paired run + `--check`.
+

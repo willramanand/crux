@@ -248,6 +248,8 @@ workspace symbols), incremental frontend for per-keystroke latency, measured lat
       hierarchy incoming / outgoing; completion / signature help latency feels fine at 100k (D257).
   - [ ] R3d "feels fantastic" (user 2026-11-20: after R3c, before H1; design doc first, planner, 5-8 steps):
     - [x] design doc `docs/architecture/editor-r3d.md` (8 steps, `## Steps: R3d`, D259-D269)
+    - [x] step 1 slice 1 latency: borrow-free + body-scoped probes, `probe_body_rechecks` (D270, D271 floor measured)
+    - [ ] step 1 slice 2 latency: cut base disk revalidation for probes (D271), D209 completion / signature `--check`
     - Ownership visible: move-site inlay markers, loan-region highlight for the reference under the cursor, borrow
       errors with the conflicting loan as related info + "why" notes
     - Systems hover: struct size / align / padding, const values, active `@target` branch, allocation sites

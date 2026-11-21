@@ -358,7 +358,8 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
      A base a request still holds is not offered; the first probe after open / a disk event is full.
 257. D257 (R3c.7 slice 2): completion (p95 ~100 / 40 ms) and signatureHelp (~26 / 15 ms) stay over D209 at
      100k; floor = one root recheck (~27 ms). Accepted for R3c; function-body recheck / probe without borrow
-     check -> R3d latency step. Other D209 rows met (slice 1).
+     check -> R3d latency step. Other D209 rows met (slice 1). R3d.1 slice 1: both done, no gain; real floor
+     = base disk revalidation (editor-r3d.md D271).
 258. D258 (R3c.8, security review 2): the workspace scan keeps no file count or on-disk size cap (D213, memory
      "no arbitrary limits"): files under the workspace folders are the user's own, as trusted as for `crux build`;
      the trust boundary is the client's messages (all capped). Links / junctions and hidden directories are

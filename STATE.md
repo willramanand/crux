@@ -19,9 +19,9 @@ Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 3 lanes, order = RO
 **NEXT A:** R4a+ sp6b oracle env + borrow_diff --oracle (borrow-sparse.md Notes `### sp6 engine design` slice sp6b).
   sp6a done (`r4ap-6a-refset`, Notes `### sp6a`: RefSet eager, 53 sites tagged). Baseline 735f079 `C:\repos\tmp\r4ap\sp6base\`
   (vs it hard 0 per slice); base `C:\repos\tmp\r4ap\base\` kept to sp8. nloops3 14.65 debt to sp6i. User review: D151-D170.
-**NEXT B:** R3d step 1 latency (`docs/architecture/editor-r3d.md` `## Steps: R3d` step 1, D257/D259: probe skips borrow,
-  fn-body recheck; `src/lsp/documents.cpp`, `lsp_bench.py` paired). R3d doc done (branch `r3d-0-doc`). R3b + R3c
-  sign-offs pending (ROADMAP). R3c leftovers in hardening-debt.md. User review: D227-D258, D259-D269 (editor-r3d.md Calls).
+**NEXT B:** R3d step 1 slice 2: cut probe base disk revalidation (`editor-r3d.md` Notes `### R3d.1 slice 1`, D271;
+  `src/analysis_session.cpp` base_blocker), then R3d step 2 (`## Steps: R3d` step 2). Slice 1 = `r3d-1-latency` (D270).
+  R3b + R3c sign-offs pending. User review: D227-D258, D259-D271 (editor-r3d.md Calls). Lane B next free D272.
 **NEXT C:** M step 8: crux doc 4 LSP docs (`docs/architecture/crux-doc.md` `## Steps` step 4; `src/lsp/docs.cpp` formats via `src/doc/`, signatureHelp `@param`, hover == JSON body on `tests/doc/links`). M step 7 done (branch `m-7-doc-json`, notes `### Step 3`): `src/doc/model.*` links + E0705, `src/doc/json.cpp` `cruxc doc --format json` schema 1.0 (`### Model + JSON`), test `CompilerTests.test_doc_json`; D318-D320. T1.5 Linux timed publish + T1 phase end -> HX1 (hardening-debt.md Tooling). Lane C D-range D321+. User review: D190-D199, D300-D306 (manual.md Calls), D307-D320 (crux-doc.md Calls)
 Overnight lead calls (user 2026-11-19: decide, review in morning): R3a merged via merge commit not ff (Zed pin). Plans saved
 as written by planners: `editor-tooling-r3.md` (D201-D221), `r4-foundations.md` (D102-D119; 4 sub-phases, R4d =
