@@ -107,11 +107,25 @@ def block_lines(rng: random.Random, clean: bool) -> list[str]:
     return [rng.choice(CLEAN_NASTY if clean else NASTY)]
 
 
+def nested(rng: random.Random, clean: bool, depth: int = 1) -> list[str]:
+    """Container shapes (C batch 11): a block inside a list item, a quote or an indent, down to
+    depth 4: tables in lists, quotes in lists, lists in quotes, deep nesting."""
+    inner = nested(rng, clean, depth + 1) if depth < 4 and rng.random() < 0.5 else block_lines(rng, clean)
+    kind = rng.choice(["list", "list", "quote", "indent"])
+    if kind == "list":
+        marker = rng.choice(["- ", "* ", "1. ", "10. "])
+        pad = " " * len(marker) if rng.random() < 0.8 else ""  # sometimes lazy continuation
+        return [marker + inner[0]] + [pad + line if line else line for line in inner[1:]]
+    if kind == "quote":
+        return [rng.choice(["> ", ">"]) + line if line else ">" for line in inner]
+    return [rng.choice(["  ", "    "]) + line if line else line for line in inner]
+
+
 def document(rng: random.Random) -> str:
     clean = rng.random() < 0.75
     lines: list[str] = []
     for _ in range(rng.randint(1, 6)):
-        lines += block_lines(rng, clean)
+        lines += nested(rng, clean) if rng.random() < 0.2 else block_lines(rng, clean)
         if rng.random() < 0.6:
             lines.append("")
     return "\n".join(lines) + rng.choice(["\n", "", "\n\n", "\r\n"])
