@@ -402,6 +402,9 @@ if(BUILD_TESTING)
   set_tests_properties(manual-doctest PROPERTIES LABELS fast)
   add_test(NAME manual-doctest-selftest COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_manual_selftest.py" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-manual-selftest-work")
   set_tests_properties(manual-doctest-selftest PROPERTIES LABELS fast)
+  # Static manual site (scripts/build_manual.py): builds to a temp dir, every chapter page exists, no dangling links.
+  add_test(NAME manual-site COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_manual_site.py")
+  set_tests_properties(manual-site PROPERTIES LABELS fast)
   # The suite again with every IR build also lowered through the LlvmSink and compared with the
   # TextSink text (fast-builds P1b 10b, D22): a disagreement fails the build with E9000. Full, not
   # fast; a standing gate after the in-process switch too.

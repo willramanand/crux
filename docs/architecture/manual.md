@@ -96,8 +96,11 @@ Runner (`tests/test_manual.py`, stdlib Python 3.11, run with `-I`):
 - Own small Markdown converter for the subset above (escapes HTML, rejects raw HTML). Fully offline: one inline
   `<style>` (light + dark via `prefers-color-scheme`), no JS, no fonts / CDNs. Sidebar = chapter list, prev / next
   links, per-page section TOC from `##`. Code blocks get a mode badge (run / error E0204) from the info string.
-- Header shows manual version (below). Not a ctest gate; doc-test owns correctness. A tiny build smoke check
-  (builds to temp dir, every chapter page exists) may join the doctest script in step 1.
+- Header shows manual version (below). Doc-test owns correctness; ctest `manual-site` (fast,
+  `tests/test_manual_site.py`) only checks the build: temp dir, every chapter page exists, no dangling chapter
+  link, raw HTML / images / unknown link targets = build error (prose `Result<i32>` is escaped text, only known
+  HTML tag names are rejected).
+- Run: `python scripts/build_manual.py [--out DIR]`.
 
 ## Versioning vs spec
 
