@@ -5,6 +5,7 @@
 #include "crux.hpp"
 
 #include <cstdio>
+#include <exception>
 #include <string>
 #include <vector>
 
@@ -28,12 +29,17 @@ void expect(const std::string& text, const std::string& expected) {
 } // namespace
 
 int main() {
-    expect("module main;\nfn main() {}\n", "main");
-    expect("// The module entry.\n/// doc\nmodule app::cli;\n", "app::cli");
-    expect("fn main(): i32 {\n    let v = s.module::x;\n}\n", "");
-    expect("\"module\" module x;", "");
-    expect("fn main() {}\nmodule late;\n", ""); // not first: never the declaration
-    expect("", "");
+    try {
+        expect("module main;\nfn main() {}\n", "main");
+        expect("// The module entry.\n/// doc\nmodule app::cli;\n", "app::cli");
+        expect("fn main(): i32 {\n    let v = s.module::x;\n}\n", "");
+        expect("\"module\" module x;", "");
+        expect("fn main() {}\nmodule late;\n", ""); // not first: never the declaration
+        expect("", "");
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "resolution-spans: %s\n", error.what());
+        return 1;
+    }
     if (failures == 0) {
         std::puts("resolution-spans: ok");
     }
