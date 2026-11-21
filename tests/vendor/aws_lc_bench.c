@@ -1,6 +1,6 @@
 /* AWS-LC asm vs no-asm micro bench (vendored-c.md step 4 slice 3b, D-C25). Not a ctest: driven by
  * tests/vendor/aws_lc_bench.py, which links it against both archives and runs them interleaved.
- * Prints one line per metric: `<name> <ns per op, process CPU time>`. Each metric runs a fixed op
+ * Prints one line per metric: `<name> <ns per op> <sample CPU ms>` (process CPU time). Each metric runs a fixed op
  * count (argv[1] scales it) so a round is ~0.2-1 s per metric on an x86_64 desktop. */
 #include <openssl/aead.h>
 #include <openssl/curve25519.h>
@@ -37,7 +37,8 @@ static double cpu_ns(void) {
 static volatile unsigned sink;
 
 static void report(const char *name, double start, long ops) {
-  printf("%s %.1f\n", name, (cpu_ns() - start) / (double)ops);
+  double total = cpu_ns() - start;
+  printf("%s %.1f %.1f\n", name, total / (double)ops, total / 1e6); /* ns/op, sample CPU ms */
 }
 
 int main(int argc, char **argv) {
