@@ -468,6 +468,9 @@ static int run_compiler(int argc, char** argv) {
             source.fail("E0005", "--doc-check is a check option (cruxc check FILE --doc-check)",
                         {0, 0});
         }
+        if (command == "check" && debug_level != LoweringOptions::Debug::None) {
+            source.fail("E0005", "--debug is a build option (check emits no code)", {0, 0});
+        }
         if (command == "run" && json) {
             source.fail(
                 "E0005",

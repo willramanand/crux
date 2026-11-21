@@ -659,6 +659,9 @@ class ProjectTests(unittest.TestCase):
                 self.assertIn(fixed,message)
                 self.assertNotIn(raw,message.replace(fixed,'').replace('[profile.dev]',''))
                 self.assertNotIn('compiler_report_json',failed)
+        # A manifest debug level never reaches `cruxc check` (check has no --debug).
+        manifest.write_text(base+'\n[profile.dev]\ndebug = "full"\n')
+        self.invoke('check','--manifest-path',manifest,'--offline')
         manifest.write_text(base)
         for flag in ('--debug=verbose','--debug=','--debug=Full'):
             with self.subTest(flag=flag):
