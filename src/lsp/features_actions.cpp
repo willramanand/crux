@@ -552,10 +552,12 @@ Json Server::code_actions(Document& document, const Json& params) {
             }
             const bool own_line_after = line_after >= text.size() || text[line_after] == '\n';
             if (own_line_before && own_line_after) {
+                const std::string_view indent(text.data() + line_start, start - line_start);
                 start = line_start;
                 end = std::min(text.size(), line_after + 1);
                 // `//` comment lines right above the arm (no blank line between) describe it:
-                // they go too (D356).
+                // they go too (D356). Only lines at the arm's own indent that are not code: a
+                // commented-out arm (`// .b => 2,`) or a less-indented note stays (D359).
                 while (start > 0) {
                     const size_t newline = start - 1;
                     size_t begin = newline;
@@ -566,7 +568,10 @@ Json Server::code_actions(Document& document, const Json& params) {
                     while (first < newline && (text[first] == ' ' || text[first] == '\t')) {
                         ++first;
                     }
-                    if (text.compare(first, 2, "//") != 0) {
+                    if (text.compare(first, 2, "//") != 0 ||
+                        std::string_view(text.data() + begin, first - begin) != indent ||
+                        std::string_view(text.data() + first, newline - first).find("=>") !=
+                            std::string_view::npos) {
                         break;
                     }
                     start = begin;

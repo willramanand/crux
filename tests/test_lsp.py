@@ -3715,7 +3715,13 @@ class LspTests(unittest.TestCase):
                 '        .line => 2,\n'),                                   # a blank line keeps the comment
                ('fn area(shape: Shape): i32 {\n    return match shape {\n'
                 '        .dot => 0, _ => 1, .line => 2,\n    };\n}\n',
-                ' .line => 2,'))                                            # D356: last on a shared line
+                ' .line => 2,'),                                            # D356: last on a shared line
+               ('fn area(shape: Shape): i32 {\n    return match shape {\n        .dot => 0,\n'
+                '        _ => 1,\n        // .dot => 5,\n        .line => 2,\n    };\n}\n',
+                '        .line => 2,\n'),                                   # D359: a commented-out arm stays
+               ('fn area(shape: Shape): i32 {\n    return match shape {\n        .dot => 0,\n'
+                '        _ => 1,\n    // whole match\n        // why\n        .line => 2,\n    };\n}\n',
+                '        // why\n        .line => 2,\n'))                   # D359: only the arm's indent goes
         # D356: CRLF documents (comment lines above + shared line).
         cases+=tuple((body.replace('\n','\r\n'),removed.replace('\n','\r\n')) for body,removed in cases[5:8:2])
         for i,(body,removed) in enumerate(cases):
