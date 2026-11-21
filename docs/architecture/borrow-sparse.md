@@ -199,6 +199,11 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   holder index): nothing to drop, as after the old clear. One uncharged index `contains` per visited holder
   with references (O(trie depth), like the D402 mask lookups). Alt: clear stale refs on the next visit
   (unshares the trie, loses part of the breaks gain) or charge 1 per lookup (units shift).
+- D405 (sp6d5, builder call): the exit memo serves the sparse engine only; dense (clears each dead holder) and an
+  operand prune (`prune_log` lists its drops per id) keep the per-id walk of full_plain(h). D(h, c) joins the
+  prune's `dropped` set (one index minus, as before; a separate minus per exit cost nloops2 +0.2% units), and an
+  empty full_plain(h) makes no entry (miss = max(ids, 1) units otherwise). Alt: memo in dense too (DENSE units
+  != sp6base) or a minus per exit.
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
 - sp1 [S] Harness, no engine change. `CRUX_INTERNAL_BORROW_LOG=<dir>` in `check_borrow_functions` (:2707): one JSON
@@ -762,13 +767,13 @@ Calls (planner defaults, lead-accepted 2026-11-21; user may overrule):
   E0204 without revive; show fail with revive off, Notes); `test_masked_join` (holder dropped on one arm, leaves
   differ). Check: --oracle fast hard 0 soft 0; vs base hard 0; CROSSCHECK + CLOSE_CHECK fast ctest 0 E9000; bench
   breaks units logged; nloops2 / nloops3 / chain / depth units <= sp6c +1%.
-- [ ] sp6d5 [O] Exit memo: per-body map (h, c) -> IdSet D (miss = walk full_plain(h), 1 unit per id; hit = 1 unit);
+- [x] sp6d5 [O] (branch `r4ap-sp6d5`; done, notes below) Exit memo: per-body map (h, c) -> IdSet D (miss = walk full_plain(h), 1 unit per id; hit = 1 unit);
   full_addressed(h) per id. CLOSE_CHECK: D == explicit filter at the point. forward-work gains `exit_hits=`
   `exit_misses=` `revives=` `addressed_misses=`. Check: breaks(30) prune_scans <= 400 (now 2160); (60)/(30) <= 2.2;
   bench breaks 4n/n <= 4.4 (now 9.58 / 11.70); nloops2 / nloops3 prune_scans + units <= sp6c; D181 nested-loops case
   CPU <= sp6c (min of 3, paired, shared-host rule); --oracle fast hard 0 soft 0; vs base hard 0; CROSSCHECK fast
   ctest 0 E9000; `test_borrow_tables_bounded` covers the memo.
-- [ ] sp6d6 [O] Only if breaks 4n/n > 4.4 after sp6d5: count join_local pairs at J first. Sparse-only merge adoption:
+- [x] sp6d6 [O] not needed (sp6d5: breaks 4n/n 3.92 / 4.02). Only if breaks 4n/n > 4.4 after sp6d5: count join_local pairs at J first. Sparse-only merge adoption:
   value-equal leaf -> take b's pointer; all children shared -> take b's node, so k equal break tries join in O(1).
   Check: bench breaks <= 4.4; chain / nloops3 / depth <= sp6c; --oracle fast hard 0 soft 0.
 - Calls (planner defaults; user may overrule):
@@ -855,3 +860,22 @@ Calls (planner defaults, lead-accepted 2026-11-21; user may overrule):
 - Bench units (SPARSE, slice 1 -> slice 2): chain 15/30/60/120 9579/35530/164270/918829 -> 8974/33426/156466/888825
   (== old prune); nloops3 12144/36047/119669/430058 -> 12046/35857/119280/429256 (old prune 429613: -0.1%);
   nloops2 + depth + breaks equal (breaks 109027 @120, -40% vs old prune kept).
+
+### sp6d5 (branch `r4ap-sp6d5`; exit memo)
+- Carry first: borrow log records the sparse units at an A miss (`"partial"`), so
+  `test_addressed_miss_reject_keeps_partial` checks fault - dense == partial exactly per body (+-100 cross-body
+  check kept).
+- `exit_drop` (sparse, no `prune_log`): memo `(h << 32 | c) -> IdSet D` = full_plain(h) dead at c; miss walks the
+  list (max(ids, 1) units), hit 1 unit; D merged into prune's `dropped` (one minus); empty full_plain = no entry;
+  shadow `died` per indexed holder with refs on a hit (CROSSCHECK only, uncharged). full_addressed(h) per id.
+  CLOSE_CHECK: D == {full_plain(h) dead at the point}. D405. forward-work: `exit_hits` `exit_misses` `revives`
+  (local_mut revive, `Traits::revived`) `addressed_misses` (1 on the D188 dense rerun); `tables` += memo entries.
+- Check (Debug, fast): breaks(30) prune_scans 2160 -> 391, (60)/(30) 781/391 = 2.0 (`test_exit_memo_scans_linear`);
+  bench SPARSE breaks 15/30/60/120 4177/10967/32775/109027 -> 2744/5390/10760/21674 (4n/n 3.92 / 4.02 -> sp6d6
+  not needed); nloops2 30 units 7747 (sp6c) -> 7687, nloops3 30 35920 -> 35717, 60 119433 -> 119020, prune_scans
+  equal; chain / depth unchanged (no exits / == slice 2). `test_borrow_tables_bounded`: breaks(30) sparse 1 miss
+  61 hits, tables <= 2 units, after 8 other breaks bodies still 1 miss (memo per body). --oracle (candidate
+  CLOSE_CHECK) hard 0 soft 0 (replays 254, misses 0); vs sp6base SPARSE hard 0 soft 105 (`moved here`);
+  SPARSE + CROSSCHECK + CLOSE_CHECK fast ctest 0 E9000 (the exact partial check now pins both hooks off on both
+  sides: CLOSE_CHECK charges units). D181 nested loops (Debug CPU, SPARSE, paired, host quiet): new 7.20 = main
+  tip 7.20 (min of 5, memo neutral), sp6c 6.97 (min of 3) -> MISS +3%, inherited from sp6d2-sp6d4 (debt line).
