@@ -155,6 +155,10 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
         [x] T1.16c (C batch 9, D347): LSP publishes open-file doc checks as warnings; E0311 trailing
         comment + test-helper capability merge (8b carry); doc-check tests (enum alias `@fails`,
         `@target`-dropped links, D335 anchors); running-prewarm preemption test
+        [x] T1.16d (C batch 10, D348-D351): doc warnings codeDescription + hover; quadratic
+        `doc_links` scan fixed (100k: +4.2 s -> +0.56 s Debug); markdown repr = Python (generated
+        table); heading ids deduped across bodies; non-ASCII stem case test. `crux doc` project
+        tests + site CRLF / multi-dir tests dropped (time box, debt lines open)
 - [ ] Sign-off: user edits a 100k-line generated project; one-body edit rebuild codegen + link part <= 150 ms
       (frontend time reported, its target moves to P2)
 - Moved out (user 2026-11-18 reorder): old P1d borrow-checker scaling -> R4 CFG worklist; old P1d frontend
